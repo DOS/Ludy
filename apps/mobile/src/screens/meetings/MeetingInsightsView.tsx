@@ -1,0 +1,1397 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mobile Meetings Insights sub-tab ("Thống kê", #9764, Refs #4889):
+// (1) Weekly Keyword Trackers (`meetings.tracker.week`, 0..12 week stepper, diacritic-insensitive
+//     term filter, tap-to-open meeting, 1-tap Copy/Share weekly report),
+// (2) Tracked Terms (`meetings.tracker.list`, owner/admin add/remove with 20-term validation),
+// (3) Personal Tracker Alert switch (`meetings.tracker.alertGet` / `alertSet`),
+// (4) Owner/Admin Weekly Meeting Load (`meetings.load.week`, sortable member breakdown with zero
+//     raw UUIDs, recurring series trim candidates with tap-to-open, 1-tap Copy/Share summary).
+// 100% deterministic (zero AI), tenant-scoped caches, and strict role/revocation/offline guards.
+
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Share,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { createSharePort, type SharePort } from '../../platform/share.ts';
+import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
+import {
+  Badge,
+  Banner,
+  Body,
+  CheckboxRow,
+  ChoiceChip,
+  PrimaryButton,
+  SecondaryButton,
+  SectionHeading,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import type { Locale } from '../approvals/format.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import {
+  addMeetingTrackerTerm,
+  loadMeetingLoadWeek,
+  loadMeetingOrgMembers,
+  loadMeetingTrackerAlert,
+  loadMeetingTrackerTerms,
+  loadMeetingTrackerWeek,
+  removeMeetingTrackerTerm,
+  setMeetingTrackerAlert,
+  type MeetingActionFailureReason,
+} from './actions.ts';
+import {
+  canManageMeetingTrackers,
+  canViewMeetingLoad,
+  canViewMeetingsInsights,
+  clampLoadWeeksBack,
+  clampTrackerWeeksBack,
+  clearRevokedMeetingsQueries,
+  filterWeeklyTrackerTerms,
+  formatIsoDayForLocale,
+  formatLoadDuration,
+  formatLoadSeriesSignalText,
+  formatWeeklyLoadSummaryPlainText,
+  formatWeeklyTrackerReportPlainText,
+  LOAD_SERIES_MIN_MEETINGS,
+  LOAD_SERIES_WEEKS,
+  LOAD_WEEKS_BACK_MAX,
+  resolveLoadMemberDisplayName,
+  safeMeetingErrorKey,
+  sortLoadMembers,
+  TRACKER_TERM_DIGITS_MAX,
+  TRACKER_TERM_MAX_LENGTH,
+  TRACKER_TERMS_MAX,
+  TRACKER_WEEKS_BACK_MAX,
+  validateTrackerTermInput,
+  type MeetingLoadSortBy,
+  type MeetingLoadWeek,
+  type MeetingTrackerAlertState,
+  type MeetingTrackerTermsResult,
+  type MeetingTrackerWeek,
+  type OrgMemberSummary,
+  type TrackerTermValidationError,
+} from './model.ts';
+import { copyOrShareQuoteText } from './transcript-search.ts';
+
+export interface MeetingInsightsViewProps {
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+  role: OrgRole;
+  locale: Locale;
+  isReadOnly?: boolean;
+  isActiveTab?: boolean;
+  sharePort?: SharePort;
+  headerContent: ReactNode;
+  onOpenMeeting: (meetingId: string) => void;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
+}
+
+type QueryReasonError = Error & {
+  reason?: MeetingActionFailureReason;
+  retryAfterSeconds?: number | null;
+};
+
+function formatWeekOffsetLabel(weeksBack: number): string {
+  if (weeksBack <= 0) return t('meetings.insights.thisWeek');
+  if (weeksBack === 1) return t('meetings.insights.lastWeek');
+  return t('meetings.insights.weeksAgo', { count: String(weeksBack) });
+}
+
+function mapValidationErrorText(reason: TrackerTermValidationError): string {
+  switch (reason) {
+    case 'empty':
+      return t('meetings.insights.trackers.validation.empty');
+    case 'too-long':
+      return t('meetings.insights.trackers.validation.tooLong', {
+        max: String(TRACKER_TERM_MAX_LENGTH),
+      });
+    case 'no-letter':
+      return t('meetings.insights.trackers.validation.noLetter');
+    case 'contact-or-url':
+      return t('meetings.insights.trackers.validation.contactOrUrl');
+    case 'too-many-digits':
+      return t('meetings.insights.trackers.validation.tooManyDigits', {
+        max: String(TRACKER_TERM_DIGITS_MAX),
+      });
+    case 'duplicate':
+      return t('meetings.insights.trackers.validation.duplicate');
+    case 'limit-reached':
+      return t('meetings.insights.trackers.validation.limitReached', {
+        max: String(TRACKER_TERMS_MAX),
+      });
+  }
+}
+
+export function MeetingInsightsView(props: MeetingInsightsViewProps) {
+  const {
+    serverUrl,
+    orgSlug,
+    userId,
+    role,
+    locale,
+    isReadOnly = false,
+    isActiveTab = true,
+    sharePort,
+    headerContent,
+    onOpenMeeting,
+    onScopeRevoked,
+  } = props;
+  const palette = usePalette();
+  const qc = useQueryClient();
+  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const activeSharePort = useMemo<SharePort>(
+    () =>
+      sharePort ??
+      createSharePort({
+        openShareSheet: (content) => Share.share(content),
+      }),
+    [sharePort],
+  );
+
+  const [trackerWeeksBack, setTrackerWeeksBack] = useState(0);
+  const [termFilter, setTermFilter] = useState('');
+  const [newTerm, setNewTerm] = useState('');
+  const [addingTerm, setAddingTerm] = useState(false);
+  const [removingTermId, setRemovingTermId] = useState<string | null>(null);
+  const [termFeedback, setTermFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
+  const [savingAlert, setSavingAlert] = useState(false);
+  const [alertFeedback, setAlertFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
+  const [trackerShareBusy, setTrackerShareBusy] = useState(false);
+  const [trackerShareFeedback, setTrackerShareFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
+
+  const [loadWeeksBack, setLoadWeeksBack] = useState(0);
+  const [loadSortBy, setLoadSortBy] = useState<MeetingLoadSortBy>('minutes');
+  const [loadShareBusy, setLoadShareBusy] = useState(false);
+  const [loadShareFeedback, setLoadShareFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
+
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(currentScope);
+  const actionSeqRef = useRef(0);
+  const revokedErrRef = useRef<Error | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    actionSeqRef.current += 1;
+    revokedErrRef.current = null;
+    setTrackerWeeksBack(0);
+    setTermFilter('');
+    setNewTerm('');
+    setAddingTerm(false);
+    setRemovingTermId(null);
+    setTermFeedback(null);
+    setSavingAlert(false);
+    setAlertFeedback(null);
+    setTrackerShareBusy(false);
+    setTrackerShareFeedback(null);
+    setLoadWeeksBack(0);
+    setLoadSortBy('minutes');
+    setLoadShareBusy(false);
+    setLoadShareFeedback(null);
+  }, [currentScope]);
+
+  useEffect(() => {
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const stillValid =
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      if (!stillValid && mountedRef.current) {
+        actionSeqRef.current += 1;
+        setAddingTerm(false);
+        setRemovingTermId(null);
+        setSavingAlert(false);
+        setTrackerShareBusy(false);
+        setLoadShareBusy(false);
+      }
+    });
+  }, [serverUrl, orgSlug, userId]);
+
+  const canViewInsights = canViewMeetingsInsights({ role });
+  const canManageTrackers = canManageMeetingTrackers({ role });
+  const canViewLoad = canViewMeetingLoad({ role });
+
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      meetingsCache.epoch() === startEpoch &&
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId)
+    );
+  }
+
+  function isSameTenantMountedEpoch(activeScope: string, startEpoch: number): boolean {
+    return (
+      mountedRef.current &&
+      scopeRef.current === activeScope &&
+      isSameTenantSessionEpoch(startEpoch)
+    );
+  }
+
+  const trackerWeekQueryKey = useMemo(
+    () => ['meetings', 'tracker-week', serverUrl, orgSlug, userId ?? '', trackerWeeksBack] as const,
+    [serverUrl, orgSlug, userId, trackerWeeksBack],
+  );
+  const trackerListQueryKey = useMemo(
+    () => ['meetings', 'tracker-list', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+  const trackerAlertQueryKey = useMemo(
+    () => ['meetings', 'tracker-alert', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+  const loadWeekQueryKey = useMemo(
+    () => ['meetings', 'load-week', serverUrl, orgSlug, userId ?? '', loadWeeksBack] as const,
+    [serverUrl, orgSlug, userId, loadWeeksBack],
+  );
+  const membersQueryKey = useMemo(
+    () => ['meetings', 'insights-members', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+
+  // `meetings.tracker.week` is an audited sensitive read; keep refetchOnWindowFocus disabled.
+  const trackerWeekQuery = useQuery<MeetingTrackerWeek, QueryReasonError>({
+    queryKey: trackerWeekQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const outcome = await loadMeetingTrackerWeek(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { weeksBack: trackerWeeksBack, role },
+      );
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        throw Object.assign(new Error(outcome.reason), {
+          reason: outcome.reason,
+          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: canViewInsights && !isReadOnly && isActiveTab,
+    retry: false,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const trackerListQuery = useQuery<MeetingTrackerTermsResult, QueryReasonError>({
+    queryKey: trackerListQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const outcome = await loadMeetingTrackerTerms(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { role },
+      );
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        throw Object.assign(new Error(outcome.reason), {
+          reason: outcome.reason,
+          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: canViewInsights && !isReadOnly && isActiveTab,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const trackerAlertQuery = useQuery<MeetingTrackerAlertState, QueryReasonError>({
+    queryKey: trackerAlertQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const outcome = await loadMeetingTrackerAlert(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { role },
+      );
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        throw Object.assign(new Error(outcome.reason), {
+          reason: outcome.reason,
+          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: canViewInsights && !isReadOnly && isActiveTab,
+    retry: false,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  // `meetings.load.week` is strictly owner/admin only (never enabled for members/viewers).
+  const loadWeekQuery = useQuery<MeetingLoadWeek, QueryReasonError>({
+    queryKey: loadWeekQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const outcome = await loadMeetingLoadWeek(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { weeksBack: loadWeeksBack, role },
+      );
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        throw Object.assign(new Error(outcome.reason), {
+          reason: outcome.reason,
+          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: canViewLoad && !isReadOnly && isActiveTab,
+    retry: false,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const membersQuery = useQuery<OrgMemberSummary[]>({
+    queryKey: membersQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const members = await loadMeetingOrgMembers(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { role, isRecorder: false, includeNonRecorder: true },
+      );
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
+      return members;
+    },
+    enabled: canViewLoad && !isReadOnly && isActiveTab,
+    retry: false,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  // Revoke Meetings caches immediately on tenant/module revocation across member-level reads.
+  useEffect(() => {
+    const memberErr = trackerWeekQuery.error ?? trackerListQuery.error ?? trackerAlertQuery.error;
+    const loadModuleDisabled =
+      loadWeekQuery.error?.reason === 'module-disabled' ? loadWeekQuery.error : null;
+    const revokingErr =
+      memberErr && (memberErr.reason === 'module-disabled' || memberErr.reason === 'auth')
+        ? memberErr
+        : loadModuleDisabled;
+
+    if (revokingErr && (revokingErr.reason === 'module-disabled' || revokingErr.reason === 'auth')) {
+      if (revokedErrRef.current !== revokingErr) {
+        revokedErrRef.current = revokingErr;
+        const preserveKey =
+          trackerWeekQuery.error === revokingErr
+            ? trackerWeekQueryKey
+            : trackerListQuery.error === revokingErr
+              ? trackerListQueryKey
+              : trackerAlertQuery.error === revokingErr
+                ? trackerAlertQueryKey
+                : loadWeekQueryKey;
+        void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+        clearRevokedMeetingsQueries(qc, {
+          serverUrl,
+          orgSlug,
+          preserveQueryKey: preserveKey,
+        });
+        onScopeRevoked?.(revokingErr.reason);
+      }
+    } else if (!revokingErr) {
+      revokedErrRef.current = null;
+    }
+  }, [
+    trackerWeekQuery.error,
+    trackerListQuery.error,
+    trackerAlertQuery.error,
+    loadWeekQuery.error,
+    serverUrl,
+    orgSlug,
+    userId,
+    qc,
+    trackerWeekQueryKey,
+    trackerListQueryKey,
+    trackerAlertQueryKey,
+    loadWeekQueryKey,
+    onScopeRevoked,
+  ]);
+
+  const trackerWeek = trackerWeekQuery.data ?? null;
+  const trackedTerms = useMemo(
+    () => trackerListQuery.data?.terms ?? [],
+    [trackerListQuery.data],
+  );
+  const filteredWeekTerms = useMemo(
+    () => (trackerWeek ? filterWeeklyTrackerTerms(trackerWeek.terms, termFilter) : []),
+    [trackerWeek, termFilter],
+  );
+
+  const loadWeek = canViewLoad ? (loadWeekQuery.data ?? null) : null;
+  const orgMembers = useMemo(() => membersQuery.data ?? [], [membersQuery.data]);
+  const fallbackMemberName = t('meetings.insights.load.someone');
+  const sortedLoadMembers = useMemo(
+    () =>
+      loadWeek
+        ? sortLoadMembers(loadWeek.members, loadSortBy, orgMembers, fallbackMemberName)
+        : [],
+    [loadWeek, loadSortBy, orgMembers, fallbackMemberName],
+  );
+
+  const effectiveOffline =
+    isReadOnly ||
+    trackerWeekQuery.error?.reason === 'offline' ||
+    trackerListQuery.error?.reason === 'offline';
+
+  const isRefreshing =
+    (trackerWeekQuery.isFetching && !trackerWeekQuery.isPending) ||
+    (trackerListQuery.isFetching && !trackerListQuery.isPending) ||
+    (canViewLoad && loadWeekQuery.isFetching && !loadWeekQuery.isPending);
+
+  function handleRefreshAll() {
+    if (!canViewInsights || isReadOnly) return;
+    setTermFeedback(null);
+    setAlertFeedback(null);
+    setTrackerShareFeedback(null);
+    setLoadShareFeedback(null);
+    void trackerWeekQuery.refetch();
+    void trackerListQuery.refetch();
+    void trackerAlertQuery.refetch();
+    if (canViewLoad) {
+      void loadWeekQuery.refetch();
+      void membersQuery.refetch();
+    }
+  }
+
+  async function handleAddTerm() {
+    if (!canManageTrackers || effectiveOffline || addingTerm) return;
+    setTermFeedback(null);
+    const validation = validateTrackerTermInput(newTerm, trackedTerms);
+    if (!validation.ok) {
+      setTermFeedback({ tone: 'danger', text: mapValidationErrorText(validation.reason) });
+      return;
+    }
+
+    const seq = ++actionSeqRef.current;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = scopeRef.current;
+    setAddingTerm(true);
+    try {
+      const outcome = await addMeetingTrackerTerm(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { term: validation.term, role },
+      );
+      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || actionSeqRef.current !== seq) {
+        return;
+      }
+      if (!outcome.ok) {
+        setTermFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
+        return;
+      }
+      setNewTerm('');
+      setTermFeedback({
+        tone: 'info',
+        text: t('meetings.insights.trackers.added', { term: validation.term }),
+      });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug] }),
+      ]);
+    } finally {
+      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+        setAddingTerm(false);
+      }
+    }
+  }
+
+  async function handleRemoveTerm(termId: string, termLabel: string) {
+    if (!canManageTrackers || effectiveOffline || removingTermId !== null) return;
+    setTermFeedback(null);
+    const seq = ++actionSeqRef.current;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = scopeRef.current;
+    setRemovingTermId(termId);
+    try {
+      const outcome = await removeMeetingTrackerTerm(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { termId, role },
+      );
+      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || actionSeqRef.current !== seq) {
+        return;
+      }
+      if (!outcome.ok) {
+        setTermFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
+        if (outcome.reason === 'tracker-term-not-found') {
+          await qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] });
+        }
+        return;
+      }
+      setTermFeedback({
+        tone: 'info',
+        text: t('meetings.insights.trackers.removed', { term: termLabel }),
+      });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug] }),
+      ]);
+    } finally {
+      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+        setRemovingTermId(null);
+      }
+    }
+  }
+
+  async function handleToggleAlert() {
+    if (!canViewInsights || effectiveOffline || savingAlert || !trackerAlertQuery.data) return;
+    const nextOn = !trackerAlertQuery.data.on;
+    setAlertFeedback(null);
+    const seq = ++actionSeqRef.current;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = scopeRef.current;
+    setSavingAlert(true);
+    try {
+      const outcome = await setMeetingTrackerAlert(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { on: nextOn, language: locale, role },
+      );
+      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || actionSeqRef.current !== seq) {
+        return;
+      }
+      if (!outcome.ok) {
+        setAlertFeedback({
+          tone: 'danger',
+          text:
+            outcome.reason === 'offline' ||
+            outcome.reason === 'auth' ||
+            outcome.reason === 'kernel-step-up' ||
+            outcome.reason === 'rate-limited'
+              ? t(safeMeetingErrorKey(outcome.reason))
+              : t('meetings.insights.alert.error'),
+        });
+        return;
+      }
+      qc.setQueryData(trackerAlertQueryKey, outcome.value);
+      setAlertFeedback({
+        tone: 'info',
+        text: outcome.value.on
+          ? t('meetings.insights.alert.savedOn')
+          : t('meetings.insights.alert.savedOff'),
+      });
+    } finally {
+      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+        setSavingAlert(false);
+      }
+    }
+  }
+
+  async function handleCopyOrShareTrackerReport(mode: 'copy' | 'share') {
+    if (!trackerWeek || trackerShareBusy) return;
+    const plainText = formatWeeklyTrackerReportPlainText(trackerWeek, {
+      locale,
+      filteredTerms: filteredWeekTerms,
+      filterQuery: termFilter,
+    });
+    if (plainText === '') return;
+
+    const seq = ++actionSeqRef.current;
+    const activeScope = scopeRef.current;
+    setTrackerShareBusy(true);
+    setTrackerShareFeedback(null);
+    try {
+      const title = t('meetings.insights.trackers.reportTitle');
+      const result =
+        mode === 'copy'
+          ? await copyOrShareQuoteText(plainText, activeSharePort, title)
+          : await activeSharePort.shareText({ message: plainText, title });
+      if (!mountedRef.current || scopeRef.current !== activeScope || actionSeqRef.current !== seq) {
+        return;
+      }
+      if (result === 'copied') {
+        setTrackerShareFeedback({
+          tone: 'info',
+          text: t('meetings.insights.trackers.reportCopied'),
+        });
+      } else if (result === 'shared') {
+        setTrackerShareFeedback({
+          tone: 'info',
+          text: t('meetings.insights.trackers.reportShared'),
+        });
+      } else if (result === 'unavailable') {
+        setTrackerShareFeedback({
+          tone: 'danger',
+          text: t('meetings.insights.trackers.reportUnavailable'),
+        });
+      }
+    } finally {
+      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+        setTrackerShareBusy(false);
+      }
+    }
+  }
+
+  async function handleCopyOrShareLoadSummary(mode: 'copy' | 'share') {
+    if (!loadWeek || loadShareBusy) return;
+    const plainText = formatWeeklyLoadSummaryPlainText(loadWeek, {
+      locale,
+      orgMembers,
+      sortBy: loadSortBy,
+    });
+    if (plainText === '') return;
+
+    const seq = ++actionSeqRef.current;
+    const activeScope = scopeRef.current;
+    setLoadShareBusy(true);
+    setLoadShareFeedback(null);
+    try {
+      const title = t('meetings.insights.load.summaryTitle');
+      const result =
+        mode === 'copy'
+          ? await copyOrShareQuoteText(plainText, activeSharePort, title)
+          : await activeSharePort.shareText({ message: plainText, title });
+      if (!mountedRef.current || scopeRef.current !== activeScope || actionSeqRef.current !== seq) {
+        return;
+      }
+      if (result === 'copied') {
+        setLoadShareFeedback({
+          tone: 'info',
+          text: t('meetings.insights.load.summaryCopied'),
+        });
+      } else if (result === 'shared') {
+        setLoadShareFeedback({
+          tone: 'info',
+          text: t('meetings.insights.load.summaryShared'),
+        });
+      } else if (result === 'unavailable') {
+        setLoadShareFeedback({
+          tone: 'danger',
+          text: t('meetings.insights.load.summaryUnavailable'),
+        });
+      }
+    } finally {
+      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+        setLoadShareBusy(false);
+      }
+    }
+  }
+
+  const trackerRangeText = useMemo(() => {
+    if (!trackerWeek) return '';
+    const from = formatIsoDayForLocale(trackerWeek.weekStart, locale) || trackerWeek.weekStart;
+    const to = formatIsoDayForLocale(trackerWeek.weekEnd, locale) || trackerWeek.weekEnd;
+    return t('meetings.insights.trackers.range', {
+      from,
+      to,
+      meetings: String(trackerWeek.meetings),
+    });
+  }, [trackerWeek, locale]);
+
+  const loadRangeText = useMemo(() => {
+    if (!loadWeek) return '';
+    const from = formatIsoDayForLocale(loadWeek.weekStart, locale) || loadWeek.weekStart;
+    const to = formatIsoDayForLocale(loadWeek.weekEnd, locale) || loadWeek.weekEnd;
+    return t('meetings.insights.load.range', { from, to });
+  }, [loadWeek, locale]);
+
+  return (
+    <ScrollView
+      style={[styles.scrollContainer, { backgroundColor: palette.background }]}
+      contentContainerStyle={styles.scrollContent}
+      refreshControl={
+        <RefreshControl refreshing={isRefreshing} onRefresh={handleRefreshAll} />
+      }
+    >
+      {headerContent}
+
+      {!canViewInsights ? (
+        <Banner tone="info">
+          <Body tone="muted">{t('meetings.insights.viewerReadOnly')}</Body>
+        </Banner>
+      ) : effectiveOffline ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('meetings.insights.offline')}</Body>
+        </Banner>
+      ) : (
+        <View style={{ gap: 16 }}>
+          {/* 1. Weekly Keyword Trackers */}
+          <View
+            style={[
+              styles.card,
+              { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+            ]}
+          >
+            <SectionHeading>{t('meetings.insights.trackers.heading')}</SectionHeading>
+            <Body tone="muted">{t('meetings.insights.trackers.desc')}</Body>
+
+            <View style={styles.row}>
+              <SecondaryButton
+                label={t('meetings.insights.weekPrev')}
+                accessibilityLabel={t('meetings.insights.weekPrevA11y')}
+                disabled={trackerWeeksBack >= TRACKER_WEEKS_BACK_MAX}
+                onPress={() => {
+                  setTrackerShareFeedback(null);
+                  setTrackerWeeksBack((prev) => clampTrackerWeeksBack(prev + 1));
+                }}
+              />
+              <Badge label={formatWeekOffsetLabel(trackerWeeksBack)} tone="info" />
+              <SecondaryButton
+                label={t('meetings.insights.weekNext')}
+                accessibilityLabel={t('meetings.insights.weekNextA11y')}
+                disabled={trackerWeeksBack <= 0}
+                onPress={() => {
+                  setTrackerShareFeedback(null);
+                  setTrackerWeeksBack((prev) => clampTrackerWeeksBack(prev - 1));
+                }}
+              />
+            </View>
+
+            {trackerWeekQuery.isPending ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <ActivityIndicator accessibilityLabel={t('meetings.insights.loading')} />
+                <Body tone="muted">{t('meetings.insights.loading')}</Body>
+              </View>
+            ) : trackerWeekQuery.isError ? (
+              <View style={{ gap: 8 }}>
+                <Banner tone="danger">
+                  <Body tone="danger">
+                    {trackerWeekQuery.error.reason === 'rate-limited' ||
+                    trackerWeekQuery.error.reason === 'kernel-step-up'
+                      ? t(safeMeetingErrorKey(trackerWeekQuery.error.reason))
+                      : t('meetings.insights.error')}
+                  </Body>
+                </Banner>
+                <SecondaryButton
+                  label={t('meetings.insights.retry')}
+                  onPress={() => void trackerWeekQuery.refetch()}
+                />
+              </View>
+            ) : trackerWeek ? (
+              <View style={{ gap: 10 }}>
+                <Text style={[styles.meta, { color: palette.muted }]}>{trackerRangeText}</Text>
+
+                {trackerWeek.tracked === 0 ? (
+                  <Body tone="muted">
+                    {canManageTrackers
+                      ? t('meetings.insights.trackers.noneTrackedOwner')
+                      : t('meetings.insights.trackers.noneTracked')}
+                  </Body>
+                ) : trackerWeek.terms.length === 0 ? (
+                  <Body tone="muted">{t('meetings.insights.trackers.noHits')}</Body>
+                ) : (
+                  <View style={{ gap: 10 }}>
+                    <View style={{ gap: 8 }}>
+                      <TextInput
+                        accessibilityLabel={t('meetings.insights.trackers.filterLabel')}
+                        value={termFilter}
+                        onChangeText={setTermFilter}
+                        maxLength={TRACKER_TERM_MAX_LENGTH}
+                        placeholder={t('meetings.insights.trackers.filterPlaceholder')}
+                        placeholderTextColor={palette.muted}
+                        autoCorrect={false}
+                        style={[
+                          styles.input,
+                          {
+                            borderColor: palette.border,
+                            color: palette.text,
+                            backgroundColor: palette.background,
+                          },
+                        ]}
+                      />
+                      {termFilter.trim().length > 0 ? (
+                        <SecondaryButton
+                          label={t('meetings.insights.trackers.filterClear')}
+                          onPress={() => setTermFilter('')}
+                        />
+                      ) : null}
+                    </View>
+
+                    {filteredWeekTerms.length === 0 ? (
+                      <View style={{ gap: 8 }}>
+                        <Body tone="muted">
+                          {t('meetings.insights.trackers.filterEmpty', {
+                            query: termFilter.trim(),
+                          })}
+                        </Body>
+                        <SecondaryButton
+                          label={t('meetings.insights.trackers.filterReset')}
+                          onPress={() => setTermFilter('')}
+                        />
+                      </View>
+                    ) : (
+                      <View style={{ gap: 10 }}>
+                        {filteredWeekTerms.map((item) => (
+                          <View
+                            key={item.id}
+                            style={[
+                              styles.card,
+                              {
+                                borderColor: palette.border,
+                                backgroundColor: palette.background,
+                                gap: 8,
+                              },
+                            ]}
+                          >
+                            <View style={styles.row}>
+                              <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                                {item.term}
+                              </Text>
+                              <Badge
+                                label={t('meetings.insights.trackers.times', {
+                                  count: String(item.count),
+                                })}
+                                tone="info"
+                              />
+                            </View>
+                            {item.meetings.map((m) => (
+                              <Pressable
+                                key={m.meetingId}
+                                accessibilityRole="button"
+                                accessibilityLabel={t(
+                                  'meetings.insights.trackers.openMeetingA11y',
+                                  {
+                                    title: m.title,
+                                    count: String(m.count),
+                                  },
+                                )}
+                                onPress={() => onOpenMeeting(m.meetingId)}
+                                style={{
+                                  minHeight: 48,
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  paddingVertical: 8,
+                                  paddingHorizontal: 10,
+                                  borderRadius: 8,
+                                  borderWidth: 1,
+                                  borderColor: palette.border,
+                                }}
+                              >
+                                <Text
+                                  style={[
+                                    styles.body,
+                                    { color: palette.primary, flex: 1, fontWeight: '600' },
+                                  ]}
+                                >
+                                  {m.title}
+                                </Text>
+                                <Text style={[styles.meta, { color: palette.muted }]}>
+                                  {t('meetings.insights.trackers.times', {
+                                    count: String(m.count),
+                                  })}
+                                </Text>
+                              </Pressable>
+                            ))}
+                            {item.moreMeetings > 0 ? (
+                              <Text style={[styles.meta, { color: palette.muted }]}>
+                                {t('meetings.insights.trackers.moreMeetings', {
+                                  count: String(item.moreMeetings),
+                                })}
+                              </Text>
+                            ) : null}
+                          </View>
+                        ))}
+
+                        <View style={styles.actionsRow}>
+                          <SecondaryButton
+                            label={t('meetings.insights.trackers.copyReport')}
+                            busy={trackerShareBusy}
+                            onPress={() => void handleCopyOrShareTrackerReport('copy')}
+                          />
+                          <SecondaryButton
+                            label={t('meetings.insights.trackers.shareReport')}
+                            disabled={trackerShareBusy}
+                            onPress={() => void handleCopyOrShareTrackerReport('share')}
+                          />
+                        </View>
+
+                        {trackerShareFeedback ? (
+                          <Banner tone={trackerShareFeedback.tone}>
+                            <Body
+                              tone={
+                                trackerShareFeedback.tone === 'danger' ? 'danger' : 'normal'
+                              }
+                            >
+                              {trackerShareFeedback.text}
+                            </Body>
+                          </Banner>
+                        ) : null}
+                      </View>
+                    )}
+                  </View>
+                )}
+
+                {trackerWeek.cut ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('meetings.insights.trackers.cut')}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+
+          {/* 2. Org Tracked Terms (read for all members; add/remove strictly owner/admin) */}
+          <View
+            style={[
+              styles.card,
+              { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+            ]}
+          >
+            <SectionHeading>
+              {t('meetings.insights.trackers.termsHeading', {
+                count: String(trackedTerms.length),
+                max: String(TRACKER_TERMS_MAX),
+              })}
+            </SectionHeading>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('meetings.insights.trackers.termsHint')}
+            </Text>
+
+            {trackerListQuery.isPending ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <ActivityIndicator accessibilityLabel={t('meetings.insights.loading')} />
+                <Body tone="muted">{t('meetings.insights.loading')}</Body>
+              </View>
+            ) : trackerListQuery.isError ? (
+              <View style={{ gap: 8 }}>
+                <Banner tone="danger">
+                  <Body tone="danger">{t('meetings.insights.error')}</Body>
+                </Banner>
+                <SecondaryButton
+                  label={t('meetings.insights.retry')}
+                  onPress={() => void trackerListQuery.refetch()}
+                />
+              </View>
+            ) : trackedTerms.length === 0 ? (
+              <Body tone="muted">{t('meetings.insights.trackers.termsEmpty')}</Body>
+            ) : (
+              <View style={{ gap: 8 }}>
+                {trackedTerms.map((termItem) => (
+                  <View
+                    key={termItem.id}
+                    style={[
+                      styles.row,
+                      {
+                        minHeight: 48,
+                        borderWidth: 1,
+                        borderColor: palette.border,
+                        borderRadius: 10,
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                        backgroundColor: palette.background,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.body, { color: palette.text, flex: 1 }]}>
+                      {termItem.term}
+                    </Text>
+                    {canManageTrackers && !isReadOnly ? (
+                      <SecondaryButton
+                        label={t('meetings.insights.trackers.removeShort')}
+                        accessibilityLabel={t('meetings.insights.trackers.removeA11y', {
+                          term: termItem.term,
+                        })}
+                        busy={removingTermId === termItem.id}
+                        disabled={removingTermId !== null || addingTerm}
+                        onPress={() => void handleRemoveTerm(termItem.id, termItem.term)}
+                      />
+                    ) : null}
+                  </View>
+                ))}
+              </View>
+            )}
+
+            {canManageTrackers && !isReadOnly ? (
+              <View style={{ gap: 8 }}>
+                <TextInput
+                  accessibilityLabel={t('meetings.insights.trackers.addLabel')}
+                  value={newTerm}
+                  onChangeText={(val) => {
+                    setNewTerm(val);
+                    if (termFeedback) setTermFeedback(null);
+                  }}
+                  onSubmitEditing={() => void handleAddTerm()}
+                  maxLength={TRACKER_TERM_MAX_LENGTH}
+                  placeholder={t('meetings.insights.trackers.addPlaceholder')}
+                  placeholderTextColor={palette.muted}
+                  autoCorrect={false}
+                  returnKeyType="done"
+                  style={[
+                    styles.input,
+                    {
+                      borderColor: palette.border,
+                      color: palette.text,
+                      backgroundColor: palette.background,
+                    },
+                  ]}
+                />
+                <PrimaryButton
+                  label={t('meetings.insights.trackers.addButton')}
+                  busy={addingTerm}
+                  disabled={
+                    addingTerm ||
+                    removingTermId !== null ||
+                    newTerm.trim().length === 0 ||
+                    trackedTerms.length >= TRACKER_TERMS_MAX
+                  }
+                  onPress={() => void handleAddTerm()}
+                />
+              </View>
+            ) : null}
+
+            {termFeedback ? (
+              <Banner tone={termFeedback.tone}>
+                <Body tone={termFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                  {termFeedback.text}
+                </Body>
+              </Banner>
+            ) : null}
+          </View>
+
+          {/* 3. Personal Tracker Alert Switch (member's own opt-in) */}
+          <View
+            style={[
+              styles.card,
+              { borderColor: palette.border, backgroundColor: palette.surface, gap: 8 },
+            ]}
+          >
+            <SectionHeading>{t('meetings.insights.alert.heading')}</SectionHeading>
+            {trackerAlertQuery.isPending ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <ActivityIndicator accessibilityLabel={t('meetings.insights.loading')} />
+                <Body tone="muted">{t('meetings.insights.loading')}</Body>
+              </View>
+            ) : trackerAlertQuery.isError ? (
+              <View style={{ gap: 8 }}>
+                <Banner tone="danger">
+                  <Body tone="danger">{t('meetings.insights.alert.error')}</Body>
+                </Banner>
+                <SecondaryButton
+                  label={t('meetings.insights.retry')}
+                  onPress={() => void trackerAlertQuery.refetch()}
+                />
+              </View>
+            ) : trackerAlertQuery.data ? (
+              <View style={{ gap: 6 }}>
+                <CheckboxRow
+                  label={t('meetings.insights.alert.label')}
+                  checked={trackerAlertQuery.data.on}
+                  disabled={savingAlert || isReadOnly}
+                  onToggle={() => void handleToggleAlert()}
+                />
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('meetings.insights.alert.hint')}
+                </Text>
+              </View>
+            ) : null}
+
+            {alertFeedback ? (
+              <Banner tone={alertFeedback.tone}>
+                <Body tone={alertFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                  {alertFeedback.text}
+                </Body>
+              </Banner>
+            ) : null}
+          </View>
+
+          {/* 4. Owner/Admin Weekly Meeting Load & Series Trim Signals */}
+          {canViewLoad ? (
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+              ]}
+            >
+              <SectionHeading>{t('meetings.insights.load.heading')}</SectionHeading>
+              <Body tone="muted">{t('meetings.insights.load.desc')}</Body>
+
+              <View style={styles.row}>
+                <SecondaryButton
+                  label={t('meetings.insights.weekPrev')}
+                  accessibilityLabel={t('meetings.insights.weekPrevA11y')}
+                  disabled={loadWeeksBack >= LOAD_WEEKS_BACK_MAX}
+                  onPress={() => {
+                    setLoadShareFeedback(null);
+                    setLoadWeeksBack((prev) => clampLoadWeeksBack(prev + 1));
+                  }}
+                />
+                <Badge label={formatWeekOffsetLabel(loadWeeksBack)} tone="info" />
+                <SecondaryButton
+                  label={t('meetings.insights.weekNext')}
+                  accessibilityLabel={t('meetings.insights.weekNextA11y')}
+                  disabled={loadWeeksBack <= 0}
+                  onPress={() => {
+                    setLoadShareFeedback(null);
+                    setLoadWeeksBack((prev) => clampLoadWeeksBack(prev - 1));
+                  }}
+                />
+              </View>
+
+              {loadWeekQuery.isPending ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <ActivityIndicator accessibilityLabel={t('meetings.insights.loading')} />
+                  <Body tone="muted">{t('meetings.insights.loading')}</Body>
+                </View>
+              ) : loadWeekQuery.isError ? (
+                <View style={{ gap: 8 }}>
+                  <Banner tone="danger">
+                    <Body tone="danger">
+                      {loadWeekQuery.error.reason === 'auth' ||
+                      loadWeekQuery.error.reason === 'rate-limited' ||
+                      loadWeekQuery.error.reason === 'kernel-step-up'
+                        ? t(safeMeetingErrorKey(loadWeekQuery.error.reason))
+                        : t('meetings.insights.error')}
+                    </Body>
+                  </Banner>
+                  <SecondaryButton
+                    label={t('meetings.insights.retry')}
+                    onPress={() => void loadWeekQuery.refetch()}
+                  />
+                </View>
+              ) : loadWeek ? (
+                <View style={{ gap: 12 }}>
+                  <Text style={[styles.meta, { color: palette.muted }]}>{loadRangeText}</Text>
+                  <Text style={[styles.cardTitle, { color: palette.text }]}>
+                    {t('meetings.insights.load.totalSummary', {
+                      meetings: String(loadWeek.meetings),
+                      duration: formatLoadDuration(loadWeek.personMinutes, locale),
+                    })}
+                  </Text>
+
+                  {sortedLoadMembers.length === 0 ? (
+                    <Body tone="muted">{t('meetings.insights.load.noMembers')}</Body>
+                  ) : (
+                    <View style={{ gap: 8 }}>
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('meetings.insights.load.sortLabel')}
+                      </Text>
+                      <View style={styles.actionsRow}>
+                        <ChoiceChip
+                          label={t('meetings.insights.load.sortByMinutes')}
+                          selected={loadSortBy === 'minutes'}
+                          onPress={() => setLoadSortBy('minutes')}
+                        />
+                        <ChoiceChip
+                          label={t('meetings.insights.load.sortByMeetings')}
+                          selected={loadSortBy === 'meetings'}
+                          onPress={() => setLoadSortBy('meetings')}
+                        />
+                      </View>
+
+                      {sortedLoadMembers.map((member) => {
+                        const displayName = resolveLoadMemberDisplayName(
+                          member.userId,
+                          orgMembers,
+                          fallbackMemberName,
+                        );
+                        return (
+                          <View
+                            key={member.userId}
+                            style={[
+                              styles.row,
+                              {
+                                borderWidth: 1,
+                                borderColor: palette.border,
+                                borderRadius: 10,
+                                paddingHorizontal: 12,
+                                paddingVertical: 10,
+                                backgroundColor: palette.background,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.body, { color: palette.text, flex: 1 }]}>
+                              {displayName}
+                            </Text>
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {`${t('meetings.insights.load.memberCount', {
+                                count: String(member.meetings),
+                              })} · ${formatLoadDuration(member.minutes, locale)}`}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
+
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('meetings.insights.load.basis')}
+                  </Text>
+
+                  {/* Recurring series trim candidates */}
+                  <View style={{ gap: 8 }}>
+                    <SectionHeading>{t('meetings.insights.load.trimHeading')}</SectionHeading>
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('meetings.insights.load.trimHint', {
+                        weeks: String(LOAD_SERIES_WEEKS),
+                        min: String(LOAD_SERIES_MIN_MEETINGS),
+                      })}
+                    </Text>
+
+                    {loadWeek.series.length === 0 ? (
+                      <Body tone="muted">{t('meetings.insights.load.trimNone')}</Body>
+                    ) : (
+                      <View style={{ gap: 10 }}>
+                        {loadWeek.series.map((s) => (
+                          <View
+                            key={s.seriesId}
+                            style={[
+                              styles.card,
+                              {
+                                borderColor: palette.border,
+                                backgroundColor: palette.background,
+                                gap: 8,
+                              },
+                            ]}
+                          >
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={t('meetings.insights.load.trimOpenA11y', {
+                                title: s.title,
+                              })}
+                              onPress={() => onOpenMeeting(s.latestMeetingId)}
+                              style={{ minHeight: 48, justifyContent: 'center', gap: 4 }}
+                            >
+                              <Text
+                                style={[
+                                  styles.cardTitle,
+                                  { color: palette.primary, fontWeight: '600' },
+                                ]}
+                              >
+                                {s.title}
+                              </Text>
+                              <Badge
+                                label={t('meetings.insights.load.trimCount', {
+                                  count: String(s.meetings),
+                                  average: formatLoadDuration(s.averageMinutes, locale),
+                                })}
+                                tone="info"
+                              />
+                            </Pressable>
+                            {s.signals.map((sig) => (
+                              <Text
+                                key={`${s.seriesId}-${sig}`}
+                                style={[styles.meta, { color: palette.muted }]}
+                              >
+                                {`- ${formatLoadSeriesSignalText(s, sig, locale)}`}
+                              </Text>
+                            ))}
+                          </View>
+                        ))}
+                      </View>
+                    )}
+
+                    {loadWeek.seriesCut ? (
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('meetings.insights.load.trimCut')}
+                      </Text>
+                    ) : null}
+                    {loadWeek.readCut ? (
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('meetings.insights.load.readCut')}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  {loadWeek.meetings > 0 ||
+                  loadWeek.members.length > 0 ||
+                  loadWeek.series.length > 0 ? (
+                    <View style={{ gap: 8 }}>
+                      <View style={styles.actionsRow}>
+                        <SecondaryButton
+                          label={t('meetings.insights.load.copySummary')}
+                          busy={loadShareBusy}
+                          onPress={() => void handleCopyOrShareLoadSummary('copy')}
+                        />
+                        <SecondaryButton
+                          label={t('meetings.insights.load.shareSummary')}
+                          disabled={loadShareBusy}
+                          onPress={() => void handleCopyOrShareLoadSummary('share')}
+                        />
+                      </View>
+                      {loadShareFeedback ? (
+                        <Banner tone={loadShareFeedback.tone}>
+                          <Body
+                            tone={loadShareFeedback.tone === 'danger' ? 'danger' : 'normal'}
+                          >
+                            {loadShareFeedback.text}
+                          </Body>
+                        </Banner>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      )}
+    </ScrollView>
+  );
+}
