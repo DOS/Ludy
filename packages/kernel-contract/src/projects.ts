@@ -2746,18 +2746,6 @@ export const zProjectWorkloadRebalanceAssistInput = z.strictObject({
 });
 export type ProjectWorkloadRebalanceAssistInput = z.input<typeof zProjectWorkloadRebalanceAssistInput>;
 
-export const zProjectWorkloadRebalanceProposalImpact = z.object({
-  fromMemberLabel: z.string().nullable(),
-  toMemberLabel: z.string().nullable(),
-  fromWeekStart: zLocalDate.nullable(),
-  toWeekStart: zLocalDate.nullable(),
-  fromPctBefore: z.number().int().nonnegative().nullable(),
-  fromPctAfter: z.number().int().nonnegative().nullable(),
-  toPctBefore: z.number().int().nonnegative().nullable(),
-  toPctAfter: z.number().int().nonnegative().nullable(),
-});
-export type ProjectWorkloadRebalanceProposalImpact = z.infer<typeof zProjectWorkloadRebalanceProposalImpact>;
-
 export const zProjectWorkloadRebalanceProposal = z.object({
   proposalId: z.string(),
   taskId: zId,
@@ -2779,7 +2767,6 @@ export const zProjectWorkloadRebalanceProposal = z.object({
   source: z.enum(['ai', 'deterministic']).optional(),
   resolvesLeaveConflict: z.boolean().optional(),
   resolvesHolidayConflict: z.boolean().optional(),
-  impact: zProjectWorkloadRebalanceProposalImpact.optional(),
 });
 export type ProjectWorkloadRebalanceProposal = z.infer<typeof zProjectWorkloadRebalanceProposal>;
 
