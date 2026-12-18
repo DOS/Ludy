@@ -585,9 +585,10 @@ describe('mounted DOM & accessibility workbench tests (#9807)', () => {
     });
     expect(container.querySelectorAll('[data-testid="org-minutes-link-item"]')).toHaveLength(1);
 
-    // Non-composing Escape clears query and stops propagation so parent Settings Sheet stays open.
+    // Non-composing Escape clears query and stops propagation to document/body so parent Settings Sheet stays open.
     let parentEscapes = 0;
-    container.addEventListener('keydown', (ev: unknown) => {
+    const parentHost = container.parentNode;
+    parentHost?.addEventListener('keydown', (ev: unknown) => {
       if ((ev as { key?: string }).key === 'Escape') parentEscapes += 1;
     });
     await act(async () => {
@@ -676,12 +677,13 @@ describe('mounted DOM & accessibility workbench tests (#9807)', () => {
       clickNode(container.querySelector('[data-testid="minutes-version-filter-reset"]'));
     });
     expect(container.querySelector('[data-testid="minutes-version-progress"]')?.textContent).toContain('Filled 3/3 segments');
-    const summaryBefore = container.querySelector('[data-testid="minutes-version-segment-summary"]')?.querySelector('textarea')?.value;
+    const summaryTextarea = container.querySelector('[data-testid="minutes-version-segment-summary"]')?.querySelector('textarea');
+    expect(summaryTextarea?.value || summaryTextarea?.textContent).toBe('Agreed 1,250,000 VND.');
     await act(async () => {
       clickNode(container.querySelector('[data-testid="minutes-version-copy-orig-summary"]'));
       await flushMicrotasks();
     });
-    expect(container.querySelector('[data-testid="minutes-version-segment-summary"]')?.querySelector('textarea')?.value).toBe(summaryBefore);
+    expect(summaryTextarea?.value || summaryTextarea?.textContent).toBe('Agreed 1,250,000 VND.');
     expect(state.copiedTexts.at(-1)).toContain('1.250.000 VND');
     expect(container.querySelector('[data-testid="minutes-version-orig-copy-status"]')?.textContent).toContain('clipboard');
 

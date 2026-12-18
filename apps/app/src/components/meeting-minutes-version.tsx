@@ -432,7 +432,8 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
                             setOrigCopyNote(t('copiedOriginal', { n: String(index + 1) }));
                             return;
                           }
-                          void copyInsightsText(sanitizeShareCopyText(text) || text).then((ok) => {
+                          const clean = sanitizeShareCopyText(text);
+                          void copyInsightsText(clean).then((ok) => {
                             setOrigCopyNote(ok ? t('copiedOriginalClipboard', { n: String(index + 1) }) : t('copyVersionFailed'));
                           });
                         }}
