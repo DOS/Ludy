@@ -2330,7 +2330,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     const linkPdf = await ingestPdf(orgA.orgId, owner, 'wave34b-link-send');
     const linkDraft = await runtime.execute<{ envelopeId: string }>(
       'sign.envelope.create',
-      { title: 'Wave 34B Link Embed Envelope', fileId: linkPdf.fileId, routingMode: 'sequential' },
+      { title: 'Wave 34B Link Embed Envelope', sourceFileId: linkPdf.fileId, routingMode: 'sequential' },
       { actor: asUser(owner), orgId: orgA.orgId },
     );
     await workerRuntime.execute(
