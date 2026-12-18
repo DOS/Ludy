@@ -344,6 +344,7 @@ const CLOCK_SKEW_MS = 5 * 60_000;
 const MESSAGE_ID = /^<[^<>\s]{1,298}>$/;
 const NO_TEXT = '[Thư không có nội dung chữ]';
 const NO_TEXT_IMAGES = '[Thư không có chữ, chỉ có ảnh đính kèm]';
+const NO_TEXT_ATTACHMENTS = '[Thư không có chữ, chỉ có tệp đính kèm]';
 // A mail dated further ahead than this is dated now: a clock set wrong must not put a thread's newest message in the future.
 
 export type ConversationMail = { event: ConversationEvent; images: MailImage[] } | { ignored: 'automated' | 'own_address' | 'no_sender' };
@@ -369,7 +370,8 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
   const written = (email.text ?? '').trim();
   const files = readMailFiles(email.attachments, storeImages);
   const note = mailFilesNote(files.lines);
-  const body = written === '' ? (files.images.length > 0 ? NO_TEXT_IMAGES : NO_TEXT) : written;
+  const onlyImages = files.images.length > 0 && files.images.every((item) => item.mediaKind === 'image');
+  const body = written === '' ? (files.images.length > 0 ? (onlyImages ? NO_TEXT_IMAGES : NO_TEXT_ATTACHMENTS) : NO_TEXT) : written;
   const text = `${body.slice(0, CONVERSATION_BODY_MAX - note.length - 2)}${note === '' ? '' : `\n\n${note}`}`;
   const sent = email.sentAt ? Date.parse(email.sentAt) : Number.NaN;
   // The sender's clock is trusted a few minutes ahead at most; backdated mail keeps its date (the core dates the thread's activity itself).
@@ -379,6 +381,10 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
   const subject = (email.subject ?? '').replace(/[\u0000\r\n\t]+/g, ' ').trim().slice(0, EMAIL_SUBJECT_MAX);
   // oxlint-disable-next-line no-control-regex
   const name = (email.fromName ?? '').replace(/[\u0000\r\n\t]+/g, ' ').trim().slice(0, 200);
+  const mailAttachments = files.images.map((item) => ({
+    kind: item.mediaKind,
+    ...(item.fileName ? { fileName: item.fileName } : {}),
+  }));
   return {
     images: files.images,
     event: {
@@ -392,7 +398,13 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
       ...(subject ? { subject } : {}),
       ...(refs.length > 0 ? { refs } : {}),
       verified: senderVerified(email.authResults ?? [], authservId, sender.slice(sender.lastIndexOf('@') + 1)),
-      ...(files.images.length > 0 ? { mailImages: files.images.length, mailImageBytes: files.images.reduce((sum, i) => sum + i.bytes.byteLength, 0) } : {}),
+      ...(files.images.length > 0
+        ? {
+            mailImages: files.images.length,
+            mailImageBytes: files.images.reduce((sum, i) => sum + i.bytes.byteLength, 0),
+            mailAttachments,
+          }
+        : {}),
     },
   };
 }
@@ -579,7 +591,18 @@ async function storeMailImages(
     }
     await deps.runtime.execute(
       'kernel.conversation.attachment_record',
-      { outcome: 'stored', attachmentId: slot.attachmentId, sha256: image.sha256, sizeBytes: image.bytes.byteLength, contentType: image.contentType, generation, width: image.width, height: image.height },
+      {
+        outcome: 'stored',
+        attachmentId: slot.attachmentId,
+        mediaKind: image.mediaKind,
+        fileName: image.fileName,
+        sha256: image.sha256,
+        sizeBytes: image.bytes.byteLength,
+        contentType: image.contentType,
+        generation,
+        width: image.width,
+        height: image.height,
+      },
       options,
     );
   }

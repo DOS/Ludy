@@ -75,6 +75,9 @@ import {
   zEmailPreviewTicketInput,
   zMeetingTranscriptImport,
   DOCUMENT_REQUEST_TOKEN_PATTERN,
+  conversationAttachmentMaxBytes,
+  type ConversationAttachmentKind,
+  type ConversationAttachmentType,
 } from '@ludy/kernel-contract';
 import {
   BlobConflictError,
@@ -563,8 +566,8 @@ import type { TaxCodeLookup } from './tax-lookup.ts';
 import type { PortalSync } from './portal-sync.ts';
 import { createVideoStreamProbe, hasVideoTrack, imageSize, sniffVideo, videoDurationMs, type ImageSize } from './media-probe.ts';
 import { safeFilename, sniffType } from './sniff.ts';
-import { sniffConversationImage } from './conversation-media.ts';
-import { formatAttachmentContentDisposition } from './attachment-helpers.ts';
+import { matchesConversationAttachmentSignature, sniffConversationAttachment } from './conversation-media.ts';
+import { formatAttachmentContentDisposition, sanitizeAttachmentFilename } from './attachment-helpers.ts';
 import { handleNoteAttachmentDownload, handleNoteAttachmentUpload } from './note-attachments.ts';
 import {
   PROJECT_ATTACHMENT_CSP,
@@ -8518,33 +8521,229 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
-  // A customer's image of a conversation message (CV5c, #2357): the bytes of one stored image, to the member who may read its message. The
-  // authorization is the database's (kernel.conversation.attachment_get reads under the row policy of the thread, so a member limited to
-  // other channels, one without the direct-message permission, and an agent get the same 404 as an id that does not exist). Only an image is
-  // ever served: the type is read from the bytes again here (never the stored label alone), anything else is 404, and the answer can neither
-  // be rendered as a page nor run a script (nosniff, a CSP that allows nothing, sandbox, no store in any cache).
+  // A customer's attachment of a conversation message (CV5c #2357, #9833): serves one stored image, voice note, video,
+  // or PDF/OOXML document to the member who may read its thread (row policy + erased-party check in kernel.conversation.attachment_get).
+  // Byte signatures are re-checked on read (never trusting stored metadata alone), documents are always served as
+  // Content-Disposition: attachment (never inline), strict nosniff + sandbox CSP headers apply to every response,
+  // large blobs (> 2 MiB) stream via openVerified (#414), and Range requests serve 206/416 for audio/video playback.
+  const CONVERSATION_ATTACHMENT_STREAM_THRESHOLD = 2 * 1024 * 1024;
+  const CONVERSATION_ATTACHMENT_RANGE_WINDOW = 2 * 1024 * 1024;
+  const CONVERSATION_ATTACHMENT_HEAD_BYTES = 64;
+  const CONVERSATION_ATTACHMENT_EXT: Record<ConversationAttachmentType, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'audio/ogg': 'ogg',
+    'audio/mpeg': 'mp3',
+    'audio/mp4': 'm4a',
+    'audio/aac': 'aac',
+    'audio/wav': 'wav',
+    'audio/webm': 'webm',
+    'audio/amr': 'amr',
+    'video/mp4': 'mp4',
+    'video/webm': 'webm',
+    'video/quicktime': 'mov',
+    'video/3gpp': '3gp',
+    'application/pdf': 'pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  };
+  const conversationAttachmentDisposition = (
+    mediaKind: ConversationAttachmentKind,
+    contentType: ConversationAttachmentType,
+    fileName: string | null,
+    forceDownload: boolean,
+  ): string => {
+    const ext = CONVERSATION_ATTACHMENT_EXT[contentType];
+    if (!forceDownload && mediaKind === 'image' && !fileName) {
+      return `inline; filename="image.${ext}"`;
+    }
+    const base = fileName ? sanitizeAttachmentFilename(fileName, contentType) : `${mediaKind}.${ext}`;
+    const safeName = /\.[a-z0-9]{1,10}$/i.test(base) ? base : `${base}.${ext}`;
+    return formatAttachmentContentDisposition(safeName, forceDownload ? 'attachment' : 'inline');
+  };
+  const parseAttachmentRange = (header: string, totalSize: number): { start: number; end: number } | null => {
+    if (!header.startsWith('bytes=') || totalSize <= 0) return null;
+    const spec = header.slice(6).trim();
+    if (!spec || spec.includes(',')) return null;
+    if (spec.startsWith('-')) {
+      const suffixText = spec.slice(1);
+      if (!/^\d+$/.test(suffixText)) return null;
+      const suffix = Number(suffixText);
+      if (!Number.isSafeInteger(suffix) || suffix <= 0) return null;
+      return { start: Math.max(0, totalSize - suffix), end: totalSize - 1 };
+    }
+    const match = /^(\d+)-(\d*)$/.exec(spec);
+    if (!match) return null;
+    const start = Number(match[1]);
+    const rawEnd = match[2] ? Number(match[2]) : totalSize - 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(rawEnd) || start < 0 || start > rawEnd || start >= totalSize) {
+      return null;
+    }
+    return { start, end: Math.min(rawEnd, totalSize - 1) };
+  };
+
   app.get('/api/conversations/attachments/:id', async (c) => {
     try {
       const user = c.get('user');
       const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
-      const file = await runtime.query<{ contentType: string; sizeBytes: number; sha256: string; generation: string; storageKey: string }>(
+      const file = await runtime.query<{
+        id: string;
+        mediaKind: ConversationAttachmentKind;
+        contentType: ConversationAttachmentType;
+        fileName: string | null;
+        sizeBytes: number;
+        sha256: string;
+        generation: string;
+        storageKey: string;
+      }>(
         'kernel.conversation.attachment_get',
         { attachmentId: c.req.param('id') },
         { actor: actorOf(user), orgId },
       );
-      const bytes = await readVerified(store, { key: file.storageKey, generation: file.generation, sha256: file.sha256 }, file.sizeBytes);
-      const type = sniffConversationImage(bytes);
-      if (!type) throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy ảnh này');
-      return new Response(body(bytes), {
-        headers: {
-          'content-type': type,
-          'content-disposition': `inline; filename="image.${type === 'image/jpeg' ? 'jpg' : type.slice('image/'.length)}"`,
-          'content-security-policy': "default-src 'none'; sandbox",
-          'x-content-type-options': 'nosniff',
-          'cross-origin-resource-policy': 'same-site',
-          'cache-control': 'private, no-store',
-        },
-      });
+      const maxCap = conversationAttachmentMaxBytes(file.mediaKind);
+      if (!Number.isSafeInteger(file.sizeBytes) || file.sizeBytes <= 0 || file.sizeBytes > maxCap) {
+        throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+      }
+      const ref = { key: file.storageKey, generation: file.generation, sha256: file.sha256 };
+      const forceDownload = file.mediaKind === 'file' || c.req.query('download') === '1';
+      const baseHeaders: Record<string, string> = {
+        'content-type': file.contentType,
+        'content-disposition': conversationAttachmentDisposition(file.mediaKind, file.contentType, file.fileName, forceDownload),
+        'accept-ranges': 'bytes',
+        'content-security-policy': "default-src 'none'; sandbox",
+        'x-content-type-options': 'nosniff',
+        'cross-origin-resource-policy': 'same-site',
+        'cache-control': 'private, no-store',
+      };
+
+      const headLen = Math.min(CONVERSATION_ATTACHMENT_HEAD_BYTES, file.sizeBytes);
+      if (c.req.method === 'HEAD') {
+        if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD || !store.getRange) {
+          const bytes = await readVerified(store, ref, file.sizeBytes);
+          if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+            throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+          }
+        } else {
+          const head = await store.getRange(file.storageKey, 0, headLen - 1, file.generation, headLen);
+          if (!matchesConversationAttachmentSignature(head, file.contentType)) {
+            throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+          }
+        }
+        return new Response(null, { status: 200, headers: { ...baseHeaders, 'content-length': String(file.sizeBytes) } });
+      }
+
+      const rangeHeader = c.req.header('range');
+      if (rangeHeader) {
+        const parsed = parseAttachmentRange(rangeHeader, file.sizeBytes);
+        if (!parsed) {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              'content-range': `bytes */${file.sizeBytes}`,
+              'x-content-type-options': 'nosniff',
+              'cache-control': 'private, no-store',
+            },
+          });
+        }
+        const start = parsed.start;
+        const end = Math.min(parsed.end, start + CONVERSATION_ATTACHMENT_RANGE_WINDOW - 1);
+        const sliceLen = end - start + 1;
+        let slice: Uint8Array;
+        if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD || !store.getRange) {
+          const bytes = await readVerified(store, ref, file.sizeBytes);
+          if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+            throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+          }
+          slice = bytes.subarray(start, end + 1);
+        } else {
+          const releaseLarge = large.tryAcquire(user.userId);
+          if (!releaseLarge) throw busy(c);
+          try {
+            slice = await store.getRange(file.storageKey, start, end, file.generation, sliceLen);
+            const head =
+              start === 0 && slice.byteLength >= headLen
+                ? slice.subarray(0, headLen)
+                : await store.getRange(file.storageKey, 0, headLen - 1, file.generation, headLen);
+            if (!matchesConversationAttachmentSignature(head, file.contentType)) {
+              throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+            }
+          } finally {
+            releaseLarge();
+          }
+        }
+        return new Response(body(slice), {
+          status: 206,
+          headers: {
+            ...baseHeaders,
+            'content-range': `bytes ${start}-${start + slice.byteLength - 1}/${file.sizeBytes}`,
+            'content-length': String(slice.byteLength),
+          },
+        });
+      }
+
+      if (file.sizeBytes <= CONVERSATION_ATTACHMENT_STREAM_THRESHOLD) {
+        const bytes = await readVerified(store, ref, file.sizeBytes);
+        if (sniffConversationAttachment(bytes, file.mediaKind) !== file.contentType) {
+          throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+        }
+        return new Response(body(bytes), {
+          headers: { ...baseHeaders, 'content-length': String(bytes.byteLength) },
+        });
+      }
+
+      const releaseLarge = large.tryAcquire(user.userId);
+      if (!releaseLarge) throw busy(c);
+      let verified: Awaited<ReturnType<typeof openVerified>> | null = null;
+      let it: AsyncIterator<Uint8Array> | null = null;
+      try {
+        verified = await openVerified(store, ref, file.sizeBytes);
+        it = verified.chunks[Symbol.asyncIterator]();
+        const leading: Uint8Array[] = [];
+        let collected = 0;
+        while (collected < headLen) {
+          const next = await it.next();
+          if (next.done) break;
+          if (next.value.byteLength === 0) continue;
+          leading.push(next.value);
+          collected += next.value.byteLength;
+        }
+        const head = new Uint8Array(Math.min(collected, headLen));
+        let offset = 0;
+        for (const chunk of leading) {
+          const take = Math.min(chunk.byteLength, head.byteLength - offset);
+          if (take <= 0) break;
+          head.set(chunk.subarray(0, take), offset);
+          offset += take;
+        }
+        if (!matchesConversationAttachmentSignature(head, file.contentType)) {
+          throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+        }
+        const activeIt = it;
+        const activeVerified = verified;
+        async function* prefixedChunks(): AsyncGenerator<Uint8Array> {
+          for (const chunk of leading) yield chunk;
+          for (;;) {
+            const next = await activeIt.next();
+            if (next.done) break;
+            if (next.value.byteLength > 0) yield next.value;
+          }
+        }
+        const closeAll = async (): Promise<void> => {
+          await activeIt.return?.().catch(() => undefined);
+          await activeVerified.close();
+        };
+        return new Response(heldStream(prefixedChunks(), releaseLarge, closeAll), {
+          headers: { ...baseHeaders, 'content-length': String(activeVerified.size) },
+        });
+      } catch (error) {
+        await it?.return?.().catch(() => undefined);
+        await verified?.close().catch(() => undefined);
+        releaseLarge();
+        throw error;
+      }
     } catch (error) {
       return problem(c, error);
     }

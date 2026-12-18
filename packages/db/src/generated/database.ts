@@ -5792,6 +5792,11 @@ export interface KernelConversationAttachmentTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   stored_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   source_ref: string | null;
+  media_kind: Generated<string>;
+  file_name: string | null;
+  duration_seconds: number | null;
+  failure_code: string | null;
+  failed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.conversation_composing */

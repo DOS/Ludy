@@ -60,8 +60,12 @@ const IMAGE_URL_MAX = 2000;
 const CUSTOMER_ATTACHMENT_PLACEHOLDER = '[Khách gửi bình luận đính kèm]';
 const PAGE_ATTACHMENT_PLACEHOLDER = '[Trang đã gửi bình luận đính kèm]';
 const CUSTOMER_IMAGE_PLACEHOLDER = '[Khách gửi ảnh]';
+const CUSTOMER_AUDIO_PLACEHOLDER = '[Khách gửi tin nhắn thoại]';
+const CUSTOMER_VIDEO_PLACEHOLDER = '[Khách gửi video]';
+const CUSTOMER_FILE_PLACEHOLDER = '[Khách gửi tệp]';
 const DIRECT_CUSTOMER_ATTACHMENT_PLACEHOLDER = '[Khách gửi tin nhắn đính kèm]';
 const DIRECT_PAGE_ATTACHMENT_PLACEHOLDER = '[Trang đã gửi tin nhắn đính kèm]';
+const FILE_NAME_MAX = 255;
 
 export interface MetaSignatureInput {
   // The raw request bytes, before any UTF-8 or JSON decoding (Meta escapes non-ASCII characters as \uXXXX before signing).
@@ -163,7 +167,7 @@ interface WebhookChange {
 
 interface MessagingAttachment {
   type?: unknown;
-  payload?: { url?: unknown } | null;
+  payload?: { url?: unknown; name?: unknown } | null;
 }
 
 interface MessagingReferral {
@@ -218,16 +222,35 @@ function isImageUrl(url: unknown): url is string {
   }
 }
 
-function imagesOf(value: unknown): Array<{ kind: 'image'; url: string }> {
+const MESSAGING_ATTACHMENT_KINDS = new Set(['image', 'audio', 'video', 'file']);
+
+function fileNameFromMetaAttachment(payload: { url?: unknown; name?: unknown } | null | undefined, kind: 'image' | 'audio' | 'video' | 'file'): string | undefined {
+  if (kind === 'image') return undefined;
+  const rawName = typeof payload?.name === 'string' ? clean(payload.name).replaceAll(/[\r\n\t/\\]/g, ' ').trim().slice(0, FILE_NAME_MAX) : '';
+  if (rawName !== '') return rawName;
+  if (kind === 'file' && typeof payload?.url === 'string') {
+    try {
+      const segment = decodeURIComponent(new URL(payload.url).pathname.split('/').pop() ?? '').replaceAll(/[\r\n\t/\\]/g, ' ').trim();
+      if (segment !== '' && segment.includes('.')) return segment.slice(0, FILE_NAME_MAX);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function messagingAttachmentsOf(value: unknown): Array<{ kind: 'image' | 'audio' | 'video' | 'file'; url: string; fileName?: string }> {
   if (!Array.isArray(value)) return [];
-  const out: Array<{ kind: 'image'; url: string }> = [];
+  const out: Array<{ kind: 'image' | 'audio' | 'video' | 'file'; url: string; fileName?: string }> = [];
   for (const item of value) {
     if (out.length >= IMAGES_MAX) break;
     const a = item as MessagingAttachment | null;
     if (!a || typeof a !== 'object') continue;
     const url = a.payload?.url;
-    if (a.type !== 'image' || !isImageUrl(url)) continue;
-    out.push({ kind: 'image', url });
+    if (typeof a.type !== 'string' || !MESSAGING_ATTACHMENT_KINDS.has(a.type) || !isImageUrl(url)) continue;
+    const kind = a.type as 'image' | 'audio' | 'video' | 'file';
+    const fileName = fileNameFromMetaAttachment(a.payload, kind);
+    out.push({ kind, url, ...(fileName ? { fileName } : {}) });
   }
   return out;
 }
@@ -319,14 +342,22 @@ function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingI
     };
   }
   const rawText = typeof msg.text === 'string' ? clean(msg.text).slice(0, TEXT_MAX) : '';
-  const images = !isEcho ? imagesOf(msg.attachments) : [];
+  const attachments = !isEcho ? messagingAttachmentsOf(msg.attachments) : [];
   const hasAttachments = (Array.isArray(msg.attachments) && msg.attachments.length > 0) || msg.is_unsupported === true;
   if (rawText === '' && !hasAttachments) return null;
+  const firstKind = attachments[0]?.kind;
+  const singleKind = firstKind && attachments.every((a) => a.kind === firstKind) ? firstKind : null;
   const placeholder = isEcho
     ? DIRECT_PAGE_ATTACHMENT_PLACEHOLDER
-    : images.length > 0
+    : singleKind === 'image'
       ? CUSTOMER_IMAGE_PLACEHOLDER
-      : DIRECT_CUSTOMER_ATTACHMENT_PLACEHOLDER;
+      : singleKind === 'audio'
+        ? CUSTOMER_AUDIO_PLACEHOLDER
+        : singleKind === 'video'
+          ? CUSTOMER_VIDEO_PLACEHOLDER
+          : singleKind === 'file'
+            ? CUSTOMER_FILE_PLACEHOLDER
+            : DIRECT_CUSTOMER_ATTACHMENT_PLACEHOLDER;
   const referralAdId = !isEcho ? referralAdIdOf(item, msg) : undefined;
   const fromBot = !isEcho && (item.sender?.is_bot === true || (msg.app_id !== undefined && msg.app_id !== null));
   return {
@@ -337,7 +368,7 @@ function eventFromMessaging(pageId: string, entryTime: unknown, item: MessagingI
     contact: { id: customerId },
     text: rawText !== '' ? rawText : placeholder,
     at,
-    ...(images.length > 0 ? { attachments: images } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
     ...(referralAdId ? { referralAdId } : {}),
     ...(fromBot ? { fromBot: true } : {}),
   };

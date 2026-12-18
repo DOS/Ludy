@@ -1678,9 +1678,31 @@ export type ConversationMessageTable = Refine<
     reply_assist_mode: ColumnType<(typeof REPLY_ASSIST_MODES)[number] | null, (typeof REPLY_ASSIST_MODES)[number] | null, G.NotGranted>;
   }
 >;
-// A customer's image of a message (#2357): pending while only the platform's address is known, stored once its bytes are.
-export const ATTACHMENT_STATES = ['pending', 'stored'] as const;
-export const ATTACHMENT_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const;
+// A customer's media attachment of a message (#2357, #9833): pending while only the platform's address/ref is known,
+// stored once its bytes are verified and written, or failed when permanently refused (oversize or unsupported type).
+export const ATTACHMENT_MEDIA_KINDS = ['image', 'audio', 'video', 'file'] as const;
+export const ATTACHMENT_STATES = ['pending', 'stored', 'failed'] as const;
+export const ATTACHMENT_CONTENT_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/aac',
+  'audio/wav',
+  'audio/webm',
+  'audio/amr',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/3gpp',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+] as const;
 // Vy's reply draft of a thread (#2310): asked for (requested), written (live), then used, discarded or made stale by a newer customer message.
 export const DRAFT_STATES = ['requested', 'live', 'used', 'discarded', 'stale'] as const;
 export const DRAFT_SOURCES = ['auto', 'asked'] as const;
@@ -1716,7 +1738,12 @@ export type MemberVyResultTable = Refine<G.KernelMemberVyResultTable, { status: 
 export type MemberAvailabilityTable = Refine<G.KernelMemberAvailabilityTable, { status: Generated<(typeof MEMBER_AVAILABILITY_STATUSES)[number]> }>;
 export type ConversationAttachmentTable = Refine<
   G.KernelConversationAttachmentTable,
-  { kind: (typeof CONVERSATION_KINDS)[number]; state: Generated<(typeof ATTACHMENT_STATES)[number]>; content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null }
+  {
+    kind: (typeof CONVERSATION_KINDS)[number];
+    media_kind: Generated<(typeof ATTACHMENT_MEDIA_KINDS)[number]>;
+    state: Generated<(typeof ATTACHMENT_STATES)[number]>;
+    content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null;
+  }
 >;
 // Bookings of the public booking page (#1318, #8185): requested, then confirmed or refused by the worker; ended confirmed bookings may be marked no_show.
 export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;

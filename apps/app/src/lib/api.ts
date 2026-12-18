@@ -161,11 +161,18 @@ export async function fetchFile(fileId: string): Promise<Blob> {
   return (await apiFetch(`/api/files/${fileId}`)).blob();
 }
 
-// A customer's image of a conversation message (#2357): the kernel streams it after the same authorization as the thread (a member who may
-// not read the thread gets a 404), and it is shown as an image only, from an object URL, never as a page.
-export async function fetchConversationImage(attachmentId: string): Promise<Blob> {
-  return (await apiFetch(`/api/conversations/attachments/${attachmentId}`)).blob();
+// A customer's attachment of a conversation message (#2357, #9833): the kernel streams it after the same authorization as the
+// thread (a member who may not read the thread gets a 404). Documents always download as attachments; images/audio/video are
+// shown from object URLs with strict sandbox CSP and never rendered as HTML.
+export async function fetchConversationImage(
+  attachmentId: string,
+  options: { download?: boolean } = {},
+): Promise<Blob> {
+  const query = options.download ? '?download=1' : '';
+  return (await apiFetch(`/api/conversations/attachments/${encodeURIComponent(attachmentId)}${query}`)).blob();
 }
+
+export const fetchConversationAttachment = fetchConversationImage;
 
 export async function uploadNoteAttachment(
   noteId: string,

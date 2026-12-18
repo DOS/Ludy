@@ -476,9 +476,58 @@ describe('FacebookPageConversations adapter (#2307)', () => {
         messageId: 'm_sticker_1',
         direction: 'in',
         contact: { id: 'psid-customer-1' },
-        text: '[Khách gửi tin nhắn đính kèm]',
+        text: '[Khách gửi tin nhắn thoại]',
+        attachments: [{ kind: 'audio', url: 'https://lookaside.fbsbx.com/audio.mp3' }],
         at: new Date(1762000404 * 1000).toISOString(),
       },
+    ]);
+  });
+
+  it('parses Messenger audio, video and file attachments (#9833)', () => {
+    const now = 1762000500 * 1000;
+    const payload = {
+      object: 'page',
+      entry: [
+        {
+          id: PAGE_ID,
+          time: 1762000400 * 1000,
+          messaging: [
+            {
+              sender: { id: 'psid-customer-1' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000410 * 1000,
+              message: {
+                mid: 'm_file_1',
+                attachments: [{ type: 'file', payload: { url: 'https://lookaside.fbsbx.com/files/bao-gia.pdf', name: 'bao-gia.pdf' } }],
+              },
+            },
+            {
+              sender: { id: 'psid-customer-1' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000411 * 1000,
+              message: {
+                mid: 'm_video_1',
+                attachments: [{ type: 'video', payload: { url: 'https://video.xx.fbcdn.net/clip.mp4' } }],
+              },
+            },
+            {
+              sender: { id: 'psid-customer-1' },
+              recipient: { id: PAGE_ID },
+              timestamp: 1762000412 * 1000,
+              message: {
+                mid: 'm_fallback_1',
+                attachments: [{ type: 'location', payload: { url: 'https://lookaside.fbsbx.com/loc' } }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const [notice] = parseFacebookNotices(new TextEncoder().encode(JSON.stringify(payload)), now);
+    expect(notice?.events.map((e) => [e.messageId, e.text, e.attachments])).toEqual([
+      ['m_file_1', '[Khách gửi tệp]', [{ kind: 'file', url: 'https://lookaside.fbsbx.com/files/bao-gia.pdf', fileName: 'bao-gia.pdf' }]],
+      ['m_video_1', '[Khách gửi video]', [{ kind: 'video', url: 'https://video.xx.fbcdn.net/clip.mp4' }]],
+      ['m_fallback_1', '[Khách gửi tin nhắn đính kèm]', undefined],
     ]);
   });
 

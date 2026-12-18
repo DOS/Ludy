@@ -176,9 +176,12 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       .setExpirationTime('15m')
       .sign(new TextEncoder().encode(SECRET));
   const emailOf = async (userId: string) => ((await rows<{ email: string; subject: string }>('SELECT email, subject FROM ludy_kernel.user_account WHERE id = $1', [userId]))[0] as { email: string; subject: string });
-  async function bytesRoute(o: Org, user: string | null, attachmentId: string) {
+  async function bytesRoute(o: Org, user: string | null, attachmentId: string, options: { method?: 'GET' | 'HEAD'; range?: string; download?: boolean } = {}) {
     const who = user ? await emailOf(user) : null;
-    const response = await app.request(`/api/conversations/attachments/${attachmentId}`, { headers: who ? { authorization: `Bearer ${await token(o, who)}`, 'x-ludy-org': o.slug } : {} });
+    const headers: Record<string, string> = who ? { authorization: `Bearer ${await token(o, who)}`, 'x-ludy-org': o.slug } : {};
+    if (options.range) headers.range = options.range;
+    const query = options.download ? '?download=1' : '';
+    const response = await app.request(`/api/conversations/attachments/${attachmentId}${query}`, { method: options.method ?? 'GET', headers });
     return { status: response.status, headers: response.headers, bytes: Buffer.from(await response.arrayBuffer()) };
   }
 
@@ -277,7 +280,9 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       expect(row?.stored_at).toBeTruthy();
       // The message lists it, as the detail read shows it.
       const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, 'ok') }, { actor: asUser(o.owner), orgId: o.orgId });
-      expect(detail.messages[0]?.attachments).toEqual([{ id: attachmentId, contentType: 'image/png', width: 2, height: 3 }]);
+      expect(detail.messages[0]?.attachments).toEqual([
+        { id: attachmentId, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: bytes.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null },
+      ]);
       expect(detail.messages[0]?.body).toBe('[Khách gửi ảnh]');
       // A stored image never changes.
       await expect(rows('UPDATE ludy_kernel.conversation_attachment SET width = 9 WHERE org_id = $1 AND id = $2', [o.orgId, attachmentId])).rejects.toMatchObject({ code: '42501' });
@@ -301,7 +306,16 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
         await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [url(`/${name}`), o.orgId, (pending as { id: string }).id]);
         expect(await fetchOne(o, (pending as { id: string }).id, hosts), name).toBe(expected);
       }
-      expect(await attachments(o)).toEqual([]);
+      // Host/404 failures are deleted; unsupported-type (HTML, SVG) and oversize keep a failed refusal row with cleared URL and zero blobs.
+      const remaining = await rows<{ state: string; failure_code: string | null; source_url: string | null }>(
+        'SELECT state, failure_code, source_url FROM ludy_kernel.conversation_attachment WHERE org_id = $1 ORDER BY created_at, id',
+        [o.orgId],
+      );
+      expect(remaining).toEqual([
+        { state: 'failed', failure_code: 'UNSUPPORTED_TYPE', source_url: null },
+        { state: 'failed', failure_code: 'UNSUPPORTED_TYPE', source_url: null },
+        { state: 'failed', failure_code: 'TOO_LARGE', source_url: null },
+      ]);
       expect(blobsOf(o)).toEqual([]);
       const bodies = await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1', [o.orgId]);
       expect(bodies.map((b) => b.body)).toEqual(Array(cases.length).fill('[Khách gửi ảnh]'));
@@ -686,11 +700,15 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
 
       const detail1 = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, '900800700600500_701') }, { actor: asUser(o.owner), orgId: o.orgId });
       expect(detail1.messages[0]?.body).toBe('[Khách gửi ảnh]');
-      expect(detail1.messages[0]?.attachments).toEqual([{ id: first.id, contentType: 'image/png', width: 2, height: 3 }]);
+      expect(detail1.messages[0]?.attachments).toEqual([
+        { id: first.id, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: bytes1.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null },
+      ]);
 
       const detail2 = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, '900800700600500_702') }, { actor: asUser(o.owner), orgId: o.orgId });
       expect(detail2.messages[0]?.body).toBe('Mình gửi ảnh mẫu này nhé');
-      expect(detail2.messages[0]?.attachments).toEqual([{ id: second.id, contentType: 'image/png', width: 2, height: 3 }]);
+      expect(detail2.messages[0]?.attachments).toEqual([
+        { id: second.id, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: bytes2.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null },
+      ]);
 
       // Zero rows in ludy_kernel.file and zero source URL leaks in audit_event / outbox_event.
       expect(Number((await rows<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.file WHERE org_id = $1', [o.orgId]))[0]?.n)).toBe(0);
@@ -741,7 +759,9 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [hostUrl('scontent.cdninstagram.com', '/ig-comment-ok.png'), ig.orgId, igPending!.id]);
       expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: ig.orgId, connectionId: ig.connectionId, action: 'attachment', attachmentId: igPending!.id })).toBe('stored');
       const igDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(ig, '17900000000000801') }, { actor: asUser(ig.owner), orgId: ig.orgId });
-      expect(igDetail.messages[0]?.attachments).toEqual([{ id: igPending!.id, contentType: 'image/png', width: 2, height: 3 }]);
+      expect(igDetail.messages[0]?.attachments).toEqual([
+        { id: igPending!.id, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: igBytes.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null },
+      ]);
 
       // Disallowed hosts (including cdninstagram.com on facebook_page), redirect to disallowed host, SSRF to loopback, and SVG are all dropped.
       answers.set('/blocked-evil.png', { type: 'image/png', body: png() });
@@ -804,7 +824,11 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       for (const unreached of ['/blocked-evil.png', '/blocked-spoof.png', '/blocked-ig-on-fb.png', '/ssrf-loopback.png', '/redir-target.png']) {
         expect(mediaHits.has(unreached), unreached).toBe(false);
       }
-      expect(await attachments(fb)).toEqual([]);
+      const remainingFb = await rows<{ state: string; failure_code: string | null; source_url: string | null }>(
+        'SELECT state, failure_code, source_url FROM ludy_kernel.conversation_attachment WHERE org_id = $1 ORDER BY created_at, id',
+        [fb.orgId],
+      );
+      expect(remainingFb).toEqual([{ state: 'failed', failure_code: 'UNSUPPORTED_TYPE', source_url: null }]);
       expect(blobsOf(fb)).toEqual([]);
       const bodies = await rows<{ body: string }>('SELECT body FROM ludy_kernel.conversation_message WHERE org_id = $1', [fb.orgId]);
       expect(bodies.map((b) => b.body)).toEqual(Array(badCases.length).fill('[Khách gửi ảnh]'));
@@ -1000,6 +1024,126 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       expect(await attachments(ig)).toEqual([]);
       await sweepConversationBlobs({ workerDb, store, force: true });
       expect(blobsOf(ig)).toEqual([]);
+    });
+  });
+
+  describe('multi-kind customer attachments: voice notes, files, videos, Range serving, and PDPL (#9833)', () => {
+    const OGG_BYTES = Buffer.concat([Buffer.from('OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00', 'latin1'), Buffer.alloc(48, 0x41)]);
+    const PDF_BYTES = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'latin1');
+    const MP4_BYTES = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00, 0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31]),
+      Buffer.alloc(64, 0x22),
+    ]);
+
+    it('stores voice notes, PDFs and videos, serves PDFs as attachment only, and supports HEAD and HTTP Range 206/416', async () => {
+      const o = await org();
+      answers.set('/voice.ogg', { type: 'application/octet-stream', body: OGG_BYTES });
+      answers.set('/quote.pdf', { type: 'text/html', body: PDF_BYTES });
+      answers.set('/clip.mp4', { type: 'video/mp4', body: MP4_BYTES });
+
+      await ingest(o, [
+        imageEvent('media-thread', [], {
+          text: '[Khách gửi tin nhắn thoại]',
+          attachments: [
+            { kind: 'audio', url: 'https://cdn.zdn.vn/voice.ogg', fileName: 'thoai-khach.ogg', durationSeconds: 18 },
+            { kind: 'file', url: 'https://cdn.zdn.vn/quote.pdf', fileName: 'bao-gia-don-hang.pdf' },
+            { kind: 'video', url: 'https://cdn.zdn.vn/clip.mp4', fileName: 'quay-hang.mp4', durationSeconds: 9 },
+          ],
+        }),
+      ]);
+
+      const pending = await attachments(o);
+      expect(pending).toHaveLength(3);
+      const paths = ['/voice.ogg', '/quote.pdf', '/clip.mp4'];
+      for (const [i, row] of pending.entries()) {
+        await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [url(paths[i]!), o.orgId, row.id]);
+        expect(await fetchOne(o, row.id)).toBe('stored');
+      }
+
+      const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, 'media-thread') }, { actor: asUser(o.owner), orgId: o.orgId });
+      expect(detail.messages[0]?.attachments).toEqual([
+        { id: pending[0]!.id, mediaKind: 'audio', state: 'stored', contentType: 'audio/ogg', fileName: 'thoai-khach.ogg', sizeBytes: OGG_BYTES.byteLength, width: null, height: null, durationSeconds: 18, failureCode: null },
+        { id: pending[1]!.id, mediaKind: 'file', state: 'stored', contentType: 'application/pdf', fileName: 'bao-gia-don-hang.pdf', sizeBytes: PDF_BYTES.byteLength, width: null, height: null, durationSeconds: null, failureCode: null },
+        { id: pending[2]!.id, mediaKind: 'video', state: 'stored', contentType: 'video/mp4', fileName: 'quay-hang.mp4', sizeBytes: MP4_BYTES.byteLength, width: null, height: null, durationSeconds: 9, failureCode: null },
+      ]);
+
+      // PDF is always served as Content-Disposition: attachment (never inline), with nosniff + sandbox CSP.
+      const pdfRes = await bytesRoute(o, o.owner, pending[1]!.id);
+      expect(pdfRes.status).toBe(200);
+      expect(pdfRes.headers.get('content-type')).toBe('application/pdf');
+      expect(pdfRes.headers.get('content-disposition')).toMatch(/^attachment;/);
+      expect(pdfRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(pdfRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+      expect(pdfRes.headers.get('accept-ranges')).toBe('bytes');
+      expect(pdfRes.bytes.equals(PDF_BYTES)).toBe(true);
+
+      // Audio supports HEAD, valid Range (206), and unsatisfiable Range (416), plus ?download=1 forcing attachment.
+      const headRes = await bytesRoute(o, o.owner, pending[0]!.id, { method: 'HEAD' });
+      expect(headRes.status).toBe(200);
+      expect(headRes.headers.get('content-length')).toBe(String(OGG_BYTES.byteLength));
+      expect(headRes.bytes.byteLength).toBe(0);
+
+      const rangeRes = await bytesRoute(o, o.owner, pending[0]!.id, { range: 'bytes=0-15' });
+      expect(rangeRes.status).toBe(206);
+      expect(rangeRes.headers.get('content-range')).toBe(`bytes 0-15/${OGG_BYTES.byteLength}`);
+      expect(rangeRes.headers.get('content-length')).toBe('16');
+      expect(rangeRes.bytes.equals(OGG_BYTES.subarray(0, 16))).toBe(true);
+
+      const badRange = await bytesRoute(o, o.owner, pending[0]!.id, { range: 'bytes=99999-' });
+      expect(badRange.status).toBe(416);
+      expect(badRange.headers.get('content-range')).toBe(`bytes */${OGG_BYTES.byteLength}`);
+
+      const dlAudio = await bytesRoute(o, o.owner, pending[0]!.id, { download: true });
+      expect(dlAudio.status).toBe(200);
+      expect(dlAudio.headers.get('content-disposition')).toMatch(/^attachment;/);
+    });
+
+    it('finds attachments in PDPL without duplicates, erases them with the person, and refuses reads once a linked party is erased', async () => {
+      const o = await org();
+      answers.set('/pdpl-file.pdf', { type: 'application/pdf', body: PDF_BYTES });
+      await ingest(o, [
+        imageEvent('pdpl-thread', [], {
+          text: 'Gửi hợp đồng',
+          attachments: [{ kind: 'file', url: 'https://cdn.zdn.vn/pdpl-file.pdf', fileName: 'hop-dong-lan-nguyen-0912345678.pdf' }],
+        }),
+      ]);
+      const [att] = await attachments(o);
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [url('/pdpl-file.pdf'), o.orgId, att!.id]);
+      expect(await fetchOne(o, att!.id)).toBe('stored');
+
+      // Link the thread to a person party matching the same phone number so both file_name and linked-person paths hit the same row.
+      const partyId = randomUUID();
+      await rows("INSERT INTO ludy_kernel.party (org_id, id, kind, name, phone, phone_normalized, created_by) VALUES ($1, $2, 'person', 'Lan Nguyen', '0912345678', '+84912345678', $3)", [o.orgId, partyId, o.owner]);
+      const conversationId = await threadOf(o, 'pdpl-thread');
+      await rows('UPDATE ludy_kernel.conversation SET party_id = $1 WHERE org_id = $2 AND id = $3', [partyId, o.orgId, conversationId]);
+
+      const found = await rt.execute<{ matches: Array<{ column: string; id: string; row: Record<string, unknown> }> }>(
+        'kernel.personal_data.find',
+        { value: '0912345678' },
+        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+      const attMatches = found.matches.filter((m) => m.column.startsWith('ludy_kernel.conversation_attachment.'));
+      expect(attMatches).toHaveLength(1);
+      expect(attMatches[0]?.id).toBe(att!.id);
+      expect(JSON.stringify(attMatches[0]?.row)).not.toContain('storage_key');
+      expect(JSON.stringify(attMatches[0]?.row)).not.toContain('source_url');
+
+      // Erased-party refusal: marking the linked party erased immediately hides attachments on thread get and returns 404 on bytes route.
+      await rows('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, partyId]);
+      const hiddenDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId }, { actor: asUser(o.owner), orgId: o.orgId });
+      expect(hiddenDetail.messages[0]?.attachments).toEqual([]);
+      expect((await bytesRoute(o, o.owner, att!.id)).status).toBe(404);
+
+      // Reset erased_at so kernel.personal_data.erase runs end-to-end and deletes the attachment row + dooms its blob.
+      await rows('UPDATE ludy_kernel.party SET erased_at = NULL WHERE org_id = $1 AND id = $2', [o.orgId, partyId]);
+      await rt.execute(
+        'kernel.personal_data.erase',
+        { value: '0912345678' },
+        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+      expect(await attachments(o)).toEqual([]);
+      const doomedKeys = (await doomed()).map((d) => d.storage_key);
+      expect(doomedKeys).toContain(att!.storage_key);
     });
   });
 });
