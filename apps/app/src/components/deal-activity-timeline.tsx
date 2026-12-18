@@ -3,7 +3,7 @@
 // Works 100% deterministically with AI off; never invokes AI models or renders coworker chat triggers.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   CRM_ACTIVITY_ATTENDEES_MAX,
@@ -740,29 +740,40 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
     enabled: props.mode === 'party',
   });
 
-  useEffect(() => {
+  const resetDealPaging = useCallback(() => {
     dealLoadGenRef.current += 1;
     setExtraDealPages([]);
     setDealCursor(null);
     setDealPaged(false);
     setLoadingMoreDeal(false);
     setLoadMoreDealError(null);
-  }, [props.mode, props.partyId, dealId, filter, dealTimelineQuery.dataUpdatedAt]);
+  }, []);
 
-  useEffect(() => {
+  const resetPartyPaging = useCallback(() => {
     partyLoadGenRef.current += 1;
     setExtraPartyPages([]);
     setPartyCursor(null);
     setPartyPaged(false);
     setLoadingMoreParty(false);
     setLoadMorePartyError(null);
-  }, [props.mode, props.partyId, partyKind, partyActivityQuery.dataUpdatedAt]);
+  }, []);
+
+  // Reset appended pages only when query identity changes, not on background refetches (#9642).
+  useEffect(() => {
+    resetDealPaging();
+  }, [props.mode, props.partyId, dealId, filter, resetDealPaging]);
+
+  useEffect(() => {
+    resetPartyPaging();
+  }, [props.mode, props.partyId, partyKind, resetPartyPaging]);
 
   const deleteMutation = useMutation({
     mutationFn: (activityId: string) => client.crm.activities.delete({ activityId }),
     onSuccess: () => {
       setConfirmDeleteId(null);
       setDeleteError(null);
+      resetDealPaging();
+      resetPartyPaging();
       invalidateActivityQueries();
     },
     onError: (err) => setDeleteError(errorMessage(err)),
@@ -781,7 +792,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
   const loadMoreDealTimeline = async () => {
     if (props.mode !== 'deal' || loadingMoreDeal) return;
     const firstPage = dealTimelineQuery.data as CrmDealTimeline | undefined;
-    const cursor = dealCursor ?? firstPage?.nextCursor ?? null;
+    const cursor = dealPaged ? dealCursor : (firstPage?.nextCursor ?? null);
     if (!cursor) return;
     const gen = ++dealLoadGenRef.current;
     setLoadingMoreDeal(true);
@@ -807,7 +818,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
   const loadMorePartyActivities = async () => {
     if (props.mode !== 'party' || loadingMoreParty) return;
     const firstPage = partyActivityQuery.data as CrmPartyActivityPage | undefined;
-    const cursor = partyCursor ?? firstPage?.nextCursor ?? null;
+    const cursor = partyPaged ? partyCursor : (firstPage?.nextCursor ?? null);
     if (!cursor) return;
     const gen = ++partyLoadGenRef.current;
     setLoadingMoreParty(true);
@@ -870,6 +881,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
             onDone={() => {
               setComposer(null);
               setEditingLinkedTaskId(null);
+              resetDealPaging();
             }}
             onCancel={() => {
               setComposer(null);
@@ -932,6 +944,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
                 className={PHONE_TARGET}
                 disabled={loadingMoreDeal}
                 onClick={() => void loadMoreDealTimeline()}
+                data-testid="deal-timeline-load-more"
               >
                 {t('loadMore')}
               </Button>
@@ -980,6 +993,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
           onDone={() => {
             setComposer(null);
             setEditingLinkedTaskId(null);
+            resetPartyPaging();
           }}
           onCancel={() => {
             setComposer(null);

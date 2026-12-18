@@ -231,12 +231,18 @@ function SalesTargetForm({
 function OrgTargetSummary({
   row,
   canManage,
-  onDelete,
+  confirmDeleteId,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
   deleting,
 }: {
   row: SalesTargetAttainmentRow;
   canManage: boolean;
-  onDelete: (targetId: string) => void;
+  confirmDeleteId: string | null;
+  onRequestDelete: (targetId: string) => void;
+  onConfirmDelete: (targetId: string) => void;
+  onCancelDelete: () => void;
   deleting: boolean;
 }) {
   const t = useTranslations('reports.sales.targets');
@@ -283,19 +289,48 @@ function OrgTargetSummary({
               <Badge variant={attainmentBadgeVariant(row.attainmentPct)} data-testid="sales-target-org-badge">
                 {row.attainmentPct !== null ? t('attainmentPct', { pct: row.attainmentPct }) : t('dash')}
               </Badge>
-              {canManage && row.targetId !== null && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className={PHONE_TARGET}
-                  disabled={deleting}
-                  onClick={() => onDelete(row.targetId!)}
-                  data-testid="sales-target-org-delete"
-                >
-                  {t('remove')}
-                </Button>
-              )}
+              {canManage &&
+                row.targetId !== null &&
+                (confirmDeleteId === row.targetId ? (
+                  <div className="inline-flex flex-wrap items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      className={PHONE_TARGET}
+                      aria-label={t('confirmRemoveOrgAria')}
+                      disabled={deleting}
+                      onClick={() => onConfirmDelete(row.targetId!)}
+                      data-testid="sales-target-org-confirm-delete"
+                    >
+                      {t('confirmRemove')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className={PHONE_TARGET}
+                      disabled={deleting}
+                      onClick={onCancelDelete}
+                      data-testid="sales-target-org-cancel-delete"
+                    >
+                      {t('cancel')}
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className={PHONE_TARGET}
+                    aria-label={t('removeOrgAria')}
+                    disabled={deleting}
+                    onClick={() => onRequestDelete(row.targetId!)}
+                    data-testid="sales-target-org-delete"
+                  >
+                    {t('remove')}
+                  </Button>
+                ))}
             </div>
           </div>
           <div
@@ -320,6 +355,7 @@ export function SalesTargetCard() {
   const [periodKind, setPeriodKind] = useState<SalesTargetPeriodKind>('month');
   const [periodStart, setPeriodStart] = useState<string>(() => currentTargetPeriodStart('month'));
   const [editing, setEditing] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const org = useQuery(orpc.org.get.queryOptions());
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -333,6 +369,7 @@ export function SalesTargetCard() {
   const removeTarget = useMutation({
     mutationFn: (targetId: string) => client.crm.targets.delete({ targetId }),
     onSuccess: () => {
+      setConfirmDeleteId(null);
       void queryClient.invalidateQueries({ queryKey: orpc.crm.targets.progress.key() });
     },
   });
@@ -341,6 +378,7 @@ export function SalesTargetCard() {
     setPeriodKind(nextKind);
     setPeriodStart(currentTargetPeriodStart(nextKind));
     setEditing(false);
+    setConfirmDeleteId(null);
   };
 
   const progress = progressQuery.data;
@@ -376,6 +414,7 @@ export function SalesTargetCard() {
               onClick={() => {
                 setPeriodStart((cur) => shiftTargetPeriodStart(periodKind, cur, -1));
                 setEditing(false);
+                setConfirmDeleteId(null);
               }}
               data-testid="sales-target-prev"
             >
@@ -393,6 +432,7 @@ export function SalesTargetCard() {
               onClick={() => {
                 setPeriodStart((cur) => shiftTargetPeriodStart(periodKind, cur, 1));
                 setEditing(false);
+                setConfirmDeleteId(null);
               }}
               data-testid="sales-target-next"
             >
@@ -406,7 +446,10 @@ export function SalesTargetCard() {
               variant="outline"
               size="sm"
               className={PHONE_TARGET}
-              onClick={() => setEditing(true)}
+              onClick={() => {
+                setConfirmDeleteId(null);
+                setEditing(true);
+              }}
               data-testid="sales-target-edit-button"
             >
               {t('setTarget')}
@@ -430,7 +473,10 @@ export function SalesTargetCard() {
           <OrgTargetSummary
             row={progress.org}
             canManage={canManage}
-            onDelete={(id) => removeTarget.mutate(id)}
+            confirmDeleteId={confirmDeleteId}
+            onRequestDelete={setConfirmDeleteId}
+            onConfirmDelete={(id) => removeTarget.mutate(id)}
+            onCancelDelete={() => setConfirmDeleteId(null)}
             deleting={removeTarget.isPending}
           />
 
@@ -452,38 +498,69 @@ export function SalesTargetCard() {
                 ]}
                 numeric={[1, 2, 3, 4]}
               >
-                {progress.members.map((m) => (
-                  <TableRow key={m.targetId ?? m.userId ?? 'member'} data-testid="sales-target-member-row">
-                    <TableCell className="text-sm font-medium text-foreground">{m.memberName ?? t('dash')}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">
-                      {m.targetAmount !== null ? f.money(m.targetAmount) : t('dash')}
-                    </TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{f.money(m.actualWonAmount)}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">{f.money(m.openPipelineAmount)}</TableCell>
-                    <TableCell className="text-right text-sm tabular-nums">
-                      <Badge variant={attainmentBadgeVariant(m.attainmentPct)}>
-                        {m.attainmentPct !== null ? t('attainmentPct', { pct: m.attainmentPct }) : t('dash')}
-                      </Badge>
-                    </TableCell>
-                    {canManage && (
-                      <TableCell className="text-right">
-                        {m.targetId !== null && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className={PHONE_TARGET}
-                            disabled={removeTarget.isPending}
-                            onClick={() => removeTarget.mutate(m.targetId!)}
-                            data-testid="sales-target-member-delete"
-                          >
-                            {t('remove')}
-                          </Button>
-                        )}
+                {progress.members.map((m) => {
+                  const memberLabel = m.memberName ?? t('colMember');
+                  return (
+                    <TableRow key={m.targetId ?? m.userId ?? 'member'} data-testid="sales-target-member-row">
+                      <TableCell className="text-sm font-medium text-foreground">{m.memberName ?? t('dash')}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">
+                        {m.targetAmount !== null ? f.money(m.targetAmount) : t('dash')}
                       </TableCell>
-                    )}
-                  </TableRow>
-                ))}
+                      <TableCell className="text-right text-sm tabular-nums">{f.money(m.actualWonAmount)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">{f.money(m.openPipelineAmount)}</TableCell>
+                      <TableCell className="text-right text-sm tabular-nums">
+                        <Badge variant={attainmentBadgeVariant(m.attainmentPct)}>
+                          {m.attainmentPct !== null ? t('attainmentPct', { pct: m.attainmentPct }) : t('dash')}
+                        </Badge>
+                      </TableCell>
+                      {canManage && (
+                        <TableCell className="text-right">
+                          {m.targetId !== null &&
+                            (confirmDeleteId === m.targetId ? (
+                              <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                                <Button
+                                  type="button"
+                                  variant="destructive"
+                                  size="sm"
+                                  className={PHONE_TARGET}
+                                  aria-label={t('confirmRemoveMemberAria', { name: memberLabel })}
+                                  disabled={removeTarget.isPending}
+                                  onClick={() => removeTarget.mutate(m.targetId!)}
+                                  data-testid="sales-target-member-confirm-delete"
+                                >
+                                  {t('confirmRemove')}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className={PHONE_TARGET}
+                                  disabled={removeTarget.isPending}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  data-testid="sales-target-member-cancel-delete"
+                                >
+                                  {t('cancel')}
+                                </Button>
+                              </div>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className={PHONE_TARGET}
+                                aria-label={t('removeMemberAria', { name: memberLabel })}
+                                disabled={removeTarget.isPending}
+                                onClick={() => setConfirmDeleteId(m.targetId!)}
+                                data-testid="sales-target-member-delete"
+                              >
+                                {t('remove')}
+                              </Button>
+                            ))}
+                        </TableCell>
+                      )}
+                    </TableRow>
+                  );
+                })}
               </DataTable>
             )}
           </div>

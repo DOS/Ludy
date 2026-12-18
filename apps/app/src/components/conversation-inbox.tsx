@@ -42,7 +42,7 @@ import { toast } from '../lib/toast.ts';
 import { ConversationAvatar } from './conversation-avatar.tsx';
 import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { DraftAskTrigger, DraftPanel, activeOrg, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
+import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -377,6 +377,7 @@ type AppliedStatusMutation = {
 
 export interface OptimisticStatusResult {
   org: string | null;
+  orgEpoch: number;
   action: 'resolve' | 'reopen';
   currentUserId: string | null;
   snapshots: QueryCacheSnapshot;
@@ -421,6 +422,7 @@ export async function applyOptimisticConversationStatus(
   currentUserId: string | null = null,
 ): Promise<OptimisticStatusResult> {
   const org = activeOrg();
+  const orgEpoch = activeOrgEpoch();
   const ids = new Set(conversationIds);
   const statusMeta: OptimisticStatusResult['statusMeta'] = new Map();
   const removedLists: OptimisticStatusResult['removedLists'] = new Map();
@@ -433,6 +435,7 @@ export async function applyOptimisticConversationStatus(
   if (ids.size === 0) {
     return {
       org,
+      orgEpoch,
       action,
       currentUserId,
       snapshots: [],
@@ -460,9 +463,10 @@ export async function applyOptimisticConversationStatus(
       return true;
     },
   );
-  if (activeOrg() !== org) {
+  if (!isSameOrgEpoch(org, orgEpoch)) {
     return {
       org,
+      orgEpoch,
       action,
       currentUserId,
       snapshots: [],
@@ -531,6 +535,7 @@ export async function applyOptimisticConversationStatus(
   if (typeof qc.setQueryData !== 'function') {
     return {
       org,
+      orgEpoch,
       action,
       currentUserId,
       snapshots,
@@ -659,6 +664,7 @@ export async function applyOptimisticConversationStatus(
   }
   return {
     org,
+    orgEpoch,
     action,
     currentUserId,
     snapshots,
@@ -695,7 +701,7 @@ export function rollbackOptimisticConversationStatus(
   result: OptimisticStatusResult | undefined,
   onlyIds?: readonly string[],
 ): void {
-  if (!result || result.org !== activeOrg() || result.statusMeta.size === 0) return;
+  if (!result || !isSameOrgEpoch(result.org, result.orgEpoch) || result.statusMeta.size === 0) return;
   const revertIds = new Set(onlyIds ?? result.statusMeta.keys());
   if (revertIds.size === 0) return;
   const qc = queryClient as QueryCacheClientOps;
@@ -911,6 +917,7 @@ export function rollbackOptimisticConversationStatus(
 
 export interface OptimisticAssigneeResult {
   org: string | null;
+  orgEpoch: number;
   snapshots: QueryCacheSnapshot;
   targetAssignee: string | null;
   assigneeMeta: Map<string, { prevAssignee: string | null }>;
@@ -924,11 +931,12 @@ export async function applyOptimisticConversationAssignee(
   currentUserId: string | null,
 ): Promise<OptimisticAssigneeResult> {
   const org = activeOrg();
+  const orgEpoch = activeOrgEpoch();
   const ids = new Set(conversationIds);
   const assigneeMeta: OptimisticAssigneeResult['assigneeMeta'] = new Map();
   const removedLists: OptimisticAssigneeResult['removedLists'] = new Map();
   const staleAtApply: OptimisticAssigneeResult['staleAtApply'] = new Map();
-  if (ids.size === 0) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+  if (ids.size === 0) return { org, orgEpoch, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
   const snapshots = await snapshotQueryCaches(
     [
       conversationQueryPrefix('list', ['conversations', 'list']),
@@ -941,7 +949,7 @@ export async function applyOptimisticConversationAssignee(
       return true;
     },
   );
-  if (activeOrg() !== org) return { org, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+  if (!isSameOrgEpoch(org, orgEpoch)) return { org, orgEpoch, snapshots: [], targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
 
   const qc = queryClient as QueryCacheClientOps;
   const assigneeRank = new Map<string, SnapshotRank>();
@@ -974,7 +982,7 @@ export async function applyOptimisticConversationAssignee(
   }
 
   if (typeof qc.setQueryData !== 'function') {
-    return { org, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+    return { org, orgEpoch, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
   }
 
   for (const [key, data] of snapshots) {
@@ -1032,14 +1040,14 @@ export async function applyOptimisticConversationAssignee(
       }
     }
   }
-  return { org, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
+  return { org, orgEpoch, snapshots, targetAssignee: assigneeUserId, assigneeMeta, removedLists, staleAtApply };
 }
 
 export function rollbackOptimisticConversationAssignee(
   result: OptimisticAssigneeResult | undefined,
   onlyIds?: readonly string[],
 ): void {
-  if (!result || result.org !== activeOrg() || result.assigneeMeta.size === 0) return;
+  if (!result || !isSameOrgEpoch(result.org, result.orgEpoch) || result.assigneeMeta.size === 0) return;
   const revertIds = new Set(onlyIds ?? result.assigneeMeta.keys());
   if (revertIds.size === 0) return;
   const qc = queryClient as QueryCacheClientOps;
@@ -2304,7 +2312,9 @@ export function ConversationThread({
       inFlightReadSeq.current = Math.max(inFlightReadSeq.current ?? -1, seq);
       return client.conversations.markRead({ conversationId, seq });
     },
-    onSuccess: (_done, seq) => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_done, seq, context) => {
+      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
       lastMarkedReadSeq.current = Math.max(lastMarkedReadSeq.current ?? -1, seq);
       if (inFlightReadSeq.current !== null && inFlightReadSeq.current <= seq) inFlightReadSeq.current = null;
       refresh();
@@ -2611,7 +2621,7 @@ function AssignSelect({ conversation, members, userId = null }: { conversation: 
     }),
     onError: (_error, _assigneeUserId, context) => rollbackOptimisticConversationAssignee(context?.optimistic),
     onSuccess: (_data, _vars, context) => {
-      if (context?.optimistic.org !== activeOrg()) return;
+      if (!isSameOrgEpoch(context?.optimistic.org, context?.optimistic.orgEpoch)) return;
       refresh();
     },
   });
@@ -2637,7 +2647,7 @@ function ResolveButton({ conversation, userId = null }: { conversation: Conversa
     onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'resolve', userId) }),
     onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
     onSuccess: (_data, _vars, context) => {
-      if (context?.optimistic.org !== activeOrg()) return;
+      if (!isSameOrgEpoch(context?.optimistic.org, context?.optimistic.orgEpoch)) return;
       refresh();
     },
   });
@@ -2646,7 +2656,7 @@ function ResolveButton({ conversation, userId = null }: { conversation: Conversa
     onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'reopen', userId) }),
     onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
     onSuccess: (_data, _vars, context) => {
-      if (context?.optimistic.org !== activeOrg()) return;
+      if (!isSameOrgEpoch(context?.optimistic.org, context?.optimistic.orgEpoch)) return;
       refresh();
     },
   });
@@ -2694,7 +2704,9 @@ export function PrivateReplyForm({
   const [privateText, setPrivateText] = useState('');
   const privateReply = useMutation({
     mutationFn: () => client.conversations.replyPrivately({ messageId, body: privateText.trim() }),
-    onSuccess: (done) => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (done, _vars, context) => {
+      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
       setPrivateText('');
       onSent?.();
       onClose();
@@ -2758,14 +2770,18 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const author = mine ? (m.authorKind === 'member' ? (m.authorUserId === userId ? t('you') : (members.find((x) => x.userId === m.authorUserId)?.displayName ?? t('member'))) : t('platformSide')) : customer;
   const settle = useMutation({
     mutationFn: (action: 'retry' | 'mark_sent') => client.conversations.settle({ messageId: m.id, action }),
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
       markConversationFullRefresh(detail.conversation.id);
       refresh();
     },
   });
   const hide = useMutation({
     mutationFn: (hidden: boolean) => client.conversations.hide({ messageId: m.id, hidden }),
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
       markConversationFullRefresh(detail.conversation.id);
       refresh();
     },
@@ -3117,7 +3133,9 @@ export function ReplyBox({
         elapsedMs: timing.elapsedMs,
       });
     },
-    onSuccess: (done) => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (done, _vars, context) => {
+      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
       setText('');
       setFrom({});
       setMovedNote(false);
@@ -3125,10 +3143,12 @@ export function ReplyBox({
       onMoved(done.seq);
       refresh();
     },
-    onError: async (error) => {
+    onError: async (error, _vars, context) => {
+      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
       // A newer message exists: show it, and let the sender press Send again once they have read it.
       if (codeOf(error) === 'CONVERSATION_MOVED') {
         const fresh = await client.conversations.get({ conversationId: id }).catch(() => null);
+        if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
         if (fresh) {
           queryClient.setQueryData(orpc.conversations.get.queryOptions({ input: { conversationId: id } }).queryKey, fresh);
           // `seen` stays where it was: the banner's "Đã xem" is the sender's acknowledgement, and the draft is kept until then.
@@ -3139,14 +3159,18 @@ export function ReplyBox({
   });
   const addNote = useMutation({
     mutationFn: () => client.conversations.note({ conversationId: id, body: noteText.trim() }),
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
       setNoteText('');
       refresh();
     },
   });
   const requestInfo = useMutation({
     mutationFn: () => client.conversations.requestInfo({ conversationId: id }),
-    onSuccess: (sent) => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (sent, _vars, context) => {
+      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
       onMoved(sent.seq);
       refresh();
     },
@@ -3394,10 +3418,14 @@ export function SandboxCommentButton({ connectionId, postId }: { connectionId: s
   useInlineDisclosureFocus({ open, openTargetRef: textareaRef, returnTargetRef: triggerRef });
   const make = useMutation({
     mutationFn: () => client.conversations.sandboxComment({ connectionId, postId, text: text.trim(), fromName: t('sandboxFrom') }),
-    onSuccess: () => {
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (_data, _vars, context) => {
+      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
       setText('');
       setOpen(false);
-      window.setTimeout(refresh, 1500);
+      window.setTimeout(() => {
+        if (isSameOrgEpoch(context?.org, context?.orgEpoch)) refresh();
+      }, 1500);
     },
   });
   if (!open) {

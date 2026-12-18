@@ -34,6 +34,10 @@ interface ConversationDetailCacheData {
   others?: ReadonlyArray<{ id?: unknown }> | null;
 }
 
+interface DealTimelineCacheData {
+  items?: ReadonlyArray<{ source?: unknown; id?: unknown; conversationId?: unknown }> | null;
+}
+
 interface ConversationListCacheRow {
   id?: unknown;
   contact?: { identityId?: unknown } | null;
@@ -168,15 +172,24 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // A member's Global Home layout changed on another session/device (#4925): refresh only overview.homeLayout.get.
     case 'home_layout':
       return path === 'overview.homeLayout.get';
-    // A conversation or its messages, notes, drafts, attachments, or composing state changed (#8202):
+    // A conversation or its messages, notes, drafts, attachments, or composing state changed (#8202, #9602):
     // refresh conversation lists (excluding user-triggered older-message search slices), counts, post counts,
-    // YouTube comments panel, and any open thread that changed, lists `id` in its related `others`, or may share
+    // YouTube comments panel, any cached deal timeline that already shows this conversation (or all on bulk sentinel),
+    // and any open thread that changed, lists `id` in its related `others`, or may share
     // the same contact identity (skipping threads already known in cached lists to belong to another contact).
     case 'conversation':
     case 'conversation_message': {
       const options = query.queryKey[1] as { input?: { conversationId?: unknown; olderPage?: unknown } } | undefined;
       if (path === 'conversations.list') return options?.input?.olderPage === undefined;
       if (path === 'conversations.counts' || path === 'conversations.postCounts' || path === 'conversations.youtubeComments') return true;
+      if (path === 'crm.deals.timeline') {
+        if (id === STREAM_HINT_MANY_ID) return true;
+        const cached = query.state.data as DealTimelineCacheData | undefined;
+        return Boolean(
+          Array.isArray(cached?.items) &&
+            cached.items.some((item) => item?.source === 'conversation' && (item.conversationId === id || item.id === id)),
+        );
+      }
       if (path !== 'conversations.get') return false;
       if (id === STREAM_HINT_MANY_ID || options?.input?.conversationId === id) return true;
       const cached = query.state.data as ConversationDetailCacheData | undefined;

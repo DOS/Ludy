@@ -4,35 +4,81 @@
 // - Verifies viewer read-only view omits composer and edit/delete triggers, zero "Hỏi Dy" buttons, and works 100% with AI disabled;
 // - Verifies LinkedMeetings offers link-existing picker toggle and "/$slug/meetings/record" link when non-viewer.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CrmDealTimeline, CrmDealTimelineItem, CrmPartyActivityPage } from '@ludy/kernel-contract';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CrmActivityItem, CrmDealTimeline, CrmDealTimelineItem, CrmPartyActivityPage } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
-const qcState = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
+const qcState = vi.hoisted(() => ({
+  current: null as unknown as QueryClient,
+  dealPage1Handler: null as null | ((input: unknown) => Promise<CrmDealTimeline>),
+  partyPage1Handler: null as null | ((input: unknown) => Promise<CrmPartyActivityPage>),
+  timelineLoadMoreHandler: null as null | ((input: unknown) => Promise<CrmDealTimeline>),
+  partyLoadMoreHandler: null as null | ((input: unknown) => Promise<CrmPartyActivityPage>),
+  createActivityHandler: null as null | ((input: unknown) => Promise<unknown>),
+  updateActivityHandler: null as null | ((input: unknown) => Promise<unknown>),
+  deleteActivityHandler: null as null | ((input: unknown) => Promise<unknown>),
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  qcState.current = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  qcState.current = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity }, mutations: { retry: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return (opts?: { input?: unknown }) => ({
-            queryKey: opts?.input === undefined ? path : [...path, opts.input],
-            queryFn: () => Promise.reject(new Error('not fetched in unit test')),
-          });
+          return (opts?: { input?: unknown }) => {
+            const queryKey = opts?.input === undefined ? path : [...path, opts.input];
+            const route = path.join('.');
+            return {
+              queryKey,
+              queryFn: async () => {
+                if (route === 'crm.deals.timeline' && qcState.dealPage1Handler) {
+                  return qcState.dealPage1Handler(opts?.input);
+                }
+                if (route === 'crm.activities.byParty' && qcState.partyPage1Handler) {
+                  return qcState.partyPage1Handler(opts?.input);
+                }
+                const existing = qcState.current.getQueryData(queryKey);
+                if (existing !== undefined) return existing;
+                return Promise.reject(new Error('not fetched in unit test'));
+              },
+            };
+          };
         }
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), client: {}, queryClient: qcState.current, errorMessage: (e: unknown) => String(e) };
+  return {
+    orpc: node([]),
+    client: {
+      crm: {
+        deals: {
+          timeline: async (input: unknown) =>
+            qcState.timelineLoadMoreHandler ? qcState.timelineLoadMoreHandler(input) : { items: [], nextCursor: null },
+        },
+        activities: {
+          byParty: async (input: unknown) =>
+            qcState.partyLoadMoreHandler ? qcState.partyLoadMoreHandler(input) : { items: [], nextCursor: null },
+          create: async (input: unknown) =>
+            qcState.createActivityHandler ? qcState.createActivityHandler(input) : { id: 'created' },
+          update: async (input: unknown) =>
+            qcState.updateActivityHandler ? qcState.updateActivityHandler(input) : { id: 'updated' },
+          delete: async (input: unknown) =>
+            qcState.deleteActivityHandler ? qcState.deleteActivityHandler(input) : { ok: true },
+        },
+      },
+    },
+    queryClient: qcState.current,
+    errorMessage: (e: unknown) => String(e),
+  };
 });
 
 vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ modules: ['kernel', 'crm', 'meetings'] }) }));
@@ -60,8 +106,28 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+const bootstrapHarness = createScopedDomHarness();
+bootstrapHarness.installScopedDom();
+const { createRoot } = await import('react-dom/client');
 const { DealActivityTimeline } = await import('../src/components/deal-activity-timeline.tsx');
 const { LinkedMeetings } = await import('../src/components/linked-meetings.tsx');
+await bootstrapHarness.teardownScopedDom();
+
+const domHarness = createScopedDomHarness();
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function inputValue(node: FakeDomNode, next: string) {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, next);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+async function flush(ticks = 6) {
+  await act(async () => {
+    for (let i = 0; i < ticks; i += 1) await Promise.resolve();
+    await new Promise<void>((r) => setTimeout(r, 15));
+  });
+}
 
 const DEAL_ID = '01900000-0000-7000-8000-000000000010';
 const PARTY_ID = '01900000-0000-7000-8000-000000000020';
@@ -164,6 +230,17 @@ const sampleTimeline: CrmDealTimeline = {
 
 beforeEach(() => {
   qcState.current.clear();
+  qcState.dealPage1Handler = null;
+  qcState.partyPage1Handler = null;
+  qcState.timelineLoadMoreHandler = null;
+  qcState.partyLoadMoreHandler = null;
+  qcState.createActivityHandler = null;
+  qcState.updateActivityHandler = null;
+  qcState.deleteActivityHandler = null;
+});
+
+afterEach(async () => {
+  await domHarness.teardownScopedDom();
 });
 
 describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
@@ -241,5 +318,184 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
     expect(Object.keys(viMessages.deals.timeline).sort()).toEqual(Object.keys(en.deals.timeline).sort());
     expect(Object.keys(viMessages.deals.timeline.filters).sort()).toEqual(Object.keys(en.deals.timeline.filters).sort());
     expect(Object.keys(viMessages.deals.timeline.form).sort()).toEqual(Object.keys(en.deals.timeline.form).sort());
+  });
+
+  it('preserves appended deal timeline pages across background refetch with deduplication, and resets on own mutations (#9642)', async () => {
+    const makeActivity = (id: string, title: string, at: string): CrmActivityItem => ({
+      ...sampleActivityItem.activity,
+      id,
+      title,
+      occurredAt: at,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const act1 = makeActivity('01900000-0000-7000-8000-000000000301', 'Page 1 Call', '2026-12-12T10:00:00.000Z');
+    const act2 = makeActivity('01900000-0000-7000-8000-000000000302', 'Page 2 Meeting', '2026-12-11T10:00:00.000Z');
+    const act2Refreshed = makeActivity('01900000-0000-7000-8000-000000000302', 'Page 2 Meeting (updated)', '2026-12-11T10:00:00.000Z');
+    const act3 = makeActivity('01900000-0000-7000-8000-000000000303', 'Page 2 Older Call', '2026-12-10T10:00:00.000Z');
+    const actNew = makeActivity('01900000-0000-7000-8000-000000000304', 'Fresh Background Note', '2026-12-12T12:00:00.000Z');
+
+    const dealKey = ['crm', 'deals', 'timeline', { dealId: DEAL_ID, filter: 'all', limit: 25 }];
+    let currentPage1: CrmDealTimeline = {
+      items: [{ source: 'activity', id: act1.id, at: act1.occurredAt, activity: act1 }],
+      nextCursor: { at: act1.occurredAt, source: 'activity', id: act1.id },
+    };
+    qcState.dealPage1Handler = async () => currentPage1;
+    qcState.timelineLoadMoreHandler = async () => ({
+      items: [
+        { source: 'activity', id: act2.id, at: act2.occurredAt, activity: act2 },
+        { source: 'activity', id: act3.id, at: act3.occurredAt, activity: act3 },
+      ],
+      nextCursor: null,
+    });
+    qcState.createActivityHandler = async () => ({ id: '01900000-0000-7000-8000-000000000399' });
+    qcState.deleteActivityHandler = async () => ({ ok: true });
+    qcState.current.setQueryData(dealKey, currentPage1);
+
+    const body = domHarness.installScopedDom();
+    const doc = globalThis.document as unknown as Record<string, unknown>;
+    doc.oninput = null;
+    doc.onchange = null;
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrap(<DealActivityTimeline mode="deal" dealId={DEAL_ID} partyId={PARTY_ID} partyName="Công ty Á Châu" canEdit />, 'en'));
+    });
+    await flush();
+
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(1);
+
+    // Load page 2.
+    await act(async () => {
+      container.querySelector('[data-testid="deal-timeline-load-more"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(3);
+    expect(container.textContent).toContain('Page 2 Older Call');
+    expect(container.querySelector('[data-testid="deal-timeline-load-more"]')).toBeNull();
+
+    // Background refetch updates page 1 (adds actNew and overlaps updated act2): appended act3 stays visible and act2 is deduplicated with refreshed title.
+    currentPage1 = {
+      items: [
+        { source: 'activity', id: actNew.id, at: actNew.occurredAt, activity: actNew },
+        { source: 'activity', id: act1.id, at: act1.occurredAt, activity: act1 },
+        { source: 'activity', id: act2Refreshed.id, at: act2Refreshed.occurredAt, activity: act2Refreshed },
+      ],
+      nextCursor: { at: act2Refreshed.occurredAt, source: 'activity', id: act2Refreshed.id },
+    };
+    await act(async () => {
+      await qcState.current.refetchQueries({ queryKey: dealKey });
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(4);
+    expect(container.textContent).toContain('Fresh Background Note');
+    expect(container.textContent).toContain('Page 2 Meeting (updated)');
+    expect(container.textContent).toContain('Page 2 Older Call');
+
+    // Own create mutation resets appended pages cleanly back to page 1.
+    currentPage1 = {
+      items: [{ source: 'activity', id: act1.id, at: act1.occurredAt, activity: act1 }],
+      nextCursor: { at: act1.occurredAt, source: 'activity', id: act1.id },
+    };
+    await act(async () => {
+      container.querySelector('[data-testid="open-activity-composer"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      inputValue(container.querySelector('[data-testid="activity-title-input"]')!, 'Logged follow-up');
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="activity-composer"]')!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain('Page 2 Older Call');
+
+    // Load page 2 again, then verify own delete mutation resets appended pages too.
+    await act(async () => {
+      container.querySelector('[data-testid="deal-timeline-load-more"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(3);
+
+    await act(async () => {
+      container.querySelector('[data-testid="activity-delete-btn"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="activity-confirm-delete-btn"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain('Page 2 Older Call');
+  });
+
+  it('preserves appended party activity pages across background refetch and resets on own mutation (#9642)', async () => {
+    const makeActivity = (id: string, title: string, at: string): CrmActivityItem => ({
+      ...sampleActivityItem.activity,
+      id,
+      title,
+      occurredAt: at,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const p1 = makeActivity('01900000-0000-7000-8000-000000000401', 'Party Page 1', '2026-12-12T10:00:00.000Z');
+    const p2 = makeActivity('01900000-0000-7000-8000-000000000402', 'Party Page 2', '2026-12-11T10:00:00.000Z');
+    const pFresh = makeActivity('01900000-0000-7000-8000-000000000403', 'Party Refetched', '2026-12-12T11:00:00.000Z');
+
+    const partyKey = ['crm', 'activities', 'byParty', { partyId: PARTY_ID, limit: 20 }];
+    let currentPartyPage1: CrmPartyActivityPage = {
+      items: [p1],
+      nextCursor: { occurredAt: p1.occurredAt, id: p1.id },
+    };
+    qcState.partyPage1Handler = async () => currentPartyPage1;
+    qcState.partyLoadMoreHandler = async () => ({
+      items: [p2],
+      nextCursor: null,
+    });
+    qcState.deleteActivityHandler = async () => ({ ok: true });
+    qcState.current.setQueryData(partyKey, currentPartyPage1);
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrap(<DealActivityTimeline mode="party" partyId={PARTY_ID} partyName="Công ty Á Châu" canEdit />, 'en'));
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(1);
+
+    await act(async () => {
+      container.querySelector('[data-testid="party-activity-load-more"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(2);
+    expect(container.textContent).toContain('Party Page 2');
+
+    // Background refetch updates page 1 and keeps appended page 2 without duplicating overlapping items.
+    currentPartyPage1 = { items: [pFresh, p1], nextCursor: { occurredAt: p1.occurredAt, id: p1.id } };
+    await act(async () => {
+      await qcState.current.refetchQueries({ queryKey: partyKey });
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(3);
+    expect(container.textContent).toContain('Party Refetched');
+    expect(container.textContent).toContain('Party Page 2');
+
+    // Own delete resets appended pages back to page 1.
+    currentPartyPage1 = { items: [p1], nextCursor: { occurredAt: p1.occurredAt, id: p1.id } };
+    await act(async () => {
+      container.querySelector('[data-testid="activity-delete-btn"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="activity-confirm-delete-btn"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flush();
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain('Party Page 2');
   });
 });
