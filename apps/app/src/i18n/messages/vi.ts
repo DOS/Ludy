@@ -13728,20 +13728,20 @@ export const vi = {
     // "Cần xác nhận trước khi ghi" (A2, #3160).
     consentPolicy: {
       title: 'Cần xác nhận trước khi ghi',
-      hint: 'Chọn cách Ludy tính việc đã báo cho người tham dự biết cuộc họp được ghi âm. Thay đổi chỉ áp dụng cho các cuộc họp tạo sau đó; cuộc họp đã tạo giữ nguyên.',
+      hint: 'Chọn giữa bắt đầu ghi 1 chạm (đã bao gồm trong Điều khoản dịch vụ) hoặc hiện hộp xác nhận bằng văn bản bắt buộc trước mỗi lần ghi và nhập bản ghi. Thay đổi chỉ áp dụng cho các cuộc họp tạo sau đó; cuộc họp đã tạo giữ nguyên.',
       label: 'Cách thông báo được chấp nhận',
       choice: {
-        standard: 'Tiêu chuẩn',
-        strict: 'Nghiêm ngặt: chỉ nhận thông báo bằng văn bản',
+        standard: 'Tiêu chuẩn (ghi 1 chạm, không hiện hộp xác nhận)',
+        strict: 'Nghiêm ngặt: bắt buộc hộp xác nhận bằng văn bản',
       },
       explain: {
-        standard: 'Nhận mọi cách thông báo, kể cả nói ở đầu cuộc họp.',
-        strict: 'Người ghi phải chọn một cách có văn bản: dán thông báo vào khung chat cuộc họp, ghi trong lời mời hoặc gửi thông báo bằng văn bản. "Nói ở đầu cuộc họp" một mình sẽ bị từ chối, cả khi ghi trong ứng dụng, bằng tiện ích hay khi tải tệp lên.',
+        standard: 'Ghi âm, tải tệp hoặc nhập bản ghi với 1 chạm, không hiện hộp xác nhận theo cuộc họp; việc thông báo thuộc Điều khoản dịch vụ.',
+        strict: 'Hiện hộp xác nhận bắt buộc trước mỗi lần ghi âm, tải tệp hoặc nhập bản ghi. Người ghi phải chọn cách có văn bản (khung chat cuộc họp, lời mời hoặc văn bản) và xác nhận; "nói ở đầu cuộc họp" một mình sẽ bị từ chối.',
       },
       save: 'Lưu',
       saved: 'Đã lưu quy định xác nhận.',
       adminOnly: 'Chỉ chủ sở hữu hoặc quản trị viên mới đổi được.',
-      strictNote: 'Tổ chức của bạn chỉ nhận thông báo bằng văn bản, nên không có lựa chọn "nói ở đầu cuộc họp".',
+      strictNote: 'Tổ chức của bạn bắt buộc thông báo bằng văn bản trước khi ghi, nên không có lựa chọn "nói ở đầu cuộc họp".',
     },
     // "Ký biên bản họp" (#4703): có cho gửi biên bản đã đăng đi ký hay không; mặc định tắt, chủ sở hữu hoặc quản trị viên đổi.
     minutesEsign: {

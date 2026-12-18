@@ -14,7 +14,16 @@ const api = vi.hoisted(() => ({
   invalidate: vi.fn(async () => undefined),
 }));
 vi.mock('../src/lib/api.ts', () => ({
-  orpc: { meetings: { key: () => ['meetings'], create: { call: api.create }, captureHeartbeat: { call: api.heartbeat }, links: { add: { call: api.linkAdd } }, agenda: { link: { call: vi.fn() } } } },
+  orpc: {
+    meetings: {
+      key: () => ['meetings'],
+      consentPolicy: { key: () => ['meetings', 'consentPolicy'] },
+      create: { call: api.create },
+      captureHeartbeat: { call: api.heartbeat },
+      links: { add: { call: api.linkAdd } },
+      agenda: { link: { call: vi.fn() } },
+    },
+  },
   queryClient: { invalidateQueries: api.invalidate },
   errorMessage: (e: unknown) => String(e),
   uploadMeetingMedia: api.upload,
@@ -440,5 +449,17 @@ describe('the capture of a call', () => {
     expect(payload).not.toHaveProperty('partyId');
     expect(payload).not.toHaveProperty('dealId');
     expect(api.linkAdd).not.toHaveBeenCalled();
+  });
+
+  it('fails closed and invalidates consentPolicy on 422 CONSENT_METHOD_NOT_ALLOWED (#9908)', async () => {
+    api.invalidate.mockClear();
+    api.create.mockImplementationOnce(async () =>
+      Promise.reject(Object.assign(new Error('strict org requires written consent'), { code: 'CONSENT_METHOD_NOT_ALLOWED', status: 422 })),
+    );
+    await startRecording(input(memoryStore()));
+    expect(getRecorderSnapshot().phase).toBe('idle');
+    expect(getRecorderSnapshot().error).toContain('strict org requires written consent');
+    expect(FakeRecorder.last).toBeNull();
+    expect(api.invalidate).toHaveBeenCalledWith({ queryKey: ['meetings', 'consentPolicy'] });
   });
 });

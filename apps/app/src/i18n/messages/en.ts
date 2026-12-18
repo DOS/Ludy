@@ -13707,20 +13707,20 @@ export const en = {
     // "Consent required before recording" (A2, #3160).
     consentPolicy: {
       title: 'Consent required before recording',
-      hint: 'Choose how Ludy counts that participants were told the meeting is recorded. A change applies only to meetings created afterwards; meetings already created stay as they are.',
+      hint: 'Choose whether members can start recording in 1 click (covered by Terms of Service) or must fill a written-consent box before every recording and import. A change applies only to meetings created afterwards; meetings already created stay as they are.',
       label: 'Accepted ways of telling people',
       choice: {
-        standard: 'Standard',
-        strict: 'Strict: written notice only',
+        standard: 'Standard (1-click, no per-meeting box)',
+        strict: 'Strict: mandatory written-consent box',
       },
       explain: {
-        standard: 'Every way of telling people is accepted, including saying it at the start of the meeting.',
-        strict: 'The recorder must pick a written way: pasting the notice in the call chat, stating it in the invitation, or notifying in writing. "Said at the start" alone is refused, for a recording in the app, with the extension, or an uploaded file.',
+        standard: 'Start recording, uploading, or importing in 1 click with no per-meeting box; participant notice is covered by your Terms of Service.',
+        strict: 'Shows a mandatory consent box before every recording, upload, or import. The recorder must pick a written way (call chat, invitation, or in writing) and confirm; "said at the start" alone is refused.',
       },
       save: 'Save',
       saved: 'Consent policy saved.',
       adminOnly: 'Only an owner or an admin can change this.',
-      strictNote: 'Your organization accepts only a written notice, so "said at the start" is not offered.',
+      strictNote: 'Your organization requires a written notice before recording, so "said at the start" is not offered.',
     },
     // "Ký biên bản họp" (#4703): whether published minutes may be sent for eSign; off by default, an owner or admin changes it.
     minutesEsign: {

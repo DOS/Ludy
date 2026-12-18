@@ -39,41 +39,40 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 
 const { MeetingRecordPage } = await import('../src/routes/meeting-record.tsx');
 
-const render = () =>
-  renderToStaticMarkup(
+const render = (policy?: 'standard' | 'strict') => {
+  client.current.clear();
+  if (policy) client.current.setQueryData(['meetings', 'consentPolicy', 'get'], { policy });
+  return renderToStaticMarkup(
     <QueryClientProvider client={client.current}>
       <IntlProvider locale="en" messages={catalog('en')}>
         <MeetingRecordPage />
       </IntlProvider>
     </QueryClientProvider>,
   );
+};
 
 describe('MeetingRecordPage before recording', () => {
-  const html = render();
-
-  it('has a start button that is disabled until the notice is confirmed', () => {
+  it('hides the consent box by default (standard policy, #9908) and disables Start only while title is blank', () => {
+    const html = render();
     const button = /<button[^>]*>[^<]*Start recording<\/button>/.exec(html)?.[0] ?? '';
     expect(button).toContain('disabled');
+    expect(html).not.toContain('id="record-consent-method"');
+    expect(html).not.toContain('id="record-consent-agreed"');
+    expect(html).not.toContain(en.meetings.form.consentConfirmCheckbox);
+    expect(html).not.toContain(RECORDING_NOTICE.text.vi);
   });
 
-  it('shows the consent notice, the way participants were told and the confirmation box', () => {
+  it('shows the written-consent box and recording notice kit under strict policy (#3159, #3160, #9908)', () => {
+    const html = render('strict');
+    const button = /<button[^>]*>[^<]*Start recording<\/button>/.exec(html)?.[0] ?? '';
+    expect(button).toContain('disabled');
+    expect(html).toContain('id="record-consent-method"');
+    expect(html).toContain('id="record-consent-agreed"');
+    expect(html).toContain('data-testid="consent-strict-note"');
     expect(html).toContain(en.meetings.form.consentConfirmCheckbox);
     expect(html).toContain(en.meetings.form.consentMethod);
     expect(html).toContain(en.meetings.form.consentNotice);
-  });
-
-  it('offers "record video too", unticked by default', () => {
-    expect(html).toContain(en.meetings.record.withVideo);
-    expect(/id="record-video"[^>]*aria-checked="true"/.test(html)).toBe(false);
-  });
-
-  it('offers "Ghi chú trực tiếp" with its hint, unticked by default', () => {
-    expect(html).toContain(en.meetings.record.liveNotes);
-    expect(html).toContain(en.meetings.record.liveNotesHint);
-    expect(/id="record-live-notes"[^>]*aria-checked="true"/.test(html)).toBe(false);
-  });
-
-  it('shows the recording notice kit: the text, a copy button, the other language, the draft marker, and the new method (A1, #3159)', () => {
+    expect(html).not.toContain('value="told_at_start"');
     expect(html).toContain(RECORDING_NOTICE.text.vi);
     expect(html).toContain(en.meetings.form.noticeCopy);
     expect(html).toContain(en.meetings.form.noticeShowEn);
@@ -82,7 +81,21 @@ describe('MeetingRecordPage before recording', () => {
     expect(html).toContain(en.meetings.form.inCallChat);
   });
 
+  it('offers "record video too", unticked by default', () => {
+    const html = render();
+    expect(html).toContain(en.meetings.record.withVideo);
+    expect(/id="record-video"[^>]*aria-checked="true"/.test(html)).toBe(false);
+  });
+
+  it('offers "Ghi chú trực tiếp" with its hint, unticked by default', () => {
+    const html = render();
+    expect(html).toContain(en.meetings.record.liveNotes);
+    expect(html).toContain(en.meetings.record.liveNotesHint);
+    expect(/id="record-live-notes"[^>]*aria-checked="true"/.test(html)).toBe(false);
+  });
+
   it('says nothing here uses AI', () => {
+    const html = render();
     expect(html).toContain('recording works with AI off');
   });
 });
