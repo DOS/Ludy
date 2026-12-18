@@ -93,6 +93,11 @@ describe('pptx_pages_text extraction (#9552)', () => {
       '<a:tc><a:txBody><a:p/></a:txBody></a:tc>' +
       '<a:tc><a:txBody>' + para('Z') + '</a:txBody></a:tc>' +
       '</a:tr>' +
+      '<a:tr>' +
+      '<a:tc><a:txBody><a:p/></a:txBody></a:tc>' +
+      '<a:tc><a:txBody>' + para('B') + '</a:txBody></a:tc>' +
+      '<a:tc><a:txBody>' + para('D') + '</a:txBody></a:tc>' +
+      '</a:tr>' +
       '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>';
 
     const multiChoice =
@@ -119,7 +124,7 @@ describe('pptx_pages_text extraction (#9552)', () => {
       '</mc:AlternateContent>';
 
     const res = await deckOf(buildDeck([{ file: 1, xml: slide(tableWithEmptyCells + multiChoice + secondBlock) }]));
-    expect(res.pages[0]?.text).toBe('A\t\tC\nX\t\t\tZ\nLựa chọn đầu\nLồng nhau đầu\nKhối thứ hai nhánh 1');
+    expect(res.pages[0]?.text).toBe('A\t\tC\nX\t\t\tZ\n\tB\tD\nLựa chọn đầu\nLồng nhau đầu\nKhối thứ hai nhánh 1');
   });
 
   it('marks hidden slides and falls back to file order when the slide list cannot be read', async () => {

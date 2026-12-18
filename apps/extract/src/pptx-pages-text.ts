@@ -204,6 +204,8 @@ function drawingText(xml: string, maxChars: number): string {
   let inText = false;
   let skipped = 0;
   let cellDepth = 0;
+  // Track whether each open <a:tr> row has emitted a cell so tabs separate cells without a trailing tab.
+  const rowHasCellStack: boolean[] = [];
   const altStack: Array<{ hasChoice: boolean }> = [];
   const choiceSkippedStack: boolean[] = [];
   let i = 0;
@@ -266,18 +268,28 @@ function drawingText(xml: string, maxChars: number): string {
     } else if (local === 't') {
       if (closing) inText = false;
       else if (!selfClosing) inText = true;
+    } else if (local === 'tr') {
+      if (closing) {
+        if (rowHasCellStack.length > 0) rowHasCellStack.pop();
+        if (skipped === 0) push('\n');
+      } else if (!selfClosing) {
+        rowHasCellStack.push(false);
+      }
     } else if (local === 'tc') {
       if (closing) {
         if (cellDepth > 0) cellDepth--;
-        if (skipped === 0) push('\t');
-      } else if (!selfClosing) {
-        cellDepth++;
+      } else {
+        if (skipped === 0 && rowHasCellStack.length > 0) {
+          const rowIdx = rowHasCellStack.length - 1;
+          if (rowHasCellStack[rowIdx]) push('\t');
+          rowHasCellStack[rowIdx] = true;
+        }
+        if (!selfClosing) cellDepth++;
       }
     } else if (skipped === 0) {
       // Inside a table cell a paragraph ends with a space, so the cell stays on its row.
       if (!closing && local === 'br') push(cellDepth > 0 ? ' ' : '\n');
       else if (closing && local === 'p') push(cellDepth > 0 ? ' ' : '\n');
-      else if (closing && local === 'tr') push('\n');
     }
     i = gt + 1;
   }
@@ -300,10 +312,9 @@ function cleanText(raw: string): string {
       line
         .split('\t')
         .map((cell) => cell.replace(/ +/g, ' ').trim())
-        .join('\t')
-        .trim(),
+        .join('\t'),
     )
-    .filter((line) => line !== '');
+    .filter((line) => line.replace(/\t/g, '') !== '');
   const joined = lines.join('\n');
   const max = EXTRACT_LIMITS.maxTextChars;
   if (joined.length <= max) return joined;
