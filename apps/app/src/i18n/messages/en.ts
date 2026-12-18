@@ -18083,6 +18083,9 @@ export const en = {
       showAll: 'Show all',
       showAllLabel: 'Show all deals of the stage {stage} in the list',
       truncated: 'There are more deals than the cards shown; the list view shows them all.',
+      forecastTitle: 'Weighted revenue forecast',
+      forecastHint: 'The open deals of each stage times the stage win probability.',
+      columnForecast: 'Forecast at {probability}%: {amount}',
     },
     view: {
       label: 'View',
@@ -18218,6 +18221,11 @@ export const en = {
       removeYes: 'Remove stage',
       addLabel: 'Name of the new stage',
       add: 'Add stage',
+      probability: 'Win probability (%)',
+      probabilityFor: 'Win probability (%), stage {name}',
+      saveProbability: 'Save probability',
+      saveProbabilityFor: 'Save probability, stage {name}',
+      probabilityFixed: 'The won stage counts as 100%, the lost stage as 0%.',
     },
     columns: {
       title: 'Deal',
@@ -37691,6 +37699,7 @@ export const en = {
         remove: 'Remove a stage of the sales pipeline',
         rename: 'Rename a stage of the sales pipeline',
         reorder: 'Reorder the stages of the sales pipeline',
+        set_probability: 'Set the win probability of a sales pipeline stage',
       },
       signals: {
         attention: 'Read the contacts needing attention in CRM (IDs and timestamps only)',

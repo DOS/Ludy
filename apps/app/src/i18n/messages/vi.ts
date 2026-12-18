@@ -18104,6 +18104,9 @@ export const vi = {
       showAll: 'Xem tất cả',
       showAllLabel: 'Xem tất cả cơ hội ở giai đoạn {stage} trong danh sách',
       truncated: 'Còn nhiều cơ hội hơn số thẻ hiển thị; xem đủ ở dạng danh sách.',
+      forecastTitle: 'Dự báo doanh thu có trọng số',
+      forecastHint: 'Tổng số tiền các cơ hội đang mở nhân với xác suất thắng của giai đoạn.',
+      columnForecast: 'Dự báo {probability}%: {amount}',
     },
     view: {
       label: 'Cách xem',
@@ -18239,6 +18242,11 @@ export const vi = {
       removeYes: 'Xóa giai đoạn',
       addLabel: 'Tên giai đoạn mới',
       add: 'Thêm giai đoạn',
+      probability: 'Xác suất thắng (%)',
+      probabilityFor: 'Xác suất thắng (%), giai đoạn {name}',
+      saveProbability: 'Lưu xác suất',
+      saveProbabilityFor: 'Lưu xác suất, giai đoạn {name}',
+      probabilityFixed: 'Giai đoạn thắng tính 100%, giai đoạn thua tính 0%.',
     },
     columns: {
       title: 'Cơ hội',
@@ -37715,6 +37723,7 @@ export const vi = {
         remove: 'Xóa giai đoạn của quy trình bán hàng',
         rename: 'Đổi tên giai đoạn của quy trình bán hàng',
         reorder: 'Sắp xếp lại các giai đoạn của quy trình bán hàng',
+        set_probability: 'Đặt xác suất chốt đơn cho giai đoạn của quy trình bán hàng',
       },
       signals: {
         attention: 'Xem các liên hệ đang cần chú ý trong CRM theo mã và thời điểm',
