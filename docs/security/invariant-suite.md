@@ -186,6 +186,8 @@ Read this page before you change, add or move anything under a `test/invariant/`
 
 **Uy ad-draft style preference memory, step 0 (Refs #2474).** Ahead of the Step 1 migration and handlers, step 0 adds purely additive pre-registrations without loosening any invariant rule or changing runtime code: `'ludy_ads.ad_style_profile'` in `PENDING_TABLES`, `MEMBER_VY_READS` (`() => 'false'`), and `ROW_FACTORIES` (with `id: randomUUID()`, `noInsertControl` for `PRIMARY KEY (org_id, id)` + `UNIQUE (org_id)`, and `update: { set: 'tone = tone' }`) of `rls-matrix.db.test.ts`; and `'ludy_ads.ad_style_profile'` in `PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES` of `member-vy-background.db.test.ts`. Step 1 lands the migration, contract, server commands/queries, deterministic edit-delta capture, `AdsCampaignWriter` style injection, PDPL/offboarding coverage, Ads settings UI card, and tests, and graduates every pending entry.
 
+**Wake-driven Dy pre-meeting brief drafts, step 0 (Refs #9751).** Ahead of the Step 1 migration and handlers, step 0 adds purely additive pre-registrations without loosening any invariant rule or changing runtime code: `'ludy_crm.pre_meeting_brief'` in `PENDING_TABLES`, `MEMBER_VY_READS` (`() => 'false'`), and `ROW_FACTORIES` (with `id: randomUUID()`, `noInsertControl` for system-only worker staging, and `update: { set: 'updated_at = updated_at' }`) of `rls-matrix.db.test.ts`; and `'ludy_crm.pre_meeting_brief'` in `PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES` (`expires: '2027-01-18'`) of `member-vy-background.db.test.ts`. Step 1 lands the migration, contract, worker sweep, commands/queries, UI, and tests, graduating both pending entries into active enforcement.
+
 ## How CI runs it
 
 From `.github/workflows/protected.yml`, on every PR:

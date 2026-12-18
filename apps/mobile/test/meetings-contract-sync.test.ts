@@ -23,6 +23,19 @@ import {
   AGENDA_PREP_MAX_ITEMS,
   ASK_QUESTION_MAX,
   ASK_QUESTION_MIN,
+  BRIEF_BILLS_MAX,
+  BRIEF_CONTRACTS_MAX,
+  BRIEF_DEALS_MAX,
+  BRIEF_DECISIONS_MAX,
+  BRIEF_INVOICES_MAX,
+  BRIEF_ITEMS_MAX,
+  BRIEF_LINES_MAX,
+  BRIEF_OBLIGATIONS_MAX,
+  BRIEF_PAYABLE_CURRENCIES_MAX,
+  BRIEF_SENTENCE_CHARS_MAX,
+  BRIEF_SENTENCES_MAX,
+  BRIEF_SIGN_OBLIGATION_ITEMS_MAX,
+  BRIEF_STATES,
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
   buildChatRecapWriteInput,
@@ -30,13 +43,17 @@ import {
   buildFollowupNoteInput,
   buildFollowupSendPayload,
   buildFollowupWordingInput,
+  buildMeetingBriefLines,
+  buildMeetingBriefTargetInput,
   buildMinutesShareUrl,
+  buildNextMeetingConfirmPayload,
   buildRecordPrefillFromAgendaEvent,
   buildOpenActionsInput,
   buildOpenFocusAskInput,
   buildRedactionPayload,
   buildSaveSummaryPayload,
   buildSeriesSetPayload,
+  buildTrackerHitsInput,
   buildTranscriptCorrectPayload,
   buildTranscriptReplaceWordPayload,
   buildTranscriptSearchInput,
@@ -73,8 +90,10 @@ import {
   FOLLOWUP_STYLES,
   FOLLOWUP_SUBJECT_MAX,
   foldSpeakerName,
+  groupedMoneyAmount,
   hasDisallowedTranscriptWordChars,
   ITEMS_PER_MEETING_MAX,
+  meetingBriefPageFactsKey,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
   MEETING_SEARCH_PAGE_MAX,
@@ -84,6 +103,12 @@ import {
   MINUTES_LINKS_MAX,
   MINUTES_PAGE_PATH,
   MINUTES_TOKEN_PATTERN,
+  NEXT_MEETING_AGENDA_MAX,
+  NEXT_MEETING_CANDIDATES_MAX,
+  NEXT_MEETING_FREE_DAYS_MAX,
+  NEXT_MEETING_LENGTH_MAX,
+  NEXT_MEETING_LENGTH_MIN,
+  NEXT_MEETING_STEP,
   normalizeFollowupEmail,
   OPEN_ACTION_OWNER_SCOPES,
   OPEN_ACTIONS_OFFSET_MAX,
@@ -112,11 +137,19 @@ import {
   sanitizeFollowupReplyStatus,
   sanitizeFollowupSent,
   sanitizeFollowupWording,
+  sanitizeMeetingBriefAnswer,
+  sanitizeMeetingBriefFacts,
+  sanitizeMeetingBriefStatus,
+  sanitizeMeetingTrackerHits,
+  sanitizeNextMeetingConfirmed,
+  sanitizeNextMeetingStatus,
   SECTION_TEXT_MAX,
   SECTIONS_MAX,
   SERIES_ITEMS_MAX,
   SERIES_PICKER_LIST_LIMIT,
   SUMMARY_TEMPLATE_SECTIONS,
+  TRACKER_SECONDS_MAX,
+  TRACKER_TERMS_MAX,
   TRANSCRIPT_LOOKALIKES_MAX,
   TRANSCRIPT_REPLACE_MAX,
   TRANSCRIPT_SPEAKER_MAX,
@@ -169,6 +202,20 @@ interface ContractExports {
   AGENDA_PREP_LINE_MAX: number;
   ASK_QUESTION_MAX: number;
   ASK_QUESTION_MIN: number;
+  BRIEF_BILLS_MAX: number;
+  BRIEF_CONTRACTS_MAX: number;
+  BRIEF_DEALS_MAX: number;
+  BRIEF_DECISIONS_MAX: number;
+  BRIEF_INVOICES_MAX: number;
+  BRIEF_ITEMS_MAX: number;
+  BRIEF_LINES_MAX: number;
+  BRIEF_OBLIGATIONS_MAX: number;
+  BRIEF_PAYABLE_CURRENCIES_MAX: number;
+  BRIEF_SENTENCE_CHARS_MAX: number;
+  BRIEF_SENTENCES_MAX: number;
+  BRIEF_SIGN_OBLIGATION_ITEMS_MAX: number;
+  BRIEF_STATES: readonly string[];
+  briefLines: (facts: unknown) => Array<{ n: number; kind: string; text: string; source: { type: string; id: string } }>;
   CHAT_RECAP_DECISIONS_MAX: number;
   CHAT_RECAP_ITEMS_MAX: number;
   CHAT_RECAP_LINE_MAX: number;
@@ -202,6 +249,7 @@ interface ContractExports {
   FOLLOWUP_STYLES: readonly string[];
   FOLLOWUP_SUBJECT_MAX: number;
   followupAddress: (value: string) => string | null;
+  groupedAmount: (amount: string) => string;
   hasDisallowedTranscriptWordChars: (word: string) => boolean;
   HIGHLIGHT_SECOND_MAX: number;
   HIGHLIGHTS_PER_MEMBER_MAX: number;
@@ -223,6 +271,12 @@ interface ContractExports {
   MINUTES_LINKS_MAX: number;
   MINUTES_PAGE_PATH: string;
   MINUTES_TOKEN_PATTERN: RegExp;
+  NEXT_MEETING_AGENDA_MAX: number;
+  NEXT_MEETING_CANDIDATES_MAX: number;
+  NEXT_MEETING_FREE_DAYS_MAX: number;
+  NEXT_MEETING_LENGTH_MAX: number;
+  NEXT_MEETING_LENGTH_MIN: number;
+  NEXT_MEETING_STEP: number;
   NOTES_APPEND_TEXT_MAX: number;
   NOTES_BODY_MAX: number;
   OPEN_ACTION_OWNER_SCOPES: readonly string[];
@@ -245,6 +299,8 @@ interface ContractExports {
   SECTIONS_MAX: number;
   SERIES_ITEMS_MAX: number;
   SUMMARY_TEMPLATE_SECTIONS: Record<string, ReadonlyArray<{ key: string; title: string; hint: string }>>;
+  TRACKER_SECONDS_MAX: number;
+  TRACKER_TERMS_MAX: number;
   TRANSCRIPT_LOOKALIKES_MAX: number;
   TRANSCRIPT_REPLACE_MAX: number;
   TRANSCRIPT_SPEAKER_MAX: number;
@@ -265,6 +321,11 @@ interface ContractExports {
   zAgendaPrep: ContractSchema;
   zAskInput: ContractSchema;
   zAskMeetingLinesInput: ContractSchema;
+  zBriefAnswer: ContractSchema;
+  zBriefEmpty: ContractSchema;
+  zBriefFacts: ContractSchema;
+  zBriefStatus: ContractSchema;
+  zBriefTarget: ContractSchema;
   zChatRecapAnswer: ContractSchema;
   zChatRecapInput: ContractSchema;
   zChatRecapStatus: ContractSchema;
@@ -300,6 +361,10 @@ interface ContractExports {
   zMinutesLinkList: ContractSchema;
   zMinutesLinkRevoke: ContractSchema;
   zMinutesLinkSwitchGet: ContractSchema;
+  zNextMeetingConfirm: ContractSchema;
+  zNextMeetingConfirmed: ContractSchema;
+  zNextMeetingStatus: ContractSchema;
+  zNextMeetingStatusInput: ContractSchema;
   zNotesAppend: ContractSchema;
   zOpenActionItemsInput: ContractSchema;
   zOpenFocusAnswer: ContractSchema;
@@ -315,6 +380,8 @@ interface ContractExports {
   zSummaryCopy: ContractSchema;
   zSummaryRef: ContractSchema;
   zSummaryStatus: ContractSchema;
+  zTrackerHits: ContractSchema;
+  zTrackerMeetingInput: ContractSchema;
   zTranscriptCorrect: ContractSchema;
   zTranscriptCorrected: ContractSchema;
   zTranscriptRedact: ContractSchema;
@@ -1986,5 +2053,266 @@ describe('mobile meetings.create request body matches contract schema', () => {
     expect(followupBlock).toContain('noteStatus: oc.input(zMeetingRef).output(zFollowupNoteStatus)');
     expect(followupBlock).toContain('note: oc.input(zFollowupNoteAsk).output(zFollowupNoteAnswer)');
     expect(followupBlock).toContain('send: oc.input(zFollowupSendCall).output(zFollowupSent)');
+  });
+
+  it('locks Slice 3u next-meeting, pre-meeting brief, and keyword tracker hits constants, payloads, briefLines/factsKey parity, and RPC bindings', async () => {
+    const contract = await loadContract();
+
+    // Constants parity
+    expect(NEXT_MEETING_CANDIDATES_MAX).toBe(contract.NEXT_MEETING_CANDIDATES_MAX);
+    expect(NEXT_MEETING_FREE_DAYS_MAX).toBe(contract.NEXT_MEETING_FREE_DAYS_MAX);
+    expect(NEXT_MEETING_AGENDA_MAX).toBe(contract.NEXT_MEETING_AGENDA_MAX);
+    expect(NEXT_MEETING_LENGTH_MIN).toBe(contract.NEXT_MEETING_LENGTH_MIN);
+    expect(NEXT_MEETING_LENGTH_MAX).toBe(contract.NEXT_MEETING_LENGTH_MAX);
+    expect(NEXT_MEETING_STEP).toBe(contract.NEXT_MEETING_STEP);
+
+    expect(BRIEF_DECISIONS_MAX).toBe(contract.BRIEF_DECISIONS_MAX);
+    expect(BRIEF_ITEMS_MAX).toBe(contract.BRIEF_ITEMS_MAX);
+    expect(BRIEF_DEALS_MAX).toBe(contract.BRIEF_DEALS_MAX);
+    expect(BRIEF_BILLS_MAX).toBe(contract.BRIEF_BILLS_MAX);
+    expect(BRIEF_PAYABLE_CURRENCIES_MAX).toBe(contract.BRIEF_PAYABLE_CURRENCIES_MAX);
+    expect(BRIEF_INVOICES_MAX).toBe(contract.BRIEF_INVOICES_MAX);
+    expect(BRIEF_CONTRACTS_MAX).toBe(contract.BRIEF_CONTRACTS_MAX);
+    expect(BRIEF_OBLIGATIONS_MAX).toBe(contract.BRIEF_OBLIGATIONS_MAX);
+    expect(BRIEF_SIGN_OBLIGATION_ITEMS_MAX).toBe(contract.BRIEF_SIGN_OBLIGATION_ITEMS_MAX);
+    expect(BRIEF_LINES_MAX).toBe(contract.BRIEF_LINES_MAX);
+    expect(BRIEF_SENTENCES_MAX).toBe(contract.BRIEF_SENTENCES_MAX);
+    expect(BRIEF_SENTENCE_CHARS_MAX).toBe(contract.BRIEF_SENTENCE_CHARS_MAX);
+    expect([...BRIEF_STATES]).toEqual([...contract.BRIEF_STATES]);
+
+    expect(TRACKER_TERMS_MAX).toBe(contract.TRACKER_TERMS_MAX);
+    expect(TRACKER_SECONDS_MAX).toBe(contract.TRACKER_SECONDS_MAX);
+
+    // 1. meetings.next.status & meetings.next.confirm
+    expect(contract.zNextMeetingStatusInput.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+    const nextStatusSample = sanitizeNextMeetingStatus(
+      {
+        meetingId: MEETING_ID,
+        candidates: [{ day: '2026-12-22', itemTitle: 'Họp lại với khách vào thứ Ba', added: false }],
+        suggestions: [{ day: '2026-12-23', startMinute: 540, added: true }],
+        startMinute: 540,
+        lengthMinutes: 60,
+        title: 'Họp tiếp: Họp giao ban tuần',
+        agenda: ['Gửi báo giá cuối', 'Chốt tiến độ bàn giao'],
+      },
+      MEETING_ID,
+    );
+    expect(contract.zNextMeetingStatus.safeParse(nextStatusSample).success).toBe(true);
+
+    const nextConfirmBuilt = buildNextMeetingConfirmPayload({
+      meetingId: MEETING_ID,
+      day: '2026-12-22',
+      startMinute: 570,
+      lengthMinutes: 45,
+      confirmed: true,
+    });
+    expect(nextConfirmBuilt.ok).toBe(true);
+    if (nextConfirmBuilt.ok) {
+      expect(contract.zNextMeetingConfirm.safeParse(nextConfirmBuilt.payload).success).toBe(true);
+    }
+
+    const nextConfirmedSample = sanitizeNextMeetingConfirmed({
+      eventId: FILE_ID,
+      day: '2026-12-22',
+      startsAt: '2026-12-22T02:30:00.000Z',
+      endsAt: '2026-12-22T03:15:00.000Z',
+      alreadyAdded: false,
+    });
+    expect(nextConfirmedSample).not.toBeNull();
+    expect(contract.zNextMeetingConfirmed.safeParse(nextConfirmedSample).success).toBe(true);
+
+    // 2. meetings.brief.facts, meetings.brief.status, meetings.brief.write & briefLines/factsKey byte-for-byte parity
+    const briefTarget = buildMeetingBriefTargetInput(MEETING_ID);
+    expect(briefTarget.ok).toBe(true);
+    if (briefTarget.ok) {
+      expect(contract.zBriefTarget.safeParse(briefTarget.payload).success).toBe(true);
+    }
+    expect(contract.zBriefEmpty.safeParse({}).success).toBe(true);
+
+    const PARTY_ID = '00000000-0000-4000-8000-000000000a01';
+    const DEAL_ID = '00000000-0000-4000-8000-000000000a02';
+    const BILL_ID = '00000000-0000-4000-8000-000000000a03';
+    const INV_ID = '00000000-0000-4000-8000-000000000a04';
+    const ENV_ID = '00000000-0000-4000-8000-000000000a05';
+    const PREV_ID = '00000000-0000-4000-8000-000000000a06';
+    const ITEM_ID = '00000000-0000-4000-8000-000000000a07';
+
+    const briefFactsSample = sanitizeMeetingBriefFacts({
+      previous: { meetingId: PREV_ID, title: 'Họp tuần 49', startedAt: '2026-12-10T02:00:00.000Z' },
+      decisions: ['Chốt giá gói tiêu chuẩn', 'Giao hàng đợt 1 ngày 20/12'],
+      items: [
+        {
+          id: ITEM_ID,
+          title: 'Gửi hợp đồng bản cuối',
+          who: 'Minh An',
+          whoUserId: POSITION_ID,
+          when: 'thứ Sáu',
+          whenDate: '2026-12-18',
+          taskStatus: 'in_progress',
+          due: '2026-12-18T17:00:00.000Z',
+          assigneeSeat: 'Kinh doanh',
+          assigned: true,
+        },
+      ],
+      customer: { partyId: PARTY_ID, name: 'Công ty Minh An' },
+      deals: [
+        {
+          id: DEAL_ID,
+          title: 'Gói triển khai Q4',
+          stage: 'Thương thảo',
+          amount: '15000000.00',
+          expectedClose: '2026-12-30',
+        },
+      ],
+      supplier: {
+        partyId: PARTY_ID,
+        payableCount: 2,
+        payableTotals: [{ currency: 'VND', amount: '4500000' }],
+        omittedCurrencyCount: 1,
+        oldestPayableDate: '2026-11-15',
+        recentBills: [
+          {
+            id: BILL_ID,
+            number: 'HD-001',
+            date: '2026-12-01',
+            total: '2500000.50',
+            currency: 'VND',
+            paid: false,
+          },
+        ],
+      },
+      receivable: {
+        partyId: PARTY_ID,
+        openCount: 1,
+        overdueCount: 1,
+        openTotals: [{ currency: 'VND', amount: '12000000' }],
+        overdueTotals: [{ currency: 'VND', amount: '12000000' }],
+        omittedCurrencyCount: 0,
+        oldestOverdueDate: '2026-11-20',
+        lastPaidDate: '2026-11-05',
+        recentInvoices: [
+          {
+            id: INV_ID,
+            number: 'INV-102',
+            issuedOn: '2026-11-01',
+            dueOn: '2026-11-20',
+            total: '12000000',
+            currency: 'VND',
+            status: 'overdue',
+          },
+        ],
+      },
+      sign: {
+        partyId: PARTY_ID,
+        contracts: [
+          {
+            id: ENV_ID,
+            title: 'Hợp đồng dịch vụ 2026',
+            status: 'in_progress',
+            signedCount: 1,
+            signerCount: 2,
+            expiresAt: '2026-12-28T10:00:00.000Z',
+            completedAt: null,
+          },
+        ],
+        obligations: [
+          {
+            envelopeId: ENV_ID,
+            title: 'Nghiệm thu giai đoạn 1',
+            expiryDate: '2027-06-30',
+            renewalNoticeDate: '2027-05-30',
+            autoRenew: true,
+            contractValue: '150000000',
+            currency: 'VND',
+            pendingCount: 1,
+            overdueCount: 0,
+            pendingItems: [
+              { id: 'obl-1', title: 'Bàn giao biên bản', dueDate: '2026-12-25', overdue: false },
+            ],
+          },
+        ],
+      },
+      empty: false,
+      omitted: { decisions: 1, items: 2, moreDeals: true },
+    });
+    expect(contract.zBriefFacts.safeParse(briefFactsSample).success).toBe(true);
+
+    // Byte-for-byte parity of groupedAmount, briefLines, and factsKeyOf across all 9 fact kinds!
+    for (const amt of ['0', '15000000', '15000000.00', '1250.50', '999999999999.05']) {
+      expect(groupedMoneyAmount(amt)).toBe(contract.groupedAmount(amt));
+    }
+    const mobileLines = buildMeetingBriefLines(briefFactsSample);
+    const serverLines = contract.briefLines(briefFactsSample);
+    expect(mobileLines).toEqual(serverLines);
+    const mobileKey = meetingBriefPageFactsKey(briefFactsSample);
+    const serverKey = contract.factsKeyOf(serverLines.map((l) => l.text));
+    expect(mobileKey).toBe(serverKey);
+
+    expect(
+      contract.zBriefStatus.safeParse(
+        sanitizeMeetingBriefStatus({
+          enabled: true,
+          reason: null,
+          estimate: { inputTokens: 1800, outputTokens: 300, cost: '250.00' },
+        }),
+      ).success,
+    ).toBe(true);
+
+    expect(
+      contract.zBriefAnswer.safeParse(
+        sanitizeMeetingBriefAnswer({
+          state: 'written',
+          errorCode: null,
+          sentences: [{ text: 'Buổi trước đã chốt giá gói tiêu chuẩn.', facts: [1, 4] }],
+          dropped: 0,
+          factsKey: mobileKey,
+        }),
+      ).success,
+    ).toBe(true);
+
+    // 3. meetings.tracker.hits
+    const trackerInput = buildTrackerHitsInput(MEETING_ID);
+    expect(trackerInput.ok).toBe(true);
+    if (trackerInput.ok) {
+      expect(contract.zTrackerMeetingInput.safeParse(trackerInput.payload).success).toBe(true);
+    }
+    expect(
+      contract.zTrackerHits.safeParse(
+        sanitizeMeetingTrackerHits(
+          {
+            meetingId: MEETING_ID,
+            tracked: 3,
+            hits: [
+              { id: FILE_ID, term: 'hợp đồng', count: 4, seconds: [12, 95, 240], more: false },
+              { id: POSITION_ID, term: 'chiết khấu', count: 25, seconds: [5, 10, 15], more: true },
+            ],
+          },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+
+    // Lock contract source to confirm all 6 Slice 3u RPC bindings
+    const contractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
+      'utf8',
+    );
+    const nextStart = contractSource.indexOf('next: {');
+    expect(nextStart).toBeGreaterThan(-1);
+    const nextBlock = contractSource.slice(nextStart, nextStart + 300);
+    expect(nextBlock).toContain('status: oc.input(zNextMeetingStatusInput).output(zNextMeetingStatus)');
+    expect(nextBlock).toContain('confirm: oc.input(zNextMeetingConfirm).output(zNextMeetingConfirmed)');
+
+    const briefStart = contractSource.indexOf('brief: {');
+    expect(briefStart).toBeGreaterThan(-1);
+    const briefBlock = contractSource.slice(briefStart, briefStart + 300);
+    expect(briefBlock).toContain('facts: oc.input(zBriefTarget).output(zBriefFacts)');
+    expect(briefBlock).toContain('status: oc.input(zBriefEmpty).output(zBriefStatus)');
+    expect(briefBlock).toContain('write: oc.input(zBriefTarget).output(zBriefAnswer)');
+
+    const trackerStart = contractSource.indexOf('tracker: {');
+    expect(trackerStart).toBeGreaterThan(-1);
+    const trackerBlock = contractSource.slice(trackerStart, trackerStart + 500);
+    expect(trackerBlock).toContain('hits: oc.input(zTrackerMeetingInput).output(zTrackerHits)');
   });
 });
