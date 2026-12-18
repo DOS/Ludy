@@ -35579,7 +35579,7 @@ export const en = {
     oauthPickerCancel: 'Cancel and return to Channels',
     oauthPickerCount: '{selected, number} of {total, number} selected',
     guidedMetaAdsTitle: 'Connect Meta Ad Accounts now',
-    guidedMetaAdsHint: 'Optional read-only sign-in (ads_read) to sync ad spend and performance, kept separate from Facebook Page posting.',
+    guidedMetaAdsHint: 'Optional read-only sign-in to sync ad spend and performance, kept separate from Facebook Page posting.',
     guidedMetaAdsAction: 'Connect Meta Ad Accounts now',
     guidedMetaAdsSkip: 'Skip for now',
     bulkDisconnect: {
@@ -38634,6 +38634,7 @@ export const en = {
     ads: {
       account: {
         configure: "Set an ad account's expense account, result and legal entity",
+        connected_ids: 'Check which ad accounts are already connected during OAuth selection',
         delete_history: "Delete an ad account's stored figures and update log",
         disable_write: 'Withdraw the right to run ads from one account',
         disconnect: 'Disconnect an ad account and the connection that can run ads on it',

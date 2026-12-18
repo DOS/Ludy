@@ -34,7 +34,7 @@ type Callback =
 
 type FinishResult =
   | { kind: 'channels'; connections: { displayName: string }[]; failed?: { displayName: string; code: string }[]; skipped?: number }
-  | { kind: 'select'; selectionId: string; expiresAt: string; candidates: OAuthPickerCandidate[]; skipped: number }
+  | { kind: 'select'; selectionId: string; expiresAt: string; candidates: OAuthPickerCandidate[]; failed?: { displayName: string; code: string }[]; skipped: number }
   | { kind: 'github'; displayName: string; projectId: string };
 
 function safeConfig(): PublicConfig | null {
@@ -124,7 +124,7 @@ export function OAuthCallbackPage() {
       // The oauth providers are a fixed list in the contract; the server refuses any other.
       const res = await client.channels.oauthFinish({ provider: provider as OAuthProvider, state: c.state, code: c.code });
       if (res.status === 'select') {
-        return { kind: 'select', selectionId: res.selectionId, expiresAt: res.expiresAt, candidates: res.candidates, skipped: res.skipped };
+        return { kind: 'select', selectionId: res.selectionId, expiresAt: res.expiresAt, candidates: res.candidates, failed: res.failed, skipped: res.skipped };
       }
       return { kind: 'channels', connections: res.connections, failed: res.failed, skipped: res.skipped };
     },
@@ -160,28 +160,29 @@ export function OAuthCallbackPage() {
           : undefined;
   // Waiting for the first read or for the server.
   const busy = !callback || (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
+  const backLinkClass = 'inline-flex min-h-11 items-center rounded-md text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
   const back = slug ? (
     isGithub ? (
       projectId ? (
-        <Link to="/$slug/projects/$id" params={{ slug, id: projectId }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+        <Link to="/$slug/projects/$id" params={{ slug, id: projectId }} className={backLinkClass}>
           {tg('backToProject')}
         </Link>
       ) : (
-        <Link to="/$slug/projects" params={{ slug }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+        <Link to="/$slug/projects" params={{ slug }} className={backLinkClass}>
           {tg('backToProject')}
         </Link>
       )
     ) : ads ? (
-      <Link to="/$slug/ads" params={{ slug }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+      <Link to="/$slug/ads" params={{ slug }} className={backLinkClass}>
         {ta('oauth.backToAds')}
       </Link>
     ) : (
-      <Link to="/$slug/social/channels" params={{ slug }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+      <Link to="/$slug/social/channels" params={{ slug }} className={backLinkClass}>
         {t('backToChannels')}
       </Link>
     )
   ) : (
-    <Link to="/" className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+    <Link to="/" className={backLinkClass}>
       {isGithub ? tg('backToProject') : ads ? ta('oauth.backToAds') : t('backToChannels')}
     </Link>
   );
@@ -251,15 +252,20 @@ export function OAuthCallbackPage() {
           <p className="text-sm text-foreground">{tg('oauthConnected', { name: finish.data.displayName })}</p>
         )}
         {pendingSelection && (
-          <SocialOAuthPicker
-            candidates={pendingSelection.candidates}
-            skipped={pendingSelection.skipped}
-            slug={slug}
-            provider={provider}
-            pending={selectAccounts.isPending}
-            error={selectAccounts.error ? errorMessage(selectAccounts.error) : null}
-            onSubmit={(externalAccountIds) => selectAccounts.mutate({ selectionId: pendingSelection.selectionId, externalAccountIds })}
-          />
+          <>
+            {(pendingSelection.failed?.length ?? 0) > 0 && (
+              <ErrorText>{failedText((pendingSelection.failed ?? []).map((c) => c.displayName).join(', '))}</ErrorText>
+            )}
+            <SocialOAuthPicker
+              candidates={pendingSelection.candidates}
+              skipped={pendingSelection.skipped}
+              slug={slug}
+              provider={provider}
+              pending={selectAccounts.isPending}
+              error={selectAccounts.error ? errorMessage(selectAccounts.error) : null}
+              onSubmit={(externalAccountIds) => selectAccounts.mutate({ selectionId: pendingSelection.selectionId, externalAccountIds })}
+            />
+          </>
         )}
         {channelsResult && (
           <>
@@ -305,7 +311,7 @@ export function OAuthCallbackPage() {
           </section>
         )}
         {finish.error && <ErrorText>{githubTakenError ? tg('installationTakenError') : errorMessage(finish.error)}</ErrorText>}
-        {!busy && !pendingSelection && back}
+        {!busy && !pendingSelection && !showGuidedMetaAds && back}
       </Card>
     </main>
   );

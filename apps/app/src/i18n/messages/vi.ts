@@ -35603,7 +35603,7 @@ export const vi = {
     oauthPickerCancel: 'Hủy và về trang Kênh',
     oauthPickerCount: '{selected, number}/{total, number} đã chọn',
     guidedMetaAdsTitle: 'Kết nối luôn tài khoản quảng cáo Meta',
-    guidedMetaAdsHint: 'Bước tùy chọn chỉ xin quyền đọc báo cáo (ads_read), tách biệt hoàn toàn với quyền đăng bài của Trang.',
+    guidedMetaAdsHint: 'Bước tùy chọn chỉ xin quyền đọc báo cáo quảng cáo, tách biệt hoàn toàn với quyền đăng bài của Trang.',
     guidedMetaAdsAction: 'Kết nối luôn tài khoản quảng cáo Meta',
     guidedMetaAdsSkip: 'Bỏ qua, để sau',
     bulkDisconnect: {
@@ -38658,6 +38658,7 @@ export const vi = {
     ads: {
       account: {
         configure: 'Đặt tài khoản chi phí, kết quả và pháp nhân của tài khoản quảng cáo',
+        connected_ids: 'Kiểm tra tài khoản quảng cáo nào đã kết nối sẵn khi chọn tài khoản OAuth',
         delete_history: 'Xóa số liệu và nhật ký đã lưu của tài khoản quảng cáo',
         disable_write: 'Thu hồi quyền chạy quảng cáo của một tài khoản',
         disconnect: 'Ngắt kết nối tài khoản quảng cáo và kết nối chạy quảng cáo của nó',

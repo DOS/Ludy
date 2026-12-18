@@ -26,7 +26,7 @@ const testState = vi.hoisted(() => ({
   selectError: null as unknown,
   startResponse: { state: 'M'.repeat(43), authorizeUrl: 'https://www.facebook.com/v24.0/dialog/oauth?scope=ads_read&state=' + 'M'.repeat(43) } as unknown,
   currentOrgs: [] as Array<string | null>,
-  appConfig: null as { modules: string[]; channelOAuthProviders: string[] } | null,
+  appConfig: null as { modules: string[]; channels: { sandbox: boolean; oauth: string[] } } | null,
   meRole: 'owner' as string,
   adsAppEnabled: true,
 }));
@@ -355,12 +355,24 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(pendingHtml).toContain('data-slot="button-spinner"');
   });
 
-  it('shows guided Meta Ad Account connect step after Facebook Page OAuth for owner/admin when Ads is enabled, and launches meta_ads OAuth (#9890)', async () => {
-    testState.appConfig = { modules: ['social', 'ads'], channelOAuthProviders: ['facebook_page', 'meta_ads'] };
+  it('shows guided Meta Ad Account connect step after Facebook Page OAuth (both single-Page and multi-Page picker) for owner/admin when Ads is enabled, and launches meta_ads OAuth (#9890)', async () => {
+    testState.appConfig = { modules: ['social', 'ads'], channels: { sandbox: false, oauth: ['facebook_page', 'meta_ads'] } };
     testState.meRole = 'admin';
     testState.adsAppEnabled = true;
+    const selectionId = '44444444-4444-4444-8444-444444444441';
     testState.finishResponse = {
-      status: 'connected',
+      status: 'select',
+      selectionId,
+      expiresAt: '2026-12-18T10:10:00.000Z',
+      candidates: [
+        { externalAccountId: '222', displayName: 'Tiệm Bánh Mì Hoa Mai', alreadyConnected: false },
+        { externalAccountId: '333', displayName: 'Cửa Hàng Trà Sữa', alreadyConnected: false },
+      ],
+      connections: [],
+      failed: [],
+      skipped: 0,
+    };
+    testState.selectResponse = {
       connections: [{ connectionId: '44444444-4444-4444-8444-444444444444', displayName: 'Tiệm Bánh Mì Hoa Mai', reconnected: false }],
       failed: [],
       skipped: 0,
@@ -368,6 +380,16 @@ describe('OAuth Page/account picker (#9012)', () => {
 
     const st = 'C'.repeat(43);
     const { container, browser } = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=fb-ok&state=${st}`, st, 'vi');
+    // Picker appears first; guided Meta Ads step is hidden until selection finishes.
+    expect(container.querySelector('[data-testid="guided-meta-ads-step"]')).toBeNull();
+    await act(async () => {
+      toggleRowCheckbox(container.querySelector('[data-testid="oauth-picker-row-222"]')!, true);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="oauth-picker-submit"]')!);
+      await flushAsync();
+      await flushAsync();
+    });
 
     const step = container.querySelector('[data-testid="guided-meta-ads-step"]');
     expect(step).not.toBeNull();
@@ -378,6 +400,9 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(connectBtn.textContent).toBe(viMessages.social.guidedMetaAdsAction);
     expect(skipLink.className).toContain('min-h-11');
     expect(skipLink.getAttribute('href')).toBe('/hoa-mai/social/channels');
+    // Duplicate bottom "Back to channels" link is omitted while the guided step offers Skip.
+    const channelLinks = container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/social/channels');
+    expect(channelLinks).toHaveLength(1);
 
     await act(async () => {
       clickNode(connectBtn);
@@ -388,7 +413,7 @@ describe('OAuth Page/account picker (#9012)', () => {
   });
 
   it('hides guided Meta Ad Account step when user is not owner/admin or Ads module is off (#9890)', async () => {
-    testState.appConfig = { modules: ['social', 'ads'], channelOAuthProviders: ['facebook_page', 'meta_ads'] };
+    testState.appConfig = { modules: ['social', 'ads'], channels: { sandbox: false, oauth: ['facebook_page', 'meta_ads'] } };
     testState.finishResponse = {
       status: 'connected',
       connections: [{ connectionId: '44444444-4444-4444-8444-444444444444', displayName: 'Trang A', reconnected: false }],
@@ -396,6 +421,15 @@ describe('OAuth Page/account picker (#9012)', () => {
       skipped: 0,
     };
 
+    // Baseline: owner with Ads enabled sees the guided step (ensures negative assertions below are not false positives).
+    testState.meRole = 'owner';
+    testState.adsAppEnabled = true;
+    const stOwner = 'G'.repeat(43);
+    const ownerMount = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=fb-o&state=${stOwner}`, stOwner, 'en');
+    expect(ownerMount.container.querySelector('[data-testid="guided-meta-ads-step"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    testState.qc.clear();
     testState.meRole = 'member';
     const stMember = 'D'.repeat(43);
     const memberMount = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=fb-m&state=${stMember}`, stMember, 'en');

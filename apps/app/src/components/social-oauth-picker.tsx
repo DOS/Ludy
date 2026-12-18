@@ -27,12 +27,17 @@ export interface OAuthPickerCandidate {
   billingWarning?: OAuthCandidateBillingWarning;
 }
 
-export function filterOAuthCandidates(candidates: readonly OAuthPickerCandidate[], query: string): OAuthPickerCandidate[] {
+export function filterOAuthCandidates(
+  candidates: readonly OAuthPickerCandidate[],
+  query: string,
+  matchExternalId = false,
+): OAuthPickerCandidate[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [...candidates];
   const numericNeedle = needle.startsWith('act_') ? needle.slice(4) : needle;
   return candidates.filter((c) => {
     if (c.displayName.toLowerCase().includes(needle)) return true;
+    if (!matchExternalId) return false;
     if (c.externalAccountId.toLowerCase().includes(needle)) return true;
     const digits = metaAdAccountNumericId(c.externalAccountId);
     return digits !== null && numericNeedle.length > 0 && digits.includes(numericNeedle);
@@ -66,7 +71,7 @@ export function SocialOAuthPicker({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [allowMissingPaymentSync, setAllowMissingPaymentSync] = useState(false);
 
-  const visible = useMemo(() => filterOAuthCandidates(candidates, search), [candidates, search]);
+  const visible = useMemo(() => filterOAuthCandidates(candidates, search, isAds), [candidates, search, isAds]);
   const hasAnyMissingPayment = useMemo(() => candidates.some((c) => c.hasPaymentMethod === false), [candidates]);
   const visibleSelectable = useMemo(
     () => visible.filter((c) => c.hasPaymentMethod !== false),
@@ -197,6 +202,8 @@ export function SocialOAuthPicker({
                   ? ta('oauth.accountDisabled')
                   : null;
 
+            const warningId = warningText ? `oauth-picker-warning-${candidate.externalAccountId}` : undefined;
+
             return (
               <div
                 key={candidate.externalAccountId}
@@ -216,6 +223,7 @@ export function SocialOAuthPicker({
                     <Checkbox
                       checked={isChecked}
                       disabled={pending || locked}
+                      aria-describedby={warningId}
                       onCheckedChange={(checked) => toggle(candidate, checked === true)}
                     />
                     <span className="min-w-0">
@@ -235,6 +243,7 @@ export function SocialOAuthPicker({
                 </label>
                 {warningText && (
                   <div
+                    id={warningId}
                     className="mt-1.5 flex flex-col gap-1 border-t border-warning/25 pt-1.5 pl-7 text-xs text-warning"
                     data-testid={`oauth-picker-warning-${candidate.externalAccountId}`}
                   >
@@ -287,7 +296,7 @@ export function SocialOAuthPicker({
             <Link
               to="/$slug/ads"
               params={{ slug }}
-              className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
+              className="inline-flex min-h-11 items-center rounded-md text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="oauth-picker-cancel"
             >
               {cancelText}
@@ -296,7 +305,7 @@ export function SocialOAuthPicker({
             <Link
               to="/$slug/social/channels"
               params={{ slug }}
-              className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
+              className="inline-flex min-h-11 items-center rounded-md text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="oauth-picker-cancel"
             >
               {cancelText}
@@ -305,7 +314,7 @@ export function SocialOAuthPicker({
         ) : (
           <Link
             to="/"
-            className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
+            className="inline-flex min-h-11 items-center rounded-md text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-testid="oauth-picker-cancel"
           >
             {cancelText}
