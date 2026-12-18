@@ -480,6 +480,28 @@ describe('presigned storage retry and non-JSON 200 normalization (#10032)', () =
     }
   });
 
+  it('retries a storage network error once and then succeeds', async () => {
+    let stageCalls = 0;
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async (input) => {
+      if (input.endsWith('/api/files/uploads')) return Response.json(grantBody);
+      if (input === 'https://bucket.example/stage') {
+        stageCalls += 1;
+        if (stageCalls === 1) throw new TypeError('network down');
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ fileId: 'file-2' });
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = upload(client);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(pending).resolves.toEqual({ fileId: 'file-2' });
+      expect(stageCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not retry a permanent storage 403', async () => {
     let stageCalls = 0;
     const client = createClient('https://api.ludy.vn', 'crx_tok', async (input) => {

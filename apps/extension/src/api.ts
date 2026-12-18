@@ -631,6 +631,7 @@ export function createClient(
           const status = stored?.status ?? 0;
           const transient = status === 0 || status === 429 || status >= 500;
           if (!transient || attempt >= STORAGE_UPLOAD_RETRIES) break;
+          await stored?.body?.cancel().catch(() => undefined);
           const retryAfterMs = stored ? parseRetryAfterMs(stored.headers?.get?.('retry-after') ?? null) : undefined;
           await sleepWithSignal(Math.max(1000 * 2 ** attempt, retryAfterMs ?? 0), signal);
         }
