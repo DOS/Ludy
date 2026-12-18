@@ -284,7 +284,7 @@ describe('Metered @Vy Client-Safe Portal Reply Drafter (#9788)', () => {
 
     const budgetRes = await draftProjectPortalReply(input, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects', null);
+        throw new AiBudgetExhaustedError('module', 'projects');
       },
     });
     expect(budgetRes.source).toBe('deterministic');
