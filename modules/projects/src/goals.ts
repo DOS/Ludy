@@ -23,16 +23,12 @@ import {
   zProjectGoalsToggleInput,
   zProjectSettingsGetInput,
   zProjectTaskGoalAlignmentInput,
-  type HrOkrAlignmentKeyResult,
   type HrOkrAlignmentObjective,
-  type HrOkrAlignmentOptionsAsk,
-  type HrOkrAlignmentOptionsResult,
   type ProjectGoalAlignmentBadge,
   type ProjectGoalCheckinItem,
   type ProjectGoalCheckinsResult,
   type ProjectGoalDeleteResult,
   type ProjectGoalHealth,
-  type ProjectGoalHrAlignment,
   type ProjectGoalLinkResult,
   type ProjectGoalLinkView,
   type ProjectGoalListResult,
@@ -49,6 +45,13 @@ import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
+import {
+  buildHrAlignmentMaps,
+  fetchHrOkrAlignment,
+  hrModuleAvailable,
+  resolveHrAlignmentView as resolveGoalHrAlignmentView,
+  resolveHrOkrBridgeIds,
+} from './okr-bridge.ts';
 import {
   MANAGERS,
   READERS,
@@ -221,132 +224,6 @@ async function assertProjectsGoalsEnabled(trx: Trx, orgId: string): Promise<void
   if (!(await readProjectsGoalsEnabled(trx, orgId))) {
     throw new DomainError('PROJECTS_GOALS_DISABLED', 409, 'Tính năng Mục tiêu dự án chưa được bật cho tổ chức này');
   }
-}
-
-async function hrModuleAvailable(ctx: QueryContext): Promise<boolean> {
-  if (!ctx.installed('hr')) return false;
-  if (ctx.appEnabled && !(await ctx.appEnabled('hr'))) return false;
-  return true;
-}
-
-async function fetchHrOkrAlignment(
-  ctx: QueryContext,
-  ask: HrOkrAlignmentOptionsAsk,
-): Promise<{ hrAvailable: boolean; objectives: HrOkrAlignmentObjective[] }> {
-  if (!(await hrModuleAvailable(ctx))) {
-    return { hrAvailable: false, objectives: [] };
-  }
-  try {
-    const res = await ctx.query<HrOkrAlignmentOptionsResult>('hr.okr.alignment_options', ask);
-    if (res.status !== 'ok') {
-      return { hrAvailable: false, objectives: [] };
-    }
-    return { hrAvailable: true, objectives: res.value.objectives };
-  } catch (error) {
-    if (error instanceof DomainError && error.code === 'MODULE_OFF') {
-      return { hrAvailable: false, objectives: [] };
-    }
-    if (error instanceof DomainError && error.code === 'FORBIDDEN') {
-      return { hrAvailable: true, objectives: [] };
-    }
-    throw error;
-  }
-}
-
-async function resolveHrOkrBridgeIds(
-  ctx: QueryContext,
-  objectiveId: string | null,
-  keyResultId: string | null,
-): Promise<{ objectiveId: string | null; keyResultId: string | null }> {
-  if (objectiveId === null && keyResultId === null) {
-    return { objectiveId: null, keyResultId: null };
-  }
-  const { hrAvailable, objectives } = await fetchHrOkrAlignment(ctx, {
-    includeArchived: false,
-    ...(objectiveId !== null ? { objectiveIds: [objectiveId] } : {}),
-    ...(keyResultId !== null ? { keyResultIds: [keyResultId] } : {}),
-  });
-  if (!hrAvailable) {
-    throw new DomainError('PROJECT_GOAL_HR_OFF', 409, 'Ứng dụng Nhân sự (OKR) đang tắt nên không thể liên kết OKR HR');
-  }
-
-  let matchedObjective: HrOkrAlignmentObjective | undefined;
-  let matchedKeyResult: HrOkrAlignmentKeyResult | undefined;
-
-  if (keyResultId !== null) {
-    for (const obj of objectives) {
-      const kr = obj.keyResults.find((item) => item.id === keyResultId);
-      if (kr) {
-        matchedObjective = obj;
-        matchedKeyResult = kr;
-        break;
-      }
-    }
-    if (!matchedKeyResult || !matchedObjective) {
-      throw new DomainError('PROJECT_GOAL_HR_OKR_NOT_FOUND', 404, 'Không tìm thấy kết quả then chốt HR hoặc bạn không có quyền truy cập');
-    }
-    if (objectiveId !== null && matchedKeyResult.objectiveId !== objectiveId) {
-      throw new DomainError('PROJECT_GOAL_HR_OKR_MISMATCH', 422, 'Kết quả then chốt HR không thuộc mục tiêu OKR đã chọn');
-    }
-    return { objectiveId: matchedObjective.id, keyResultId: matchedKeyResult.id };
-  }
-
-  matchedObjective = objectives.find((obj) => obj.id === objectiveId);
-  if (!matchedObjective) {
-    throw new DomainError('PROJECT_GOAL_HR_OKR_NOT_FOUND', 404, 'Không tìm thấy mục tiêu OKR HR hoặc bạn không có quyền truy cập');
-  }
-  return { objectiveId: matchedObjective.id, keyResultId: null };
-}
-
-function buildHrAlignmentMaps(objectives: readonly HrOkrAlignmentObjective[]): {
-  objectivesById: Map<string, HrOkrAlignmentObjective>;
-  keyResultsById: Map<string, { objective: HrOkrAlignmentObjective; keyResult: HrOkrAlignmentKeyResult }>;
-} {
-  const objectivesById = new Map<string, HrOkrAlignmentObjective>();
-  const keyResultsById = new Map<string, { objective: HrOkrAlignmentObjective; keyResult: HrOkrAlignmentKeyResult }>();
-  for (const obj of objectives) {
-    objectivesById.set(obj.id, obj);
-    for (const kr of obj.keyResults) {
-      keyResultsById.set(kr.id, { objective: obj, keyResult: kr });
-    }
-  }
-  return { objectivesById, keyResultsById };
-}
-
-function resolveGoalHrAlignmentView(
-  row: Pick<GoalRow, 'hr_okr_objective_id' | 'hr_okr_key_result_id'>,
-  maps: ReturnType<typeof buildHrAlignmentMaps>,
-): ProjectGoalHrAlignment | null {
-  if (row.hr_okr_objective_id === null && row.hr_okr_key_result_id === null) {
-    return null;
-  }
-  const krMatch = row.hr_okr_key_result_id !== null ? maps.keyResultsById.get(row.hr_okr_key_result_id) : undefined;
-  const objMatch =
-    krMatch?.objective ??
-    (row.hr_okr_objective_id !== null ? maps.objectivesById.get(row.hr_okr_objective_id) : undefined);
-
-  if (!objMatch) {
-    return {
-      objectiveId: row.hr_okr_objective_id,
-      keyResultId: row.hr_okr_key_result_id,
-      accessible: false,
-      objectiveTitle: null,
-      quarter: null,
-      scope: null,
-      keyResultTitle: null,
-      keyResultProgressPct: null,
-    };
-  }
-  return {
-    objectiveId: objMatch.id,
-    keyResultId: row.hr_okr_key_result_id,
-    accessible: true,
-    objectiveTitle: objMatch.title,
-    quarter: objMatch.quarter,
-    scope: objMatch.scope,
-    keyResultTitle: krMatch?.keyResult.title ?? null,
-    keyResultProgressPct: krMatch?.keyResult.progressPct ?? null,
-  };
 }
 
 interface VisibleTaskProgressRow {

@@ -255,4 +255,147 @@ suite('finance document request', () => {
       ),
     ).rejects.toMatchObject({ code: 'not_found' });
   });
+
+  it('blocks cross-entity bank_line attachment via TS command and raw SQL trigger', async () => {
+    const { orgId, ownerId, legalEntityId: entityA } = await setupOrg('entity-iso');
+    const entityB = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Chi nhánh B', 'branch', $2)
+         RETURNING id`,
+        [orgId, ownerId],
+      );
+      return r.rows[0]!.id;
+    });
+
+    const [lineA] = await seedBankLines(orgId, entityA, 1);
+    const [lineB] = await seedBankLines(orgId, entityB, 1);
+
+    // 1. TS command rejects attaching Entity-B's bank_line_id to an Entity-A request with 422 domain error
+    await expect(
+      rt.execute(
+        'finance.document_request.create',
+        {
+          legalEntityId: entityA,
+          bankLineIds: [lineB!],
+          recipientName: 'Cross Entity Attacker',
+          channel: 'zalo_copy',
+        },
+        { actor: asUser(ownerId), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'DOCUMENT_REQUEST_BANK_LINE_INVALID', status: 422 });
+
+    // 2. Nonexistent bank_line_id also returns clean 422 domain error (no 500)
+    await expect(
+      rt.execute(
+        'finance.document_request.create',
+        {
+          legalEntityId: entityA,
+          bankLineIds: [randomUUID()],
+          recipientName: 'Missing Line',
+          channel: 'zalo_copy',
+        },
+        { actor: asUser(ownerId), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'DOCUMENT_REQUEST_BANK_LINE_INVALID', status: 422 });
+
+    // 3. Entity-A creates a valid request on Entity-A's own bank_line
+    const reqA = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      {
+        legalEntityId: entityA,
+        bankLineIds: [lineA!],
+        recipientName: 'Entity A Vendor',
+        channel: 'zalo_copy',
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+
+    // 4. Raw SQL INSERT trigger rejects attaching Entity-B's bank_line_id to Entity-A's request
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_finance.document_request_item (org_id, legal_entity_id, request_id, bank_line_id, status)
+           VALUES ($1, $2, $3, $4, 'pending')`,
+          [orgId, entityA, reqA.id, lineB],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    // 5. Raw SQL UPDATE trigger rejects re-pointing an existing Entity-A item to Entity-B's bank_line_id
+    await expect(
+      admin((c) =>
+        c.query(
+          `UPDATE ludy_finance.document_request_item
+              SET bank_line_id = $1
+            WHERE org_id = $2
+              AND request_id = $3`,
+          [lineB, orgId, reqA.id],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    // 6. Raw SQL UPDATE trigger rejects changing legal_entity_id on parent document_request
+    await expect(
+      admin((c) =>
+        c.query(
+          `UPDATE ludy_finance.document_request
+              SET legal_entity_id = $1
+            WHERE org_id = $2
+              AND id = $3`,
+          [entityB, orgId, reqA.id],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    // 7. Entity-B can still create a valid document request for its own bank_line
+    const reqB = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      {
+        legalEntityId: entityB,
+        bankLineIds: [lineB!],
+        recipientName: 'Entity B Vendor',
+        channel: 'link',
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(reqB.id).toBeDefined();
+  });
+
+  it('batches autoCloseDocumentRequestsForBankLines across multiple requests (completing only fully resolved ones)', async () => {
+    const { orgId, ownerId, legalEntityId } = await setupOrg('batch-close');
+    const [line1, line2, line3] = await seedBankLines(orgId, legalEntityId, 3);
+
+    const reqFull = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      { legalEntityId, bankLineIds: [line1!], recipientName: 'Full Close', channel: 'zalo_copy' },
+      { actor: asUser(ownerId), orgId },
+    );
+    const reqPartial = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      { legalEntityId, bankLineIds: [line2!, line3!], recipientName: 'Partial Close', channel: 'zalo_copy' },
+      { actor: asUser(ownerId), orgId },
+    );
+
+    const adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    const adminDb = createDb(adminPool);
+    try {
+      await adminDb.transaction().execute(async (trx) => {
+        await autoCloseDocumentRequestsForBankLines(trx, orgId, [line1!, line2!]);
+      });
+    } finally {
+      await adminPool.end();
+    }
+
+    const statuses = await admin(async (c) => {
+      const r = await c.query<{ id: string; status: string }>(
+        `SELECT id, status FROM ludy_finance.document_request WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgId, [reqFull.id, reqPartial.id]],
+      );
+      return new Map(r.rows.map((row) => [row.id, row.status]));
+    });
+
+    expect(statuses.get(reqFull.id)).toBe('completed');
+    expect(statuses.get(reqPartial.id)).toBe('draft');
+  });
 });

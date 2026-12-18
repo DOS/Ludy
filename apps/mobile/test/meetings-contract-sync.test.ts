@@ -8,8 +8,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ReceiptBlobPort } from '../src/platform/media.ts';
 import { clearCaptureConfigCache } from '../src/screens/capture/uploader.ts';
 import {
+  buildHighlightAddPayload,
+  buildHighlightRemovePayload,
+  HIGHLIGHT_SECOND_MAX,
+  HIGHLIGHTS_PER_MEMBER_MAX,
+} from '../src/screens/meetings/highlights.ts';
+import {
   ACTION_ITEM_TEXT_MAX,
   ACTION_ITEM_TITLE_MAX,
+  AGENDA_LIST_MAX,
   AGENDA_PREP_ACTIONS_MAX,
   AGENDA_PREP_DECISIONS_MAX,
   AGENDA_PREP_LINE_MAX,
@@ -19,11 +26,28 @@ import {
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
   buildMinutesShareUrl,
+  buildRecordPrefillFromAgendaEvent,
+  buildOpenActionsInput,
+  buildOpenFocusAskInput,
+  buildRedactionPayload,
   buildSaveSummaryPayload,
+  buildSeriesSetPayload,
+  buildTranscriptCorrectPayload,
+  buildTranscriptReplaceWordPayload,
   buildTranscriptSearchInput,
+  buildTranscriptWordLookalikesInput,
+  buildTranscriptWordMatchesInput,
   cleanMeetingTitleText,
   cleanSpeakerDisplayName,
+  DIGEST_DAYS,
+  DIGEST_DECISIONS_MAX,
+  DIGEST_ITEMS_MAX,
+  DIGEST_LINES_MAX,
+  DIGEST_MEETINGS_MAX,
+  digestFactsKeyOf,
+  digestPageFactsKey,
   foldSpeakerName,
+  hasDisallowedTranscriptWordChars,
   ITEMS_PER_MEETING_MAX,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
@@ -34,17 +58,38 @@ import {
   MINUTES_LINKS_MAX,
   MINUTES_PAGE_PATH,
   MINUTES_TOKEN_PATTERN,
+  OPEN_ACTION_OWNER_SCOPES,
   OPEN_ACTIONS_OFFSET_MAX,
+  OPEN_ACTIONS_SEARCH_MAX,
+  OPEN_ACTIONS_WORDS_MAX,
+  OPEN_FOCUS_PICKS_MAX,
+  OPEN_FOCUS_ROWS_MAX,
+  OPEN_FOCUS_WHY,
+  REDACTION_CANDIDATES_MAX,
+  REDACTION_KINDS,
+  REDACTION_MARK_BY_KIND,
+  REDACTION_SELECTIONS_MAX,
+  REDACTION_SURFACES,
+  REDACTION_TASK_LINKS_MAX,
+  redactionCandidateKey,
   RESULT_DECISION_MAX,
   RESULT_DECISIONS_MAX,
   RESULT_SUMMARY_MAX,
   SECTION_TEXT_MAX,
   SECTIONS_MAX,
+  SERIES_ITEMS_MAX,
+  SERIES_PICKER_LIST_LIMIT,
   SUMMARY_TEMPLATE_SECTIONS,
+  TRANSCRIPT_LOOKALIKES_MAX,
+  TRANSCRIPT_REPLACE_MAX,
   TRANSCRIPT_SPEAKER_MAX,
+  TRANSCRIPT_TEXT_MAX,
+  TRANSCRIPT_WORD_MAX,
   validateMeetingAskQuestion,
   validateMeetingRenameTitle,
   validateSpeakerRenameInput,
+  vnDateOfInstant,
+  WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX,
 } from '../src/screens/meetings/model.ts';
 import {
   ACCEPTED_MEETING_AUDIO_MIME_TYPES,
@@ -80,6 +125,7 @@ interface ContractSchema {
 }
 
 interface ContractExports {
+  AGENDA_LIST_MAX: number;
   AGENDA_NEXT_MAX: number;
   AGENDA_PREP_ACTIONS_MAX: number;
   AGENDA_PREP_DECISIONS_MAX: number;
@@ -89,7 +135,17 @@ interface ContractExports {
   cleanSpeakerName: (raw: string | null | undefined) => string;
   cleanTemplateText: (raw: string) => string;
   CONSENT_NOTICE_VERSION: string;
+  DIGEST_DAYS: readonly number[];
+  DIGEST_DECISIONS_MAX: number;
+  DIGEST_ITEMS_MAX: number;
+  DIGEST_LINES_MAX: number;
+  DIGEST_MEETINGS_MAX: number;
+  digestLines: (facts: unknown) => Array<{ date: string; meeting: string; text: string }>;
   DIRECT_UPLOAD_MAX_BYTES: number;
+  factsKeyOf: (texts: readonly string[]) => string;
+  hasDisallowedTranscriptWordChars: (word: string) => boolean;
+  HIGHLIGHT_SECOND_MAX: number;
+  HIGHLIGHTS_PER_MEMBER_MAX: number;
   IMPORT_CONSENT_NOTICE_VERSIONS: readonly string[];
   ITEM_TEXT_MAX: number;
   ITEM_TITLE_MAX: number;
@@ -110,15 +166,33 @@ interface ContractExports {
   MINUTES_TOKEN_PATTERN: RegExp;
   NOTES_APPEND_TEXT_MAX: number;
   NOTES_BODY_MAX: number;
+  OPEN_ACTION_OWNER_SCOPES: readonly string[];
   OPEN_ACTIONS_OFFSET_MAX: number;
+  OPEN_ACTIONS_WORDS_MAX: number;
+  OPEN_FOCUS_PICKS_MAX: number;
+  OPEN_FOCUS_ROWS_MAX: number;
+  OPEN_FOCUS_WHY: readonly string[];
   plainSpeakerName: (text: string) => string;
+  REDACTION_CANDIDATES_MAX: number;
+  REDACTION_KINDS: readonly string[];
+  REDACTION_MARK_BY_KIND: Record<string, string>;
+  REDACTION_SELECTIONS_MAX: number;
+  REDACTION_SURFACES: readonly string[];
+  REDACTION_TASK_LINKS_MAX: number;
   RESULT_DECISION_MAX: number;
   RESULT_DECISIONS_MAX: number;
   RESULT_SUMMARY_MAX: number;
   SECTION_TEXT_MAX: number;
   SECTIONS_MAX: number;
+  SERIES_ITEMS_MAX: number;
   SUMMARY_TEMPLATE_SECTIONS: Record<string, ReadonlyArray<{ key: string; title: string; hint: string }>>;
+  TRANSCRIPT_LOOKALIKES_MAX: number;
+  TRANSCRIPT_REPLACE_MAX: number;
   TRANSCRIPT_SPEAKER_MAX: number;
+  TRANSCRIPT_TEXT_MAX: number;
+  TRANSCRIPT_WORD_MAX: number;
+  vnDateOf: (iso: string) => string;
+  WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX: number;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
   zActionItemAcceptClean: ContractSchema;
@@ -126,10 +200,20 @@ interface ContractExports {
   zActionItemDismiss: ContractSchema;
   zActionItemEdit: ContractSchema;
   zActionItemRef: ContractSchema;
+  zAgendaLink: ContractSchema;
+  zAgendaList: ContractSchema;
+  zAgendaListInput: ContractSchema;
   zAgendaPrep: ContractSchema;
   zAskInput: ContractSchema;
   zAskMeetingLinesInput: ContractSchema;
+  zDigestAnswer: ContractSchema;
+  zDigestAsk: ContractSchema;
+  zDigestFacts: ContractSchema;
+  zDigestStatus: ContractSchema;
   zDraftReview: ContractSchema;
+  zHighlightAdd: ContractSchema;
+  zHighlightRemove: ContractSchema;
+  zHighlights: ContractSchema;
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
@@ -143,13 +227,32 @@ interface ContractExports {
   zMinutesLinkSwitchGet: ContractSchema;
   zNotesAppend: ContractSchema;
   zOpenActionItemsInput: ContractSchema;
+  zOpenFocusAnswer: ContractSchema;
+  zOpenFocusAsk: ContractSchema;
   zResultPublish: ContractSchema;
+  zSeriesOpenItems: ContractSchema;
+  zSeriesOpenItemsInput: ContractSchema;
+  zSeriesSet: ContractSchema;
+  zSeriesSetResult: ContractSchema;
   zSpeakerName: ContractSchema;
   zSpeakerSuggestionsInput: ContractSchema;
   zSummarized: ContractSchema;
   zSummaryCopy: ContractSchema;
   zSummaryRef: ContractSchema;
   zSummaryStatus: ContractSchema;
+  zTranscriptCorrect: ContractSchema;
+  zTranscriptCorrected: ContractSchema;
+  zTranscriptRedact: ContractSchema;
+  zTranscriptRedactCandidates: ContractSchema;
+  zTranscriptRedacted: ContractSchema;
+  zTranscriptReplaceWordCall: ContractSchema;
+  zTranscriptWordLookalikesAnswer: ContractSchema;
+  zTranscriptWordLookalikesInput: ContractSchema;
+  zTranscriptWordLookalikesStatus: ContractSchema;
+  zTranscriptWordLookalikesStatusInput: ContractSchema;
+  zTranscriptWordMatches: ContractSchema;
+  zTranscriptWordMatchesInput: ContractSchema;
+  zTranscriptWordReplaced: ContractSchema;
 }
 
 interface RecorderExports {
@@ -928,5 +1031,503 @@ describe('mobile meetings.create request body matches contract schema', () => {
     }
 
     expect(contract.zActionItemRef.safeParse({ itemId: ITEM_ID }).success).toBe(true);
+  });
+
+  it('keeps upcoming calendar agenda list, agenda link, and record prefill synced with @ludy/kernel-contract (Slice 3j)', async () => {
+    const contract = await loadContract();
+    const AGENDA_ID = '00000000-0000-4000-8000-000000000d01';
+
+    expect(AGENDA_LIST_MAX).toBe(contract.AGENDA_LIST_MAX);
+    expect(contract.zAgendaListInput.safeParse({ range: 'upcoming' }).success).toBe(true);
+    expect(
+      contract.zAgendaList.safeParse({
+        enabled: true,
+        events: [
+          {
+            id: AGENDA_ID,
+            title: 'Họp giao ban tuần',
+            startsAt: '2026-12-18T09:00:00+07:00',
+            endsAt: '2026-12-18T10:00:00+07:00',
+            timeZone: 'Asia/Ho_Chi_Minh',
+            joinUrl: 'https://meet.google.com/abc-defg-hij',
+            invitees: 4,
+            meetingId: null,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      contract.zAgendaLink.safeParse({
+        agendaId: AGENDA_ID,
+        meetingId: MEETING_ID,
+      }).success,
+    ).toBe(true);
+
+    const longPrefill = buildRecordPrefillFromAgendaEvent({
+      id: AGENDA_ID.toUpperCase(),
+      title: `  ${'A'.repeat(230)}  `,
+    });
+    expect(longPrefill.agendaId).toBe(AGENDA_ID);
+    expect(longPrefill.title.length).toBe(MEETING_TITLE_MAX);
+    expect(
+      contract.zMeetingCreate.safeParse({
+        title: longPrefill.title,
+        consentMethod: 'told_at_start',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('keeps highlight constants and payloads synced with @ludy/kernel-contract (Slice 3o)', async () => {
+    const contract = await loadContract();
+    const HIGHLIGHT_ID = '00000000-0000-4000-8000-000000000e01';
+
+    expect(HIGHLIGHTS_PER_MEMBER_MAX).toBe(contract.HIGHLIGHTS_PER_MEMBER_MAX);
+    expect(HIGHLIGHT_SECOND_MAX).toBe(contract.HIGHLIGHT_SECOND_MAX);
+
+    const addBuilt = buildHighlightAddPayload({
+      meetingId: MEETING_ID,
+      startSeconds: 15,
+      endSeconds: 45,
+    });
+    expect(addBuilt.ok).toBe(true);
+    if (addBuilt.ok) {
+      expect(contract.zHighlightAdd.safeParse(addBuilt.payload).success).toBe(true);
+    }
+
+    const removeBuilt = buildHighlightRemovePayload({
+      meetingId: MEETING_ID,
+      highlightId: HIGHLIGHT_ID,
+    });
+    expect(removeBuilt.ok).toBe(true);
+    if (removeBuilt.ok) {
+      expect(contract.zHighlightRemove.safeParse(removeBuilt.payload).success).toBe(true);
+    }
+
+    expect(
+      contract.zHighlights.safeParse({
+        meetingId: MEETING_ID,
+        highlights: [
+          {
+            id: HIGHLIGHT_ID,
+            startSeconds: 15,
+            endSeconds: 45,
+            mine: true,
+            markedBy: null,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('keeps draft transcript correction and PII redaction constants and payloads synced with @ludy/kernel-contract (Slice 3p)', async () => {
+    const contract = await loadContract();
+    const SEGMENT_ID = '00000000-0000-4000-8000-000000000f01';
+
+    expect(TRANSCRIPT_TEXT_MAX).toBe(contract.TRANSCRIPT_TEXT_MAX);
+    expect(TRANSCRIPT_SPEAKER_MAX).toBe(contract.TRANSCRIPT_SPEAKER_MAX);
+    expect([...REDACTION_KINDS]).toEqual([...contract.REDACTION_KINDS]);
+    expect(REDACTION_MARK_BY_KIND).toEqual(contract.REDACTION_MARK_BY_KIND);
+    expect([...REDACTION_SURFACES].sort()).toEqual([...contract.REDACTION_SURFACES].sort());
+    expect(REDACTION_CANDIDATES_MAX).toBe(contract.REDACTION_CANDIDATES_MAX);
+    expect(REDACTION_SELECTIONS_MAX).toBe(contract.REDACTION_SELECTIONS_MAX);
+    expect(REDACTION_TASK_LINKS_MAX).toBe(contract.REDACTION_TASK_LINKS_MAX);
+
+    const correctedPayload = buildTranscriptCorrectPayload({
+      segmentId: SEGMENT_ID,
+      originalText: 'Cũ',
+      originalSpeakerLabel: 'Người nói 1',
+      rawText: 'Mới',
+      rawSpeakerLabel: 'Anh Nam',
+    });
+    expect(correctedPayload.ok).toBe(true);
+    if (correctedPayload.ok) {
+      expect(contract.zTranscriptCorrect.safeParse(correctedPayload.payload).success).toBe(true);
+    }
+    expect(
+      contract.zTranscriptCorrected.safeParse({ segmentId: SEGMENT_ID, corrected: true }).success,
+    ).toBe(true);
+
+    const candidate = {
+      surface: 'transcript_segment.text' as const,
+      targetId: SEGMENT_ID,
+      decisionIndex: null,
+      kind: 'phone' as const,
+      startPos: 1,
+      endPos: 11,
+      matchText: '0901234567',
+      mark: REDACTION_MARK_BY_KIND.phone,
+      version: '2026-12-17T10:00:00.000000Z',
+      startSeconds: 12,
+    };
+    expect(
+      contract.zTranscriptRedactCandidates.safeParse({
+        meetingId: MEETING_ID,
+        titleEditable: true,
+        candidates: [candidate],
+        truncated: false,
+      }).success,
+    ).toBe(true);
+
+    const redactPayload = buildRedactionPayload({
+      meetingId: MEETING_ID,
+      confirmed: true,
+      candidates: [candidate],
+      selectedKeys: new Set([redactionCandidateKey(candidate)]),
+    });
+    expect(redactPayload.ok).toBe(true);
+    if (redactPayload.ok) {
+      expect(contract.zTranscriptRedact.safeParse(redactPayload.payload).success).toBe(true);
+    }
+
+    expect(
+      contract.zTranscriptRedacted.safeParse({
+        meetingId: MEETING_ID,
+        redactedCount: 1,
+        countsByKind: {
+          email: 0,
+          phone: 1,
+          national_id: 0,
+          tax_code: 0,
+          bank_account: 0,
+        },
+        droppedVyResults: 0,
+        cancelledVyRuns: 0,
+        droppedTranslations: 0,
+        droppedQueuedMails: 0,
+        droppedOwnNotes: 0,
+        tasksKeepTitle: 0,
+        taskIds: [],
+        tasksOpenable: 0,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('keeps Open Actions filters, What to Do First, and Weekly Digest constants, payloads, and factsKey synced with @ludy/kernel-contract (Slice 3q)', async () => {
+    const contract = await loadContract();
+
+    expect([...OPEN_ACTION_OWNER_SCOPES]).toEqual([...contract.OPEN_ACTION_OWNER_SCOPES]);
+    expect(OPEN_ACTIONS_WORDS_MAX).toBe(contract.OPEN_ACTIONS_WORDS_MAX);
+    expect(OPEN_FOCUS_ROWS_MAX).toBe(contract.OPEN_FOCUS_ROWS_MAX);
+    expect(OPEN_FOCUS_PICKS_MAX).toBe(contract.OPEN_FOCUS_PICKS_MAX);
+    expect([...OPEN_FOCUS_WHY]).toEqual([...contract.OPEN_FOCUS_WHY]);
+    expect([...DIGEST_DAYS]).toEqual([...contract.DIGEST_DAYS]);
+    expect(DIGEST_MEETINGS_MAX).toBe(contract.DIGEST_MEETINGS_MAX);
+    expect(DIGEST_DECISIONS_MAX).toBe(contract.DIGEST_DECISIONS_MAX);
+    expect(DIGEST_ITEMS_MAX).toBe(contract.DIGEST_ITEMS_MAX);
+    expect(DIGEST_LINES_MAX).toBe(contract.DIGEST_LINES_MAX);
+
+    const openInput = buildOpenActionsInput({
+      ownerScope: 'unassigned',
+      overdueOnly: true,
+      partyId: FILE_ID,
+      dealId: POSITION_ID,
+      projectId: MEETING_ID,
+      q: '  báo giá  ',
+      limit: 30,
+      offset: 0,
+    });
+    expect(contract.zOpenActionItemsInput.safeParse(openInput).success).toBe(true);
+    expect(
+      contract.zOpenActionItemsInput.safeParse({
+        q: 'x'.repeat(OPEN_ACTIONS_SEARCH_MAX),
+      }).success,
+    ).toBe(true);
+    expect(
+      contract.zOpenActionItemsInput.safeParse({
+        q: 'x'.repeat(OPEN_ACTIONS_SEARCH_MAX + 1),
+      }).success,
+    ).toBe(false);
+
+    const focusInput = buildOpenFocusAskInput({
+      ownerScope: 'mine',
+      overdueOnly: true,
+      partyId: FILE_ID,
+      q: 'hợp đồng',
+    });
+    expect(contract.zOpenFocusAsk.safeParse(focusInput).success).toBe(true);
+
+    expect(
+      contract.zOpenFocusAnswer.safeParse({
+        by: 'rules',
+        why: 'off',
+        picks: [
+          {
+            id: FILE_ID,
+            meetingId: MEETING_ID,
+            meetingTitle: 'Họp giao ban',
+            heldAt: '2026-12-17T08:00:00.000Z',
+            title: 'Gửi báo giá khách hàng',
+            whenDate: '2026-12-15',
+            overdue: true,
+            assigned: false,
+            reason: null,
+          },
+        ],
+        rows: 1,
+        offered: 1,
+        more: false,
+        dropped: 0,
+      }).success,
+    ).toBe(true);
+
+    for (const days of DIGEST_DAYS) {
+      expect(contract.zDigestAsk.safeParse({ days }).success).toBe(true);
+    }
+    expect(contract.zDigestAsk.safeParse({ days: 21 }).success).toBe(false);
+
+    expect(
+      contract.zDigestStatus.safeParse({
+        enabled: true,
+        reason: null,
+        estimate: { inputTokens: 3500, outputTokens: 300, cost: '120.5' },
+      }).success,
+    ).toBe(true);
+
+    const sampleFacts = {
+      days: 7 as const,
+      meetings: [
+        {
+          meetingId: MEETING_ID,
+          title: 'Họp chốt kế hoạch quý 1',
+          startedAt: '2026-12-17T18:30:00.000Z',
+          decisions: ['Chốt giá gói SME 499.000 đ/tháng'],
+          items: [
+            {
+              id: FILE_ID,
+              title: 'Gửi đề xuất đối tác',
+              who: 'Minh',
+              whoUserId: POSITION_ID,
+              assigneeSeat: 'Trưởng nhóm kinh doanh',
+              when: 'Thứ 6',
+              whenDate: '2026-12-19',
+              due: '2026-12-18T17:00:00.000Z',
+              assigned: true,
+              taskStatus: 'in_progress' as const,
+            },
+          ],
+        },
+      ],
+      cut: false,
+      empty: false,
+    };
+    expect(contract.zDigestFacts.safeParse(sampleFacts).success).toBe(true);
+
+    expect(vnDateOfInstant('2026-12-17T18:30:00.000Z')).toBe(
+      contract.vnDateOf('2026-12-17T18:30:00.000Z'),
+    );
+    expect(vnDateOfInstant('2026-12-18T17:00:00.000Z')).toBe(
+      contract.vnDateOf('2026-12-18T17:00:00.000Z'),
+    );
+
+    const contractLines = contract.digestLines(sampleFacts);
+    const expectedKey = contract.factsKeyOf(
+      contractLines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`),
+    );
+    expect(digestFactsKeyOf(['a', 'b'])).toBe(contract.factsKeyOf(['a', 'b']));
+    expect(digestPageFactsKey(sampleFacts)).toBe(expectedKey);
+
+    expect(
+      contract.zDigestAnswer.safeParse({
+        state: 'written',
+        errorCode: null,
+        sentences: [
+          {
+            text: 'Đã chốt giá gói SME và đang gửi đề xuất đối tác.',
+            facts: [1, 2],
+          },
+        ],
+        dropped: 0,
+        lines: contractLines.length,
+        factsKey: expectedKey,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('keeps Recurring Series Follow-Through and Draft Bulk Word Replace + Vy Look-Alikes synced with @ludy/kernel-contract (Slice 3r)', async () => {
+    const contract = await loadContract();
+
+    expect(SERIES_ITEMS_MAX).toBe(contract.SERIES_ITEMS_MAX);
+    expect(TRANSCRIPT_WORD_MAX).toBe(contract.TRANSCRIPT_WORD_MAX);
+    expect(TRANSCRIPT_REPLACE_MAX).toBe(contract.TRANSCRIPT_REPLACE_MAX);
+    expect(TRANSCRIPT_LOOKALIKES_MAX).toBe(contract.TRANSCRIPT_LOOKALIKES_MAX);
+    expect(WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX).toBe(contract.WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX);
+
+    // Picker relies on meetings.list({ limit: 100 }) (meetings.series.list does not exist).
+    expect(contract.zMeetingListInput.safeParse({ limit: SERIES_PICKER_LIST_LIMIT }).success).toBe(
+      true,
+    );
+
+    // Series openItems & set contracts
+    expect(contract.zSeriesOpenItemsInput.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+    expect(
+      contract.zSeriesOpenItems.safeParse({
+        meetingId: MEETING_ID,
+        inSeries: true,
+        previous: {
+          meetingId: FILE_ID,
+          title: 'Họp giao ban tuần 49',
+          startedAt: '2026-12-10T02:00:00.000Z',
+        },
+        items: [
+          {
+            id: POSITION_ID,
+            title: 'Chốt báo giá với khách hàng',
+            who: 'Minh',
+            whoUserId: POSITION_ID,
+            assigneeSeat: 'Trưởng nhóm kinh doanh',
+            when: 'Thứ 6',
+            whenDate: null,
+            assigned: true,
+            taskStatus: 'in_progress',
+            due: '2026-12-18T10:00:00.000Z',
+          },
+        ],
+        cut: false,
+      }).success,
+    ).toBe(true);
+
+    const seriesLink = buildSeriesSetPayload({
+      meetingId: MEETING_ID,
+      previousMeetingId: FILE_ID,
+    });
+    expect(seriesLink.ok).toBe(true);
+    if (seriesLink.ok) {
+      expect(contract.zSeriesSet.safeParse(seriesLink.payload).success).toBe(true);
+    }
+
+    const seriesUnlink = buildSeriesSetPayload({
+      meetingId: MEETING_ID,
+      previousMeetingId: null,
+    });
+    expect(seriesUnlink.ok).toBe(true);
+    if (seriesUnlink.ok) {
+      expect(contract.zSeriesSet.safeParse(seriesUnlink.payload).success).toBe(true);
+    }
+
+    expect(
+      contract.zSeriesSetResult.safeParse({
+        meetingId: MEETING_ID,
+        inSeries: true,
+      }).success,
+    ).toBe(true);
+
+    // Disallowed transcript word characters parity
+    for (const sample of [
+      'Crove',
+      'Crôp',
+      'Hợp đồng',
+      '[đã ẩn: email]',
+      'Crove[1]',
+      '【Crove】',
+      'Crove\u200b',
+      'Crove\ufe0f',
+      'Crove\u034f',
+      '<script>',
+    ]) {
+      expect(hasDisallowedTranscriptWordChars(sample), sample).toBe(
+        contract.hasDisallowedTranscriptWordChars(sample),
+      );
+    }
+
+    // Draft exact-word matches & replaceWord contracts
+    const wordMatchesIn = buildTranscriptWordMatchesInput({
+      meetingId: MEETING_ID,
+      rawFrom: '  Crôp  ',
+    });
+    expect(wordMatchesIn.ok).toBe(true);
+    if (wordMatchesIn.ok) {
+      expect(contract.zTranscriptWordMatchesInput.safeParse(wordMatchesIn.payload).success).toBe(
+        true,
+      );
+    }
+
+    const sampleMatch = {
+      segmentId: FILE_ID,
+      version: '2026-12-17T08:00:00.000000Z',
+      occurrences: 2,
+    };
+    expect(
+      contract.zTranscriptWordMatches.safeParse({
+        matches: [sampleMatch],
+        capped: false,
+      }).success,
+    ).toBe(true);
+
+    const replaceBuilt = buildTranscriptReplaceWordPayload({
+      meetingId: MEETING_ID,
+      rawFrom: 'Crôp',
+      rawTo: 'Crove',
+      matches: [sampleMatch],
+      selectedVersions: new Map([[sampleMatch.segmentId, sampleMatch.version]]),
+      idempotencyKey: POSITION_ID,
+    });
+    expect(replaceBuilt.ok).toBe(true);
+    if (replaceBuilt.ok) {
+      expect(contract.zTranscriptReplaceWordCall.safeParse(replaceBuilt.payload).success).toBe(
+        true,
+      );
+    }
+
+    expect(
+      contract.zTranscriptWordReplaced.safeParse({
+        meetingId: MEETING_ID,
+        segments: 1,
+        occurrences: 2,
+      }).success,
+    ).toBe(true);
+
+    // Optional Vy look-alikes status & answer contracts
+    expect(
+      contract.zTranscriptWordLookalikesStatusInput.safeParse({ meetingId: MEETING_ID }).success,
+    ).toBe(true);
+    expect(
+      contract.zTranscriptWordLookalikesStatus.safeParse({
+        meetingId: MEETING_ID,
+        available: true,
+        reason: null,
+        estimate: { inputTokens: 1200, outputTokens: 200, cost: '15.25' },
+      }).success,
+    ).toBe(true);
+
+    const lookalikesIn = buildTranscriptWordLookalikesInput({
+      meetingId: MEETING_ID,
+      rawFrom: 'Crôp',
+      rawTo: 'Crove',
+    });
+    expect(lookalikesIn.ok).toBe(true);
+    if (lookalikesIn.ok) {
+      expect(
+        contract.zTranscriptWordLookalikesInput.safeParse(lookalikesIn.payload).success,
+      ).toBe(true);
+    }
+
+    expect(
+      contract.zTranscriptWordLookalikesAnswer.safeParse({
+        state: 'ready',
+        errorCode: null,
+        suggestions: [
+          {
+            token: 'Crốp',
+            matches: [sampleMatch],
+            capped: false,
+          },
+        ],
+        dropped: 0,
+      }).success,
+    ).toBe(true);
+
+    // Lock contract source to guarantee meetings.series.list does not exist
+    const contractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
+      'utf8',
+    );
+    const seriesBlock = contractSource.slice(
+      contractSource.indexOf('series: {'),
+      contractSource.indexOf('transcript: {'),
+    );
+    expect(seriesBlock).toContain('openItems:');
+    expect(seriesBlock).toContain('set:');
+    expect(seriesBlock).not.toMatch(/\blist\s*:/);
   });
 });

@@ -31,8 +31,6 @@ export function DocumentRequestDrawer({
   const f = useFormat();
   
   const [recipientName, setRecipientName] = useState('');
-  const [recipientEmail, setRecipientEmail] = useState('');
-  const [channel, setChannel] = useState<'email' | 'zalo_copy' | 'link'>('zalo_copy');
   const [dueDate, setDueDate] = useState<string | undefined>();
   const [note, setNote] = useState('');
   
@@ -43,11 +41,10 @@ export function DocumentRequestDrawer({
       return client.financeDocumentRequests.create({
         legalEntityId,
         bankLineIds: bankLines.map((l) => l.id),
-        recipientName,
-        ...(recipientEmail ? { recipientEmail } : {}),
-        channel,
+        recipientName: recipientName.trim(),
+        channel: 'zalo_copy',
         ...(dueDate ? { dueDate } : {}),
-        ...(note ? { note } : {}),
+        ...(note.trim() ? { note: note.trim() } : {}),
       });
     },
     onSuccess: () => {
@@ -60,13 +57,23 @@ export function DocumentRequestDrawer({
     },
   });
 
-  const handleCopyZalo = async () => {
-    let text = `Yêu cầu bổ sung chứng từ:\n\n`;
-    if (note) text += `${note}\n\n`;
-    text += `Các giao dịch cần bổ sung:\n`;
-    for (const l of bankLines) {
-      text += `- ${f.date(l.date)}: ${f.money(l.amount)} - ${l.description}\n`;
+  const formatMessage = (maxLines?: number) => {
+    const shown = maxLines !== undefined ? bankLines.slice(0, maxLines) : bankLines;
+    const parts: string[] = [t('document_request_message_header')];
+    if (note) parts.push(note);
+    const linesText = [
+      t('document_request_message_lines_heading'),
+      ...shown.map((l) => `- ${f.date(l.date)}: ${f.money(l.amount)} - ${l.description}`),
+    ];
+    if (maxLines !== undefined && bankLines.length > maxLines) {
+      linesText.push(t('document_request_message_more', { count: String(bankLines.length - maxLines) }));
     }
+    parts.push(linesText.join('\n'));
+    return parts.join('\n\n');
+  };
+
+  const handleCopyZalo = async () => {
+    const text = `${formatMessage()}\n`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -87,24 +94,15 @@ export function DocumentRequestDrawer({
         <div className="mt-6 flex flex-col gap-4">
           <div>
             <Label htmlFor="req-name">{t('recipient_name')}</Label>
-            <Input id="req-name" value={recipientName} onChange={e => setRecipientName(e.target.value)} minLength={1} className="min-h-[44px]" />
+            <Input id="req-name" value={recipientName} onChange={e => setRecipientName(e.target.value)} minLength={1} className="min-h-11" />
           </div>
           
           <div>
             <Label htmlFor="req-channel">{t('channel')}</Label>
-            <NativeSelect id="req-channel" value={channel} onChange={(e) => setChannel(e.target.value as 'email' | 'zalo_copy' | 'link')} className="min-h-[44px]">
+            <NativeSelect id="req-channel" defaultValue="zalo_copy" className="min-h-11">
               <NativeSelectOption value="zalo_copy">{t('channel_zalo_copy')}</NativeSelectOption>
-              <NativeSelectOption value="email">{t('channel_email')}</NativeSelectOption>
-              <NativeSelectOption value="link">{t('channel_link')}</NativeSelectOption>
             </NativeSelect>
           </div>
-
-          {channel === 'email' && (
-            <div>
-              <Label htmlFor="req-email">{t('recipient_email')}</Label>
-              <Input id="req-email" type="email" value={recipientEmail} onChange={e => setRecipientEmail(e.target.value)} className="min-h-[44px]" />
-            </div>
-          )}
 
           <div>
             <Label htmlFor="req-due-date">{t('due_date')}</Label>
@@ -116,24 +114,24 @@ export function DocumentRequestDrawer({
             <Textarea id="req-note" value={note} onChange={e => setNote(e.target.value)} rows={3} />
           </div>
 
-          {channel === 'zalo_copy' && bankLines.length > 0 && (
+          {bankLines.length > 0 && (
             <div className="rounded-md border p-4 bg-muted/30">
               <div className="flex items-center justify-between mb-2">
                 <span className="font-medium text-sm">{t('preview_zalo')}</span>
-                <Button variant="outline" size="sm" onClick={handleCopyZalo} className="min-h-[44px]">
+                <Button variant="outline" size="sm" onClick={handleCopyZalo} className="min-h-11">
                   {copied ? <ProjectIcon name="check" className="w-4 h-4 mr-2" /> : <ProjectIcon name="template" className="w-4 h-4 mr-2" />}
                   {copied ? t('copied') : t('copy')}
                 </Button>
               </div>
               <div className="text-sm whitespace-pre-wrap opacity-80">
-                {`Yêu cầu bổ sung chứng từ:\n\n${note ? note + '\n\n' : ''}Các giao dịch cần bổ sung:\n${bankLines.slice(0, 3).map(l => `- ${f.date(l.date)}: ${f.money(l.amount)} - ${l.description}`).join('\n')}${bankLines.length > 3 ? `\n... và ${bankLines.length - 3} dòng khác` : ''}`}
+                {formatMessage(3)}
               </div>
             </div>
           )}
 
           <div className="flex justify-end gap-2 mt-4">
-            <Button variant="outline" onClick={() => onOpenChange(false)} className="min-h-[44px]">{t('cancel')}</Button>
-            <Button onClick={() => createRequest()} disabled={!recipientName || (channel === 'email' && !recipientEmail) || isPending} className="min-h-[44px]">
+            <Button variant="outline" onClick={() => onOpenChange(false)} className="min-h-11">{t('cancel')}</Button>
+            <Button onClick={() => createRequest()} disabled={!recipientName.trim() || isPending} className="min-h-11">
               {isPending ? t('sending') : t('send_request')}
             </Button>
           </div>

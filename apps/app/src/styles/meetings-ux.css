@@ -31,7 +31,7 @@
   contain-intrinsic-block-size: auto 4.5rem;
 }
 
-.meetings-transcript-list > .meetings-transcript-line:is([data-active-segment="true"], [data-focused="true"], :focus-within) {
+.meetings-transcript-list > .meetings-transcript-line:is([data-active-segment="true"], [data-focused="true"], [data-search-match-active="true"], :focus-within) {
   content-visibility: visible;
 }
 

@@ -12,6 +12,8 @@ const KERNEL_SCREENS = {
   routes: [
     // What waits for the user in this org today (#1249): the landing page of an org (#3225), first in the app switcher and an app of no one.
     { path: 'overview' },
+    // Vy Proactive Workspace (#9274)
+    { path: 'vy' },
     // The AI Inbox of proposals: the first tab ("Chờ duyệt") of Tài chính > Chứng từ (#3225), where finance runs.
     { path: 'inbox', app: 'finance', find: 'inbox' },
     { path: 'inbox/$id', app: 'finance' },
@@ -302,6 +304,12 @@ const ANALYTICS_SCREENS = {
   nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
 } as const satisfies ModuleScreens;
 
+// Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
+const MESSENGER_SCREENS = {
+  routes: [{ path: 'messenger' }],
+  nav: [{ app: 'teamwork', group: 'work', path: 'messenger', label: 'messenger' }],
+} as const satisfies ModuleScreens;
+
 export const MODULE_SCREENS = {
   kernel: KERNEL_SCREENS,
   finance: FINANCE_SCREENS,
@@ -315,4 +323,5 @@ export const MODULE_SCREENS = {
   projects: PROJECTS_SCREENS,
   sign: SIGN_SCREENS,
   analytics: ANALYTICS_SCREENS,
+  messenger: MESSENGER_SCREENS,
 } as const satisfies Record<ModuleId, ModuleScreens>;

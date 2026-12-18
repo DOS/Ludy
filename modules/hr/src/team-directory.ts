@@ -312,6 +312,28 @@ export async function computeTeammateOverlaps(
   return out;
 }
 
+/** Folds case and Vietnamese diacritics (including đ/Đ -> d) for accent-insensitive directory search. */
+export function foldDirectorySearch(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}+/gu, '').replace(/[đĐ]/g, 'd').toLowerCase();
+}
+
+/** Matches all whitespace-separated query tokens against non-sensitive directory fields. */
+export function matchesDirectorySearch(
+  member: Pick<HrTeamDirectoryMember, 'displayName' | 'jobTitle' | 'departmentName' | 'workEmail'>,
+  query: string | undefined,
+): boolean {
+  const words = foldDirectorySearch(query?.trim() ?? '')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return true;
+  const haystack = foldDirectorySearch(
+    [member.displayName, member.jobTitle, member.departmentName, member.workEmail]
+      .filter((v): v is string => v !== null && v !== '')
+      .join(' '),
+  );
+  return words.every((word) => haystack.includes(word));
+}
+
 export const teamDirectoryList = defineQuery({
   name: 'hr.team.directory',
   input: zHrTeamDirectoryAsk,
@@ -335,15 +357,9 @@ export const teamDirectoryList = defineQuery({
     const todayVn = vietnamToday(new Date());
     const allMembers = hydrateDirectoryMembers(dirRows, profiles, managerUserIds, todayVn);
 
-    const searchNorm = input.search?.trim().toLocaleLowerCase() ?? '';
     const filtered = allMembers.filter((m) => {
       if (input.departmentId !== undefined && m.departmentId !== input.departmentId) return false;
-      if (!searchNorm) return true;
-      const haystack = [m.displayName, m.jobTitle, m.departmentName, m.workEmail]
-        .filter((v): v is string => v !== null && v !== '')
-        .join(' ')
-        .toLocaleLowerCase();
-      return haystack.includes(searchNorm);
+      return matchesDirectorySearch(m, input.search);
     });
 
     return {

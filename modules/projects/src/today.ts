@@ -14,11 +14,18 @@ import {
   zTodayItems,
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
+  type ProjectHealthStatus,
   type TodayItem,
   type TodayTitle,
 } from '@ludy/kernel-contract';
-import { computeProjectBudgetSummaryFromTotals, effectiveProjectBudgetBurnFloorInt } from '@ludy/l10n-vn';
+import {
+  computeProjectBudgetSummaryFromTotals,
+  computeProjectMarginSummaryFromTotals,
+  effectiveProjectBudgetBurnFloorInt,
+  money,
+} from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { fetchHrOkrAlignment, hrModuleAvailable } from './okr-bridge.ts';
 import { canManageProject } from './shared.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -26,8 +33,25 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DAY_MS = 86_400_000;
 const PROJECT_TODAY_ROW_LIMIT = 500;
 const PROJECT_TODAY_BUDGET_LIMIT = 200;
+const PROJECT_TODAY_OKR_LIMIT = 200;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
+
+export interface ProjectTodayOkrSlipRow {
+  projectId: string;
+  ownerUserId: string | null;
+  hrOkrObjectiveId: string;
+  healthStatus: ProjectHealthStatus | null;
+  targetOn: string | null;
+  overdueTasks: number;
+  slippingMilestones: number;
+  billingMode: ProjectBillingMode | null;
+  budgetAmount: string | null;
+  budgetCurrency: ProjectBudgetCurrency;
+  budgetHours: string | null;
+  billableMinutes: number;
+  spentAmount: string;
+}
 
 export interface ProjectTodayBudgetRow {
   projectId: string;
@@ -38,6 +62,12 @@ export interface ProjectTodayBudgetRow {
   budgetHours: string | null;
   billableMinutes: number;
   spentAmount: string;
+  defaultHourlyCostRate?: string | null | undefined;
+  laborMinutesTotal?: number | undefined;
+  laborCostAmount?: string | undefined;
+  expenseTotalAmount?: string | undefined;
+  expenseCount?: number | undefined;
+  hasExplicitCostRate?: boolean | undefined;
 }
 
 export interface ProjectTodayRow {
@@ -94,6 +124,7 @@ export function projectsTodayItemsOf(
     now: Date;
     totalCount?: number | undefined;
     budgetRows?: readonly ProjectTodayBudgetRow[] | undefined;
+    okrSlipRows?: readonly ProjectTodayOkrSlipRow[] | undefined;
   },
 ): TodayItem[] {
   const { userId, role, now } = options;
@@ -107,6 +138,93 @@ export function projectsTodayItemsOf(
 
   for (const budgetRow of options.budgetRows ?? []) {
     if (!canManageProject(role, userId, budgetRow.ownerUserId)) continue;
+    const href = `/projects/${budgetRow.projectId}?view=time`;
+
+    // Manager-only internal cost & gross-margin alerts (Wave 25 Slice 2, #9541).
+    if (budgetRow.budgetAmount !== null) {
+      const marginSummary = computeProjectMarginSummaryFromTotals(
+        {
+          budgetAmount: budgetRow.budgetAmount,
+          budgetCurrency: budgetRow.budgetCurrency,
+          defaultHourlyCostRate: budgetRow.defaultHourlyCostRate ?? null,
+        },
+        {
+          laborMinutesTotal: budgetRow.laborMinutesTotal ?? 0,
+          laborCostAmount: budgetRow.laborCostAmount ?? '0',
+          expenseTotalAmount: budgetRow.expenseTotalAmount ?? '0',
+          expenseCount: budgetRow.expenseCount ?? 0,
+          hasExplicitCostRate: budgetRow.hasExplicitCostRate ?? false,
+        },
+      );
+      if (marginSummary.hasCostData && marginSummary.budgetAmount !== null) {
+        const budgetDec = money(marginSummary.budgetAmount);
+        if (budgetDec.greaterThan(0)) {
+          const rawPctFloor = money(marginSummary.totalActualCostAmount)
+            .mul(100)
+            .div(budgetDec)
+            .floor()
+            .toNumber();
+          const costBurnPctInt =
+            marginSummary.costAlertTier === 'warning_80'
+              ? Math.min(99, Math.max(80, rawPctFloor))
+              : Math.max(100, rawPctFloor);
+          const includeCostMoney = TODAY_AMOUNT_RE.test(marginSummary.totalActualCostAmount);
+          if (marginSummary.marginStatus === 'negative') {
+            prioritized.push({
+              priority: -2,
+              sortMs: -costBurnPctInt,
+              dedupeKey: `budget:${budgetRow.projectId}`,
+              taskId: '',
+              projectId: budgetRow.projectId,
+              item: {
+                kind: 'flag',
+                app: 'projects',
+                id: `margin-negative:${budgetRow.projectId}`,
+                title: { key: 'projects.marginNegative', params: { pct: costBurnPctInt } },
+                severity: 'block',
+                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                href,
+              },
+            });
+          } else if (marginSummary.costAlertTier === 'over_100') {
+            prioritized.push({
+              priority: -1,
+              sortMs: -costBurnPctInt,
+              dedupeKey: `budget:${budgetRow.projectId}`,
+              taskId: '',
+              projectId: budgetRow.projectId,
+              item: {
+                kind: 'flag',
+                app: 'projects',
+                id: `cost-over:${budgetRow.projectId}`,
+                title: { key: 'projects.costBudgetExceeded', params: { pct: costBurnPctInt } },
+                severity: 'block',
+                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                href,
+              },
+            });
+          } else if (marginSummary.costAlertTier === 'warning_80') {
+            prioritized.push({
+              priority: 1,
+              sortMs: -costBurnPctInt,
+              dedupeKey: `budget:${budgetRow.projectId}`,
+              taskId: '',
+              projectId: budgetRow.projectId,
+              item: {
+                kind: 'flag',
+                app: 'projects',
+                id: `cost-warn:${budgetRow.projectId}`,
+                title: { key: 'projects.costBudgetWarning', params: { pct: costBurnPctInt } },
+                severity: 'warn',
+                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                href,
+              },
+            });
+          }
+        }
+      }
+    }
+
     const summary = computeProjectBudgetSummaryFromTotals(
       {
         billingMode: budgetRow.billingMode,
@@ -123,7 +241,6 @@ export function projectsTodayItemsOf(
     const pct = effectiveProjectBudgetBurnFloorInt(summary);
     if (pct === null) continue;
     const includeMoney = summary.budgetAmount !== null && TODAY_AMOUNT_RE.test(summary.spentAmount);
-    const href = `/projects/${budgetRow.projectId}?view=time`;
     if (summary.status === 'over_100') {
       prioritized.push({
         priority: -1,
@@ -159,6 +276,57 @@ export function projectsTodayItemsOf(
         },
       });
     }
+  }
+
+  // Deterministic 0-LLM Company OKR slipping-project alerts for managers/project owners (Wave 27 Slice 3, #9638).
+  // Carries objective UUID in id/href and numeric slipping count only (zero project or OKR text).
+  const slippingProjectsByOkr = new Map<string, Set<string>>();
+  for (const okrRow of options.okrSlipRows ?? []) {
+    if (!canManageProject(role, userId, okrRow.ownerUserId)) continue;
+    const budgetSummary = computeProjectBudgetSummaryFromTotals(
+      {
+        billingMode: okrRow.billingMode,
+        budgetAmount: okrRow.budgetAmount,
+        budgetCurrency: okrRow.budgetCurrency,
+        budgetHours: okrRow.budgetHours,
+      },
+      {
+        billableMinutes: okrRow.billableMinutes,
+        spentAmount: okrRow.spentAmount,
+      },
+    );
+    const isSlipping =
+      okrRow.healthStatus === 'at_risk' ||
+      okrRow.healthStatus === 'off_track' ||
+      okrRow.overdueTasks > 0 ||
+      okrRow.slippingMilestones > 0 ||
+      budgetSummary.status === 'warning_80' ||
+      budgetSummary.status === 'over_100' ||
+      (okrRow.targetOn !== null && okrRow.targetOn < todayVn);
+    if (!isSlipping) continue;
+    const set = slippingProjectsByOkr.get(okrRow.hrOkrObjectiveId) ?? new Set<string>();
+    set.add(okrRow.projectId);
+    slippingProjectsByOkr.set(okrRow.hrOkrObjectiveId, set);
+  }
+  for (const [objectiveId, projectIds] of slippingProjectsByOkr) {
+    const count = projectIds.size;
+    if (count <= 0) continue;
+    prioritized.push({
+      priority: 1,
+      sortMs: -count,
+      dedupeKey: `okr-slip:${objectiveId}`,
+      taskId: '',
+      projectId: objectiveId,
+      item: {
+        kind: 'flag',
+        app: 'projects',
+        id: `okr-slip:${objectiveId}`,
+        title: { key: 'projects.okrSlippingProjects', params: { count } },
+        count,
+        severity: 'warn',
+        href: `/projects?view=portfolio&okr=${encodeURIComponent(objectiveId)}`,
+      },
+    });
   }
 
   for (const row of rows) {
@@ -406,7 +574,7 @@ export const projectsToday = defineQuery({
         ? sql<boolean>`TRUE`
         : sql<boolean>`p.owner_user_id = ${userId}`;
 
-    const [rows, budgetAggRes] = await Promise.all([
+    const [rows, budgetAggRes, okrSlipRes] = await Promise.all([
       base
         .select([
           't.id as taskId',
@@ -457,8 +625,14 @@ export const projectsToday = defineQuery({
         budget_amount: string | null;
         budget_currency: string;
         budget_hours: string | null;
+        default_hourly_cost_rate: string | null;
         billable_minutes: number;
         spent_amount: string;
+        labor_minutes_total: number;
+        labor_cost_amount: string;
+        has_explicit_cost_rate: boolean;
+        expense_count: number;
+        expense_total_amount: string;
       }>`
         SELECT
           p.id AS project_id,
@@ -467,9 +641,121 @@ export const projectsToday = defineQuery({
           p.budget_amount::text AS budget_amount,
           p.budget_currency,
           p.budget_hours::text AS budget_hours,
+          p.default_hourly_cost_rate::text AS default_hourly_cost_rate,
           COALESCE(agg.billable_minutes, 0)::int AS billable_minutes,
-          COALESCE(agg.spent_amount, 0)::text AS spent_amount
+          COALESCE(agg.spent_amount, 0)::text AS spent_amount,
+          COALESCE(agg.labor_minutes_total, 0)::int AS labor_minutes_total,
+          COALESCE(agg.labor_cost_amount, 0)::text AS labor_cost_amount,
+          COALESCE(agg.has_explicit_cost_rate, false) AS has_explicit_cost_rate,
+          COALESCE(exp.expense_count, 0)::int AS expense_count,
+          COALESCE(exp.expense_total_amount, 0)::text AS expense_total_amount
         FROM ludy_projects.project p
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.sum(CASE WHEN te.billable THEN te.duration_minutes ELSE 0 END) AS billable_minutes,
+            pg_catalog.sum(
+              CASE
+                WHEN te.billable AND te.hourly_rate IS NOT NULL
+                THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 2)
+                ELSE 0
+              END
+            ) AS spent_amount,
+            pg_catalog.sum(CASE WHEN te.duration_minutes > 0 THEN te.duration_minutes ELSE 0 END) AS labor_minutes_total,
+            pg_catalog.sum(
+              CASE
+                WHEN te.duration_minutes > 0
+                THEN pg_catalog.round(
+                  (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+                  4
+                )
+                ELSE 0
+              END
+            ) AS labor_cost_amount,
+            COALESCE(pg_catalog.bool_or(te.cost_rate IS NOT NULL), false) AS has_explicit_cost_rate
+          FROM ludy_projects.time_entry te
+          WHERE te.org_id = p.org_id
+            AND te.project_id = p.id
+            AND te.ended_at IS NOT NULL
+            AND te.duration_minutes IS NOT NULL
+            AND te.duration_minutes > 0
+            AND (
+              te.task_id IS NULL
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_kernel.task t
+                WHERE t.org_id = te.org_id
+                  AND t.id = te.task_id
+              )
+            )
+        ) agg ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.count(*)::int AS expense_count,
+            COALESCE(pg_catalog.sum(pe.amount), 0) AS expense_total_amount
+          FROM ludy_projects.project_expense pe
+          WHERE pe.org_id = p.org_id
+            AND pe.project_id = p.id
+            AND pe.currency = p.budget_currency
+        ) exp ON TRUE
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND (p.budget_amount IS NOT NULL OR p.budget_hours IS NOT NULL)
+          AND ${isBudgetManagerExpr}
+        ORDER BY p.updated_at DESC, p.id ASC
+        LIMIT ${PROJECT_TODAY_BUDGET_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS: private projects invisible to the caller never enter this read.
+      sql<{
+        project_id: string;
+        owner_user_id: string | null;
+        hr_okr_objective_id: string;
+        health_status: string | null;
+        target_on: string | null;
+        billing_mode: string | null;
+        budget_amount: string | null;
+        budget_currency: string;
+        budget_hours: string | null;
+        overdue_tasks: number;
+        slipping_milestones: number;
+        billable_minutes: number;
+        spent_amount: string;
+      }>`
+        SELECT
+          p.id AS project_id,
+          p.owner_user_id,
+          p.hr_okr_objective_id,
+          p.health_status,
+          p.target_on::text AS target_on,
+          p.billing_mode,
+          p.budget_amount::text AS budget_amount,
+          p.budget_currency,
+          p.budget_hours::text AS budget_hours,
+          COALESCE(ts.overdue_tasks, 0)::int AS overdue_tasks,
+          COALESCE(ms.slipping_milestones, 0)::int AS slipping_milestones,
+          COALESCE(te_agg.billable_minutes, 0)::int AS billable_minutes,
+          COALESCE(te_agg.spent_amount, 0)::text AS spent_amount
+        FROM ludy_projects.project p
+        LEFT JOIN LATERAL (
+          SELECT pg_catalog.count(t.id)::int AS overdue_tasks
+          FROM ludy_projects.project_task pt
+          JOIN ludy_kernel.task t
+            ON t.org_id = pt.org_id
+           AND t.id = pt.task_id
+          WHERE pt.org_id = p.org_id
+            AND pt.project_id = p.id
+            AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+            AND t.due IS NOT NULL
+            AND (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ${todayVn}::date
+        ) ts ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT pg_catalog.count(*)::int AS slipping_milestones
+          FROM ludy_projects.project_milestone pm
+          WHERE pm.org_id = p.org_id
+            AND pm.project_id = p.id
+            AND pm.status NOT IN ('completed', 'archived')
+            AND pm.target_on IS NOT NULL
+            AND pm.target_on < ${todayVn}::date
+        ) ms ON TRUE
         LEFT JOIN LATERAL (
           SELECT
             pg_catalog.sum(CASE WHEN te.billable THEN te.duration_minutes ELSE 0 END) AS billable_minutes,
@@ -485,6 +771,7 @@ export const projectsToday = defineQuery({
             AND te.project_id = p.id
             AND te.ended_at IS NOT NULL
             AND te.duration_minutes IS NOT NULL
+            AND te.duration_minutes > 0
             AND (
               te.task_id IS NULL
               OR EXISTS (
@@ -494,14 +781,14 @@ export const projectsToday = defineQuery({
                   AND t.id = te.task_id
               )
             )
-        ) agg ON TRUE
+        ) te_agg ON TRUE
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND NOT p.is_template
           AND p.status = 'active'
-          AND (p.budget_amount IS NOT NULL OR p.budget_hours IS NOT NULL)
+          AND p.hr_okr_objective_id IS NOT NULL
           AND ${isBudgetManagerExpr}
         ORDER BY p.updated_at DESC, p.id ASC
-        LIMIT ${PROJECT_TODAY_BUDGET_LIMIT}`.execute(ctx.trx),
+        LIMIT ${PROJECT_TODAY_OKR_LIMIT}`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -513,7 +800,46 @@ export const projectsToday = defineQuery({
       budgetHours: r.budget_hours,
       billableMinutes: Number(r.billable_minutes ?? 0),
       spentAmount: r.spent_amount ?? '0',
+      defaultHourlyCostRate: r.default_hourly_cost_rate,
+      laborMinutesTotal: Number(r.labor_minutes_total ?? 0),
+      laborCostAmount: r.labor_cost_amount ?? '0',
+      expenseTotalAmount: r.expense_total_amount ?? '0',
+      expenseCount: Number(r.expense_count ?? 0),
+      hasExplicitCostRate: Boolean(r.has_explicit_cost_rate),
     }));
+
+    let okrSlipRows: ProjectTodayOkrSlipRow[] = [];
+    if (okrSlipRes.rows.length > 0 && (await hrModuleAvailable(ctx))) {
+      const objectiveIds = Array.from(new Set(okrSlipRes.rows.map((r) => r.hr_okr_objective_id))).slice(0, 200);
+      const { hrAvailable, objectives } = await fetchHrOkrAlignment(ctx, {
+        includeArchived: false,
+        objectiveIds,
+      });
+      if (hrAvailable && objectives.length > 0) {
+        const activeObjectiveIds = new Set(
+          objectives
+            .filter((o) => o.scope === 'company' && o.status !== 'completed' && o.status !== 'archived')
+            .map((o) => o.id),
+        );
+        okrSlipRows = okrSlipRes.rows
+          .filter((r) => activeObjectiveIds.has(r.hr_okr_objective_id))
+          .map((r) => ({
+            projectId: r.project_id,
+            ownerUserId: r.owner_user_id,
+            hrOkrObjectiveId: r.hr_okr_objective_id,
+            healthStatus: (r.health_status ?? null) as ProjectHealthStatus | null,
+            targetOn: r.target_on,
+            overdueTasks: Number(r.overdue_tasks ?? 0),
+            slippingMilestones: Number(r.slipping_milestones ?? 0),
+            billingMode: r.billing_mode as ProjectBillingMode | null,
+            budgetAmount: r.budget_amount,
+            budgetCurrency: r.budget_currency as ProjectBudgetCurrency,
+            budgetHours: r.budget_hours,
+            billableMinutes: Number(r.billable_minutes ?? 0),
+            spentAmount: r.spent_amount ?? '0',
+          }));
+      }
+    }
 
     let totalCount: number | undefined;
     if (rows.length === PROJECT_TODAY_ROW_LIMIT) {
@@ -526,6 +852,7 @@ export const projectsToday = defineQuery({
       role: ctx.role,
       now,
       budgetRows,
+      okrSlipRows,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },

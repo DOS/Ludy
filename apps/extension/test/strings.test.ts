@@ -34,11 +34,21 @@ describe('popup strings', () => {
     expect(VIETNAMESE.connectedCountdown).toContain('{seconds}');
   });
 
-  it('has clear reopen hint wording for first-use activeTab in both languages (#3742)', () => {
+  it('has clear reopen hint wording for first-use activeTab in both languages (#3742, #9537)', () => {
     expect(ENGLISH.clipReopenRequired).toMatch(/toolbar/i);
     expect(ENGLISH.clipReopenRequired).toMatch(/reopen/i);
     expect(VIETNAMESE.clipReopenRequired).toMatch(/thanh công cụ/);
     expect(VIETNAMESE.clipReopenRequired).toMatch(/mở lại/);
+    expect(ENGLISH.meetingsReopenRequired).toMatch(/reopen/i);
+    expect(VIETNAMESE.meetingsReopenRequired).toMatch(/mở lại/);
+    expect(ENGLISH.starting).toBe('Starting...');
+    expect(VIETNAMESE.starting).toBe('Đang bắt đầu...');
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      expect(strings.starting).not.toContain('\u2014');
+      expect(strings.meetingsReopenRequired).not.toContain('\u2014');
+      expect(strings.videoMissing).not.toContain('\u2014');
+      expect(strings.videoMissing.length).toBeGreaterThan(0);
+    }
   });
 
   it('the consent step has its method choices and the confirmation in both languages', () => {
@@ -46,6 +56,23 @@ describe('popup strings', () => {
       expect(Object.keys(strings.consentMethods).sort()).toEqual(['in_call_chat', 'in_invite', 'in_writing', 'told_at_start']);
       expect(strings.consentConfirm.length).toBeGreaterThan(20);
       expect(strings.blockers.consentAgreed.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('includes live quick-tag, countdown, and recent filter strings with required placeholders and zero em dashes (#9708)', () => {
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      expect(strings.recNoteTimestampTitle).toContain('{time}');
+      expect(strings.recNoteTimestampFrozenTitle).toContain('{time}');
+      expect(strings.recNotesCount).toContain('{count}');
+      expect(strings.agendaCountdown.inMinutes).toContain('{minutes}');
+      expect(strings.agendaCountdown.inHours).toContain('{hours}');
+      expect(strings.agendaCountdown.inHoursMinutes).toContain('{hours}');
+      expect(strings.agendaCountdown.inHoursMinutes).toContain('{minutes}');
+      expect(Object.keys(strings.recentFilters).sort()).toEqual(['all', 'error', 'processing', 'ready']);
+      expect(Object.keys(strings.recentFilterEmpty).sort()).toEqual(['all', 'error', 'processing', 'ready']);
+      for (const value of texts(strings)) {
+        expect(value).not.toContain('\u2014');
+      }
     }
   });
 

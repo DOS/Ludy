@@ -2,22 +2,24 @@
 // line by line before anything is stored (new, already there, needs a look, unreadable), then read the account's lines
 // per month. Each line shows its voucher (stage 2a): none yet, a báo Có or báo Nợ waiting for approval, or the posted
 // one; "Enter voucher" opens the voucher form prefilled from the line, with the party Ludy suggests.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type {
-  BankAccountBalanceCheck,
-  BankCashTransferCandidate,
-  BankImportPreview,
-  BankImportResult,
-  BankInternalTransferCandidate,
-  BankLine,
-  BankLineStatus,
-  BankLineVoucher,
-  BankRowError,
-  BankSignDepositCandidate,
-  SkippedStatementRow,
+import {
+  vietnamToday,
+  type BankAccountBalanceCheck,
+  type BankCashTransferCandidate,
+  type BankImportPreview,
+  type BankImportResult,
+  type BankInternalTransferCandidate,
+  type BankLine,
+  type BankLineStatus,
+  type BankLineVoucher,
+  type BankRowError,
+  type BankSignDepositCandidate,
+  type DocumentRequestByBankLineRow,
+  type SkippedStatementRow,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -75,6 +77,7 @@ const SIGN_DEPOSIT_LINES_MAX = 50;
 const INTERNAL_TRANSFER_LINES_MAX = 50;
 // Longer staleTime for batched bank line match queries so tab switches and re-renders do not refetch immediately (#8170).
 const BANK_MATCH_STALE_TIME_MS = 60_000;
+const DOCUMENT_REQUEST_CHUNK_SIZE = 500;
 
 type FileState =
   | { status: 'none' }
@@ -737,7 +740,10 @@ export function BankPage() {
     : [];
   const openLineSet = new Set(openLineIds);
   // Open lines a multi-invoice match may take (#9176): the panel offers the other ones of the same direction.
-  const openBankLines = canImport ? (lines.data?.lines ?? []).filter((l) => !isZeroAmount(l.amount) && l.state.status === 'open') : [];
+  const openBankLines = useMemo(
+    () => (canImport ? (lines.data?.lines ?? []).filter((l) => !isZeroAmount(l.amount) && l.state.status === 'open') : []),
+    [canImport, lines.data?.lines],
+  );
   const internalTransferMatches = useQuery({
     ...orpc.bank.internalTransferMatches.queryOptions({ input: { bankLineIds: openLineIds } }),
     enabled: openLineIds.length > 0,
@@ -747,16 +753,36 @@ export function BankPage() {
     (internalTransferMatches.data?.matches ?? []).map((m) => [m.bankLineId, m]),
   );
 
-  const documentRequests = useQuery({
-    ...orpc.financeDocumentRequests.byBankLines.queryOptions({
-      input: { bankLineIds: openBankLines.map((l) => l.id) },
-    }),
-    enabled: canImport && openBankLines.length > 0,
+  const documentRequestChunks = useMemo(() => {
+    if (!canImport || openBankLines.length === 0) return [];
+    const chunks: string[][] = [];
+    for (let i = 0; i < openBankLines.length; i += DOCUMENT_REQUEST_CHUNK_SIZE) {
+      chunks.push(openBankLines.slice(i, i + DOCUMENT_REQUEST_CHUNK_SIZE).map((l) => l.id));
+    }
+    return chunks;
+  }, [canImport, openBankLines]);
+
+  const documentRequestQueries = useQueries({
+    queries: documentRequestChunks.map((bankLineIds) => ({
+      ...orpc.financeDocumentRequests.byBankLines.queryOptions({
+        input: { bankLineIds },
+      }),
+      enabled: canImport && bankLineIds.length > 0,
+      staleTime: BANK_MATCH_STALE_TIME_MS,
+    })),
   });
-  const requestsByLine = new Map(
-    (documentRequests.data ?? []).map((r) => [r.bank_line_id, r]),
-  );
-  const todayYmd = new Date().toISOString().slice(0, 10);
+  const requestsByLine = new Map<string, DocumentRequestByBankLineRow>();
+  for (const query of documentRequestQueries) {
+    for (const r of query.data ?? []) {
+      const existing = requestsByLine.get(r.bank_line_id);
+      if (!existing) {
+        requestsByLine.set(r.bank_line_id, r);
+      } else if ((existing.item_status === 'matched' || existing.status === 'completed') && r.item_status !== 'matched' && r.status !== 'completed') {
+        requestsByLine.set(r.bank_line_id, r);
+      }
+    }
+  }
+  const todayYmd = vietnamToday();
 
   // The line whose voucher is being entered.
   const [entering, setEntering] = useState<BankLine | null>(null);
@@ -768,6 +794,14 @@ export function BankPage() {
   } | null>(null);
   const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(new Set());
   const [documentRequestDrawerOpen, setDocumentRequestDrawerOpen] = useState(false);
+  useEffect(() => {
+    setSelectedLineIds(new Set());
+  }, [account, month, entity.legalEntityId]);
+  const openBankLineIdSet = useMemo(() => new Set(openBankLines.map((l) => l.id)), [openBankLines]);
+  const activeSelectedCount = useMemo(
+    () => [...selectedLineIds].filter((id) => openBankLineIdSet.has(id)).length,
+    [selectedLineIds, openBankLineIdSet],
+  );
   const [lineStatusFilter, setLineStatusFilter] = useState<'all' | 'open' | 'matched'>('all');
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
   const matchGroups = useQuery({
@@ -985,37 +1019,44 @@ export function BankPage() {
               </div>
             ) : lines.data ? (
               <div className="[&>div]:rounded-none [&>div]:border-0">
-                {(() => {
-                  const visibleOpenIds = visibleBankLines.filter((l) => l.state.status === 'open').map((l) => l.id);
-                  if (visibleOpenIds.length === 0) return null;
-                  const allVisibleSelected = visibleOpenIds.every((id) => selectedLineIds.has(id));
-                  return (
-                    <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-sm text-muted-foreground">
-                      <Checkbox
-                        checked={allVisibleSelected}
-                        onCheckedChange={(c) => {
-                          if (c) {
-                            setSelectedLineIds(new Set(visibleOpenIds.slice(0, 50)));
-                          } else {
-                            setSelectedLineIds(new Set());
-                          }
-                        }}
-                        aria-label={t('selectAll')}
-                      />
-                      <span>{t('selectAll')}</span>
-                    </div>
-                  );
-                })()}
+                {canImport &&
+                  (() => {
+                    const visibleOpenIds = visibleBankLines
+                      .filter((l) => l.state.status === 'open' && !isZeroAmount(l.amount))
+                      .map((l) => l.id);
+                    if (visibleOpenIds.length === 0) return null;
+                    const selectableOpenIds = visibleOpenIds.slice(0, 50);
+                    const allVisibleSelected = selectableOpenIds.every((id) => selectedLineIds.has(id));
+                    return (
+                      <div className="flex min-h-11 items-center gap-2 border-b border-border px-4 py-1 text-sm text-muted-foreground">
+                        <label className="inline-flex min-h-11 cursor-pointer items-center gap-2">
+                          <Checkbox
+                            checked={allVisibleSelected}
+                            onCheckedChange={(c) => {
+                              if (c) {
+                                setSelectedLineIds(new Set(selectableOpenIds));
+                              } else {
+                                setSelectedLineIds(new Set());
+                              }
+                            }}
+                            aria-label={t('selectAll')}
+                          />
+                          <span>{t('selectAll')}</span>
+                        </label>
+                      </div>
+                    );
+                  })()}
                 <DataTable
                   stacked
-                  numeric={[4, 5, 6]}
-                  head={[
-                    '',
-                    t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')
-                  ]}
+                  numeric={canImport ? [4, 5, 6] : [3, 4, 5]}
+                  head={
+                    canImport
+                      ? ['', t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]
+                      : [t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]
+                  }
                   foot={
                     <TableRow>
-                      <TableCell className="text-foreground" colSpan={4}>
+                      <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
                         {t('total')}
                       </TableCell>
                       <TableCell data-label={t('columns.moneyIn')} className={NUM}>{f.money(lines.data.moneyIn)}</TableCell>
@@ -1029,20 +1070,28 @@ export function BankPage() {
                     const lineConfidence = canImport ? bankLineConfidenceOf(line, matchByLine, matchGroupsReady) : null;
                     return (
                 <TableRow key={line.id}>
-                  <TableCell>
-                    {line.state.status === 'open' && (
-                      <Checkbox
-                        checked={selectedLineIds.has(line.id)}
-                        onCheckedChange={(c) => {
-                          const next = new Set(selectedLineIds);
-                          if (c) next.add(line.id);
-                          else next.delete(line.id);
-                          setSelectedLineIds(next);
-                        }}
-                        aria-label={t('selectRow')}
-                      />
-                    )}
-                  </TableCell>
+                  {canImport && (
+                    <TableCell>
+                      {line.state.status === 'open' && !isZeroAmount(line.amount) && (
+                        <label className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center">
+                          <Checkbox
+                            checked={selectedLineIds.has(line.id)}
+                            disabled={!selectedLineIds.has(line.id) && activeSelectedCount >= 50}
+                            onCheckedChange={(c) => {
+                              const next = new Set([...selectedLineIds].filter((id) => openBankLineIdSet.has(id)));
+                              if (c) {
+                                if (next.size < 50) next.add(line.id);
+                              } else {
+                                next.delete(line.id);
+                              }
+                              setSelectedLineIds(next);
+                            }}
+                            aria-label={t('selectRow')}
+                          />
+                        </label>
+                      )}
+                    </TableCell>
+                  )}
                   <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(line.date)}</TableCell>
                   <TableCell data-label={t('columns.reference')} className="font-mono text-xs">{line.reference ?? ''}</TableCell>
                   <TableCell className="text-foreground">
@@ -1206,7 +1255,7 @@ export function BankPage() {
         return (
           <>
             <StickyActionBar>
-              <Button onClick={() => setDocumentRequestDrawerOpen(true)}>
+              <Button className="min-h-11" onClick={() => setDocumentRequestDrawerOpen(true)}>
                 {t('document_request_action', { count: String(selectedOpenLines.length), max: '50' })}
               </Button>
             </StickyActionBar>

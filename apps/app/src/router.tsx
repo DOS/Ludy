@@ -2,7 +2,7 @@ import './zod-jitless.ts';
 // Register route-focus's popstate listener before createRouter() attaches its own: AT_TARGET listeners on window run in
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
-import { CAREERS_PAGE_PREFIX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
 import { Suspense } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
@@ -78,6 +78,7 @@ import { enforceSessionGuard, ensureSignedOutListener } from './lib/ceremony-boo
 const PublishHoldBanner = lazyRouteComponent(() => import('./components/social-publish-hold.tsx'), 'PublishHoldBanner');
 const AdsPage = lazyRouteComponent(() => import('./routes/ads.tsx'), 'AdsPage');
 const EmailPage = lazyRouteComponent(() => import('./routes/email.tsx'), 'EmailPage');
+const MessengerPage = lazyRouteComponent(() => import('./routes/messenger.tsx'), 'MessengerPage');
 const AnalyticsPage = lazyRouteComponent(() => import('./routes/analytics.tsx'), 'AnalyticsPage');
 const AdsCampaignsPage = lazyRouteComponent(() => import('./routes/ads-campaigns.tsx'), 'AdsCampaignsPage');
 const AgentsPage = lazyRouteComponent(() => import('./routes/agents.tsx'), 'AgentsPage');
@@ -711,7 +712,7 @@ async function enterOrg(slug: string) {
   }
 }
 
-function safeModuleInstalled(mod: 'notes' | 'projects'): boolean {
+function safeModuleInstalled(mod: 'notes' | 'projects' | 'messenger'): boolean {
   try {
     return mod === 'projects' ? projectsInstalled() : installedModules().includes(mod);
   } catch {
@@ -963,9 +964,56 @@ function HouseholdScreen() {
 }
 const householdRoute = createRoute({ getParentRoute: () => orgRoute, path: 'household', validateSearch: parseHouseholdSearch, component: HouseholdScreen });
 const marketplaceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'marketplace', component: MarketplaceBalancePage });
+type HrEmployeesTabParam =
+  | 'directory'
+  | 'records'
+  | 'approvals'
+  | 'settings'
+  | 'probation'
+  | 'offboarding'
+  | 'contracts';
+
+interface HrEmployeesSearch {
+  action?: 'new';
+  employeeId?: string;
+  tab?: HrEmployeesTabParam;
+  focus?: 'probation' | 'expiring';
+}
+
+const HR_EMPLOYEES_TABS: ReadonlySet<string> = new Set([
+  'directory',
+  'records',
+  'approvals',
+  'settings',
+  'probation',
+  'offboarding',
+  'contracts',
+]);
+const HR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseHrEmployeesSearch(search: Record<string, unknown>): HrEmployeesSearch {
+  const out: HrEmployeesSearch = {};
+  if (search.action === 'new') out.action = 'new';
+  if (typeof search.employeeId === 'string' && HR_UUID_RE.test(search.employeeId)) {
+    out.employeeId = search.employeeId.toLowerCase();
+  }
+  if (typeof search.tab === 'string' && HR_EMPLOYEES_TABS.has(search.tab)) {
+    out.tab = search.tab as HrEmployeesTabParam;
+  }
+  if (search.focus === 'probation' || search.focus === 'expiring') {
+    out.focus = search.focus;
+  }
+  return out;
+}
+
 // The HR app's staff list (#2530), with the hr module: owners and admins only.
 // Sensitive HR reads log access in Runtime.query(), so they are intentionally not prefetched on hover (#7905).
-const hrEmployeesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/employees', component: HrEmployeesPage });
+const hrEmployeesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/employees',
+  validateSearch: parseHrEmployeesSearch,
+  component: HrEmployeesPage,
+});
 const hrAttendanceRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/attendance', remountDeps: ({ params }) => params, component: HrAttendancePage });
 // Lightweight recruiting (#3425): job openings, candidate pipeline, calendar interviews, 1-click hire and Ly brief.
 const hrRecruitingRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/recruiting', component: HrRecruitingPage });
@@ -974,8 +1022,50 @@ const hrPayrollRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/p
 // The HR app's declaration lists (#2533): the D02-LT, the quarterly and annual PIT data and the certificate data, to print, save as a PDF or download as xlsx.
 const hrDeclarationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/declarations', component: HrDeclarationsPage });
 const hrBankTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/bank-templates', component: HrBankTemplatesPage });
+type HrMyTabParam = 'overview' | 'attendance' | 'pay' | 'profile' | 'checkin';
+
+interface HrMySearch {
+  tab?: HrMyTabParam;
+  runId?: string;
+  timesheetPeriodId?: string;
+  qr?: string;
+}
+
+const HR_MY_TABS: ReadonlySet<string> = new Set(['overview', 'attendance', 'pay', 'profile', 'checkin']);
+
+export function parseHrMySearch(search: Record<string, unknown>): HrMySearch {
+  const out: HrMySearch = {};
+  if (typeof search.tab === 'string' && HR_MY_TABS.has(search.tab)) {
+    out.tab = search.tab as HrMyTabParam;
+  }
+  if (typeof search.runId === 'string' && HR_UUID_RE.test(search.runId)) {
+    out.runId = search.runId.toLowerCase();
+  }
+  if (typeof search.timesheetPeriodId === 'string' && HR_UUID_RE.test(search.timesheetPeriodId)) {
+    out.timesheetPeriodId = search.timesheetPeriodId.toLowerCase();
+  }
+  if (typeof search.qr === 'string') {
+    const qr = search.qr.trim();
+    if (qr !== '' && qr.length <= HR_ATTENDANCE_QR_TOKEN_MAX) {
+      out.qr = qr;
+    }
+  }
+  return out;
+}
+
 // Sensitive HR self-service profile reads log access in Runtime.query(), so intentionally not prefetched on hover (#7905).
-const hrMyRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/my', remountDeps: ({ params }) => params, component: HrSelfServicePage });
+const hrMyRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'hr/my',
+  validateSearch: parseHrMySearch,
+  remountDeps: ({ params, search }) => ({
+    ...params,
+    tab: search.tab,
+    runId: search.runId,
+    timesheetPeriodId: search.timesheetPeriodId,
+  }),
+  component: HrSelfServicePage,
+});
 const journalRoute = createRoute({ getParentRoute: () => orgRoute, path: 'journal', validateSearch: parseJournalSearch, component: JournalPage });
 // Cash and bank vouchers (issue #327); ?type=&from=&to= keep the list's filters (#1513).
 const vouchersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers', validateSearch: parseVouchersSearch, component: VouchersPage });
@@ -1081,6 +1171,12 @@ const socialPlanPrintRoute = createRoute({
 const parseSettingsSearch = (search: Record<string, unknown>): { invite?: string } => (typeof search.invite === 'string' ? { invite: search.invite.slice(0, 320) } : {});
 // `?todayMail=off` on the notifications tab shows the one-click turn-off of the daily brief (#2406).
 const parseTodayMailSearch = (search: Record<string, unknown>): { todayMail?: 'off' } => (search.todayMail === 'off' ? { todayMail: 'off' } : {});
+const vyWorkspaceRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'vy',
+  component: lazyRouteComponent(() => import('./routes/vy-workspace.tsx'), 'VyWorkspacePage'),
+});
+
 const settingsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'settings',
@@ -1308,6 +1404,24 @@ const meetingMinutesRoute = createRoute({
 // The ad accounts' spend and results, read only, with the ads module (ADR-0040, #2217): ?account= the account shown and
 // ?range= the period. A group of the Social app on the rail.
 const emailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'email', validateSearch: parseEmailSearch, component: EmailPage });
+// Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
+const messengerRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'messenger',
+  validateSearch: (search: Record<string, unknown>): { channel?: string; thread?: string; objectType?: MessengerObjectType; objectId?: string } => ({
+    ...(typeof search.channel === 'string' && UUID.test(search.channel.trim()) ? { channel: search.channel.trim().toLowerCase() } : {}),
+    ...(typeof search.thread === 'string' && UUID.test(search.thread.trim()) ? { thread: search.thread.trim().toLowerCase() } : {}),
+    ...(typeof search.objectType === 'string' && (MESSENGER_OBJECT_TYPES as readonly string[]).includes(search.objectType)
+      ? { objectType: search.objectType as MessengerObjectType }
+      : {}),
+    ...(typeof search.objectId === 'string' && UUID.test(search.objectId.trim()) ? { objectId: search.objectId.trim().toLowerCase() } : {}),
+  }),
+  loader: ({ params }) => {
+    if (!safeModuleInstalled('messenger')) return;
+    prefetchActiveOrg(params.slug, orpc.messenger.channelList.queryOptions({ input: { limit: 100 } }));
+  },
+  component: MessengerPage,
+});
 const analyticsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'analytics', component: AnalyticsPage });
 const adsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ads', validateSearch: parseAdsSearch, component: AdsPage });
 // The campaign builder of the ads module (W1c, #2295): ?draft= is the draft open in the builder. An item of the Marketing group, after the figures.
@@ -1427,7 +1541,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

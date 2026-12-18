@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { type QueryContext, DomainError } from '@ludy/kernel-runtime';
-import { type AdInvoicePostingRequest, type JournalVoucherRequest, type AdInvoicePostingSource } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { sql } from 'kysely';
+import { type QueryContext, DomainError, defineQuery } from '@ludy/kernel-runtime';
+import {
+  type AdInvoicePostingRequest,
+  type JournalVoucherRequest,
+  type AdInvoicePostingSource,
+  zFinanceAdInvoicePostingStatusRequest,
+  type FinanceAdInvoicePostingStatusResult,
+} from '@ludy/kernel-contract';
+import { Decimal, money } from '@ludy/l10n-vn';
+import { booksOn } from './books.ts';
 import { lastDayOf } from './marketplace-settlement-months.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdInvoicePostingRequest): Promise<JournalVoucherRequest> {
-  const { adInvoiceId, rate } = req.adInvoicePosting;
+  const { adInvoiceId, rate, supplierPartyId: requestedSupplierPartyId } = req.adInvoicePosting;
 
   // Read ads.invoice.posting_source via ctx.query (ZERO SQL on ludy_ads!).
   const lookup = await ctx.query<AdInvoicePostingSource>('ads.invoice.posting_source', { adInvoiceId });
@@ -18,40 +26,60 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
     throw new DomainError('ADS_INVOICE_NOT_FOUND', 404, 'Ad invoice not found');
   }
 
-  // Converts vnd = money(amount).times(rate ?? 1).toDecimalPlaces(0, ROUND_HALF_UP); non-VND without rate -> AD_INVOICE_RATE_REQUIRED (422).
+  // Converts vnd = money(amount).times(rate).toDecimalPlaces(0, ROUND_HALF_UP) for foreign currencies (always 1 for VND);
+  // non-VND without rate -> AD_INVOICE_RATE_REQUIRED (422).
   if (source.currency !== 'VND' && rate === undefined) {
     throw new DomainError('AD_INVOICE_RATE_REQUIRED', 422, 'A foreign currency ad invoice requires an exchange rate.');
   }
-  
+
+  const multiplier = source.currency === 'VND' ? 1 : money(rate!);
   const vndAmount = money(source.amount)
-    .times(rate ?? 1)
-    .toDecimalPlaces(0, 4)
-    .toString();
+    .times(multiplier)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+    .toFixed(0);
 
   // Builds balanced 2 lines (invoice: Dr expenseAccount / Cr 331; credit_memo: reverse; default expenseAccount: ad_account.expenseAccountCode else 6421 TT133 / 6418 TT200 & TT99).
-  // I need to look up the legal entity regime to determine default account.
+  const entryDate = source.issueDate ?? lastDayOf(source.month);
   const resolvedLeId = await resolveLegalEntity(ctx, source.legalEntityId);
-  const regimeRow = await ctx.trx
-    .selectFrom('ludy_finance.legal_entity_books')
-    .select('regime')
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', resolvedLeId)
-    .executeTakeFirst();
-  const regime = regimeRow?.regime ?? 'TT133';
-  
-  const defaultExpenseAccount = regime === 'TT133' ? '6421' : '6418';
+  const books = await booksOn(ctx, resolvedLeId, entryDate);
+  const defaultExpenseAccount = books.regime.toLowerCase() === 'tt133' ? '6421' : '6418';
   const expenseAccount = source.expenseAccountCode ?? defaultExpenseAccount;
+
+  const sourceSupplierPartyId =
+    'supplierPartyId' in source && typeof source.supplierPartyId === 'string' && source.supplierPartyId.length > 0
+      ? source.supplierPartyId
+      : null;
+  const supplierPartyId = requestedSupplierPartyId ?? sourceSupplierPartyId;
+
+  if (!supplierPartyId) {
+    throw new DomainError(
+      'PARTY_REQUIRED',
+      422,
+      'Hạch toán vào tài khoản 331 cần chọn và xác nhận đối tượng nhà cung cấp trước khi tạo phiếu.',
+    );
+  }
+
+  const party = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', supplierPartyId)
+    .executeTakeFirst();
+
+  if (!party) {
+    throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tượng nhà cung cấp đã chọn.');
+  }
 
   let lines;
   if (source.invoiceType === 'credit_memo') {
     lines = [
-      { account: '331', debit: vndAmount, credit: '0', partyId: (source as any).supplierPartyId ?? null, memo: `Credit memo ${source.externalInvoiceId}` },
+      { account: '331', debit: vndAmount, credit: '0', partyId: supplierPartyId, memo: `Credit memo ${source.externalInvoiceId}` },
       { account: expenseAccount, debit: '0', credit: vndAmount, memo: `Credit memo ${source.externalInvoiceId}` },
     ];
   } else {
     lines = [
       { account: expenseAccount, debit: vndAmount, credit: '0', memo: `Invoice ${source.externalInvoiceId}` },
-      { account: '331', debit: '0', credit: vndAmount, partyId: (source as any).supplierPartyId ?? null, memo: `Invoice ${source.externalInvoiceId}` },
+      { account: '331', debit: '0', credit: vndAmount, partyId: supplierPartyId, memo: `Invoice ${source.externalInvoiceId}` },
     ];
   }
 
@@ -86,18 +114,12 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   }
 
   return {
-    date: source.issueDate ?? lastDayOf(source.month),
+    date: entryDate,
     legalEntityId: resolvedLeId,
     description: `Posted Ad Invoice ${source.externalInvoiceId} (${source.month})`,
     lines,
-
   };
 }
-
-import { sql } from 'kysely';
-
-import { defineQuery } from '@ludy/kernel-runtime';
-import { zFinanceAdInvoicePostingStatusRequest, type FinanceAdInvoicePostingStatusResult } from '@ludy/kernel-contract';
 
 export const adInvoicePostingStatus = defineQuery({
   name: 'finance.ad_invoice.posting_status',

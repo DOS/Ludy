@@ -48,6 +48,72 @@ export interface AgendaPrep {
   items: AgendaPrepItem[];
 }
 
+export type AgendaCountdownTone = 'in_progress' | 'imminent' | 'upcoming';
+
+export interface AgendaCountdownBadge {
+  readonly tone: AgendaCountdownTone;
+  readonly label: string;
+}
+
+export interface AgendaCountdownLabels {
+  readonly inProgress: string;
+  readonly startingSoon: string;
+  readonly inMinutes: string;
+  readonly inHours: string;
+  readonly inHoursMinutes: string;
+}
+
+const MINUTE_MS = 60_000;
+const IMMINENT_THRESHOLD_MS = 5 * MINUTE_MS;
+
+/**
+ * Computes a deterministic countdown badge for an upcoming or in-progress calendar event.
+ * Returns null if the event has ended or its timestamps are invalid.
+ */
+export function formatAgendaCountdown(
+  startsAt: string,
+  endsAt: string,
+  nowMs: number,
+  labels: AgendaCountdownLabels,
+): AgendaCountdownBadge | null {
+  if (!Number.isFinite(nowMs)) return null;
+  const startsAtMs = Date.parse(startsAt);
+  const endsAtMs = Date.parse(endsAt);
+  if (Number.isNaN(startsAtMs) || Number.isNaN(endsAtMs) || endsAtMs < startsAtMs) return null;
+
+  if (nowMs >= startsAtMs) {
+    if (nowMs < endsAtMs) {
+      return { tone: 'in_progress', label: labels.inProgress };
+    }
+    return null;
+  }
+
+  const deltaMs = startsAtMs - nowMs;
+  if (deltaMs < MINUTE_MS) {
+    return { tone: 'imminent', label: labels.startingSoon };
+  }
+
+  const totalMinutes = Math.ceil(deltaMs / MINUTE_MS);
+  let label: string;
+  if (totalMinutes < 60) {
+    label = labels.inMinutes.replace('{minutes}', () => String(totalMinutes));
+  } else {
+    const hours = Math.floor(totalMinutes / 60);
+    const mins = totalMinutes % 60;
+    label =
+      mins === 0
+        ? labels.inHours.replace('{hours}', () => String(hours))
+        : labels.inHoursMinutes
+            .replace('{hours}', () => String(hours))
+            .replace('{minutes}', () => String(mins));
+  }
+
+  return {
+    tone: deltaMs <= IMMINENT_THRESHOLD_MS ? 'imminent' : 'upcoming',
+    label,
+  };
+}
+
 function trimCodePoints(value: string, max: number): string {
   return [...value.trim()].slice(0, max).join('').trim();
 }

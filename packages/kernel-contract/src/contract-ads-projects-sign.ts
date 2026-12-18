@@ -95,10 +95,14 @@ import {
   zProjectDetail,
   zProjectListInput,
   zProjectListResult,
+  zProjectOkrRiskBriefInput,
+  zProjectOkrRiskBriefResult,
   zProjectPortfolioExecutiveBriefInput,
   zProjectPortfolioExecutiveBriefResult,
   zProjectPortfolioOverviewInput,
   zProjectPortfolioOverviewResult,
+  zProjectsOkrLinkedProjectsAsk,
+  zProjectsOkrLinkedProjectsResult,
   zProjectMemberMutate,
   zProjectSetOwner,
   zProjectSetStatus,
@@ -201,6 +205,15 @@ import {
   zProjectTimeSummaryResult,
   zProjectTimeUnmarkBilledInput,
   zProjectTimeUnmarkBilledResult,
+  zProjectExpenseCreateInput,
+  zProjectExpenseDeleteInput,
+  zProjectExpenseDeleteResult,
+  zProjectExpenseListInput,
+  zProjectExpenseListResult,
+  zProjectExpenseMutateResult,
+  zProjectExpenseUpdateFields,
+  validProjectExpenseUpdateInput,
+  PROJECT_EXPENSE_UPDATE_ISSUE,
   zProjectRetainerRolloverInput,
   zProjectRetainerRolloverResult,
   zProjectBudgetHealthBriefInput,
@@ -855,6 +868,7 @@ export const projectsContract = {
   list: oc.input(zProjectListInput).output(zProjectListResult),
   portfolioOverview: oc.input(zProjectPortfolioOverviewInput).output(zProjectPortfolioOverviewResult),
   portfolioExecutiveBrief: oc.input(zProjectPortfolioExecutiveBriefInput).output(zProjectPortfolioExecutiveBriefResult),
+  okrRiskBrief: oc.input(zProjectOkrRiskBriefInput).output(zProjectOkrRiskBriefResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
   scheduleAssist: oc.input(zProjectScheduleAssistInput).output(zProjectScheduleAssistResult),
@@ -1179,6 +1193,10 @@ export const projectsContract = {
     get: oc.input(zProjectSettingsGetInput).output(zProjectSettingsResult),
     goalsToggle: oc.input(zProjectGoalsToggleInput.extend({ idempotencyKey: zId })).output(zProjectSettingsResult),
   },
+  // Wave 27 Slice 1 (#9636): caller-RLS reverse lookup of projects aligned to a Company OKR.
+  okr: {
+    linkedProjects: oc.input(zProjectsOkrLinkedProjectsAsk).output(zProjectsOkrLinkedProjectsResult),
+  },
   goal: {
     list: oc.input(zProjectGoalListInput).output(zProjectGoalListResult),
     create: oc.input(zProjectGoalCreateInput.extend({ idempotencyKey: zId })).output(zProjectGoalMutateResult),
@@ -1304,6 +1322,22 @@ export const projectsContract = {
     .output(zProjectTimeUnmarkBilledResult),
   retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
+  expenses: {
+    list: oc.input(zProjectExpenseListInput).output(zProjectExpenseListResult),
+    create: oc
+      .input(zProjectExpenseCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseMutateResult),
+    update: oc
+      .input(
+        zProjectExpenseUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectExpenseUpdateInput, PROJECT_EXPENSE_UPDATE_ISSUE),
+      )
+      .output(zProjectExpenseMutateResult),
+    delete: oc
+      .input(zProjectExpenseDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseDeleteResult),
+  },
   triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
   intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),
   triage: {

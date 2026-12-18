@@ -18,9 +18,17 @@ import {
   projectsPortfolioOverview,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
+import {
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
+  type ProjectOkrRiskBriefInputs,
+} from './okr-alignment.ts';
 export {
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectOkrRiskBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 };
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
@@ -40,6 +48,14 @@ import {
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 } from './budget-health.ts';
+import {
+  projectExpenseCommands,
+  projectExpenseCreate,
+  projectExpenseDelete,
+  projectExpenseList,
+  projectExpenseQueries,
+  projectExpenseUpdate,
+} from './expenses.ts';
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
@@ -690,6 +706,10 @@ export {
   computeRetainerRolloverPeriods,
   projectBudgetHealthInputs,
   projectBudgetRetainerRollover,
+  projectExpenseCreate,
+  projectExpenseDelete,
+  projectExpenseList,
+  projectExpenseUpdate,
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 };
@@ -767,6 +787,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectIntakeFormCommands,
   ...projectAutomationCommands,
   ...projectCalendarFeedCommands,
+  ...projectExpenseCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -781,6 +802,8 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTaskProjects,
   ...projectEmbedQueries,
   projectsToday,
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
   projectWeeklyStatusSource,
@@ -821,4 +844,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
   ...projectCalendarFeedQueries,
+  ...projectExpenseQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

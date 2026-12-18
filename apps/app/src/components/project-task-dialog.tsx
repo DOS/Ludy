@@ -71,6 +71,7 @@ import { ProjectTaskAttachmentsSection } from './project-task-attachments.tsx';
 import {
   ProjectBudgetFields,
   isValidBudgetAmountInput,
+  isValidBudgetCostRateInput,
   isValidBudgetHoursInput,
   type ProjectBudgetDraft,
 } from './projects/project-budget-card.tsx';
@@ -81,6 +82,7 @@ import { TaskTimeTrackingPanel } from './project-time-panel.tsx';
 import { TaskRecurrenceControl } from './task-recurrence-control.tsx';
 import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { ProjectMetaFieldTypedControl } from './projects/project-meta-fields-dialog.tsx';
+import { ProjectHrOkrField } from './projects/project-hr-okr-field.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
 import * as apiModule from '../lib/api.ts';
@@ -117,9 +119,14 @@ import { ProjectIssueTriageCard, type ProjectIssueTriageApplySelection } from '.
 import { ProjectTaskLinkedThreadsSection } from './projects/project-comms-workspace.tsx';
 
 export const refreshProjectQueries = async () => {
+  const hrOkrTreeKey =
+    typeof (orpc as { hr?: { okr?: { tree?: { key?: () => unknown[] } } } }).hr?.okr?.tree?.key === 'function'
+      ? orpc.hr.okr.tree.key()
+      : null;
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.tasks.key() }),
+    ...(hrOkrTreeKey ? [queryClient.invalidateQueries({ queryKey: hrOkrTreeKey })] : []),
     queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX }),
     queryClient.invalidateQueries({ queryKey: PROJECT_CYCLE_SUMMARY_QUERY_PREFIX }),
   ]);
@@ -197,26 +204,35 @@ export function CreateProjectDialog({
   open,
   onOpenChange,
   onCreated,
+  orgSlug,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (projectId: string) => void;
+  orgSlug?: string | undefined;
 }) {
   if (!open) return null;
-  return <CreateProjectFormDialog onOpenChange={onOpenChange} onCreated={onCreated} />;
+  return <CreateProjectFormDialog orgSlug={orgSlug} onOpenChange={onOpenChange} onCreated={onCreated} />;
 }
 
 function CreateProjectFormDialog({
+  orgSlug,
   onOpenChange,
   onCreated,
 }: {
+  orgSlug?: string | undefined;
   onOpenChange: (open: boolean) => void;
   onCreated: (projectId: string) => void;
 }) {
   const t = useTranslations('projects');
+  const resolvedSlug = orgSlug ?? captureCurrentOrg() ?? '';
+  const activeSlugRef = useRef(resolvedSlug);
+  activeSlugRef.current = resolvedSlug;
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<ProjectVisibility>('org');
+  const [hrOkrObjectiveId, setHrOkrObjectiveId] = useState('');
+  const [hrOkrKeyResultId, setHrOkrKeyResultId] = useState('');
   const [nameError, setNameError] = useState(false);
   const [idemKey] = useState(() => crypto.randomUUID());
 
@@ -231,15 +247,27 @@ function CreateProjectFormDialog({
       return;
     }
     const trimmedDesc = description.trim();
+    const originOrg = resolvedSlug;
+    const originLiveOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(queryClient);
     create.mutate(
       {
         name: trimmedName,
         ...(trimmedDesc ? { description: trimmedDesc } : {}),
         visibility,
+        ...(hrOkrObjectiveId ? { hrOkrObjectiveId } : {}),
+        ...(hrOkrObjectiveId && hrOkrKeyResultId ? { hrOkrKeyResultId } : {}),
         idempotencyKey: idemKey,
       },
       {
         onSuccess: (res) => {
+          if (
+            getCacheEpoch(queryClient) !== originEpoch ||
+            !isSameProjectOrgContext(originLiveOrg) ||
+            (originOrg !== '' && !isSameOrgContext(originOrg, activeSlugRef))
+          ) {
+            return;
+          }
           refreshProjectQueries();
           onOpenChange(false);
           onCreated(res.projectId);
@@ -254,7 +282,13 @@ function CreateProjectFormDialog({
       title={t('createTitle')}
       description={t('createSubtitle')}
       busy={create.isPending}
-      dirty={name.trim() !== '' || description.trim() !== '' || visibility !== 'org'}
+      dirty={
+        name.trim() !== '' ||
+        description.trim() !== '' ||
+        visibility !== 'org' ||
+        hrOkrObjectiveId !== '' ||
+        hrOkrKeyResultId !== ''
+      }
       submitLabel={t('createSubmit')}
       onClose={() => onOpenChange(false)}
       onSubmit={submit}
@@ -287,6 +321,18 @@ function CreateProjectFormDialog({
           onChange={(e) => setDescription(e.target.value)}
         />
       </div>
+      <ProjectHrOkrField
+        idPrefix="create-project"
+        orgSlug={resolvedSlug}
+        objectiveId={hrOkrObjectiveId}
+        keyResultId={hrOkrKeyResultId}
+        disabled={create.isPending}
+        testIdPrefix="create-project-hr-okr"
+        onChange={({ objectiveId, keyResultId }) => {
+          setHrOkrObjectiveId(objectiveId);
+          setHrOkrKeyResultId(keyResultId);
+        }}
+      />
       {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
     </FormDialog>
   );
@@ -1662,6 +1708,9 @@ export function buildProjectDetailsUpdateInput(params: {
   budgetAmount?: string | null | undefined;
   budgetCurrency?: ProjectBudgetCurrency | undefined;
   budgetHours?: string | null | undefined;
+  defaultHourlyCostRate?: string | null | undefined;
+  hrOkrObjectiveId?: string | null | undefined;
+  hrOkrKeyResultId?: string | null | undefined;
 }): ProjectUpdateInput {
   return {
     projectId: params.projectId,
@@ -1676,6 +1725,9 @@ export function buildProjectDetailsUpdateInput(params: {
     ...(params.budgetAmount !== undefined ? { budgetAmount: params.budgetAmount } : {}),
     ...(params.budgetCurrency !== undefined ? { budgetCurrency: params.budgetCurrency } : {}),
     ...(params.budgetHours !== undefined ? { budgetHours: params.budgetHours } : {}),
+    ...(params.defaultHourlyCostRate !== undefined ? { defaultHourlyCostRate: params.defaultHourlyCostRate } : {}),
+    ...(params.hrOkrObjectiveId !== undefined ? { hrOkrObjectiveId: params.hrOkrObjectiveId } : {}),
+    ...(params.hrOkrKeyResultId !== undefined ? { hrOkrKeyResultId: params.hrOkrKeyResultId } : {}),
   };
 }
 
@@ -1810,11 +1862,10 @@ function ProjectSettingsPanel({
   const activeMetaFields = resolvedMetaFields.filter((f) => f.archivedAt === null);
 
   const initialHasBudget =
-    project.billingMode !== null && project.billingMode !== undefined
-      ? true
-      : project.budgetAmount !== null && project.budgetAmount !== undefined
-        ? true
-        : project.budgetHours !== null && project.budgetHours !== undefined;
+    (project.billingMode !== null && project.billingMode !== undefined) ||
+    (project.budgetAmount !== null && project.budgetAmount !== undefined) ||
+    (project.budgetHours !== null && project.budgetHours !== undefined) ||
+    (project.defaultHourlyCostRate !== null && project.defaultHourlyCostRate !== undefined);
 
   const initialBaseline = {
     name: project.name,
@@ -1827,6 +1878,9 @@ function ProjectSettingsPanel({
     budgetCurrency: (project.budgetCurrency ?? 'VND') as ProjectBudgetCurrency,
     budgetAmount: project.budgetAmount ?? '',
     budgetHours: project.budgetHours ?? '',
+    defaultHourlyCostRate: project.defaultHourlyCostRate ?? '',
+    hrOkrObjectiveId: project.hrOkrObjectiveId ?? '',
+    hrOkrKeyResultId: project.hrOkrKeyResultId ?? '',
   };
 
   const [name, setName] = useState(initialBaseline.name);
@@ -1835,15 +1889,19 @@ function ProjectSettingsPanel({
   const [cyclesEnabled, setCyclesEnabled] = useState(initialBaseline.cyclesEnabled);
   const [cycleDurationWeeks, setCycleDurationWeeks] = useState(initialBaseline.cycleDurationWeeks);
   const [pointsEnabled, setPointsEnabled] = useState(initialBaseline.pointsEnabled);
+  const [hrOkrObjectiveId, setHrOkrObjectiveId] = useState(initialBaseline.hrOkrObjectiveId);
+  const [hrOkrKeyResultId, setHrOkrKeyResultId] = useState(initialBaseline.hrOkrKeyResultId);
   const [budgetExpanded, setBudgetExpanded] = useState(initialHasBudget);
   const [budgetDraft, setBudgetDraft] = useState<ProjectBudgetDraft>({
     billingMode: initialBaseline.billingMode,
     budgetCurrency: initialBaseline.budgetCurrency,
     budgetAmount: initialBaseline.budgetAmount,
     budgetHours: initialBaseline.budgetHours,
+    defaultHourlyCostRate: initialBaseline.defaultHourlyCostRate,
   });
   const [budgetAmountError, setBudgetAmountError] = useState(false);
   const [budgetHoursError, setBudgetHoursError] = useState(false);
+  const [budgetCostRateError, setBudgetCostRateError] = useState(false);
   const [baseline, setBaseline] = useState(initialBaseline);
   const [nameError, setNameError] = useState(false);
   const [metaState, setMetaState] = useState<{
@@ -1948,7 +2006,11 @@ function ProjectSettingsPanel({
     budgetDraft.billingMode !== baseline.billingMode ||
     budgetDraft.budgetCurrency !== baseline.budgetCurrency ||
     budgetDraft.budgetAmount.trim() !== baseline.budgetAmount.trim() ||
-    budgetDraft.budgetHours.trim() !== baseline.budgetHours.trim();
+    budgetDraft.budgetHours.trim() !== baseline.budgetHours.trim() ||
+    (budgetDraft.defaultHourlyCostRate ?? '').trim() !== baseline.defaultHourlyCostRate.trim();
+  const hrOkrDirty =
+    hrOkrObjectiveId !== baseline.hrOkrObjectiveId ||
+    hrOkrKeyResultId !== baseline.hrOkrKeyResultId;
   const detailsDirty =
     name !== baseline.name ||
     description !== baseline.description ||
@@ -1956,7 +2018,8 @@ function ProjectSettingsPanel({
     cyclesEnabled !== baseline.cyclesEnabled ||
     cycleDurationWeeks !== baseline.cycleDurationWeeks ||
     pointsEnabled !== baseline.pointsEnabled ||
-    budgetDirty;
+    budgetDirty ||
+    hrOkrDirty;
   const dirtyMetaFields = activeMetaFields.filter(
     (mf) =>
       !metaFieldDraftsEqual(
@@ -1979,9 +2042,11 @@ function ProjectSettingsPanel({
     }
     const validAmount = isValidBudgetAmountInput(budgetDraft.budgetAmount);
     const validHours = isValidBudgetHoursInput(budgetDraft.budgetHours);
+    const validCostRate = isValidBudgetCostRateInput(budgetDraft.defaultHourlyCostRate ?? '');
     setBudgetAmountError(!validAmount);
     setBudgetHoursError(!validHours);
-    if (!validAmount || !validHours) return;
+    setBudgetCostRateError(!validCostRate);
+    if (!validAmount || !validHours || !validCostRate) return;
 
     const nextMetaErrors: Record<string, MetaFieldDraftErrorKind> = {};
     let hasMetaError = false;
@@ -2001,6 +2066,10 @@ function ProjectSettingsPanel({
     const nextBillingMode = budgetDraft.billingMode === '' ? null : budgetDraft.billingMode;
     const nextBudgetAmount = budgetDraft.budgetAmount.trim() === '' ? null : budgetDraft.budgetAmount.trim();
     const nextBudgetHours = budgetDraft.budgetHours.trim() === '' ? null : budgetDraft.budgetHours.trim();
+    const nextDefaultCostRate =
+      (budgetDraft.defaultHourlyCostRate ?? '').trim() === ''
+        ? null
+        : (budgetDraft.defaultHourlyCostRate ?? '').trim();
 
     const originOrg = resolvedSlug;
     const originLiveOrg = captureCurrentOrg();
@@ -2035,6 +2104,13 @@ function ProjectSettingsPanel({
                     budgetCurrency: budgetDraft.budgetCurrency,
                     budgetAmount: nextBudgetAmount,
                     budgetHours: nextBudgetHours,
+                    defaultHourlyCostRate: nextDefaultCostRate,
+                  }
+                : {}),
+              ...(hrOkrDirty
+                ? {
+                    hrOkrObjectiveId: hrOkrObjectiveId || null,
+                    hrOkrKeyResultId: hrOkrObjectiveId ? (hrOkrKeyResultId || null) : null,
                   }
                 : {}),
             }),
@@ -2045,13 +2121,19 @@ function ProjectSettingsPanel({
             const savedDesc = nextDesc ?? '';
             const savedAmount = nextBudgetAmount ?? '';
             const savedHours = nextBudgetHours ?? '';
+            const savedCostRate = nextDefaultCostRate ?? '';
+            const savedHrObj = hrOkrObjectiveId;
+            const savedHrKr = hrOkrObjectiveId ? hrOkrKeyResultId : '';
             setName(trimmed);
             setDescription(savedDesc);
+            setHrOkrObjectiveId(savedHrObj);
+            setHrOkrKeyResultId(savedHrKr);
             setBudgetDraft({
               billingMode: budgetDraft.billingMode,
               budgetCurrency: budgetDraft.budgetCurrency,
               budgetAmount: savedAmount,
               budgetHours: savedHours,
+              defaultHourlyCostRate: savedCostRate,
             });
             setBaseline({
               name: trimmed,
@@ -2064,6 +2146,9 @@ function ProjectSettingsPanel({
               budgetCurrency: budgetDraft.budgetCurrency,
               budgetAmount: savedAmount,
               budgetHours: savedHours,
+              defaultHourlyCostRate: savedCostRate,
+              hrOkrObjectiveId: savedHrObj,
+              hrOkrKeyResultId: savedHrKr,
             });
           }
         }
@@ -2319,6 +2404,19 @@ function ProjectSettingsPanel({
         onChange={setVisibility}
         disabled={!editable || update.isPending}
       />
+      <ProjectHrOkrField
+        idPrefix={`settings-project-${project.id}`}
+        orgSlug={resolvedSlug}
+        objectiveId={hrOkrObjectiveId}
+        keyResultId={hrOkrKeyResultId}
+        currentAlignment={project.hrAlignment ?? detailQuery.data?.hrAlignment ?? null}
+        disabled={!editable || busy}
+        testIdPrefix="settings-project-hr-okr"
+        onChange={({ objectiveId, keyResultId }) => {
+          setHrOkrObjectiveId(objectiveId);
+          setHrOkrKeyResultId(keyResultId);
+        }}
+      />
       <div className="space-y-3 rounded-lg border border-border bg-muted/25 p-3">
         <p className="text-xs font-semibold text-foreground">{t('cycles.settingsHeading')}</p>
         <label className="flex min-h-11 cursor-pointer items-start gap-2.5 text-xs text-foreground">
@@ -2394,10 +2492,14 @@ function ProjectSettingsPanel({
               disabled={!editable || update.isPending}
               amountError={budgetAmountError}
               hoursError={budgetHoursError}
+              costRateError={budgetCostRateError}
               onChange={(next) => {
                 setBudgetDraft(next);
                 if (budgetAmountError && isValidBudgetAmountInput(next.budgetAmount)) setBudgetAmountError(false);
                 if (budgetHoursError && isValidBudgetHoursInput(next.budgetHours)) setBudgetHoursError(false);
+                if (budgetCostRateError && isValidBudgetCostRateInput(next.defaultHourlyCostRate ?? '')) {
+                  setBudgetCostRateError(false);
+                }
               }}
             />
             {editable && (budgetDraft.billingMode !== '' || budgetDraft.budgetAmount.trim() !== '' || budgetDraft.budgetHours.trim() !== '') && (
@@ -2412,6 +2514,7 @@ function ProjectSettingsPanel({
                     budgetCurrency: budgetDraft.budgetCurrency,
                     budgetAmount: '',
                     budgetHours: '',
+                    defaultHourlyCostRate: budgetDraft.defaultHourlyCostRate ?? '',
                   });
                   setBudgetAmountError(false);
                   setBudgetHoursError(false);

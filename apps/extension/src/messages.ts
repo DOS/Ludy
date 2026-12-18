@@ -107,7 +107,9 @@ export interface CaptureHeld {
   // True when the capture that holds it is the caller's own, of another meeting (the recorder rule, #5917).
   own?: true;
 }
-export type StartReply = { ok: true; meetingId: string; startedAt: number; micMissing: boolean } | { ok: false; reason: StartFailure; held?: CaptureHeld };
+export type StartReply =
+  | { ok: true; meetingId: string; startedAt: number; micMissing: boolean; videoMissing?: boolean }
+  | { ok: false; reason: StartFailure; held?: CaptureHeld };
 export type StopReply = { ok: true; uploaded: boolean; meetingId: string; message?: string } | { ok: false; reason: 'idle' | 'error' };
 export type PauseReply = { ok: true; paused: boolean; elapsedMs: number; resumedAt?: number } | { ok: false; reason: 'idle' | 'error' };
 
@@ -117,6 +119,7 @@ export interface RecordingState {
   startedAt: number;
   keepVideo: boolean;
   micMissing: boolean;
+  videoMissing?: boolean;
   orgId?: string;
   address?: string;
   tokenId?: string;

@@ -31,6 +31,7 @@ import {
   type MeetingVisibility,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { lockDyBundleMeeting } from './followup-erase.ts';
 import { vnDay } from './retention.ts';
 import { readingStage } from './reading-stage.ts';
 import { openItemsOfBatch } from './series.ts';
@@ -224,6 +225,7 @@ export const meetingLinkRemove = defineCommand({
     await recordedMeeting(ctx, input.meetingId, userId);
     const row = await ctx.trx.selectFrom('ludy_meetings.meeting_link').selectAll().where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('id', '=', input.linkId).executeTakeFirst();
     if (!row) throw new DomainError('LINK_NOT_FOUND', 404, 'Link not found');
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
     await ctx.trx.deleteFrom('ludy_meetings.meeting_link').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('id', '=', input.linkId).execute();
     const removed = toLink(row as unknown as LinkRow);
     // Removing a link is audited (L1): who, which meeting, which target (ids only).

@@ -112,6 +112,8 @@ const NOT_SHOWN: Record<string, string> = {
   // The operator's org-purge command (#1024) runs in the worker's container, never from a browser.
   ORG_PURGE_REFUSED: 'operator',
   ORG_PURGE_BLOB_FAILED: 'operator',
+  // CRM batch enrichment sweep (#9546): only system scheduled starts check whether the org schedule is due.
+  ENRICHMENT_SCHEDULE_NOT_DUE: 'crm batch enrichment sweep',
   // Auto-opening a first-stage deal from a Meta Lead Ads submission (#8175): background system command, never called by SPA screens.
   ORG_CREATOR_MISSING: 'meta lead ads deal creation',
   // The worker's bring-in of posts published outside Crove (#1054): its system commands alone raise it.
@@ -201,6 +203,10 @@ const NOT_SHOWN: Record<string, string> = {
   PREFS_VERSION_CHANGED: 'public email unsubscribe',
   // Unauthenticated public bio image concurrency saturation (#8199): answered directly on /b/:slug/img/:file with 503 + Retry-After, never shown in the SPA.
   BUSY: 'public bio image',
+  // System/MCP-only staging refusals for event-driven Dy action bundles (#9313): never raised by SPA screens.
+  BUNDLE_STAGE_CONFLICT: 'crm dy bundle stage',
+  CONVERSATION_REQUIRED: 'crm dy bundle stage',
+  PARTY_MISMATCH: 'crm dy bundle stage',
 };
 
 function sources(dir: string): string[] {

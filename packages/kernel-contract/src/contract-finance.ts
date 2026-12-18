@@ -3,6 +3,16 @@ import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-b
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
+  zAssignVirtualAccountInput,
+  zCancelPaymentCollectionIntentInput,
+  zCloseVirtualAccountInput,
+  zCreatePaymentCollectionIntentInput,
+  zListPaymentCollectionIntentsInput,
+  zListVirtualAccountsInput,
+  zPaymentCollectionIntentView,
+  zVirtualAccountAssignmentView,
+} from './payment-collection.ts';
+import {
   zFinanceAdInvoicePostingStatusRequest,
   zFinanceAdInvoicePostingStatusResult,
 } from './journal-voucher.ts';
@@ -42,7 +52,7 @@ import {
   zBooksRegimeState,
   zVoucherType,
 } from './schemas.ts';
-import { zMonth, zJournalVoucherRequest, zAdInvoicePostingRequest } from "./journal-voucher.ts";
+import { zMonth, zJournalVoucherRequest, zPreparedJournalVoucher, zAdInvoicePostingRequest } from "./journal-voucher.ts";
 import { zBankMultiMatch, zBankMultiMatchInput } from "./bank-multi-match.ts";
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
@@ -604,6 +614,7 @@ import {
   zDocumentRequestCancelInput,
   zDocumentRequestRemindInput,
   zDocumentRequestListInput,
+  zDocumentRequestRow,
   zDocumentRequestByBankLinesInput,
   zDocumentRequestByBankLineRow,
 } from './finance-document-request.ts';
@@ -613,14 +624,14 @@ export const financeContractParts = {
     create: oc.input(zDocumentRequestCreateInput).output(z.object({ id: zId })),
     cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
     remind: oc.input(zDocumentRequestRemindInput).output(z.object({ success: z.boolean() })),
-    list: oc.input(zDocumentRequestListInput).output(z.any()),
+    list: oc.input(zDocumentRequestListInput).output(z.array(zDocumentRequestRow)),
     byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.array(zDocumentRequestByBankLineRow)),
   },
   adInvoicePosting: {
     postingStatus: oc.input(zFinanceAdInvoicePostingStatusRequest).output(zFinanceAdInvoicePostingStatusResult),
   },
   journalVoucher: {
-    prepare: oc.input(zAdInvoicePostingRequest).output(zJournalVoucherRequest),
+    prepare: oc.input(zAdInvoicePostingRequest).output(zPreparedJournalVoucher),
   },
   journal: {
     // Newest first. limit (up to 1000) and before (the id of the last entry of the page shown) read the journal a page at a time (#8172); without a limit the newest 1000 come back, as before.
@@ -783,6 +794,14 @@ export const financeContractParts = {
     payableLine: oc.input(zSupplierPayableLineAsk).output(zSupplierPayableLine),
     confirmAccount: oc.input(zSupplierPaymentConfirm).output(zSupplierPayment),
     cancel: oc.input(zSupplierPaymentCancel).output(zSupplierPayment),
+  },
+  paymentCollection: {
+    createIntent: oc.input(zCreatePaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
+    cancelIntent: oc.input(zCancelPaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
+    listIntents: oc.input(zListPaymentCollectionIntentsInput.optional()).output(z.array(zPaymentCollectionIntentView)),
+    assignVa: oc.input(zAssignVirtualAccountInput).output(zVirtualAccountAssignmentView),
+    closeVa: oc.input(zCloseVirtualAccountInput).output(zVirtualAccountAssignmentView),
+    listVas: oc.input(zListVirtualAccountsInput.optional()).output(z.array(zVirtualAccountAssignmentView)),
   },
   paymentReminders: {
     list: oc.input(z.object({ legalEntityId: zId.optional(), stage: zReminderStage.optional() }).optional()).output(zPaymentReminderList),

@@ -26,8 +26,18 @@
         </div>
       </div>
       <div id="pill-note-bar" class="pill-note-bar hidden">
-        <input id="pill-note-input" class="pill-note-input" type="text" maxlength="500" aria-label="Ghi chú nhanh theo mốc thời gian" placeholder="Ghi chú nhanh... (Enter để lưu)" />
-        <button id="pill-note-save" class="pill-note-save" type="button" aria-label="Lưu ghi chú nhanh">Lưu</button>
+        <div class="pill-note-tools">
+          <div class="pill-tag-chips" role="group" aria-label="Gắn thẻ nhanh cho ghi chú">
+            <button id="pill-tag-decision" class="pill-tag-chip" type="button" data-tag-id="decision" aria-pressed="false">Quyết định</button>
+            <button id="pill-tag-action" class="pill-tag-chip" type="button" data-tag-id="action" aria-pressed="false">Việc cần làm</button>
+            <button id="pill-tag-question" class="pill-tag-chip" type="button" data-tag-id="question" aria-pressed="false">Câu hỏi</button>
+          </div>
+          <span id="pill-note-timestamp" class="pill-note-timestamp" data-frozen="false" title="Mốc thời gian ghi chú: [00:00]">[00:00]</span>
+        </div>
+        <div class="pill-note-row">
+          <input id="pill-note-input" class="pill-note-input" type="text" maxlength="500" aria-label="Ghi chú nhanh theo mốc thời gian" aria-describedby="pill-note-timestamp" placeholder="Ghi chú nhanh... (Enter để lưu)" />
+          <button id="pill-note-save" class="pill-note-save" type="button" aria-label="Lưu ghi chú nhanh">Lưu</button>
+        </div>
       </div>
       <div id="pill-note-status" class="pill-note-status hidden" role="status" aria-live="polite"></div>
       <div id="pill-event" class="pill-event hidden">

@@ -37,10 +37,21 @@ import { TranscriptExport } from './meeting-transcript-export.tsx';
 import { WordFixOffer } from './meeting-transcript-word-fix.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { covers, ownSingleAt } from '../lib/highlights.ts';
+import { countHighlightedSegments, covers, ownSingleAt } from '../lib/highlights.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import { platformTranscript } from '../lib/meeting-platform.ts';
 import { activeTranscriptSegment, focusedSegment, type TranscriptFocus } from '../lib/transcript-focus.ts';
-import { filterCounts, LINE_FILTERS, lineMatches, type LineFilter } from '../lib/transcript-filters.ts';
+import { filterCounts, LINE_FILTERS, type LineFilter } from '../lib/transcript-filters.ts';
+import {
+  aggregateSpeakers,
+  copyTranscriptQuote,
+  filterTranscriptSegments,
+  foldSegmentWords,
+  formatTranscriptQuote,
+  markMatches,
+  parseSearchTerms,
+  stepMatchIndex,
+} from '../lib/transcript-search.ts';
 import { changedWord, type WordFix } from '../lib/word-fix.ts';
 
 // Reading a transcript is a sensitive read that leaves an audit row: no refetch on focus or remount.
@@ -60,6 +71,8 @@ export function clock(seconds: number): string {
 // while keeping identical classes, focus rings and 44px mobile touch targets as <Button>.
 const ROW_ACTION_BUTTON_CLASS = buttonVariants({ size: 'sm', variant: 'ghost', className: 'max-md:min-h-11' });
 const ROW_SHOW_IN_CONTEXT_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto max-md:min-h-11' });
+const ROW_COPY_BUTTON_AUTO_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto max-md:min-h-11' });
+const ROW_COPY_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'max-md:min-h-11' });
 const ROW_MARK_BUTTON_AUTO_CLASS = buttonVariants({ size: 'xs', variant: 'ghost', className: 'ml-auto' });
 const ROW_MARK_BUTTON_CLASS = buttonVariants({ size: 'xs', variant: 'ghost' });
 
@@ -79,11 +92,15 @@ export interface TranscriptRowLabels {
   marked: string;
   markHint: string;
   showInContext: string;
+  copyQuote: string;
+  copiedQuote: string;
   seekToTemplate: string;
   editLineTemplate: string;
   mergeUpLineTemplate: string;
   markLineTemplate: string;
   unmarkLineTemplate: string;
+  copyQuoteLineTemplate: string;
+  copiedQuoteLineTemplate: string;
 }
 
 export interface SaveLineInput {
@@ -98,6 +115,11 @@ export interface LineProps {
   editable: boolean;
   focused: boolean;
   focusToken?: number | undefined;
+  searchQuery?: string | undefined;
+  searchMatchActive?: boolean | undefined;
+  searchNavToken?: number | undefined;
+  copied?: boolean | undefined;
+  onCopyQuote?: ((segment: TranscriptSegment) => void) | undefined;
   active?: boolean | undefined;
   autoFollow?: boolean | undefined;
   markable: boolean;
@@ -217,6 +239,11 @@ export const TranscriptLine = memo(function Line({
   editable,
   focused,
   focusToken,
+  searchQuery,
+  searchMatchActive = false,
+  searchNavToken,
+  copied = false,
+  onCopyQuote,
   active = false,
   autoFollow = false,
   markable,
@@ -251,6 +278,12 @@ export const TranscriptLine = memo(function Line({
   }, [focused, focusToken]);
 
   useEffect(() => {
+    if (searchMatchActive && searchNavToken !== undefined && searchNavToken > 0) {
+      ref.current?.scrollIntoView?.({ block: 'center' });
+    }
+  }, [searchMatchActive, searchNavToken]);
+
+  useEffect(() => {
     if (!active || !autoFollow) return;
     const reducedMotion =
       typeof window !== 'undefined' &&
@@ -270,16 +303,19 @@ export const TranscriptLine = memo(function Line({
       className={
         focused
           ? `meetings-transcript-line space-y-1 rounded-md border-s-2 ${active ? 'border-primary' : 'border-transparent'} bg-warning/15 px-2 py-2 text-sm`
-          : active
-            ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-primary bg-primary/10 px-2 py-2 text-sm'
-            : markCovered
-              ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-primary/10 px-2 py-2 text-sm'
-              : onShow
-                ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-accent/50 px-2 py-2 text-sm'
-                : 'meetings-transcript-line space-y-1 border-s-2 border-transparent px-2 py-2 text-sm'
+          : searchMatchActive
+            ? `meetings-transcript-line space-y-1 rounded-md border-s-2 ${active ? 'border-primary' : 'border-warning'} bg-warning/10 px-2 py-2 text-sm`
+            : active
+              ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-primary bg-primary/10 px-2 py-2 text-sm'
+              : markCovered
+                ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-primary/10 px-2 py-2 text-sm'
+                : onShow
+                  ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-accent/50 px-2 py-2 text-sm'
+                  : 'meetings-transcript-line space-y-1 border-s-2 border-transparent px-2 py-2 text-sm'
       }
       data-testid="transcript-line"
       {...(focused ? { 'aria-current': 'location' as const, 'data-focused': 'true' } : {})}
+      {...(searchMatchActive ? { 'data-search-match-active': 'true' } : {})}
       {...(active ? { 'data-active-segment': 'true' } : {})}
       {...(markCovered ? { 'data-highlighted': 'true' } : {})}
     >
@@ -325,11 +361,31 @@ export const TranscriptLine = memo(function Line({
                 {labels ? labels.showInContext : t('filters.showInContext')}
               </button>
             )}
+            {onCopyQuote && (
+              <button
+                type="button"
+                data-slot="button"
+                className={onShow ? ROW_COPY_BUTTON_CLASS : ROW_COPY_BUTTON_AUTO_CLASS}
+                data-testid="transcript-copy-quote"
+                aria-label={
+                  copied
+                    ? labels
+                      ? labels.copiedQuoteLineTemplate.replace(TIME_PLACEHOLDER, time)
+                      : t('copiedQuoteLine', { time })
+                    : labels
+                      ? labels.copyQuoteLineTemplate.replace(TIME_PLACEHOLDER, time)
+                      : t('copyQuoteLine', { time })
+                }
+                onClick={() => onCopyQuote(segment)}
+              >
+                {copied ? (labels ? labels.copiedQuote : t('copiedQuote')) : labels ? labels.copyQuote : t('copyQuote')}
+              </button>
+            )}
             {markable && (
               <button
                 type="button"
                 data-slot="button"
-                className={onShow ? ROW_MARK_BUTTON_CLASS : ROW_MARK_BUTTON_AUTO_CLASS}
+                className={onShow || onCopyQuote ? ROW_MARK_BUTTON_CLASS : ROW_MARK_BUTTON_AUTO_CLASS}
                 data-testid="transcript-highlight"
                 aria-pressed={markPressed}
                 aria-label={
@@ -351,7 +407,19 @@ export const TranscriptLine = memo(function Line({
           </div>
           <div className="space-y-1">
             <div className="flex items-start justify-between gap-3">
-              <p className="whitespace-pre-wrap">{segment.text}</p>
+              <p className="whitespace-pre-wrap">
+                {searchQuery
+                  ? markMatches(segment.text, searchQuery).map((part, i) =>
+                      part.mark ? (
+                        <mark key={i} className="rounded bg-warning/25 px-0.5 text-foreground" data-testid="transcript-search-mark">
+                          {part.text}
+                        </mark>
+                      ) : (
+                        <span key={i}>{part.text}</span>
+                      ),
+                    )
+                  : segment.text}
+              </p>
               {editable && segment.stage === 'draft' && (
                 <div className="flex shrink-0 flex-wrap items-center gap-1">
                   {previousSegmentId !== undefined && onMergeUp !== undefined && (
@@ -656,13 +724,7 @@ function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; segments:
   const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
   const linksQuery = useQuery({ ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }), staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
 
-  const speakers = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const seg of segments) {
-      counts.set(seg.speakerLabel, (counts.get(seg.speakerLabel) ?? 0) + 1);
-    }
-    return [...counts.entries()].map(([label, count]) => ({ label, count }));
-  }, [segments]);
+  const speakers = useMemo(() => aggregateSpeakers(segments), [segments]);
 
   const hasGenericSpeakers = useMemo(() => speakers.some((s) => isGenericSpeakerLabel(s.label)), [speakers]);
   const guessStatusQuery = useQuery({
@@ -1094,17 +1156,73 @@ export function MeetingTranscript({
   const translated = useTranscriptParts(meetingId, target);
   // The highlights of this meeting and the click on a line's button (#4819).
   const marks = useLineMarks(meetingId);
-  // The filter picked above the lines (#4954): a view over the lines the caller can already read, kept in this component only.
+  // The filter picked above the lines (#4954) plus keyword search and speaker filter (#9662): a view over the lines the caller can already read, kept in this component only.
+  const searchInputId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [lineFilter, setLineFilter] = useState<LineFilter | null>(null);
+  const [highlightsOnly, setHighlightsOnly] = useState(false);
+  const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [searchNavToken, setSearchNavToken] = useState(0);
+  const [copiedSegmentId, setCopiedSegmentId] = useState<string | null>(null);
+  const [copyStatusText, setCopyStatusText] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRequestSeqRef = useRef(0);
   // The line "show in context" opened: marked and scrolled to in the full transcript; `token` changes on each click.
   const [shown, setShown] = useState<{ id: string; token: number; since: number | undefined } | null>(null);
-  // A chapter, search or commitment jump leaves the filtered view: the line it names may not pass the filter.
+  useEffect(() => {
+    return () => {
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+  // Switching meetings or orgs resets local transcript filters, search, and copy confirmation cleanly (#9662, #9701).
+  useEffect(() => {
+    copyRequestSeqRef.current += 1;
+    setLineFilter(null);
+    setHighlightsOnly(false);
+    setSelectedSpeaker(null);
+    setSearchQuery('');
+    setMatchIndex(0);
+    setSearchNavToken(0);
+    setShown(null);
+    setCopiedSegmentId(null);
+    setCopyStatusText(null);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [meetingId]);
+  // A chapter, action-item, search or commitment jump leaves the filtered view: the line it names may not pass the filter.
   useEffect(() => {
     setLineFilter(null);
+    setHighlightsOnly(false);
+    setSelectedSpeaker(null);
+    setSearchQuery('');
+    setMatchIndex(0);
+    setSearchNavToken(0);
   }, [focusSecond?.token, focusSegmentId]);
   // The word the recorder just fixed on a line (#6190): offered on the other lines of the draft.
   const [fix, setFix] = useState<WordFix | null>(null);
   const counts = useMemo(() => filterCounts(query.data?.segments ?? []), [query.data?.segments]);
+  const highlightedLineCount = useMemo(
+    () => countHighlightedSegments(query.data?.segments ?? [], marks.highlights),
+    [query.data?.segments, marks.highlights],
+  );
+  const effectiveHighlightsOnly = highlightsOnly && marks.highlights.length > 0;
+  useEffect(() => {
+    if (highlightsOnly && marks.highlights.length === 0) {
+      setHighlightsOnly(false);
+    }
+  }, [highlightsOnly, marks.highlights.length]);
+  const speakers = useMemo(() => aggregateSpeakers(query.data?.segments ?? []), [query.data?.segments]);
+  const effectiveSpeaker = useMemo(
+    () => (selectedSpeaker !== null && speakers.some((s) => s.label === selectedSpeaker) ? selectedSpeaker : null),
+    [selectedSpeaker, speakers],
+  );
+  const searchTerms = useMemo(() => parseSearchTerms(searchQuery), [searchQuery]);
+  const hasSearch = searchTerms.length > 0;
   const saveLineMutation = useMutation({
     mutationFn: (input: { segmentId: string; text?: string; speakerLabel?: string }) => orpc.meetings.transcript.correct.call(input),
     onSuccess: () => {
@@ -1134,7 +1252,45 @@ export function MeetingTranscript({
   focusSecondTokenRef.current = focusSecond?.token;
   const handleShowInContext = useCallback((segmentId: string) => {
     setLineFilter(null);
+    setHighlightsOnly(false);
+    setSelectedSpeaker(null);
+    setSearchQuery('');
+    setMatchIndex(0);
+    setSearchNavToken(0);
     setShown((prev) => ({ id: segmentId, token: (prev?.token ?? 0) + 1, since: focusSecondTokenRef.current }));
+  }, []);
+  const copyLabelsRef = useRef({
+    copiedAt: (time: string) => t('quoteCopiedAt', { time }),
+    failed: t('quoteCopyFailed'),
+  });
+  copyLabelsRef.current = {
+    copiedAt: (time: string) => t('quoteCopiedAt', { time }),
+    failed: t('quoteCopyFailed'),
+  };
+  const handleCopyQuote = useCallback((segment: TranscriptSegment) => {
+    const seq = ++copyRequestSeqRef.current;
+    const quote = formatTranscriptQuote(segment);
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void copyTranscriptQuote(quote, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopiedSegmentId(segment.id);
+        setCopyStatusText(copyLabelsRef.current.copiedAt(clock(segment.startSeconds)));
+        copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
+          setCopiedSegmentId((curr) => (curr === segment.id ? null : curr));
+          setCopyStatusText(null);
+          copyTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopiedSegmentId(null);
+        setCopyStatusText(copyLabelsRef.current.failed);
+      }
+    });
   }, []);
   const marksClickRef = useRef(marks.click);
   marksClickRef.current = marks.click;
@@ -1184,20 +1340,60 @@ export function MeetingTranscript({
       marked: th('marked'),
       markHint: th('markHint'),
       showInContext: t('filters.showInContext'),
+      copyQuote: t('copyQuote'),
+      copiedQuote: t('copiedQuote'),
       seekToTemplate: t('seekTo', { time: TIME_PLACEHOLDER }),
       editLineTemplate: t('editLine', { time: TIME_PLACEHOLDER }),
       mergeUpLineTemplate: t('mergeUpLine', { time: TIME_PLACEHOLDER }),
       markLineTemplate: th('markLine', { time: TIME_PLACEHOLDER }),
       unmarkLineTemplate: th('unmarkLine', { time: TIME_PLACEHOLDER }),
+      copyQuoteLineTemplate: t('copyQuoteLine', { time: TIME_PLACEHOLDER }),
+      copiedQuoteLineTemplate: t('copiedQuoteLine', { time: TIME_PLACEHOLDER }),
     }),
     [t, th],
   );
   const transcript = query.data;
   const focusedId = (shown && shown.since === focusSecond?.token ? shown.id : undefined) ?? (focusSecond && transcript ? focusedSegment(transcript.segments, focusSecond)?.id : focusSegmentId);
-  const visible = useMemo(
-    () => (transcript ? (lineFilter ? transcript.segments.filter((segment) => lineMatches(lineFilter, segment.text)) : transcript.segments) : []),
-    [transcript, lineFilter],
+  const preFoldedWords = useMemo(
+    () => (hasSearch && transcript ? transcript.segments.map((segment) => foldSegmentWords(segment.text)) : null),
+    [hasSearch, transcript],
   );
+  const activeHighlights = effectiveHighlightsOnly ? marks.highlights : undefined;
+  const visible = useMemo(
+    () =>
+      transcript
+        ? filterTranscriptSegments(
+            transcript.segments,
+            {
+              lineFilter,
+              speaker: effectiveSpeaker,
+              query: searchQuery,
+              highlightsOnly: effectiveHighlightsOnly,
+              ...(activeHighlights ? { highlights: activeHighlights } : {}),
+            },
+            preFoldedWords,
+          )
+        : [],
+    [transcript, lineFilter, effectiveSpeaker, searchQuery, effectiveHighlightsOnly, activeHighlights, preFoldedWords],
+  );
+  const isFiltered = lineFilter !== null || effectiveSpeaker !== null || hasSearch || effectiveHighlightsOnly;
+  const clampedMatchIndex = visible.length > 0 ? Math.min(matchIndex, visible.length - 1) : 0;
+  const activeSearchMatchId = hasSearch && visible.length > 0 ? visible[clampedMatchIndex]?.id : undefined;
+  const activeSearchQuery = hasSearch ? searchQuery : undefined;
+  const stepMatch = (delta: -1 | 1) => {
+    if (visible.length === 0) return;
+    setMatchIndex((curr) => stepMatchIndex(Math.min(curr, visible.length - 1), delta, visible.length));
+    setSearchNavToken((n) => n + 1);
+  };
+  const handleResetFilters = () => {
+    setShown(null);
+    setLineFilter(null);
+    setHighlightsOnly(false);
+    setSelectedSpeaker(null);
+    setSearchQuery('');
+    setMatchIndex(0);
+    setSearchNavToken(0);
+  };
   const activeSegmentId = useMemo(() => activeTranscriptSegment(visible, currentTimeSeconds)?.id, [visible, currentTimeSeconds]);
   if (query.isPending) return <TranscriptSkeleton label={tc('loading')} />;
   if (query.error) return <ErrorText>{errorMessage(query.error)}</ErrorText>;
@@ -1269,6 +1465,99 @@ export function MeetingTranscript({
         )}
       </CardHeader>
       <CardContent>
+        <div className="mb-3 space-y-2" data-testid="transcript-search-controls">
+          <div className="flex flex-wrap items-center gap-2" role="search" aria-label={t('search.region')}>
+            <div className="min-w-44 flex-1">
+              <Input
+                ref={searchInputRef}
+                id={searchInputId}
+                type="search"
+                maxLength={200}
+                value={searchQuery}
+                aria-label={t('search.label')}
+                placeholder={t('search.placeholder')}
+                className="h-9 text-sm max-md:min-h-11"
+                data-testid="transcript-search-input"
+                onChange={(e) => {
+                  setShown(null);
+                  setSearchQuery(e.target.value);
+                  setMatchIndex(0);
+                  setSearchNavToken(0);
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === 'Escape' && searchQuery !== '') {
+                    e.preventDefault();
+                    setSearchQuery('');
+                    setMatchIndex(0);
+                    setSearchNavToken(0);
+                  } else if (e.key === 'Enter' && hasSearch && visible.length > 0) {
+                    e.preventDefault();
+                    stepMatch(e.shiftKey ? -1 : 1);
+                  }
+                }}
+              />
+            </div>
+            <span
+              className="font-mono text-xs text-muted-foreground tabular-nums empty:hidden"
+              role="status"
+              aria-live="polite"
+              data-testid="transcript-search-count"
+            >
+              {hasSearch
+                ? visible.length === 0
+                  ? t('search.noMatches')
+                  : t('search.matchCount', { current: String(clampedMatchIndex + 1), total: String(visible.length) })
+                : null}
+            </span>
+            {hasSearch && (
+              <div className="flex items-center gap-1" role="group" aria-label={t('search.navGroup')}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={visible.length === 0}
+                  aria-label={t('search.prevAria')}
+                  data-testid="transcript-search-prev"
+                  onClick={() => stepMatch(-1)}
+                >
+                  {t('search.prev')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={visible.length === 0}
+                  aria-label={t('search.nextAria')}
+                  data-testid="transcript-search-next"
+                  onClick={() => stepMatch(1)}
+                >
+                  {t('search.next')}
+                </Button>
+              </div>
+            )}
+            {searchQuery !== '' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="max-md:min-h-11"
+                aria-label={t('search.clearAria')}
+                data-testid="transcript-search-clear"
+                onClick={() => {
+                  setSearchQuery('');
+                  setMatchIndex(0);
+                  setSearchNavToken(0);
+                  searchInputRef.current?.focus();
+                }}
+              >
+                {t('search.clear')}
+              </Button>
+            )}
+          </div>
+        </div>
         <div role="group" aria-label={t('filters.label')} className="mb-2 flex flex-wrap items-center gap-2" data-testid="transcript-filters">
           {LINE_FILTERS.map((filter) => (
             <Button
@@ -1281,15 +1570,113 @@ export function MeetingTranscript({
               onClick={() => {
                 setShown(null);
                 setLineFilter(lineFilter === filter ? null : filter);
+                setMatchIndex(0);
+                setSearchNavToken(0);
               }}
             >
               {t(`filters.${filter}`, { count: String(counts[filter]) })}
             </Button>
           ))}
+          {marks.highlights.length > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              className="max-md:min-h-11"
+              variant={effectiveHighlightsOnly ? 'default' : 'outline'}
+              aria-pressed={effectiveHighlightsOnly}
+              data-testid="transcript-filter-highlights"
+              onClick={() => {
+                setShown(null);
+                setHighlightsOnly((prev) => !prev);
+                setMatchIndex(0);
+                setSearchNavToken(0);
+              }}
+            >
+              {t('filters.highlights', { count: String(highlightedLineCount) })}
+            </Button>
+          )}
         </div>
+        {speakers.length >= 2 && (
+          <div
+            role="group"
+            aria-label={t('speakerFilters.label')}
+            className="mb-2 flex flex-wrap items-center gap-1.5"
+            data-testid="transcript-speaker-filters"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveSpeaker === null ? 'default' : 'outline'}
+              className="max-md:min-h-11"
+              aria-pressed={effectiveSpeaker === null}
+              data-testid="transcript-speaker-filter-all"
+              onClick={() => {
+                setShown(null);
+                setSelectedSpeaker(null);
+                setMatchIndex(0);
+                setSearchNavToken(0);
+              }}
+            >
+              {t('speakerFilters.all', { count: String(transcript.segments.length) })}
+            </Button>
+            {speakers.map((speaker) => {
+              const pressed = effectiveSpeaker === speaker.label;
+              return (
+                <Button
+                  key={speaker.label}
+                  type="button"
+                  size="sm"
+                  variant={pressed ? 'default' : 'outline'}
+                  className="max-md:min-h-11"
+                  aria-pressed={pressed}
+                  data-testid="transcript-speaker-filter"
+                  onClick={() => {
+                    setShown(null);
+                    setSelectedSpeaker(pressed ? null : speaker.label);
+                    setMatchIndex(0);
+                    setSearchNavToken(0);
+                  }}
+                >
+                  {t('speakers.lineCount', { label: speaker.label, count: String(speaker.count) })}
+                </Button>
+              );
+            })}
+          </div>
+        )}
         {/* Always in the page, so a screen reader announces the text when it changes. */}
         <p className="mb-1 text-xs text-muted-foreground empty:hidden" role="status" data-testid="transcript-filter-note">
-          {lineFilter ? (visible.length === 0 ? t('filters.none') : t('filters.note', { count: visible.length })) : null}
+          {lineFilter
+            ? visible.length === 0
+              ? effectiveSpeaker !== null || hasSearch || effectiveHighlightsOnly
+                ? t('search.emptyFiltered')
+                : t('filters.none')
+              : t('filters.note', { count: visible.length })
+            : isFiltered
+              ? visible.length === 0
+                ? t('search.emptyFiltered')
+                : effectiveHighlightsOnly && !hasSearch
+                  ? t('filters.highlightsShowing', { count: visible.length })
+                  : effectiveSpeaker !== null && !hasSearch
+                    ? t('speakerFilters.showing', { speaker: effectiveSpeaker, count: visible.length })
+                    : null
+              : null}
+        </p>
+        {isFiltered && visible.length === 0 && (
+          <div className="mb-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              data-testid="transcript-filters-reset"
+              onClick={handleResetFilters}
+            >
+              {t('search.resetFilters')}
+            </Button>
+          </div>
+        )}
+        <p className="sr-only" role="status" aria-live="polite" data-testid="transcript-copy-status">
+          {copyStatusText ?? ''}
         </p>
         {transcript.isRecorder && draft && <SpeakerMergeBar meetingId={meetingId} segments={transcript.segments} />}
         {transcript.isRecorder && draft && fix && (
@@ -1307,7 +1694,7 @@ export function MeetingTranscript({
             const markCovered = markable && marks.highlights.some((h) => covers(h, segment.startSeconds));
             const markPressed = markable && ownSingleAt(marks.highlights, segment.startSeconds) !== undefined;
             const translationPart = translated.parts.get(segment.id);
-            const prev = lineFilter === null && index > 0 ? visible[index - 1] : undefined;
+            const prev = !isFiltered && index > 0 ? visible[index - 1] : undefined;
             const isActive = segment.id === activeSegmentId;
             return (
               <TranscriptLine
@@ -1316,6 +1703,11 @@ export function MeetingTranscript({
                 editable={transcript.isRecorder}
                 focused={segment.id === focusedId}
                 focusToken={shown?.id === segment.id ? shown.token : focusSecond?.token}
+                searchQuery={activeSearchQuery}
+                searchMatchActive={segment.id === activeSearchMatchId}
+                searchNavToken={segment.id === activeSearchMatchId ? searchNavToken : undefined}
+                copied={copiedSegmentId === segment.id}
+                onCopyQuote={handleCopyQuote}
                 active={isActive}
                 autoFollow={isActive && autoFollow}
                 markable={markable}
@@ -1323,7 +1715,7 @@ export function MeetingTranscript({
                 markPressed={markPressed}
                 markBusy={marks.busy}
                 onMarkClick={handleMarkClick}
-                onShow={lineFilter !== null ? handleShowInContext : undefined}
+                onShow={isFiltered ? handleShowInContext : undefined}
                 onSeek={onSeek ? handleSeek : undefined}
                 onSave={handleSaveLine}
                 previousSegmentId={prev?.id}

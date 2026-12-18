@@ -58,7 +58,7 @@ export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {
 // The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the tasks, then the projects, notes and meetings; Tài chính: the overview and
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
-  teamwork: ['tasks', 'projects', 'notes', 'meetings'],
+  teamwork: ['tasks', 'projects', 'notes', 'meetings', 'messenger'],
   crm: ['social/inbox', 'contacts', 'deals', 'bookings'],
   marketing: ['social', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
@@ -279,10 +279,19 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   settingsSecurity: 'bao mat tai khoan thong bao tai khoan cua toi account security notifications',
   // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
   tasks: 'ca nhom team tasks',
+  messenger: 'tin nhan chat kenh dm thao luan messenger channels',
   myWork: 'cua toi mine my work',
   signTemplates: 'mau tai lieu mau hop dong template templates esign',
   signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',
   signSettings: 'chu ky so con dau ca vietqr api key stamp signature certificate esign',
+  // Nhân sự (Stage 34 S34-2, #9515): unaccented Vietnamese + English keywords for all 7 HR routes.
+  employees: 'nhan vien nhan su ho so hop dong thu viec nghi viec employee staff directory hr',
+  hrAttendance: 'cham cong ca lam viec tang ca duyet don bang cong attendance shifts overtime timesheet hr',
+  recruiting: 'tuyen dung ung vien phong van thu moi tiep nhan recruiting hiring candidates interviews offers hr',
+  payroll: 'bang luong ky luong tinh luong phieu luong chi luong payroll salary payslip run hr',
+  declarations: 'ke khai bhxh tncn d02 lt 05 kk c12 quyet toan thue declarations social insurance pit hr',
+  bankTemplates: 'mau file luong ngan hang chuyen khoan vietqr bank templates salary export hr',
+  hrMy: 'cong nhan vien cua toi xin nghi phep phieu luong cham cong ca nhan my hr self service payslips leave',
 };
 
 // Every screen of the menus, apps first, for the command palette (Ctrl K searches all of them, whatever the app): the overview, the apps' items, the bell, Settings, and the tabs and inner

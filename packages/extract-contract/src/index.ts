@@ -14,11 +14,12 @@ import { z } from 'zod';
 // marketplace_orders: a Shopee, TikTok Shop or Lazada order report as .xlsx or CSV (#2515); only an allow-list of columns comes back (order, line, dates, status, SKU, product, quantity,
 // amounts): the buyer's columns are never read, so they never leave the sandbox.
 // docx_text: text from a .docx Word document attached to a note (#3561).
+// pptx_pages_text: per-slide text and speaker notes of a .pptx deck, in the order the deck shows them (#9552).
 // docx_to_pdf: pure-JS conversion of a native .docx contract into a tagged A4 PDF for eSign (#4721).
 // docx_merge_to_pdf: merges validated {{var_key}} placeholders inside a .docx template and renders a tagged A4 PDF (#5436).
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -103,8 +104,11 @@ export const EXTRACT_LIMITS = {
   maxPdfSealFields: 500,
   maxPdfSealSigners: 50,
   maxSignatureImageBytes: 256 * 1024,
+  maxInlineImageBytes: 512 * 1024,
   // Base64-encoded 25 MiB PDF plus signature fields and certificate fits within 40 MiB.
   maxPdfSealRequestBytes: 40 * MiB,
+  // Base64-encoded 25 MiB PDF plus page transform ops (Slice 97, #9615) fits within 40 MiB.
+  maxPdfTransformRequestBytes: 40 * MiB,
   // eSign PAdES CMS embedding (#3511).
   maxPdfCmsDerBytes: 512 * 1024,
   maxPdfCmsTimestampBytes: 64 * 1024,
@@ -164,6 +168,7 @@ export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'docx_merge_to_pdf') return EXTRACT_LIMITS.maxDocxMergeRequestBytes;
   if (kind === 'mime' || kind === 'dsn') return EXTRACT_LIMITS.maxEmailBytes;
   if (kind === 'pdf_seal') return EXTRACT_LIMITS.maxPdfSealRequestBytes;
+  if (kind === 'pdf_transform') return EXTRACT_LIMITS.maxPdfTransformRequestBytes;
   if (kind === 'pdf_embed_cms') return EXTRACT_LIMITS.maxPdfEmbedCmsRequestBytes;
   if (kind === 'portal_invoice_list') return EXTRACT_LIMITS.maxPortalListBytes;
   if (kind === 'bank_statement') return EXTRACT_LIMITS.maxStatementBytes;
@@ -579,6 +584,7 @@ export type ExtractedMarketplaceIncome = z.infer<typeof zExtractedMarketplaceInc
 
 const MAX_PDF_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxFileBytes / 3) * 4;
 const MAX_SIGNATURE_PNG_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxSignatureImageBytes / 3) * 4;
+const MAX_INLINE_IMAGE_PNG_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxInlineImageBytes / 3) * 4;
 const MAX_CMS_DER_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxPdfCmsDerBytes / 3) * 4;
 const MAX_TIMESTAMP_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxPdfCmsTimestampBytes / 3) * 4;
 const MAX_OCSP_BASE64_CHARS = Math.ceil(EXTRACT_LIMITS.maxPdfCmsOcspBytes / 3) * 4;
@@ -710,7 +716,7 @@ export const zPdfInspectResult = z
   });
 export type PdfInspectResult = z.infer<typeof zPdfInspectResult>;
 
-export const PDF_SEAL_FIELD_TYPES = ['signature', 'initial', 'stamp', 'date', 'text', 'checkbox', 'dropdown', 'radio'] as const;
+export const PDF_SEAL_FIELD_TYPES = ['signature', 'initial', 'stamp', 'image', 'date', 'text', 'checkbox', 'dropdown', 'radio'] as const;
 export type PdfSealFieldType = (typeof PDF_SEAL_FIELD_TYPES)[number];
 
 const zNormalizedBox = {
@@ -731,6 +737,11 @@ const zPdfSealFieldVariant = z.discriminatedUnion('type', [
     type: z.literal('stamp'),
     ...zNormalizedBox,
     imagePngBase64: z.base64().min(1).max(MAX_SIGNATURE_PNG_BASE64_CHARS),
+  }),
+  z.strictObject({
+    type: z.literal('image'),
+    ...zNormalizedBox,
+    imagePngBase64: z.base64().min(1).max(MAX_INLINE_IMAGE_PNG_BASE64_CHARS),
   }),
   z.strictObject({
     type: z.literal('initial'),
@@ -928,7 +939,7 @@ function formatZodIssues(issues: readonly z.core.$ZodIssue[]): string {
 }
 
 function encodeJsonContractInput<T>(
-  kind: 'pdf_seal' | 'pdf_embed_cms' | 'marketplace_columns' | 'docx_merge_to_pdf',
+  kind: 'pdf_seal' | 'pdf_transform' | 'pdf_embed_cms' | 'marketplace_columns' | 'docx_merge_to_pdf',
   schema: z.ZodType<T>,
   input: T,
   createError: (message: string) => Error,
@@ -943,7 +954,7 @@ function encodeJsonContractInput<T>(
 }
 
 function decodeJsonContractInput<T>(
-  kind: 'pdf_seal' | 'pdf_embed_cms' | 'marketplace_columns' | 'docx_merge_to_pdf',
+  kind: 'pdf_seal' | 'pdf_transform' | 'pdf_embed_cms' | 'marketplace_columns' | 'docx_merge_to_pdf',
   schema: z.ZodType<T>,
   bytes: Uint8Array,
   createError: (message: string) => Error,
@@ -973,6 +984,76 @@ export function encodePdfSealInput(input: PdfSealInput): Uint8Array {
 
 export function decodePdfSealInput(bytes: Uint8Array): PdfSealInput {
   return decodeJsonContractInput('pdf_seal', zPdfSealInput, bytes, (msg) => new PdfSealInputError(msg));
+}
+
+export const zPdfTransformPageOp = z.strictObject({
+  sourcePage: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
+  rotateDeg: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]),
+});
+export type PdfTransformPageOp = z.infer<typeof zPdfTransformPageOp>;
+
+export const zPdfTransformInput = z
+  .strictObject({
+    pdfBase64: z.base64().min(1).max(MAX_PDF_BASE64_CHARS),
+    pages: z.array(zPdfTransformPageOp).min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
+  })
+  .superRefine((value, ctx) => {
+    if (base64ByteLength(value.pdfBase64) > EXTRACT_LIMITS.maxFileBytes) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['pdfBase64'],
+        message: 'Decoded PDF bytes exceed 25 MiB limit',
+      });
+    }
+    const seen = new Set<number>();
+    for (let i = 0; i < value.pages.length; i += 1) {
+      const pageOp = value.pages[i];
+      if (!pageOp) continue;
+      if (seen.has(pageOp.sourcePage)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pages', i, 'sourcePage'],
+          message: `Duplicate sourcePage ${pageOp.sourcePage} is not allowed`,
+        });
+      }
+      seen.add(pageOp.sourcePage);
+    }
+  });
+export type PdfTransformInput = z.infer<typeof zPdfTransformInput>;
+
+export const zPdfTransformResult = z
+  .strictObject({
+    ok: z.literal(true),
+    kind: z.literal('pdf_transform'),
+    pdfBase64: z.base64().min(1).max(MAX_PDF_BASE64_CHARS),
+    sha256: zSha256Hex,
+    byteSize: z.number().int().min(1).max(EXTRACT_LIMITS.maxFileBytes),
+    inspect: zPdfInspectResult,
+  })
+  .superRefine((value, ctx) => {
+    if (base64ByteLength(value.pdfBase64) > EXTRACT_LIMITS.maxFileBytes) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['pdfBase64'],
+        message: 'Decoded PDF bytes exceed 25 MiB limit',
+      });
+    }
+  });
+export type PdfTransformResult = z.infer<typeof zPdfTransformResult>;
+
+export class PdfTransformInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PdfTransformInputError';
+  }
+}
+
+export function encodePdfTransformInput(input: PdfTransformInput): Uint8Array {
+  return encodeJsonContractInput('pdf_transform', zPdfTransformInput, input, (msg) => new PdfTransformInputError(msg));
+}
+
+export function decodePdfTransformInput(bytes: Uint8Array): PdfTransformInput {
+  return decodeJsonContractInput('pdf_transform', zPdfTransformInput, bytes, (msg) => new PdfTransformInputError(msg));
 }
 
 export const PDF_CMS_SUBFILTERS = ['ETSI.CAdES.detached', 'adbe.pkcs7.detached'] as const;
@@ -1331,9 +1412,25 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
     kind: z.literal('docx_text'),
     text: z.string().max(EXTRACT_LIMITS.maxTextChars),
   }),
+  z.strictObject({
+    ok: z.literal(true),
+    kind: z.literal('pptx_pages_text'),
+    totalPages: z.number().int().min(0).max(EXTRACT_LIMITS.maxPages),
+    pages: z
+      .array(
+        z.strictObject({
+          page: z.number().int().min(1).max(EXTRACT_LIMITS.maxPdfSignPages),
+          text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+          notes: z.string().max(EXTRACT_LIMITS.maxTextChars),
+          hidden: z.boolean(),
+        }),
+      )
+      .max(EXTRACT_LIMITS.maxPdfSignPages),
+  }),
   zDocxToPdfResult,
   zDocxMergeToPdfResult,
   zPdfInspectResult,
+  zPdfTransformResult,
   zPdfSealResult,
   zPdfEmbedCmsResult,
   z.strictObject({ ok: z.literal(true), kind: z.literal('mime'), email: zExtractedEmail }),

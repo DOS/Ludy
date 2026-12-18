@@ -4,6 +4,7 @@ import { useMutation } from '@tanstack/react-query';
 import {
   isCalendarDate,
   PROJECT_META_FIELD_DEFAULT_CURRENCY,
+  type HrOkrAlignmentObjective,
   type ProjectHealthStatus,
   type ProjectPortfolioItem,
   type ProjectPortfolioOverviewResult,
@@ -50,11 +51,12 @@ import {
   projectHealthVariant,
   projectStatusVariant,
 } from '../../lib/projects.ts';
-import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
+import { formatDecimalHours, formatDecimalMoney, formatSignedDecimalMoney } from '../../lib/projects-time.ts';
 import { toast } from '../../lib/toast.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 import { ProjectPortfolioBriefDialog } from './project-portfolio-brief-dialog.tsx';
+import { ProjectHrOkrBadge } from './project-hr-okr-field.tsx';
 
 export type PortfolioHealthFilter = 'all' | ProjectHealthStatus | 'unset';
 
@@ -281,10 +283,13 @@ export interface ProjectPortfolioViewProps {
   refetch: () => void;
   healthFilter: PortfolioHealthFilter;
   ownerFilter: string;
+  hrOkrFilter?: string | undefined;
+  hrOkrOptions?: readonly HrOkrAlignmentObjective[] | undefined;
   search: string;
   includeArchived: boolean;
   onHealthFilterChange: (next: PortfolioHealthFilter) => void;
   onOwnerFilterChange: (next: string) => void;
+  onHrOkrFilterChange?: ((next: string) => void) | undefined;
   onSearchChange: (next: string) => void;
   onIncludeArchivedChange: (next: boolean) => void;
   initialSummaryExpanded?: boolean | undefined;
@@ -299,10 +304,13 @@ export function ProjectPortfolioView({
   refetch,
   healthFilter,
   ownerFilter,
+  hrOkrFilter = '',
+  hrOkrOptions = [],
   search,
   includeArchived,
   onHealthFilterChange,
   onOwnerFilterChange,
+  onHrOkrFilterChange,
   onSearchChange,
   onIncludeArchivedChange,
   initialSummaryExpanded = false,
@@ -389,6 +397,8 @@ export function ProjectPortfolioView({
           tasks: tp('csv.tasks'),
           overdue: tp('columns.overdue'),
           budgetBurn: tp('columns.budget'),
+          actualCost: tp('csv.actualCost'),
+          grossMargin: tp('csv.grossMargin'),
           owner: tp('columns.owner'),
         },
         statusLabels: {
@@ -466,6 +476,26 @@ export function ProjectPortfolioView({
               </NativeSelectOption>
             ))}
           </NativeSelect>
+
+          {onHrOkrFilterChange && (hrOkrOptions.length > 0 || hrOkrFilter !== '') && (
+            <NativeSelect
+              value={hrOkrFilter}
+              onChange={(e) => onHrOkrFilterChange(e.target.value)}
+              aria-label={tp('filters.companyOkrLabel')}
+              className="w-full sm:w-52 [&>select]:min-h-11 md:[&>select]:min-h-9"
+              data-testid="portfolio-hr-okr-filter"
+            >
+              <NativeSelectOption value="">{tp('filters.companyOkrAll')}</NativeSelectOption>
+              {hrOkrFilter !== '' && !hrOkrOptions.some((obj) => obj.id === hrOkrFilter) && (
+                <NativeSelectOption value={hrOkrFilter}>{t('hrOkr.restrictedBadge')}</NativeSelectOption>
+              )}
+              {hrOkrOptions.map((obj) => (
+                <NativeSelectOption key={obj.id} value={obj.id}>
+                  {`${obj.quarter} · ${obj.title}`}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
 
           <div className="w-full sm:w-56">
             <Input
@@ -640,11 +670,13 @@ export function ProjectPortfolioView({
                   <TableHeader>
                     <TableRow>
                       <TableHead className="min-w-52">{tp('columns.project')}</TableHead>
+                      <TableHead className="min-w-44">{tp('columns.companyOkr')}</TableHead>
                       <TableHead className="min-w-40">{tp('columns.health')}</TableHead>
                       <TableHead className="min-w-52">{tp('columns.schedule')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.progress')}</TableHead>
                       <TableHead className="w-24 text-right">{tp('columns.overdue')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.budget')}</TableHead>
+                      <TableHead className="min-w-44">{tp('columns.actualCost')}</TableHead>
                       <TableHead className="min-w-36">{tp('columns.owner')}</TableHead>
                       {activeMetaFields.map((mf) => (
                         <TableHead
@@ -693,6 +725,18 @@ export function ProjectPortfolioView({
                                 </Badge>
                               )}
                             </div>
+                          </TableCell>
+
+                          <TableCell data-testid={`portfolio-okr-cell-${project.id}`}>
+                            {project.hrAlignment ? (
+                              <ProjectHrOkrBadge
+                                alignment={project.hrAlignment}
+                                testId={`portfolio-okr-badge-${project.id}`}
+                                compact
+                              />
+                            ) : (
+                              <span className="text-xs text-muted-foreground">-</span>
+                            )}
                           </TableCell>
 
                           <TableCell>
@@ -783,6 +827,49 @@ export function ProjectPortfolioView({
                             )}
                           </TableCell>
 
+                          <TableCell data-testid={`portfolio-margin-cell-${project.id}`}>
+                            {project.canManage && project.marginSummary?.hasCostData ? (
+                              <div className="space-y-1 text-xs tabular-nums">
+                                <p className="font-medium text-foreground">
+                                  {tp('actualCostAmount', {
+                                    amount: formatDecimalMoney(project.marginSummary.totalActualCostAmount, locale),
+                                    currency: project.marginSummary.currency,
+                                  })}
+                                </p>
+                                {project.marginSummary.grossMarginPct !== null && (
+                                  <Badge
+                                    variant={
+                                      project.marginSummary.marginStatus === 'negative'
+                                        ? 'destructive'
+                                        : project.marginSummary.marginStatus === 'thin'
+                                          ? 'warning'
+                                          : 'success'
+                                    }
+                                    className="text-xs tabular-nums"
+                                  >
+                                    {project.marginSummary.marginStatus === 'negative'
+                                      ? tp('marginNegativeBadge', {
+                                          pct: formatDecimalMoney(
+                                            project.marginSummary.grossMarginPct.replace(/^-/, ''),
+                                            locale,
+                                            false,
+                                          ),
+                                        })
+                                      : tp('marginPctValue', {
+                                          pct: formatSignedDecimalMoney(
+                                            project.marginSummary.grossMarginPct,
+                                            locale,
+                                            false,
+                                          ),
+                                        })}
+                                  </Badge>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">-</span>
+                            )}
+                          </TableCell>
+
                           <TableCell>
                             <span className="text-xs text-foreground">
                               {project.ownerName ?? tp('unassigned')}
@@ -834,6 +921,8 @@ export function ProjectPortfolioView({
                             ? `${tp('totalsRowLabel')} (${tp('totalsTruncatedShort')})`
                             : tp('totalsRowLabel')}
                         </TableCell>
+                        <TableCell />
+                        <TableCell />
                         <TableCell />
                         <TableCell />
                         <TableCell />

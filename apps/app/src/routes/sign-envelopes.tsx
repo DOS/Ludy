@@ -2308,6 +2308,7 @@ export function CreateEnvelopeDialog({
         docxStatus={docxStatus}
         docxResult={docxResult}
         onPrimaryFileChange={(e) => void handleFileChange(e)}
+        onPhotoPdfReady={(pdfFile) => void processSelectedFile(pdfFile)}
         additionalDocs={additionalDocs}
         onAddExtraDoc={(file) => void handleAddExtraDoc(file)}
         onRemoveExtraDoc={handleRemoveExtraDoc}

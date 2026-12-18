@@ -75,24 +75,26 @@ export function BooksHealthCard({ slug }: { slug: string }) {
 
             if (item.key === 'unmatched_bank_lines') {
               to = '/$slug/bank';
+              search = { month: data.month };
             } else if (item.key === 'missing_purchase_invoices') {
               to = '/$slug/portal-invoices';
+              search = { period: data.purchasePeriod ?? data.month };
             } else if (item.key === 'pending_proposals') {
               to = '/$slug/inbox';
               search = { status: 'pending' };
             } else if (item.key === 'tax_risk_blockers') {
               to = '/$slug/accounting/month-end';
-              search = { tab: 'cross_audit' };
+              search = { tab: 'cross_audit', month: data.month };
             } else if (item.key === 'month_close_readiness') {
               to = '/$slug/accounting/month-end';
-              search = { tab: 'checklist' };
+              search = { tab: 'checklist', month: data.month };
             }
 
             const pillColor =
               item.severity === 'critical'
-                ? 'border border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/20 dark:bg-destructive/20'
+                ? 'border border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25'
                 : item.severity === 'warning'
-                  ? 'border border-warning/30 bg-warning/10 text-warning hover:bg-warning/20'
+                  ? 'border border-warning/30 bg-warning/10 text-warning hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20'
                   : 'border border-border bg-muted text-foreground hover:bg-muted/80';
 
             return (

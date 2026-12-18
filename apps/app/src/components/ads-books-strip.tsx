@@ -170,7 +170,7 @@ export function AdsBooksStrip({
       {code !== null && rows.length > 0 && (
         <div className="grid gap-6 lg:grid-cols-2">
           <AdsBankLines account={account} slug={slug} rows={rows} shellEntityId={shellEntityId} />
-          <AdsPlatformInvoices account={account} rows={rows} />
+          <AdsPlatformInvoices account={account} rows={rows} financeOn={financeOn} />
         </div>
       )}
     </section>

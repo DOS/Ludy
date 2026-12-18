@@ -19,6 +19,10 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.blockingTasks', params: { count: 2 } },
   { key: 'projects.budgetWarning', params: { pct: 85 } },
   { key: 'projects.budgetExceeded', params: { pct: 112 } },
+  { key: 'projects.costBudgetWarning', params: { pct: 85 } },
+  { key: 'projects.costBudgetExceeded', params: { pct: 100 } },
+  { key: 'projects.marginNegative', params: { pct: 120 } },
+  { key: 'projects.okrSlippingProjects', params: { count: 2 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
@@ -80,5 +84,14 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(enSay('today.items.projects.more', { count: 1 })).toBe('1 more project task needs your attention');
     expect(enSay('today.items.projects.more', { count: 4 })).toBe('4 more project tasks need your attention');
+    expect(enSay('today.items.projects.okrSlippingProjects', { count: 1 })).toBe(
+      '1 project linked to a company OKR is slipping',
+    );
+    expect(enSay('today.items.projects.okrSlippingProjects', { count: 3 })).toBe(
+      '3 projects linked to a company OKR are slipping',
+    );
+    expect(viSay('today.items.projects.okrSlippingProjects', { count: 2 })).toBe(
+      '2 dự án liên kết mục tiêu công ty đang chậm tiến độ cần rà soát',
+    );
   });
 });

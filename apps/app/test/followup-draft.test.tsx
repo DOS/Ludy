@@ -20,7 +20,7 @@ vi.mock('../src/lib/api.ts', () => ({
       quotes: { createLink: (...args: unknown[]) => createLink(...args) },
     },
   },
-  orpc: { crm: { nextSteps: { list: { queryOptions: () => ({ queryKey: ['x'], queryFn: async () => ({ items: [] }) }) } }, quotes: { key: () => ['q'] }, deals: { list: { key: () => ['d'] } } } },
+  orpc: { crm: { nextSteps: { list: { queryOptions: () => ({ queryKey: ['x'], queryFn: async () => ({ items: [] }) }) } }, quotes: { key: () => ['q'] }, deals: { list: { key: () => ['d'] }, timeline: { key: () => ['dt'] } } } },
   queryClient: { invalidateQueries: (...args: unknown[]) => invalidateQueries(...args) },
 }));
 

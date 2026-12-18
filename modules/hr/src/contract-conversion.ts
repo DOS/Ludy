@@ -1765,7 +1765,7 @@ export const contractOneClickConvertCommand = defineCommand({
 
     ctx.audit({
       convertedCount: results.length,
-      items: auditEntries,
+      items: [...auditEntries],
     });
 
     return {

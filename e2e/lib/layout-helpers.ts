@@ -9,7 +9,15 @@ export const STRUCTURE_RULES = ['landmark-one-main', 'region', 'landmark-unique'
 // An app's folded "Thêm" group (lean nav F2, #4792) holds screens too (Hàng hóa, Sổ sách): unfold it so the walk sees them.
 export async function unfoldMore(sidebar: Locator): Promise<void> {
   const more = sidebar.getByRole('button', { name: 'Thêm', exact: true });
-  if ((await more.count()) > 0 && (await more.getAttribute('aria-expanded')) === 'false') await more.click();
+  if ((await more.count()) === 0) return;
+  try {
+    if (!(await more.isVisible({ timeout: 1000 }))) return;
+    if ((await more.getAttribute('aria-expanded', { timeout: 2000 })) === 'false') {
+      await more.click();
+    }
+  } catch {
+    return;
+  }
 }
 
 // The paths of every app's menu, gathered at desktop width where the sidebar shows: the app's own screens only, since
@@ -17,19 +25,15 @@ export async function unfoldMore(sidebar: Locator): Promise<void> {
 export async function appScreens(page: Page): Promise<string[]> {
   const topBar = page.getByRole('banner');
   const sidebar = page.getByRole('complementary');
-  const switcherTrigger = sidebar.getByTestId('app-switcher-trigger');
-  const switcherPopover = page.getByTestId('app-switcher-popover');
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   const links = new Set<string>();
-  // The switcher fills once the org and its modules load: count only then, or a slow load counts none.
-  await switcherTrigger.click();
-  await expect(switcherPopover.getByRole('link').nth(1)).toBeVisible();
-  const appCount = await switcherPopover.getByRole('link').count();
+  await expect(appRail.getByRole('link').nth(1)).toBeVisible();
+  const appCount = await appRail.getByRole('link').count();
   expect(appCount).toBeGreaterThan(1);
-  await page.keyboard.press('Escape');
   for (let i = 0; i < appCount; i++) {
-    await switcherTrigger.click();
-    await expect(switcherPopover).toBeVisible();
-    await switcherPopover.getByRole('link').nth(i).click();
+    const link = appRail.getByRole('link').nth(i);
+    await link.click();
+    await expect(link).toHaveAttribute('aria-current', 'page');
     await page.waitForLoadState('networkidle');
     await unfoldMore(sidebar);
     for (const container of [topBar, sidebar]) {

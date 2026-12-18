@@ -749,6 +749,7 @@ export const requestProposal = defineCommand({
 // exactly as they approve any launch (the approval runs the same command and the database's guards judge it as they judge any launch).
 const SYSTEM_PREPARERS = {
   'ads.campaign.launch': 'ads.autoboost.prepare_approval',
+  'finance.voucher.record': 'finance.payment_collection.prepare_receipt',
 } as const;
 
 // The system files a proposal on a person's behalf (never in their name): the request is authored by the system, so with no person among its authors any eligible owner or admin approves
@@ -756,7 +757,7 @@ const SYSTEM_PREPARERS = {
 // database's gate. A draft is asked once: the preparer refuses a draft that already has a request.
 export const requestSystemProposal = defineCommand({
   name: 'kernel.proposal.request_system',
-  input: z.strictObject({ command: z.enum(['ads.campaign.launch']), input: z.record(z.string(), z.unknown()) }),
+  input: z.strictObject({ command: z.enum(['ads.campaign.launch', 'finance.voucher.record']), input: z.record(z.string(), z.unknown()) }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',

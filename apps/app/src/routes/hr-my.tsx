@@ -863,7 +863,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                   <HrSelfAppraisalCard linked={linked} managesTeam={managesTeam} />
                 </div>
                 <div className="min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_360px] [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full">
-                  <HrOkrPanel mode="self" />
+                  <HrOkrPanel mode="self" slug={slug} />
                 </div>
                 <div className="min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_360px] [&>[data-slot=card]]:my-0 [&>[data-slot=card]]:h-full">
                   <HrOneOnOnePanel mode="self" />

@@ -5,11 +5,15 @@ import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { DocumentIcon as Print } from '@ludy/ui/components/document-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { useFormat } from '../i18n/provider.tsx';
 import { client } from '../lib/api.ts';
+import { usePrintInLight } from '../lib/print.ts';
 import type { FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
 
 export function VoucherPrintSheet({ id, label }: { id: string; label: string }) {
   const t = useTranslations('voucherPrint');
+  const f = useFormat();
+  usePrintInLight();
   const [data, setData] = useState<FinanceVoucherPrintPayloadResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,32 +45,25 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
     }
   };
 
-  const formatDate = (d: string) => {
-    if (!d) return '';
-    const parts = d.split('-');
-    if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
-    return d;
-  };
-  
-  const formatMoney = (m: string) => new Intl.NumberFormat('vi-VN').format(Number(m));
-
   return (
     <>
       <div className="flex flex-col gap-2 w-full">
-        <Button variant="outline" className="min-h-11 tabular-nums w-full justify-start" onClick={() => void handlePrint()} disabled={loading}>
+        <Button type="button" variant="outline" className="min-h-11 tabular-nums w-full justify-start" onClick={() => void handlePrint()} disabled={loading}>
           <Print className="w-5 h-5 mr-2" />
           {label}
         </Button>
         {error && (
           <div role="alert" className="text-sm text-destructive flex items-center justify-between border border-destructive p-2 rounded">
             <span>{error}</span>
-            <Button variant="ghost" size="sm" onClick={() => void handlePrint()}>{t('retry')}</Button>
+            <Button type="button" variant="ghost" size="sm" className="min-h-11" onClick={() => void handlePrint()}>{t('retry')}</Button>
           </div>
         )}
       </div>
       {data && createPortal(
-        <div className="hidden print:block fixed inset-0 bg-background z-[9999] p-8 text-foreground">
-          
+        <div
+          data-testid="voucher-print-sheet"
+          className="voucher-print-sheet hidden print:block bg-background text-foreground p-8"
+        >
           <div className="text-center mb-4">
             <h1 className="text-2xl font-bold">{data.template}</h1>
             {data.draftWatermark && (
@@ -82,17 +79,17 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
           </div>
           <div className="mb-4 text-sm text-center">
             <p><span className="font-medium">{t('voucherNo')}:</span> {data.voucherCode}</p>
-            <p><span className="font-medium">{t('date')}:</span> {formatDate(data.voucherDate)}</p>
+            <p><span className="font-medium">{t('date')}:</span> {f.date(data.voucherDate)}</p>
           </div>
           <div className="mb-4 text-sm">
             {data.partyName && <p><span className="font-medium">{t('party')}:</span> {data.partyName}</p>}
             {data.partyAddress && <p><span className="font-medium">{t('address')}:</span> {data.partyAddress}</p>}
             {data.reason && <p><span className="font-medium">{t('reason')}:</span> {data.reason}</p>}
-            <p><span className="font-medium">{t('amount')}:</span> <span className="tabular-nums">{formatMoney(data.totalAmount)}</span> {data.currency}</p>
+            <p><span className="font-medium">{t('amount')}:</span> <span className="tabular-nums">{f.money(data.totalAmount, data.currency)}</span></p>
             {data.amountInWords && <p><span className="font-medium">{t('inWords')}:</span> {data.amountInWords}</p>}
           </div>
-          
-          <Table className="mb-8 border-collapse border border-border w-full text-sm">
+
+          <Table container={{ className: 'print:overflow-visible' }} className="mb-8 border-collapse border border-border w-full text-sm">
             <TableHeader>
               <TableRow>
                 <TableHead className="text-center border border-border p-2">{t('debit')}</TableHead>
@@ -104,18 +101,18 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
             </TableHeader>
             <TableBody>
               {data.lines.map((l, i) => (
-                <TableRow key={i}>
+                <TableRow key={i} className="break-inside-avoid">
                   <TableCell className="text-center font-mono border border-border p-2">{l.debitAccount}</TableCell>
                   <TableCell className="text-center font-mono border border-border p-2">{l.creditAccount}</TableCell>
-                  <TableCell className="text-right tabular-nums border border-border p-2">{formatMoney(l.amount)}</TableCell>
+                  <TableCell className="text-right tabular-nums border border-border p-2">{f.money(l.amount, l.currency)}</TableCell>
                   <TableCell className="text-center border border-border p-2">{l.currency}</TableCell>
-                  <TableCell className="border border-border p-2">{l.memo}</TableCell>
+                  <TableCell className="border border-border p-2 whitespace-normal break-words">{l.memo}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
 
-          <div className="flex justify-between mt-8 text-sm">
+          <div className="flex justify-between mt-8 text-sm break-inside-avoid">
             {data.signatures.map((sig, i) => (
               <div key={i} className="text-center">
                 <p className="font-medium">{sig}</p>

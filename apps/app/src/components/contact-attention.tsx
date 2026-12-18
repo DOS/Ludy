@@ -11,6 +11,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 import { FollowupDraftAction } from './followup-draft.tsx';
+import { DyActionBundleSection } from './dy-action-bundle-card.tsx';
 import { Empty, ErrorText, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -240,16 +241,19 @@ export function ContactAttention({ partyId, canEdit }: { partyId: string; canEdi
   );
 
   return (
-    <ContactAttentionView
-      items={query.data?.items ?? []}
-      isLoading={query.isPending}
-      error={query.error}
-      canEdit={canEdit}
-      aiEnabled={aiEnabled}
-      slug={slug ?? ''}
-      pendingKey={pendingKey}
-      markError={markSeen.error}
-      onMarkSeen={(input) => markSeen.mutate(input)}
-    />
+    <div className="space-y-3">
+      <DyActionBundleSection partyId={partyId} canEdit={canEdit} compact />
+      <ContactAttentionView
+        items={query.data?.items ?? []}
+        isLoading={query.isPending}
+        error={query.error}
+        canEdit={canEdit}
+        aiEnabled={aiEnabled}
+        slug={slug ?? ''}
+        pendingKey={pendingKey}
+        markError={markSeen.error}
+        onMarkSeen={(input) => markSeen.mutate(input)}
+      />
+    </div>
   );
 }

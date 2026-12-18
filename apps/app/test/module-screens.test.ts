@@ -238,8 +238,8 @@ describe('module screens against the router (#1652)', () => {
   // (path `inbox`); the other tabs (Tất cả chứng từ, Nhắc thu nợ, Sàn, Tờ khai hộ, Mẫu ngân hàng, Cập nhật bài đăng, Chiến dịch) are no menu item.
   it('keeps the menus users know, in their order', () => {
     expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/$slug/'.length))])])).toEqual([
-      // Lean nav F4 (#4794): Việc (the tasks screen, with Cả nhóm and Của tôi as tabs), Dự án, Ghi chú, Cuộc họp.
-      ['teamwork', [['work', ['tasks', 'projects', 'notes', 'meetings']]]],
+      // Lean nav F4 (#4794) + Messenger Phase 2B (#9639): Việc, Dự án, Ghi chú, Cuộc họp, Tin nhắn.
+      ['teamwork', [['work', ['tasks', 'projects', 'notes', 'meetings', 'messenger']]]],
       [
         'finance',
         // Lean nav F2 (#4792): one group of the money jobs (Bán hàng opens the sales invoices, with the customers and the payment reminders as tabs; Mua hàng is the vendors), and Hàng hóa and Sổ sách
@@ -279,7 +279,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'tasks', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
+      'overview', 'tasks', 'projects', 'notes', 'meetings', 'messenger', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'hrMy', 'recruiting', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialNotifications', 'adsCampaigns', 'companies', 'myWork',
     ]);
   });
 
@@ -430,7 +430,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
 
   it('sends every screen of crm, social, notes, ads, hr, meetings, projects and sign to the overview through the router, and opens the others', async () => {
     session.modules = ['kernel', 'finance'];
-    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics')]) {
+    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics'), ...addresses('messenger')]) {
       expect(screenInstalled(session.modules, path), path).toBe(false);
       expect(await landing(path), path).toBe('/acme/overview');
     }
@@ -441,7 +441,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     for (const path of ['/acme/Bookings', '/acme/SOCIAL/new', '/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/acme/overview');
     session.modules = ['kernel'];
     for (const path of [...addresses('finance'), '/acme/JOURNAL']) expect(await landing(path), path).toBe('/acme/overview');
-    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics'];
+    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics', 'messenger'];
     for (const [module] of MODULES) {
       for (const path of addresses(module as keyof typeof MODULE_SCREENS)) {
         expect(screenInstalled(session.modules, path), path).toBe(true);
@@ -552,7 +552,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
   const SETTINGS_BUDGET = 8;
   // What each app's menu always shows: the jobs done at least monthly. "Thêm" is for the rest, never for these.
   const CORE: Readonly<Record<AppId, readonly string[]>> = {
-    teamwork: ['tasks', 'projects', 'notes', 'meetings'],
+    teamwork: ['tasks', 'projects', 'notes', 'meetings', 'messenger'],
     finance: ['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax'],
     crm: ['socialInbox', 'contacts', 'deals'],
     marketing: ['social'],

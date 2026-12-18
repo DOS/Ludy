@@ -364,6 +364,7 @@ describe('CRM UX overhaul (#9225)', () => {
 
   it('mounts DealSheet tabs with keepMounted, horizontal scroll fade, and Empty activity state for viewers (#9225)', () => {
     testState.client.setQueryData(['crm', 'pipeline', 'stages', {}], testState.stages);
+    testState.client.setQueryData(['crm', 'deals', 'timeline', { dealId: DEAL_ID, filter: 'all', limit: 25 }], { items: [], nextCursor: null });
     const html = renderToStaticMarkup(
       <QueryClientProvider client={testState.client}>
         <I18nProvider>

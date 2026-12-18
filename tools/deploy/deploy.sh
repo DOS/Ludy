@@ -6,7 +6,7 @@
 #
 #   deploy.sh deploy --release <id> --image <repo@sha256:...> --extract-image <repo@sha256:...>
 #                    --media-image <repo@sha256:...> --compose <file>
-#                    [--build <id>] [--auth-settings <file>] [--modules <list>] [--meetings-ai-settings <file>] [--mcp-oauth-settings <file>]
+#                    [--build <id>] [--auth-settings <file>] [--modules <list>] [--meetings-ai-settings <file>] [--mcp-oauth-settings <file>] [--agent-gateway-settings <file>]
 #                    [--dir <dir>] [--env-file <file>]
 #                    [--registry <host> --registry-user <user> --registry-password-stdin]
 #   deploy.sh rollback [--dir <dir>] [--env-file <file>]
@@ -16,6 +16,8 @@
 #   deploy.sh check-auth-settings <file>
 #   deploy.sh check-modules <list>
 #   deploy.sh check-meetings-ai <file>
+#   deploy.sh check-mcp-oauth <file>
+#   deploy.sh check-agent-gateway <file>
 #
 # compose.pilot.yml (the pilot's split API and worker, #2133) is taken from the directory of the --compose file and
 # staged with the release; the host chooses the layout by listing it in COMPOSE_FILE of the env file. A --compose file
@@ -112,24 +114,24 @@ valid_build() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; }
 valid_path() { [[ "$1" =~ ^/[A-Za-z0-9._/@+-]*$ || "$1" =~ ^[A-Za-z]:/[A-Za-z0-9._/@+-]*$ ]]; }
 
 # Available modules (must match AVAILABLE_MODULES in apps/kernel/src/config.ts).
-AVAILABLE_MODULES=(kernel finance social ads crm notes hr meetings projects sign email analytics)
-MODULES_RE='^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,11}$'
+AVAILABLE_MODULES=(kernel finance social ads crm notes hr meetings projects sign email analytics messenger)
+MODULES_RE='^[a-z][a-z0-9_]{0,31}(,[a-z][a-z0-9_]{0,31}){0,12}$'
 
-# modules_validate <list>: checks a comma-separated list of 1 to 12 unique module names using shell builtins only.
+# modules_validate <list>: checks a comma-separated list of 1 to 13 unique module names using shell builtins only.
 modules_validate() {
   local LC_ALL=C raw="${1-}" rest item known seen='' avail
-  if [ -z "$raw" ] || [ "${#raw}" -gt 360 ]; then
-    err 'module list must be 1 to 12 comma-separated lowercase module names'
+  if [ -z "$raw" ] || [ "${#raw}" -gt 390 ]; then
+    err 'module list must be 1 to 13 comma-separated lowercase module names'
     return 1
   fi
   case "$raw" in
     *$'\n'* | *$'\r'* | ,* | *, | *,,*)
-      err 'module list must be 1 to 12 comma-separated lowercase module names with no spaces, line breaks or empty entries'
+      err 'module list must be 1 to 13 comma-separated lowercase module names with no spaces, line breaks or empty entries'
       return 1
       ;;
   esac
   if [[ "$raw" =~ [[:space:]] ]] || [[ ! "$raw" =~ $MODULES_RE ]]; then
-    err 'module list must be 1 to 12 comma-separated lowercase module names (no spaces, quotes or shell characters)'
+    err 'module list must be 1 to 13 comma-separated lowercase module names (no spaces, quotes or shell characters)'
     return 1
   fi
   rest="$raw"
@@ -4387,10 +4389,9 @@ meetings_ai_set_names() {
 # Opt-in MCP OAuth settings (#9505). Writes the allowlisted MCP OAuth settings
 # into the host's env file via --mcp-oauth-settings <file> using the same single dated backup and rollback path.
 MCP_OAUTH_SETTING_NAMES=(OAUTH_SERVER OAUTH_JWKS OAUTH_COOKIE_KEYS OPENAI_APPS_CHALLENGE_TOKEN)
-MCP_OAUTH_NON_SECRET_NAMES=(OAUTH_SERVER OPENAI_APPS_CHALLENGE_TOKEN)
 MCP_OAUTH_LINES=()
 
-# mcp_oauth_settings_load <file>: checks the file with shell builtins only and builds MCP_OAUTH_LINES.
+# mcp_oauth_settings_load <file>: validates the file and builds MCP_OAUTH_LINES.
 # Prints the names that fail, never a value. Returns 1 when anything fails.
 mcp_oauth_settings_load() {
   local LC_ALL=C file="$1" line key value name known bad=0 seen_count=0
@@ -4402,6 +4403,11 @@ mcp_oauth_settings_load() {
   fi
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
+    if [[ "$line" == *$'\r'* ]]; then
+      err 'a line of the MCP OAuth settings contains a carriage return'
+      bad=1
+      continue
+    fi
     if ! [[ "$line" =~ ^([A-Z][A-Z0-9_]{0,63})=(.*)$ ]]; then
       err 'a line of the MCP OAuth settings is not NAME=value'
       bad=1
@@ -4430,58 +4436,173 @@ mcp_oauth_settings_load() {
   fi
   ((bad == 0)) || return 1
 
-  if [ -z "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ]; then MCP_OAUTH_SET[OAUTH_SERVER]='off'; fi
-  if [ -z "${MCP_OAUTH_SET[OAUTH_JWKS]+x}" ]; then MCP_OAUTH_SET[OAUTH_JWKS]=''; fi
-  if [ -z "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]+x}" ]; then MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]=''; fi
-  if [ -z "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]+x}" ]; then MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]=''; fi
-
-  if [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != off ]; then
+  if [ -n "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != on ] && [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" != off ]; then
     err 'OAUTH_SERVER must be on or off'
     bad=1
   fi
-  
-  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]}" ]; then
-    if ! command -v jq >/dev/null || ! jq -e 'type == "object" and (.keys | type == "array" and length > 0 and all(.[]; .crv == "P-256" and .kty == "EC" and .kid != null and .d != null))' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
-      err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including kid and d'
+
+  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
+    if ! command -v jq >/dev/null; then
+      err 'jq is required to validate OAUTH_JWKS'
+      bad=1
+    elif [[ "${MCP_OAUTH_SET[OAUTH_JWKS]}" == *'$'* ]] || ! jq -e 'type == "object" and (.keys | type == "array" and length > 0 and all(.[]; type == "object" and .crv == "P-256" and .kty == "EC" and (.kid | type == "string" and length > 0) and (.d | type == "string" and length > 0)))' <<<"${MCP_OAUTH_SET[OAUTH_JWKS]}" >/dev/null 2>&1; then
+      err 'OAUTH_JWKS must be a valid JSON JWKS with an EC P-256 key, including non-empty string kid and d'
       bad=1
     fi
-  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" = on ]; then
+  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" = on ]; then
     err 'OAUTH_JWKS is required when OAUTH_SERVER is on'
     bad=1
   fi
 
-  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" ]; then
+  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]:-}" ]; then
     if ! [[ "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" =~ ^[A-Za-z0-9+/=]{32,}(,[A-Za-z0-9+/=]{32,})*$ ]]; then
       err 'OAUTH_COOKIE_KEYS must be a comma-separated list of base64 strings (each at least 32 chars)'
       bad=1
     fi
-  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]}" = on ]; then
+  elif [ "${MCP_OAUTH_SET[OAUTH_SERVER]:-}" = on ]; then
     err 'OAUTH_COOKIE_KEYS is required when OAUTH_SERVER is on'
     bad=1
   fi
 
-  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" ]; then
-    local challenge_re='^[ -~]{1,4096}$'
-    if ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ $challenge_re ]]; then
-      err 'OPENAI_APPS_CHALLENGE_TOKEN must be a plain printable ASCII token'
+  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]:-}" ]; then
+    local challenge_re='^[A-Za-z0-9._:+/=-]+$'
+    if ((${#MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]} > 4096)) || ! [[ "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}" =~ $challenge_re ]]; then
+      err 'OPENAI_APPS_CHALLENGE_TOKEN must be a safe dotenv token (1-4096 chars of A-Za-z0-9._:+/=-)'
       bad=1
     fi
   fi
 
   ((bad == 0)) || return 1
 
-  # Commit.
-  for key in "${MCP_OAUTH_SETTING_NAMES[@]}"; do
-    if [ -n "${MCP_OAUTH_SET[$key]+x}" ]; then
-      MCP_OAUTH_LINES+=("$key=${MCP_OAUTH_SET[$key]}")
-    fi
-  done
+  # Commit only keys that are explicitly configured (never append empty secret placeholders).
+  if [ -n "${MCP_OAUTH_SET[OAUTH_SERVER]+x}" ]; then
+    MCP_OAUTH_LINES+=("OAUTH_SERVER=${MCP_OAUTH_SET[OAUTH_SERVER]}")
+  fi
+  if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]:-}" ]; then
+    MCP_OAUTH_LINES+=("OAUTH_JWKS=${MCP_OAUTH_SET[OAUTH_JWKS]}")
+  fi
+  if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]:-}" ]; then
+    MCP_OAUTH_LINES+=("OAUTH_COOKIE_KEYS=${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}")
+  fi
+  if [ -n "${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]+x}" ]; then
+    MCP_OAUTH_LINES+=("OPENAI_APPS_CHALLENGE_TOKEN=${MCP_OAUTH_SET[OPENAI_APPS_CHALLENGE_TOKEN]}")
+  fi
+  if ((${#MCP_OAUTH_LINES[@]} == 0)); then
+    err 'the MCP OAuth settings file sets no values'
+    return 1
+  fi
   return 0
 }
 
 mcp_oauth_settings_summary() {
   local line out=''
   for line in "${MCP_OAUTH_LINES[@]}"; do out+="${out:+ }${line%%=*}"; done
+  printf '%s' "$out"
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Opt-in Agent Gateway settings (#9656). Writes the allowlisted AGENT_GATEWAY_* settings
+# into the host's env file via --agent-gateway-settings <file> using the same single dated backup and rollback path.
+AGENT_GATEWAY_SETTING_NAMES=(AGENT_GATEWAY_URL AGENT_GATEWAY_CLIENT_ID AGENT_GATEWAY_KEY_ID AGENT_GATEWAY_PRIVATE_KEY_PEM)
+AGENT_GATEWAY_LINES=()
+
+# agent_gateway_settings_load <file>: validates the file with shell builtins only and builds AGENT_GATEWAY_LINES.
+# Prints the names that fail, never a value. Returns 1 when anything fails.
+agent_gateway_settings_load() {
+  # Never traced: a `set -x` of a caller would print the private key value.
+  { set +x; } 2>/dev/null
+  local LC_ALL=C file="$1" line key value name known bad=0 seen_count=0
+  declare -gA AGENT_GATEWAY_SET=()
+  AGENT_GATEWAY_LINES=()
+  if [ -L "$file" ] || ! [ -f "$file" ] || ! [ -r "$file" ]; then
+    err "the Agent Gateway settings file is not a readable regular file: $file"
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    if [[ "$line" == *$'\r'* ]]; then
+      err 'a line of the Agent Gateway settings contains a carriage return'
+      bad=1
+      continue
+    fi
+    if ! [[ "$line" =~ ^([A-Z][A-Z0-9_]{0,63})=(.*)$ ]]; then
+      err 'a line of the Agent Gateway settings is not NAME=value'
+      bad=1
+      continue
+    fi
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    known=0
+    for name in "${AGENT_GATEWAY_SETTING_NAMES[@]}"; do
+      if [ "$name" = "$key" ]; then known=1; fi
+    done
+    if ((known == 0)); then
+      err "unknown Agent Gateway setting $key"
+      bad=1
+    elif [ -n "${AGENT_GATEWAY_SET[$key]+x}" ]; then
+      err "Agent Gateway setting $key is given twice"
+      bad=1
+    else
+      AGENT_GATEWAY_SET[$key]="$value"
+      seen_count=$((seen_count + 1))
+    fi
+  done <"$file"
+  if ((seen_count == 0)) && ((bad == 0)); then
+    err 'the Agent Gateway settings file is empty'
+    return 1
+  fi
+  ((bad == 0)) || return 1
+
+  for name in "${AGENT_GATEWAY_SETTING_NAMES[@]}"; do
+    if [ -z "${AGENT_GATEWAY_SET[$name]:-}" ]; then
+      err "$name is required and must not be empty"
+      bad=1
+    fi
+  done
+
+  if [ -n "${AGENT_GATEWAY_SET[AGENT_GATEWAY_URL]:-}" ] && ! auth_url_ok "${AGENT_GATEWAY_SET[AGENT_GATEWAY_URL]}"; then
+    err 'AGENT_GATEWAY_URL must be an https address of a public host name (non-localhost), with a plain path and no query, fragment or user'
+    bad=1
+  fi
+
+  local ag_id_re='^[A-Za-z0-9._:/-]+$'
+  if [ -n "${AGENT_GATEWAY_SET[AGENT_GATEWAY_CLIENT_ID]:-}" ]; then
+    if ((${#AGENT_GATEWAY_SET[AGENT_GATEWAY_CLIENT_ID]} > 256)) || ! [[ "${AGENT_GATEWAY_SET[AGENT_GATEWAY_CLIENT_ID]}" =~ $ag_id_re ]]; then
+      err 'AGENT_GATEWAY_CLIENT_ID must be a safe single-line identifier (1-256 chars of A-Za-z0-9._:/-)'
+      bad=1
+    fi
+  fi
+
+  if [ -n "${AGENT_GATEWAY_SET[AGENT_GATEWAY_KEY_ID]:-}" ]; then
+    if ((${#AGENT_GATEWAY_SET[AGENT_GATEWAY_KEY_ID]} > 256)) || ! [[ "${AGENT_GATEWAY_SET[AGENT_GATEWAY_KEY_ID]}" =~ $ag_id_re ]]; then
+      err 'AGENT_GATEWAY_KEY_ID must be a safe single-line identifier (1-256 chars of A-Za-z0-9._:/-)'
+      bad=1
+    fi
+  fi
+
+  if [ -n "${AGENT_GATEWAY_SET[AGENT_GATEWAY_PRIVATE_KEY_PEM]:-}" ]; then
+    local pem="${AGENT_GATEWAY_SET[AGENT_GATEWAY_PRIVATE_KEY_PEM]}"
+    local pem_begin='-----BEGIN ' pem_end='-----END ' pem_key='PRIVATE KEY-----' pem_ec_key='EC PRIVATE KEY-----'
+    local pem_body='\\n[A-Za-z0-9+/=][A-Za-z0-9+/=\\n]*\\n'
+    local pem_pkcs8_re="^${pem_begin}${pem_key}${pem_body}${pem_end}${pem_key}(\\\\n)?$"
+    local pem_ec_re="^${pem_begin}${pem_ec_key}${pem_body}${pem_end}${pem_ec_key}(\\\\n)?$"
+    if ((${#pem} > 16384)) || { ! [[ "$pem" =~ $pem_pkcs8_re ]] && ! [[ "$pem" =~ $pem_ec_re ]]; }; then
+      err 'AGENT_GATEWAY_PRIVATE_KEY_PEM must be a single-line PEM (BEGIN PRIVATE KEY or BEGIN EC PRIVATE KEY, escaped with \n and no shell/dotenv metacharacters)'
+      bad=1
+    fi
+  fi
+
+  ((bad == 0)) || return 1
+
+  for name in "${AGENT_GATEWAY_SETTING_NAMES[@]}"; do
+    AGENT_GATEWAY_LINES+=("$name=${AGENT_GATEWAY_SET[$name]}")
+  done
+  return 0
+}
+
+agent_gateway_settings_summary() {
+  local line out=''
+  for line in "${AGENT_GATEWAY_LINES[@]}"; do out+="${out:+ }${line%%=*}"; done
   printf '%s' "$out"
 }
 
@@ -4518,6 +4639,8 @@ restore_env_of() {
   case "$kind" in
     module) ENV_CHANGE_LABEL='the module settings' ;;
     meetings-ai) ENV_CHANGE_LABEL='the meetings AI settings' ;;
+    mcp-oauth) ENV_CHANGE_LABEL='the MCP OAuth settings' ;;
+    agent-gateway) ENV_CHANGE_LABEL='the Agent Gateway settings' ;;
     *) ENV_CHANGE_LABEL='the identity provider settings' ;;
   esac
   ENV_UNDO_KIND="$kind"
@@ -4620,15 +4743,15 @@ auth_settings_probe() {
   ((ok))
 }
 
-# apply_env_settings <has_auth 0|1> <has_modules 0|1> <modules_list> [has_meetings_ai 0|1] [has_mcp_oauth 0|1]: writes AUTH_LINES,
-# LUDY_MODULES=<list>, and/or MEETINGS_AI_LINES into $ENV_FILE in one atomic pass, after keeping a single dated copy
+# apply_env_settings <has_auth 0|1> <has_modules 0|1> <modules_list> [has_meetings_ai 0|1] [has_mcp_oauth 0|1] [has_agent_gateway 0|1]: writes AUTH_LINES,
+# LUDY_MODULES=<list>, MEETINGS_AI_LINES, MCP_OAUTH_LINES, and/or AGENT_GATEWAY_LINES into $ENV_FILE in one atomic pass, after keeping a single dated copy
 # next to it (mode 600).
 # Returns 0 (done, or the file already had exactly these settings: then no copy is made), 1 (nothing changed) or 2 (the write
 # failed and the file could not be put back: the copy is kept and named).
 apply_env_settings() {
   # Never traced: a `set -x` of a caller would print the values.
   { set +x; } 2>/dev/null
-  local has_auth="$1" has_modules="$2" modules_list="${3:-}" has_meetings_ai="${4:-0}" has_mcp_oauth="${5:-0}"
+  local has_auth="$1" has_modules="$2" modules_list="${3:-}" has_meetings_ai="${4:-0}" has_mcp_oauth="${5:-0}" has_agent_gateway="${6:-0}"
   local line key cr='' lines stamp removed='' name found written_count=0 mod_line=0 n=0 mod_seen=0
   local -A managed=() dropped=() kept=()
   local -a gone=() written=()
@@ -4655,15 +4778,14 @@ apply_env_settings() {
     fi
   fi
   if ((has_mcp_oauth)); then
-    for key in "${MCP_OAUTH_NON_SECRET_NAMES[@]}"; do
-      managed[$key]=1
+    for line in "${MCP_OAUTH_LINES[@]}"; do
+      managed[${line%%=*}]=1
     done
-    if [ -n "${MCP_OAUTH_SET[OAUTH_JWKS]}" ]; then
-      managed[OAUTH_JWKS]=1
-    fi
-    if [ -n "${MCP_OAUTH_SET[OAUTH_COOKIE_KEYS]}" ]; then
-      managed[OAUTH_COOKIE_KEYS]=1
-    fi
+  fi
+  if ((has_agent_gateway)); then
+    for line in "${AGENT_GATEWAY_LINES[@]}"; do
+      managed[${line%%=*}]=1
+    done
   fi
 
 
@@ -4708,7 +4830,7 @@ apply_env_settings() {
         rhs_raw="${BASH_REMATCH[3]}"
         opens_q=''
         if deploy_dotenv_rhs_open_quote "$rhs_raw"; then opens_q="$DEPLOY_OPEN_QUOTE"; fi
-        if { ((has_auth)) || ((has_meetings_ai)) || ((has_mcp_oauth)); } && [ -n "${managed[$key]:-}" ]; then
+        if { ((has_auth)) || ((has_meetings_ai)) || ((has_mcp_oauth)) || ((has_agent_gateway)); } && [ -n "${managed[$key]:-}" ]; then
           if [ -n "${dropped[$key]:-}" ]; then gone+=("$key"); fi
           if [ -n "$opens_q" ]; then in_quote="$opens_q"; skip_cont=1; fi
           continue
@@ -4740,6 +4862,18 @@ apply_env_settings() {
     fi
     if ((has_meetings_ai)); then
       for line in "${MEETINGS_AI_LINES[@]}"; do
+        printf '%s%s\n' "$line" "$cr"
+        written_count=$((written_count + 1))
+      done
+    fi
+    if ((has_mcp_oauth)); then
+      for line in "${MCP_OAUTH_LINES[@]}"; do
+        printf '%s%s\n' "$line" "$cr"
+        written_count=$((written_count + 1))
+      done
+    fi
+    if ((has_agent_gateway)); then
+      for line in "${AGENT_GATEWAY_LINES[@]}"; do
         printf '%s%s\n' "$line" "$cr"
         written_count=$((written_count + 1))
       done
@@ -4824,11 +4958,27 @@ apply_env_settings() {
       fi
     done
   fi
+  if ((has_agent_gateway)); then
+    for line in "${AGENT_GATEWAY_LINES[@]}"; do
+      found=0
+      for key in "${written[@]}"; do
+        if [ "$key" = "$line$cr" ]; then
+          found=1
+          break
+        fi
+      done
+      if ((found == 0)); then
+        err 'the new env file is incomplete; the env file was not touched'
+        return 1
+      fi
+    done
+  fi
   if cmp -s "$ENV_TMP" "$ENV_FILE"; then
     if ((has_auth)); then log "identity provider settings already in $ENV_FILE: nothing to write"; fi
     if ((has_modules)); then log "module settings already in $ENV_FILE: nothing to write"; fi
     if ((has_meetings_ai)); then log "meetings AI settings already in $ENV_FILE: nothing to write"; fi
     if ((has_mcp_oauth)); then log "MCP OAuth settings already in $ENV_FILE: nothing to write"; fi
+    if ((has_agent_gateway)); then log "Agent Gateway settings already in $ENV_FILE: nothing to write"; fi
     rm -f "$ENV_TMP"
     ENV_TMP=''
     return 0
@@ -4886,6 +5036,9 @@ apply_env_settings() {
   fi
   if ((has_mcp_oauth)); then
     log "MCP OAuth settings written to $ENV_FILE; set: $(mcp_oauth_settings_summary); the previous file is $ENV_BACKUP (mode 600)"
+  fi
+  if ((has_agent_gateway)); then
+    log "Agent Gateway settings written to $ENV_FILE; set: $(agent_gateway_settings_summary); the previous file is $ENV_BACKUP (mode 600)"
   fi
 }
 
@@ -5131,7 +5284,7 @@ read_registry_password() {
 }
 
 do_deploy() {
-  local release="" image="" extract="" media="" compose="" build="" build_given=0 auth_settings="" modules_list="" modules_given=0 meetings_ai_settings="" meetings_ai_given=0 mcp_oauth_settings="" mcp_oauth_given=0
+  local release="" image="" extract="" media="" compose="" build="" build_given=0 auth_settings="" modules_list="" modules_given=0 meetings_ai_settings="" meetings_ai_given=0 mcp_oauth_settings="" mcp_oauth_given=0 agent_gateway_settings="" agent_gateway_given=0
   while (($# > 0)); do
     case "$1" in
       --release) release="${2:-}"; shift 2 ;;
@@ -5145,6 +5298,18 @@ do_deploy() {
         (($# >= 2)) || die "$EXIT_USAGE" '--meetings-ai-settings requires a file path'
         meetings_ai_settings="$2"
         meetings_ai_given=1
+        shift 2
+        ;;
+      --mcp-oauth-settings)
+        (($# >= 2)) || die "$EXIT_USAGE" '--mcp-oauth-settings requires a file path'
+        mcp_oauth_settings="$2"
+        mcp_oauth_given=1
+        shift 2
+        ;;
+      --agent-gateway-settings)
+        (($# >= 2)) || die "$EXIT_USAGE" '--agent-gateway-settings requires a file path'
+        agent_gateway_settings="$2"
+        agent_gateway_given=1
         shift 2
         ;;
       --modules)
@@ -5210,7 +5375,7 @@ do_deploy() {
   if ((mcp_oauth_given)); then
     valid_path "$mcp_oauth_settings" || die "$EXIT_USAGE" "--mcp-oauth-settings must be an absolute path without spaces: '$mcp_oauth_settings'"
     case "/$mcp_oauth_settings/" in
-      */../*) die "$EXIT_USAGE" "--mcp-oauth-settings must not contain 047..047: '$mcp_oauth_settings'" ;;
+      */../*) die "$EXIT_USAGE" "--mcp-oauth-settings must not contain '..': '$mcp_oauth_settings'" ;;
     esac
     if [ "$mcp_oauth_settings" -ef "${ENV_FILE:-$DEPLOY_DIR/.env}" ] || [ "$mcp_oauth_settings" -ef "$compose" ]; then
       die "$EXIT_USAGE" "--mcp-oauth-settings is the settings file the workflow uploads, not the env file or the compose file; nothing was changed"
@@ -5223,6 +5388,22 @@ do_deploy() {
     fi
     if ((mcp_incoming)); then rm -f "$mcp_oauth_settings"; fi
   fi
+  if ((agent_gateway_given)); then
+    valid_path "$agent_gateway_settings" || die "$EXIT_USAGE" "--agent-gateway-settings must be an absolute path without spaces: '$agent_gateway_settings'"
+    case "/$agent_gateway_settings/" in
+      */../*) die "$EXIT_USAGE" "--agent-gateway-settings must not contain '..': '$agent_gateway_settings'" ;;
+    esac
+    if [ "$agent_gateway_settings" -ef "${ENV_FILE:-$DEPLOY_DIR/.env}" ] || [ "$agent_gateway_settings" -ef "$compose" ]; then
+      die "$EXIT_USAGE" '--agent-gateway-settings is the settings file the workflow uploads, not the env file or the compose file; nothing was changed'
+    fi
+    local ag_incoming=0 ag_under="${agent_gateway_settings#"$DEPLOY_DIR"/.deploy/incoming/}"
+    if [ "$ag_under" != "$agent_gateway_settings" ] && [[ "$ag_under" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*/agent-gateway\.env$ ]] && [[ "$ag_under" != *..* ]] && [ -f "$agent_gateway_settings" ] && [ ! -L "$agent_gateway_settings" ]; then ag_incoming=1; fi
+    if ! agent_gateway_settings_load "$agent_gateway_settings"; then
+      if ((ag_incoming)); then rm -f "$agent_gateway_settings"; fi
+      die "$EXIT_USAGE" 'the Agent Gateway settings are not valid (see above); nothing was changed'
+    fi
+    if ((ag_incoming)); then rm -f "$agent_gateway_settings"; fi
+  fi
   if [ -n "$auth_settings" ]; then
     ENV_CHANGE_LABEL='the identity provider settings'
   elif ((modules_given)); then
@@ -5231,11 +5412,13 @@ do_deploy() {
     ENV_CHANGE_LABEL='the meetings AI settings'
   elif [ -n "$mcp_oauth_settings" ]; then
     ENV_CHANGE_LABEL='the MCP OAuth settings'
+  elif [ -n "$agent_gateway_settings" ]; then
+    ENV_CHANGE_LABEL='the Agent Gateway settings'
   fi
   read_registry_password
   preflight
   retired_env_preflight
-  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ]; then
+  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ]; then
     # Found out now: a write that fails halfway is the one thing that can leave the env file broken.
     { [ -w "$ENV_FILE" ] && [ -w "$(dirname "$ENV_FILE")" ]; } || die "$EXIT_USAGE" "$ENV_CHANGE_LABEL need $ENV_FILE and its directory writable by the deploy user (the dated copy goes next to it); nothing was changed"
   fi
@@ -5272,6 +5455,12 @@ do_deploy() {
   fi
   if [ -n "$meetings_ai_settings" ]; then
     log "meetings AI settings given: $(meetings_ai_set_names)"
+  fi
+  if [ -n "$mcp_oauth_settings" ]; then
+    log "MCP OAuth settings given: $(mcp_oauth_settings_summary)"
+  fi
+  if [ -n "$agent_gateway_settings" ]; then
+    log "Agent Gateway settings given: $(agent_gateway_settings_summary)"
   fi
 
   # Stage the release (before anything changes, so a failure here leaves the running stack alone).
@@ -5495,13 +5684,14 @@ do_deploy() {
 
   # The identity provider, module, and meetings AI settings go into the env file now, after the migration (forward only, it needs none of them) and right
   # before the services are recreated with them. Anything that fails from here puts the dated copy back (recover).
-  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ]; then
-    local applied=0 has_auth=0 has_meetings_ai=0 has_mcp_oauth=0
+  if [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ]; then
+    local applied=0 has_auth=0 has_meetings_ai=0 has_mcp_oauth=0 has_agent_gateway=0
     if [ -n "$auth_settings" ]; then has_auth=1; fi
     if [ -n "$meetings_ai_settings" ]; then has_meetings_ai=1; fi
     if [ -n "$mcp_oauth_settings" ]; then has_mcp_oauth=1; fi
+    if [ -n "$agent_gateway_settings" ]; then has_agent_gateway=1; fi
 
-    apply_env_settings "$has_auth" "$modules_given" "$modules_list" "$has_meetings_ai" "$has_mcp_oauth" || applied=$?
+    apply_env_settings "$has_auth" "$modules_given" "$modules_list" "$has_meetings_ai" "$has_mcp_oauth" "$has_agent_gateway" || applied=$?
     if ((applied == 2)); then
       if [ -n "$current" ]; then activate "$current"; fi
       if [ -n "$active_proj" ]; then write_state project "$active_proj"; fi
@@ -5589,6 +5779,8 @@ do_deploy() {
       if [ -n "$auth_settings" ]; then rm -f "$(state_dir)/env-backup-kind"
       elif ((modules_given)); then (umask 077; write_state env-backup-kind module)
       elif [ -n "$meetings_ai_settings" ]; then (umask 077; write_state env-backup-kind meetings-ai)
+      elif [ -n "$mcp_oauth_settings" ]; then (umask 077; write_state env-backup-kind mcp-oauth)
+      elif [ -n "$agent_gateway_settings" ]; then (umask 077; write_state env-backup-kind agent-gateway)
       fi
     elif [ "$first_digest" = "$ENV_PRE_DIGEST" ] && valid_path "$first_path" && [ -f "$first_path" ]; then
       (umask 077; write_state env-backup "$name $first_path $ENV_WRITTEN_DIGEST")
@@ -5604,7 +5796,7 @@ do_deploy() {
   fi
   record "deploy $name ok image=$image extract=$extract media=$media$([ "$ENV_CHANGED" = 1 ] && echo ' env=changed')"
   prune_releases
-  if [ "$ENV_CHANGED" = 1 ] || [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ]; then prune_env_backups; fi
+  if [ "$ENV_CHANGED" = 1 ] || [ -n "$auth_settings" ] || ((modules_given)) || [ -n "$meetings_ai_settings" ] || [ -n "$mcp_oauth_settings" ] || [ -n "$agent_gateway_settings" ]; then prune_env_backups; fi
   log "deployed $release ($name)"
 }
 
@@ -5803,6 +5995,12 @@ main() {
       mcp_oauth_settings_load "$1" || die "$EXIT_USAGE" 'the MCP OAuth settings are not valid (see above)'
       log "MCP OAuth settings ok; they set: $(mcp_oauth_settings_summary)"
       ;;
+    check-agent-gateway)
+      (($# == 1)) || die "$EXIT_USAGE" 'usage: deploy.sh check-agent-gateway <file>'
+      valid_path "$1" || die "$EXIT_USAGE" "check-agent-gateway file must be an absolute path without spaces: '$1'"
+      agent_gateway_settings_load "$1" || die "$EXIT_USAGE" 'the Agent Gateway settings are not valid (see above)'
+      log "Agent Gateway settings ok; they set: $(agent_gateway_settings_summary)"
+      ;;
 
     check-meetings-ai)
       (($# == 1)) || die "$EXIT_USAGE" 'usage: deploy.sh check-meetings-ai <file>'
@@ -5818,7 +6016,7 @@ main() {
       (($# >= 2 && $# <= 3)) || die "$EXIT_USAGE" 'usage: deploy.sh check-app-build <app url> <expected build> [api url]'
       check_app_build "$1" "$2" "${3:-}" || exit "$EXIT_FAILED"
       ;;
-    *) die "$EXIT_USAGE" 'usage: deploy.sh deploy|rollback|status|smoke|check-app-build|check-auth-settings|check-modules|check-meetings-ai (see the header of this file)' ;;
+    *) die "$EXIT_USAGE" 'usage: deploy.sh deploy|rollback|status|smoke|check-app-build|check-auth-settings|check-modules|check-meetings-ai|check-mcp-oauth|check-agent-gateway (see the header of this file)' ;;
   esac
 }
 

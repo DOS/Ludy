@@ -26,7 +26,7 @@ test('a reviewer suggests an edit, the author accepts it by keyboard, and the po
   await signInNewUser(page, newEmail('social-suggest-owner'));
   const slug = await createOrg(page, 'Công ty Đề Xuất Sửa');
   await openApp(page, 'Marketing');
-  await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, 'Trang Đề Xuất');
 

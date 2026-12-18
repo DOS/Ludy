@@ -9,9 +9,9 @@ import { AiBudgetExhaustedError, withAiScope, type AiMeter, type InboxReader, ty
 import type { ShippingCarrierAdapter } from '@ludy/channel';
 import type { Db } from '@ludy/db';
 import type { SealedChannelCredential } from '@ludy/kernel';
-import { IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
+import { ENRICHMENT_BATCH_MAX_COMPANIES, IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
+import { ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -413,4 +413,125 @@ export async function sweepShipmentTracking(deps: ShipmentTrackDeps): Promise<{ 
     after = last.org_id;
   }
   return { orgs, polled, changed };
+}
+
+const DY_BUNDLE_EXPIRE_ACTOR = { type: 'system' as const, component: 'crm.dy_bundle' };
+
+/** Daily TTL expiry pass marking stale pending Dy action bundles as 'expired' across CRM orgs (#9313). */
+export async function sweepExpiredDyBundles(deps: { runtime: Runtime; workerDb: Db }): Promise<{ orgs: number; expired: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let expired = 0;
+  for (;;) {
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.dy_bundle_expired_orgs(${after}::uuid, ${SWEEP_ORGS}::int)`.execute(deps.workerDb);
+    if (rows.length === 0) break;
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ expired: number }>('crm.dy_bundle.expire', {}, { actor: DY_BUNDLE_EXPIRE_ACTOR, orgId: row.org_id });
+        expired += done.expired;
+        orgs += 1;
+      } catch (error) {
+        console.warn(`[crm-dy-bundle-expire] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < SWEEP_ORGS || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, expired };
+}
+
+// Scheduled B2B company enrichment sweep and stale run recovery (#9546): every 30 minutes, settles stale
+// queued/running batch scans as failed ('unavailable') and queues due weekly/biweekly scans via R2 command.
+export const CRM_ENRICHMENT_SWEEP_CRON = '*/30 * * * *';
+const ENRICHMENT_SWEEP_MAX_BATCHES = 20;
+const ENRICHMENT_SWEEP_ACTOR = { type: 'system' as const, component: 'crm.enrichment.sweep' };
+
+export async function sweepCrmEnrichmentBatches(
+  deps: { runtime: Runtime; workerDb: Db },
+  now = new Date(),
+): Promise<{ staleSettled: number; prunedRuns: number; scrubbedEntries: number; started: number }> {
+  const queuedBefore = new Date(now.getTime() - ENRICHMENT_BATCH_STALE_QUEUED_MINUTES * 60_000);
+  const runningBefore = new Date(now.getTime() - ENRICHMENT_BATCH_STALE_RUNNING_MINUTES * 60_000);
+  const resultsBefore = new Date(now.getTime() - ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS * 86_400_000);
+  let staleSettled = 0;
+  let staleAfter: string | null = null;
+
+  for (let batch = 0; batch < ENRICHMENT_SWEEP_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_crm.enrichment_stale_runs(${queuedBefore}::timestamptz, ${runningBefore}::timestamptz, ${staleAfter}::uuid, ${ENRICHMENT_BATCH_SWEEP_ORGS_BATCH}::int)
+      ORDER BY org_id
+    `.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const res = await deps.runtime.execute<{ settled: number }>('crm.enrichment.batch_scan.settle_stale', {}, { actor: ENRICHMENT_SWEEP_ACTOR, orgId: row.org_id });
+        staleSettled += res.settled;
+      } catch (error) {
+        console.warn(`[crm-enrichment-stale] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < ENRICHMENT_BATCH_SWEEP_ORGS_BATCH || !last) break;
+    staleAfter = last.org_id;
+  }
+
+  let prunedRuns = 0;
+  let scrubbedEntries = 0;
+  let pruneAfter: string | null = null;
+  for (let batch = 0; batch < ENRICHMENT_SWEEP_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_crm.enrichment_prune_orgs(${resultsBefore}::timestamptz, ${pruneAfter}::uuid, ${ENRICHMENT_BATCH_SWEEP_ORGS_BATCH}::int)
+      ORDER BY org_id
+    `.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const res = await deps.runtime.execute<{ prunedRuns: number; scrubbedEntries: number }>(
+          'crm.enrichment.batch_scan.prune_results',
+          {},
+          { actor: ENRICHMENT_SWEEP_ACTOR, orgId: row.org_id },
+        );
+        prunedRuns += res.prunedRuns;
+        scrubbedEntries += res.scrubbedEntries;
+      } catch (error) {
+        console.warn(`[crm-enrichment-prune] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < ENRICHMENT_BATCH_SWEEP_ORGS_BATCH || !last) break;
+    pruneAfter = last.org_id;
+  }
+
+  let started = 0;
+  let dueAfter: string | null = null;
+  for (let batch = 0; batch < ENRICHMENT_SWEEP_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_crm.enrichment_due_schedules(${now}::timestamptz, ${dueAfter}::uuid, ${ENRICHMENT_BATCH_SWEEP_ORGS_BATCH}::int)
+      ORDER BY org_id
+    `.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        await deps.runtime.execute(
+          'crm.enrichment.batch_scan.start',
+          { limit: ENRICHMENT_BATCH_MAX_COMPANIES, includeMst: true, includeWebsite: true, triggerKind: 'scheduled' },
+          { actor: ENRICHMENT_SWEEP_ACTOR, orgId: row.org_id },
+        );
+        started += 1;
+      } catch (error) {
+        if (error instanceof DomainError && (error.code === 'ENRICHMENT_RUN_ALREADY_ACTIVE' || error.code === 'ENRICHMENT_SCHEDULE_NOT_DUE')) continue;
+        console.warn(`[crm-enrichment-sweep] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < ENRICHMENT_BATCH_SWEEP_ORGS_BATCH || !last) break;
+    dueAfter = last.org_id;
+  }
+
+  return { staleSettled, prunedRuns, scrubbedEntries, started };
 }

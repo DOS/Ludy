@@ -16,10 +16,10 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
-import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
+import { CONVERSATION_INTENTS, ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
-import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
+import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpDossierAttachResearch, mcpDyBundleStage, mcpEnrichmentProposeExternal, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -329,6 +329,45 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       project: (v) => pick(v, ['shipmentId', 'status']),
     }),
     tool({
+      name: 'ludy_propose_bundle',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Stage a pending Dy action bundle on an open deal',
+      description: `Stages ONE pending Dy Action Bundle (dealNote, replyDraft, and/or proposedTask) linked to an open sales deal for explicit human 1-click approval in Ludy. Requires \`sourceSnapshotToken\` from \`ludy_conversation_context\` (for \`deal_inbound\`) or \`ludy_deal_context\` with \`meetingId\` (for \`meeting_published\`) so staging fails closed with CONTENT_CHANGED if the source was edited, removed, or republished since reading. Requires a client \`idempotencyKey\` so retries never create duplicate cards; optional opaque \`agent_run_ref\` and \`wake_event_id\` are stored strictly as tainted provenance. NEVER writes CRM notes/tasks directly and NEVER sends customer messages or emails until a human explicitly approves the bundle in Ludy. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpDyBundleStage,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          id: ID,
+          dealId: ID,
+          status: { enum: ['pending', 'applied', 'partially_applied', 'dismissed', 'expired'] },
+          created: { type: 'boolean' },
+        },
+        required: ['id', 'dealId', 'status', 'created'],
+      },
+      project: (v) => pick(v, ['id', 'dealId', 'status', 'created']),
+    }),
+    tool({
+      name: 'ludy_crm_dossier_attach_research',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Attach cited public web research to a partner company dossier',
+      description: `Appends 1 to 10 cited public research findings (press, listed-company financials, funding rounds, corporate structure, or public legal filings) onto an existing partner company dossier (dossierId from an engage.dossier_requested wake event or ludy_crm_dossier_get). Every finding requires a public HTTPS sourceUrl, sourceName, title, summary, and category; never fabricate unlisted SME revenue or shareholder tables. Appended entries are stamped tainted: true and actorOrigin: "mcp", never modify deck claims or verified MST/website facts, and never write to CRM company cards directly (a person reviews and applies fields in Ludy). ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpDossierAttachResearch,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          dossierId: ID,
+          attachedCount: { type: 'integer' },
+          totalResearchCount: { type: 'integer' },
+          tainted: { enum: [true] },
+          actorOrigin: { enum: ['mcp'] },
+        },
+        required: ['dossierId', 'attachedCount', 'totalResearchCount', 'tainted', 'actorOrigin'],
+      },
+      project: (v) => pick(v, ['dossierId', 'attachedCount', 'totalResearchCount', 'tainted', 'actorOrigin']),
+    }),
+    tool({
       name: 'ludy_ads_campaign_draft_save',
       module: 'ads',
       scope: ADS,
@@ -418,6 +457,26 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
         required: ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount'],
       },
       project: (v) => pick(v, ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount']),
+    }),
+    tool({
+      name: 'ludy_enrichment_propose_external',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Stage an external enrichment suggestion for human review',
+      description: `Stages ONE external enrichment suggestion (partyId, field, proposedValue, optional sourceLabel) into Ludy's human review queue without modifying the contact or company record. Use this after reading external B2B directory results so a person in Ludy can review and apply or dismiss the change; never calls external endpoints or overwrites existing data directly. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpEnrichmentProposeExternal,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          proposalId: NS,
+          deduplicated: { type: 'boolean' },
+          partyId: ID,
+          field: { enum: [...ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS] },
+          status: { enum: ['pending'] },
+        },
+        required: ['proposalId', 'deduplicated', 'partyId', 'field', 'status'],
+      },
+      project: (v) => pick(v, ['proposalId', 'deduplicated', 'partyId', 'field', 'status']),
     }),
   ];
 }

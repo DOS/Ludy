@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Deterministic quick-ask chips and Vy Drawer coordination for the Global Home inline Vy prompt bar (#4928).
 // Keeps core workflows deterministic and preserves human approval for money, messages, and spend.
-import { isTodayAnnotation, todayCount, type TodayApp, type TodayItem } from '@ludy/kernel-contract';
+import {
+  NOTE_KNOWLEDGE_QA_QUESTION_MAX,
+  NOTE_KNOWLEDGE_QA_QUESTION_MIN,
+  isTodayAnnotation,
+  todayCount,
+  type TodayApp,
+  type TodayItem,
+} from '@ludy/kernel-contract';
 import type { Role } from './members.ts';
 
 export type HomeVyChipId =
@@ -10,6 +17,7 @@ export type HomeVyChipId =
   | 'openTasks'
   | 'meetings'
   | 'askMeetings'
+  | 'askNotes'
   | 'upcomingBookings'
   | 'socialInbox'
   | 'pendingEnvelopes'
@@ -27,6 +35,8 @@ export type HomeVyTarget =
 
 export interface HomeVySearch {
   readonly tool?: 'ask' | 'digest' | undefined;
+  readonly askVy?: '1' | undefined;
+  readonly askQ?: string | undefined;
 }
 
 export interface HomeVyChip {
@@ -138,9 +148,12 @@ function matchesMeetingAskIntent(normalized: string, rawLowerNfc: string): boole
 }
 
 const PLAN_EXPLICIT_RE = /\b(ke hoach|plan|todo)\b/;
+// Vietnamese and English SOP / internal Wiki keywords route directly to Notes @Vy Q&A with prompt prefill (#9589).
+const SOP_WIKI_NORMALIZED_RE =
+  /\b(quy trinh|sop|noi quy|chinh sach|wiki|so tay|huong dan noi bo|policy|policies|procedure|procedures|handbook|playbook)\b/;
 
 interface TargetPatternRule {
-  readonly chip: HomeVyChip;
+  readonly chip: HomeVyChip | ((trimmedPrompt: string) => HomeVyChip);
   readonly apps: readonly TodayApp[];
   readonly isDomainSpecific?: true | undefined;
   readonly matches: (normalized: string, rawLowerNfc: string) => boolean;
@@ -148,6 +161,23 @@ interface TargetPatternRule {
 }
 
 const TARGET_PATTERNS: ReadonlyArray<TargetPatternRule> = [
+  {
+    chip: (trimmedPrompt) => {
+      const askQ = trimmedPrompt.slice(0, NOTE_KNOWLEDGE_QA_QUESTION_MAX);
+      return {
+        id: 'askNotes',
+        to: '/$slug/notes',
+        search: {
+          askVy: '1',
+          ...(askQ.length >= NOTE_KNOWLEDGE_QA_QUESTION_MIN ? { askQ } : {}),
+        },
+      };
+    },
+    apps: ['notes'],
+    isDomainSpecific: true,
+    matches: (normalized) => SOP_WIKI_NORMALIZED_RE.test(normalized),
+    eligible: ({ modules }) => modules.includes('notes'),
+  },
   {
     chip: { id: 'pendingApprovals', to: '/$slug/inbox' },
     apps: ['finance'],
@@ -227,6 +257,7 @@ export function matchHomeVyTargets(
 ): HomeVyChip[] {
   const { modules, role, canApproveFinance } = input;
   if (!role) return [];
+  const trimmedPrompt = prompt.trim();
   const rawLowerNfc = prompt.normalize('NFC').toLowerCase();
   const normalized = normalizePromptText(prompt);
   const base = buildHomeVyChips(input);
@@ -237,14 +268,18 @@ export function matchHomeVyTargets(
 
   for (const rule of TARGET_PATTERNS) {
     if (rule.matches(normalized, rawLowerNfc) && rule.eligible({ modules, role, canApproveFinance })) {
-      add(rule.chip);
+      const chip = typeof rule.chip === 'function' ? rule.chip(trimmedPrompt) : rule.chip;
+      if (chip.id === 'sharedNotes' && matched.some((c) => c.id === 'askNotes')) continue;
+      add(chip);
     }
   }
 
   const hasMeetingsChip = matched.some((c) => c.id === 'meetings' || c.id === 'askMeetings');
+  const hasNotesChip = matched.some((c) => c.id === 'sharedNotes' || c.id === 'askNotes');
   for (const chip of base) {
     if (matched.length >= HOME_VY_CHIPS_MAX) break;
     if (hasMeetingsChip && chip.id === 'meetings') continue;
+    if (hasNotesChip && chip.id === 'sharedNotes') continue;
     add(chip);
   }
   return matched.slice(0, HOME_VY_CHIPS_MAX);
@@ -273,8 +308,9 @@ export function countMatchingTodayForPrompt(
   const hasDomainSpecific = matchedRules.some((rule) => rule.isDomainSpecific === true);
   const matchingApps = new Set<TodayApp>();
   for (const rule of matchedRules) {
+    const chipId = typeof rule.chip === 'function' ? rule.chip('').id : rule.chip.id;
     // Avoid pulling unrelated `projects`/`notes` items into domain-specific prompts like "cuộc họp hôm nay".
-    if (rule.chip.id === 'planToday' && hasDomainSpecific && !PLAN_EXPLICIT_RE.test(normalized)) continue;
+    if (chipId === 'planToday' && hasDomainSpecific && !PLAN_EXPLICIT_RE.test(normalized)) continue;
     for (const app of rule.apps) matchingApps.add(app);
   }
   if (matchingApps.size === 0) return todayCount(todayItems);

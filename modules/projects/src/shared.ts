@@ -8,13 +8,20 @@ import {
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
   type ProjectBudgetSummary,
+  type ProjectCostAlertTier,
   type ProjectHealthStatus,
+  type ProjectMarginSummary,
   type ProjectSeat,
   type ProjectSeatHolder,
   type ProjectStatus,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
-import { Decimal, computeProjectBudgetSummaryFromTotals, money } from '@ludy/l10n-vn';
+import {
+  Decimal,
+  computeProjectBudgetSummaryFromTotals,
+  computeProjectMarginSummaryFromTotals,
+  money,
+} from '@ludy/l10n-vn';
 import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 
 export const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -50,10 +57,15 @@ export interface ProjectRow {
   budget_amount: string | null;
   budget_currency: ProjectBudgetCurrency;
   budget_hours: string | null;
+  default_hourly_cost_rate: string | null;
+  cost_alert_tier: ProjectCostAlertTier;
+  margin_negative_alerted: boolean;
   client_party_id: string | null;
   start_on: string | null;
   target_on: string | null;
   health_status: ProjectHealthStatus | null;
+  hr_okr_objective_id: string | null;
+  hr_okr_key_result_id: string | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -92,6 +104,39 @@ export function normalizeBudgetHoursInput(value: string | null | undefined): str
 export function formatBudgetDecimalOutput(value: string | null): string | null {
   if (value === null) return null;
   return money(value).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export function normalizeCostRateInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_INVALID_COST_RATE', 422, 'Đơn giá vốn theo giờ không hợp lệ');
+  }
+  if (parsed.isNegative()) {
+    throw new DomainError('PROJECT_INVALID_COST_RATE', 422, 'Đơn giá vốn theo giờ không được âm');
+  }
+  return parsed.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function normalizeExpenseAmountInput(value: string): string {
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_EXPENSE_INVALID_AMOUNT', 422, 'Số tiền chi phí không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.lessThanOrEqualTo(0)) {
+    throw new DomainError('PROJECT_EXPENSE_INVALID_AMOUNT', 422, 'Số tiền chi phí phải lớn hơn 0');
+  }
+  return parsed.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function formatCostDecimalOutput(value: string | null): string | null {
+  if (value === null) return null;
+  return money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
 }
 
 export function assertValidProjectDateRange(startOn: string | null, targetOn: string | null): void {
@@ -251,6 +296,332 @@ export async function loadProjectBudgetSummariesBatch(
   return result;
 }
 
+interface RawMarginTimeAggRow {
+  project_id: string;
+  labor_minutes_total: number;
+  labor_cost_amount: string;
+  has_explicit_cost_rate: boolean;
+  trailing_labor_cost_amount: string;
+  earliest_trailing_ts: Date | string | null;
+}
+
+interface RawMarginExpenseAggRow {
+  project_id: string;
+  expense_count: number;
+  expense_total_amount: string;
+  billable_expense_amount: string;
+  unbilled_expense_amount: string;
+  trailing_expense_amount: string;
+  earliest_trailing_ts: Date | string | null;
+}
+
+function computeActiveWeeksFromEarliest(nowDate: Date, a: Date | string | null | undefined, b: Date | string | null | undefined): number {
+  let minMs: number | null = null;
+  for (const val of [a, b]) {
+    if (!val) continue;
+    const ms = val instanceof Date ? val.getTime() : Date.parse(val);
+    if (Number.isFinite(ms) && (minMs === null || ms < minMs)) minMs = ms;
+  }
+  if (minMs === null) return 4;
+  const spanDays = Math.max(1 / 24, (nowDate.getTime() - minMs) / (24 * 60 * 60 * 1000));
+  return Math.min(4, Math.max(1, Math.ceil(spanDays / 7)));
+}
+
+export async function loadProjectMarginSummariesBatch(
+  trx: Trx,
+  orgId: string,
+  projects: readonly Pick<
+    ProjectRow,
+    'id' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate'
+  >[],
+): Promise<Map<string, ProjectMarginSummary>> {
+  const result = new Map<string, ProjectMarginSummary>();
+  if (projects.length === 0) return result;
+
+  const projectIds = projects.map((p) => p.id);
+  const [{ rows: clockRows }, { rows: timeRows }, { rows: expenseRows }] = await Promise.all([
+    sql<{ now_ts: Date | string }>`SELECT pg_catalog.now() AS now_ts`.execute(trx),
+    sql<RawMarginTimeAggRow>`
+      SELECT
+        te.project_id,
+        COALESCE(pg_catalog.sum(te.duration_minutes), 0)::int AS labor_minutes_total,
+        COALESCE(pg_catalog.bool_or(te.cost_rate IS NOT NULL), false) AS has_explicit_cost_rate,
+        COALESCE(
+          pg_catalog.sum(
+            pg_catalog.round(
+              (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+              4
+            )
+          ),
+          0
+        )::text AS labor_cost_amount,
+        COALESCE(
+          pg_catalog.sum(
+            CASE
+              WHEN te.started_at >= pg_catalog.now() - interval '28 days'
+               AND te.started_at <= pg_catalog.now()
+              THEN pg_catalog.round(
+                (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+                4
+              )
+              ELSE 0
+            END
+          ),
+          0
+        )::text AS trailing_labor_cost_amount,
+        pg_catalog.min(
+          CASE
+            WHEN te.started_at >= pg_catalog.now() - interval '28 days'
+             AND te.started_at <= pg_catalog.now()
+             AND COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0) > 0
+            THEN te.started_at
+            ELSE NULL
+          END
+        ) AS earliest_trailing_ts
+      FROM ludy_projects.time_entry te
+      JOIN ludy_projects.project p
+        ON p.org_id = te.org_id
+       AND p.id = te.project_id
+      WHERE te.org_id = ${orgId}::uuid
+        AND te.project_id = ANY(${projectIds}::uuid[])
+        AND te.ended_at IS NOT NULL
+        AND te.duration_minutes IS NOT NULL
+        AND te.duration_minutes > 0
+        AND (
+          te.task_id IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_kernel.task t
+            WHERE t.org_id = te.org_id
+              AND t.id = te.task_id
+          )
+        )
+      GROUP BY te.project_id`.execute(trx),
+    sql<RawMarginExpenseAggRow>`
+      SELECT
+        pe.project_id,
+        pg_catalog.count(*)::int AS expense_count,
+        COALESCE(pg_catalog.sum(pe.amount), 0)::text AS expense_total_amount,
+        COALESCE(pg_catalog.sum(CASE WHEN pe.billable THEN pe.amount ELSE 0 END), 0)::text AS billable_expense_amount,
+        COALESCE(pg_catalog.sum(CASE WHEN pe.billable AND pe.billed_at IS NULL THEN pe.amount ELSE 0 END), 0)::text AS unbilled_expense_amount,
+        COALESCE(
+          pg_catalog.sum(
+            CASE
+              WHEN pe.incurred_on >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 27
+               AND pe.incurred_on <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              THEN pe.amount
+              ELSE 0
+            END
+          ),
+          0
+        )::text AS trailing_expense_amount,
+        pg_catalog.min(
+          CASE
+            WHEN pe.incurred_on >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 27
+             AND pe.incurred_on <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+            THEN pe.incurred_on::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
+            ELSE NULL
+          END
+        ) AS earliest_trailing_ts
+      FROM ludy_projects.project_expense pe
+      JOIN ludy_projects.project p
+        ON p.org_id = pe.org_id
+       AND p.id = pe.project_id
+       AND pe.currency = p.budget_currency
+      WHERE pe.org_id = ${orgId}::uuid
+        AND pe.project_id = ANY(${projectIds}::uuid[])
+      GROUP BY pe.project_id`.execute(trx),
+  ]);
+
+  const nowDate = clockRows[0]?.now_ts ? new Date(clockRows[0].now_ts) : new Date();
+  const timeByProject = new Map(timeRows.map((r) => [r.project_id, r]));
+  const expenseByProject = new Map(expenseRows.map((r) => [r.project_id, r]));
+
+  for (const project of projects) {
+    const tAgg = timeByProject.get(project.id);
+    const eAgg = expenseByProject.get(project.id);
+    const trailingCost = money(tAgg?.trailing_labor_cost_amount ?? '0')
+      .plus(money(eAgg?.trailing_expense_amount ?? '0'))
+      .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+      .toFixed(4);
+    const activeWeeks = computeActiveWeeksFromEarliest(
+      nowDate,
+      tAgg?.earliest_trailing_ts,
+      eAgg?.earliest_trailing_ts,
+    );
+
+    result.set(
+      project.id,
+      computeProjectMarginSummaryFromTotals(
+        {
+          budgetAmount: project.budget_amount,
+          budgetCurrency: project.budget_currency,
+          defaultHourlyCostRate: project.default_hourly_cost_rate,
+        },
+        {
+          laborMinutesTotal: Number(tAgg?.labor_minutes_total ?? 0),
+          laborCostAmount: tAgg?.labor_cost_amount ?? '0',
+          expenseTotalAmount: eAgg?.expense_total_amount ?? '0',
+          billableExpenseAmount: eAgg?.billable_expense_amount ?? '0',
+          unbilledExpenseAmount: eAgg?.unbilled_expense_amount ?? '0',
+          expenseCount: Number(eAgg?.expense_count ?? 0),
+          hasExplicitCostRate: Boolean(tAgg?.has_explicit_cost_rate),
+          trailing28dCostAmount: trailingCost,
+          activeWeeksInTrailingWindow: activeWeeks,
+        },
+      ),
+    );
+  }
+  return result;
+}
+
+export async function loadProjectMarginSummary(
+  trx: Trx,
+  orgId: string,
+  project: Pick<ProjectRow, 'id' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate'>,
+): Promise<ProjectMarginSummary> {
+  const map = await loadProjectMarginSummariesBatch(trx, orgId, [project]);
+  return map.get(project.id)!;
+}
+
+function costAlertTierRank(tier: ProjectCostAlertTier): number {
+  if (tier === 'over_100') return 2;
+  if (tier === 'warning_80') return 1;
+  return 0;
+}
+
+async function persistProjectCostAlertTransition(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  project: Pick<
+    ProjectRow,
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
+  >,
+): Promise<void> {
+  if (project.status === 'archived') {
+    return;
+  }
+
+  const budgetDec = project.budget_amount !== null ? money(project.budget_amount) : null;
+  const hasPositiveBudget = budgetDec !== null && budgetDec.greaterThan(0);
+
+  // Fast path: when no positive money budget is configured and no persisted alert state needs clearing, skip DB scans.
+  if (!hasPositiveBudget && project.cost_alert_tier === 'none' && !project.margin_negative_alerted) {
+    return;
+  }
+
+  let nextTier: ProjectCostAlertTier = 'none';
+  let nextNegative = false;
+  if (hasPositiveBudget && budgetDec !== null) {
+    // Aggregates directly on time_entry and project_expense (both tenant + project_visibility RLS, without
+    // joining LE-filtered kernel.task) so project-wide cost alert state stays accurate across all legal entities
+    // while never returning hidden amounts or rows to the caller.
+    const [{ rows: timeRows }, { rows: expenseRows }] = await Promise.all([
+      sql<{ labor_cost_amount: string; has_explicit_cost_rate: boolean }>`
+        SELECT
+          COALESCE(
+            pg_catalog.sum(
+              pg_catalog.round(
+                (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+                4
+              )
+            ),
+            0
+          )::text AS labor_cost_amount,
+          COALESCE(pg_catalog.bool_or(te.cost_rate IS NOT NULL), false) AS has_explicit_cost_rate
+        FROM ludy_projects.time_entry te
+        JOIN ludy_projects.project p
+          ON p.org_id = te.org_id
+         AND p.id = te.project_id
+        WHERE te.org_id = ${ctx.orgId}::uuid
+          AND te.project_id = ${project.id}::uuid
+          AND te.ended_at IS NOT NULL
+          AND te.duration_minutes IS NOT NULL
+          AND te.duration_minutes > 0`.execute(ctx.trx),
+      sql<{ expense_total_amount: string; expense_count: number }>`
+        SELECT
+          COALESCE(pg_catalog.sum(pe.amount), 0)::text AS expense_total_amount,
+          pg_catalog.count(*)::int AS expense_count
+        FROM ludy_projects.project_expense pe
+        WHERE pe.org_id = ${ctx.orgId}::uuid
+          AND pe.project_id = ${project.id}::uuid
+          AND pe.currency = ${project.budget_currency}`.execute(ctx.trx),
+    ]);
+
+    const tAgg = timeRows[0];
+    const eAgg = expenseRows[0];
+    const totalCostDec = money(tAgg?.labor_cost_amount ?? '0')
+      .plus(money(eAgg?.expense_total_amount ?? '0'))
+      .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const hasCostData =
+      project.default_hourly_cost_rate !== null ||
+      Boolean(tAgg?.has_explicit_cost_rate) ||
+      Number(eAgg?.expense_count ?? 0) > 0 ||
+      totalCostDec.greaterThan(0);
+
+    if (totalCostDec.greaterThanOrEqualTo(budgetDec)) {
+      nextTier = 'over_100';
+    } else if (totalCostDec.mul(100).greaterThanOrEqualTo(budgetDec.mul(80))) {
+      nextTier = 'warning_80';
+    } else {
+      nextTier = 'none';
+    }
+    nextNegative = hasCostData && totalCostDec.greaterThan(budgetDec);
+  }
+
+  const prevRank = costAlertTierRank(project.cost_alert_tier);
+  if (nextTier !== project.cost_alert_tier || nextNegative !== project.margin_negative_alerted) {
+    await ctx.trx
+      .updateTable('ludy_projects.project')
+      .set({
+        cost_alert_tier: nextTier,
+        margin_negative_alerted: nextNegative,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', project.id)
+      .execute();
+
+    const crossedThresholds: Array<'warning_80' | 'over_100' | 'margin_negative'> = [];
+    if (costAlertTierRank(nextTier) > prevRank) {
+      crossedThresholds.push(nextTier === 'over_100' ? 'over_100' : 'warning_80');
+    }
+    const marginNegativeCrossed = !project.margin_negative_alerted && nextNegative;
+    if (marginNegativeCrossed) {
+      crossedThresholds.push('margin_negative');
+    }
+    if (crossedThresholds.length > 0) {
+      await ctx.emit('projects.budget.threshold_crossed', {
+        projectId: project.id,
+        previousTier: project.cost_alert_tier,
+        costAlertTier: nextTier,
+        marginNegativeCrossed,
+        crossedThresholds,
+      });
+    }
+  }
+}
+
+export async function syncProjectCostAlertStateOnly(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  project: Pick<
+    ProjectRow,
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
+  >,
+): Promise<void> {
+  await persistProjectCostAlertTransition(ctx, project);
+}
+
+export async function syncProjectCostAlertState(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  project: Pick<
+    ProjectRow,
+    'id' | 'status' | 'budget_amount' | 'budget_currency' | 'default_hourly_cost_rate' | 'cost_alert_tier' | 'margin_negative_alerted'
+  >,
+): Promise<ProjectMarginSummary> {
+  await persistProjectCostAlertTransition(ctx, project);
+  return loadProjectMarginSummary(ctx.trx, ctx.orgId, project);
+}
+
 export interface MemberProfile {
   displayName: string | null;
   email: string | null;
@@ -282,7 +653,11 @@ export function canWriteProject(role: MemberRole | null, status: ProjectStatus):
   return role !== null && role !== 'viewer' && status !== 'archived';
 }
 
-export function assertCanManage(ctx: { role: MemberRole | null }, row: ProjectRow, userId: string): void {
+export function assertCanManage(
+  ctx: { role: MemberRole | null },
+  row: Pick<ProjectRow, 'owner_user_id'>,
+  userId: string,
+): void {
   if (!canManageProject(ctx.role, userId, row.owner_user_id)) {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới thực hiện được việc này');
   }
@@ -364,10 +739,15 @@ export async function loadProject(
       'budget_amount',
       'budget_currency',
       'budget_hours',
+      'default_hourly_cost_rate',
+      'cost_alert_tier',
+      'margin_negative_alerted',
       'client_party_id',
       'start_on',
       'target_on',
       'health_status',
+      'hr_okr_objective_id',
+      'hr_okr_key_result_id',
       'created_by',
       'created_at',
       'updated_at',
@@ -385,6 +765,7 @@ export async function loadProject(
     visibility: row.visibility as ProjectVisibility,
     billing_mode: row.billing_mode as ProjectBillingMode | null,
     budget_currency: row.budget_currency as ProjectBudgetCurrency,
+    cost_alert_tier: row.cost_alert_tier as ProjectCostAlertTier,
     health_status: row.health_status as ProjectHealthStatus | null,
   };
 }

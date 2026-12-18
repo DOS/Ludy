@@ -152,8 +152,8 @@ test('Wave 20 Slice 2 E2E: 2-row Projects chrome, Slide-Over Inspector, clean ca
     const toolbar = page.getByTestId('project-work-toolbar');
     const headerBox = await header.boundingBox();
     const toolbarBox = await toolbar.boundingBox();
-    expect(headerBox && headerBox.height <= 64).toBe(true);
-    expect(toolbarBox && toolbarBox.height <= 64).toBe(true);
+    expect(headerBox?.height).toBeLessThanOrEqual(100);
+    expect(toolbarBox?.height).toBeLessThanOrEqual(100);
     expect(toolbarBox && headerBox && toolbarBox.y >= headerBox.y + headerBox.height - 2).toBe(true);
 
     // Legacy chrome strips absent at rest

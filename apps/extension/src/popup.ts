@@ -7,7 +7,7 @@ import { activeAccount, createCaptureDraftStore, loadState, saveState, scopeAddr
 import { MEETINGS_CORE_PERMISSIONS, originsToRemove, permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
 import { MEETINGS_OPTIONAL_HOST_PERMISSIONS, MEETINGS_OPTIONAL_PERMISSIONS } from './manifest-policy.ts';
 import { cleanExtractedRoomTitle, detectActiveMeetingTab, extractLiveMeetingTitle, meetingPlatformLabel, type DetectedMeeting } from './meeting-detect.ts';
-import { AGENDA_SCOPE, agendaLine, agendaPrepUrl, type AgendaNext, type AgendaPrep, type AgendaPrepItem } from './agenda.ts';
+import { AGENDA_SCOPE, agendaLine, agendaPrepUrl, formatAgendaCountdown, type AgendaNext, type AgendaPrep, type AgendaPrepItem } from './agenda.ts';
 import {
   connectUrl,
   deviceName,
@@ -22,9 +22,13 @@ import {
 import { createClient, LudyError, type MeetingLinkTargets } from './api.ts';
 import {
   appendSessionLiveNote,
+  applyLiveNoteQuickTagPrefix,
   cleanQuickNoteText,
   clearSessionLiveNotes,
+  detectLiveNoteQuickTagId,
   formatElapsedStamp,
+  formatSessionLiveNotesForCopy,
+  LIVE_NOTE_QUICK_TAGS,
   LIVE_NOTE_TEXT_MAX,
   loadSessionLiveNotes,
   type LiveNoteSessionEntry,
@@ -81,19 +85,23 @@ import { CONNECTED_PAGE, isExtensionPageAddress, loadNotesExcluded, PENDING_KEY,
 import {
   applyRecentMeetingServerStatus,
   clearRecentMeetingsForOrg,
+  countRecentMeetings,
+  filterRecentMeetings,
   loadRecentMeetings,
   meetingWebUrl,
+  RECENT_MEETING_FILTER_IDS,
   recentMeetingsAccountKey,
   recentMeetingsToCheck,
   recordRecentMeeting,
   type RecentMeetingEntry,
+  type RecentMeetingFilterId,
 } from './recent-meetings.ts';
 
 const root = document.getElementById('root') as HTMLElement;
 const area = chrome.storage.local;
 const store = createIndexedDbChunkStore();
 
-type Child = Node | string | null | false;
+type Child = Node | string | null | false | undefined;
 type Props = Record<string, string | boolean | (() => unknown) | undefined>;
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -128,8 +136,15 @@ let summaryTemplateLoaded = false;
 let summaryTemplatePicked = false;
 const popupLang = (): 'vi' | 'en' => (T === ENGLISH ? 'en' : 'vi');
 let ticker: ReturnType<typeof setInterval> | undefined;
+let starting = false;
+let startOpSeq = 0;
 let stopping = false;
 let pauseBusy = false;
+
+function resetStartInFlight(): void {
+  starting = false;
+  startOpSeq += 1;
+}
 let activePanelTab: 'meetings' | 'notes' = 'meetings';
 let confirmDiscardId: string | null = null;
 let discardBusyId: string | null = null;
@@ -160,6 +175,7 @@ const verifiedLegacyInFlight = new Set<string>();
 const recentCheckedKeys = new Set<string>();
 const recentRefreshingAccounts = new Set<string>();
 let recentRefreshSeq = 0;
+let recentFilter: RecentMeetingFilterId = 'all';
 let liveNotesMeetingId: string | null = null;
 let liveNotesEntries: LiveNoteSessionEntry[] = [];
 let liveNoteDraftText = '';
@@ -167,6 +183,7 @@ let liveNoteDraftSeconds: number | null = null;
 let liveNoteStatus = '';
 let liveNoteStatusError = false;
 let liveNoteBusy = false;
+let liveNotesCopyOpSeq = 0;
 const captureDrafts = createCaptureDraftStore();
 
 function resetLiveNoteState(): void {
@@ -177,12 +194,14 @@ function resetLiveNoteState(): void {
   liveNoteStatus = '';
   liveNoteStatusError = false;
   liveNoteBusy = false;
+  liveNotesCopyOpSeq += 1;
 }
 
 function resetRecentRefreshState(): void {
   recentCheckedKeys.clear();
   recentRefreshingAccounts.clear();
   recentRefreshSeq += 1;
+  recentFilter = 'all';
 }
 
 function resetLinkTargetsState(clearDraft = false): void {
@@ -321,12 +340,14 @@ function recordingBanner(
   const elapsedSecondsNow = (): number => Math.min(86_400, Math.max(0, Math.floor(elapsedMsNow() / 1000)));
   const clock = h('span', { class: isPaused ? 'rec rec-paused' : 'rec' });
   let bookmarkBtn: HTMLButtonElement | null = null;
+  let syncComposerTimestamp: (() => void) | null = null;
   const updateClock = () => {
     const elapsedMs = elapsedMsNow();
     clock.textContent = `${isPaused ? 'PAUSE' : 'REC'} ${formatClock(elapsedMs)}`;
     if (bookmarkBtn) {
       bookmarkBtn.textContent = T.recBookmark.replace('{time}', formatElapsedStamp(Math.floor(Math.max(0, elapsedMs) / 1000)));
     }
+    syncComposerTimestamp?.();
   };
 
   const liveNotesNodes: Node[] = [];
@@ -338,7 +359,11 @@ function recordingBanner(
       liveNoteDraftSeconds = null;
       liveNoteStatus = '';
       liveNoteStatusError = false;
+      liveNotesCopyOpSeq += 1;
     }
+
+    const lang = popupLang();
+    const initialDisabled = liveNoteBusy || stopping || pauseBusy;
 
     const statusEl = h(
       'p',
@@ -351,6 +376,33 @@ function recordingBanner(
       },
       liveNoteStatus,
     );
+    const notesCountEl = h('span', { id: 'rec-notes-count', class: 'rec-notes-count' });
+    const copyNotesBtn = h(
+      'button',
+      {
+        id: 'rec-notes-copy',
+        type: 'button',
+        class: 'btn-ghost btn-xs',
+        'aria-label': T.recNotesCopyLabel,
+      },
+      T.recNotesCopy,
+    ) as HTMLButtonElement;
+    const notesHeaderEl = h(
+      'div',
+      {
+        id: 'rec-notes-header',
+        class: 'rec-notes-header',
+        hidden: liveNotesEntries.length === 0,
+      },
+      notesCountEl,
+      copyNotesBtn,
+    );
+    const syncNotesHeader = (entries: readonly LiveNoteSessionEntry[]) => {
+      notesHeaderEl.hidden = entries.length === 0;
+      notesCountEl.textContent = T.recNotesCount.replace('{count}', String(entries.length));
+    };
+    syncNotesHeader(liveNotesEntries);
+
     const listEl = h('ul', {
       id: 'rec-notes-list',
       class: 'rec-notes-list',
@@ -359,13 +411,34 @@ function recordingBanner(
     });
     renderLiveNoteList(listEl, liveNotesEntries);
 
+    const timestampEl = h('span', {
+      id: 'rec-note-timestamp',
+      class: 'rec-note-timestamp',
+      'data-frozen': liveNoteDraftSeconds !== null ? 'true' : 'false',
+    });
+    const tagButtons = LIVE_NOTE_QUICK_TAGS.map((tag) => {
+      const btn = h(
+        'button',
+        {
+          id: tag.elementId,
+          type: 'button',
+          class: 'rec-tag-chip',
+          'aria-pressed': 'false',
+          disabled: initialDisabled,
+        },
+        tag.labels[lang],
+      ) as HTMLButtonElement;
+      return { tag, el: btn };
+    });
+
     const noteInput = h('input', {
       id: 'rec-note-input',
       type: 'text',
       maxlength: String(LIVE_NOTE_TEXT_MAX),
       value: liveNoteDraftText,
-      disabled: liveNoteBusy || stopping,
+      disabled: initialDisabled,
       'aria-label': T.recQuickNoteLabel,
+      'aria-describedby': 'rec-note-timestamp',
       placeholder: T.recQuickNotePlaceholder,
     }) as HTMLInputElement;
     const saveBtn = h(
@@ -374,7 +447,7 @@ function recordingBanner(
         id: 'rec-note-save',
         type: 'button',
         class: 'btn-secondary btn-sm',
-        disabled: liveNoteBusy || stopping,
+        disabled: initialDisabled,
       },
       T.recQuickNoteSave,
     ) as HTMLButtonElement;
@@ -384,16 +457,40 @@ function recordingBanner(
         id: 'rec-bookmark',
         type: 'button',
         class: 'btn-secondary btn-sm btn-block',
-        disabled: liveNoteBusy || stopping,
+        disabled: initialDisabled,
       },
       T.recBookmark.replace('{time}', formatElapsedStamp(elapsedSecondsNow())),
     ) as HTMLButtonElement;
+
+    const syncTimestampBadge = () => {
+      const isFrozen = liveNoteDraftSeconds !== null;
+      const anchorSeconds = liveNoteDraftSeconds ?? elapsedSecondsNow();
+      const stamp = formatElapsedStamp(anchorSeconds);
+      timestampEl.textContent = stamp;
+      timestampEl.setAttribute('data-frozen', isFrozen ? 'true' : 'false');
+      timestampEl.setAttribute(
+        'title',
+        (isFrozen ? T.recNoteTimestampFrozenTitle : T.recNoteTimestampTitle).replace('{time}', stamp),
+      );
+    };
+    syncComposerTimestamp = syncTimestampBadge;
+
+    const syncNoteComposerUi = () => {
+      syncTimestampBadge();
+      const activeTagId = detectLiveNoteQuickTagId(noteInput.value, lang);
+      for (const { tag, el } of tagButtons) {
+        el.setAttribute('aria-pressed', activeTagId === tag.id ? 'true' : 'false');
+      }
+    };
 
     const syncControlsDisabled = (busy: boolean) => {
       const disabled = busy || stopping || pauseBusy;
       if (bookmarkBtn) bookmarkBtn.disabled = disabled;
       noteInput.disabled = disabled;
       saveBtn.disabled = disabled;
+      for (const { el } of tagButtons) {
+        el.disabled = disabled;
+      }
     };
 
     const setStatus = (msg: string, isError: boolean) => {
@@ -404,8 +501,24 @@ function recordingBanner(
       statusEl.hidden = !msg;
     };
 
+    const copySessionNotes = async () => {
+      const payload = formatSessionLiveNotesForCopy(liveNotesEntries, T.recBookmarkLabel);
+      if (!payload) return;
+      const opSeq = ++liveNotesCopyOpSeq;
+      const targetMeetingId = recording.meetingId;
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(payload);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+      if (opSeq !== liveNotesCopyOpSeq || liveNotesMeetingId !== targetMeetingId || !statusEl.isConnected) return;
+      setStatus(copied ? T.recNotesCopied : T.recNotesCopyFailed, !copied);
+    };
+
     const submitAppend = async (isBookmark: boolean) => {
-      if (liveNoteBusy || stopping) return;
+      if (liveNoteBusy || stopping || pauseBusy) return;
       const cleanText = isBookmark ? '' : cleanQuickNoteText(noteInput.value);
       if (!isBookmark && !cleanText) return;
       const elapsedSeconds = isBookmark ? elapsedSecondsNow() : (liveNoteDraftSeconds ?? elapsedSecondsNow());
@@ -433,10 +546,12 @@ function recordingBanner(
         }
         liveNotesEntries = nextEntries;
         renderLiveNoteList(listEl, liveNotesEntries);
+        syncNotesHeader(liveNotesEntries);
         if (!isBookmark) {
           liveNoteDraftText = '';
           liveNoteDraftSeconds = null;
           noteInput.value = '';
+          syncNoteComposerUi();
         }
         setStatus((isBookmark ? T.recBookmarkSaved : T.recNoteSaved).replace('{time}', stamp), false);
       } catch (error) {
@@ -447,12 +562,28 @@ function recordingBanner(
         liveNoteBusy = false;
         if (noteInput.isConnected) {
           syncControlsDisabled(false);
+          syncNoteComposerUi();
           if (!isBookmark) noteInput.focus();
         } else if (liveNotesMeetingId === recording.meetingId) {
           void render();
         }
       }
     };
+
+    for (const { tag, el } of tagButtons) {
+      el.addEventListener('click', () => {
+        if (liveNoteBusy || stopping || pauseBusy) return;
+        if (liveNoteDraftSeconds === null) {
+          liveNoteDraftSeconds = elapsedSecondsNow();
+        }
+        noteInput.value = applyLiveNoteQuickTagPrefix(noteInput.value, tag.id, lang);
+        liveNoteDraftText = noteInput.value;
+        syncNoteComposerUi();
+        noteInput.focus();
+        const end = noteInput.value.length;
+        noteInput.setSelectionRange?.(end, end);
+      });
+    }
 
     noteInput.addEventListener('input', () => {
       liveNoteDraftText = noteInput.value;
@@ -461,6 +592,7 @@ function recordingBanner(
       } else if (noteInput.value.trim().length === 0) {
         liveNoteDraftSeconds = null;
       }
+      syncNoteComposerUi();
     });
     noteInput.addEventListener('keydown', (ev: KeyboardEvent) => {
       if (ev.key === 'Enter') {
@@ -470,14 +602,28 @@ function recordingBanner(
     });
     saveBtn.addEventListener('click', () => void submitAppend(false));
     bookmarkBtn.addEventListener('click', () => void submitAppend(true));
+    copyNotesBtn.addEventListener('click', () => void copySessionNotes());
+
+    syncNoteComposerUi();
 
     liveNotesNodes.push(
       h(
         'div',
         { class: 'rec-notes', id: 'rec-notes' },
         bookmarkBtn,
+        h(
+          'div',
+          { class: 'rec-note-tools' },
+          h(
+            'div',
+            { class: 'rec-tag-chips', role: 'group', 'aria-label': T.recQuickTagGroupLabel },
+            ...tagButtons.map(({ el }) => el),
+          ),
+          timestampEl,
+        ),
         h('div', { class: 'rec-note-row' }, noteInput, saveBtn),
         statusEl,
+        notesHeaderEl,
         listEl,
       ),
     );
@@ -507,6 +653,7 @@ function recordingBanner(
         h('span', { class: 'rec-title' }, label),
       ),
       ...(scopeMatch === 'same' && recording.micMissing ? [h('p', { class: 'error' }, T.micMissing)] : []),
+      ...(scopeMatch === 'same' && recording.videoMissing ? [h('p', { class: 'error', id: 'rec-video-missing' }, T.videoMissing)] : []),
       ...liveNotesNodes,
       h(
         'div',
@@ -571,6 +718,7 @@ async function syncSessionLiveNotes(
     liveNoteDraftSeconds = null;
     liveNoteStatus = '';
     liveNoteStatusError = false;
+    liveNotesCopyOpSeq += 1;
   }
   liveNotesEntries = loaded;
 }
@@ -669,6 +817,7 @@ async function render(): Promise<void> {
     if (!pass.isCurrent()) return null;
     const { changed } = captureDrafts.syncState(state);
     if (changed) {
+      resetStartInFlight();
       confirmDiscardId = null;
       discardBusyId = null;
       resetRecentRefreshState();
@@ -681,11 +830,18 @@ async function render(): Promise<void> {
     const initRec = rawRecording[RECORDING_KEY] as RecordingState | undefined;
     await syncSessionLiveNotes(initRec, initRec ? recordingScopeMatch(initRec, state, null) : 'other');
     if (!pass.isCurrent()) return null;
+    let bannerPlaced = false;
+    const takeNoticeBanner = (): Node | null => {
+      if (bannerPlaced || !notice) return null;
+      bannerPlaced = true;
+      return noticeBanner();
+    };
     const view = h('div', { class: 'shell' });
     const account = activeAccount(state);
     if (!account) {
       const recovery = buildRecoveryBanners(rawRecording, rawLost, state, null, pass.onMount);
-      view.append(...recovery.nodes, ...signInView(state));
+      const banner = takeNoticeBanner();
+      view.append(...recovery.nodes, ...(banner ? [banner] : []), ...signInView(state));
     } else {
       const preliminary = buildRecoveryBanners(rawRecording, rawLost, state, null, pass.onMount);
       if (preliminary.nodes.length > 0 && pass.isCurrent()) {
@@ -699,14 +855,20 @@ async function render(): Promise<void> {
         root.replaceChildren(shell);
         for (const run of pass.onMount.splice(0)) run();
       }
-      view.append(...(await signedInView(state, pass.onMount, tabs[0], Boolean(initRec))));
+      view.append(...(await signedInView(state, pass.onMount, tabs[0], Boolean(initRec), takeNoticeBanner)));
     }
     if (!pass.isCurrent()) return null;
     return () => {
       clearTicker();
-      const banner = noticeBanner();
-      if (banner) view.append(banner);
+      const leftoverBanner = takeNoticeBanner();
+      if (leftoverBanner) view.append(leftoverBanner);
       root.replaceChildren(view);
+      if (notice) {
+        const bannerEl = document.getElementById('popup-notice') as
+          | (HTMLElement & { scrollIntoView?: (options?: ScrollIntoViewOptions) => void })
+          | null;
+        bannerEl?.scrollIntoView?.({ block: 'nearest' });
+      }
     };
   });
 }
@@ -804,6 +966,7 @@ async function signedInView(
   onMount: Array<() => void>,
   currentTab?: chrome.tabs.Tab | undefined,
   hasInitRecording = false,
+  takeNoticeBanner: () => Node | null = () => null,
 ): Promise<Node[]> {
   const account = activeAccount(state);
   if (!account) return [];
@@ -833,6 +996,7 @@ async function signedInView(
         const next = { ...current, activeOrg: picker.value };
         if (next.activeOrg !== current.activeOrg) {
           notice = '';
+          resetStartInFlight();
           resetRecentRefreshState();
           resetLinkTargetsState(true);
           resetDiscardState();
@@ -865,6 +1029,7 @@ async function signedInView(
           onclick: () =>
             void (async () => {
               const current = await loadState(area);
+              resetStartInFlight();
               resetRecentRefreshState();
               resetLinkTargetsState(true);
               captureDrafts.clearScope(current.apiAddress, account.orgId);
@@ -934,6 +1099,7 @@ async function signedInView(
   } catch (error) {
     // A token the server no longer accepts is dropped here, so the member signs in again; rebuild from the signed-out state immediately so stale tokenId cannot leak banners (#4725).
     if (error instanceof LudyError && error.status === 401) {
+      resetStartInFlight();
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       captureDrafts.clearScope(state.apiAddress, account.orgId);
@@ -957,9 +1123,10 @@ async function signedInView(
       }
       await saveState(area, next);
       if (!STOP_NOTICES.has(notice)) notice = T.loadFailed;
-      if (activeAccount(next)) return await signedInView(next, onMount, currentTab, hasInitRecording);
+      if (activeAccount(next)) return await signedInView(next, onMount, currentTab, hasInitRecording, takeNoticeBanner);
       const recovery = await renderRecoveryBanners(next, null, onMount);
-      return [...recovery.nodes, ...signInView(next)];
+      const banner = takeNoticeBanner();
+      return [...recovery.nodes, ...(banner ? [banner] : []), ...signInView(next)];
     }
     meTransientError = true;
     if (!STOP_NOTICES.has(notice) && notice !== T.signingIn) notice = T.loadFailedTransient;
@@ -970,6 +1137,8 @@ async function signedInView(
   ]);
   out.push(...recovery.nodes);
   if (!me) {
+    const banner = takeNoticeBanner();
+    if (banner) out.push(banner);
     if (meTransientError) {
       const retryBtn = h(
         'button',
@@ -1008,6 +1177,10 @@ async function signedInView(
     }
     return out;
   }
+  if (recovery.hasRecording) {
+    const banner = takeNoticeBanner();
+    if (banner) out.push(banner);
+  }
   const features = visibleFeatures(me);
   let showNotesAsk = false;
   if (!me.scopes.includes(NOTES_SCOPE) && !(await loadNotesExcluded(chrome.storage.session)).has(account.orgId)) {
@@ -1026,6 +1199,12 @@ async function signedInView(
     const installed = await serverModules.promise;
     showNotesAsk = Boolean(installed?.includes(NOTES_SCOPE));
   }
+  const hasMeetings = features.some((f) => f.id === 'meetings');
+  const hasNotes = features.some((f) => f.id === 'notes');
+  if (!recovery.hasRecording && !hasMeetings && !hasNotes) {
+    const banner = takeNoticeBanner();
+    if (banner) out.push(banner);
+  }
   if (features.length === 0 && !showNotesAsk) out.push(h('div', { class: 'card' }, h('p', { class: 'note' }, T.noFeatures)));
   if (showNotesAsk) {
     out.push(
@@ -1038,8 +1217,8 @@ async function signedInView(
     );
   }
 
-  const hasMeetings = features.some((f) => f.id === 'meetings');
-  const hasNotes = features.some((f) => f.id === 'notes');
+  const useMeetingsBanner = hasMeetings && !recovery.hasRecording && (!hasNotes || activePanelTab === 'meetings');
+  const useNotesBanner = hasNotes && !recovery.hasRecording && (!hasMeetings || activePanelTab === 'notes');
   const meetingsNodes = hasMeetings
     ? await meetingsView(
         state,
@@ -1049,9 +1228,12 @@ async function signedInView(
         onMount,
         hasNotes && !recovery.hasRecording,
         { ...(currentTab ? { currentTab } : {}), detectedTab, extractedRoomTitle },
+        useMeetingsBanner ? takeNoticeBanner : undefined,
       )
     : [];
-  const notesNodes = hasNotes ? await notesView(state, account.orgId, account.token, meetingsNodes.length > 0) : [];
+  const notesNodes = hasNotes
+    ? await notesView(state, account.orgId, account.token, meetingsNodes.length > 0, useNotesBanner ? takeNoticeBanner : undefined)
+    : [];
 
   if (meetingsNodes.length > 0 && notesNodes.length > 0) {
     const meetingsPanel = h('div', { class: 'stack-sm', id: 'panel-meetings', role: 'tabpanel', 'aria-labelledby': 'tab-meetings', hidden: activePanelTab !== 'meetings' }, ...meetingsNodes);
@@ -1076,6 +1258,10 @@ async function signedInView(
     }, T.notesTab);
 
     const selectTab = (nextTab: 'meetings' | 'notes', focusTab = false) => {
+      if (nextTab !== activePanelTab && notice && notice !== T.uploading && notice !== T.signingIn) {
+        notice = '';
+        document.getElementById('popup-notice')?.remove();
+      }
       activePanelTab = nextTab;
       const isMeetings = nextTab === 'meetings';
       tabMeetings.className = isMeetings ? 'active-tab' : '';
@@ -1119,7 +1305,13 @@ async function signedInView(
   return out;
 }
 
-async function notesView(state: State, orgId: string, token: string, hideHeading = false): Promise<Node[]> {
+async function notesView(
+  state: State,
+  orgId: string,
+  token: string,
+  hideHeading = false,
+  takeNoticeBanner: () => Node | null = () => null,
+): Promise<Node[]> {
   const clipperGranted = await chrome.permissions.contains({ permissions: [...WEB_CLIPPER_PERMISSIONS] }).catch(() => false);
   const clipperOn = clipperGranted && state.enabled.clipper === true;
   const scopeState = captureDrafts.get(state.apiAddress, orgId);
@@ -1272,6 +1464,7 @@ async function notesView(state: State, orgId: string, token: string, hideHeading
       h('div', {}, h('label', { class: 'block', for: 'capture-title' }, isNote ? T.captureTitleNote : T.captureTitleTodo), titleInput),
       ...bodyFields,
       sourceChip,
+      takeNoticeBanner(),
       h('button', {
         class: 'primary btn-block',
         id: 'capture-save',
@@ -1435,6 +1628,7 @@ async function meetingsView(
   onMount: Array<() => void>,
   hideHeading = false,
   liveCall: LiveCallProbe = { detectedTab: null, extractedRoomTitle: null },
+  takeNoticeBanner: () => Node | null = () => null,
 ): Promise<Node[]> {
   if (hasActiveRecording) return [];
   const out: Node[] = [h('h2', { class: hideHeading ? 'sr-only' : undefined }, T.meetings)];
@@ -1455,6 +1649,7 @@ async function meetingsView(
         { class: 'card' },
         h('p', { class: 'note' }, T.meetingsNote),
         meetingsPermDetails,
+        takeNoticeBanner(),
         h('button', { class: 'primary btn-block btn-lg', onclick: () => void turnOn() }, T.meetingsOn),
       ),
     );
@@ -1554,14 +1749,15 @@ async function meetingsView(
   const startBtn = h('button', {
     class: 'primary btn-block btn-lg',
     id: 'start',
-    disabled: initialBlocker !== null,
+    disabled: starting || initialBlocker !== null,
+    'aria-busy': starting ? 'true' : undefined,
     'aria-describedby': initialBlocker !== null ? 'start-hint' : undefined,
     onclick: () => void startRecording(),
-  }, T.start);
+  }, starting ? T.starting : T.start);
   const syncStartDisabled = () => {
     const blocker = consentBlocker(draft);
     const blocked = blocker !== null;
-    (startBtn as HTMLButtonElement).disabled = blocked;
+    (startBtn as HTMLButtonElement).disabled = starting || blocked;
     if (blocked) {
       startBtn.setAttribute('aria-describedby', 'start-hint');
       startHint.textContent = T.blockers[blocker];
@@ -1758,6 +1954,7 @@ async function meetingsView(
         h('p', { class: 'note note-compact' }, T.liveNotesHint),
       ),
       startHint,
+      takeNoticeBanner(),
       startBtn,
       h('button', { class: 'btn-outline btn-block btn-sm', onclick: () => void turnOff() }, T.meetingsOff),
     ),
@@ -1858,13 +2055,121 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   });
   if (!accountKey) return [];
   const items = await loadRecentMeetings(area, accountKey).catch(() => [] as RecentMeetingEntry[]);
-  if (items.length === 0) return [];
+  if (items.length === 0) {
+    recentFilter = 'all';
+    return [];
+  }
+  if (items.length < 2) {
+    recentFilter = 'all';
+  }
 
   onMount.push(() => {
     void refreshRecentMeetings(state, me, token, items, false);
     setRecentRefreshButtonState(recentRefreshingAccounts.has(accountKey));
   });
   const refreshing = recentRefreshingAccounts.has(accountKey);
+
+  const buildRecentItem = (item: RecentMeetingEntry): HTMLElement => {
+    const openUrl = meetingWebUrl(state.appAddress, account.orgSlug, item.meetingId);
+    const timeText = formatRecentRecordedAt(item.recordedAtMs);
+    const durationText = item.lengthSeconds > 0 ? formatClock(item.lengthSeconds * 1000) : '';
+    const metaParts = [durationText, timeText].filter(Boolean).join(' · ');
+    return h(
+      'li',
+      { class: 'recent-item', 'data-meeting-id': item.meetingId },
+      h(
+        'div',
+        { class: 'recent-main' },
+        h('span', { class: 'recent-title', title: item.title }, item.title),
+        h(
+          'div',
+          { class: 'recent-meta' },
+          h('span', { class: `recent-pill recent-pill--${item.status}` }, T.recentStatus[item.status]),
+          metaParts ? h('span', {}, metaParts) : null,
+        ),
+      ),
+      openUrl
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn-secondary btn-sm recent-open',
+              'aria-label': `${T.recentOpen}: ${item.title}`,
+              onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
+            },
+            T.recentOpen,
+          )
+        : null,
+    );
+  };
+
+  const showFilters = items.length >= 2;
+  const counts = countRecentMeetings(items);
+  const initialVisible = filterRecentMeetings(items, recentFilter);
+
+  const listEl = h(
+    'ul',
+    { class: 'recent-list', id: 'recent-list', hidden: initialVisible.length === 0 },
+    ...initialVisible.map(buildRecentItem),
+  );
+  const emptyEl = h(
+    'p',
+    {
+      class: 'note recent-empty',
+      id: 'recent-empty',
+      role: 'status',
+      hidden: initialVisible.length > 0,
+    },
+    initialVisible.length === 0 ? T.recentFilterEmpty[recentFilter] : '',
+  );
+
+  const filterButtons = new Map<RecentMeetingFilterId, HTMLButtonElement>();
+  const applyFilter = (nextFilter: RecentMeetingFilterId) => {
+    recentFilter = nextFilter;
+    const visible = filterRecentMeetings(items, recentFilter);
+    listEl.replaceChildren(...visible.map(buildRecentItem));
+    listEl.hidden = visible.length === 0;
+    emptyEl.textContent = visible.length === 0 ? T.recentFilterEmpty[recentFilter] : '';
+    emptyEl.hidden = visible.length > 0;
+    for (const [id, btn] of filterButtons) {
+      const active = id === recentFilter;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.className = active ? 'recent-filter-pill is-active' : 'recent-filter-pill';
+    }
+  };
+
+  const filtersBar = showFilters
+    ? h(
+        'div',
+        {
+          class: 'recent-filters',
+          id: 'recent-filters',
+          role: 'group',
+          'aria-label': T.recentFiltersLabel,
+        },
+        ...RECENT_MEETING_FILTER_IDS.map((filterId) => {
+          const active = recentFilter === filterId;
+          const count = counts[filterId];
+          const label = T.recentFilters[filterId];
+          const btn = h(
+            'button',
+            {
+              type: 'button',
+              id: `recent-filter-${filterId}`,
+              class: active ? 'recent-filter-pill is-active' : 'recent-filter-pill',
+              'aria-pressed': active ? 'true' : 'false',
+              'aria-label': `${label} (${count})`,
+              'data-filter': filterId,
+              onclick: () => applyFilter(filterId),
+            },
+            h('span', { class: 'recent-filter-label' }, label),
+            h('span', { class: 'recent-filter-count', 'aria-hidden': 'true' }, String(count)),
+          ) as HTMLButtonElement;
+          filterButtons.set(filterId, btn);
+          return btn;
+        }),
+      )
+    : null;
 
   const recentToggle = h('button', {
     type: 'button',
@@ -1875,47 +2180,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   const recentBody = h(
     'div',
     { class: 'disclosure-grid', id: 'recent-meetings-body' },
-    h(
-      'div',
-      { class: 'disclosure-inner' },
-      h(
-        'ul',
-        { class: 'recent-list' },
-        ...items.map((item) => {
-          const openUrl = meetingWebUrl(state.appAddress, account.orgSlug, item.meetingId);
-          const timeText = formatRecentRecordedAt(item.recordedAtMs);
-          const durationText = item.lengthSeconds > 0 ? formatClock(item.lengthSeconds * 1000) : '';
-          const metaParts = [durationText, timeText].filter(Boolean).join(' · ');
-          return h(
-            'li',
-            { class: 'recent-item', 'data-meeting-id': item.meetingId },
-            h(
-              'div',
-              { class: 'recent-main' },
-              h('span', { class: 'recent-title', title: item.title }, item.title),
-              h(
-                'div',
-                { class: 'recent-meta' },
-                h('span', { class: `recent-pill recent-pill--${item.status}` }, T.recentStatus[item.status]),
-                metaParts ? h('span', {}, metaParts) : null,
-              ),
-            ),
-            openUrl
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    class: 'btn-secondary btn-sm recent-open',
-                    'aria-label': `${T.recentOpen}: ${item.title}`,
-                    onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
-                  },
-                  T.recentOpen,
-                )
-              : null,
-          );
-        }),
-      ),
-    ),
+    h('div', { class: 'disclosure-inner' }, filtersBar, listEl, emptyEl),
   );
   const recentCtrl = createPopupDisclosureController({
     toggle: recentToggle,
@@ -2096,6 +2361,7 @@ async function agendaView(
   const account = activeAccount(state);
   const orgSlug = account && account.orgId === me.orgId ? account.orgSlug : undefined;
 
+  const nowMs = Date.now();
   const agendaToggle = h('button', {
     type: 'button',
     class: 'btn-ghost btn-xs disclosure-toggle',
@@ -2114,13 +2380,22 @@ async function agendaView(
         ...next.events.map((event) => {
           const prepItem = event.id ? prepByAgendaId.get(event.id) : undefined;
           const openUrl = prepItem ? agendaPrepUrl(state.appAddress, prepItem.previousMeetingId, orgSlug) : null;
+          const countdown = formatAgendaCountdown(event.startsAt, event.endsAt, nowMs, T.agendaCountdown);
           return h(
             'li',
             { class: 'agenda-item' },
             h(
               'div',
               { class: 'agenda-event' },
-              h('span', {}, agendaLine(T.agendaLine, T.agendaUntitled, event)),
+              h(
+                'span',
+                { class: 'agenda-event-main' },
+                agendaLine(T.agendaLine, T.agendaUntitled, event),
+                countdown ? ' ' : null,
+                countdown
+                  ? h('span', { class: 'agenda-countdown', 'data-tone': countdown.tone }, countdown.label)
+                  : null,
+              ),
               h('button', { class: 'agenda-record btn-secondary btn-sm', onclick: () => void fillTitle(event.title) }, T.agendaRecord),
             ),
             prepItem ? renderAgendaPrepCard(prepItem, openUrl) : null,
@@ -2242,6 +2517,7 @@ async function enableAutoDetect(): Promise<void> {
 
 async function turnOff(): Promise<void> {
   notice = '';
+  resetStartInFlight();
   await activeTab.captureBaseline(chrome.permissions);
   const current = await loadState(area);
   const remove = permissionsToRemove('meetings', current.enabled);
@@ -2265,18 +2541,52 @@ async function turnOff(): Promise<void> {
 }
 
 async function startRecording(): Promise<void> {
+  if (starting) return;
+  const opSeq = ++startOpSeq;
+  starting = true;
   notice = '';
-  const blocker = consentBlocker(draft);
-  if (blocker) {
-    notice = T.blockers[blocker];
-    await render();
-    return;
+  const startBtn = document.getElementById('start') as HTMLButtonElement | null;
+  if (startBtn) {
+    startBtn.disabled = true;
+    startBtn.textContent = T.starting;
+    startBtn.setAttribute('aria-busy', 'true');
   }
+  let shouldRender = true;
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.id === undefined) throw new Error('no tab');
-    // Only after the member's click here, and only for the tab they are on.
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    const blocker = consentBlocker(draft);
+    if (blocker) {
+      notice = T.blockers[blocker];
+      return;
+    }
+    if (activeTab.isJustGranted()) {
+      notice = T.meetingsReopenRequired;
+      return;
+    }
+    let tab: chrome.tabs.Tab | undefined;
+    let streamId: string;
+    try {
+      const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (opSeq !== startOpSeq) {
+        shouldRender = false;
+        return;
+      }
+      if (active?.id === undefined) throw new Error('no tab');
+      tab = active;
+      // Only after the member's click here, and only for the tab they are on.
+      streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: active.id });
+      if (opSeq !== startOpSeq) {
+        shouldRender = false;
+        return;
+      }
+      activeTab.onCaptureSucceeded();
+    } catch {
+      if (opSeq !== startOpSeq) {
+        shouldRender = false;
+        return;
+      }
+      notice = T.blockers.device;
+      return;
+    }
     // The tab's address, when the browser gave it, so the server can tell a second capture of the same call; nothing of it is kept.
     const joinUrl = tabAddress(tab.url);
     const usedTemplate = normalizeSummaryTemplate(draft.summaryTemplate);
@@ -2296,7 +2606,15 @@ async function startRecording(): Promise<void> {
       ...(joinUrl ? { joinUrl } : {}),
       ...(draft.projectId ? { projectId: draft.projectId } : {}),
       ...(draft.partyId ? { partyId: draft.partyId } : {}),
-    })) as StartReply;
+    })) as StartReply | undefined;
+    if (opSeq !== startOpSeq) {
+      shouldRender = Boolean(reply?.ok);
+      return;
+    }
+    if (!reply || typeof reply.ok !== 'boolean') {
+      notice = T.blockers.setup;
+      return;
+    }
     if (reply.ok) {
       const usedMethod = draft.consentMethod;
       draft = {
@@ -2318,7 +2636,7 @@ async function startRecording(): Promise<void> {
       if (isConsentMethod(usedMethod)) await saveLastConsentMethod(area, usedMethod).catch(() => undefined);
       await saveLastSummaryTemplate(area, usedTemplate).catch(() => undefined);
     } else {
-      notice = T.blockers[reply.reason];
+      notice = T.blockers[reply.reason] ?? T.blockers.setup;
       // Another capture of this call exists: which kind of client and since when, in words (ADR-0055 slice 1, #4123).
       if (reply.reason === 'captureRunning') {
         const since = reply.held ? new Date(reply.held.since) : null;
@@ -2339,9 +2657,15 @@ async function startRecording(): Promise<void> {
       }
     }
   } catch {
-    notice = T.blockers.device;
+    if (opSeq !== startOpSeq) {
+      shouldRender = false;
+      return;
+    }
+    notice = T.blockers.setup;
+  } finally {
+    if (opSeq === startOpSeq) starting = false;
+    if (shouldRender) await render();
   }
-  await render();
 }
 
 async function togglePauseRecording(wantPaused: boolean): Promise<void> {

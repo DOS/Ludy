@@ -37,6 +37,8 @@ const suite = ADMIN ? describe : describe.skip;
 // allowance the step before it carried.
 const SEALED_STORES = [
   'ludy_ads.ad_token_seal.envelope',
+  // #9548 (graduated from Step 0 #9557): CredentialBroker-sealed CRM BYO enrichment connector API keys (definer-only table; pinned in enrichment-connectors.db.test.ts).
+  'ludy_crm.enrichment_connector_secret.envelope',
   'ludy_email.dkim_key.envelope',
   'ludy_hr.chat_channel_target.envelope',
   'ludy_kernel.calendar_credential.envelope',

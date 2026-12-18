@@ -31,7 +31,7 @@ test('import a bank statement, then an overlapping one, and find each line once'
 
   await test.step('the first export: checked line by line, then imported', async () => {
     await openApp(page, 'Tài chính');
-    await page.getByRole('navigation').getByRole('link', { name: 'Ngân hàng' }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Ngân hàng' }).click();
     await expect(page.getByRole('heading', { name: 'Sao kê ngân hàng' })).toBeVisible();
     await expect(page.getByLabel('Tài khoản ngân hàng')).toHaveValue('1121');
     await page.getByLabel('Tháng').fill('2026-09');
@@ -80,7 +80,7 @@ test('import a bank statement, then an overlapping one, and find each line once'
 
   await test.step('the Inbox lists the lines still without a voucher and opens their account and month', async () => {
     await openApp(page, 'Tài chính');
-    await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     const stripToggle = page.getByTestId('inbox-action-strip-toggle');
     await expect(stripToggle).toBeVisible();
     await expect(stripToggle).toHaveAttribute('aria-expanded', 'false');

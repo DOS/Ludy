@@ -13,6 +13,7 @@ describe('computeBooksHealth', () => {
     });
     expect(result.score).toBe(100);
     expect(result.band).toBe('healthy');
+    expect(result.purchasePeriod).toBeNull();
     expect(result.priorityHint.topKey).toBeNull();
   });
 

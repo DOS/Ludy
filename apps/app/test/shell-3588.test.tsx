@@ -198,7 +198,6 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
       const settingsLabel = locale === 'vi' ? 'Cài đặt' : 'Settings';
       const orgLabel = locale === 'vi' ? 'Tổ chức' : 'Organization';
       const membersLabel = locale === 'vi' ? 'Thành viên và quyền' : 'Members and roles';
-      expect(drawerHtml).toMatch(new RegExp(`data-testid="app-switcher-trigger"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
       expect(drawerHtml).toContain(`aria-label="${settingsLabel}"`);
       expect(drawerHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
       expect(drawerHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>${orgLabel}</span>`, 's'));
@@ -207,7 +206,6 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
 
       const desktopHtml = shell('/acme/settings', locale);
       expect(desktopHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*data-testid="rail-settings-link"[^>]*aria-current="true"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
-      expect(desktopHtml).toMatch(new RegExp(`data-testid="app-switcher-trigger"[^>]*>.*?<span class="min-w-0 flex-1 truncate">${settingsLabel}</span>`, 's'));
       expect(desktopHtml).toMatch(new RegExp(`href="/acme/settings"[^>]*aria-current="page"[^>]*>.*?<span[^>]*>${orgLabel}</span>`, 's'));
     }
 
@@ -253,7 +251,6 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     expect(html).toContain('>Việc</span>');
     expect(html).toContain('data-testid="sidebar-tasks-team"');
     expect(html).toContain('data-testid="sidebar-tasks-my-work"');
-    expect(html).toMatch(/data-testid="app-switcher-trigger"[^>]*>.*?<span class="min-w-0 flex-1 truncate">Cộng tác<\/span>/s);
   });
 
   it('shows Tài chính\'s own menu, not the last app\'s, on a deep link into it', () => {
@@ -460,7 +457,32 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
 
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
-    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual(['bank', 'documents', 'financeCosting', 'financeReports', 'journal', 'myWork', 'riskControl', 'salesInvoices', 'settingsSecurity', 'signSettings', 'signTemplates', 'signVerify', 'tasks', 'tax', 'vendors', 'voucherRecovery']);
+    expect(Object.keys(NAV_KEYWORDS).sort()).toEqual([
+      'bank',
+      'bankTemplates',
+      'declarations',
+      'documents',
+      'employees',
+      'financeCosting',
+      'financeReports',
+      'hrAttendance',
+      'hrMy',
+      'journal',
+      'messenger',
+      'myWork',
+      'payroll',
+      'recruiting',
+      'riskControl',
+      'salesInvoices',
+      'settingsSecurity',
+      'signSettings',
+      'signTemplates',
+      'signVerify',
+      'tasks',
+      'tax',
+      'vendors',
+      'voucherRecovery',
+    ]);
   });
 
   it('still finds moved eSign screens in Ctrl K by name and keywords (#4797)', () => {
@@ -484,7 +506,6 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
       });
       // Unified 240px column with App Switcher, direct 1-click App list, bottom-pinned Settings, and no duplicate topbar utilities.
       expect(desktopSidebar).toContain('md:py-3');
-      expect(desktopSidebar).toContain('data-testid="app-switcher-trigger"');
       expect(desktopSidebar).toContain('aria-label="Ứng dụng"');
       expect(desktopSidebar).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(desktopSidebar).not.toContain('data-testid="rail-search-btn"');
@@ -527,7 +548,6 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
       });
       expect(expandedSidebar).toContain('md:py-3');
       expect(expandedSidebar).toContain('overflow-y-auto max-md:overflow-y-visible');
-      expect(expandedSidebar).toContain('data-testid="app-switcher-trigger"');
       expect(expandedSidebar).not.toContain('data-testid="sidebar-toggle-btn"');
       expect(expandedSidebar).not.toContain('data-testid="account-menu-trigger"');
 
@@ -571,7 +591,6 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
         secondaryCollapsed: true,
         onOpenQuickCapture: () => undefined,
       });
-      expect(drawer).toContain('data-testid="app-switcher-trigger"');
       expect(drawer).toContain(viMessages.palette.open);
       expect(drawer).toContain('data-testid="drawer-quick-capture-btn"');
       expect(drawer).toContain('href="/acme/notifications"');
@@ -591,10 +610,9 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
     expect(html).toContain('Tổ chức');
   });
 
-  it('renders unified 240px single-column sidebar (w-60 -> w-0) with App Switcher, bottom Settings, and all 10 TAB_GROUPS submenus (#7972)', () => {
+  it('renders contextual 192px sidebar (w-48 -> w-0) alongside 48px AppRail for 240px total chrome and all 10 TAB_GROUPS submenus (#7972)', () => {
     const journalVi = shell('/acme/journal', 'vi', undefined, undefined, { mode: 'sidebar', secondaryCollapsed: false });
     expect(journalVi).not.toContain('w-16 border-r');
-    expect(journalVi).toContain('data-testid="app-switcher-trigger"');
     expect(journalVi).toContain('Tài chính');
     // Auto-expands Finance Books submenu when on /journal.
     expect(journalVi).toContain('data-testid="sidebar-finance-books-journal"');
@@ -639,10 +657,10 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
     expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-figures"');
     expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-campaigns"');
 
-    // Desktop sidebar width in org-layout uses unified 240px (w-60) collapsing cleanly to w-0 (DESIGN.md §3.8).
+    // Desktop sidebar width in org-layout uses 192px (w-48) beside 48px AppRail (240px total), collapsing cleanly to w-0 (DESIGN.md §3.8).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
     expect(orgLayout).toContain('overflow-hidden');
     expect(orgLayout).toContain('w-0 border-r-0');
-    expect(orgLayout).toContain('w-60 border-r border-sidebar-border');
+    expect(orgLayout).toContain('w-48 border-r border-sidebar-border');
   });
 });

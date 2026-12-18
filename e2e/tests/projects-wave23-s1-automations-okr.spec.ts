@@ -122,7 +122,7 @@ test('Wave 23 Slice 1: due_soon & custom_field.changed automations + TaskDetailW
 
     const studio = page.getByTestId('project-automation-studio');
     await expect(studio).toBeVisible({ timeout: 15_000 });
-    await expect(studio.locator('[data-testid^="automation-template-card-"]')).toHaveCount(16);
+    await expect(studio.locator('[data-testid^="automation-template-card-"]')).toHaveCount(17);
 
     // NL deterministic fallback -> task.due_soon (daysBefore=3), tweak to daysBefore=2, dry-run matches task, save
     await studio.getByTestId('automations-vy-prompt-input').fill('Nhắc trước hạn 3 ngày thì báo chủ dự án');

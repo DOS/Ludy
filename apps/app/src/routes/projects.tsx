@@ -124,6 +124,10 @@ import { ProjectTemplateDialog } from '../components/project-template-dialog.tsx
 import { ProjectTimeTab } from '../components/project-time-panel.tsx';
 import { ProjectBudgetPill } from '../components/projects/project-budget-card.tsx';
 import {
+  ProjectHrOkrBadge,
+  useHrOkrAlignmentOptions,
+} from '../components/projects/project-hr-okr-field.tsx';
+import {
   ProjectPortfolioView,
   type PortfolioHealthFilter,
 } from '../components/projects/project-portfolio-view.tsx';
@@ -309,6 +313,15 @@ function ProjectCardItem({
             {project.description && (
               <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">{project.description}</p>
             )}
+            {project.hrAlignment && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="project-card-hr-okr">
+                <ProjectHrOkrBadge
+                  alignment={project.hrAlignment}
+                  testId={`project-card-hr-okr-${project.id}`}
+                  compact
+                />
+              </div>
+            )}
             {visibleMetaPills.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-testid="project-card-meta-pills">
                 {visibleMetaPills.map(({ val, formatted }) => (
@@ -428,7 +441,19 @@ export function ProjectsPage() {
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [goalFilter, setGoalFilter] = useState('');
+  const [hrOkrFilter, setHrOkrFilter] = useState(() => {
+    if (typeof window === 'undefined' || !window.location) return '';
+    const okr = new URLSearchParams(window.location.search).get('okr') ?? '';
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(okr) ? okr : '';
+  });
   const [search, setSearch] = useState('');
+  const prevProjectsSlugRef = useRef(slug);
+  useEffect(() => {
+    if (prevProjectsSlugRef.current !== slug) {
+      prevProjectsSlugRef.current = slug;
+      setHrOkrFilter('');
+    }
+  }, [slug]);
   const [portfolioHealth, setPortfolioHealth] = useState<PortfolioHealthFilter>('all');
   const [portfolioOwner, setPortfolioOwner] = useState('');
   const [portfolioIncludeArchived, setPortfolioIncludeArchived] = useState(false);
@@ -485,11 +510,17 @@ export function ProjectsPage() {
   const statuses = statusFilterParam(statusFilter);
   const goalsSettingsQuery = useQuery(orpc.projects.settings.get.queryOptions({ input: {} }));
   const activeGoalFilter = goalsSettingsQuery.data?.goalsEnabled !== false && goalFilter ? goalFilter : undefined;
+  const hrOkrOptionsQuery = useHrOkrAlignmentOptions({
+    enabled: workspaceTab === 'projects',
+    orgSlug: slug,
+  });
+  const activeHrOkrFilter = hrOkrFilter || undefined;
   const query = useQuery({
     ...orpc.projects.list.queryOptions({
       input: {
         ...(statuses ? { status: statuses } : {}),
         ...(activeGoalFilter ? { goalId: activeGoalFilter } : {}),
+        ...(activeHrOkrFilter ? { hrOkrObjectiveId: activeHrOkrFilter } : {}),
       },
     }),
     enabled: workspaceTab === 'projects' && projectsViewMode === 'cards',
@@ -500,6 +531,7 @@ export function ProjectsPage() {
         ...(portfolioIncludeArchived ? { includeArchived: true } : {}),
         ...(portfolioHealth !== 'all' ? { healthStatus: portfolioHealth } : {}),
         ...(portfolioOwner ? { ownerUserId: portfolioOwner } : {}),
+        ...(activeHrOkrFilter ? { hrOkrObjectiveId: activeHrOkrFilter } : {}),
         ...(debouncedPortfolioSearch ? { search: debouncedPortfolioSearch.slice(0, 120) } : {}),
       },
     }),
@@ -677,6 +709,7 @@ export function ProjectsPage() {
           <CreateProjectDialog
             open={createOpen}
             onOpenChange={setCreateOpen}
+            orgSlug={slug}
             onCreated={(projectId) => {
               void navigate({ to: '/$slug/projects/$id', params: { slug, id: projectId } });
             }}
@@ -780,6 +813,25 @@ export function ProjectsPage() {
                     ))}
                   </NativeSelect>
                 )}
+                {(hrOkrOptionsQuery.objectives.length > 0 || hrOkrFilter !== '') && (
+                  <NativeSelect
+                    value={hrOkrFilter}
+                    onChange={(e) => setHrOkrFilter(e.target.value)}
+                    aria-label={t('hrOkr.filterLabel')}
+                    className="w-full sm:w-52 [&>select]:min-h-11 md:[&>select]:min-h-9"
+                    data-testid="projects-hr-okr-filter"
+                  >
+                    <NativeSelectOption value="">{t('hrOkr.filterAll')}</NativeSelectOption>
+                    {hrOkrFilter !== '' && !hrOkrOptionsQuery.objectives.some((obj) => obj.id === hrOkrFilter) && (
+                      <NativeSelectOption value={hrOkrFilter}>{t('hrOkr.restrictedBadge')}</NativeSelectOption>
+                    )}
+                    {hrOkrOptionsQuery.objectives.map((obj) => (
+                      <NativeSelectOption key={obj.id} value={obj.id}>
+                        {`${obj.quarter} · ${obj.title}`}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
                 <div className="w-full sm:w-64">
                   <Input
                     type="search"
@@ -806,10 +858,13 @@ export function ProjectsPage() {
               }}
               healthFilter={portfolioHealth}
               ownerFilter={portfolioOwner}
+              hrOkrFilter={hrOkrFilter}
+              hrOkrOptions={hrOkrOptionsQuery.objectives}
               search={search}
               includeArchived={portfolioIncludeArchived}
               onHealthFilterChange={setPortfolioHealth}
               onOwnerFilterChange={setPortfolioOwner}
+              onHrOkrFilterChange={setHrOkrFilter}
               onSearchChange={setSearch}
               onIncludeArchivedChange={setPortfolioIncludeArchived}
             />
@@ -838,10 +893,10 @@ export function ProjectsPage() {
             <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />
           ) : projects.length === 0 ? (
             <Empty
-              title={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) ? t('emptyFiltered') : t('empty')}
-              hint={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) ? t('emptyFilteredHint') : t('emptyHint')}
+              title={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) || Boolean(activeHrOkrFilter) ? t('emptyFiltered') : t('empty')}
+              hint={search.trim() || statusFilter !== 'open' || Boolean(activeGoalFilter) || Boolean(activeHrOkrFilter) ? t('emptyFilteredHint') : t('emptyHint')}
               action={
-                canWrite && !search.trim() && !activeGoalFilter ? (
+                canWrite && !search.trim() && !activeGoalFilter && !activeHrOkrFilter ? (
                   <Button onClick={() => setCreateOpen(true)}>
                     <ProjectIcon name="plus" />
                     {t('newProject')}
@@ -2775,6 +2830,14 @@ export function ProjectDetailView({
                   {t('visibility.privateBadge')}
                 </Badge>
               )}
+              {project.hrAlignment && (
+                <ProjectHrOkrBadge
+                  alignment={project.hrAlignment}
+                  testId="project-detail-hr-okr-badge"
+                  compact
+                  className="hidden sm:inline-flex"
+                />
+              )}
             </div>
           </div>
 
@@ -3836,18 +3899,20 @@ export function ProjectDetailView({
           </div>
         )}
 
-        <ProjectWeeklyStatus
-          key={project.id}
-          slug={slug}
-          projectId={project.id}
-          projectStatus={project.status}
-          projectVisibility={project.visibility}
-          canManage={project.canManage}
-          otherMemberCount={otherMemberCount}
-          open={weeklyStatusOpen}
-          onOpenChange={setWeeklyStatusOpen}
-          hideTrigger={true}
-        />
+        {weeklyStatusOpen && (
+          <ProjectWeeklyStatus
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectStatus={project.status}
+            projectVisibility={project.visibility}
+            canManage={project.canManage}
+            otherMemberCount={otherMemberCount}
+            open={weeklyStatusOpen}
+            onOpenChange={setWeeklyStatusOpen}
+            hideTrigger={true}
+          />
+        )}
 
         {cyclesEnabled && cyclesExpanded && (
           <ProjectCyclesPanel
@@ -4614,6 +4679,41 @@ export function ProjectDetailView({
                 </Button>
               </div>
             </section>
+
+            {project.hrAlignment && (
+              <section className="space-y-2" aria-labelledby="project-inspector-company-okr-heading">
+                <h3
+                  id="project-inspector-company-okr-heading"
+                  className="text-xs font-semibold text-muted-foreground"
+                >
+                  {t('inspector.companyOkrHeading')}
+                </h3>
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3"
+                  data-testid="project-inspector-hr-okr"
+                >
+                  <ProjectHrOkrBadge
+                    alignment={project.hrAlignment}
+                    testId="project-inspector-hr-okr-badge"
+                  />
+                  {project.canManage && project.status !== 'archived' && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 text-xs md:min-h-7"
+                      data-testid="project-inspector-edit-okr-btn"
+                      onClick={() => {
+                        setInfoDrawerOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                    >
+                      <span>{t('inspector.companyOkrEditBtn')}</span>
+                    </Button>
+                  )}
+                </div>
+              </section>
+            )}
 
             {board.goalsEnabled === true && (
               <section className="space-y-2" aria-labelledby="project-inspector-goals-heading">
