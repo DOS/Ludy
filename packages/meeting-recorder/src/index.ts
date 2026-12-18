@@ -94,6 +94,7 @@ export function formatClock(elapsedMs: number): string {
 
 // The upload carries a positive whole number of seconds (the server refuses 0).
 export function lengthSecondsOf(elapsedMs: number): number {
+  if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return 1;
   return Math.max(1, Math.round(elapsedMs / 1000));
 }
 
@@ -154,9 +155,30 @@ async function hasLegacyDb(factory: IDBFactory): Promise<boolean> {
 
 async function openLegacyDb(factory: IDBFactory): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
+    let settled = false;
     const open = factory.open(LEGACY_RECORDINGS_DB_NAME);
-    open.onsuccess = () => resolve(open.result);
-    open.onerror = () => reject(open.error ?? new Error('Failed to open legacy IndexedDB'));
+    open.onsuccess = () => {
+      if (settled) {
+        try {
+          open.result.close();
+        } catch {
+          // Ignore close errors on an abandoned legacy open request.
+        }
+        return;
+      }
+      settled = true;
+      resolve(open.result);
+    };
+    open.onerror = () => {
+      if (settled) return;
+      settled = true;
+      reject(open.error ?? new Error('Failed to open legacy IndexedDB'));
+    };
+    open.onblocked = () => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('Legacy IndexedDB open blocked'));
+    };
   });
 }
 
@@ -211,25 +233,109 @@ async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase):
 }
 
 export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): ChunkStore {
-  const opened = new Promise<IDBDatabase>((resolve, reject) => {
-    const open = factory.open(RECORDINGS_DB_NAME, 1);
-    open.onupgradeneeded = () => {
-      const db = open.result;
-      db.createObjectStore('recordings', { keyPath: 'id' });
-      db.createObjectStore('chunks', { keyPath: ['id', 'seq'] });
+  let dbPromise: Promise<IDBDatabase> | null = null;
+  const getDb = (): Promise<IDBDatabase> => {
+    if (dbPromise) return dbPromise;
+    const state: { failedBeforeAssign: boolean; pending: Promise<IDBDatabase> | null } = {
+      failedBeforeAssign: false,
+      pending: null,
     };
-    open.onsuccess = () => {
-      const db = open.result;
-      // A newer version of the app in another tab may upgrade the database: let it.
-      db.onversionchange = () => db.close();
-      void migrateLegacyRecordings(factory, db).catch(() => undefined).then(() => resolve(db));
+    const clearCached = () => {
+      if (state.pending === null) {
+        state.failedBeforeAssign = true;
+      } else if (dbPromise === state.pending) {
+        dbPromise = null;
+      }
     };
-    open.onerror = () => reject(open.error ?? new Error('IndexedDB is not available'));
-  });
-  // A refused open is reported by the first call that needs the database, not as an unhandled rejection.
-  opened.catch(() => undefined);
+    const pending = new Promise<IDBDatabase>((resolve, reject) => {
+      let settled = false;
+      let closed = false;
+      let open: IDBOpenDBRequest;
+      try {
+        open = factory.open(RECORDINGS_DB_NAME, 1);
+      } catch (error) {
+        settled = true;
+        clearCached();
+        reject(error);
+        return;
+      }
+      open.onupgradeneeded = () => {
+        const db = open.result;
+        if (!db.objectStoreNames.contains('recordings')) db.createObjectStore('recordings', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('chunks')) db.createObjectStore('chunks', { keyPath: ['id', 'seq'] });
+      };
+      open.onsuccess = () => {
+        const db = open.result;
+        if (settled) {
+          try {
+            db.close();
+          } catch {
+            // Ignore close errors on an abandoned open request.
+          }
+          return;
+        }
+        settled = true;
+        // A newer version of the app in another tab may upgrade the database: close and clear the cached handle so the next call re-opens.
+        db.onversionchange = () => {
+          closed = true;
+          try {
+            db.close();
+          } finally {
+            clearCached();
+          }
+        };
+        db.onclose = () => {
+          closed = true;
+          clearCached();
+        };
+        void migrateLegacyRecordings(factory, db)
+          .catch(() => undefined)
+          .then(() => {
+            if (closed) {
+              clearCached();
+              reject(new Error('IndexedDB connection closed during open'));
+              return;
+            }
+            resolve(db);
+          });
+      };
+      open.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clearCached();
+        reject(open.error ?? new Error('IndexedDB is not available'));
+      };
+      open.onblocked = () => {
+        if (settled) return;
+        settled = true;
+        clearCached();
+        reject(new Error('IndexedDB open blocked'));
+      };
+    });
+    state.pending = pending;
+    if (!state.failedBeforeAssign) {
+      dbPromise = pending;
+      // Clear cached promise on rejection and avoid unhandled rejections when a caller stops awaiting.
+      void pending.catch(clearCached);
+    }
+    return pending;
+  };
+  const isInvalidState = (error: unknown): boolean =>
+    (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'InvalidStateError') ||
+    (error instanceof Error && error.message.includes('InvalidStateError'));
+  const openTx = async (stores: string[], mode: IDBTransactionMode): Promise<IDBTransaction> => {
+    const first = getDb();
+    const db = await first;
+    try {
+      return db.transaction(stores, mode);
+    } catch (error) {
+      if (!isInvalidState(error)) throw error;
+      if (dbPromise === first) dbPromise = null;
+      return (await getDb()).transaction(stores, mode);
+    }
+  };
   const run = async (stores: string[], mode: IDBTransactionMode, work: (tx: IDBTransaction) => void): Promise<void> => {
-    const tx = (await opened).transaction(stores, mode);
+    const tx = await openTx(stores, mode);
     work(tx);
     await done(tx);
   };
@@ -237,12 +343,12 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
     put: (meta) => run(['recordings'], 'readwrite', (tx) => void tx.objectStore('recordings').put(meta)),
     append: (id, seq, chunk) => run(['chunks'], 'readwrite', (tx) => void tx.objectStore('chunks').put({ id, seq, chunk })),
     async list(scope) {
-      const tx = (await opened).transaction(['recordings'], 'readonly');
+      const tx = await openTx(['recordings'], 'readonly');
       const all = (await request(tx.objectStore('recordings').getAll())) as RecordingMeta[];
       return all.filter((m) => m.scope === scope).sort((a, b) => a.startedAt - b.startedAt);
     },
     async chunks(id) {
-      const tx = (await opened).transaction(['chunks'], 'readonly');
+      const tx = await openTx(['chunks'], 'readonly');
       const rows = (await request(tx.objectStore('chunks').getAll(IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER])))) as Array<{ chunk: Blob }>;
       return rows.map((r) => r.chunk);
     },
@@ -277,28 +383,33 @@ export async function beginRecording(
   await store.put(current);
   // Writes queue up behind each other: the browser may deliver a chunk while the last one is still being stored.
   let queue: Promise<void> = Promise.resolve();
+  let stoppedWrite: Promise<void> | null = null;
   return {
     meta: () => current,
     addChunk(chunk, elapsedMs) {
       const next = queue.then(async () => {
         if (chunk.size === 0) return;
         await store.append(current.id, current.chunkCount, chunk);
-        current = { ...current, chunkCount: current.chunkCount + 1, elapsedMs, updatedAt: Date.now() };
-        await store.put(current);
+        // Commit in-memory metadata only after store.put succeeds so quota/storage failures never drift chunkCount ahead of persisted metadata (#9992).
+        const nextMeta: RecordingMeta = { ...current, chunkCount: current.chunkCount + 1, elapsedMs, updatedAt: Date.now() };
+        await store.put(nextMeta);
+        current = current.stopped !== undefined && nextMeta.stopped === undefined ? { ...nextMeta, stopped: current.stopped } : nextMeta;
       });
       queue = next.catch(() => undefined);
       return next;
     },
     touch(elapsedMs) {
       const next = queue.then(async () => {
-        current = { ...current, elapsedMs: Math.max(current.elapsedMs, elapsedMs), updatedAt: Date.now() };
-        await store.put(current);
+        const nextMeta: RecordingMeta = { ...current, elapsedMs: Math.max(current.elapsedMs, elapsedMs), updatedAt: Date.now() };
+        await store.put(nextMeta);
+        current = current.stopped !== undefined && nextMeta.stopped === undefined ? { ...nextMeta, stopped: current.stopped } : nextMeta;
       });
       queue = next.catch(() => undefined);
       return next;
     },
     markStopped(by) {
-      // Set at once (the screen reads it right after), saved behind the chunks.
+      // Set at once (the screen reads it right after), saved behind the chunks; concurrent/repeat calls share the in-flight write.
+      if (stoppedWrite !== null) return stoppedWrite;
       if (current.stopped !== undefined) return Promise.resolve();
       current = { ...current, stopped: by };
       // Never rejects: the mark is already in memory, and a device too full to save it must not stop the recording from ending.
@@ -311,6 +422,7 @@ export async function beginRecording(
             /* Best-effort telemetry must never reject markStopped or break queue. */
           }
         });
+      stoppedWrite = next;
       queue = next;
       return next;
     },
@@ -341,6 +453,8 @@ export interface CaptureDeps<S extends CaptureStream, R extends CaptureRecorder>
   createMeeting(): Promise<string>;
   makeRecorder(stream: S): R;
   begin(meetingId: string, recorder: R): Promise<RecordingWriter>;
+  // Optional cleanup for the 0-chunk recording created by `begin` if setup aborts or throws afterward.
+  abortBegin?(writer: RecordingWriter): Promise<void> | void;
   wakeLock(): Promise<{ release(): Promise<void> } | null>;
   // True once the screen has been left: nothing may keep capturing with no controls.
   unmounted(): boolean;
@@ -368,23 +482,46 @@ export async function prepareCapture<S extends CaptureStream, R extends CaptureR
   const stopTracks = () => {
     for (const track of stream.getTracks()) track.stop();
   };
+  let writer: RecordingWriter | null = null;
   let wakeLock: { release(): Promise<void> } | null = null;
+  const releaseWakeLock = () => {
+    const target = wakeLock;
+    wakeLock = null;
+    if (!target) return;
+    try {
+      void target.release().catch(() => undefined);
+    } catch {
+      // Ignore synchronous wakeLock.release() failures during abort or setup cleanup.
+    }
+  };
+  const cleanupBegin = async () => {
+    if (!writer || !deps.abortBegin) return;
+    const target = writer;
+    writer = null;
+    try {
+      await deps.abortBegin(target);
+    } catch {
+      // Best-effort cleanup of an orphan 0-chunk record must never mask abort or setup failure.
+    }
+  };
   try {
     if (deps.unmounted()) return (stopTracks(), { status: 'aborted' });
     const meetingId = await deps.createMeeting();
     if (deps.unmounted()) return (stopTracks(), { status: 'aborted' });
     const recorder = deps.makeRecorder(stream);
-    const writer = await deps.begin(meetingId, recorder);
+    writer = await deps.begin(meetingId, recorder);
     wakeLock = await deps.wakeLock();
     if (deps.unmounted()) {
       stopTracks();
-      void wakeLock?.release().catch(() => undefined);
+      releaseWakeLock();
+      await cleanupBegin();
       return { status: 'aborted' };
     }
     return { status: 'ready', stream, recorder, writer, wakeLock };
   } catch (error) {
     stopTracks();
-    void wakeLock?.release().catch(() => undefined);
+    releaseWakeLock();
+    await cleanupBegin();
     return { status: 'failed', reason: 'setup', error };
   }
 }
