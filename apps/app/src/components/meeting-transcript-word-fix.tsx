@@ -644,7 +644,7 @@ export function WordFixList({
           !isImeComposing(e) &&
           !composingRef.current &&
           (e.metaKey || e.ctrlKey) &&
-          e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 &&
+          e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 &&
           !e.altKey &&
           !e.shiftKey
         ) {

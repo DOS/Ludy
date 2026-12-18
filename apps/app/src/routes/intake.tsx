@@ -282,7 +282,7 @@ export function IntakePage() {
             data-testid="universal-intake-dropzone"
             onClick={() => fileInputRef.current?.click()}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 || e.key === ' ') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 || e.key === ' ') {
                 e.preventDefault();
                 fileInputRef.current?.click();
               }

@@ -1639,7 +1639,7 @@ export function MeetingTranscript({
                     setSearchQuery('');
                     setMatchIndex(0);
                     setSearchNavToken(0);
-                  } else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && hasSearch && visible.length > 0) {
+                  } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && hasSearch && visible.length > 0) {
                     e.preventDefault();
                     stepMatch(e.shiftKey ? -1 : 1);
                   }

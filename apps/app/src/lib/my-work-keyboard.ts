@@ -98,7 +98,7 @@ export function matchMyWorkKeyboardShortcut(
   if (event.shiftKey) return null;
   if (isInsideDialog(event.target)) return null;
 
-  if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
+  if (event.key === 'Enter') {
     if (isInteractiveControl(event.target)) return null;
     return 'open';
   }

@@ -268,7 +268,7 @@ export function MeetingTitleRename({
           if (renameMutation.error) renameMutation.reset();
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !isImeComposing(e)) {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && !isImeComposing(e)) {
             e.preventDefault();
             submitRename();
           }

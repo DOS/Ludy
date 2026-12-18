@@ -92,7 +92,7 @@ export function WeeklyNoticeSetting({ muted = false }: { muted?: boolean }) {
             commit();
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
               commit();
             }

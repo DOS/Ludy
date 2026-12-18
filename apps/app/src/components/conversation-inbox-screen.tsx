@@ -921,7 +921,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         ctrlKey: e.ctrlKey,
         altKey: e.altKey,
         shiftKey: e.shiftKey,
-        isComposing: e.isComposing,
+        isComposing: e.nativeEvent.isComposing,
         keyCode: e.keyCode,
         covered,
         activated,

@@ -14,7 +14,7 @@ import { FormPanelCloseContext } from './form-panel-context.ts';
 
 // Cmd or Ctrl plus Enter, not in the middle of an IME composition (a Vietnamese Telex or VNI word being typed).
 export function isSaveShortcut(event: { key: string; metaKey: boolean; ctrlKey: boolean; isComposing: boolean }): boolean {
-  return event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing;
+  return event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing;
 }
 
 export function FormPanel({

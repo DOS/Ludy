@@ -111,7 +111,7 @@ function ChecklistRows({
               onChange={(e) => onChangeText(index, e.target.value)}
               onBlur={onCommitText ? () => onCommitText(index) : undefined}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && onCommitText) {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && onCommitText) {
                   if (isImeComposing(e)) return;
                   e.preventDefault();
                   e.currentTarget.blur();
@@ -216,7 +216,7 @@ function ChecklistAddRow({
         className="h-8 flex-1 text-sm"
         onChange={(e) => onDraftChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
             if (isImeComposing(e)) return;
             e.preventDefault();
             onAdd();

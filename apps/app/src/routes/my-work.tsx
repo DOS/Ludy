@@ -1003,7 +1003,7 @@ function ListEditDialog({
                 value={newSection}
                 onChange={(e) => setNewSection(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     if (isImeComposing(e)) return;
                     e.preventDefault();
                     addSection();
