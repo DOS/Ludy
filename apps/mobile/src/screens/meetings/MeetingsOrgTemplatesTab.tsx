@@ -42,7 +42,7 @@ export function MeetingsOrgTemplatesTab({
   const [draftSections, setDraftSections] = useState<Array<{ clientId: string; key?: string; title: string; hint: string }>>([]);
   const [submitting, setSubmitting] = useState(false);
   const mountedRef = React.useRef(true);
-  useEffect(() => {
+  React.useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
