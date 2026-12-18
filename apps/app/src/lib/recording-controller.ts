@@ -256,14 +256,14 @@ function onTick(): void {
   }
 }
 
-function releaseDevices(l: Live | null, stopRecorder: boolean): void {
+function releaseDevices(l: Live | null, endRecorder: boolean): void {
   if (!l) return;
   if (l.heartbeat !== null) {
     clearInterval(l.heartbeat);
     l.heartbeat = null;
   }
-  if (stopRecorder) l.liveCapture?.abandon();
-  if (stopRecorder && l.recorder.state !== 'inactive') {
+  if (endRecorder) l.liveCapture?.abandon();
+  if (endRecorder && l.recorder.state !== 'inactive') {
     try {
       l.recorder.stop();
     } catch {
@@ -424,7 +424,10 @@ export async function startRecording(input: StartInput): Promise<void> {
   recorder.onerror = () => {
     if (live !== l || l.stoppedHandled) return;
     l.failed = true;
-    stopRecorder(l);
+    // A recorder the error already ended still fires its last chunk and then `stop` (separate tasks): wait for that stop
+    // event, so the last chunk is kept, with a fallback in case it never comes.
+    if (l.recorder.state === 'inactive') setTimeout(() => void onStopped(l), 1000);
+    else stopRecorder(l);
   };
   try {
     clock.start(Date.now());

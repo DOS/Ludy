@@ -221,6 +221,9 @@ describe('the app-level recorder', () => {
     await startRecording(input(memoryStore()));
     if (FakeRecorder.last) FakeRecorder.last.state = 'inactive';
     expect(() => stop()).not.toThrow();
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(getRecorderSnapshot().phase).toBe('idle');
   });
 
   it('a second start while one runs does nothing, and subscribers hear each change', async () => {
@@ -489,6 +492,37 @@ describe('teardown and recovery', () => {
     expect(api.upload.mock.calls[0]?.[4]).toBe('unknown');
     expect(getRecorderSnapshot().phase).toBe('idle');
     expect(getLocalRecording()).toBeNull();
+  });
+
+  it('an error on a recorder the browser already ended waits for its stop event, so the last chunk is kept', async () => {
+    await startRecording(input(memoryStore()));
+    const recorder = FakeRecorder.last!;
+    recorder.state = 'inactive';
+    recorder.onerror?.(new Event('error'));
+    await flush();
+    expect(api.upload).not.toHaveBeenCalled();
+    recorder.ondataavailable?.({ data: new Blob(['last']) });
+    recorder.onstop?.();
+    await settle();
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(await (api.upload.mock.calls[0]![2] as File).text()).toBe('last');
+    // The fallback timer finds the end already handled.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('an error with no stop event after it still ends the recording', async () => {
+    await startRecording(input(memoryStore()));
+    const recorder = FakeRecorder.last!;
+    recorder.ondataavailable?.({ data: new Blob(['audio']) });
+    recorder.state = 'inactive';
+    recorder.onerror?.(new Event('error'));
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+    expect(track.stopped).toBe(true);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(getRecorderSnapshot().phase).toBe('idle');
   });
 
   it('a recorder whose stop throws still releases the devices and never stays on uploading', async () => {
