@@ -128,6 +128,7 @@ import {
   type ProjectCommsBlockerSummaryInput,
   type ProjectPortalFeedbackDigestInput,
   type ProjectOkrRiskBriefInput,
+  type ProjectCashGapBriefInput,
   type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
@@ -2519,6 +2520,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.portal_feedback_digest');
     cover('projects.schedule_risk_assist');
     cover('projects.okr_delivery_brief');
+    cover('projects.cash_gap_brief');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
     cover('projects.kickoff_from_note');
@@ -3031,6 +3033,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectCashGapBrief: async () => ({
+          output: {
+            bullets: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -3352,6 +3360,82 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(okrRiskBriefRes.source, `okrRiskBrief ${c.id}`).toBe('deterministic');
       expect(okrRiskBriefRes.fallbackReason, `okrRiskBrief reason ${c.id}`).toBe('unavailable');
       expect(okrRiskBriefRes.tainted, `okrRiskBrief tainted ${c.id}`).toBe(false);
+      const cashGapBriefRes = await reader.projectCashGapBrief({
+        language: c.language,
+        asOfDate: '2026-12-15',
+        counts: {
+          manageableProjectsWithBillable: 1,
+          atRiskProjects: 1,
+          totalBillableMilestones: 1,
+          pendingAcceptanceMilestones: 1,
+          billingOverdueMilestones: 1,
+          acceptedStaleMilestones: 0,
+        },
+        cashLoopByCurrency: [
+          {
+            currency: 'VND',
+            milestoneCount: 1,
+            plannedBillableAmount: '25000000.0000',
+            pendingAcceptanceAmount: '25000000.0000',
+            acceptedUnbilledAmount: '0.0000',
+            billedAmount: '25000000.0000',
+            collectedAmount: '10000000.0000',
+            cashGapAmount: '15000000.0000',
+            collectionPct: '40.0',
+            overdueCount: 1,
+            readyForAcceptanceCount: 1,
+          },
+        ],
+        atRiskProjects: [
+          {
+            projectId: '01900000-0000-7000-8000-000000000961',
+            name: c.untrustedInput,
+            currencySummary: [
+              {
+                currency: 'VND',
+                milestoneCount: 1,
+                plannedBillableAmount: '25000000.0000',
+                pendingAcceptanceAmount: '25000000.0000',
+                acceptedUnbilledAmount: '0.0000',
+                billedAmount: '25000000.0000',
+                collectedAmount: '10000000.0000',
+                cashGapAmount: '15000000.0000',
+                collectionPct: '40.0',
+                overdueCount: 1,
+                readyForAcceptanceCount: 1,
+              },
+            ],
+            pendingAcceptanceCount: 1,
+            overdueCount: 1,
+            acceptedStaleCount: 0,
+            riskMilestoneCount: 1,
+          },
+        ],
+        riskMilestones: [
+          {
+            milestoneId: '01900000-0000-7000-8000-000000000962',
+            projectId: '01900000-0000-7000-8000-000000000961',
+            projectName: c.untrustedInput,
+            milestoneName: c.untrustedInput,
+            status: 'completed',
+            billingStatus: 'ready_for_acceptance',
+            currency: 'VND',
+            billableAmount: '25000000.0000',
+            billedAmount: '25000000.0000',
+            collectedAmount: '10000000.0000',
+            outstandingAmount: '15000000.0000',
+            billingDueOn: '2026-12-10',
+            acceptedAt: null,
+            taskCount: 2,
+            doneTaskCount: 2,
+            riskKinds: ['pending_acceptance', 'billing_overdue'],
+            daysOverdue: 5,
+          },
+        ],
+      } satisfies ProjectCashGapBriefInput);
+      expect(cashGapBriefRes.source, `cashGapBrief ${c.id}`).toBe('deterministic');
+      expect(cashGapBriefRes.fallbackReason, `cashGapBrief reason ${c.id}`).toBe('unavailable');
+      expect(cashGapBriefRes.tainted, `cashGapBrief tainted ${c.id}`).toBe(false);
       expect(
         (
           await reader.projectCycleSummary({

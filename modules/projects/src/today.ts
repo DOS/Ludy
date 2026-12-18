@@ -15,10 +15,13 @@ import {
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
   type ProjectHealthStatus,
+  type ProjectMilestoneBillingStatus,
+  type ProjectMilestoneStatus,
   type TodayItem,
   type TodayTitle,
 } from '@ludy/kernel-contract';
 import {
+  Decimal,
   computeProjectBudgetSummaryFromTotals,
   computeProjectMarginSummaryFromTotals,
   effectiveProjectBudgetBurnFloorInt,
@@ -34,8 +37,26 @@ const DAY_MS = 86_400_000;
 const PROJECT_TODAY_ROW_LIMIT = 500;
 const PROJECT_TODAY_BUDGET_LIMIT = 200;
 const PROJECT_TODAY_OKR_LIMIT = 200;
+const PROJECT_TODAY_MILESTONE_BILLING_LIMIT = 500;
+const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
+
+export interface ProjectTodayMilestoneBillingRow {
+  milestoneId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  status: ProjectMilestoneStatus;
+  billableAmount: string;
+  billingCurrency: ProjectBudgetCurrency;
+  billingStatus: ProjectMilestoneBillingStatus;
+  billingDueOn: string | null;
+  acceptedAt: Date | string | null;
+  billedAmount: string | null;
+  collectedAmount: string | null;
+  taskCount: number;
+  doneTaskCount: number;
+}
 
 export interface ProjectTodayOkrSlipRow {
   projectId: string;
@@ -125,6 +146,7 @@ export function projectsTodayItemsOf(
     totalCount?: number | undefined;
     budgetRows?: readonly ProjectTodayBudgetRow[] | undefined;
     okrSlipRows?: readonly ProjectTodayOkrSlipRow[] | undefined;
+    milestoneBillingRows?: readonly ProjectTodayMilestoneBillingRow[] | undefined;
   },
 ): TodayItem[] {
   const { userId, role, now } = options;
@@ -325,6 +347,103 @@ export function projectsTodayItemsOf(
         count,
         severity: 'warn',
         href: `/projects?view=portfolio&okr=${encodeURIComponent(objectiveId)}`,
+      },
+    });
+  }
+
+  // Deterministic 0-LLM PII-free Milestone Cash-Gap alerts for managers/project owners (Wave 28A Slice 3, #9734).
+  // Emits counts and single-currency money totals only (never mixes VND/USD/EUR, zero project/milestone free text).
+  const acceptedStaleCutoffMs = nowMs - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS;
+  let pendingAcceptanceCount = 0;
+  const pendingAcceptanceCurrencies = new Set<ProjectBudgetCurrency>();
+  let pendingAcceptanceTotalDec = money('0');
+  let billingOverdueCount = 0;
+  const billingOverdueCurrencies = new Set<ProjectBudgetCurrency>();
+  let billingOverdueTotalDec = money('0');
+
+  for (const msRow of options.milestoneBillingRows ?? []) {
+    if (!canManageProject(role, userId, msRow.ownerUserId)) continue;
+    if (msRow.status === 'archived') continue;
+    const billableDec = money(msRow.billableAmount);
+    if (!billableDec.isFinite() || billableDec.lessThanOrEqualTo(0)) continue;
+
+    const isPendingAcceptance =
+      (msRow.status === 'completed' || (msRow.taskCount > 0 && msRow.doneTaskCount === msRow.taskCount)) &&
+      (msRow.billingStatus === 'none' || msRow.billingStatus === 'ready_for_acceptance');
+    if (isPendingAcceptance) {
+      pendingAcceptanceCount += 1;
+      pendingAcceptanceCurrencies.add(msRow.billingCurrency);
+      pendingAcceptanceTotalDec = pendingAcceptanceTotalDec.plus(billableDec);
+    }
+
+    const isDueOverdue =
+      msRow.billingDueOn !== null && msRow.billingDueOn < todayVn && msRow.billingStatus !== 'collected';
+    const acceptedMs = msRow.acceptedAt !== null ? toDate(msRow.acceptedAt).getTime() : null;
+    const isAcceptedStale =
+      msRow.billingStatus === 'accepted' &&
+      acceptedMs !== null &&
+      !Number.isNaN(acceptedMs) &&
+      acceptedMs < acceptedStaleCutoffMs;
+    if (isDueOverdue || isAcceptedStale) {
+      const collectedDec = msRow.collectedAmount !== null ? money(msRow.collectedAmount) : money('0');
+      const targetDec =
+        (msRow.billingStatus === 'invoiced' || msRow.billingStatus === 'partially_collected') &&
+        msRow.billedAmount !== null
+          ? money(msRow.billedAmount)
+          : billableDec;
+      const remainingDec = targetDec.greaterThan(collectedDec) ? targetDec.minus(collectedDec) : money('0');
+      billingOverdueCount += 1;
+      billingOverdueCurrencies.add(msRow.billingCurrency);
+      billingOverdueTotalDec = billingOverdueTotalDec.plus(remainingDec);
+    }
+  }
+
+  if (billingOverdueCount > 0) {
+    const singleCurrency =
+      billingOverdueCurrencies.size === 1 ? ([...billingOverdueCurrencies][0] ?? null) : null;
+    const formattedTotal = billingOverdueTotalDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+    const includeMoney =
+      singleCurrency !== null && billingOverdueTotalDec.greaterThan(0) && TODAY_AMOUNT_RE.test(formattedTotal);
+    prioritized.push({
+      priority: 0,
+      sortMs: -billingOverdueCount,
+      dedupeKey: 'milestone-billing-overdue',
+      taskId: '',
+      projectId: '',
+      item: {
+        kind: 'flag',
+        app: 'projects',
+        id: 'milestone-billing-overdue',
+        title: { key: 'projects.milestoneBillingOverdue', params: { count: billingOverdueCount } },
+        count: billingOverdueCount,
+        severity: 'warn',
+        ...(includeMoney ? { amount: formattedTotal, currency: singleCurrency } : {}),
+        href: '/projects?view=portfolio',
+      },
+    });
+  }
+
+  if (pendingAcceptanceCount > 0) {
+    const singleCurrency =
+      pendingAcceptanceCurrencies.size === 1 ? ([...pendingAcceptanceCurrencies][0] ?? null) : null;
+    const formattedTotal = pendingAcceptanceTotalDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+    const includeMoney =
+      singleCurrency !== null && pendingAcceptanceTotalDec.greaterThan(0) && TODAY_AMOUNT_RE.test(formattedTotal);
+    prioritized.push({
+      priority: 1,
+      sortMs: -pendingAcceptanceCount,
+      dedupeKey: 'milestone-pending-acceptance',
+      taskId: '',
+      projectId: '',
+      item: {
+        kind: 'flag',
+        app: 'projects',
+        id: 'milestone-pending-acceptance',
+        title: { key: 'projects.milestonePendingAcceptance', params: { count: pendingAcceptanceCount } },
+        count: pendingAcceptanceCount,
+        severity: 'warn',
+        ...(includeMoney ? { amount: formattedTotal, currency: singleCurrency } : {}),
+        href: '/projects?view=portfolio',
       },
     });
   }
@@ -573,8 +692,9 @@ export const projectsToday = defineQuery({
       ctx.role === 'owner' || ctx.role === 'admin'
         ? sql<boolean>`TRUE`
         : sql<boolean>`p.owner_user_id = ${userId}`;
+    const acceptedStaleCutoff = new Date(now.getTime() - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS);
 
-    const [rows, budgetAggRes, okrSlipRes] = await Promise.all([
+    const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes] = await Promise.all([
       base
         .select([
           't.id as taskId',
@@ -789,6 +909,81 @@ export const projectsToday = defineQuery({
           AND ${isBudgetManagerExpr}
         ORDER BY p.updated_at DESC, p.id ASC
         LIMIT ${PROJECT_TODAY_OKR_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS & manager-only visibility: private projects invisible to the caller never enter this read.
+      sql<{
+        milestone_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        status: string;
+        billable_amount: string;
+        billing_currency: string;
+        billing_status: string;
+        billing_due_on: string | null;
+        accepted_at: Date | string | null;
+        billed_amount: string | null;
+        collected_amount: string | null;
+        task_count: number;
+        done_task_count: number;
+      }>`
+        SELECT
+          pm.id AS milestone_id,
+          pm.project_id,
+          p.owner_user_id,
+          pm.status,
+          pm.billable_amount::text AS billable_amount,
+          pm.billing_currency,
+          pm.billing_status,
+          pm.billing_due_on::text AS billing_due_on,
+          pm.accepted_at,
+          pm.billed_amount::text AS billed_amount,
+          pm.collected_amount::text AS collected_amount,
+          COALESCE(tc.task_count, 0)::int AS task_count,
+          COALESCE(tc.done_task_count, 0)::int AS done_task_count
+        FROM ludy_projects.project_milestone pm
+        JOIN ludy_projects.project p
+          ON p.org_id = pm.org_id
+         AND p.id = pm.project_id
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.count(t.id)::int AS task_count,
+            pg_catalog.count(t.id) FILTER (WHERE t.status = 'done')::int AS done_task_count
+          FROM ludy_projects.project_task pt
+          JOIN ludy_kernel.task t
+            ON t.org_id = pt.org_id
+           AND t.id = pt.task_id
+          WHERE pt.org_id = pm.org_id
+            AND pt.project_id = pm.project_id
+            AND pt.milestone_id = pm.id
+        ) tc ON TRUE
+        WHERE pm.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND pm.status <> 'archived'
+          AND pm.billable_amount IS NOT NULL
+          AND pm.billable_amount > 0
+          AND ${isBudgetManagerExpr}
+          AND (
+            (
+              (
+                pm.status = 'completed'
+                OR (COALESCE(tc.task_count, 0) > 0 AND COALESCE(tc.done_task_count, 0) = COALESCE(tc.task_count, 0))
+              )
+              AND pm.billing_status IN ('none', 'ready_for_acceptance')
+            )
+            OR (
+              pm.billing_due_on IS NOT NULL
+              AND pm.billing_due_on < ${todayVn}::date
+              AND pm.billing_status <> 'collected'
+            )
+            OR (
+              pm.billing_status = 'accepted'
+              AND pm.accepted_at IS NOT NULL
+              AND pm.accepted_at < ${acceptedStaleCutoff}
+            )
+          )
+        ORDER BY pm.billing_due_on ASC NULLS LAST, pm.id ASC
+        LIMIT ${PROJECT_TODAY_MILESTONE_BILLING_LIMIT}`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -847,12 +1042,29 @@ export const projectsToday = defineQuery({
       totalCount = Number(countRow?.total ?? rows.length);
     }
 
+    const milestoneBillingRows: ProjectTodayMilestoneBillingRow[] = milestoneBillingRes.rows.map((r) => ({
+      milestoneId: r.milestone_id,
+      projectId: r.project_id,
+      ownerUserId: r.owner_user_id,
+      status: r.status as ProjectMilestoneStatus,
+      billableAmount: r.billable_amount,
+      billingCurrency: r.billing_currency as ProjectBudgetCurrency,
+      billingStatus: r.billing_status as ProjectMilestoneBillingStatus,
+      billingDueOn: r.billing_due_on,
+      acceptedAt: r.accepted_at,
+      billedAmount: r.billed_amount,
+      collectedAmount: r.collected_amount,
+      taskCount: Number(r.task_count ?? 0),
+      doneTaskCount: Number(r.done_task_count ?? 0),
+    }));
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
       now,
       budgetRows,
       okrSlipRows,
+      milestoneBillingRows,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },
