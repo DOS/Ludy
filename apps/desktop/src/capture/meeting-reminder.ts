@@ -53,7 +53,9 @@ export function isEventStartingSoon(startsAt: string, nowMs: number): boolean {
 }
 
 export function reminderEventKey(event: Pick<AgendaEvent, 'id' | 'startsAt'>): string {
-  return `${event.id}|${event.startsAt}`;
+  const parsedMs = typeof event.startsAt === 'string' && event.startsAt.length > 0 ? Date.parse(event.startsAt) : Number.NaN;
+  const canonicalStartsAt = Number.isNaN(parsedMs) ? event.startsAt : String(parsedMs);
+  return `${event.id}|${canonicalStartsAt}`;
 }
 
 /** Filters events starting within [-2 min, +5 min] that have not been reminded yet, earliest first. */
@@ -63,10 +65,13 @@ export function selectDueMeetingReminders(
   remindedKeys: ReadonlySet<string>,
 ): AgendaEvent[] {
   const due: Array<{ event: AgendaEvent; startsAtMs: number }> = [];
+  const seenKeys = new Set<string>();
   for (const event of events) {
     if (typeof event.id !== 'string' || event.id.length === 0) continue;
     if (!isEventStartingSoon(event.startsAt, nowMs)) continue;
-    if (remindedKeys.has(reminderEventKey(event))) continue;
+    const key = reminderEventKey(event);
+    if (remindedKeys.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
     due.push({ event, startsAtMs: Date.parse(event.startsAt) });
   }
   due.sort((a, b) => a.startsAtMs - b.startsAtMs);
@@ -114,15 +119,24 @@ export function createMeetingReminderPoller(deps: MeetingReminderPollerDeps): Me
     timer = undefined;
   };
 
-  const activeSessionKey = (): string | null => {
-    if (suspended || !deps.isEnabled()) return null;
+  const configuredSessionKey = (): string | null => {
+    if (!deps.isEnabled()) return null;
     return meetingReminderSessionKey(deps.getSession());
+  };
+
+  const activeSessionKey = (): string | null => {
+    if (suspended) return null;
+    return configuredSessionKey();
   };
 
   const pollNow = async (): Promise<void> => {
     const key = activeSessionKey();
     if (key === null || deps.isBusy()) return;
     if (inFlight !== null && inFlight.key === key) return inFlight.promise;
+    if (key !== activeKey) {
+      activeKey = key;
+      clearReminded();
+    }
     const seq = ++pollSeq;
 
     const run = (async (): Promise<void> => {
@@ -150,19 +164,28 @@ export function createMeetingReminderPoller(deps: MeetingReminderPollerDeps): Me
   };
 
   const refreshConfig = (): void => {
-    const key = activeSessionKey();
+    const key = configuredSessionKey();
     if (key === null) {
       if (activeKey !== null) pollSeq += 1;
+      inFlight = null;
       activeKey = null;
       clearReminded();
       stopTimer();
       return;
     }
-    if (key !== activeKey) {
+    const changed = key !== activeKey;
+    if (changed) {
       pollSeq += 1;
+      inFlight = null;
       activeKey = key;
       clearReminded();
       stopTimer();
+    }
+    if (suspended) {
+      stopTimer();
+      return;
+    }
+    if (changed) {
       timer = setTimer(() => void pollNow(), intervalMs);
       void pollNow();
     } else if (timer === undefined) {
@@ -176,17 +199,33 @@ export function createMeetingReminderPoller(deps: MeetingReminderPollerDeps): Me
     suspend() {
       suspended = true;
       pollSeq += 1;
+      inFlight = null;
       stopTimer();
     },
     resume() {
       suspended = false;
-      if (activeSessionKey() !== null) {
-        if (timer === undefined) timer = setTimer(() => void pollNow(), intervalMs);
-        void pollNow();
+      const key = activeSessionKey();
+      if (key === null) {
+        if (activeKey !== null) pollSeq += 1;
+        inFlight = null;
+        activeKey = null;
+        clearReminded();
+        stopTimer();
+        return;
       }
+      if (key !== activeKey) {
+        pollSeq += 1;
+        inFlight = null;
+        activeKey = key;
+        clearReminded();
+        stopTimer();
+      }
+      if (timer === undefined) timer = setTimer(() => void pollNow(), intervalMs);
+      void pollNow();
     },
     stop() {
       pollSeq += 1;
+      inFlight = null;
       activeKey = null;
       clearReminded();
       stopTimer();

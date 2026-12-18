@@ -49,6 +49,37 @@ describe('meeting reminder window & selection (#8536)', () => {
     const rescheduled = eventAt('evt-1', 3 * 60_000);
     expect(selectDueMeetingReminders([rescheduled], BASE_MS, reminded).map((e) => e.id)).toEqual(['evt-1']);
   });
+
+  it('canonicalizes equivalent timezone offsets to epoch ms and deduplicates within a single poll (#9957)', () => {
+    const utcEvent: AgendaEvent = {
+      id: 'evt-tz',
+      title: 'Họp múi giờ',
+      startsAt: '2026-12-13T10:02:00.000Z',
+      endsAt: '2026-12-13T10:32:00.000Z',
+      joinHost: 'meet.google.com',
+    };
+    const vnOffsetEvent: AgendaEvent = {
+      id: 'evt-tz',
+      title: 'Họp múi giờ',
+      startsAt: '2026-12-13T17:02:00+07:00',
+      endsAt: '2026-12-13T17:32:00+07:00',
+      joinHost: 'meet.google.com',
+    };
+    const exactDupEvent: AgendaEvent = { ...utcEvent };
+
+    expect(reminderEventKey(utcEvent)).toBe(`evt-tz|${Date.parse('2026-12-13T10:02:00.000Z')}`);
+    expect(reminderEventKey(vnOffsetEvent)).toBe(reminderEventKey(utcEvent));
+    expect(reminderEventKey({ id: 'evt-bad', startsAt: 'not-a-date' })).toBe('evt-bad|not-a-date');
+
+    const reminded = new Set<string>();
+    const due = selectDueMeetingReminders([utcEvent, exactDupEvent, vnOffsetEvent], BASE_MS, reminded);
+    expect(due).toHaveLength(1);
+    expect(due[0]?.id).toBe('evt-tz');
+
+    // Once reminded via UTC format, an equivalent +07:00 entry on the next poll is also suppressed.
+    reminded.add(reminderEventKey(utcEvent));
+    expect(selectDueMeetingReminders([vnOffsetEvent], BASE_MS, reminded)).toEqual([]);
+  });
 });
 
 describe('createMeetingReminderPoller (#8536)', () => {
@@ -169,5 +200,102 @@ describe('createMeetingReminderPoller (#8536)', () => {
     resolveFetch([eventAt('evt-stale', 60_000)]);
     await p;
     expect(reminded).toEqual([]);
+  });
+
+  it('preserves remindedSet across suspend -> refreshConfig -> resume for unchanged session and clears on account change (#9957)', async () => {
+    let sess: MeetingReminderSession | null = sessionA;
+    const reminded: string[] = [];
+    let activeTimers = 0;
+    let fetches = 0;
+    const events: AgendaEvent[] = [eventAt('evt-sleep', 2 * 60_000)];
+
+    const poller = createMeetingReminderPoller({
+      isEnabled: () => true,
+      getSession: () => sess,
+      isBusy: () => false,
+      fetchEvents: async () => {
+        fetches += 1;
+        return events;
+      },
+      onReminder: (ev) => reminded.push(ev.id),
+      now: () => BASE_MS,
+      setInterval: () => {
+        activeTimers += 1;
+        return activeTimers;
+      },
+      clearInterval: () => {
+        activeTimers = Math.max(0, activeTimers - 1);
+      },
+    });
+
+    poller.refreshConfig();
+    await poller.pollNow();
+    expect(reminded).toEqual(['evt-sleep']);
+    expect(activeTimers).toBe(1);
+
+    // Suspend, then refreshConfig() fires during laptop sleep with the SAME session.
+    poller.suspend();
+    expect(activeTimers).toBe(0);
+    const fetchesBeforeSleepRefresh = fetches;
+    poller.refreshConfig();
+    expect(activeTimers).toBe(0);
+    expect(fetches).toBe(fetchesBeforeSleepRefresh);
+
+    // Resume: must NOT re-fire evt-sleep because remindedSet was preserved.
+    poller.resume();
+    await poller.pollNow();
+    expect(activeTimers).toBe(1);
+    expect(reminded).toEqual(['evt-sleep']);
+
+    // Suspend, then account switches during sleep and refreshConfig() runs -> clears remindedSet without polling yet.
+    poller.suspend();
+    sess = sessionB;
+    poller.refreshConfig();
+    expect(activeTimers).toBe(0);
+
+    // Resume on new account B -> reminds evt-sleep once for account B.
+    poller.resume();
+    await poller.pollNow();
+    expect(reminded).toEqual(['evt-sleep', 'evt-sleep']);
+
+    poller.stop();
+  });
+
+  it('does not coalesce resume poll onto an invalidated pre-suspend in-flight fetch (#9957)', async () => {
+    let resolveFirst!: (events: AgendaEvent[]) => void;
+    let callCount = 0;
+    const reminded: string[] = [];
+
+    const poller = createMeetingReminderPoller({
+      isEnabled: () => true,
+      getSession: () => sessionA,
+      isBusy: () => false,
+      fetchEvents: () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise<AgendaEvent[]>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve([eventAt('evt-fresh', 60_000)]);
+      },
+      onReminder: (ev) => reminded.push(ev.id),
+      now: () => BASE_MS,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    const stalePoll = poller.pollNow();
+    poller.suspend();
+    poller.resume();
+    await poller.pollNow();
+    expect(callCount).toBe(2);
+    expect(reminded).toEqual(['evt-fresh']);
+
+    resolveFirst([eventAt('evt-stale', 60_000)]);
+    await stalePoll;
+    expect(reminded).toEqual(['evt-fresh']);
+
+    poller.stop();
   });
 });

@@ -294,4 +294,154 @@ describe('createNotificationPoller', () => {
     expect(opened).toEqual([`${appOrigin}/acme/inbox/55555555-5555-4555-8555-555555555555`]);
     poller.stop();
   });
+
+  it('ignores stale 401 responses after token rotation, account switch, or suspend/resume (#9957)', async () => {
+    let session: NotificationTargetSession | null = {
+      ludyUrl: LUDY,
+      token: 'crx_tok_1',
+      orgSlug: 'acme',
+      notificationsEnabled: true,
+    };
+    let unauthorized = 0;
+    let holdNext = false;
+    let nextResolver: ((res: Response) => void) | null = null;
+
+    const poller = createNotificationPoller({
+      fetch: async () => {
+        if (holdNext) {
+          holdNext = false;
+          return new Promise<Response>((resolve) => {
+            nextResolver = resolve;
+          });
+        }
+        return json(200, { json: { items: [] } });
+      },
+      getSession: () => session,
+      isOptedIn: () => true,
+      showNotification: () => undefined,
+      openExternal: async () => undefined,
+      onUnauthorized: async () => {
+        unauthorized += 1;
+      },
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    // Case 1: token rotates mid-flight (even before refreshConfig) -> stale 401 ignored.
+    holdNext = true;
+    const poll1 = poller.pollNow();
+    const resolvePoll1 = nextResolver!;
+    session = { ludyUrl: LUDY, token: 'crx_tok_2', orgSlug: 'acme', notificationsEnabled: true };
+    resolvePoll1(json(401, { code: 'UNAUTHORIZED' }));
+    await poll1;
+    expect(unauthorized).toBe(0);
+
+    // Case 2: account switches mid-flight with refreshConfig -> stale 401 ignored.
+    holdNext = true;
+    const poll2 = poller.pollNow();
+    const resolvePoll2 = nextResolver!;
+    session = { ludyUrl: LUDY, token: 'crx_tok_3', orgSlug: 'beta', notificationsEnabled: true };
+    poller.refreshConfig();
+    resolvePoll2(json(401, { code: 'UNAUTHORIZED' }));
+    await poll2;
+    await poller.pollNow();
+    expect(unauthorized).toBe(0);
+
+    // Case 3: suspend -> resume starts a newer pollSeq for the same session -> pre-suspend 401 ignored.
+    holdNext = true;
+    const poll3 = poller.pollNow();
+    const resolvePoll3 = nextResolver!;
+    poller.suspend();
+    poller.resume();
+    await poller.pollNow();
+    resolvePoll3(json(401, { code: 'UNAUTHORIZED' }));
+    await poll3;
+    expect(unauthorized).toBe(0);
+
+    poller.stop();
+  });
+
+  it('preserves baseline and seenSet across suspend -> refreshConfig -> resume so sleep-time notifications surface (#9957)', async () => {
+    const itemBeforeSleep = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'kernel.conversation_new',
+      subjectType: 'conversation',
+      subjectId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      createdAt: '2026-12-18T09:00:00.000Z',
+      read: false,
+    };
+    const itemDuringSleep = {
+      id: '22222222-2222-4222-8222-222222222222',
+      kind: 'meetings.summary_ready',
+      subjectType: 'meeting',
+      subjectId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      createdAt: '2026-12-18T09:10:00.000Z',
+      read: false,
+    };
+    const itemOtherAccount = {
+      id: '33333333-3333-4333-8333-333333333333',
+      kind: 'kernel.approval_waiting',
+      subjectType: 'proposal',
+      subjectId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      createdAt: '2026-12-18T09:15:00.000Z',
+      read: false,
+    };
+
+    let session: NotificationTargetSession = {
+      ludyUrl: LUDY,
+      token: 'crx_sleep_a',
+      orgSlug: 'acme',
+      notificationsEnabled: true,
+    };
+    let feed = [itemBeforeSleep];
+    const shown: string[] = [];
+    let activeTimers = 0;
+
+    const poller = createNotificationPoller({
+      fetch: async () => json(200, { json: { items: feed } }),
+      getSession: () => session,
+      isOptedIn: () => true,
+      showNotification: (n) => void shown.push(n.body),
+      openExternal: async () => undefined,
+      onUnauthorized: async () => undefined,
+      setInterval: () => {
+        activeTimers += 1;
+        return activeTimers;
+      },
+      clearInterval: () => {
+        activeTimers = Math.max(0, activeTimers - 1);
+      },
+    });
+
+    // Establish initial baseline with itemBeforeSleep.
+    poller.refreshConfig();
+    await poller.pollNow();
+    expect(shown).toEqual([]);
+    expect(activeTimers).toBe(1);
+
+    // Sleep -> refreshConfig() runs with unchanged session -> must keep baselineDone/seenSet and keep timer stopped.
+    poller.suspend();
+    expect(activeTimers).toBe(0);
+    poller.refreshConfig();
+    expect(activeTimers).toBe(0);
+
+    // New notification arrives during sleep -> resume must surface itemDuringSleep without re-showing itemBeforeSleep.
+    feed = [itemDuringSleep, itemBeforeSleep];
+    poller.resume();
+    await poller.pollNow();
+    expect(activeTimers).toBe(1);
+    expect(shown).toEqual(['Bản nháp biên bản đã sẵn sàng để bạn xem']);
+
+    // Sleep -> account switches during sleep + refreshConfig() -> resets baseline so new account backlog does not flood on resume.
+    poller.suspend();
+    session = { ludyUrl: LUDY, token: 'crx_sleep_b', orgSlug: 'beta', notificationsEnabled: true };
+    feed = [itemOtherAccount];
+    poller.refreshConfig();
+    expect(activeTimers).toBe(0);
+    poller.resume();
+    await poller.pollNow();
+    expect(shown).toEqual(['Bản nháp biên bản đã sẵn sàng để bạn xem']);
+
+    poller.stop();
+  });
 });
