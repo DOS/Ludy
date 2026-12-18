@@ -671,13 +671,14 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           throw new Error(`${helperContext.label} helper exited before capture started`);
         }
 
+        let stoppingCapture = false;
         let chunker: ReturnType<typeof createPcmFrameChunker> | null = null;
         if (helper) {
           const proc = helper;
           chunker = createPcmFrameChunker((buf) => worker.sendPcm(buf));
           const activeChunker = chunker;
           const onStdout = (chunk: Buffer) => {
-            if (paused) return;
+            if (paused || stoppingCapture) return;
             activeChunker.push(chunk);
           };
           proc.stdout.on('data', onStdout);
@@ -692,7 +693,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         paused = false;
         pauseHooks = {
           setPaused(next: boolean) {
-            if (paused === next) return;
+            if (stoppingCapture || paused === next) return;
             paused = next;
             if (next) lastEmittedHealth = null;
             chunker?.reset();
@@ -713,12 +714,12 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
               options?.onUnexpectedEnd?.('unknown');
               void stopFn();
             }
-          } else if (!paused) {
+          } else if (!paused || stoppingCapture) {
             options?.onLiveChunk?.({ bytes, mimeType: chunk.mimeType, durationMs: chunk.durationMs });
           }
         });
         const offLevels = deps.bridge.onWorkerLevels((levels) => {
-          if (paused) return;
+          if (paused || stoppingCapture) return;
           const snap = monitor.recordTick(levels.loopbackRms, levels.micRms);
           for (const alert of snap.newlyTriggered) {
             if (alert === 'silent-mic' && micMissing) continue;
@@ -790,6 +791,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         let stopping: Promise<void> | null = null;
         stopFn = () => {
           if (stopping) return stopping;
+          stoppingCapture = true;
           helperContext?.markIntentionalStop();
           stopping = (async () => {
             await new Promise<void>((resolve) => {

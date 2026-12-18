@@ -123,6 +123,7 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
     let flushed = 0;
     let dropped = 0;
     let lastTransientCode = 'NETWORK_ERROR';
+    let stoppedOnOutage = false;
     while (deferred.length > 0 && !cleared && !signal?.aborted) {
       const next = deferred.shift()!;
       const outcome = await sendWithRetry(next, retries, signal);
@@ -132,11 +133,19 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
         // Put remaining items back in order and stop this pass on persistent outage.
         deferred.unshift(next);
         lastTransientCode = outcome.code;
-        dropped = deferred.length;
+        dropped += deferred.length;
+        stoppedOnOutage = true;
+        break;
+      } else if (!cleared && signal?.aborted) {
+        // Flush signal aborted mid-request: keep unconfirmed item in deferred and report remaining items as un-flushed.
+        deferred.unshift(next);
         break;
       } else {
         dropped += 1;
       }
+    }
+    if (!stoppedOnOutage && (cleared || signal?.aborted)) {
+      dropped += deferred.length;
     }
     return { flushed, dropped, lastTransientCode };
   }
@@ -179,6 +188,8 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
           deferred.push(entry);
         }
         resolveOutcome(outcome);
+      } catch {
+        resolveOutcome({ ok: false, elapsedSeconds: entry.elapsedSeconds, code: 'NETWORK_ERROR', transient: false });
       } finally {
         inFlightCount = Math.max(0, inFlightCount - 1);
       }
@@ -187,33 +198,53 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
     return resultPromise;
   }
 
-  async function waitForTail(signal?: AbortSignal): Promise<boolean> {
-    if (!signal) {
-      await tail.catch(() => undefined);
-      return true;
+  function flush(signal?: AbortSignal): Promise<{ flushed: number; dropped: number }> {
+    if (cleared || signal?.aborted) {
+      return Promise.resolve({ flushed: 0, dropped: deferred.length });
     }
-    if (signal.aborted) return false;
-    return await new Promise<boolean>((resolve) => {
-      const onAbort = () => resolve(false);
-      signal.addEventListener('abort', onAbort, { once: true });
-      void tail.catch(() => undefined).then(() => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(!signal.aborted);
-      });
-    });
-  }
-
-  async function flush(signal?: AbortSignal): Promise<{ flushed: number; dropped: number }> {
-    if (cleared || signal?.aborted) return { flushed: 0, dropped: deferred.length };
     const combinedSignal = signal ? AbortSignal.any([queueAbort.signal, signal]) : queueAbort.signal;
-    // Wait for any already-queued items to finish their sequential run, bounded by flush signal.
-    const drained = await waitForTail(combinedSignal);
-    if (!drained || cleared || combinedSignal.aborted) {
-      return { flushed: 0, dropped: deferred.length };
-    }
-    if (deferred.length === 0) return { flushed: 0, dropped: 0 };
-    const { flushed, dropped } = await retryDeferredPass(1, combinedSignal);
-    return { flushed, dropped };
+    let settled = false;
+    let started = false;
+    let resolveFlush!: (res: { flushed: number; dropped: number }) => void;
+
+    const onAbortWhileWaiting = () => {
+      if (!started) {
+        resolveFlush({ flushed: 0, dropped: deferred.length });
+      }
+    };
+
+    const resultPromise = new Promise<{ flushed: number; dropped: number }>((resolve) => {
+      resolveFlush = (res) => {
+        if (settled) return;
+        settled = true;
+        combinedSignal.removeEventListener('abort', onAbortWhileWaiting);
+        resolve(res);
+      };
+    });
+
+    combinedSignal.addEventListener('abort', onAbortWhileWaiting, { once: true });
+
+    // Chain flush onto the serialized FIFO tail so flushes never race with in-flight or subsequent enqueues.
+    tail = tail.then(async () => {
+      started = true;
+      combinedSignal.removeEventListener('abort', onAbortWhileWaiting);
+      if (settled || cleared || combinedSignal.aborted) {
+        resolveFlush({ flushed: 0, dropped: deferred.length });
+        return;
+      }
+      if (deferred.length === 0) {
+        resolveFlush({ flushed: 0, dropped: 0 });
+        return;
+      }
+      try {
+        const { flushed, dropped } = await retryDeferredPass(1, combinedSignal);
+        resolveFlush({ flushed, dropped });
+      } catch {
+        resolveFlush({ flushed: 0, dropped: deferred.length });
+      }
+    });
+
+    return resultPromise;
   }
 
   function clear(): void {
