@@ -2676,3 +2676,262 @@ export const zNoteTranscriptProposeResult: z.ZodType<NoteTranscriptProposeResult
     fallbackReason: z.string().nullable(),
     proposal: zNoteTranscriptProposal,
   });
+
+// Wave 29A Slice 1 (#9782, Refs #9780): Multi-day capacity engine, free windows, and atomic batch timeblock API.
+// Explicit ZodType annotations keep kernel-contract .d.ts declaration RSS lean.
+export const TODO_TIMEBLOCK_BATCH_ITEMS_MAX = 20;
+export const TODO_TIMEBLOCK_BATCH_TASK_BLOCKS_MAX = 10;
+export const TODO_TIMEBLOCK_BATCH_SKIP_CODES = [
+  'NOT_FOUND',
+  'IN_TRASH',
+  'NOT_OPEN',
+  'REVISION_CONFLICT',
+  'TASK_NOT_FOUND',
+] as const;
+export type TodoTimeblockBatchSkipCode = (typeof TODO_TIMEBLOCK_BATCH_SKIP_CODES)[number];
+
+export interface TodoTimeblockBatchItemInput {
+  todoId: string;
+  revision?: number | undefined;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone?: string | undefined;
+}
+
+export interface TodoTimeblockBatchItem {
+  todoId: string;
+  revision?: number | undefined;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone: string;
+}
+
+const zTodoTimeblockBatchItem: z.ZodType<TodoTimeblockBatchItem, TodoTimeblockBatchItemInput> = z.strictObject({
+  todoId: zId,
+  revision: z.number().int().positive().optional(),
+  dueOn: zDay,
+  dueTime: zTime,
+  durationMinutes: zTodoDurationMinutes,
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+
+export interface TodoTimeblockBatchTaskFocusBlockInput {
+  taskId: string;
+  title: string;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone?: string | undefined;
+}
+
+export interface TodoTimeblockBatchTaskFocusBlock {
+  taskId: string;
+  title: string;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone: string;
+}
+
+const zTodoTimeblockBatchTaskFocusBlock: z.ZodType<
+  TodoTimeblockBatchTaskFocusBlock,
+  TodoTimeblockBatchTaskFocusBlockInput
+> = z.strictObject({
+  taskId: zId,
+  title: zTodoTitle,
+  dueOn: zDay,
+  dueTime: zTime,
+  durationMinutes: zTodoDurationMinutes,
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+
+export interface TodoTimeblockBatchInput {
+  items?: TodoTimeblockBatchItemInput[] | undefined;
+  taskFocusBlocks?: TodoTimeblockBatchTaskFocusBlockInput[] | undefined;
+}
+
+export interface TodoTimeblockBatchParsed {
+  items: TodoTimeblockBatchItem[];
+  taskFocusBlocks: TodoTimeblockBatchTaskFocusBlock[];
+}
+
+export const zTodoTimeblockBatch: z.ZodType<TodoTimeblockBatchParsed, TodoTimeblockBatchInput> = z
+  .strictObject({
+    items: z.array(zTodoTimeblockBatchItem).max(TODO_TIMEBLOCK_BATCH_ITEMS_MAX).default([]),
+    taskFocusBlocks: z.array(zTodoTimeblockBatchTaskFocusBlock).max(TODO_TIMEBLOCK_BATCH_TASK_BLOCKS_MAX).default([]),
+  })
+  .superRefine((v, ctx) => {
+    if (v.items.length === 0 && v.taskFocusBlocks.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['items'],
+        message: 'At least one todo item or task focus block is required',
+      });
+    }
+    const seen = new Set<string>();
+    for (let i = 0; i < v.items.length; i += 1) {
+      const key = v.items[i]!.todoId.toLowerCase();
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['items', i, 'todoId'],
+          message: 'Duplicate todoId in batch timeblock request',
+        });
+      }
+      seen.add(key);
+    }
+  });
+
+export interface TodoTimeblockBatchAppliedItem {
+  todoId: string;
+  revision: number;
+  calendarEventId: string;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone: string;
+}
+
+const zTodoTimeblockBatchAppliedItem: z.ZodType<TodoTimeblockBatchAppliedItem, TodoTimeblockBatchAppliedItem> =
+  z.strictObject({
+    todoId: zId,
+    revision: z.number().int().positive(),
+    calendarEventId: zId,
+    dueOn: zDay,
+    dueTime: zTime,
+    durationMinutes: zTodoDurationMinutes,
+    timeZone: zTimeZone,
+  });
+
+export interface TodoTimeblockBatchCreatedFocusTodo {
+  todoId: string;
+  taskId: string;
+  revision: number;
+  calendarEventId: string;
+  dueOn: string;
+  dueTime: string;
+  durationMinutes: number;
+  timeZone: string;
+}
+
+const zTodoTimeblockBatchCreatedFocusTodo: z.ZodType<
+  TodoTimeblockBatchCreatedFocusTodo,
+  TodoTimeblockBatchCreatedFocusTodo
+> = z.strictObject({
+  todoId: zId,
+  taskId: zId,
+  revision: z.number().int().positive(),
+  calendarEventId: zId,
+  dueOn: zDay,
+  dueTime: zTime,
+  durationMinutes: zTodoDurationMinutes,
+  timeZone: zTimeZone,
+});
+
+export interface TodoTimeblockBatchSkippedItem {
+  id: string;
+  code: TodoTimeblockBatchSkipCode;
+}
+
+const zTodoTimeblockBatchSkippedItem: z.ZodType<TodoTimeblockBatchSkippedItem, TodoTimeblockBatchSkippedItem> =
+  z.strictObject({
+    id: zId,
+    code: z.enum(TODO_TIMEBLOCK_BATCH_SKIP_CODES),
+  });
+
+export interface TodoTimeblockBatchResult {
+  applied: TodoTimeblockBatchAppliedItem[];
+  createdFocusTodos: TodoTimeblockBatchCreatedFocusTodo[];
+  skipped: TodoTimeblockBatchSkippedItem[];
+}
+
+export const zTodoTimeblockBatchResult: z.ZodType<TodoTimeblockBatchResult, TodoTimeblockBatchResult> = z.strictObject({
+  applied: z.array(zTodoTimeblockBatchAppliedItem),
+  createdFocusTodos: z.array(zTodoTimeblockBatchCreatedFocusTodo),
+  skipped: z.array(zTodoTimeblockBatchSkippedItem),
+});
+
+export const MY_WORK_WEEK_CAPACITY_MAX_DAYS = 7;
+export const MY_WORK_DAY_CAPACITY_STATUSES = ['free', 'balanced', 'tight', 'overloaded', 'off_day'] as const;
+export type MyWorkDayCapacityStatus = (typeof MY_WORK_DAY_CAPACITY_STATUSES)[number];
+
+export interface MyWorkWeekCapacityInput {
+  fromDay: string;
+  days?: number | undefined;
+  timeZone?: string | undefined;
+  skipVietnamHolidays?: boolean | undefined;
+}
+
+export interface MyWorkWeekCapacityParsed {
+  fromDay: string;
+  days: number;
+  timeZone: string;
+  skipVietnamHolidays: boolean;
+}
+
+export const zMyWorkWeekCapacityInput: z.ZodType<MyWorkWeekCapacityParsed, MyWorkWeekCapacityInput> = z.strictObject({
+  fromDay: zDay,
+  days: z.number().int().min(1).max(MY_WORK_WEEK_CAPACITY_MAX_DAYS).default(MY_WORK_WEEK_CAPACITY_MAX_DAYS),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+  skipVietnamHolidays: z.boolean().default(true),
+});
+
+export interface MyWorkDayCapacity {
+  day: string;
+  holidayName: string | null;
+  workingMinutes: number;
+  externalBusyMinutes: number;
+  plannedTodoMinutes: number;
+  availableFocusMinutes: number;
+  utilizationPct: number;
+  status: MyWorkDayCapacityStatus;
+  freeWindows: TodoPlanFreeWindow[];
+}
+
+export const zMyWorkDayCapacity: z.ZodType<MyWorkDayCapacity, MyWorkDayCapacity> = z.strictObject({
+  day: zDay,
+  holidayName: z.string().nullable(),
+  workingMinutes: z.number().int().nonnegative(),
+  externalBusyMinutes: z.number().int().nonnegative(),
+  plannedTodoMinutes: z.number().int().nonnegative(),
+  availableFocusMinutes: z.number().int().nonnegative(),
+  utilizationPct: z.number().int().nonnegative(),
+  status: z.enum(MY_WORK_DAY_CAPACITY_STATUSES),
+  freeWindows: z.array(zTodoPlanFreeWindow),
+});
+
+export interface MyWorkWeekCapacityTotals {
+  workingMinutes: number;
+  externalBusyMinutes: number;
+  plannedTodoMinutes: number;
+  availableFocusMinutes: number;
+  overloadedDays: number;
+}
+
+const zMyWorkWeekCapacityTotals: z.ZodType<MyWorkWeekCapacityTotals, MyWorkWeekCapacityTotals> = z.strictObject({
+  workingMinutes: z.number().int().nonnegative(),
+  externalBusyMinutes: z.number().int().nonnegative(),
+  plannedTodoMinutes: z.number().int().nonnegative(),
+  availableFocusMinutes: z.number().int().nonnegative(),
+  overloadedDays: z.number().int().nonnegative(),
+});
+
+export interface MyWorkWeekCapacityResult {
+  fromDay: string;
+  toDay: string;
+  timeZone: string;
+  workingHoursSaved: boolean;
+  days: MyWorkDayCapacity[];
+  totals: MyWorkWeekCapacityTotals;
+}
+
+export const zMyWorkWeekCapacityResult: z.ZodType<MyWorkWeekCapacityResult, MyWorkWeekCapacityResult> = z.strictObject({
+  fromDay: zDay,
+  toDay: zDay,
+  timeZone: zTimeZone,
+  workingHoursSaved: z.boolean(),
+  days: z.array(zMyWorkDayCapacity),
+  totals: zMyWorkWeekCapacityTotals,
+});
