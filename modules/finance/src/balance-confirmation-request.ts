@@ -28,6 +28,8 @@ import {
 import { DomainError, defineCommand, defineQuery, sha256Hex } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { canonical } from './domain/money.ts';
+import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
+import { openBankLine } from './bank-open-line.ts';
 import { legalEntityError, resolveLegalEntity } from './legal-entity.ts';
 import { computePartyBalanceConfirmationSnapshot } from './party-balance-confirmation.ts';
 
@@ -36,8 +38,14 @@ const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DAY_MS = 86_400_000;
 const DEFAULT_LINK_EXPIRY_DAYS = 30;
 const MAX_TRIAGE_CANDIDATES = 25;
+const TRIAGE_BANK_LINE_LOOKBACK_DAYS = 90;
 type DecimalValue = InstanceType<typeof Decimal>;
 const DELTA_TOLERANCE_VND = new Decimal('1');
+
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + deltaDays)).toISOString().slice(0, 10);
+}
 
 function canonicalStr(value: string): string {
   return canonical(new Decimal(value));
@@ -564,6 +572,7 @@ export const balanceConfirmationTriageDispute = defineCommand({
         'legal_entity_id',
         'party_id',
         'direction',
+        'from_date',
         'party_name',
         'closing_balance',
         'open_invoices',
@@ -598,31 +607,17 @@ export const balanceConfirmationTriageDispute = defineCommand({
 
     const matches: BalanceConfirmationTriageMatch[] = [];
 
-    // 1. Scan open unbooked bank_line rows for this legal entity (bounded).
+    // 1. Scan open unbooked bank_line rows for this legal entity (bounded by value_date and row limit).
+    const bankLineSince = shiftIsoDate(req.from_date, -TRIAGE_BANK_LINE_LOOKBACK_DAYS);
     const bankLines = await ctx.trx
-      .selectFrom('ludy_finance.bank_line as bl')
-      .select(['bl.id', 'bl.value_date', 'bl.amount', 'bl.description'])
-      .where('bl.org_id', '=', ctx.orgId)
-      .where('bl.legal_entity_id', '=', req.legal_entity_id)
-      .where(
-        sql<boolean>`NOT EXISTS (
-          SELECT 1
-          FROM ludy_finance.bank_line_voucher_link l
-          WHERE l.org_id = bl.org_id
-            AND l.bank_line_id = bl.id
-            AND l.unlinked_at IS NULL
-        )`,
-      )
-      .where(
-        sql<boolean>`NOT EXISTS (
-          SELECT 1
-          FROM ludy_finance.cash_voucher v
-          WHERE v.org_id = bl.org_id
-            AND v.bank_line_id = bl.id
-        )`,
-      )
-      .orderBy('bl.value_date', 'desc')
-      .orderBy('bl.id', 'desc')
+      .selectFrom('ludy_finance.bank_line as l')
+      .select(['l.id', 'l.value_date', 'l.amount', 'l.description'])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', req.legal_entity_id)
+      .where('l.value_date', '>=', bankLineSince)
+      .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS))
+      .orderBy('l.value_date', 'desc')
+      .orderBy('l.id', 'desc')
       .limit(200)
       .execute();
 

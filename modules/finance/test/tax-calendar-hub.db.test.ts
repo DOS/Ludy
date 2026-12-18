@@ -220,4 +220,118 @@ suite('Unified Tax Calendar Hub & Cash Forecast FCT (Wave 5A-1, #9886)', () => {
     expect(orgBHub.items.filter((i) => i.obligation === 'fct_withholding')).toHaveLength(0);
     expect(orgBHub.summary.estimatedFctOutflowVnd).toBe('0');
   });
+
+  it('orders receipts by submitted_on DESC and pre-filters non-default entity statutoryDues before enrichment slicing (#9985)', async () => {
+    const org = await makeOrg('R8');
+
+    const todayRows = await adminQuery<{ d: string }>(
+      "SELECT pg_catalog.to_char(now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS d",
+    );
+    const today = todayRows[0]!.d;
+    const currentMonth = today.slice(0, 7);
+
+    // Configure monthly VAT with a tax_profile backdated 8 months ago so >3 pre-creation VAT periods exist.
+    await adminQuery(
+      "UPDATE ludy_kernel.tenant SET vat_filing_period = 'month' WHERE org_id = $1::uuid",
+      [org.orgId],
+    );
+    await adminQuery(
+      `INSERT INTO ludy_kernel.tax_profile (org_id, obligations, pit_filing_period, fiscal_year_end_month, updated_by, created_at)
+       VALUES ($1::uuid, ARRAY[]::text[], NULL, 12, $2::uuid, now() - interval '8 months')`,
+      [org.orgId, org.owner],
+    );
+
+    // 1. Receipt ordering tie-break: newer submitted_on inserted earlier (older created_at) must beat a backfilled older submitted_on inserted later.
+    const newerReceiptId = randomUUID();
+    const backfilledOlderReceiptId = randomUUID();
+    const client = await adminPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(
+        `INSERT INTO ludy_finance.tax_filing_receipt (
+           org_id, id, legal_entity_id, period, return_kind, file_id, file_sha256,
+           file_name, content_type, receipt_number, submitted_on, recorded_by, created_at
+         ) VALUES
+           ($1::uuid, $2::uuid, $3::uuid, $4, 'vat_01_gtgt', $5::uuid, $6,
+            'newer.pdf', 'application/pdf', 'TB-NEWER-SUBMITTED', ($7::date), $8::uuid, now() - interval '2 hours'),
+           ($1::uuid, $9::uuid, $3::uuid, $4, 'vat_01_gtgt', $10::uuid, $6,
+            'backfilled.pdf', 'application/pdf', 'TB-BACKFILLED-OLDER', ($7::date - interval '5 days')::date, $8::uuid, now())`,
+        [
+          org.orgId,
+          newerReceiptId,
+          org.entity,
+          currentMonth,
+          randomUUID(),
+          'a'.repeat(64),
+          today,
+          org.owner,
+          backfilledOlderReceiptId,
+          randomUUID(),
+        ],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    const defaultHub = await rt.query<TaxCalendarHubOut>(
+      'finance.tax_calendar.hub',
+      { horizon: '90d', fctCadence: 'per_occurrence' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const vatWithReceipt = defaultHub.items.find((i) => i.obligation === 'vat_return' && i.period === currentMonth);
+    expect(vatWithReceipt?.receipt?.id).toBe(newerReceiptId);
+    expect(vatWithReceipt?.receipt?.receiptNumber).toBe('TB-NEWER-SUBMITTED');
+
+    // 2. Non-default entity created today: pre-creation VAT periods must be filtered BEFORE MAX_OPEN_VAT_ENRICH (3),
+    // so currentMonth still gets VAT ledger tie enrichment.
+    const branchRows = await adminQuery<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, is_default, created_by)
+       VALUES ($1::uuid, 'Chi nhanh moi R8', 'branch', false, $2::uuid)
+       RETURNING id`,
+      [org.orgId, org.owner],
+    );
+    const branchEntityId = branchRows[0]!.id;
+
+    // Seed a 33311 VAT output journal line with no matching sales invoice -> triggers vat_ledger_mismatch when enriched.
+    const jeClient = await adminPool!.connect();
+    try {
+      await jeClient.query('BEGIN');
+      const jeId = randomUUID();
+      await jeClient.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::date, 'VAT output mismatch seed', 'finance.journal_voucher', $4::uuid, $5::uuid)`,
+        [org.orgId, jeId, today, randomUUID(), branchEntityId],
+      );
+      await jeClient.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '131', '1000000', '0', $3::uuid),
+           ($1::uuid, $2::uuid, 2, '33311', '0', '1000000', $3::uuid)`,
+        [org.orgId, jeId, branchEntityId],
+      );
+      await jeClient.query('COMMIT');
+    } catch (err) {
+      await jeClient.query('ROLLBACK');
+      throw err;
+    } finally {
+      jeClient.release();
+    }
+
+    const branchHub = await rt.query<TaxCalendarHubOut>(
+      'finance.tax_calendar.hub',
+      { legalEntityId: branchEntityId, horizon: '90d', fctCadence: 'per_occurrence' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    const branchVat = branchHub.items.find((i) => i.obligation === 'vat_return' && i.period === currentMonth);
+    expect(branchVat).toBeDefined();
+    expect(branchVat?.blockerCount).toBe(1);
+    expect(branchVat?.readinessNotes).toContain('vat_ledger_mismatch');
+  });
 });

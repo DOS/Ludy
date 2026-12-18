@@ -498,4 +498,125 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
     expect(preflight.headers.get('access-control-allow-origin')).toBe('https://app.example.test');
     expect((preflight.headers.get('access-control-allow-headers') ?? '').toLowerCase()).toContain(BALANCE_CONFIRM_TOKEN_HEADER);
   });
+
+  it('bounds triage_dispute bank_line scan by value_date and applies openBankLine reversal, counter-line, and payout predicates (#9985)', async () => {
+    const { orgId, ownerId, legalEntityId, partyId } = await setupOrg('triage-r8');
+
+    const { staleLineId, counterLineId, payoutLineId, reversedVoucherLineId } = await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('SET LOCAL session_replication_role = replica');
+        const importId = randomUUID();
+        const insertLine = async (pos: number, valueDate: string, desc: string): Promise<string> => {
+          const r = await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, amount, description)
+             VALUES ($1, $2, '1121', $3, $4, $5::date, '2500000', $6)
+             RETURNING id`,
+            [orgId, legalEntityId, importId, pos, valueDate, desc],
+          );
+          return r.rows[0]!.id;
+        };
+
+        // 1. Stale bank line older than from_date (2026-10-01) - 90 days -> must be excluded by lower bound
+        const staleId = await insertLine(1, '2026-06-01', 'CK cu ngoai cua so 90 ngay');
+
+        // 2. Counter bank line of an unreversed cash_voucher -> must be excluded by openBankLine
+        const ownLineForPair = await insertLine(2, '2026-10-12', 'Chuyen noi bo goc');
+        const counterId = await insertLine(3, '2026-10-12', 'Chuyen noi bo doi ung');
+        const pairVoucherId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, description, amount, bank_line_id, counter_bank_line_id)
+           VALUES ($1, $2, $3, 'bank_debit', 1, '2026-10-12', '1121', 'Chuyen noi bo', '2500000', $4, $5)`,
+          [orgId, pairVoucherId, legalEntityId, ownLineForPair, counterId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+           VALUES ($1, $2, $3, '2026-10-12', 'Chuyen noi bo', 'finance.cash_voucher', $4)`,
+          [orgId, randomUUID(), legalEntityId, pairVoucherId],
+        );
+
+        // 3. Bank line settled by an unreversed marketplace payout journal_voucher -> must be excluded
+        const payoutId = await insertLine(4, '2026-10-14', 'Thanh toan san TMDD');
+        const payoutJvId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_voucher (org_id, id, legal_entity_id, number, voucher_date, description, payout_bank_line_id, payout_settlement_id, proposal_id)
+           VALUES ($1, $2, $3, 1, '2026-10-14', 'Doi soat san', $4, $5, $6)`,
+          [orgId, payoutJvId, legalEntityId, payoutId, randomUUID(), randomUUID()],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+           VALUES ($1, $2, $3, '2026-10-14', 'Doi soat san', 'finance.journal_voucher', $4)`,
+          [orgId, randomUUID(), legalEntityId, payoutJvId],
+        );
+
+        // 4. Bank line whose cash_voucher journal entry WAS reversed -> line is open again and MUST match
+        const reversedId = await insertLine(5, '2026-10-20', 'CK da dao phieu thu can doi chieu');
+        const revVoucherId = randomUUID();
+        const revOrigEntryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, description, amount, bank_line_id)
+           VALUES ($1, $2, $3, 'bank_credit', 2, '2026-10-20', '1121', 'Phieu thu bi dao', '2500000', $4)`,
+          [orgId, revVoucherId, legalEntityId, reversedId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+           VALUES ($1, $2, $3, '2026-10-20', 'Phieu thu bi dao', 'finance.cash_voucher', $4)`,
+          [orgId, revOrigEntryId, legalEntityId, revVoucherId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id, reverses_entry_id)
+           VALUES ($1, $2, $3, '2026-10-21', 'Dao phieu thu', 'finance.cash_voucher', $4, $5)`,
+          [orgId, randomUUID(), legalEntityId, randomUUID(), revOrigEntryId],
+        );
+
+        await c.query('COMMIT');
+        return {
+          staleLineId: staleId,
+          counterLineId: counterId,
+          payoutLineId: payoutId,
+          reversedVoucherLineId: reversedId,
+        };
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const created = await rt.execute<{ id: string; confirmToken: string }>(
+      'finance.balance_confirmation.create',
+      {
+        legalEntityId,
+        partyId,
+        direction: '131',
+        fromDate: '2026-10-01',
+        asOfDate: '2026-10-31',
+      },
+      { actor: asUser(ownerId), orgId },
+    );
+
+    const disputeRes = await postRespond({
+      token: created.confirmToken,
+      body: {
+        decision: 'disputed',
+        responderName: 'Tester R8',
+        disputeNote: 'Da thanh toan 2,500,000',
+        disputeClaimedAmount: '7500000',
+      },
+    });
+    expect(disputeRes.status).toBe(200);
+
+    const triage = await workerRt.execute<{
+      matches: Array<{ source: string; id: string; matchReason: string }>;
+    }>(
+      'finance.balance_confirmation.triage_dispute',
+      { requestId: created.id },
+      { actor: { type: 'system', component: 'finance.balance_confirmation' }, orgId },
+    );
+
+    const matchedIds = triage.matches.filter((m) => m.source === 'bank_line').map((m) => m.id);
+    expect(matchedIds).toContain(reversedVoucherLineId);
+    expect(matchedIds).not.toContain(staleLineId);
+    expect(matchedIds).not.toContain(counterLineId);
+    expect(matchedIds).not.toContain(payoutLineId);
+  });
 });

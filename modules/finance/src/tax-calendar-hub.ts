@@ -173,6 +173,7 @@ export async function loadLatestTaxReceipts(
     ])
     .where('r.org_id', '=', ctx.orgId)
     .where('r.legal_entity_id', '=', legalEntityId)
+    .orderBy('r.submitted_on', 'desc')
     .orderBy('r.created_at', 'desc')
     .orderBy('r.id', 'desc')
     .limit(RECEIPT_BATCH_LIMIT + 1);
@@ -312,8 +313,9 @@ export async function financeTaxCalendarHub(
   };
 
   const bounds = taxCalendarBounds(today, horizon, input.year, profileSince);
-  const statutoryDues =
-    bounds.recurringFrom <= bounds.to ? taxDues(profileSettings, bounds.recurringFrom, bounds.to) : [];
+  const statutoryDues = (
+    bounds.recurringFrom <= bounds.to ? taxDues(profileSettings, bounds.recurringFrom, bounds.to) : []
+  ).filter((d) => entityIsDefault || entityCreatedVnDate === null || d.periodEnd >= entityCreatedVnDate);
   const distinctPeriods = [...new Set(statutoryDues.map((d) => d.period))];
 
   const [doneRows, receiptsData, fctData, canMarkObligation] = await Promise.all([

@@ -409,4 +409,107 @@ describe('Cash Forecast FCT integration (#9886)', () => {
     expect(forecast.series.find((d) => d.date === '2026-10-26')?.balance).toBe('35000000');
     expect(forecast.series.find((d) => d.date === '2026-11-02')?.balance).toBe('27000000');
   });
+
+  it('matches FCT 01/NTNN receipts filed in payment month (eventDate.slice(0, 7) != a.period) across per_occurrence, monthly, and CashForecast (#9985)', () => {
+    const crossMonthAssessment: FctAssessmentCalendarInput = {
+      id: '0192f0aa-5555-7222-8333-944445555101',
+      period: '2026-09',
+      status: 'posted',
+      contractMode: 'net',
+      citAmountVnd: '2500000',
+      vatAmountVnd: '2500000',
+      supplierPaymentDate: '2026-10-05', // paid in month M+1 (2026-10), due 2026-10-15 (per_occurrence) / 2026-11-20 (monthly)
+      journalEntryDate: '2026-09-28',
+      invoiceDate: '2026-09-25',
+      createdAtVnDate: '2026-09-25',
+    };
+
+    const paymentMonthReceipt = {
+      id: '0192f0aa-6666-7222-8333-944445555102',
+      fileId: '0192f0aa-7777-7222-8333-944445555102',
+      receiptNumber: 'TB-FCT-2026-10',
+      submittedOn: '2026-10-08',
+    };
+
+    const receiptsByKey = new Map([[receiptKey('fct_01_ntnn', '2026-10'), paymentMonthReceipt]]);
+
+    // per_occurrence cadence: covered by payment-month receipt
+    const perOccHub = buildTaxCalendarHub({
+      legalEntityId: ENTITY,
+      entityKind: 'company',
+      today: TODAY,
+      horizon: '90d',
+      fctCadence: 'per_occurrence',
+      profile: { obligations: [], vatFilingPeriod: null, pitFilingPeriod: null, fiscalYearEndMonth: 12, since: '2026-09-01' },
+      doneKeys: new Set(),
+      receiptsByKey,
+      canMarkObligation: () => false,
+      fctAssessments: [crossMonthAssessment],
+    });
+    const perOccItem = perOccHub.items.find((i) => i.obligation === 'fct_withholding');
+    expect(perOccItem?.filingStatus).toBe('receipt_stored');
+    expect(perOccItem?.receipt?.id).toBe(paymentMonthReceipt.id);
+    expect(perOccHub.summary.fctOpenCount).toBe(0);
+    expect(perOccHub.summary.estimatedFctOutflowVnd).toBe('0');
+
+    // monthly cadence: covered by payment-month receipt
+    const monthlyHub = buildTaxCalendarHub({
+      legalEntityId: ENTITY,
+      entityKind: 'company',
+      today: TODAY,
+      horizon: '90d',
+      fctCadence: 'monthly',
+      profile: { obligations: [], vatFilingPeriod: null, pitFilingPeriod: null, fiscalYearEndMonth: 12, since: '2026-09-01' },
+      doneKeys: new Set(),
+      receiptsByKey,
+      canMarkObligation: () => false,
+      fctAssessments: [crossMonthAssessment],
+    });
+    const monthlyItem = monthlyHub.items.find((i) => i.obligation === 'fct_withholding');
+    expect(monthlyItem?.filingStatus).toBe('receipt_stored');
+    expect(monthlyItem?.receipt?.id).toBe(paymentMonthReceipt.id);
+
+    // CashForecast: excluded from unpaid outflows and markers
+    const forecast = deriveFctCashForecastEstimates([crossMonthAssessment], receiptsByKey, TODAY, 90);
+    expect(forecast.estimates).toHaveLength(0);
+    expect(forecast.markers).toHaveLength(0);
+
+    // When both assessment-period and payment-month receipts are valid (>= eventDate), picks the latest submittedOn
+    const bothReceipts = new Map([
+      [
+        receiptKey('fct_01_ntnn', '2026-09'),
+        {
+          id: '0192f0aa-6666-7222-8333-944445555103',
+          fileId: '0192f0aa-7777-7222-8333-944445555103',
+          receiptNumber: 'TB-FCT-2026-09-OLDER',
+          submittedOn: '2026-10-06',
+        },
+      ],
+      [receiptKey('fct_01_ntnn', '2026-10'), paymentMonthReceipt],
+    ]);
+    const latestHub = buildTaxCalendarHub({
+      legalEntityId: ENTITY,
+      entityKind: 'company',
+      today: TODAY,
+      horizon: '90d',
+      fctCadence: 'per_occurrence',
+      profile: { obligations: [], vatFilingPeriod: null, pitFilingPeriod: null, fiscalYearEndMonth: 12, since: '2026-09-01' },
+      doneKeys: new Set(),
+      receiptsByKey: bothReceipts,
+      canMarkObligation: () => false,
+      fctAssessments: [crossMonthAssessment],
+    });
+    expect(latestHub.items.find((i) => i.obligation === 'fct_withholding')?.receipt?.id).toBe(paymentMonthReceipt.id);
+
+    // A payment-month receipt submitted BEFORE eventDate does NOT cover the assessment
+    const tooEarlyReceipts = new Map([
+      [
+        receiptKey('fct_01_ntnn', '2026-10'),
+        { ...paymentMonthReceipt, submittedOn: '2026-10-04' },
+      ],
+    ]);
+    const openForecast = deriveFctCashForecastEstimates([crossMonthAssessment], tooEarlyReceipts, TODAY, 90);
+    expect(openForecast.estimates).toHaveLength(1);
+    expect(openForecast.estimates[0]?.amount).toBe('5000000');
+  });
 });

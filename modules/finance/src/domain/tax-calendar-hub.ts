@@ -395,18 +395,6 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
     'created_at',
   ];
 
-  // A receipt covers an FCT assessment only when submitted on or after its taxable event date,
-  // so an earlier receipt in the same month never hides a later taxable event's 10-day deadline.
-  const coveringFctReceipt = (period: string, groupPeriod: string, eventDate: string): TaxCalendarReceiptRef | null => {
-    const direct = input.receiptsByKey.get(receiptKey('fct_01_ntnn', period));
-    if (direct && direct.submittedOn >= eventDate) return direct;
-    if (groupPeriod !== period) {
-      const byGroup = input.receiptsByKey.get(receiptKey('fct_01_ntnn', groupPeriod));
-      if (byGroup && byGroup.submittedOn >= eventDate) return byGroup;
-    }
-    return null;
-  };
-
   for (const a of input.fctAssessments) {
     if (a.status === 'voided') continue;
     const anchor = resolveFctEventDate(a);
@@ -414,7 +402,7 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
     if (dueDate < bounds.from || dueDate > bounds.to) continue;
 
     const groupPeriod = input.fctCadence === 'monthly' ? anchor.eventDate.slice(0, 7) : a.period;
-    const receipt = coveringFctReceipt(a.period, groupPeriod, anchor.eventDate);
+    const receipt = coveringFctReceipt(input.receiptsByKey, a.period, anchor.eventDate);
     const receiptTag = receipt ? `rcpt:${receipt.id}` : 'open';
     const groupKey = `${groupPeriod}:${dueDate}:${receiptTag}`;
     const taxVnd = new Decimal(a.citAmountVnd).plus(new Decimal(a.vatAmountVnd));
@@ -531,6 +519,26 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
   };
 }
 
+// A receipt covers an FCT assessment only when submitted on or after its taxable event date,
+// so an earlier receipt in the same month never hides a later taxable event's 10-day deadline.
+// Checks both the assessment period and the payment/event month (YYYY-MM), picking the latest
+// covering receipt by submittedOn so an assessment created in month M and paid/filed in month M+1 is covered.
+function coveringFctReceipt(
+  receiptsByKey: ReadonlyMap<string, TaxCalendarReceiptRef>,
+  assessmentPeriod: string,
+  eventDate: string,
+): TaxCalendarReceiptRef | null {
+  const direct = receiptsByKey.get(receiptKey('fct_01_ntnn', assessmentPeriod));
+  const validDirect = direct && direct.submittedOn >= eventDate ? direct : null;
+  const eventMonth = eventDate.slice(0, 7);
+  if (eventMonth === assessmentPeriod) return validDirect;
+  const byEventMonth = receiptsByKey.get(receiptKey('fct_01_ntnn', eventMonth));
+  const validByEventMonth = byEventMonth && byEventMonth.submittedOn >= eventDate ? byEventMonth : null;
+  if (!validDirect) return validByEventMonth;
+  if (!validByEventMonth) return validDirect;
+  return validByEventMonth.submittedOn > validDirect.submittedOn ? validByEventMonth : validDirect;
+}
+
 function filingStatusPreview(hasReceipt: boolean, doneMarked: boolean): 'not_filed' | 'filed' | 'receipt_stored' {
   if (hasReceipt) return 'receipt_stored';
   if (doneMarked) return 'filed';
@@ -608,8 +616,7 @@ export function deriveFctCashForecastEstimates(
     // A draft GROSS FCT is still inside TK 331 until posted (Dr 331 / Cr 33382), so skip it to avoid double-counting.
     if (a.status === 'draft' && a.contractMode === 'gross') continue;
     const { eventDate } = resolveFctEventDate(a);
-    const receipt = fctReceiptsByKey.get(receiptKey('fct_01_ntnn', a.period));
-    if (receipt && receipt.submittedOn >= eventDate) continue;
+    if (coveringFctReceipt(fctReceiptsByKey, a.period, eventDate) !== null) continue;
     const dueDate = fctDueDate(eventDate, 'per_occurrence');
     if (dueDate < today || dueDate > last) continue;
 

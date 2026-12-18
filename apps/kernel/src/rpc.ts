@@ -1308,47 +1308,65 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const monthEndReportCache = new MonthEndReportCache();
-  const loadEnrichedTaxCalendarHub = async (
+  const loadEnrichedTaxCalendarHub = (
     orgId: string,
     actor: UserActor,
     input: TaxCalendarHubInput,
   ): Promise<TaxCalendarHubOut> => {
-    const hub = await runtime.query<TaxCalendarHubOut>('finance.tax_calendar.hub', input, { actor, orgId });
-    if (hub.entityKind === 'household') return hub;
-    const openMonths = [
-      ...new Set(
-        hub.items
-          .filter((item) => item.filingStatus === 'not_filed' && item.daysLeft <= 90 && /^\d{4}-\d{2}$/.test(item.period))
-          .map((item) => item.period),
-      ),
-    ].slice(0, 2);
-    if (openMonths.length === 0) return hub;
-    const verifyAccess = () =>
-      runtime.query('finance.explain.access', { legalEntityId: hub.legalEntityId }, { actor, orgId });
-    const riskByPeriod = new Map<string, TaxCalendarRiskPeriodCounts>();
-    const audits = await Promise.all(
-      openMonths.map(async (month) => {
-        try {
-          const audit = await monthEndReportCache.getOrCompute(
-            { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: hub.legalEntityId, month },
-            () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId: hub.legalEntityId }, { actor, orgId }),
-            verifyAccess,
-          );
-          return { month, audit };
-        } catch {
-          return null;
+    const horizon = input.horizon ?? '90d';
+    const fctCadence = input.fctCadence ?? 'per_occurrence';
+    const scopeKey = `${horizon}:${input.year ?? ''}:${fctCadence}`;
+    return monthEndReportCache.getOrCompute(
+      {
+        kind: 'tax_calendar_hub',
+        orgId,
+        userId: actor.userId,
+        legalEntityId: input.legalEntityId,
+        month: scopeKey,
+      },
+      async () => {
+        const hub = await runtime.query<TaxCalendarHubOut>('finance.tax_calendar.hub', input, { actor, orgId });
+        if (hub.entityKind === 'household') return hub;
+        const openMonths = [
+          ...new Set(
+            hub.items
+              .filter((item) => item.filingStatus === 'not_filed' && item.daysLeft <= 90 && /^\d{4}-\d{2}$/.test(item.period))
+              .map((item) => item.period),
+          ),
+        ].slice(0, 2);
+        if (openMonths.length === 0) return hub;
+        await runtime.query('finance.explain.access', { legalEntityId: hub.legalEntityId }, { actor, orgId });
+        const riskByPeriod = new Map<string, TaxCalendarRiskPeriodCounts>();
+        const audits = await Promise.all(
+          openMonths.map(async (month) => {
+            try {
+              const audit = await monthEndReportCache.getOrCompute(
+                { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: hub.legalEntityId, month },
+                () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId: hub.legalEntityId }, { actor, orgId }),
+              );
+              return { month, audit };
+            } catch {
+              return null;
+            }
+          }),
+        );
+        for (const entry of audits) {
+          if (!entry) continue;
+          const totalFindings = entry.audit.counts.high + entry.audit.counts.medium + entry.audit.counts.low;
+          riskByPeriod.set(entry.month, {
+            hardBlockers: entry.audit.counts.hardBlockers,
+            nonHardFindings: Math.max(0, totalFindings - entry.audit.counts.hardBlockers),
+          });
         }
-      }),
+        return applyRiskBlockersToHub(hub, riskByPeriod);
+      },
+      () =>
+        runtime.query(
+          'finance.explain.access',
+          input.legalEntityId === undefined ? {} : { legalEntityId: input.legalEntityId },
+          { actor, orgId },
+        ),
     );
-    for (const entry of audits) {
-      if (!entry) continue;
-      const totalFindings = entry.audit.counts.high + entry.audit.counts.medium + entry.audit.counts.low;
-      riskByPeriod.set(entry.month, {
-        hardBlockers: entry.audit.counts.hardBlockers,
-        nonHardFindings: Math.max(0, totalFindings - entry.audit.counts.hardBlockers),
-      });
-    }
-    return applyRiskBlockersToHub(hub, riskByPeriod);
   };
   // The finance coworker's note on the year-end checklist (#5283): the same reader and model, a budget of its own; told which items are open and can be done now, and no count or date.
   const financeYearEndAi = yearEndAi(conversationReader?.yearEndNote ? { yearEndNote: conversationReader.yearEndNote.bind(conversationReader) } : null, suggestionBudget());
@@ -2850,7 +2868,13 @@ export function createRpcHandler(
         inOrg(context, (orgId, actor) => runtime.execute('kernel.proposal_policy.save', input, { actor, orgId })),
       ),
       taxProfile: os.org.taxProfile.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.tax_profile.get', {}, { actor, orgId }))),
-      setTaxProfile: os.org.setTaxProfile.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.tax_profile.save', input, { actor, orgId }))),
+      setTaxProfile: os.org.setTaxProfile.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const result = await runtime.execute('kernel.tax_profile.save', input, { actor, orgId });
+          monthEndReportCache.invalidate(orgId);
+          return result;
+        }),
+      ),
       // The VAT return's done mark goes through finance when it is on (#1400): finance.vat.return_mark records the
       // return as filed, with Ludy's own figures, and writes the same done mark in the same transaction, so the next
       // period's [22] has a [43] to start from.
@@ -2865,9 +2889,12 @@ export function createRpcHandler(
               { period: mark.period, done, ...(mark.legalEntityId !== undefined ? { legalEntityId: mark.legalEntityId } : {}) },
               { actor, orgId },
             );
+            monthEndReportCache.invalidate(orgId);
             return { ...mark, done };
           }
-          return runtime.execute(done ? 'kernel.tax_obligation.done' : 'kernel.tax_obligation.undo', mark, { actor, orgId });
+          const result = await runtime.execute(done ? 'kernel.tax_obligation.done' : 'kernel.tax_obligation.undo', mark, { actor, orgId });
+          monthEndReportCache.invalidate(orgId);
+          return result;
         }),
       ),
       audit: os.org.audit.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.audit.list', input, { actor, orgId }))),
@@ -8097,9 +8124,11 @@ export function createRpcHandler(
       ),
       taxFilingReceipts: {
         record: os.financeMonthEnd.taxFilingReceipts.record.handler(({ context, input }) =>
-          inFinance(context, (orgId, actor) =>
-            runtime.execute<TaxFilingReceiptRecordResult>('finance.tax_filing_receipt.record', input, { actor, orgId }),
-          ),
+          inFinance(context, async (orgId, actor) => {
+            const result = await runtime.execute<TaxFilingReceiptRecordResult>('finance.tax_filing_receipt.record', input, { actor, orgId });
+            monthEndReportCache.invalidate(orgId, input.period);
+            return result;
+          }),
         ),
         list: os.financeMonthEnd.taxFilingReceipts.list.handler(({ context, input }) =>
           inFinance(context, (orgId, actor) =>
@@ -8509,15 +8538,19 @@ export function createRpcHandler(
         }),
       ),
       fctUpsert: os.financeTax.fctUpsert.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => {
+        inFinance(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          return runtime.execute<FctAssessmentViewContract>('finance.fct.upsert', rest, { actor, orgId, idempotencyKey });
+          const result = await runtime.execute<FctAssessmentViewContract>('finance.fct.upsert', rest, { actor, orgId, idempotencyKey });
+          monthEndReportCache.invalidate(orgId);
+          return result;
         }),
       ),
       fctVoid: os.financeTax.fctVoid.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => {
+        inFinance(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          return runtime.execute<FctVoidResultContract>('finance.fct.void', rest, { actor, orgId, idempotencyKey });
+          const result = await runtime.execute<FctVoidResultContract>('finance.fct.void', rest, { actor, orgId, idempotencyKey });
+          monthEndReportCache.invalidate(orgId);
+          return result;
         }),
       ),
       taxCalendarHub: os.financeTax.taxCalendarHub.handler(({ context, input }) =>
