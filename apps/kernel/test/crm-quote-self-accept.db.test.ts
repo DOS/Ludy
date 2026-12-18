@@ -267,7 +267,7 @@ suite('crm public quote optional items and customer self-accept on PostgreSQL (#
     expect(allUnselected.total).toBe('0');
     await expect(
       o.exec(o.member, 'crm.quote.send', { quoteId: allUnselected.id, version: allUnselected.version, via: 'link' }),
-    ).rejects.toMatchObject({ code: 'QUOTE_NO_LINES' });
+    ).rejects.toMatchObject({ code: 'QUOTE_NOT_SENDABLE' });
 
     // Mandatory (3,000,000 + 300,000 VAT) + optional selected (1,000,000 + 100,000 VAT) + optional unselected (2,000,000 excluded).
     const saved = await o.exec<Quote>(o.member, 'crm.quote.save', {

@@ -17594,6 +17594,7 @@ export const en = {
       optional: 'Optional item',
       optionalHint: 'Customers can toggle this line on or off on the public quote page.',
       selectedByDefault: 'Selected by default',
+      notSelectedByDefault: 'Not selected by default',
       optionalBadge: 'Optional',
       optionalSelected: 'Selected by customer',
       optionalNotSelected: 'Not selected',

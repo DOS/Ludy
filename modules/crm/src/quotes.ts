@@ -551,7 +551,8 @@ function computeRows(lines: readonly QuoteLineInput[]): { rows: LineRow[]; subto
     };
   });
   const totals = sumLineTotals(rows.filter((r) => r.kind === 'item' && r.selected).map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
-  if (money(totals.total).toFixed(0).length > MAX_AMOUNT_DIGITS) throw tooLarge();
+  const allItemTotals = sumLineTotals(rows.filter((r) => r.kind === 'item').map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
+  if (money(totals.total).toFixed(0).length > MAX_AMOUNT_DIGITS || money(allItemTotals.total).toFixed(0).length > MAX_AMOUNT_DIGITS) throw tooLarge();
   return { rows, ...totals };
 }
 

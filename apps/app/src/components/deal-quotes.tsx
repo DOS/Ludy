@@ -15,6 +15,7 @@ import {
   QUOTE_TEXT_MAX,
   QUOTE_UNIT_MAX,
   SIGN_BY_SOURCE_MAX,
+  vietnamToday,
   zQuoteLineInput,
   type Deal,
   type Quote,
@@ -310,7 +311,7 @@ export function QuoteEditor({
           <p className="font-medium text-foreground">{t('editor.selfAcceptedTitle')}</p>
           <p className="text-muted-foreground">{t('editor.selfAcceptedBy', { name: quote.acceptedByName })}</p>
           {quote.acceptedAt && (
-            <p className="text-muted-foreground">{t('editor.selfAcceptedAt', { time: formatDate(quote.acceptedAt.slice(0, 10), locale) })}</p>
+            <p className="text-muted-foreground">{t('editor.selfAcceptedAt', { time: formatDate(vietnamToday(new Date(quote.acceptedAt)), locale) })}</p>
           )}
           {quote.acceptedNote && (
             <p className="break-words whitespace-pre-line text-muted-foreground">{t('editor.selfAcceptedNote', { note: quote.acceptedNote })}</p>
@@ -446,7 +447,13 @@ export function QuoteEditor({
                   <>
                     <Badge variant="outline">{t('editor.optionalBadge')}</Badge>
                     <Badge variant={line.selected ? 'secondary' : 'outline'} data-testid={`quote-line-selection-state-${i + 1}`}>
-                      {line.selected ? t('editor.optionalSelected') : t('editor.optionalNotSelected')}
+                      {quote.status === 'accepted'
+                        ? line.selected
+                          ? t('editor.optionalSelected')
+                          : t('editor.optionalNotSelected')
+                        : line.selected
+                          ? t('editor.selectedByDefault')
+                          : t('editor.notSelectedByDefault')}
                     </Badge>
                   </>
                 )}

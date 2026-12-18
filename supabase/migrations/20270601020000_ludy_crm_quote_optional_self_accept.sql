@@ -414,6 +414,12 @@ BEGIN
   IF v_quote.id IS NULL OR v_quote.status = 'draft' THEN
     RETURN NULL;
   END IF;
+  -- Re-lock and re-verify the link after locking the quote (maintaining quote -> quote_link lock order) so a concurrent revocation cannot be missed.
+  SELECT l.* INTO v_link FROM ludy_crm.quote_link l
+  WHERE l.org_id = v_quote.org_id AND l.id = v_link.id FOR UPDATE;
+  IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= v_now THEN
+    RETURN NULL;
+  END IF;
 
   -- Refuse quotes for erased parties.
   IF NOT EXISTS (SELECT 1 FROM ludy_kernel.party p WHERE p.org_id = v_quote.org_id AND p.id = v_quote.party_id AND p.erased_at IS NULL) THEN

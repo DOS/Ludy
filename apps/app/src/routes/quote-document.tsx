@@ -100,10 +100,14 @@ const hasPercent = (value: string): boolean => !/^0*(\.0*)?$/.test(value);
 const contactLink = 'text-foreground underline underline-offset-4 print:no-underline';
 
 export function QuoteDocumentPage() {
+  // The token follows the address: a hash-only change in this tab shows the other quote and remounts with fresh per-quote state.
+  const token = useSyncExternalStore(subscribeToHash, quoteTokenOfHash, quoteTokenOfHash);
+  return <QuoteDocumentView key={token ?? 'empty'} token={token} />;
+}
+
+function QuoteDocumentView({ token }: { token: string | null }) {
   const t = useTranslations('quoteDocument');
   const f = useFormat();
-  // The token follows the address: a hash-only change in this tab shows the other quote (the query is keyed by the token).
-  const token = useSyncExternalStore(subscribeToHash, quoteTokenOfHash, quoteTokenOfHash);
   const page = useQuery({ queryKey: ['quote-document', token], queryFn: () => load(token as string), enabled: token !== null, retry: false });
   usePrintInLight();
   const doc = page.data;
@@ -118,7 +122,6 @@ export function QuoteDocumentPage() {
   const [submitKey] = useState(() => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `qa_${Date.now()}`));
   const money = (value: string) => f.money(value, 'VND');
   const pc = doc?.paymentCollection ?? null;
-  const showPaymentCollection = Boolean(pc && (doc?.status !== 'declined' || pc.status === 'paid'));
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
   const handleCopyVa = async (va: string) => {
@@ -154,6 +157,8 @@ export function QuoteDocumentPage() {
         ? { subtotal: doc.subtotal, vatAmount: doc.vatAmount, total: doc.total }
         : { subtotal: '0', vatAmount: '0', total: '0' };
   const hasPositiveSelection = decMoney(displayTotals.total).greaterThan(0);
+  const pendingPcMatchesTotal = pc?.status !== 'pending' || decMoney(displayTotals.total).equals(decMoney(pc.amount));
+  const showPaymentCollection = Boolean(pc && (doc?.status !== 'declined' || pc.status === 'paid') && pendingPcMatchesTotal);
 
   const acceptMutation = useMutation({
     mutationFn: (payload: { token: string; selectedLineNos: number[]; acceptedByName: string; acceptedNote: string | null }) =>

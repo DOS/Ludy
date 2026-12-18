@@ -17615,6 +17615,7 @@ export const vi = {
       optional: 'Mục tùy chọn',
       optionalHint: 'Khách có thể tự chọn hoặc bỏ chọn mục này trên trang báo giá.',
       selectedByDefault: 'Chọn sẵn',
+      notSelectedByDefault: 'Chưa chọn sẵn',
       optionalBadge: 'Tùy chọn',
       optionalSelected: 'Khách đã chọn',
       optionalNotSelected: 'Khách không chọn',
