@@ -201,6 +201,9 @@ export function bootPillUi(): void {
     el: document.getElementById(tag.elementId) as HTMLButtonElement | null,
   }));
 
+  let currentMeetingId: string | null = null;
+  let meetingGen = 0;
+  let hasReceivedUpdate = false;
   let stopping = false;
   let isPaused = false;
   let togglingPause = false;
@@ -209,12 +212,30 @@ export function bootPillUi(): void {
   let savingNote = false;
   let notesExpanded = false;
   let pendingExpandTarget: boolean | null = null;
+  let expandSeq = 0;
   let lastElapsedMs = 0;
   let capturedNoteSeconds: number | null = null;
+  let localNoteStatus: { text: string; isError: boolean } | null = null;
+  let serverNoteStatusGen = 0;
+  let lastServerNoteStatus: { text: string; isError: boolean } | null = null;
   let lastAudioHealth: PillAudioHealth | null = null;
   let lastAudioHealthKey: string | null = null;
 
   const currentElapsedSeconds = (): number => Math.floor(Math.max(0, lastElapsedMs) / 1000);
+
+  const syncControls = () => {
+    stopBtn.disabled = stopping;
+    stopBtn.textContent = stopping ? PILL_STOPPING_LABEL : PILL_STOP_LABEL;
+    if (noteInputEl) noteInputEl.disabled = savingNote || stopping;
+    if (noteSaveBtn) {
+      noteSaveBtn.disabled = savingNote || stopping;
+      noteSaveBtn.textContent = savingNote ? PILL_NOTE_SAVING_LABEL : PILL_NOTE_SAVE_LABEL;
+    }
+    if (bookmarkBtn) bookmarkBtn.disabled = bookmarking || stopping;
+    if (noteToggleBtn) noteToggleBtn.disabled = stopping;
+    detachBtn.disabled = detaching || stopping;
+    detachBtn.textContent = detaching ? PILL_DETACHING_LABEL : PILL_DETACH_LABEL;
+  };
 
   const syncNoteComposerUi = () => {
     const anchorSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
@@ -314,15 +335,21 @@ export function bootPillUi(): void {
   const renderNoteStatus = (status: string | null | undefined, isError = false) => {
     if (!noteStatusEl) return;
     if (status) {
-      noteStatusEl.textContent = status;
+      if (noteStatusEl.textContent !== status) noteStatusEl.textContent = status;
       noteStatusEl.classList.remove('hidden');
       if (isError) noteStatusEl.classList.add('is-error');
       else noteStatusEl.classList.remove('is-error');
     } else {
-      noteStatusEl.textContent = '';
+      if (noteStatusEl.textContent !== '') noteStatusEl.textContent = '';
       noteStatusEl.classList.add('hidden');
       noteStatusEl.classList.remove('is-error');
     }
+  };
+
+  const clearLocalNoteStatus = () => {
+    if (localNoteStatus === null) return;
+    localNoteStatus = null;
+    renderNoteStatus(null, false);
   };
 
   const setExpandedUi = (expanded: boolean, focusTarget: 'input' | 'toggle' | 'none' = 'none') => {
@@ -335,19 +362,40 @@ export function bootPillUi(): void {
     if (expanded) {
       if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
       syncNoteComposerUi();
-      if (focusTarget === 'input') noteInputEl?.focus?.();
+      if (focusTarget === 'input' && !stopping) noteInputEl?.focus?.();
     } else {
-      capturedNoteSeconds = null;
+      const hasDraft = Boolean(noteInputEl && noteInputEl.value.trim().length > 0);
+      if (!hasDraft) {
+        capturedNoteSeconds = null;
+      }
       syncNoteComposerUi();
-      if (focusTarget === 'toggle') noteToggleBtn?.focus?.();
+      if (focusTarget === 'toggle' && !stopping) noteToggleBtn?.focus?.();
     }
   };
 
   const render = (state: PillViewPayload | null) => {
     if (!state) return;
+    const meetingChanged = currentMeetingId !== null && state.meetingId !== currentMeetingId;
+    currentMeetingId = state.meetingId;
+    if (meetingChanged) {
+      meetingGen += 1;
+      expandSeq += 1;
+      stopping = false;
+      togglingPause = false;
+      detaching = false;
+      bookmarking = false;
+      savingNote = false;
+      pendingExpandTarget = null;
+      capturedNoteSeconds = null;
+      localNoteStatus = null;
+      lastServerNoteStatus = null;
+      if (noteInputEl) noteInputEl.value = '';
+      detachStatus.textContent = '';
+    }
     lastElapsedMs = state.elapsedMs;
     isPaused = state.paused === true;
     lastAudioHealth = state.audioHealth ?? null;
+    syncControls();
     syncPauseUi();
     const titleText = state.title || 'Đang ghi cuộc họp';
     titleEl.textContent = titleText;
@@ -372,7 +420,20 @@ export function bootPillUi(): void {
       setExpandedUi(serverExpanded, 'none');
     }
     syncNoteComposerUi();
-    renderNoteStatus(state.noteStatus ?? null, state.noteStatusError === true);
+    if (state.noteStatus) {
+      const serverIsError = state.noteStatusError === true;
+      serverNoteStatusGen += 1;
+      lastServerNoteStatus = { text: state.noteStatus, isError: serverIsError };
+      localNoteStatus = null;
+      renderNoteStatus(state.noteStatus, serverIsError);
+    } else {
+      lastServerNoteStatus = null;
+      if (localNoteStatus) {
+        renderNoteStatus(localNoteStatus.text, localNoteStatus.isError);
+      } else {
+        renderNoteStatus(null, false);
+      }
+    }
     if (state.eventTitle) {
       eventRow.classList.remove('hidden');
       eventTitleEl.textContent = state.eventTitle;
@@ -387,7 +448,7 @@ export function bootPillUi(): void {
         eventRow.classList.remove('detached');
         detachBtn.classList.remove('hidden');
         if (!detaching) {
-          detachBtn.disabled = false;
+          detachBtn.disabled = stopping;
           detachBtn.textContent = PILL_DETACH_LABEL;
         }
         // Keep a failure message across the elapsed-time updates until the next try.
@@ -402,58 +463,94 @@ export function bootPillUi(): void {
     if (!noteInputEl || !bridge.pillQuickNote || savingNote || stopping) return;
     const text = noteInputEl.value.trim();
     if (!text) return;
+    clearLocalNoteStatus();
     const elapsedSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
+    const reqGen = meetingGen;
+    const reqStatusGen = serverNoteStatusGen;
     savingNote = true;
-    if (noteSaveBtn) {
-      noteSaveBtn.disabled = true;
-      noteSaveBtn.textContent = PILL_NOTE_SAVING_LABEL;
-    }
-    noteInputEl.disabled = true;
+    syncControls();
     syncNoteComposerUi();
     void bridge
       .pillQuickNote(text, elapsedSeconds)
       .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
       .then((res) => {
+        if (reqGen !== meetingGen) return;
         savingNote = false;
-        noteInputEl.disabled = false;
-        if (noteSaveBtn) {
-          noteSaveBtn.disabled = false;
-          noteSaveBtn.textContent = PILL_NOTE_SAVE_LABEL;
-        }
         if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
-        if (res.statusText) renderNoteStatus(res.statusText, !res.ok && !res.queued);
+        const statusText = res.statusText || (!res.ok && !res.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
+        if (statusText) {
+          const isError = !res.ok && !res.queued;
+          const pushedByServer =
+            serverNoteStatusGen > reqStatusGen &&
+            lastServerNoteStatus !== null &&
+            lastServerNoteStatus.text === statusText &&
+            lastServerNoteStatus.isError === isError;
+          if (!pushedByServer) {
+            localNoteStatus = { text: statusText, isError };
+            renderNoteStatus(statusText, isError);
+          }
+        }
         if (res.ok || res.queued) {
           noteInputEl.value = '';
           capturedNoteSeconds = null;
         }
+        syncControls();
         syncNoteComposerUi();
-        if (notesExpanded) noteInputEl.focus?.();
+        if (notesExpanded && !stopping) noteInputEl.focus?.();
       });
   };
 
   bookmarkBtn?.addEventListener('click', () => {
     if (!bridge.pillBookmark || bookmarking || stopping) return;
+    clearLocalNoteStatus();
+    const reqGen = meetingGen;
+    const reqStatusGen = serverNoteStatusGen;
     bookmarking = true;
-    bookmarkBtn.disabled = true;
+    syncControls();
     void bridge
       .pillBookmark()
       .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
       .then((res) => {
+        if (reqGen !== meetingGen) return;
         bookmarking = false;
-        bookmarkBtn.disabled = false;
         if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
-        if (res.statusText) renderNoteStatus(res.statusText, !res.ok && !res.queued);
+        const statusText = res.statusText || (!res.ok && !res.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
+        if (statusText) {
+          const isError = !res.ok && !res.queued;
+          const pushedByServer =
+            serverNoteStatusGen > reqStatusGen &&
+            lastServerNoteStatus !== null &&
+            lastServerNoteStatus.text === statusText &&
+            lastServerNoteStatus.isError === isError;
+          if (!pushedByServer) {
+            localNoteStatus = { text: statusText, isError };
+            renderNoteStatus(statusText, isError);
+          }
+        }
+        syncControls();
       });
   });
 
   const requestExpand = (next: boolean, focusTarget: 'input' | 'toggle') => {
-    pendingExpandTarget = next;
+    if (stopping) return;
     setExpandedUi(next, focusTarget);
-    void bridge
-      .pillSetExpanded?.(next)
+    if (!bridge.pillSetExpanded) {
+      pendingExpandTarget = null;
+      return;
+    }
+    const seq = ++expandSeq;
+    pendingExpandTarget = next;
+    let call: Promise<{ ok: boolean; expanded: boolean }>;
+    try {
+      call = bridge.pillSetExpanded(next);
+    } catch {
+      if (seq === expandSeq) pendingExpandTarget = null;
+      return;
+    }
+    void Promise.resolve(call)
       .catch(() => undefined)
       .finally(() => {
-        if (pendingExpandTarget === next) pendingExpandTarget = null;
+        if (seq === expandSeq) pendingExpandTarget = null;
       });
   };
 
@@ -464,6 +561,8 @@ export function bootPillUi(): void {
   });
 
   noteInputEl?.addEventListener('input', () => {
+    if (stopping) return;
+    clearLocalNoteStatus();
     if (noteInputEl.value.trim().length > 0 && capturedNoteSeconds === null) {
       capturedNoteSeconds = currentElapsedSeconds();
     } else if (noteInputEl.value.trim().length === 0) {
@@ -475,6 +574,7 @@ export function bootPillUi(): void {
   for (const { tag, el } of tagButtons) {
     el?.addEventListener('click', () => {
       if (!noteInputEl || savingNote || stopping) return;
+      clearLocalNoteStatus();
       if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
       noteInputEl.value = applyPillQuickTagPrefix(noteInputEl.value, tag.prefix);
       syncNoteComposerUi();
@@ -511,12 +611,14 @@ export function bootPillUi(): void {
     const resuming = isPaused;
     const call = resuming ? bridge.pillResume?.() : bridge.pillPause?.();
     if (!call) return;
+    const reqGen = meetingGen;
     togglingPause = true;
     pauseBtn.disabled = true;
     pauseBtn.textContent = resuming ? PILL_RESUMING_LABEL : PILL_PAUSING_LABEL;
     void call
       .catch(() => ({ ok: false }))
       .then((res) => {
+        if (reqGen !== meetingGen) return;
         togglingPause = false;
         if (res && res.ok) {
           isPaused = !resuming;
@@ -527,42 +629,41 @@ export function bootPillUi(): void {
 
   stopBtn.addEventListener('click', () => {
     if (stopping) return;
+    const reqGen = meetingGen;
     stopping = true;
-    stopBtn.disabled = true;
-    stopBtn.textContent = PILL_STOPPING_LABEL;
+    syncControls();
     syncPauseUi();
     syncNoteComposerUi();
     void bridge.pillStop().catch(() => {
+      if (reqGen !== meetingGen) return;
       stopping = false;
-      stopBtn.disabled = false;
-      stopBtn.textContent = PILL_STOP_LABEL;
+      syncControls();
       syncPauseUi();
       syncNoteComposerUi();
     });
   });
 
   detachBtn.addEventListener('click', () => {
-    if (detaching) return;
+    if (detaching || stopping) return;
+    const reqGen = meetingGen;
     detaching = true;
-    detachBtn.disabled = true;
-    detachBtn.textContent = PILL_DETACHING_LABEL;
+    syncControls();
     detachStatus.textContent = '';
     void bridge
       .pillDetachEvent()
       .catch(() => ({ ok: false }))
       .then((res) => {
+        if (reqGen !== meetingGen) return;
         detaching = false;
         if (res.ok) {
           eventTitleEl.textContent = '';
           eventRow.classList.add('detached');
           detachBtn.classList.add('hidden');
-          detachBtn.textContent = PILL_DETACH_LABEL;
           detachStatus.textContent = PILL_DETACHED_TEXT;
         } else {
-          detachBtn.disabled = false;
-          detachBtn.textContent = PILL_DETACH_LABEL;
           detachStatus.textContent = PILL_DETACH_FAILED_TEXT;
         }
+        syncControls();
       });
   });
 
@@ -570,12 +671,22 @@ export function bootPillUi(): void {
     void bridge.openMacAudioSettings?.();
   });
 
-  bridge.onPillUpdate(render);
+  bridge.onPillUpdate((state) => {
+    if (!state) return;
+    hasReceivedUpdate = true;
+    render(state);
+  });
   bridge.onPillFocusNote?.(() => {
     if (stopping) return;
-    setExpandedUi(true, 'input');
+    requestExpand(true, 'input');
   });
-  void bridge.pillInit().then(render);
+  void bridge
+    .pillInit()
+    .catch(() => null)
+    .then((state) => {
+      if (hasReceivedUpdate) return;
+      render(state);
+    });
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
