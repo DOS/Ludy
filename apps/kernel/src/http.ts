@@ -273,10 +273,12 @@ import type { OauthServer } from './oauth-server.ts';
 import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
 import { minutesView, MINUTES_VIEWS_PER_MINUTE } from './minutes-link.ts';
 import {
+  DOCUMENT_REQUEST_TOKEN_HEADER,
   DOCUMENT_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
   DOCUMENT_REQUEST_TOKEN_VIEWS_PER_MINUTE,
   DOCUMENT_REQUEST_UPLOAD_MAX_BYTES,
   DOCUMENT_REQUEST_UPLOAD_MAX_CONCURRENT,
+  DOCUMENT_REQUEST_UPLOAD_PER_IP_CONCURRENT,
   DOCUMENT_REQUEST_UPLOADS_PER_MINUTE,
   DOCUMENT_REQUEST_VIEWS_PER_MINUTE,
   documentRequestPublicUpload,
@@ -863,13 +865,13 @@ export interface HttpDeps {
     preboardingSubmits: RateLimiter;
     preboardingOcr: RateLimiter;
   }>;
-  // Per-IP, per-token-hash, and upload concurrency limiters for Finance public document-request upload links (#9725).
+  // Per-IP, per-token-hash, and upload concurrency limiters for Finance public document-request upload links (#9725, #9824).
   documentRequestLinkLimits?: Partial<{
     views: RateLimiter;
     tokenViews: RateLimiter;
     uploads: RateLimiter;
     tokenUploads: RateLimiter;
-    uploadSemaphore: ConcurrencySemaphore;
+    uploadLimiter: ConcurrencyLimiter;
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
@@ -3001,9 +3003,12 @@ export function createHttpApp(deps: HttpDeps) {
     const docReqTokenViewLimit = deps.documentRequestLinkLimits?.tokenViews ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_TOKEN_VIEWS_PER_MINUTE });
     const docReqUploadLimit = deps.documentRequestLinkLimits?.uploads ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_UPLOADS_PER_MINUTE });
     const docReqTokenUploadLimit = deps.documentRequestLinkLimits?.tokenUploads ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_TOKEN_UPLOADS_PER_MINUTE });
-    const docReqUploadSemaphore =
-      deps.documentRequestLinkLimits?.uploadSemaphore ??
-      new ConcurrencySemaphore({ maxConcurrent: DOCUMENT_REQUEST_UPLOAD_MAX_CONCURRENT });
+    const docReqUploadLimiter =
+      deps.documentRequestLinkLimits?.uploadLimiter ??
+      new ConcurrencyLimiter({
+        total: DOCUMENT_REQUEST_UPLOAD_MAX_CONCURRENT,
+        perKey: DOCUMENT_REQUEST_UPLOAD_PER_IP_CONCURRENT,
+      });
 
     const setDocReqSecurityHeaders = (c: Context) => {
       c.header('referrer-policy', 'no-referrer');
@@ -3044,12 +3049,13 @@ export function createHttpApp(deps: HttpDeps) {
         return docReqRateLimited(c, decision.retryAfterSeconds);
       }
       if (preTokenLimit) {
-        const headerToken = c.req.header('x-document-request-token')?.trim() ?? '';
-        if (DOCUMENT_REQUEST_TOKEN_PATTERN.test(headerToken)) {
-          const tokenDecision = preTokenLimit.take(sha256Hex(headerToken));
-          if (!tokenDecision.allowed) {
-            return docReqRateLimited(c, tokenDecision.retryAfterSeconds);
-          }
+        const headerToken = c.req.header(DOCUMENT_REQUEST_TOKEN_HEADER)?.trim() ?? '';
+        if (!DOCUMENT_REQUEST_TOKEN_PATTERN.test(headerToken)) {
+          return docReqOpaqueInvalid(c);
+        }
+        const tokenDecision = preTokenLimit.take(sha256Hex(headerToken));
+        if (!tokenDecision.allowed) {
+          return docReqRateLimited(c, tokenDecision.retryAfterSeconds);
         }
       }
       await next();
@@ -3065,23 +3071,54 @@ export function createHttpApp(deps: HttpDeps) {
       });
 
     const docReqUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
-      let release: (() => void) | null = null;
-      try {
-        release = await docReqUploadSemaphore.acquire();
-      } catch (error) {
+      const ct = (c.req.header('content-type') ?? '').toLowerCase();
+      if (!ct.includes('multipart/form-data')) {
+        return c.json({ code: 'UNSUPPORTED_TYPE', message: 'Yêu cầu phải sử dụng multipart/form-data' }, 415);
+      }
+      const release = docReqUploadLimiter.tryAcquire(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!release) {
         setDocReqSecurityHeaders(c);
-        if (error instanceof DomainError && error.status === 503) {
-          const retry = typeof error.details?.retryAfterSeconds === 'number' ? error.details.retryAfterSeconds : 2;
-          c.header('retry-after', String(retry));
-          return c.json({ code: 'BUSY', message: error.message }, 503);
-        }
-        return problem(c, error);
+        c.header('retry-after', '2');
+        return c.json({ code: 'BUSY', message: 'Hệ thống đang bận xử lý chứng từ, vui lòng thử lại sau' }, 503);
       }
       try {
         await next();
       } finally {
         release();
       }
+    };
+
+    // Parse multipart body in a dedicated frame so form/File buffers are eligible for GC before putFile/SQL (#9824).
+    const parseDocReqUploadBody = async (
+      c: Context,
+      headerToken: string,
+    ): Promise<
+      | { status: 'invalid' }
+      | { status: 'ok'; itemId: unknown; filename: unknown; bytes: Uint8Array | null; oversize: boolean }
+    > => {
+      const form = await c.req.parseBody().catch(() => null);
+      if (!form) return { status: 'invalid' };
+      if (form.token !== undefined) {
+        if (typeof form.token !== 'string') return { status: 'invalid' };
+        const formToken = form.token.trim();
+        if (formToken.length > 0 && formToken !== headerToken) {
+          return { status: 'invalid' };
+        }
+      }
+      const itemId = form.itemId;
+      const file = form.file;
+      let filename: unknown = null;
+      let bytes: Uint8Array | null = null;
+      let oversize = false;
+      if (file instanceof File) {
+        filename = file.name;
+        if (file.size > DOCUMENT_REQUEST_UPLOAD_MAX_BYTES) {
+          oversize = true;
+        } else {
+          bytes = new Uint8Array(await file.arrayBuffer());
+        }
+      }
+      return { status: 'ok', itemId, filename, bytes, oversize };
     };
 
     app.post(
@@ -3108,33 +3145,24 @@ export function createHttpApp(deps: HttpDeps) {
       docReqBodyLimit(DOCUMENT_REQUEST_UPLOAD_MAX_BYTES + 256 * 1024, 'Tệp chứng từ vượt quá giới hạn 10 MB'),
       async (c) => {
         try {
-          const ct = (c.req.header('content-type') ?? '').toLowerCase();
-          if (!ct.includes('multipart/form-data')) {
-            return c.json({ code: 'UNSUPPORTED_TYPE', message: 'Yêu cầu phải sử dụng multipart/form-data' }, 415);
+          const headerToken = c.req.header(DOCUMENT_REQUEST_TOKEN_HEADER)?.trim() ?? '';
+          if (!DOCUMENT_REQUEST_TOKEN_PATTERN.test(headerToken)) {
+            return docReqOpaqueInvalid(c);
           }
-          const form = await c.req.parseBody().catch(() => null);
-          if (!form) return docReqOpaqueInvalid(c);
-          const headerToken = c.req.header('x-document-request-token')?.trim() ?? '';
-          const headerTokenHash = DOCUMENT_REQUEST_TOKEN_PATTERN.test(headerToken) ? sha256Hex(headerToken) : null;
-          const token = typeof form.token === 'string' && form.token.length > 0 ? form.token : headerToken;
-          const itemId = form.itemId;
-          const file = form.file;
-          let filename: unknown = null;
-          let bytes: Uint8Array | null = null;
-          let oversize = false;
-          if (file instanceof File) {
-            filename = file.name;
-            if (file.size > DOCUMENT_REQUEST_UPLOAD_MAX_BYTES) {
-              oversize = true;
-            } else {
-              bytes = new Uint8Array(await file.arrayBuffer());
-            }
-          }
+          const parsed = await parseDocReqUploadBody(c, headerToken);
+          if (parsed.status === 'invalid') return docReqOpaqueInvalid(c);
           const res = await documentRequestPublicUpload(
             runtime,
             store,
-            { token, itemId, filename, bytes, oversize },
-            (hash) => (headerTokenHash && hash === headerTokenHash ? { allowed: true, retryAfterSeconds: 0 } : docReqTokenUploadLimit.take(hash)),
+            {
+              token: headerToken,
+              itemId: parsed.itemId,
+              filename: parsed.filename,
+              bytes: parsed.bytes,
+              oversize: parsed.oversize,
+            },
+            // Token bucket was already charged in docReqEdgeGuard before concurrency/body parsing.
+            () => ({ allowed: true, retryAfterSeconds: 0 }),
           );
           if (res.status === 'not_found') return docReqOpaqueInvalid(c);
           if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);

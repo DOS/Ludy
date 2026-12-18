@@ -9,14 +9,15 @@
 import type { MiddlewareHandler } from 'hono';
 import { ORG_HEADER, PORTAL_SESSION_HEADER, ROADMAP_VOTER_HEADER } from '@ludy/kernel-contract';
 import { INVITE_TOKEN_HEADER } from './auth-signup-policy.ts';
+import { DOCUMENT_REQUEST_TOKEN_HEADER } from './document-request-link.ts';
 
 export const CORS_MAX_ORIGINS = 10;
 
 // The request headers the web app sends cross-origin: the session and org headers, JSON bodies, the invite token of a
 // sign-up (#563), the public roadmap OTP voter claim header (#4399), the client portal OTP session header (#6305), the
-// headers Supabase's auth client adds (`apikey`, `x-client-info`, `x-supabase-api-version`) and the no-cache pair a
-// browser adds to a fetch with `cache: 'no-store'`.
-const ALLOWED_HEADERS = ['authorization', 'content-type', ORG_HEADER, INVITE_TOKEN_HEADER, ROADMAP_VOTER_HEADER, PORTAL_SESSION_HEADER, 'apikey', 'x-client-info', 'x-supabase-api-version', 'cache-control', 'pragma'];
+// Finance public document-request upload token header (#9824), the headers Supabase's auth client adds (`apikey`,
+// `x-client-info`, `x-supabase-api-version`) and the no-cache pair a browser adds to a fetch with `cache: 'no-store'`.
+const ALLOWED_HEADERS = ['authorization', 'content-type', ORG_HEADER, INVITE_TOKEN_HEADER, ROADMAP_VOTER_HEADER, PORTAL_SESSION_HEADER, DOCUMENT_REQUEST_TOKEN_HEADER, 'apikey', 'x-client-info', 'x-supabase-api-version', 'cache-control', 'pragma'];
 const ALLOWED_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
 // The response headers a page may read: the request id for a report, Retry-After for a busy answer and a download's
 // name and size.
