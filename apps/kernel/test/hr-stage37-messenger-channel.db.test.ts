@@ -220,14 +220,46 @@ suite('HR Stage 37 S37-2 Ludy Messenger native HR channel and salary-free HR obj
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Deleting the linked Messenger channel cascades to ludy_hr.chat_channel
+    // Worker-only ludy_hr.chat_delivery_context_v2(uuid) stays pinned to SECURITY DEFINER, search_path, and ludy_worker EXECUTE only
+    const definerMeta = await sqlAdmin<{ secdef: boolean; config: string[] | null; worker_can: boolean; app_can: boolean; pub_can: boolean }>(
+      `SELECT p.prosecdef AS secdef,
+              p.proconfig AS config,
+              pg_catalog.has_function_privilege('ludy_worker', p.oid, 'EXECUTE') AS worker_can,
+              pg_catalog.has_function_privilege('ludy_app', p.oid, 'EXECUTE') AS app_can,
+              pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_can
+         FROM pg_catalog.pg_proc p
+        WHERE p.oid = pg_catalog.to_regprocedure('ludy_hr.chat_delivery_context_v2(uuid)')::oid`,
+    );
+    expect(definerMeta.rows[0]?.secdef).toBe(true);
+    expect(definerMeta.rows[0]?.config ?? []).toContain('search_path=pg_catalog, pg_temp');
+    expect(definerMeta.rows[0]?.worker_can).toBe(true);
+    expect(definerMeta.rows[0]?.app_can).toBe(false);
+    expect(definerMeta.rows[0]?.pub_can).toBe(false);
+
+    // Deleting the linked Messenger channel fails closed on subsequent delivery while preserving HR delivery audit history
     await sqlAdmin('DELETE FROM ludy_messenger.channel WHERE org_id = $1 AND id = $2', [orgId, msgChannel.id]);
-    const afterCascade = await runtime.query<HrChatChannelListResult>(
+    const afterDeleteRes = await runtime.execute<{ deliveryId: string }>(
+      'hr.chat.enqueue',
+      {
+        channelId: saved.id,
+        kind: 'approval_digest',
+        dedupeKey: `deleted-ch:${randomUUID()}`,
+        deepLinkPath: '/hr/employees',
+        summaryMeta: { event: 'approval_digest', title: 'Ludy HR: Pending approval' },
+      },
+      { actor: asUser('owner'), orgId },
+    );
+    const deletedOutcome = await runHrChatJob(
+      { runtime: worker, broker: null, publicUrl: 'https://app.ludy.vn' },
+      { orgId, id: afterDeleteRes.deliveryId },
+    );
+    expect(deletedOutcome).toBe('skipped');
+    const afterDeleteListed = await runtime.query<HrChatChannelListResult>(
       'hr.chat.channels',
       {},
       { actor: asUser('owner'), orgId },
     );
-    expect(afterCascade.channels).toHaveLength(0);
+    expect(afterDeleteListed.deliveries.length).toBeGreaterThanOrEqual(2);
   });
 
   it('rejects archived, inaccessible private, and cross-org Messenger channels and non-admin callers', async () => {

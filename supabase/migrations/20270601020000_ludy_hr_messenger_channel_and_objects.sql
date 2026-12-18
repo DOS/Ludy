@@ -12,25 +12,11 @@ SET LOCAL lock_timeout = '2s';
 
 -- ============================================================================
 -- 1. Extend ludy_hr.chat_channel for native Ludy Messenger delivery
+--    (No cross-module FK per G3 tenant conformance; target validity is enforced
+--     via messenger.channel.get on save and chat_delivery_context_v2 on send.)
 -- ============================================================================
 ALTER TABLE ludy_hr.chat_channel
   ADD COLUMN IF NOT EXISTS messenger_channel_id uuid NULL;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_constraint c
-    WHERE c.conrelid = 'ludy_hr.chat_channel'::pg_catalog.regclass
-      AND c.conname = 'chat_channel_messenger_fk'
-  ) THEN
-    -- migration-lint: cross-module FK references ludy_messenger.channel(org_id, id) for native HR channel delivery (#9728).
-    ALTER TABLE ludy_hr.chat_channel
-      ADD CONSTRAINT chat_channel_messenger_fk
-      FOREIGN KEY (org_id, messenger_channel_id)
-      REFERENCES ludy_messenger.channel (org_id, id) ON DELETE CASCADE;
-  END IF;
-END $$;
 
 CREATE INDEX IF NOT EXISTS chat_channel_messenger_channel_idx
   ON ludy_hr.chat_channel (org_id, messenger_channel_id)
@@ -66,12 +52,10 @@ ALTER TABLE ludy_hr.chat_channel
   CHECK ((kind = 'ludy_messenger') = (messenger_channel_id IS NOT NULL));
 
 -- ============================================================================
--- 2. Update worker-only ludy_hr.chat_delivery_context(uuid) with messenger_channel_id
+-- 2. Add worker-only ludy_hr.chat_delivery_context_v2(uuid) with messenger_channel_id
+--    (Preserves ludy_hr.chat_delivery_context(uuid) signature for idempotent replay)
 -- ============================================================================
--- ludy:contract adr=0046
-DROP FUNCTION IF EXISTS ludy_hr.chat_delivery_context(uuid);
-
-CREATE FUNCTION ludy_hr.chat_delivery_context(p_id uuid)
+CREATE OR REPLACE FUNCTION ludy_hr.chat_delivery_context_v2(p_id uuid)
 RETURNS TABLE (
   id uuid,
   channel_id uuid,
@@ -180,7 +164,7 @@ BEGIN
   WHERE d.org_id = v_org AND d.id = p_id;
 END $$;
 
-REVOKE ALL ON FUNCTION ludy_hr.chat_delivery_context(uuid)
+REVOKE ALL ON FUNCTION ludy_hr.chat_delivery_context_v2(uuid)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DO $$
@@ -193,11 +177,11 @@ BEGIN
     WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
        OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_hr.chat_delivery_context(uuid) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_hr.chat_delivery_context_v2(uuid) FROM %I', v_role);
   END LOOP;
 END $$;
 
-GRANT EXECUTE ON FUNCTION ludy_hr.chat_delivery_context(uuid) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_hr.chat_delivery_context_v2(uuid) TO ludy_worker;
 
 -- ============================================================================
 -- 3. Extend ludy_messenger object_type CHECK with strictly salary-free HR objects

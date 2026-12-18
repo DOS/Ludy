@@ -96,7 +96,6 @@ export const hrChatChannelSave = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ADMINS,
-  reads: ['messenger.channel.get'],
   target: (input) => ({ type: 'hr.chat_channel', id: input.id }),
   handler: async (ctx: CommandContext, input): Promise<HrChatChannel> => {
     const userId = userOf(ctx.actor);
@@ -442,7 +441,7 @@ export const hrChatDeliveryContext = defineQuery({
       SELECT id, channel_id, channel_kind, channel_enabled, channel_standing,
              recipient_user_id, recipient_chat_id, recipient_consented,
              kind, deep_link_path, summary_meta, status, attempts, messenger_channel_id
-      FROM ludy_hr.chat_delivery_context(${input.id}::uuid)
+      FROM ludy_hr.chat_delivery_context_v2(${input.id}::uuid)
     `.execute(ctx.trx);
     const r = rows[0];
     if (!r) return null;
