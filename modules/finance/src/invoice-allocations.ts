@@ -93,10 +93,36 @@ export async function validateVoucherInvoiceAllocations(
   const oldestTargetDate = targetDocs.reduce((min, d) => (d.invoice_date < min ? d.invoice_date : min), targetDocs[0]!.invoice_date);
 
   const delta = inflow ? sql`l.debit - l.credit` : sql`l.credit - l.debit`;
+  const voucherTypes = inflow ? sql`('cash_receipt', 'bank_credit')` : sql`('cash_payment', 'bank_debit')`;
   const { rows: balRows } = await sql<{ current_bal: string; asof_bal: string; has_post_asof_entries: boolean }>`
     SELECT coalesce(pg_catalog.sum(${delta}), 0)::text AS current_bal,
            coalesce(pg_catalog.sum(${delta}) FILTER (WHERE e.entry_date <= ${params.date}::date), 0)::text AS asof_bal,
-           coalesce(pg_catalog.bool_or(e.entry_date > ${params.date}::date), false) AS has_post_asof_entries
+           (
+             coalesce(pg_catalog.bool_or(e.entry_date > ${params.date}::date), false)
+             OR EXISTS (
+               SELECT 1
+                 FROM ludy_finance.cash_voucher cv
+                 JOIN ludy_finance.journal_entry ve
+                   ON ve.org_id = cv.org_id
+                  AND ve.source_type = 'finance.cash_voucher'
+                  AND ve.source_id = cv.id
+                  AND ve.reverses_entry_id IS NULL
+                WHERE cv.org_id = ${ctx.orgId}::uuid
+                  AND cv.legal_entity_id = ${params.legalEntityId}::uuid
+                  AND cv.voucher_type IN ${voucherTypes}
+                  AND cv.party_id IN (${partyGroupIdsSql})
+                  AND (
+                    ve.entry_date > ${params.date}::date
+                    OR EXISTS (
+                      SELECT 1
+                        FROM ludy_finance.journal_entry vr
+                       WHERE vr.org_id = ve.org_id
+                         AND vr.reverses_entry_id = ve.id
+                         AND vr.entry_date > ${params.date}::date
+                    )
+                  )
+             )
+           ) AS has_post_asof_entries
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
      WHERE l.org_id = ${ctx.orgId}::uuid

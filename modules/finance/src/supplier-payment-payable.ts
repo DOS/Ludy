@@ -186,17 +186,27 @@ export const supplierPaymentPayable = defineQuery({
          GROUP BY l.legal_entity_id, coalesce(x.duplicate_of, x.id)
         HAVING pg_catalog.sum(l.credit - l.debit) > 0
       ),
+      owed_parties AS MATERIALIZED (
+        SELECT DISTINCT o.legal_entity_id, p.id AS party_id
+          FROM owed o
+          JOIN ludy_kernel.party p
+            ON p.org_id = ${ctx.orgId}::uuid
+           AND (p.id = o.kept_party_id OR p.duplicate_of = o.kept_party_id)
+      ),
       named_paid_docs AS MATERIALIZED (
         SELECT DISTINCT pg_catalog.lower(elem ->> 'documentId') AS document_id
-          FROM ludy_finance.cash_voucher cv
+          FROM owed_parties op
+          JOIN ludy_finance.cash_voucher cv
+            ON cv.org_id = ${ctx.orgId}::uuid
+           AND cv.legal_entity_id = op.legal_entity_id
+           AND cv.party_id = op.party_id
+           AND cv.voucher_type IN ('cash_payment', 'bank_debit')
+           AND cv.proposal_id IS NOT NULL
           JOIN ludy_kernel.proposal q
             ON q.org_id = cv.org_id
            AND q.id = cv.proposal_id
            AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
           CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(q.payload -> 'invoiceAllocations') AS elem
-         WHERE cv.org_id = ${ctx.orgId}::uuid
-           AND cv.voucher_type IN ('cash_payment', 'bank_debit')
-           AND cv.proposal_id IS NOT NULL
       ),
       candidates AS (
         SELECT d.id,

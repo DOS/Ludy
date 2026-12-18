@@ -398,7 +398,10 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
     }>`
       WITH group_parties AS MATERIALIZED (
         SELECT DISTINCT g.legal_entity_id, g.party_group_id, p.id AS party_id
-          FROM pg_catalog.unnest(${sql.val(groupLeIds)}::uuid[], ${sql.val(groupPartyIds)}::uuid[]) AS g(legal_entity_id, party_group_id)
+          FROM ROWS FROM (
+            pg_catalog.unnest(${sql.val(groupLeIds)}::uuid[]),
+            pg_catalog.unnest(${sql.val(groupPartyIds)}::uuid[])
+          ) AS g(legal_entity_id, party_group_id)
           JOIN ludy_kernel.party p
             ON p.org_id = ${ctx.orgId}::uuid
            AND (p.id = g.party_group_id OR p.duplicate_of = g.party_group_id)

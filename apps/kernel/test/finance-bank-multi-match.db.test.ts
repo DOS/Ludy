@@ -351,12 +351,12 @@ suite('bank lines matched with several invoices, or several lines with one invoi
   it('treats multi-tag LDY bank memos as ambiguous independently of the documentIds subset (#9825)', async () => {
     const partyD = randomUUID();
     await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Khách D')`, [o.orgId, partyD]));
-    await invoice('D1', o.orgId, entity, partyD, '2026-09-01', '2000000');
-    await invoice('D2', o.orgId, entity, partyD, '2026-09-10', '3000000');
+    await invoice('101', o.orgId, entity, partyD, '2026-09-01', '2000000');
+    await invoice('102', o.orgId, entity, partyD, '2026-09-10', '3000000');
 
-    // Import a bank credit whose description carries TWO distinct LDY tags, and record it as a manual voucher
-    // (no matchedBy.invoice, no invoiceAllocations). It must not be attributed to D2 even when invoice-allocations
-    // queries namedReceiptsByDocument with only [D2].
+    // Import a bank credit whose description carries TWO distinct numeric LDY tags, and record it as a manual voucher
+    // (no matchedBy.invoice, no invoiceAllocations). It must not be attributed to 102 even when invoice-allocations
+    // queries namedReceiptsByDocument with only [102].
     await rt.execute(
       'finance.bank.import',
       {
@@ -367,7 +367,7 @@ suite('bank lines matched with several invoices, or several lines with one invoi
           {
             rowNo: 1,
             date: '05/10/2026',
-            description: 'TT LDY C26T-D1 va LDY C26T-D2',
+            description: 'TT LDY C26T-101 va LDY C26T-102',
             moneyIn: normalizeStatementAmount('1.000.000'),
             moneyOut: '',
             balance: '',
@@ -381,7 +381,7 @@ suite('bank lines matched with several invoices, or several lines with one invoi
       async (c) =>
         (
           await c.query<{ id: string }>(
-            `SELECT id::text AS id FROM ludy_finance.bank_line WHERE org_id = $1 AND reference = 'LDY_MULTI_1'`,
+            `SELECT id::text AS id FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref = 'LDY_MULTI_1'`,
             [o.orgId],
           )
         ).rows,
@@ -399,19 +399,19 @@ suite('bank lines matched with several invoices, or several lines with one invoi
     });
     await approve(manualVoucher.proposalId);
 
-    // Remaining 131 balance = 4,000,000: oldest-first leaves D2 (3,000,000) fully open and D1 (1,000,000) open.
-    // Allocating 3,000,000 explicitly to D2 must succeed (not 409) because the multi-tag LDY memo is subset-invariantly ambiguous.
-    const allocD2 = await request({
+    // Remaining 131 balance = 4,000,000: oldest-first leaves 102 (3,000,000) fully open and 101 (1,000,000) open.
+    // Allocating 3,000,000 explicitly to 102 must succeed (not 409) because the multi-tag LDY memo is subset-invariantly ambiguous.
+    const alloc102 = await request({
       type: 'cash_receipt',
       date: '2026-10-05',
       cashAccount: '1111',
       partyId: partyD,
-      description: 'Thu đủ hóa đơn D2',
+      description: 'Thu đủ hóa đơn 102',
       lines: [{ account: '131', amount: '3000000' }],
-      invoiceAllocations: [{ documentId: invoices['D2']!, amount: '3000000' }],
+      invoiceAllocations: [{ documentId: invoices['102']!, amount: '3000000' }],
       legalEntityId: entity,
     });
-    await approve(allocD2.proposalId);
+    await approve(alloc102.proposalId);
   });
 
   it('gates N-1 draft invoiceAllocations on max(invoice_date, je.entry_date) <= line.date for late-posted invoices (#9825)', async () => {
@@ -458,14 +458,14 @@ suite('bank lines matched with several invoices, or several lines with one invoi
     const lateLines = await admin(
       async (c) =>
         (
-          await c.query<{ id: string; reference: string }>(
-            `SELECT id::text AS id, reference FROM ludy_finance.bank_line WHERE org_id = $1 AND reference IN ('LATE_1', 'LATE_2') ORDER BY reference`,
+          await c.query<{ id: string; bank_ref: string }>(
+            `SELECT id::text AS id, bank_ref FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref IN ('LATE_1', 'LATE_2') ORDER BY bank_ref`,
             [o.orgId],
           )
         ).rows,
     );
-    const l1 = lateLines.find((r) => r.reference === 'LATE_1')!.id;
-    const l2 = lateLines.find((r) => r.reference === 'LATE_2')!.id;
+    const l1 = lateLines.find((r) => r.bank_ref === 'LATE_1')!.id;
+    const l2 = lateLines.find((r) => r.bank_ref === 'LATE_2')!.id;
 
     const result = await match([l1, l2], partyE);
     expect(result.fit).toBe('exact');
@@ -541,8 +541,8 @@ suite('bank lines matched with several invoices, or several lines with one invoi
       await c.query('SET session_replication_role = replica');
       const doc = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency, exchange_rate, foreign_total)
-           VALUES ($1, $2, $3, 'C26T', 'FX1', '2026-09-01'::date, 2500000, 0, 2500000, 'sale', 'USD', 25000, 100) RETURNING id::text AS id`,
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total)
+           VALUES ($1, $2, $3, 'C26T', 'FX1', '2026-09-01'::date, 2500000, 0, 2500000, 'sale', 'USD', 25000, 'manual', 100, 0, 100) RETURNING id::text AS id`,
           [o.orgId, entity, partyF],
         )
       ).rows[0]?.id as string;
