@@ -114,7 +114,10 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
-            onClick={() => setWeekStart((w) => addDaysLocal(w, -7))}
+            onClick={() => {
+              setWeekStart((w) => addDaysLocal(w, -7));
+              setClaimOtWarnings([]);
+            }}
             data-testid="hr-my-shifts-prev"
           >
             {t('prevWeekBtn')}
@@ -124,7 +127,10 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
-            onClick={() => setWeekStart(mondayOfWeekLocal(vietnamToday(new Date())))}
+            onClick={() => {
+              setWeekStart(mondayOfWeekLocal(vietnamToday(new Date())));
+              setClaimOtWarnings([]);
+            }}
             data-testid="hr-my-shifts-today"
           >
             {t('thisWeekBtn')}
@@ -134,7 +140,10 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
             variant="outline"
             size="sm"
             className={PHONE_TARGET}
-            onClick={() => setWeekStart((w) => addDaysLocal(w, 7))}
+            onClick={() => {
+              setWeekStart((w) => addDaysLocal(w, 7));
+              setClaimOtWarnings([]);
+            }}
             data-testid="hr-my-shifts-next"
           >
             {t('nextWeekBtn')}

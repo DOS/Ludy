@@ -874,6 +874,8 @@ export function HrShiftsPanel({
               onClick={() => {
                 startTransition(() => setWeekStart((w) => addDaysLocal(w, -7)));
                 setCoverageBrief(null);
+                setPendingFloaterAssign(null);
+                setActionOtWarnings(null);
               }}
               data-testid="hr-shifts-prev-week"
             >
@@ -887,6 +889,8 @@ export function HrShiftsPanel({
               onClick={() => {
                 startTransition(() => setWeekStart(mondayOfWeekLocal(vietnamToday(new Date()))));
                 setCoverageBrief(null);
+                setPendingFloaterAssign(null);
+                setActionOtWarnings(null);
               }}
               data-testid="hr-shifts-this-week"
             >
@@ -900,6 +904,8 @@ export function HrShiftsPanel({
               onClick={() => {
                 startTransition(() => setWeekStart((w) => addDaysLocal(w, 7)));
                 setCoverageBrief(null);
+                setPendingFloaterAssign(null);
+                setActionOtWarnings(null);
               }}
               data-testid="hr-shifts-next-week"
             >
@@ -913,6 +919,8 @@ export function HrShiftsPanel({
                     const next = e.target.value;
                     startTransition(() => setDepartmentId(next));
                     setCoverageBrief(null);
+                    setPendingFloaterAssign(null);
+                    setActionOtWarnings(null);
                   }}
                   aria-label={t('departmentFilterLabel')}
                   data-testid="hr-shifts-dept-filter"
@@ -1020,6 +1028,7 @@ export function HrShiftsPanel({
                 onClick={() => {
                   startTransition(() => setWorkLocationId(''));
                   setCoverageBrief(null);
+                  setPendingFloaterAssign(null);
                   setActionOtWarnings(null);
                 }}
                 data-testid="hr-shifts-branch-pill-all"
@@ -1037,6 +1046,7 @@ export function HrShiftsPanel({
                   onClick={() => {
                     startTransition(() => setWorkLocationId(loc.id));
                     setCoverageBrief(null);
+                    setPendingFloaterAssign(null);
                     setActionOtWarnings(null);
                   }}
                   data-testid={`hr-shifts-branch-pill-${loc.id}`}

@@ -9830,7 +9830,7 @@ export const vi = {
         editBranchTitle: 'Cập nhật thông tin chi nhánh',
         cancelEditBtn: 'Hủy sửa',
         codeLabel: 'Mã chi nhánh',
-        codePlaceholder: 'VD: CN_Q1',
+        codePlaceholder: 'VD: CN-Q1',
         nameLabel: 'Tên chi nhánh',
         namePlaceholder: 'VD: Cửa hàng Quận 1',
         addressLabel: 'Địa chỉ (tùy chọn)',

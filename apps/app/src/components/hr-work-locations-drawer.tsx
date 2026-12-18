@@ -727,33 +727,37 @@ export function HrWorkLocationsDrawer({
                           })}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className={PHONE_TARGET}
-                          onClick={() => openEditTarget(target)}
-                          data-testid={`hr-staffing-target-edit-${target.id}`}
-                        >
-                          {t('editBtn')}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className={PHONE_TARGET}
-                          loading={
-                            archiveTargetMut.isPending &&
-                            archiveTargetMut.variables?.targetId === target.id
-                          }
-                          disabled={archiveTargetMut.isPending}
-                          onClick={() => archiveTargetMut.mutate({ targetId: target.id })}
-                          data-testid={`hr-staffing-target-archive-${target.id}`}
-                        >
-                          {t('archiveBtn')}
-                        </Button>
-                      </div>
+                      {(canManageOrgRoster ||
+                        (target.workLocationId !== null &&
+                          manageableLocationIds.includes(target.workLocationId))) && (
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className={PHONE_TARGET}
+                            onClick={() => openEditTarget(target)}
+                            data-testid={`hr-staffing-target-edit-${target.id}`}
+                          >
+                            {t('editBtn')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className={PHONE_TARGET}
+                            loading={
+                              archiveTargetMut.isPending &&
+                              archiveTargetMut.variables?.targetId === target.id
+                            }
+                            disabled={archiveTargetMut.isPending}
+                            onClick={() => archiveTargetMut.mutate({ targetId: target.id })}
+                            data-testid={`hr-staffing-target-archive-${target.id}`}
+                          >
+                            {t('archiveBtn')}
+                          </Button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

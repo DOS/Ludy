@@ -9809,7 +9809,7 @@ export const en = {
         editBranchTitle: 'Edit branch',
         cancelEditBtn: 'Cancel edit',
         codeLabel: 'Branch code',
-        codePlaceholder: 'e.g. BR_D1',
+        codePlaceholder: 'e.g. BR-D1',
         nameLabel: 'Branch name',
         namePlaceholder: 'e.g. District 1 Store',
         addressLabel: 'Address (optional)',
