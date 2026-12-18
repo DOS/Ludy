@@ -956,10 +956,10 @@ export function bootConsentUi(): void {
           agendaResult.status === 'fulfilled' && agendaResult.value && Array.isArray(agendaResult.value.events)
             ? agendaResult.value.events
             : current.agendaEvents;
-        const nextSuggestedId =
+        const nextSuggestedId: string | null =
           agendaResult.status === 'fulfilled' && agendaResult.value
             ? agendaResult.value.suggestedId
-            : current.suggestedEventId;
+            : (current.suggestedEventId ?? null);
         const nextLinkTargets =
           targetsResult.status === 'fulfilled' && targetsResult.value !== undefined
             ? targetsResult.value
