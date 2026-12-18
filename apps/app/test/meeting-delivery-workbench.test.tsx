@@ -244,10 +244,10 @@ const makeChatPreview = (over: Partial<ChatPreview> = {}): ChatPreview => ({
 // ---------------------------------------------------------------------------
 
 describe('meeting-delivery-workbench pure helpers', () => {
-  it('strips C0/C1 control chars, Unicode bidi overrides, and raw UUIDs while preserving intentional newlines', () => {
-    const raw = `Line\u202E one\u0007 (${ITEM_UUID})\r\n  Line\u2066 two\u200F\u0085\n\n\nLine three`;
-    expect(sanitizeDeliveryInline(raw)).toBe('Line one Line two Line three');
-    expect(sanitizeDeliveryMultiline(raw)).toBe('Line one\n  Line two\n\nLine three');
+  it('strips C0/C1 control chars, Unicode bidi overrides, and raw UUIDs while preserving intentional newlines and empty parens', () => {
+    const raw = `Line\u202E one\u0007 (${ITEM_UUID})\r\n  Call myFunc() and keep()\u2066\u200F\u0085\n\n\nLine three`;
+    expect(sanitizeDeliveryInline(raw)).toBe('Line one Call myFunc() and keep() Line three');
+    expect(sanitizeDeliveryMultiline(raw)).toBe('Line one\n  Call myFunc() and keep()\n\nLine three');
     expect(sanitizeDeliveryInline(raw, { stripUuids: false })).toContain(ITEM_UUID);
   });
 

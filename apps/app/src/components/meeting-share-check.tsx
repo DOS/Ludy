@@ -23,7 +23,6 @@ import {
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
-const COPY_FEEDBACK_MS = 4000;
 
 const SHARE_CHECK_RUN_CODES = [
   'SHARE_CHECK_UNPARSABLE',
@@ -54,7 +53,6 @@ export function ShareCheckBody({ status, answer, running, error, onRun }: ShareC
   const scopeRef = useRef(status.meetingId);
   const mountedRef = useRef(true);
   const copySeqRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<ShareCheckCategoryFilter>('all');
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
 
@@ -63,10 +61,6 @@ export function ShareCheckBody({ status, answer, running, error, onRun }: ShareC
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -74,10 +68,6 @@ export function ShareCheckBody({ status, answer, running, error, onRun }: ShareC
     scopeRef.current = status.meetingId;
     setCategoryFilter('all');
     copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     setCopyState('idle');
   }, [status.meetingId, answer]);
 
@@ -106,12 +96,6 @@ export function ShareCheckBody({ status, answer, running, error, onRun }: ShareC
     const settle = (ok: boolean) => {
       if (!mountedRef.current || copySeqRef.current !== seq || scopeRef.current !== reqMeetingId) return;
       setCopyState(ok ? 'copied' : 'failed');
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current && copySeqRef.current === seq && scopeRef.current === reqMeetingId) {
-          setCopyState('idle');
-        }
-      }, COPY_FEEDBACK_MS);
     };
     void copyDeliveryText(text).then(settle, () => settle(false));
   };

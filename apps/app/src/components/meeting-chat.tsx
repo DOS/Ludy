@@ -32,7 +32,6 @@ import { toast } from '../lib/toast.ts';
 
 // A preview is read fresh each time the dialog opens: the facts key must be the published result's now.
 const FRESH = { staleTime: 0, gcTime: 0, refetchOnMount: 'always', refetchOnWindowFocus: false } as const;
-const COPY_FEEDBACK_MS = 4000;
 
 // ---------------------------------------------------------------------------
 // The org's channels (owner and admin)
@@ -259,7 +258,6 @@ export function ChatForm({ preview, onDone, onReload }: { preview: ChatPreview; 
   const epochRef = useRef(0);
   const [epoch, setEpoch] = useState(0);
   const copySeqRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [channelId, setChannelId] = useState<string | null>(reconcileSelectedChannelId(null, preview.channels));
   const [repeat, setRepeat] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -287,10 +285,6 @@ export function ChatForm({ preview, onDone, onReload }: { preview: ChatPreview; 
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -304,10 +298,6 @@ export function ChatForm({ preview, onDone, onReload }: { preview: ChatPreview; 
     setSearchQuery('');
     setKindFilter('all');
     copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     setCopyState('idle');
     post.reset();
   }, [preview.meetingId, preview.channels, post.reset]);
@@ -367,12 +357,6 @@ export function ChatForm({ preview, onDone, onReload }: { preview: ChatPreview; 
     const settle = (ok: boolean) => {
       if (!mountedRef.current || copySeqRef.current !== seq || scopeRef.current !== reqMeetingId) return;
       setCopyState(ok ? 'copied' : 'failed');
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current && copySeqRef.current === seq && scopeRef.current === reqMeetingId) {
-          setCopyState('idle');
-        }
-      }, COPY_FEEDBACK_MS);
     };
     void copyDeliveryText(text).then(settle, () => settle(false));
   };

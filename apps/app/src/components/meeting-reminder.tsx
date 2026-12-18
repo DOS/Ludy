@@ -32,7 +32,6 @@ import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 // The window can close between two looks: the thread is read again when the panel is seen, never trusted for long.
 const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
 const WINDOW_POLL_MS = 60_000;
-const COPY_FEEDBACK_MS = 4000;
 // The list of overdue items is a sensitive read that records an audit row: no refetch on window focus, and none on a remount within two minutes (an item finished since is still offered at most that long).
 const READ_ONCE = { staleTime: 2 * 60_000, refetchOnWindowFocus: false } as const;
 
@@ -89,7 +88,6 @@ function ReminderPanel({
   const scopeRef = useRef(meetingId);
   const mountedRef = useRef(true);
   const copySeqRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const details = useQueries({ queries: threads.map((th) => ({ ...orpc.conversations.get.queryOptions({ input: { conversationId: th.id } }), ...FRESH, refetchInterval: WINDOW_POLL_MS, retry: false })) });
   // The picked item is kept by its id: when the list changes under an open panel (an item done in the meantime), the pick follows its item or goes.
   const [pickedItem, setPickedItem] = useState<string | null>(null);
@@ -107,19 +105,11 @@ function ReminderPanel({
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
   const clearCopyFeedback = () => {
     copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     setCopyState('idle');
   };
 
@@ -134,10 +124,6 @@ function ReminderPanel({
     setSearchQuery('');
     setSortByOverdue(false);
     copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     setCopyState('idle');
   }, [meetingId]);
 
@@ -202,12 +188,6 @@ function ReminderPanel({
     const settle = (ok: boolean) => {
       if (!mountedRef.current || copySeqRef.current !== seq || scopeRef.current !== reqMeetingId) return;
       setCopyState(ok ? 'copied' : 'failed');
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current && copySeqRef.current === seq && scopeRef.current === reqMeetingId) {
-          setCopyState('idle');
-        }
-      }, COPY_FEEDBACK_MS);
     };
     void copyDeliveryText(text).then(settle, () => settle(false));
   };

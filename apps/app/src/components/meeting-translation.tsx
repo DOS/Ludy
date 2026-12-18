@@ -72,7 +72,6 @@ const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as cons
 
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'TRANSLATE_TIMEOUT', 'TRANSLATE_FAILED', 'TRANSLATE_UNPARSABLE', 'TRANSLATE_EMPTY', 'TRANSLATE_TOO_LONG', 'TRANSLATE_NOTHING', 'TRANSLATION_STALE'] as const;
 
-const COPY_FEEDBACK_MS = 4000;
 const KNOWN_MARKS = ['NUMBER_DROPPED', 'NAME_ADDED', 'DATE_CHANGED'] as const;
 type KnownMark = (typeof KNOWN_MARKS)[number];
 const isKnownMark = (code: string): code is KnownMark => (KNOWN_MARKS as readonly string[]).includes(code);
@@ -169,7 +168,6 @@ export function MeetingTranslation({ meetingId, stage, original }: { meetingId: 
   const [reviewFilter, setReviewFilter] = useState<TranslationReviewFilter>('all');
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copySeqRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const sameScope = scopeRef.current === scopeKey;
   const activePicked = sameScope ? picked : undefined;
@@ -204,19 +202,11 @@ export function MeetingTranslation({ meetingId, stage, original }: { meetingId: 
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
   const clearCopyFeedback = () => {
     copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     setCopyState('idle');
   };
 
@@ -228,10 +218,6 @@ export function MeetingTranslation({ meetingId, stage, original }: { meetingId: 
     setPicked(undefined);
     setReviewFilter('all');
     copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     setCopyState('idle');
     ask.reset();
   }, [scopeKey, ask.reset]);
@@ -284,12 +270,6 @@ export function MeetingTranslation({ meetingId, stage, original }: { meetingId: 
     const settle = (ok: boolean) => {
       if (!mountedRef.current || copySeqRef.current !== seq || scopeRef.current !== reqScope) return;
       setCopyState(ok ? 'copied' : 'failed');
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current && copySeqRef.current === seq && scopeRef.current === reqScope) {
-          setCopyState('idle');
-        }
-      }, COPY_FEEDBACK_MS);
     };
     void copyDeliveryText(text).then(settle, () => settle(false));
   };

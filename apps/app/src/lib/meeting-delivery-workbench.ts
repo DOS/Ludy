@@ -16,11 +16,12 @@ import {
   type TranslationSegment,
   type Translations,
 } from '@ludy/kernel-contract';
-import { foldSearchText, scrubIds } from './meeting-series-workbench.ts';
+import { foldSearchText } from './meeting-series-workbench.ts';
 import { copyText, type CopyEnv } from './minutes-link.ts';
 import { copyTextWithFallback } from './project-calendar-ics.ts';
 
 const RAW_UUID_PATTERN = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
+const PAREN_UUID_PATTERN = /\(\s*(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])\s*\)/gi;
 
 export const TRANSLATION_REVIEW_FILTERS = ['all', 'needs_review'] as const;
 export type TranslationReviewFilter = (typeof TRANSLATION_REVIEW_FILTERS)[number];
@@ -101,7 +102,7 @@ export function sanitizeDeliveryInline(
   if (options.stripUuids === false) {
     return stripped.replace(/ {2,}/g, ' ').trim();
   }
-  return scrubIds(stripped.replace(RAW_UUID_PATTERN, ''));
+  return stripped.replace(PAREN_UUID_PATTERN, '').replace(RAW_UUID_PATTERN, '').replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -122,7 +123,7 @@ export function sanitizeDeliveryMultiline(
       const indent = indentMatch ? indentMatch[0] : '';
       let body = line.slice(indent.length);
       if (stripUuids) {
-        body = body.replace(RAW_UUID_PATTERN, '').replace(/\(\s*\)/g, '');
+        body = body.replace(PAREN_UUID_PATTERN, '').replace(RAW_UUID_PATTERN, '');
       }
       body = body.replace(/ {2,}/g, ' ').trimEnd();
       return body === '' ? '' : `${indent}${body}`;
