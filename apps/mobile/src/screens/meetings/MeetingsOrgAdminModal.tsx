@@ -172,8 +172,14 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
   // Independent action sequence refs
   const mountedRef = useRef(true);
   const glossaryAddSeqRef = useRef(0);
-  const settingsSaveSeqRef = useRef(0);
+  const retentionSaveSeqRef = useRef(0);
+  const consentSaveSeqRef = useRef(0);
+  const esignSaveSeqRef = useRef(0);
   const templatesSaveSeqRef = useRef(0);
+  const retentionSavingRef = useRef(false);
+  const consentSavingRef = useRef(false);
+  const esignSavingRef = useRef(false);
+  const templatesSavingRef = useRef(false);
   const glossaryEditSeqRef = useRef(0);
   const glossaryRemoveSeqRef = useRef(0);
   const switchSetSeqRef = useRef(0);
@@ -216,8 +222,14 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     setLinksFeedback(null);
     setSettingsFeedback(null);
     setTemplatesFeedback(null);
-    settingsSaveSeqRef.current += 1;
+    retentionSaveSeqRef.current += 1;
+    consentSaveSeqRef.current += 1;
+    esignSaveSeqRef.current += 1;
     templatesSaveSeqRef.current += 1;
+    retentionSavingRef.current = false;
+    consentSavingRef.current = false;
+    esignSavingRef.current = false;
+    templatesSavingRef.current = false;
   }
 
   useEffect(() => {
@@ -252,8 +264,14 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
         setRemovingTermId(null);
         setSavingSwitch(false);
         setRevokingLinkId(null);
-        settingsSaveSeqRef.current += 1;
+        retentionSaveSeqRef.current += 1;
+        consentSaveSeqRef.current += 1;
+        esignSaveSeqRef.current += 1;
         templatesSaveSeqRef.current += 1;
+        retentionSavingRef.current = false;
+        consentSavingRef.current = false;
+        esignSavingRef.current = false;
+        templatesSavingRef.current = false;
       }
     });
   }, [serverUrl, orgSlug, userId]);
@@ -1398,71 +1416,175 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   ) : null}
                 </View>
               )}
-                            {visible && activeTab === 'settings' && (
+              {visible && activeTab === 'settings' && (
                 <MeetingsOrgSettingsTab
                   feedback={settingsFeedback}
                   query={orgSettingsQuery}
                   isReadOnly={isReadOnly}
-
                   onSaveSettings={async (input): Promise<boolean> => {
-                    if (!canManage || isReadOnly || adminForbidden) return false;
+                    if (!canManage || isReadOnly || adminForbidden || retentionSavingRef.current) {
+                      return false;
+                    }
+                    retentionSavingRef.current = true;
                     setSettingsFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
-                    const seq = ++settingsSaveSeqRef.current;
-                                        const res = await setOrgSettings({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, settings: input });
-                    if (scopeRef.current !== activeScope || !mountedRef.current || !isSameOnlineTenantEpoch(startEpoch) || settingsSaveSeqRef.current !== seq) return false;
+                    const seq = ++retentionSaveSeqRef.current;
+                    try {
+                      const res = await setOrgSettings(
+                        {
+                          client,
+                          isOffline: isReadOnly,
+                          onKernelError: (err) => void session.reportKernelError(err),
+                        },
+                        { role, settings: input },
+                      );
+                      if (
+                        scopeRef.current !== activeScope ||
+                        !mountedRef.current ||
+                        !isSameOnlineTenantEpoch(startEpoch) ||
+                        retentionSaveSeqRef.current !== seq
+                      ) {
+                        return false;
+                      }
 
-                    if (!res.ok) {
-                      if (handleAdminOutcomeFailure(res)) return false;
-                      setSettingsFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(res.reason!)) });
-                      return false;
-                    } else {
+                      if (!res.ok) {
+                        if (handleAdminOutcomeFailure(res)) return false;
+                        setSettingsFeedback({
+                          tone: 'danger',
+                          text: t(safeMeetingErrorKey(res.reason)),
+                        });
+                        return false;
+                      }
                       setSettingsFeedback(null);
-                      void orgSettingsQuery.refetch();
+                      qc.setQueryData<{
+                        settings: MeetingSettings;
+                        consentPolicy: MeetingConsentPolicyState;
+                        minutesEsign: MeetingMinutesEsignState;
+                      }>(orgSettingsQueryKey, (prev) =>
+                        prev ? { ...prev, settings: res.value } : prev,
+                      );
+                      void qc.invalidateQueries({ queryKey: orgSettingsQueryKey, exact: true });
                       return true;
+                    } finally {
+                      if (retentionSaveSeqRef.current === seq) {
+                        retentionSavingRef.current = false;
+                      }
                     }
                   }}
-
                   onSaveConsent={async (policy): Promise<boolean> => {
-                    if (!canManage || isReadOnly || adminForbidden) return false;
+                    if (!canManage || isReadOnly || adminForbidden || consentSavingRef.current) {
+                      return false;
+                    }
+                    consentSavingRef.current = true;
                     setSettingsFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
-                    const seq = ++settingsSaveSeqRef.current;
-                                        const res = await setOrgConsentPolicy({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, policy });
-                    if (scopeRef.current !== activeScope || !mountedRef.current || !isSameOnlineTenantEpoch(startEpoch) || settingsSaveSeqRef.current !== seq) return false;
+                    const seq = ++consentSaveSeqRef.current;
+                    try {
+                      const res = await setOrgConsentPolicy(
+                        {
+                          client,
+                          isOffline: isReadOnly,
+                          onKernelError: (err) => void session.reportKernelError(err),
+                        },
+                        { role, policy },
+                      );
+                      if (
+                        scopeRef.current !== activeScope ||
+                        !mountedRef.current ||
+                        !isSameOnlineTenantEpoch(startEpoch) ||
+                        consentSaveSeqRef.current !== seq
+                      ) {
+                        return false;
+                      }
 
-                    if (!res.ok) {
-                      if (handleAdminOutcomeFailure(res)) return false;
-                      setSettingsFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(res.reason!)) });
-                      return false;
-                    } else {
+                      if (!res.ok) {
+                        if (handleAdminOutcomeFailure(res)) return false;
+                        setSettingsFeedback({
+                          tone: 'danger',
+                          text: t(safeMeetingErrorKey(res.reason)),
+                        });
+                        return false;
+                      }
                       setSettingsFeedback(null);
-                      void qc.invalidateQueries({ queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug] });
-                      void qc.invalidateQueries({ queryKey: orgSettingsQueryKey });
+                      qc.setQueryData<{
+                        settings: MeetingSettings;
+                        consentPolicy: MeetingConsentPolicyState;
+                        minutesEsign: MeetingMinutesEsignState;
+                      }>(orgSettingsQueryKey, (prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              consentPolicy: {
+                                policy: res.value.policy === 'strict' ? 'strict' : 'standard',
+                              },
+                            }
+                          : prev,
+                      );
+                      void qc.invalidateQueries({
+                        queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug],
+                      });
+                      void qc.invalidateQueries({ queryKey: orgSettingsQueryKey, exact: true });
                       return true;
+                    } finally {
+                      if (consentSaveSeqRef.current === seq) {
+                        consentSavingRef.current = false;
+                      }
                     }
                   }}
-
                   onSaveEsign={async (enabled): Promise<boolean> => {
-                    if (!canManage || isReadOnly || adminForbidden) return false;
+                    if (!canManage || isReadOnly || adminForbidden || esignSavingRef.current) {
+                      return false;
+                    }
+                    esignSavingRef.current = true;
                     setSettingsFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
-                    const seq = ++settingsSaveSeqRef.current;
-                                        const res = await setOrgMinutesEsign({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, enabled });
-                    if (scopeRef.current !== activeScope || !mountedRef.current || !isSameOnlineTenantEpoch(startEpoch) || settingsSaveSeqRef.current !== seq) return false;
+                    const seq = ++esignSaveSeqRef.current;
+                    try {
+                      const res = await setOrgMinutesEsign(
+                        {
+                          client,
+                          isOffline: isReadOnly,
+                          onKernelError: (err) => void session.reportKernelError(err),
+                        },
+                        { role, enabled },
+                      );
+                      if (
+                        scopeRef.current !== activeScope ||
+                        !mountedRef.current ||
+                        !isSameOnlineTenantEpoch(startEpoch) ||
+                        esignSaveSeqRef.current !== seq
+                      ) {
+                        return false;
+                      }
 
-                    if (!res.ok) {
-                      if (handleAdminOutcomeFailure(res)) return false;
-                      setSettingsFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(res.reason!)) });
-                      return false;
-                    } else {
+                      if (!res.ok) {
+                        if (handleAdminOutcomeFailure(res)) return false;
+                        setSettingsFeedback({
+                          tone: 'danger',
+                          text: t(safeMeetingErrorKey(res.reason)),
+                        });
+                        return false;
+                      }
                       setSettingsFeedback(null);
-                      void qc.invalidateQueries({ queryKey: ['meetings', 'minutes-esign', serverUrl, orgSlug] });
-                      void qc.invalidateQueries({ queryKey: orgSettingsQueryKey });
+                      qc.setQueryData<{
+                        settings: MeetingSettings;
+                        consentPolicy: MeetingConsentPolicyState;
+                        minutesEsign: MeetingMinutesEsignState;
+                      }>(orgSettingsQueryKey, (prev) =>
+                        prev ? { ...prev, minutesEsign: { enabled: res.value.enabled } } : prev,
+                      );
+                      void qc.invalidateQueries({
+                        queryKey: ['meetings', 'minutes-esign', serverUrl, orgSlug],
+                      });
+                      void qc.invalidateQueries({ queryKey: orgSettingsQueryKey, exact: true });
                       return true;
+                    } finally {
+                      if (esignSaveSeqRef.current === seq) {
+                        esignSavingRef.current = false;
+                      }
                     }
                   }}
                 />
@@ -1473,53 +1595,152 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   feedback={templatesFeedback}
                   query={adminTemplatesQuery}
                   isReadOnly={isReadOnly}
-
                   onCreate={async (input) => {
-                    if (!canManage || isReadOnly || adminForbidden) return false;
+                    if (!canManage || isReadOnly || adminForbidden || templatesSavingRef.current) {
+                      return false;
+                    }
+                    templatesSavingRef.current = true;
                     setTemplatesFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
                     const seq = ++templatesSaveSeqRef.current;
-                                        const res = await createOrgTemplate({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, ...input });
-                    if (scopeRef.current !== activeScope || !mountedRef.current || !isSameOnlineTenantEpoch(startEpoch) || templatesSaveSeqRef.current !== seq) return false;
+                    try {
+                      const res = await createOrgTemplate(
+                        {
+                          client,
+                          isOffline: isReadOnly,
+                          onKernelError: (err) => void session.reportKernelError(err),
+                        },
+                        { role, ...input },
+                      );
+                      if (
+                        scopeRef.current !== activeScope ||
+                        !mountedRef.current ||
+                        !isSameOnlineTenantEpoch(startEpoch) ||
+                        templatesSaveSeqRef.current !== seq
+                      ) {
+                        return false;
+                      }
 
-                    if (!res.ok) { if (handleAdminOutcomeFailure(res)) return false; setTemplatesFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(res.reason!)) }); return false; }
-                    setTemplatesFeedback(null);
-                    void qc.invalidateQueries({ queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug] });
-                    void qc.invalidateQueries({ queryKey: ['meetings', 'org-templates', serverUrl, orgSlug] });
-                    return true;
+                      if (!res.ok) {
+                        if (handleAdminOutcomeFailure(res)) return false;
+                        setTemplatesFeedback({
+                          tone: 'danger',
+                          text: t(safeMeetingErrorKey(res.reason)),
+                        });
+                        return false;
+                      }
+                      setTemplatesFeedback(null);
+                      void qc.invalidateQueries({
+                        queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug],
+                      });
+                      void qc.invalidateQueries({
+                        queryKey: ['meetings', 'org-templates', serverUrl, orgSlug],
+                      });
+                      return true;
+                    } finally {
+                      if (templatesSaveSeqRef.current === seq) {
+                        templatesSavingRef.current = false;
+                      }
+                    }
                   }}
-
                   onUpdate={async (id, input) => {
-                    if (!canManage || isReadOnly || adminForbidden) return false;
+                    if (!canManage || isReadOnly || adminForbidden || templatesSavingRef.current) {
+                      return false;
+                    }
+                    templatesSavingRef.current = true;
                     setTemplatesFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
                     const seq = ++templatesSaveSeqRef.current;
-                                        const res = await updateOrgTemplate({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, templateId: id, ...input });
-                    if (scopeRef.current !== activeScope || !mountedRef.current || !isSameOnlineTenantEpoch(startEpoch) || templatesSaveSeqRef.current !== seq) return false;
+                    try {
+                      const res = await updateOrgTemplate(
+                        {
+                          client,
+                          isOffline: isReadOnly,
+                          onKernelError: (err) => void session.reportKernelError(err),
+                        },
+                        { role, templateId: id, ...input },
+                      );
+                      if (
+                        scopeRef.current !== activeScope ||
+                        !mountedRef.current ||
+                        !isSameOnlineTenantEpoch(startEpoch) ||
+                        templatesSaveSeqRef.current !== seq
+                      ) {
+                        return false;
+                      }
 
-                    if (!res.ok) { if (handleAdminOutcomeFailure(res)) return false; setTemplatesFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(res.reason!)) }); return false; }
-                    setTemplatesFeedback(null);
-                    void qc.invalidateQueries({ queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug] });
-                    void qc.invalidateQueries({ queryKey: ['meetings', 'org-templates', serverUrl, orgSlug] });
-                    return true;
+                      if (!res.ok) {
+                        if (handleAdminOutcomeFailure(res)) return false;
+                        setTemplatesFeedback({
+                          tone: 'danger',
+                          text: t(safeMeetingErrorKey(res.reason)),
+                        });
+                        return false;
+                      }
+                      setTemplatesFeedback(null);
+                      void qc.invalidateQueries({
+                        queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug],
+                      });
+                      void qc.invalidateQueries({
+                        queryKey: ['meetings', 'org-templates', serverUrl, orgSlug],
+                      });
+                      return true;
+                    } finally {
+                      if (templatesSaveSeqRef.current === seq) {
+                        templatesSavingRef.current = false;
+                      }
+                    }
                   }}
-
                   onArchive={async (id) => {
-                    if (!canManage || isReadOnly || adminForbidden) return false;
+                    if (!canManage || isReadOnly || adminForbidden || templatesSavingRef.current) {
+                      return false;
+                    }
+                    templatesSavingRef.current = true;
                     setTemplatesFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
                     const seq = ++templatesSaveSeqRef.current;
-                                        const res = await archiveOrgTemplate({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, templateId: id });
-                    if (scopeRef.current !== activeScope || !mountedRef.current || !isSameOnlineTenantEpoch(startEpoch) || templatesSaveSeqRef.current !== seq) return false;
+                    try {
+                      const res = await archiveOrgTemplate(
+                        {
+                          client,
+                          isOffline: isReadOnly,
+                          onKernelError: (err) => void session.reportKernelError(err),
+                        },
+                        { role, templateId: id },
+                      );
+                      if (
+                        scopeRef.current !== activeScope ||
+                        !mountedRef.current ||
+                        !isSameOnlineTenantEpoch(startEpoch) ||
+                        templatesSaveSeqRef.current !== seq
+                      ) {
+                        return false;
+                      }
 
-                    if (!res.ok) { if (handleAdminOutcomeFailure(res)) return false; setTemplatesFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(res.reason!)) }); return false; }
-                    setTemplatesFeedback(null);
-                    void qc.invalidateQueries({ queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug] });
-                    void qc.invalidateQueries({ queryKey: ['meetings', 'org-templates', serverUrl, orgSlug] });
-                    return true;
+                      if (!res.ok) {
+                        if (handleAdminOutcomeFailure(res)) return false;
+                        setTemplatesFeedback({
+                          tone: 'danger',
+                          text: t(safeMeetingErrorKey(res.reason)),
+                        });
+                        return false;
+                      }
+                      setTemplatesFeedback(null);
+                      void qc.invalidateQueries({
+                        queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug],
+                      });
+                      void qc.invalidateQueries({
+                        queryKey: ['meetings', 'org-templates', serverUrl, orgSlug],
+                      });
+                      return true;
+                    } finally {
+                      if (templatesSaveSeqRef.current === seq) {
+                        templatesSavingRef.current = false;
+                      }
+                    }
                   }}
                 />
               )}
