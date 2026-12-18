@@ -13,6 +13,7 @@ import {
   MAX_RECORDING_QUEUE_ITEMS,
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
+  type RecordingQueueWriteOptions,
 } from '../src/screens/meetings/recording-queue.ts';
 import {
   createMeetingRecordingController,
@@ -1280,12 +1281,51 @@ describe('clearing the uploaded entries', () => {
     expect(missingRes.items[0]?.lastErrorCode).toBe('NOTES_APPEND_UNAVAILABLE');
     expect(missingRes.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 30, text: 'Lưu lại ghi chú này' }]);
 
-    // Even when notesAppend throws 404 NOT_FOUND on an older server, notes remain preserved rather than cleared.
+    // When notesAppend throws 404 COMMAND_NOT_FOUND on an older server, notes remain preserved on the initial failure,
+    // and an explicit retry drops the unavailable pendingNotes so audio upload succeeds without looping forever.
     await store.save(SCOPE, [
       {
         ...storedItem(2, 'queued'),
         serverMeetingId: MEETING_ID,
         pendingNotes: [{ elapsedSeconds: 42 }],
+      },
+    ]);
+    const commandNotFoundController = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_ID }),
+            notesAppend: async () => {
+              throw Object.assign(new Error('Command not found'), { code: 'COMMAND_NOT_FOUND', status: 404 });
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES }),
+      fetchFn: async (input) => {
+        if (String(input).endsWith('/api/config')) {
+          return jsonResponse(200, { uploads: 'direct', aiEnabled: true });
+        }
+        mediaCalls += 1;
+        return jsonResponse(200, { fileId: FILE_ID });
+      },
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+    const commandNotFoundRes = await commandNotFoundController.drain(SCOPE);
+    expect(commandNotFoundRes.failedCount).toBe(1);
+    expect(mediaCalls).toBe(0);
+    expect(commandNotFoundRes.items[0]?.lastErrorCode).toBe('NOTES_APPEND_UNAVAILABLE');
+    expect(commandNotFoundRes.items[0]?.retryable).toBe(true);
+    expect(commandNotFoundRes.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 42 }]);
+
+    // Genuine 404 NOT_FOUND on notesAppend is NOT masked as NOTES_APPEND_UNAVAILABLE.
+    await store.save(SCOPE, [
+      {
+        ...storedItem(3, 'queued'),
+        serverMeetingId: MEETING_ID,
+        pendingNotes: [{ elapsedSeconds: 55 }],
       },
     ]);
     const notFoundController = createMeetingRecordingController({
@@ -1300,7 +1340,7 @@ describe('clearing the uploaded entries', () => {
             },
           },
         }) as unknown as LudyClient,
-      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES }),
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-3.m4a': AUDIO_BYTES }),
       fetchFn: async () => {
         mediaCalls += 1;
         return jsonResponse(200, { fileId: FILE_ID });
@@ -1311,8 +1351,9 @@ describe('clearing the uploaded entries', () => {
     const notFoundRes = await notFoundController.drain(SCOPE);
     expect(notFoundRes.failedCount).toBe(1);
     expect(mediaCalls).toBe(0);
-    expect(notFoundRes.items[0]?.lastErrorCode).toBe('NOTES_APPEND_UNAVAILABLE');
-    expect(notFoundRes.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 42 }]);
+    expect(notFoundRes.items[0]?.lastErrorCode).toBe('NOT_FOUND');
+    expect(notFoundRes.items[0]?.retryable).toBe(false);
+    expect(notFoundRes.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 55 }]);
   });
 
   it('forwards summaryTemplate from queued item on meetings.create and falls back to general for legacy queued entries', async () => {
@@ -1922,5 +1963,698 @@ describe('offline uploader permanent errors, stale-session guards, and safe retr
     expect(createCalls).toBeGreaterThanOrEqual(1);
 
     unsub();
+  });
+});
+
+describe('recording uploader retry passes, clearAll ordering, notesAppend classification, and checkpoint isolation (#9995)', () => {
+  it('re-attempts a transiently failed item immediately on forced retry during active drain, while skipping it on non-forced redrain', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const MEETING_ID_3 = '00000000-0000-4000-8000-000000000703';
+    const mediaAttempts: Record<string, number> = {};
+    let releaseItem2!: () => void;
+    let notifyEnteredItem2!: () => void;
+    const enteredItem2 = new Promise<void>((resolve) => {
+      notifyEnteredItem2 = resolve;
+    });
+
+    await store.save(SCOPE, [
+      { ...storedItem(1, 'queued'), serverMeetingId: MEETING_ID },
+      { ...storedItem(2, 'queued'), serverMeetingId: MEETING_ID_2 },
+    ]);
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID_3 }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({
+        'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-3.m4a': AUDIO_BYTES,
+      }),
+      deleteLocalFile: async () => undefined,
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === `${SERVER}/api/config`) {
+          return jsonResponse(200, { uploads: 'direct', aiEnabled: true });
+        }
+        if (url === `${SERVER}/api/meetings/${MEETING_ID}/media`) {
+          const count = (mediaAttempts[MEETING_ID] ?? 0) + 1;
+          mediaAttempts[MEETING_ID] = count;
+          if (count === 1) {
+            throw new TypeError('Transient network drop');
+          }
+          return jsonResponse(200, { fileId: FILE_ID });
+        }
+        if (url === `${SERVER}/api/meetings/${MEETING_ID_2}/media`) {
+          mediaAttempts[MEETING_ID_2] = (mediaAttempts[MEETING_ID_2] ?? 0) + 1;
+          notifyEnteredItem2();
+          await new Promise<void>((resolve) => {
+            releaseItem2 = resolve;
+          });
+          return jsonResponse(200, { fileId: FILE_ID });
+        }
+        return jsonResponse(200, { fileId: FILE_ID });
+      },
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    const activeDrain = controller.drain(SCOPE);
+    await enteredItem2;
+
+    // rec-1 failed transiently in pass 0 (status='queued', nextRetryAt in the future, in attemptedIds).
+    // User explicitly retries rec-1 while rec-2 is still uploading.
+    await controller.retryItem(SCOPE, 'rec-1');
+    releaseItem2();
+
+    const drainRes = await activeDrain;
+    expect(drainRes.stoppedReason).toBe('completed');
+    expect(drainRes.uploadedCount).toBe(2);
+    expect(mediaAttempts[MEETING_ID]).toBe(2);
+    expect(mediaAttempts[MEETING_ID_2]).toBe(1);
+    expect(drainRes.items.every((i) => i.status === 'uploaded')).toBe(true);
+
+    // Non-forced redrain during active drain does NOT redundantly re-attempt a transiently failed item still in backoff.
+    const store2 = createMeetingRecordingQueueStore(memoryStore());
+    const attempts2: Record<string, number> = {};
+    let releaseSecond!: () => void;
+    let notifySecond!: () => void;
+    const enteredSecond = new Promise<void>((resolve) => {
+      notifySecond = resolve;
+    });
+    await store2.save(SCOPE, [
+      { ...storedItem(1, 'queued'), serverMeetingId: MEETING_ID },
+      { ...storedItem(2, 'queued'), serverMeetingId: MEETING_ID_2 },
+    ]);
+    const controller2 = createMeetingRecordingController({
+      store: store2,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID_3 }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({
+        'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-3.m4a': AUDIO_BYTES,
+      }),
+      deleteLocalFile: async () => undefined,
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === `${SERVER}/api/config`) {
+          return jsonResponse(200, { uploads: 'direct', aiEnabled: true });
+        }
+        if (url === `${SERVER}/api/meetings/${MEETING_ID}/media`) {
+          attempts2[MEETING_ID] = (attempts2[MEETING_ID] ?? 0) + 1;
+          throw new TypeError('Still offline');
+        }
+        if (url === `${SERVER}/api/meetings/${MEETING_ID_2}/media`) {
+          attempts2[MEETING_ID_2] = (attempts2[MEETING_ID_2] ?? 0) + 1;
+          notifySecond();
+          await new Promise<void>((resolve) => {
+            releaseSecond = resolve;
+          });
+          return jsonResponse(200, { fileId: FILE_ID });
+        }
+        if (url === `${SERVER}/api/meetings/${MEETING_ID_3}/media`) {
+          attempts2[MEETING_ID_3] = (attempts2[MEETING_ID_3] ?? 0) + 1;
+          return jsonResponse(200, { fileId: FILE_ID });
+        }
+        return jsonResponse(200, { fileId: FILE_ID });
+      },
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    const drain2 = controller2.drain(SCOPE);
+    await enteredSecond;
+    // Queue a new item (non-forced autoDrain) while pass 0 is active.
+    await controller2.enqueue(
+      SCOPE,
+      {
+        ...NEW_RECORDING,
+        asset: { ...NEW_RECORDING.asset, uri: 'file:///var/mobile/meeting-3.m4a' },
+      },
+      { autoDrain: true },
+    );
+    releaseSecond();
+    const drain2Res = await drain2;
+    expect(drain2Res.uploadedCount).toBe(2);
+    expect(attempts2[MEETING_ID]).toBe(1);
+    expect(attempts2[MEETING_ID_2]).toBe(1);
+    expect(attempts2[MEETING_ID_3]).toBe(1);
+  });
+
+  it('preserves pendingRedrain queued during pass 3 and chains a follow-up drain via .then()', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const meetingIds = [
+      '00000000-0000-4000-8000-000000000711',
+      '00000000-0000-4000-8000-000000000712',
+      '00000000-0000-4000-8000-000000000713',
+      '00000000-0000-4000-8000-000000000714',
+    ] as const;
+    const uploadedOrder: string[] = [];
+
+    const releaseCallbacks: Array<() => void> = [];
+    const notifyCallbacks: Array<() => void> = [];
+    const enteredPromises: Array<Promise<void>> = [];
+    const holdPromises: Array<Promise<void>> = [];
+    for (let i = 0; i < 3; i += 1) {
+      let notify!: () => void;
+      let release!: () => void;
+      enteredPromises.push(
+        new Promise<void>((resolve) => {
+          notify = resolve;
+        }),
+      );
+      holdPromises.push(
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      notifyCallbacks.push(notify);
+      releaseCallbacks.push(release);
+    }
+
+    await store.save(SCOPE, [{ ...storedItem(1, 'queued'), serverMeetingId: meetingIds[0] }]);
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: meetingIds[0] }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({
+        'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-3.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-4.m4a': AUDIO_BYTES,
+      }),
+      deleteLocalFile: async () => undefined,
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === `${SERVER}/api/config`) {
+          return jsonResponse(200, { uploads: 'direct', aiEnabled: true });
+        }
+        const idx = meetingIds.findIndex((id) => url === `${SERVER}/api/meetings/${id}/media`);
+        if (idx >= 0) {
+          const meetingId = meetingIds[idx];
+          if (meetingId) uploadedOrder.push(meetingId);
+          if (idx < 3) {
+            notifyCallbacks[idx]?.();
+            await holdPromises[idx];
+          }
+          return jsonResponse(200, { fileId: FILE_ID });
+        }
+        return jsonResponse(200, { fileId: FILE_ID });
+      },
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    // Pass 1 (index 0): rec-1 starts uploading.
+    const initialDrain = controller.drain(SCOPE);
+    await enteredPromises[0];
+    // Queue rec-2 during pass 1 -> triggers pass 2 inside drainInternal.
+    await store.update(SCOPE, (cur) => ({
+      items: [...cur, { ...storedItem(2, 'queued'), serverMeetingId: meetingIds[1] }],
+      write: true,
+      result: undefined,
+    }));
+    const redrain2 = controller.drain(SCOPE);
+    releaseCallbacks[0]?.();
+
+    // Pass 2 (index 1): rec-2 starts uploading.
+    await enteredPromises[1];
+    // Queue rec-3 during pass 2 -> triggers pass 3 (MAX_DRAIN_PASSES) inside drainInternal.
+    await store.update(SCOPE, (cur) => ({
+      items: [...cur, { ...storedItem(3, 'queued'), serverMeetingId: meetingIds[2] }],
+      write: true,
+      result: undefined,
+    }));
+    const redrain3 = controller.drain(SCOPE);
+    releaseCallbacks[1]?.();
+
+    // Pass 3 (index 2): rec-3 starts uploading.
+    await enteredPromises[2];
+    // Queue rec-4 during pass 3 -> exceeds MAX_DRAIN_PASSES, MUST stay in pendingRedrain and chain via .then().
+    await store.update(SCOPE, (cur) => ({
+      items: [...cur, { ...storedItem(4, 'queued'), serverMeetingId: meetingIds[3] }],
+      write: true,
+      result: undefined,
+    }));
+    const redrain4 = controller.drain(SCOPE, { force: true });
+    releaseCallbacks[2]?.();
+
+    const [res1, res2, res3, res4] = await Promise.all([initialDrain, redrain2, redrain3, redrain4]);
+    expect(res1.stoppedReason).toBe('completed');
+    expect(res2.stoppedReason).toBe('completed');
+    expect(res3.stoppedReason).toBe('completed');
+    expect(res4.stoppedReason).toBe('completed');
+    expect(uploadedOrder).toEqual([...meetingIds]);
+    const finalItems = await store.load(SCOPE);
+    expect(finalItems).toHaveLength(4);
+    expect(finalItems.every((i) => i.status === 'uploaded')).toBe(true);
+  });
+
+  it('clearAll() resolves store.clear() before deleting local files, and skips file deletion if store.clear() rejects', async () => {
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    const otherScope: MeetingRecordingScope = {
+      ...SCOPE,
+      orgId: '22222222-2222-4222-8222-222222222222',
+      orgSlug: 'other-org',
+    };
+    await store.save(SCOPE, [storedItem(1, 'queued')]);
+    await store.save(otherScope, [storedItem(2, 'failed')]);
+
+    const events: string[] = [];
+    const origClear = store.clear.bind(store);
+    const epochBeforeClear = store.epoch();
+    let epochSeenByDelete: number | null = null;
+    store.clear = async () => {
+      await origClear();
+      events.push('store.clear');
+    };
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort(),
+      deleteLocalFile: async (uri) => {
+        epochSeenByDelete = store.epoch();
+        events.push(`delete:${uri}`);
+      },
+      fetchFn: scriptedFetch({}).fn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    await controller.clearAll();
+    expect(events[0]).toBe('store.clear');
+    expect(events.slice(1).sort()).toEqual([
+      'delete:file:///var/mobile/meeting-1.m4a',
+      'delete:file:///var/mobile/meeting-2.m4a',
+    ]);
+    expect(epochSeenByDelete).toBeGreaterThan(epochBeforeClear);
+
+    // If store.clear() rejects, local audio files must NOT be deleted and listeners must NOT fire.
+    const storeFail = createMeetingRecordingQueueStore(memoryStore());
+    await storeFail.save(SCOPE, [storedItem(3, 'queued')]);
+    storeFail.clear = async () => {
+      throw new Error('Keychain locked');
+    };
+    const deletedOnFailure: string[] = [];
+    let emitted = 0;
+    const failController = createMeetingRecordingController({
+      store: storeFail,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort(),
+      deleteLocalFile: async (uri) => {
+        deletedOnFailure.push(uri);
+      },
+      fetchFn: scriptedFetch({}).fn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+    const unsub = failController.subscribe(() => {
+      emitted += 1;
+    });
+
+    await expect(failController.clearAll()).rejects.toThrow('Keychain locked');
+    expect(deletedOnFailure).toEqual([]);
+    expect(emitted).toBe(0);
+    expect(await storeFail.load(SCOPE)).toHaveLength(1);
+    unsub();
+  });
+
+  it('breaks NOTES_APPEND_UNAVAILABLE retry loop on explicit retry for COMMAND_NOT_FOUND, without masking NOT_FOUND or MEETING_NOT_FOUND', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    let mediaCalls = 0;
+    let notesAppendCalls = 0;
+
+    await store.save(SCOPE, [
+      {
+        ...storedItem(1, 'queued'),
+        serverMeetingId: MEETING_ID,
+        pendingNotes: [{ elapsedSeconds: 15, text: 'Ghi chú khi server cũ' }],
+      },
+    ]);
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_ID }),
+            notesAppend: async () => {
+              notesAppendCalls += 1;
+              throw Object.assign(new Error('Unknown command'), { code: 'COMMAND_NOT_FOUND', status: 404 });
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+      deleteLocalFile: async () => undefined,
+      fetchFn: async (input) => {
+        if (String(input).endsWith('/api/config')) {
+          return jsonResponse(200, { uploads: 'direct', aiEnabled: true });
+        }
+        mediaCalls += 1;
+        return jsonResponse(200, { fileId: FILE_ID });
+      },
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    // Initial drain fails visibly with NOTES_APPEND_UNAVAILABLE while preserving notes.
+    const first = await controller.drain(SCOPE);
+    expect(first.failedCount).toBe(1);
+    expect(mediaCalls).toBe(0);
+    expect(notesAppendCalls).toBe(1);
+    expect(first.items[0]).toMatchObject({
+      status: 'failed',
+      retryable: true,
+      lastErrorCode: 'NOTES_APPEND_UNAVAILABLE',
+      pendingNotes: [{ elapsedSeconds: 15, text: 'Ghi chú khi server cũ' }],
+    });
+
+    // Explicit retry skips the unavailable notesAppend step so audio upload succeeds without looping forever,
+    // while keeping pendingNotes + notesFlushSkipped intact so user notes are never silently lost.
+    const retried = await controller.retryItem(SCOPE, 'rec-1', { isOffline: true });
+    expect(retried[0]?.status).toBe('queued');
+    expect(retried[0]?.notesFlushSkipped).toBe(true);
+    expect(retried[0]?.pendingNotes).toEqual([{ elapsedSeconds: 15, text: 'Ghi chú khi server cũ' }]);
+
+    const second = await controller.drain(SCOPE, { force: true });
+    expect(second.uploadedCount).toBe(1);
+    expect(mediaCalls).toBe(1);
+    expect(notesAppendCalls).toBe(1);
+    expect(second.items[0]?.status).toBe('uploaded');
+    expect(second.items[0]?.serverFileId).toBe(FILE_ID);
+    expect(second.items[0]?.notesFlushSkipped).toBe(true);
+    expect(second.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 15, text: 'Ghi chú khi server cũ' }]);
+
+    // Genuine MEETING_NOT_FOUND on notesAppend triggers startOver on retry while preserving pendingNotes.
+    const storeMissing = createMeetingRecordingQueueStore(memoryStore());
+    let createdCount = 0;
+    let appendedOnNewMeeting = 0;
+    await storeMissing.save(SCOPE, [
+      {
+        ...storedItem(2, 'queued'),
+        serverMeetingId: MEETING_ID,
+        createKey: '11111111-1111-4111-8111-111111111111',
+        pendingNotes: [{ elapsedSeconds: 20, text: 'Giữ lại ghi chú' }],
+      },
+    ]);
+    const missingController = createMeetingRecordingController({
+      store: storeMissing,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => {
+              createdCount += 1;
+              return { meetingId: MEETING_ID_2 };
+            },
+            notesAppend: async (payload: Record<string, unknown>) => {
+              if (payload['meetingId'] === MEETING_ID) {
+                throw Object.assign(new Error('Meeting deleted'), { code: 'MEETING_NOT_FOUND', status: 404 });
+              }
+              appendedOnNewMeeting += 1;
+              return { meetingId: MEETING_ID_2, saved: true as const, updatedAt: '2026-12-01T08:00:00.000Z' };
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES }),
+      deleteLocalFile: async () => undefined,
+      fetchFn: scriptedFetch({
+        [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+        [`${SERVER}/api/meetings/${MEETING_ID_2}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+      }).fn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    const missingDrain = await missingController.drain(SCOPE);
+    expect(missingDrain.items[0]).toMatchObject({
+      status: 'failed',
+      retryable: true,
+      lastErrorCode: 'MEETING_NOT_FOUND',
+      pendingNotes: [{ elapsedSeconds: 20, text: 'Giữ lại ghi chú' }],
+    });
+    const retriedMissing = await missingController.retryItem(SCOPE, 'rec-2', { isOffline: true });
+    expect(retriedMissing[0]?.serverMeetingId).toBeNull();
+    expect(retriedMissing[0]?.pendingNotes).toEqual([{ elapsedSeconds: 20, text: 'Giữ lại ghi chú' }]);
+    const recoveredMissing = await missingController.drain(SCOPE, { force: true });
+    expect(recoveredMissing.uploadedCount).toBe(1);
+    expect(createdCount).toBe(1);
+    expect(appendedOnNewMeeting).toBe(1);
+  });
+
+  it('isolates local persistence callback errors from RPC classification so succeeded RPCs are never marked permanent REFUSED', async () => {
+    clearCaptureConfigCache();
+    const AGENDA_ID = '33333333-3333-4333-8333-333333333333';
+    let createCalls = 0;
+    const appendedNotes: Array<Record<string, unknown>> = [];
+    let linkCalls = 0;
+
+    // Direct uploadMeetingRecordingToServer test: every local persistence callback rejects, yet RPCs succeed cleanly.
+    const directOutcome = await uploadMeetingRecordingToServer(
+      {
+        createClient: () =>
+          ({
+            meetings: {
+              create: async () => {
+                createCalls += 1;
+                return { meetingId: MEETING_ID };
+              },
+              notesAppend: async (payload: Record<string, unknown>) => {
+                appendedNotes.push(payload);
+                return { meetingId: MEETING_ID, saved: true as const, updatedAt: '2026-12-01T08:00:00.000Z' };
+              },
+              agenda: {
+                link: async () => {
+                  linkCalls += 1;
+                  return { linked: true };
+                },
+              },
+            },
+          }) as unknown as LudyClient,
+        fetchFn: scriptedFetch({
+          [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+          [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [jsonResponse(200, { fileId: FILE_ID })],
+        }).fn,
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+        now: () => 1_764_700_000_000,
+      },
+      {
+        scope: SCOPE,
+        item: {
+          ...storedItem(1, 'queued'),
+          agendaId: AGENDA_ID,
+          pendingNotes: [
+            { elapsedSeconds: 5, text: 'Ghi chú 1' },
+            { elapsedSeconds: 18, text: 'Ghi chú 2' },
+          ],
+        },
+        memoryBytes: null,
+        onMeetingCreated: async () => {
+          throw new Error('Keychain write glitch on create');
+        },
+        onPendingNoteFlushed: async () => {
+          throw new Error('Keychain write glitch on note');
+        },
+        onMediaUploaded: async () => {
+          throw new Error('Keychain write glitch on media');
+        },
+        onAgendaLinked: async () => {
+          throw new Error('Keychain write glitch on agenda');
+        },
+      },
+    );
+
+    expect(directOutcome).toEqual({ ok: true, meetingId: MEETING_ID, fileId: FILE_ID });
+    expect(createCalls).toBe(1);
+    expect(appendedNotes).toEqual([
+      { meetingId: MEETING_ID, elapsedSeconds: 5, text: 'Ghi chú 1' },
+      { meetingId: MEETING_ID, elapsedSeconds: 18, text: 'Ghi chú 2' },
+    ]);
+    expect(linkCalls).toBe(1);
+
+    // Controller drain test: store.update throws during onMeetingCreated and onPendingNoteFlushed checkpoints,
+    // followed by a transient media failure -> item stays queued/retryable (never permanent REFUSED).
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    await store.save(SCOPE, [
+      {
+        ...storedItem(2, 'queued'),
+        pendingNotes: [{ elapsedSeconds: 10, text: 'Ghi chú quan trọng' }],
+      },
+    ]);
+    const origUpdate = store.update;
+    let updateCallIndex = 0;
+    store.update = async <R = void>(
+      scope: MeetingRecordingScope,
+      updater: (current: QueuedMeetingRecording[]) => { items: QueuedMeetingRecording[]; write: boolean; result: R },
+      opts?: RecordingQueueWriteOptions,
+    ) => {
+      updateCallIndex += 1;
+      // Call 1: mark uploading; Call 2: onMeetingCreated; Call 3: onPendingNoteFlushed; Call 4: applyRes.
+      if (updateCallIndex === 2 || updateCallIndex === 3) {
+        throw new Error('Transient local keystore I/O error');
+      }
+      return origUpdate<R>(scope, updater, opts);
+    };
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => ({ meetingId: MEETING_ID }),
+            notesAppend: async () => ({ meetingId: MEETING_ID, saved: true as const, updatedAt: '2026-12-01T08:00:00.000Z' }),
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES }),
+      fetchFn: scriptedFetch({
+        [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+        [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [new TypeError('Temporary network drop')],
+      }).fn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    const drainRes = await controller.drain(SCOPE);
+    expect(drainRes.failedCount).toBe(0);
+    expect(drainRes.items[0]).toMatchObject({
+      status: 'queued',
+      retryable: true,
+      lastErrorCode: 'NETWORK_ERROR',
+    });
+    expect(drainRes.items[0]?.lastErrorCode).not.toBe('REFUSED');
+  });
+
+  it('persists mediaUploaded after 409 MEDIA_ALREADY_RECORDED (fileId: null) so linkAgenda retry skips re-reading and re-uploading audio', async () => {
+    clearCaptureConfigCache();
+    const AGENDA_ID = '33333333-3333-4333-8333-333333333333';
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    let readBytesCalls = 0;
+    let createCalls = 0;
+    let mediaCalls = 0;
+    let linkAttempt = 0;
+    const linkPayloads: Array<Record<string, unknown>> = [];
+    const deletedUris: string[] = [];
+
+    await store.save(SCOPE, [
+      {
+        ...storedItem(1, 'queued'),
+        agendaId: AGENDA_ID,
+      },
+    ]);
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => {
+              createCalls += 1;
+              return { meetingId: MEETING_ID };
+            },
+            agenda: {
+              link: async (payload: Record<string, unknown>) => {
+                linkAttempt += 1;
+                if (linkAttempt === 1) {
+                  throw Object.assign(new Error('Temporarily unavailable'), { code: 'SERVICE_UNAVAILABLE', status: 503 });
+                }
+                linkPayloads.push(payload);
+                return payload;
+              },
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: {
+        async readBytes() {
+          readBytesCalls += 1;
+          return AUDIO_BYTES;
+        },
+      },
+      deleteLocalFile: async (uri) => {
+        deletedUris.push(uri);
+      },
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === `${SERVER}/api/config`) {
+          return jsonResponse(200, { uploads: 'direct', aiEnabled: false });
+        }
+        if (url === `${SERVER}/api/meetings/${MEETING_ID}/media`) {
+          mediaCalls += 1;
+          return jsonResponse(409, { code: 'MEDIA_ALREADY_RECORDED', detail: 'Already uploaded' });
+        }
+        return jsonResponse(200, { fileId: FILE_ID });
+      },
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+
+    // Pass 1: meetings.create -> 409 MEDIA_ALREADY_RECORDED (fileId: null) -> linkAgenda 503 transient failure.
+    const drain1 = await controller.drain(SCOPE);
+    expect(drain1.uploadedCount).toBe(0);
+    expect(createCalls).toBe(1);
+    expect(readBytesCalls).toBe(1);
+    expect(mediaCalls).toBe(1);
+    expect(drain1.items[0]).toMatchObject({
+      status: 'queued',
+      serverMeetingId: MEETING_ID,
+      serverFileId: null,
+      mediaUploaded: true,
+      agendaId: AGENDA_ID,
+    });
+
+    // Pass 2 (forced retry): skips meetings.create, skips readBytes, skips /media upload, calls ONLY linkAgenda.
+    const drain2 = await controller.drain(SCOPE, { force: true });
+    expect(drain2.uploadedCount).toBe(1);
+    expect(createCalls).toBe(1);
+    expect(readBytesCalls).toBe(1);
+    expect(mediaCalls).toBe(1);
+    expect(linkPayloads).toEqual([{ agendaId: AGENDA_ID, meetingId: MEETING_ID }]);
+    expect(drain2.items[0]).toMatchObject({
+      status: 'uploaded',
+      serverMeetingId: MEETING_ID,
+      serverFileId: null,
+    });
+    expect(drain2.items[0]?.mediaUploaded).toBeUndefined();
+    expect(drain2.items[0]?.agendaId).toBeUndefined();
+    expect(deletedUris).toEqual(['file:///var/mobile/meeting-1.m4a']);
+
+    // If linkAgenda returns MEETING_NOT_FOUND after 409 MEDIA_ALREADY_RECORDED, retryItem clears mediaUploaded so the fresh meeting uploads audio.
+    const storeGone = createMeetingRecordingQueueStore(memoryStore());
+    await storeGone.save(SCOPE, [
+      {
+        ...storedItem(2, 'failed'),
+        status: 'failed',
+        retryable: true,
+        lastErrorCode: 'MEETING_NOT_FOUND',
+        serverMeetingId: MEETING_ID,
+        serverFileId: null,
+        mediaUploaded: true,
+        agendaId: AGENDA_ID,
+      },
+    ]);
+    const goneController = createMeetingRecordingController({
+      store: storeGone,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID_2 }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-2.m4a': AUDIO_BYTES }),
+      fetchFn: scriptedFetch({}).fn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+    const resetItems = await goneController.retryItem(SCOPE, 'rec-2', { isOffline: true });
+    expect(resetItems[0]?.serverMeetingId).toBeNull();
+    expect(resetItems[0]?.serverFileId).toBeNull();
+    expect(resetItems[0]?.mediaUploaded).toBeUndefined();
   });
 });

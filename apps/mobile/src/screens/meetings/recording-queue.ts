@@ -87,11 +87,13 @@ export interface QueuedMeetingRecording {
   lastErrorCode: string | null;
   serverMeetingId: string | null;
   serverFileId: string | null;
+  mediaUploaded?: boolean;
   projectId?: string | null;
   partyId?: string | null;
   agendaId?: string | null;
   agendaLinkFailed?: boolean;
   pendingNotes?: PendingRecordingNote[];
+  notesFlushSkipped?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -443,6 +445,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     typeof obj.serverFileId === 'string' && UUID_SHAPE_RE.test(obj.serverFileId)
       ? obj.serverFileId.toLowerCase()
       : null;
+  const mediaUploaded = serverMeetingId !== null && obj.mediaUploaded === true;
   const projectId =
     typeof obj.projectId === 'string' && UUID_SHAPE_RE.test(obj.projectId)
       ? obj.projectId.toLowerCase()
@@ -457,6 +460,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
       : null;
   const agendaLinkFailed = obj.agendaLinkFailed === true;
   const pendingNotes = sanitizePendingRecordingNotes(obj.pendingNotes);
+  const notesFlushSkipped = pendingNotes.length > 0 && obj.notesFlushSkipped === true;
 
   return {
     id: obj.id.trim().slice(0, 80),
@@ -484,11 +488,13 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     lastErrorCode: typeof obj.lastErrorCode === 'string' && obj.lastErrorCode.trim() ? obj.lastErrorCode.trim().slice(0, 64) : null,
     serverMeetingId,
     serverFileId,
+    ...(mediaUploaded ? { mediaUploaded: true } : {}),
     ...(projectId ? { projectId } : {}),
     ...(partyId ? { partyId } : {}),
     ...(agendaId ? { agendaId } : {}),
     ...(agendaLinkFailed ? { agendaLinkFailed: true } : {}),
     ...(pendingNotes.length > 0 ? { pendingNotes } : {}),
+    ...(notesFlushSkipped ? { notesFlushSkipped: true } : {}),
     createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : 0,
     updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
   };
