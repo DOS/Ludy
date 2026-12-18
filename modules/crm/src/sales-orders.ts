@@ -10,10 +10,13 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  CRM_QUOTE_SELF_ACCEPTED_EVENT,
   SALES_ORDER_PAGE_SIZE,
   vietnamToday,
+  zId,
   zQuoteAccept,
   zQuoteDecline,
+  zQuoteSelfAcceptedEventPayload,
   zSalesOrderCancel,
   zSalesOrderDeliver,
   zSalesOrderListQuery,
@@ -32,7 +35,7 @@ import {
   type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { Decimal, money, sumLineTotals } from '@ludy/l10n-vn';
+import { computeLineTotals, Decimal, money, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
@@ -138,13 +141,14 @@ export const quoteAccept = defineCommand({
     if (!quote.issuer_entity_id || !quote.buyer_name) throw new DomainError('QUOTE_INCOMPLETE', 422, 'Báo giá chưa đủ thông tin người bán và người mua');
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', quote.id)
       .orderBy('line_no')
       .execute();
-    // The stored totals must be the sums of the stored lines: a quote changed behind the command's back is refused, not repaired.
-    const sums = sumLineTotals(lines.map((l) => ({ amount: l.amount, vatAmount: l.vat_amount })));
+    const orderLines = lines.filter((l) => l.kind === 'text' || l.selected);
+    // The stored totals must be the sums of the selected lines: a quote changed behind the command's back is refused, not repaired.
+    const sums = sumLineTotals(orderLines.filter((l) => l.kind === 'item').map((l) => ({ amount: l.amount, vatAmount: l.vat_amount })));
     if (!money(quote.subtotal).equals(sums.subtotal) || !money(quote.vat_amount).equals(sums.vatAmount) || !money(quote.total).equals(sums.total) || !money(quote.total).greaterThan(0)) {
       throw new DomainError('QUOTE_TOTALS_MISMATCH', 409, 'Tổng tiền của báo giá không khớp các dòng; hãy mở lại báo giá');
     }
@@ -254,11 +258,11 @@ export const quoteAccept = defineCommand({
         if (code === '23505' && constraint === 'sales_order_number_uq') throw new DomainError('ORDER_NUMBER_TAKEN', 409, 'Số đơn hàng này đã có; hãy thử lại');
         throw error;
       });
-    if (lines.length > 0) {
+    if (orderLines.length > 0) {
       await ctx.trx
         .insertInto('ludy_crm.sales_order_line')
         .values(
-          lines.map((l) => ({
+          orderLines.map((l) => ({
             org_id: ctx.orgId,
             order_id: orderId,
             line_no: l.line_no,
@@ -287,7 +291,7 @@ export const quoteAccept = defineCommand({
       orderId,
       dealId: quote.deal_id,
       partyId: quote.party_id,
-      lines: lines.length,
+      lines: orderLines.length,
       ...(input.acceptedVia ? { acceptedVia: input.acceptedVia } : {}),
       ...(acceptedEnvelopeId ? { acceptedEnvelopeId } : {}),
     });
@@ -319,6 +323,258 @@ export const quoteDecline = defineCommand({
     ctx.audit({ quoteId: quote.id, dealId: quote.deal_id, partyId: quote.party_id, hasReason: reason !== null });
     await ctx.activity('kernel.party', quote.party_id, 'quote.declined', 'Ghi nhận khách từ chối báo giá');
     return { quoteId: quote.id, status: 'declined', orderId: null, orderNumber: null };
+  },
+});
+
+const QUOTE_SELF_ACCEPT_WAKE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const QUOTE_SELF_ACCEPT_WAKE_GRANTS_MAX = 20;
+
+export interface CrmQuoteSelfAcceptFinalizeResult {
+  quoteId: string;
+  dealId: string;
+  orderId: string;
+  orderNumber: string;
+  acceptedOn: string;
+  createdOrder: boolean;
+  grants: string[];
+  dropped: boolean;
+}
+
+const zQuotePublicAcceptFinalizeInput = z.strictObject({
+  eventId: zId,
+  now: z.iso.datetime({ offset: true }),
+});
+
+/**
+ * Worker finalization for public quote customer self-accept (#9750, docs/plan/crm-quotes.md §8, §10 QT-8/O1).
+ * Runs atomically inside Runtime.execute() on ludy_worker from the zero-PII `crm.quote.self_accepted` outbox event
+ * emitted by `ludy_crm.quote_link_accept(...)`. Verifies selected-line totals with decimal.js (@ludy/l10n-vn),
+ * creates the frozen sales order (`accepted_via = 'public_link'`) with selected lines only (idempotent on retry),
+ * writes audit/activity/ZNS trigger, and resolves active company grants for zero-PII `engage.quote_accepted` Dy wake.
+ * Core order creation always succeeds even when AI/wake is off or the event is older than the 24h wake freshness window.
+ */
+export const quotePublicAcceptFinalize = defineCommand({
+  name: 'crm.quote.public_accept_finalize',
+  input: zQuotePublicAcceptFinalizeInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<CrmQuoteSelfAcceptFinalizeResult | null> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới hoàn tất đơn hàng từ báo giá công khai');
+    }
+    const event = await ctx.trx
+      .selectFrom('ludy_kernel.outbox_event')
+      .select(['type', 'payload', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.eventId)
+      .executeTakeFirst();
+    if (!event || event.type !== CRM_QUOTE_SELF_ACCEPTED_EVENT) return null;
+    const payload = zQuoteSelfAcceptedEventPayload.parse(event.payload);
+
+    const quote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select([
+        'id',
+        'deal_id',
+        'party_id',
+        'status',
+        'issuer_entity_id',
+        'buyer_name',
+        'buyer_tax_code',
+        'buyer_address',
+        'buyer_email',
+        'subtotal',
+        'vat_amount',
+        'total',
+        'accepted_line_nos',
+        'accepted_note',
+        'created_by',
+        'updated_by',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', payload.quoteId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!quote || quote.status !== 'accepted' || !quote.accepted_line_nos || quote.accepted_line_nos.length === 0) {
+      return null;
+    }
+
+    const existingOrder = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['id', 'number'])
+      .where('org_id', '=', ctx.orgId)
+      .where('quote_id', '=', quote.id)
+      .executeTakeFirst();
+
+    let orderId: string;
+    let orderNumber: string;
+    let createdOrder = false;
+    let selectedLineCount = quote.accepted_line_nos.length;
+
+    if (existingOrder) {
+      orderId = existingOrder.id;
+      orderNumber = existingOrder.number;
+    } else {
+      if (!quote.issuer_entity_id || !quote.buyer_name) {
+        throw new DomainError('QUOTE_INCOMPLETE', 422, 'Báo giá chưa đủ thông tin người bán và người mua');
+      }
+      const lines = await ctx.trx
+        .selectFrom('ludy_crm.quote_line')
+        .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
+        .where('org_id', '=', ctx.orgId)
+        .where('quote_id', '=', quote.id)
+        .orderBy('line_no')
+        .execute();
+
+      const itemByNo = new Map<number, (typeof lines)[number]>();
+      for (const line of lines) {
+        if (line.kind === 'item') itemByNo.set(line.line_no, line);
+      }
+
+      const selectedSet = new Set<number>();
+      for (const lineNo of quote.accepted_line_nos) {
+        if (selectedSet.has(lineNo) || !itemByNo.has(lineNo)) {
+          throw new DomainError('QUOTE_LINE_SELECTION_INVALID', 422, 'Danh sách mục hàng được chọn không hợp lệ');
+        }
+        selectedSet.add(lineNo);
+      }
+      for (const line of itemByNo.values()) {
+        if (!line.optional && !selectedSet.has(line.line_no)) {
+          throw new DomainError('QUOTE_MANDATORY_LINE_REQUIRED', 422, 'Không thể bỏ chọn các mục bắt buộc trong báo giá');
+        }
+      }
+
+      const selectedItems = lines.filter((l) => l.kind === 'item' && selectedSet.has(l.line_no));
+      if (selectedItems.length === 0) {
+        throw new DomainError('QUOTE_SELECTION_EMPTY', 422, 'Vui lòng chọn ít nhất một mục hàng để chấp nhận báo giá');
+      }
+      selectedLineCount = selectedItems.length;
+
+      // Recompute every selected line and order totals with decimal.js (@ludy/l10n-vn) and verify against persisted NUMERIC totals.
+      const verifiedLineTotals = selectedItems.map((l) => {
+        if (l.quantity === null || l.unit_price === null || l.vat_rate === null) {
+          throw new DomainError('QUOTE_LINE_INVALID', 422, 'Dòng hàng trong báo giá không hợp lệ');
+        }
+        const recomputed = computeLineTotals({
+          quantity: money(l.quantity).toFixed(),
+          unitPrice: money(l.unit_price).toFixed(),
+          discountPercent: money(l.discount_percent).toFixed(),
+          vatRate: l.vat_rate,
+        });
+        if (!money(recomputed.amount).equals(l.amount) || !money(recomputed.vatAmount).equals(l.vat_amount)) {
+          throw new DomainError('QUOTE_TOTALS_MISMATCH', 409, 'Tổng tiền của báo giá không khớp các dòng');
+        }
+        return recomputed;
+      });
+      const totals = sumLineTotals(verifiedLineTotals);
+      if (
+        !money(quote.subtotal).equals(totals.subtotal) ||
+        !money(quote.vat_amount).equals(totals.vatAmount) ||
+        !money(quote.total).equals(totals.total) ||
+        !money(totals.total).greaterThan(0)
+      ) {
+        throw new DomainError('QUOTE_TOTALS_MISMATCH', 409, 'Tổng tiền của báo giá không khớp các dòng');
+      }
+
+      const orderLines = lines.filter((l) => l.kind === 'text' || selectedSet.has(l.line_no));
+      const ownerUserId = quote.updated_by ?? quote.created_by;
+      orderId = randomUUID();
+      const allocated = await ctx.numbering.allocate({
+        legalEntityId: quote.issuer_entity_id,
+        docType: 'crm.sales_order',
+        documentDate: payload.acceptedOn,
+        targetType: 'crm.sales_order',
+        targetId: orderId,
+      });
+      const year = /^\d{4}/.test(allocated.periodKey) ? allocated.periodKey.slice(0, 4) : payload.acceptedOn.slice(0, 4);
+      orderNumber = `DH-${year}-${String(allocated.number).padStart(4, '0')}`;
+
+      await ctx.trx
+        .insertInto('ludy_crm.sales_order')
+        .values({
+          org_id: ctx.orgId,
+          id: orderId,
+          quote_id: quote.id,
+          deal_id: quote.deal_id,
+          party_id: quote.party_id,
+          issuer_entity_id: quote.issuer_entity_id,
+          number: orderNumber,
+          order_date: payload.acceptedOn,
+          buyer_name: quote.buyer_name,
+          buyer_tax_code: quote.buyer_tax_code,
+          buyer_address: quote.buyer_address,
+          buyer_email: quote.buyer_email,
+          subtotal: totals.subtotal,
+          vat_amount: totals.vatAmount,
+          total: totals.total,
+          accepted_via: 'public_link',
+          created_by: ownerUserId,
+        })
+        .execute();
+
+      if (orderLines.length > 0) {
+        await ctx.trx
+          .insertInto('ludy_crm.sales_order_line')
+          .values(
+            orderLines.map((l) => ({
+              org_id: ctx.orgId,
+              order_id: orderId,
+              line_no: l.line_no,
+              kind: l.kind,
+              description: l.description,
+              unit: l.unit,
+              quantity: l.quantity,
+              unit_price: l.unit_price,
+              discount_percent: l.discount_percent,
+              vat_rate: l.vat_rate,
+              amount: l.amount,
+              vat_amount: l.vat_amount,
+              stock_item_id: l.stock_item_id,
+            })),
+          )
+          .execute();
+      }
+      createdOrder = true;
+      await ctx.activity('kernel.party', quote.party_id, 'quote.self_accepted', 'Khách hàng tự chấp nhận báo giá qua liên kết');
+      await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
+    }
+
+    const stale = Date.parse(input.now) - event.created_at.getTime() > QUOTE_SELF_ACCEPT_WAKE_MAX_AGE_MS;
+    const grants = stale
+      ? []
+      : (
+          await sql<{ grant_id: string }>`
+            SELECT grant_id FROM ludy_kernel.mcp_wake_company_targets(${ctx.orgId}::uuid, ${QUOTE_SELF_ACCEPT_WAKE_GRANTS_MAX}::int)
+          `.execute(ctx.trx)
+        ).rows.map((r) => r.grant_id);
+
+    // Zero-PII audit row: IDs and counts only, never customer name, note, or amounts.
+    ctx.audit({
+      eventId: input.eventId,
+      quoteId: quote.id,
+      orderId,
+      dealId: quote.deal_id,
+      partyId: quote.party_id,
+      linkId: payload.linkId,
+      selectedLines: selectedLineCount,
+      acceptedVia: 'public_link',
+      hasNote: quote.accepted_note !== null,
+      createdOrder,
+      dropped: stale,
+      grants: grants.length,
+    });
+
+    return {
+      quoteId: quote.id,
+      dealId: quote.deal_id,
+      orderId,
+      orderNumber,
+      acceptedOn: payload.acceptedOn,
+      createdOrder,
+      grants,
+      dropped: stale,
+    };
   },
 });
 
@@ -696,5 +952,5 @@ export const salesOrderUndeliver = defineCommand({
   },
 });
 
-export const salesOrderCommands = [quoteAccept, quoteDecline, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
+export const salesOrderCommands = [quoteAccept, quoteDecline, quotePublicAcceptFinalize, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
 export const salesOrderQueries = [salesOrderGet, salesOrderList, dealSalesOrders, salesOrderHandoff];

@@ -325,9 +325,10 @@ function cell(w: Writer, column: Column, x: number, baseline: number, text: stri
 function row(w: Writer, layout: Layout, line: QuoteLine, number: number | null): void {
   const [numberColumn, description, unitColumn] = layout.columns as [Column, Column, Column];
   const isText = line.kind === 'text';
+  const label = !isText && line.optional ? `${line.description}${line.selected === false ? ' (Tùy chọn - Không chọn)' : ' (Tùy chọn)'}` : line.description;
   // A line of free text uses the whole width after the number; an item's description keeps its column, and a unit too long for its column is broken.
   const textWidth = isText ? WIDTH - numberColumn.width - PADDING * 2 : description.width - PADDING * 2;
-  const wrapped = wrap(w.fonts, line.description, 'regular', SIZE, textWidth);
+  const wrapped = wrap(w.fonts, label, 'regular', SIZE, textWidth);
   const cells = isText ? undefined : values(line);
   const unitLines = cells ? wrap(w.fonts, cells.unit, 'regular', layout.size, unitColumn.width - PADDING * 2) : [];
   const height = Math.max(wrapped.length, unitLines.length) * LEADING + PADDING * 2;
@@ -352,7 +353,7 @@ function row(w: Writer, layout: Layout, line: QuoteLine, number: number | null):
 }
 
 function totals(w: Writer, quote: QuoteDocumentRenderQuote): void {
-  const rates = new Set(quote.lines.filter((l) => l.kind === 'item' && l.vatRate !== null && l.vatAmount !== '0').map((l) => writtenVatRate(l.vatRate) ?? l.vatRate));
+  const rates = new Set(quote.lines.filter((l) => l.kind === 'item' && l.selected !== false && l.vatRate !== null && l.vatAmount !== '0').map((l) => writtenVatRate(l.vatRate) ?? l.vatRate));
   const vatLabel = rates.size === 1 ? `Thuế GTGT (${[...rates][0]})` : 'Thuế GTGT';
   const rows: Array<[string, string, FontWeight]> = [
     ['Cộng tiền hàng', vnNumber(quote.subtotal), 'regular'],

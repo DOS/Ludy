@@ -41,6 +41,11 @@ export const QUOTE_LOGO_MAX_SIDE = 1024;
 export const QUOTE_LOGO_MAX_PIXELS = 1024 * 1024;
 // Earlier lines offered as price hints for a customer.
 export const QUOTE_HINTS_MAX = 50;
+// Customer self-accept bounds and zero-PII Dy wake constants (#9750).
+export const QUOTE_ACCEPTED_BY_NAME_MAX = 200;
+export const QUOTE_ACCEPTED_NOTE_MAX = 500;
+export const CRM_QUOTE_SELF_ACCEPTED_EVENT = 'crm.quote.self_accepted' as const;
+export const CRM_QUOTE_ACCEPTED_WAKE_TYPE = 'engage.quote_accepted' as const;
 
 const zDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 // The columns' domains: quantity numeric(20,6), unit price numeric(24,8), a discount of at most two decimals.
@@ -49,21 +54,30 @@ const zUnitPrice = z.string().regex(/^\d{1,16}(\.\d{1,8})?$/, 'decimal string, a
 const zDiscount = z.string().regex(/^\d{1,3}(\.\d{1,2})?$/, 'decimal string, at most two decimals');
 const zText = z.string().trim().max(QUOTE_TEXT_MAX);
 
-export const zQuoteLineInput = z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('item'),
-    description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
-    unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable().optional(),
-    quantity: zQuantity,
-    unitPrice: zUnitPrice,
-    discountPercent: zDiscount.optional(),
-    // As an invoice writes it ('10%', 'KCT'); the command checks it against the allowed set of @ludy/l10n-vn.
-    vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX),
-    // A stock item of Kế toán, by id only (no cross-module key): optional, empty on a free-text line.
-    stockItemId: zId.nullable().optional(),
-  }),
-  z.strictObject({ kind: z.literal('text'), description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX) }),
-]);
+export const zQuoteLineInput = z
+  .discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('item'),
+      description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX),
+      unit: z.string().trim().min(1).max(QUOTE_UNIT_MAX).nullable().optional(),
+      quantity: zQuantity,
+      unitPrice: zUnitPrice,
+      discountPercent: zDiscount.optional(),
+      // As an invoice writes it ('10%', 'KCT'); the command checks it against the allowed set of @ludy/l10n-vn.
+      vatRate: z.string().trim().min(1).max(QUOTE_VAT_RATE_INPUT_MAX),
+      // A stock item of Kế toán, by id only (no cross-module key): optional, empty on a free-text line.
+      stockItemId: zId.nullable().optional(),
+      // Optional add-on line the customer may toggle on the public quote page (#9750). Mandatory lines are always selected.
+      optional: z.boolean().optional(),
+      selected: z.boolean().optional(),
+    }),
+    z.strictObject({ kind: z.literal('text'), description: z.string().trim().min(1).max(QUOTE_DESCRIPTION_MAX) }),
+  ])
+  .superRefine((line, ctx) => {
+    if (line.kind === 'item' && !line.optional && line.selected === false) {
+      ctx.addIssue({ code: 'custom', message: 'mandatory line must be selected', path: ['selected'] });
+    }
+  });
 export type QuoteLineInput = z.infer<typeof zQuoteLineInput>;
 
 // One call creates a draft from a deal (dealId, no quoteId: "Tạo báo giá" sends no lines) or saves the lines and fields of a draft (quoteId and the version the
@@ -124,6 +138,8 @@ export const zQuoteLine = z.strictObject({
   amount: z.string(),
   vatAmount: z.string(),
   stockItemId: z.string().nullable(),
+  optional: z.boolean().optional(),
+  selected: z.boolean().optional(),
 });
 export type QuoteLine = z.infer<typeof zQuoteLine>;
 
@@ -160,6 +176,11 @@ export const zQuoteSummary = z.strictObject({
   sentPdfSha256: z.string().nullable().optional(),
   // Whether this quote currently resolves with a seller letterhead logo (#9292).
   hasSellerLogo: z.boolean().optional(),
+  // Customer direct self-accept metadata (#9750; null unless accepted via public link).
+  acceptedByName: z.string().nullable().optional(),
+  acceptedNote: z.string().nullable().optional(),
+  acceptedAt: z.string().nullable().optional(),
+  acceptedLineNos: z.array(z.number().int()).nullable().optional(),
 });
 export type QuoteSummary = z.infer<typeof zQuoteSummary>;
 
@@ -251,7 +272,25 @@ export interface QuoteDocument {
   // Whether the letterhead has a logo; the image is asked for apart, by the same token (#2814).
   hasLogo: boolean;
   buyer: { name: string; taxCode: string | null; address: string | null };
-  lines: { lineNo: number; kind: QuoteLineKind; description: string; unit: string | null; quantity: string | null; unitPrice: string | null; discountPercent: string; vatRate: string | null; amount: string; vatAmount: string }[];
+  lines: {
+    lineNo: number;
+    kind: QuoteLineKind;
+    description: string;
+    unit: string | null;
+    quantity: string | null;
+    unitPrice: string | null;
+    discountPercent: string;
+    vatRate: string | null;
+    amount: string;
+    vatAmount: string;
+    optional?: boolean;
+    selected?: boolean;
+  }[];
+  // Customer direct self-accept availability and acceptance record (#9750).
+  canSelfAccept?: boolean | undefined;
+  acceptedByName?: string | null | undefined;
+  acceptedNote?: string | null | undefined;
+  acceptedAt?: string | null | undefined;
   // Active or paid Tingee/sandbox payment collection checkout details, if configured (#6822, #9534).
   paymentCollection?: PublicPaymentCollectionView | null | undefined;
 }
@@ -259,6 +298,39 @@ export interface QuoteDocument {
 export const QUOTE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 // Where the page of a link is: the token stays after the # and goes to the API in a POST body only.
 export const QUOTE_PAGE_PATH = '/-/quote';
+
+// Public quote direct customer self-accept request & result (#9750): client sends token, selected item line numbers,
+// signer name and optional note; totals are never accepted from the client and are recalculated server-side.
+export const zQuotePublicAcceptInput = z.strictObject({
+  token: z.string().regex(QUOTE_TOKEN_PATTERN),
+  selectedLineNos: z.array(z.number().int().min(1).max(QUOTE_LINES_MAX)).max(QUOTE_LINES_MAX),
+  acceptedByName: z.string().trim().min(1).max(QUOTE_ACCEPTED_BY_NAME_MAX),
+  acceptedNote: z.string().trim().max(QUOTE_ACCEPTED_NOTE_MAX).nullable().optional(),
+});
+export type QuotePublicAcceptInput = z.infer<typeof zQuotePublicAcceptInput>;
+
+export const zQuotePublicAcceptResult = z.strictObject({
+  quoteId: zId,
+  status: z.literal('accepted'),
+  orderNumber: z.string().nullable().optional(),
+  subtotal: z.string(),
+  vatAmount: z.string(),
+  total: z.string(),
+  selectedLineNos: z.array(z.number().int()),
+  acceptedByName: z.string(),
+  acceptedNote: z.string().nullable(),
+  acceptedAt: z.string(),
+});
+export type QuotePublicAcceptResult = z.infer<typeof zQuotePublicAcceptResult>;
+
+// Zero-PII outbox payload for customer self-accept finalization and Dy wake (#9750): IDs and Vietnam calendar day only.
+export const zQuoteSelfAcceptedEventPayload = z.strictObject({
+  quoteId: zId,
+  dealId: zId,
+  linkId: zId,
+  acceptedOn: zDate,
+});
+export type QuoteSelfAcceptedEventPayload = z.infer<typeof zQuoteSelfAcceptedEventPayload>;
 
 // Dy's proposal for the lines of a quote (#2698, plan docs/plan/crm-quotes.md section 7): a read, never stored. ai: used (a proposal came), off (the deployment has no model), busy (too many
 // asks at once), budget (the org's AI budget of the month is spent), failed (the call failed), refused (the answer held a figure, link or VAT rate no source holds, or nothing usable),

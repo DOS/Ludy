@@ -1442,6 +1442,8 @@ export interface CrmQuoteLineTable {
   stock_item_id: string | null;
   actor_origin: Generated<string>;
   tainted: Generated<boolean>;
+  optional: Generated<boolean>;
+  selected: Generated<boolean>;
 }
 
 /** ludy_crm.quote_link */
@@ -1534,6 +1536,11 @@ export interface CrmQuoteTable {
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   accepted_envelope_id: string | null;
   sent_pdf_sha256: string | null;
+  accepted_by_name: ColumnType<string | null, string | null, NotGranted>;
+  accepted_note: ColumnType<string | null, string | null, NotGranted>;
+  accepted_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  accepted_line_nos: ColumnType<number[] | null, number[] | null, NotGranted>;
+  accepted_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.rep_style_profile */

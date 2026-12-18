@@ -278,6 +278,10 @@ export interface SummaryRow {
   buyer_email: string | null;
   sent_pdf_sha256: string | null;
   has_seller_logo: boolean;
+  accepted_by_name: string | null;
+  accepted_note: string | null;
+  accepted_at: Date | string | null;
+  accepted_line_nos: number[] | null;
 }
 
 export type QuoteBaseDb = Database & {
@@ -318,6 +322,10 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.sent_via',
       'q.first_viewed_at',
       'q.sent_pdf_sha256',
+      'q.accepted_by_name',
+      'q.accepted_note',
+      'q.accepted_at',
+      'q.accepted_line_nos',
       'q.buyer_name',
       'q.buyer_tax_code',
       'q.buyer_address',
@@ -361,17 +369,22 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     tainted: r.tainted,
     sentPdfSha256: r.sent_pdf_sha256 ?? null,
     hasSellerLogo: r.has_seller_logo,
+    acceptedByName: r.accepted_by_name ?? null,
+    acceptedNote: r.accepted_note ?? null,
+    acceptedAt: r.accepted_at === null || r.accepted_at === undefined ? null : iso(r.accepted_at),
+    acceptedLineNos: r.accepted_line_nos ?? null,
   };
 }
 
-async function loadLines(ctx: Reader, quoteId: string): Promise<QuoteLine[]> {
+async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonly number[] | null): Promise<QuoteLine[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.quote_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
     .where('org_id', '=', ctx.orgId)
     .where('quote_id', '=', quoteId)
     .orderBy('line_no')
     .execute();
+  const locked = acceptedLineNos ? new Set(acceptedLineNos) : null;
   return rows.map((l) => ({
     lineNo: l.line_no,
     kind: l.kind,
@@ -384,6 +397,8 @@ async function loadLines(ctx: Reader, quoteId: string): Promise<QuoteLine[]> {
     amount: money(l.amount).toFixed(),
     vatAmount: money(l.vat_amount).toFixed(),
     stockItemId: l.stock_item_id,
+    optional: l.optional,
+    selected: locked ? l.kind === 'text' || locked.has(l.line_no) : l.selected,
   }));
 }
 
@@ -413,7 +428,8 @@ export async function loadQuote(ctx: Reader, quoteId: string, now: Date = new Da
   const row = await base(ctx).where('q.id', '=', quoteId).executeTakeFirst();
   if (!row) throw notFound();
   const buyer = row.buyer_name === null ? null : { name: row.buyer_name, taxCode: row.buyer_tax_code, address: row.buyer_address, email: row.buyer_email };
-  return { ...summary(row, now), notes: row.remarks, terms: row.terms, buyer, lines: await loadLines(ctx, quoteId), links: await loadLinks(ctx, quoteId, now) };
+  const acceptedLineNos = row.status === 'accepted' ? row.accepted_line_nos : null;
+  return { ...summary(row, now), notes: row.remarks, terms: row.terms, buyer, lines: await loadLines(ctx, quoteId, acceptedLineNos), links: await loadLinks(ctx, quoteId, now) };
 }
 
 export const quoteGet = defineQuery({
@@ -490,17 +506,19 @@ interface LineRow {
   amount: string;
   vat_amount: string;
   stock_item_id: string | null;
+  optional: boolean;
+  selected: boolean;
 }
 
 const tooLarge = () => new DomainError('QUOTE_TOTAL_TOO_LARGE', 422, 'Số tiền của báo giá quá lớn');
 
-// The lines as rows, with each amount and its VAT from the shared rule, and the totals as the sums of the rounded lines. A line with a quantity or price of
+// The lines as rows, with each amount and its VAT from the shared rule, and the totals as the sums of the selected rounded lines. A line with a quantity or price of
 // zero or below, a rate outside the set or a discount over 100 is refused with a typed error.
 function computeRows(lines: readonly QuoteLineInput[]): { rows: LineRow[]; subtotal: string; vatAmount: string; total: string } {
   const rows: LineRow[] = lines.map((line, i): LineRow => {
     const lineNo = i + 1;
     if (line.kind === 'text') {
-      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null };
+      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, optional: false, selected: true };
     }
     if (money(line.quantity).lessThanOrEqualTo(0) || money(line.unitPrice).lessThanOrEqualTo(0)) {
       throw new DomainError('QUOTE_LINE_INVALID', 422, `Dòng ${lineNo}: số lượng và đơn giá phải lớn hơn 0`);
@@ -509,6 +527,11 @@ function computeRows(lines: readonly QuoteLineInput[]): { rows: LineRow[]; subto
     if (money(discount).greaterThan(100)) throw new DomainError('QUOTE_LINE_INVALID', 422, `Dòng ${lineNo}: giảm giá không được quá 100%`);
     const rate = normalizeVatRate(line.vatRate);
     if (rate === null || rate.length > QUOTE_VAT_RATE_MAX) throw new DomainError('QUOTE_VAT_RATE_INVALID', 422, `Dòng ${lineNo}: thuế suất không hợp lệ`);
+    const optional = Boolean(line.optional);
+    const selected = optional ? (line.selected ?? true) : true;
+    if (!optional && line.selected === false) {
+      throw new DomainError('QUOTE_MANDATORY_LINE_REQUIRED', 422, `Dòng ${lineNo}: mục bắt buộc không thể bỏ chọn`);
+    }
     const totals = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, discountPercent: discount, vatRate: rate });
     if (money(totals.amount).toFixed(0).length > MAX_AMOUNT_DIGITS) throw tooLarge();
     return {
@@ -523,9 +546,11 @@ function computeRows(lines: readonly QuoteLineInput[]): { rows: LineRow[]; subto
       amount: totals.amount,
       vat_amount: totals.vatAmount,
       stock_item_id: line.stockItemId ?? null,
+      optional,
+      selected,
     };
   });
-  const totals = sumLineTotals(rows.map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
+  const totals = sumLineTotals(rows.filter((r) => r.kind === 'item' && r.selected).map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
   if (money(totals.total).toFixed(0).length > MAX_AMOUNT_DIGITS) throw tooLarge();
   return { rows, ...totals };
 }
@@ -672,13 +697,13 @@ export const quoteRevise = defineCommand({
     const setting = await loadSetting(ctx);
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', source.id)
       .orderBy('line_no')
       .execute();
     const rows: LineRow[] = lines.map((l) => ({ ...l }));
-    const totals = sumLineTotals(rows.map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
+    const totals = sumLineTotals(rows.filter((r) => r.kind === 'item' && r.selected).map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
     const copy = await ctx.trx
       .insertInto('ludy_crm.quote')
       .values({
@@ -796,6 +821,7 @@ export const quoteSend = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', quote.id)
       .where('kind', '=', 'item')
+      .where('selected', '=', true)
       .executeTakeFirstOrThrow();
     if (Number(items.n) === 0 || money(quote.total).lessThanOrEqualTo(0)) throw new DomainError('QUOTE_NOT_SENDABLE', 422, NOT_SENDABLE);
     const sentAt = ctx.now;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The public side of quote links (#2694): the quote page sends the link's token and gets the quote document. It runs the migration's definer on the control plane as the API
 // login role; the token is the only credential, a bad, expired or revoked token gets the same answer as an unknown one, and nothing else of the org comes back.
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -8,17 +9,27 @@ import {
   QUOTE_LOGO_TYPES,
   QUOTE_TOKEN_PATTERN,
   sanitizePublicPaymentCollection,
+  zQuotePublicAcceptInput,
   type QuoteDocument,
+  type QuotePublicAcceptResult,
 } from '@ludy/kernel-contract';
-import { readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
+import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { publicPageAllowed } from './public-page-gate.ts';
+import type { RateLimiter } from './rate-limit.ts';
 import { sniffType } from './sniff.ts';
 
 export const QUOTE_VIEWS_PER_MINUTE = 60;
+export const QUOTE_ACCEPTS_PER_MINUTE = 10;
 // Logo reads (a file read whole, at most QUOTE_LOGO_MAX_BYTES) in flight at once in a process.
 export const QUOTE_LOGO_READS_MAX = 8;
 
 const zView = z.strictObject({ token: z.string().regex(QUOTE_TOKEN_PATTERN) });
+const noNul = (value: string): boolean => !value.includes('\u0000');
+const zAccept = zQuotePublicAcceptInput.refine(
+  (v) => noNul(v.acceptedByName) && noNul(v.acceptedNote ?? ''),
+  'invalid text',
+);
+const tokenBucket = (token: string): string => createHash('sha256').update(token, 'utf8').digest('hex').slice(0, 32);
 
 // null: a malformed body, or a token that names no live link (the same answer either way).
 export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteDocument | null> {
@@ -59,4 +70,76 @@ export async function quoteLogo(runtime: Runtime, store: BlobStore, body: unknow
     return rows[0]?.logo ?? null;
   });
   return file ? readLogoFile(store, file) : null;
+}
+
+// Public quote direct customer self-accept (#9750): validates token and input shape, checks per-token rate limit
+// and ADR-0053 publicPageAllowed (org_app_on + billing entitlement), and executes ludy_crm.quote_link_accept(...)
+// atomically on ludy_app (preserving T10 split-role isolation: ludy_app never enters system context; worker
+// finalizes sales order creation inside Runtime.execute() and wakes Dy from the emitted zero-PII outbox event).
+type SqlAcceptRow =
+  | {
+      ok: true;
+      quoteId: string;
+      status: 'accepted';
+      subtotal: string;
+      vatAmount: string;
+      total: string;
+      selectedLineNos: number[];
+      acceptedByName: string;
+      acceptedNote: string | null;
+      acceptedAt: string;
+    }
+  | {
+      ok: false;
+      code: string;
+      httpStatus: number;
+      message: string;
+    };
+
+export async function quoteAcceptPublic(
+  runtime: Runtime,
+  body: unknown,
+  options?: { idempotencyKey?: string; tokenLimit?: RateLimiter },
+): Promise<QuotePublicAcceptResult | null> {
+  const input = zAccept.safeParse(body);
+  if (!input.success) {
+    throw new DomainError('VALIDATION', 422, 'Dữ liệu chấp nhận báo giá không hợp lệ');
+  }
+  if (options?.tokenLimit) {
+    const decision = options.tokenLimit.take(tokenBucket(input.data.token));
+    if (!decision.allowed) {
+      throw new DomainError('RATE_LIMITED', 429, 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau');
+    }
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token))) return null;
+  const note = input.data.acceptedNote === undefined || input.data.acceptedNote === null ? null : input.data.acceptedNote;
+  const idem = options?.idempotencyKey ?? null;
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlAcceptRow | null }>`
+      SELECT ludy_crm.quote_link_accept(
+        ${input.data.token},
+        ${input.data.selectedLineNos}::smallint[],
+        ${input.data.acceptedByName},
+        ${note},
+        ${idem}
+      ) AS result
+    `.execute(db);
+    return rows[0]?.result ?? null;
+  });
+  if (!res) return null;
+  if (!res.ok) {
+    const status = res.httpStatus === 409 || res.httpStatus === 410 || res.httpStatus === 422 ? res.httpStatus : 400;
+    throw new DomainError(res.code, status, res.message);
+  }
+  return {
+    quoteId: res.quoteId,
+    status: 'accepted',
+    subtotal: res.subtotal,
+    vatAmount: res.vatAmount,
+    total: res.total,
+    selectedLineNos: res.selectedLineNos,
+    acceptedByName: res.acceptedByName,
+    acceptedNote: res.acceptedNote,
+    acceptedAt: res.acceptedAt,
+  };
 }

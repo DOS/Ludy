@@ -9,7 +9,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA_MANUAL, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -39,10 +39,12 @@ const refreshOrderQueries = () => {
   refreshQuoteQueries();
 };
 
+type ManualAcceptedVia = (typeof QUOTE_ACCEPTED_VIA_MANUAL)[number];
+
 // "Khách đã đồng ý": the day the customer said yes (today by default, never later) and how it arrived. The server checks both again and refuses an expired quote.
 function AcceptPanel({ quote, onDone }: { quote: QuoteSummary; onDone: () => void }) {
   const t = useTranslations('quotes.decision');
-  const [via, setVia] = useState<QuoteAcceptedVia | ''>('');
+  const [via, setVia] = useState<ManualAcceptedVia | ''>('');
   const [date, setDate] = useState(vietnamToday());
   const accept = useMutation(
     orpc.crm.quotes.accept.mutationOptions({
@@ -64,9 +66,9 @@ function AcceptPanel({ quote, onDone }: { quote: QuoteSummary; onDone: () => voi
       <Field label={t('date')}>{(c) => <DateInput {...c} max={vietnamToday()} required value={date} onChange={setDate} />}</Field>
       <Field label={t('via')}>
         {(c) => (
-          <NativeSelect {...c} className="w-full" value={via} onChange={(e) => setVia(e.target.value as QuoteAcceptedVia | '')}>
+          <NativeSelect {...c} className="w-full" value={via} onChange={(e) => setVia(e.target.value as ManualAcceptedVia | '')}>
             <option value="">{t('viaNone')}</option>
-            {QUOTE_ACCEPTED_VIA.map((v) => (
+            {QUOTE_ACCEPTED_VIA_MANUAL.map((v) => (
               <option key={v} value={v}>
                 {t(`viaOptions.${v}`)}
               </option>
