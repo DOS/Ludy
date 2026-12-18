@@ -1330,6 +1330,13 @@ function createStubRuntime() {
         },
         usage: zeroUsage,
       }),
+      async () => ({
+        output: {
+          explanation:
+            'Khách hàng hay bấm và trả lời vào lúc 20:00 thứ Năm (12 lượt bấm, 3 phản hồi từ 45 email gửi thành công trong 90 ngày qua).',
+        },
+        usage: zeroUsage,
+      }),
     ),
     conversation: new ConversationWriter(STUB_CONFIG, async () => ({
       output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },

@@ -456,6 +456,8 @@ export const AI_FEATURES = {
   'email.campaign_summary': 'email',
   // Uy campaign reply opt-out intent classifier (#9834): optional metered LLM fallback after deterministic keyword rules; creates a suppression proposal for human approval.
   'email.reply_opt_out': 'email',
+  // Uy optional rephrase of deterministic send-time recommendation (#9835): aggregate counts only, zero PII, zero open-pixel metrics, grounded by summaryNumbersOutside; degrades to plain deterministic sentence when AI is off or budgeted.
+  'email.send_time_explain': 'email',
   // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
   'messenger.vy_mention': 'messenger',
 } as const satisfies Record<string, string>;

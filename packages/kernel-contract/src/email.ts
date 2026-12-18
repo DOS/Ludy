@@ -1849,4 +1849,72 @@ export const zEmailSequenceAiDraftResult = z.strictObject({
 });
 export type EmailSequenceAiDraftResult = z.infer<typeof zEmailSequenceAiDraftResult>;
 
+// Email send-time suggestion (#9835, docs/plan/crm.md section 10.4): deterministic per-weekday/hour
+// aggregation over the last 90 days of delivered, click, and reply events in Asia/Ho_Chi_Minh (never open pixels).
+export const EMAIL_SEND_TIME_WINDOW_DAYS = 90 as const;
+export const EMAIL_SEND_TIME_TIMEZONE = 'Asia/Ho_Chi_Minh' as const;
+export const EMAIL_SEND_TIME_MIN_DELIVERED = 20 as const;
+export const EMAIL_SEND_TIME_MIN_ENGAGEMENT = 3 as const;
+
+export const EMAIL_SEND_TIME_SOURCES = ['history', 'default'] as const;
+export type EmailSendTimeSource = (typeof EMAIL_SEND_TIME_SOURCES)[number];
+
+export const EMAIL_SEND_TIME_FALLBACK_REASONS = [
+  'insufficient_deliveries',
+  'insufficient_engagement',
+] as const;
+export type EmailSendTimeFallbackReason = (typeof EMAIL_SEND_TIME_FALLBACK_REASONS)[number];
+
+export const EMAIL_SEND_TIME_EXPLANATION_SOURCES = ['deterministic', 'ai'] as const;
+export type EmailSendTimeExplanationSource = (typeof EMAIL_SEND_TIME_EXPLANATION_SOURCES)[number];
+
+export const zEmailCampaignSendTimeQueryInput = z.strictObject({
+  audienceId: zId,
+  campaignId: zId.optional(),
+  language: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+});
+export type EmailCampaignSendTimeQueryInput = z.infer<typeof zEmailCampaignSendTimeQueryInput>;
+
+export const zEmailCampaignSendTimeSuggestInput = zEmailCampaignSendTimeQueryInput.extend({
+  rephraseWithAi: z.boolean().optional(),
+});
+export type EmailCampaignSendTimeSuggestInput = z.infer<typeof zEmailCampaignSendTimeSuggestInput>;
+
+export const zEmailCampaignSendTimeSlot = z.strictObject({
+  // ISO weekday in Asia/Ho_Chi_Minh: 1 = Monday .. 7 = Sunday.
+  weekday: z.number().int().min(1).max(7),
+  // Local hour in Asia/Ho_Chi_Minh: 0 .. 23.
+  hour: z.number().int().min(0).max(23),
+  // Next upcoming occurrence in Asia/Ho_Chi_Minh formatted with +07:00 offset.
+  suggestedSendAt: z.iso.datetime({ offset: true }),
+  deliveredCount: z.number().int().min(0),
+  clickCount: z.number().int().min(0),
+  replyCount: z.number().int().min(0),
+  score: z.number().min(0),
+});
+export type EmailCampaignSendTimeSlot = z.infer<typeof zEmailCampaignSendTimeSlot>;
+
+export const zEmailCampaignSendTimeSample = z.strictObject({
+  windowDays: z.literal(EMAIL_SEND_TIME_WINDOW_DAYS),
+  deliveredCount: z.number().int().min(0),
+  clickCount: z.number().int().min(0),
+  replyCount: z.number().int().min(0),
+  minDelivered: z.number().int().min(1),
+  minEngagement: z.number().int().min(1),
+});
+export type EmailCampaignSendTimeSample = z.infer<typeof zEmailCampaignSendTimeSample>;
+
+export const zEmailCampaignSendTimeSuggestion = z.strictObject({
+  audienceId: zId,
+  timezone: z.literal(EMAIL_SEND_TIME_TIMEZONE),
+  source: z.enum(EMAIL_SEND_TIME_SOURCES),
+  fallbackReason: z.enum(EMAIL_SEND_TIME_FALLBACK_REASONS).nullable(),
+  slots: z.array(zEmailCampaignSendTimeSlot).min(1).max(2),
+  sample: zEmailCampaignSendTimeSample,
+  explanation: z.string().min(1),
+  explanationSource: z.enum(EMAIL_SEND_TIME_EXPLANATION_SOURCES),
+});
+export type EmailCampaignSendTimeSuggestion = z.infer<typeof zEmailCampaignSendTimeSuggestion>;
+
+
 

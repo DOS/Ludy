@@ -4,5 +4,6 @@ export * from './campaigns.ts';
 export * from './defaults.ts';
 export * from './opt-out.ts';
 export * from './render.ts';
+export * from './send-time.ts';
 export * from './starter-templates.ts';
 export * from './utm.ts';
