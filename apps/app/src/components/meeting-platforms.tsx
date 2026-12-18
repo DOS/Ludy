@@ -312,8 +312,8 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs" data-testid="meeting-platforms-health">
             <span role="status" aria-live="polite" className="text-muted-foreground" data-testid="meeting-platforms-health-text">
               {health.expired > 0
-                ? t('workbench.healthSummary', { active: health.active, expired: health.expired })
-                : t('workbench.healthAllActive', { active: health.active })}
+                ? t('workbench.healthSummary', { active: String(health.active), expired: String(health.expired) })
+                : t('workbench.healthAllActive', { active: String(health.active) })}
             </span>
             {canConnect && health.activeConnectionIds.length > 0 && (
               <Button
@@ -333,8 +333,11 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
           {batchRefreshStatus && (
             <p role="status" aria-live="polite" className="text-xs text-subtle-foreground" data-testid="meeting-platforms-refresh-all-status">
               {batchRefreshStatus.failed > 0
-                ? t('workbench.refreshAllPartial', { succeeded: batchRefreshStatus.succeeded, failed: batchRefreshStatus.failed })
-                : t('workbench.refreshAllDone', { count: batchRefreshStatus.succeeded })}
+                ? t('workbench.refreshAllPartial', {
+                    succeeded: String(batchRefreshStatus.succeeded),
+                    failed: String(batchRefreshStatus.failed),
+                  })
+                : t('workbench.refreshAllDone', { count: String(batchRefreshStatus.succeeded) })}
             </p>
           )}
           {batchRefreshError !== null && batchRefreshError !== undefined && <ErrorText>{errorMessage(batchRefreshError)}</ErrorText>}

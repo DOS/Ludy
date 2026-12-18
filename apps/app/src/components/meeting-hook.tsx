@@ -432,10 +432,10 @@ export function MeetingHookCard() {
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <span className="text-xs text-subtle-foreground" data-testid="meeting-hook-field-count">
                       {t('workbench.payloadFieldCount', {
-                        optional: fieldCounts.selectedOptional,
-                        totalOptional: fieldCounts.totalOptional,
-                        always: fieldCounts.alwaysSent,
-                        total: fieldCounts.totalFields,
+                        optional: String(fieldCounts.selectedOptional),
+                        totalOptional: String(fieldCounts.totalOptional),
+                        always: String(fieldCounts.alwaysSent),
+                        total: String(fieldCounts.totalFields),
                       })}
                     </span>
                     <Button

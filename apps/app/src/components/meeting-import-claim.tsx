@@ -133,7 +133,7 @@ export function ImportAutoClaim() {
         <p className="text-sm text-muted-foreground" role="status" aria-live="polite" data-testid="meeting-import-claiming">
           {t('working')}{' '}
           <span data-testid="meeting-import-counts">
-            {t('workbench.counts', { active: summary.claimingCount, waiting: summary.waitingCount })}
+            {t('workbench.counts', { active: String(summary.claimingCount), waiting: String(summary.waitingCount) })}
           </span>
         </p>
       )}
@@ -141,7 +141,7 @@ export function ImportAutoClaim() {
         <p className="text-sm text-muted-foreground" role="status" aria-live="polite" data-testid="meeting-import-waiting">
           {t('waiting')}{' '}
           <span data-testid="meeting-import-counts">
-            {t('workbench.counts', { active: 0, waiting: summary.waitingCount })}
+            {t('workbench.counts', { active: '0', waiting: String(summary.waitingCount) })}
           </span>
         </p>
       )}
@@ -149,7 +149,7 @@ export function ImportAutoClaim() {
         <div className="space-y-2" data-testid="meeting-import-claim-errors">
           {failedEntries.length > 1 && (
             <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="meeting-import-claim-failed-count">
-              {t('workbench.failedCount', { count: failedEntries.length })}
+              {t('workbench.failedCount', { count: String(failedEntries.length) })}
             </p>
           )}
           <div className="flex flex-wrap items-start gap-2">
