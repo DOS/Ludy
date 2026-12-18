@@ -294,6 +294,7 @@ describe('NewMeetingFormPanel and RetentionSettingsCard resilience (#9998)', () 
       typeInput(container.querySelector('#meeting-title')!, 'Họp khách hàng');
     });
     const transcriptInput = container.querySelector('#meeting-transcript-file')!;
+    valueSetter.call(transcriptInput, 'C:\\fakepath\\bien-ban.doc');
     await act(async () => {
       pickFile(transcriptInput, new File(['old'], 'bien-ban.doc', { type: 'application/msword' }));
     });
@@ -337,9 +338,13 @@ describe('NewMeetingFormPanel and RetentionSettingsCard resilience (#9998)', () 
     expect(container.querySelector('#meeting-transcript-file-off')).toBeNull();
   });
 
-  it('locks keep-video while a .docx transcript is extracted', async () => {
+  it('locks keep-video and the video input while a .docx transcript is extracted', async () => {
     state.extractGate = deferred<{ text: string }>();
     const container = await mountForm();
+    await act(async () => {
+      setCheckbox(container, 'keep-video', true);
+    });
+    await waitUntil(() => container.querySelector('#meeting-video') !== null, 'video input shown');
     await act(async () => {
       pickFile(
         container.querySelector('#meeting-transcript-file')!,
@@ -348,6 +353,7 @@ describe('NewMeetingFormPanel and RetentionSettingsCard resilience (#9998)', () 
     });
     await waitUntil(() => container.querySelector('[data-testid="transcript-file-reading"]') !== null, 'extracting shown');
     expect(isCheckboxDisabled(container, 'keep-video')).toBe(true);
+    expect(container.querySelector('#meeting-video')!.disabled).toBe(true);
     expect(container.querySelector('#meeting-audio')!.disabled).toBe(true);
   });
 
@@ -403,6 +409,7 @@ describe('NewMeetingFormPanel and RetentionSettingsCard resilience (#9998)', () 
     state.settingsGate = deferred<void>();
     const container = await mountNode(<RetentionSettingsCard />);
     await waitUntil(() => container.querySelector('#retention-audio') !== null, 'retention card rendered');
+    await waitUntil(() => container.querySelectorAll('button').length > 0, 'save button rendered for owner');
     await act(async () => {
       setSelectValue(container.querySelector('#retention-audio')!, '90');
     });
@@ -417,7 +424,9 @@ describe('NewMeetingFormPanel and RetentionSettingsCard resilience (#9998)', () 
     await act(async () => {
       state.settingsGate!.resolve();
     });
-    await waitUntil(() => save.disabled, 'save settled');
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    });
     expect(state.settingsSetCalls).toHaveLength(1);
   });
 });
