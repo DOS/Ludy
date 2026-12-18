@@ -585,6 +585,108 @@ const zCompanyDossierAccessInput = z
     path: ['partyId'],
   });
 
+async function resolveDossierTarget(
+  trx: QueryContext['trx'],
+  orgId: string,
+  rawPartyId: string | null,
+  rawDealId: string | null,
+): Promise<{
+  partyId: string | null;
+  dealId: string | null;
+  partyName: string | null;
+  partyTaxCode: string | null;
+  partyWebsite: string | null;
+}> {
+  let partyId = rawPartyId;
+  let dealId: string | null = null;
+
+  if (rawDealId) {
+    const deal = await trx
+      .selectFrom('ludy_crm.deal')
+      .select(['id', 'party_id'])
+      .where('org_id', '=', orgId)
+      .where('id', '=', rawDealId)
+      .executeTakeFirst();
+    if (!deal) {
+      throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
+    }
+    dealId = deal.id;
+    let dealCompanyId: string | null = null;
+    if (deal.party_id) {
+      const dealParty = await trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'kind', 'company_id', 'duplicate_of', 'erased_at', 'name'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', deal.party_id)
+        .executeTakeFirst();
+      if (!dealParty || dealParty.duplicate_of !== null || dealParty.erased_at !== null || dealParty.name === ERASED_PARTY_NAME) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty hợp lệ');
+      }
+      if (dealParty.kind === 'organization') {
+        dealCompanyId = dealParty.id;
+      } else if (dealParty.company_id) {
+        const company = await trx
+          .selectFrom('ludy_kernel.party')
+          .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
+          .where('org_id', '=', orgId)
+          .where('id', '=', dealParty.company_id)
+          .executeTakeFirst();
+        if (company && company.kind === 'organization' && company.duplicate_of === null && company.erased_at === null && company.name !== ERASED_PARTY_NAME) {
+          dealCompanyId = company.id;
+        }
+      }
+    }
+    if (partyId === null) {
+      partyId = dealCompanyId;
+    } else if (partyId !== deal.party_id && partyId !== dealCompanyId) {
+      throw new DomainError('DOSSIER_TARGET_MISMATCH', 409, 'Công ty đích không khớp với cơ hội được chọn');
+    }
+  }
+
+  let partyName: string | null = null;
+  let partyTaxCode: string | null = null;
+  let partyWebsite: string | null = null;
+
+  if (partyId) {
+    const party = await trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'name', 'tax_code', 'website', 'company_id', 'kind', 'duplicate_of', 'erased_at'])
+      .where('org_id', '=', orgId)
+      .where('id', '=', partyId)
+      .executeTakeFirst();
+    if (!party || party.duplicate_of !== null || party.erased_at !== null || party.name === ERASED_PARTY_NAME) {
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty hợp lệ');
+    }
+    // Resolve person-linked deals to the person's active organization so company dossiers always target the company card.
+    if (party.kind === 'person') {
+      if (party.company_id) {
+        const company = await trx
+          .selectFrom('ludy_kernel.party')
+          .select(['id', 'name', 'tax_code', 'website', 'kind', 'duplicate_of', 'erased_at'])
+          .where('org_id', '=', orgId)
+          .where('id', '=', party.company_id)
+          .executeTakeFirst();
+        if (company && company.kind === 'organization' && company.duplicate_of === null && company.erased_at === null && company.name !== ERASED_PARTY_NAME) {
+          partyId = company.id;
+          partyName = company.name;
+          partyTaxCode = company.tax_code;
+          partyWebsite = company.website;
+        } else if (dealId) {
+          partyId = null;
+        }
+      } else if (dealId) {
+        partyId = null;
+      }
+    } else {
+      partyName = party.name;
+      partyTaxCode = party.tax_code;
+      partyWebsite = party.website;
+    }
+  }
+
+  return { partyId, dealId, partyName, partyTaxCode, partyWebsite };
+}
+
 /** Short read-only preflight query verifying writer access, target existence, org tax-lookup switch, and idempotent replay before out-of-tx extract/network I/O. */
 export const companyDossierAccess = defineQuery({
   name: 'crm.dossier.access',
@@ -592,65 +694,13 @@ export const companyDossierAccess = defineQuery({
   access: WRITERS,
   handler: async (ctx, input): Promise<CompanyDossierAccessResult> => {
     const userId = userOf(ctx.actor);
-    let resolvedPartyId = input.partyId ?? null;
-    let resolvedDealId: string | null = null;
-
-    if (input.dealId) {
-      const deal = await ctx.trx
-        .selectFrom('ludy_crm.deal')
-        .select(['id', 'party_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.dealId)
-        .executeTakeFirst();
-      if (!deal) {
-        throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
-      }
-      resolvedDealId = deal.id;
-      if (resolvedPartyId === null) {
-        resolvedPartyId = deal.party_id;
-      }
-    }
-
-    let partyName: string | null = null;
-    let partyTaxCode: string | null = null;
-    let partyWebsite: string | null = null;
-
-    if (resolvedPartyId) {
-      const party = await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select(['id', 'name', 'tax_code', 'website', 'company_id', 'kind', 'duplicate_of', 'erased_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', resolvedPartyId)
-        .executeTakeFirst();
-      if (!party || party.duplicate_of !== null || party.erased_at !== null || party.name === ERASED_PARTY_NAME) {
-        throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty hợp lệ');
-      }
-      // Resolve person-linked deals to the person's active organization so company dossiers always target the company card.
-      if (party.kind === 'person') {
-        if (party.company_id) {
-          const company = await ctx.trx
-            .selectFrom('ludy_kernel.party')
-            .select(['id', 'name', 'tax_code', 'website', 'kind', 'duplicate_of', 'erased_at'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', party.company_id)
-            .executeTakeFirst();
-          if (company && company.kind === 'organization' && company.duplicate_of === null && company.erased_at === null && company.name !== ERASED_PARTY_NAME) {
-            resolvedPartyId = company.id;
-            partyName = company.name;
-            partyTaxCode = company.tax_code;
-            partyWebsite = company.website;
-          } else if (resolvedDealId) {
-            resolvedPartyId = null;
-          }
-        } else if (resolvedDealId) {
-          resolvedPartyId = null;
-        }
-      } else {
-        partyName = party.name;
-        partyTaxCode = party.tax_code;
-        partyWebsite = party.website;
-      }
-    }
+    const {
+      partyId: resolvedPartyId,
+      dealId: resolvedDealId,
+      partyName,
+      partyTaxCode,
+      partyWebsite,
+    } = await resolveDossierTarget(ctx.trx, ctx.orgId, input.partyId ?? null, input.dealId ?? null);
 
     let existingDossier: CrmCompanyDossier | null = null;
     if (input.idempotencyKey) {
@@ -900,77 +950,12 @@ export const companyDossierCreate = defineCommand({
     if (ctx.actor.type === 'user' && ctx.actor.mcp) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên mới tạo hồ sơ từ tài liệu đối tác');
     }
-    let partyId = input.partyId ?? null;
-    const dealId = input.dealId ?? null;
-    if (dealId) {
-      const deal = await ctx.trx
-        .selectFrom('ludy_crm.deal')
-        .select(['id', 'party_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', dealId)
-        .executeTakeFirst();
-      if (!deal) {
-        throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
-      }
-      let dealCompanyId: string | null = null;
-      if (deal.party_id) {
-        const dealParty = await ctx.trx
-          .selectFrom('ludy_kernel.party')
-          .select(['id', 'kind', 'company_id', 'duplicate_of', 'erased_at', 'name'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', deal.party_id)
-          .executeTakeFirst();
-        if (!dealParty || dealParty.duplicate_of !== null || dealParty.erased_at !== null || dealParty.name === ERASED_PARTY_NAME) {
-          throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty hợp lệ');
-        }
-        if (dealParty.kind === 'organization') {
-          dealCompanyId = dealParty.id;
-        } else if (dealParty.company_id) {
-          const company = await ctx.trx
-            .selectFrom('ludy_kernel.party')
-            .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', dealParty.company_id)
-            .executeTakeFirst();
-          if (company && company.kind === 'organization' && company.duplicate_of === null && company.erased_at === null && company.name !== ERASED_PARTY_NAME) {
-            dealCompanyId = company.id;
-          }
-        }
-      }
-      if (partyId === null) {
-        partyId = dealCompanyId;
-      } else if (partyId !== deal.party_id && partyId !== dealCompanyId) {
-        throw new DomainError('DOSSIER_TARGET_MISMATCH', 409, 'Công ty đích không khớp với cơ hội được chọn');
-      }
-    }
-    if (partyId) {
-      const party = await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select(['id', 'kind', 'company_id', 'duplicate_of', 'erased_at', 'name'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', partyId)
-        .executeTakeFirst();
-      if (!party || party.duplicate_of !== null || party.erased_at !== null || party.name === ERASED_PARTY_NAME) {
-        throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hoặc công ty hợp lệ');
-      }
-      if (party.kind === 'person') {
-        if (party.company_id) {
-          const company = await ctx.trx
-            .selectFrom('ludy_kernel.party')
-            .select(['id', 'kind', 'duplicate_of', 'erased_at', 'name'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', party.company_id)
-            .executeTakeFirst();
-          if (company && company.kind === 'organization' && company.duplicate_of === null && company.erased_at === null && company.name !== ERASED_PARTY_NAME) {
-            partyId = company.id;
-          } else if (dealId) {
-            partyId = null;
-          }
-        } else if (dealId) {
-          partyId = null;
-        }
-      }
-    }
+    const { partyId, dealId } = await resolveDossierTarget(
+      ctx.trx,
+      ctx.orgId,
+      input.partyId ?? null,
+      input.dealId ?? null,
+    );
 
     const safeFilename = plainLine(input.sourceFilename, 300) || 'partner-deck';
     const stampIso = ctx.now.toISOString();
@@ -1333,6 +1318,7 @@ export const companyDossierWakeTargets = defineCommand({
           .select('id')
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', payload.dossierId)
+          .where('source_filename', '<>', ERASED_TEXT_MARK)
           .executeTakeFirst()) !== undefined;
 
     const grants =
