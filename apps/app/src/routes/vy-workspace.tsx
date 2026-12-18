@@ -103,11 +103,13 @@ export function VyWorkspacePage() {
 
   // Opens a rail item: an HR watch goes to its validated in-app HR screen in this org, anything else to its task.
   const openTask = (id: string) => {
-    const hrTask = id.startsWith(HR_WATCH_ID_PREFIX) ? hrTasks.find((task) => task.id === id) : undefined;
+    const isHrWatch = id.startsWith(HR_WATCH_ID_PREFIX);
+    const hrTask = isHrWatch ? (hrTasks.find((task) => task.id === id) ?? (selectedTask?.id === id ? selectedTask : undefined)) : undefined;
     const hrHref = hrTask?.href ? safeHrHref(hrTask.href) : null;
     const go = () => {
       setSelectedTask(null);
-      if (hrTask) {
+      // An HR watch never falls through to the task route, even when a refetch dropped it.
+      if (isHrWatch) {
         if (hrHref !== null) void navigate({ href: todayPath(slug, hrHref) });
         return;
       }
@@ -120,6 +122,16 @@ export function VyWorkspacePage() {
     } else {
       go();
     }
+  };
+
+  // One click on an HR watch opens its HR screen (the rail already runs the view transition); other items open their detail.
+  const openRailItem = (task: TaskItem) => {
+    if (!task.id.startsWith(HR_WATCH_ID_PREFIX)) {
+      setSelectedTask(task);
+      return;
+    }
+    const hrHref = task.href ? safeHrHref(task.href) : null;
+    if (hrHref !== null) void navigate({ href: todayPath(slug, hrHref) });
   };
 
   const handleApprove = openTask;
@@ -159,7 +171,7 @@ export function VyWorkspacePage() {
         filter={filter}
         onFilterChange={setFilter}
         tasks={filteredTasks}
-        onSelectTask={setSelectedTask}
+        onSelectTask={openRailItem}
       />
 
       <VyTaskDetailDialog
