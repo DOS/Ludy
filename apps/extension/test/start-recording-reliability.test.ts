@@ -430,8 +430,6 @@ describe('popup start recording UX, banner placement, and activeTab guard (#9537
     });
 
     ui.getById('title')!.setValue('Weekly Sync');
-    ui.getById('method')!.selectOption('in_call_chat');
-    ui.getById('agreed')!.setChecked(true);
     ui.getById('start')!.click();
 
     await waitForUi(() => {
@@ -472,8 +470,6 @@ describe('popup start recording UX, banner placement, and activeTab guard (#9537
     });
 
     ui.getById('title')!.setValue('Double Click Guard');
-    ui.getById('method')!.selectOption('in_call_chat');
-    ui.getById('agreed')!.setChecked(true);
 
     const startBtn = ui.getById('start')!;
     startBtn.click();
@@ -518,8 +514,6 @@ describe('popup start recording UX, banner placement, and activeTab guard (#9537
     });
 
     ui.getById('title')!.setValue('First Enable Call');
-    ui.getById('method')!.selectOption('in_call_chat');
-    ui.getById('agreed')!.setChecked(true);
     ui.getById('start')!.click();
 
     await waitForUi(() => {
@@ -587,8 +581,6 @@ describe('popup start recording UX, banner placement, and activeTab guard (#9537
     });
 
     ui.getById('title')!.setValue('Org 1 Call');
-    ui.getById('method')!.selectOption('in_call_chat');
-    ui.getById('agreed')!.setChecked(true);
     ui.getById('start')!.click();
 
     await waitForUi(() => {
