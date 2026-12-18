@@ -632,6 +632,7 @@
     transition-property: opacity, display, overlay;
     transition-duration: var(--motion-duration-overlay);
     transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
 
     @media (prefers-reduced-motion: no-preference) {
       translate: 0 0;
@@ -667,6 +668,7 @@
     transition-property: opacity, display, overlay;
     transition-duration: var(--motion-duration-fast);
     transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
     transition-behavior: allow-discrete;
 
     &[data-starting-style] {
