@@ -895,6 +895,8 @@ export function bootConsentUi(): void {
 
   const resetPickers = () => {
     summaryTemplateUserChanged = false;
+    // Each meeting needs its own confirmation under a strict policy: never carry the tick to the next start (#9907).
+    consentAgreed.checked = false;
     if (meetingLangVi) meetingLangVi.checked = true;
     if (meetingLangEn) meetingLangEn.checked = false;
     if (meetingVisAttendees) meetingVisAttendees.checked = true;
