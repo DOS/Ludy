@@ -468,8 +468,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       return { events: [], suggestedId: null };
     }
     const res = await fetchCaptureSuggest(deps.fetch, apiUrlOf(sess), sess.token).catch(() => null);
-    if (seq !== agendaRefreshSeq || sessionKeyOf(deps.getSession()) !== key) {
+    if (sessionKeyOf(deps.getSession()) !== key) {
       return { events: [], suggestedId: null };
+    }
+    if (seq !== agendaRefreshSeq) {
+      return { events: agendaEvents, suggestedId: suggestedEventId };
     }
     agendaEvents = res?.enabled ? res.events : [];
     suggestedEventId = res?.enabled ? res.suggestedId : null;
@@ -486,8 +489,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       return linkTargets;
     }
     const res = await fetchLinkTargets(deps.fetch, apiUrlOf(sess), sess.token).catch(() => ({ projects: [], parties: [] }));
-    if (seq !== linkTargetsRefreshSeq || sessionKeyOf(deps.getSession()) !== key) {
+    if (sessionKeyOf(deps.getSession()) !== key) {
       return { projects: [], parties: [] };
+    }
+    if (seq !== linkTargetsRefreshSeq) {
+      return linkTargetsSessionKey === key ? linkTargets : { projects: [], parties: [] };
     }
     linkTargets = res;
     linkTargetsSessionKey = key;
