@@ -72,6 +72,10 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
 const BY_COMMAND = new Map(ENGAGE_PROPOSALS.map((p) => [p.command, p]));
 const BY_KIND = new Map(ENGAGE_PROPOSALS.map((p) => [p.kind, p]));
 
+// Worker-raised (non-MCP) Engage proposal kind rendered by EngageProposalCard (#9834).
+export const EMAIL_REPLY_SUPPRESS_KIND = 'email.reply_suppress';
+
 export const engageProposalOf = (command: string): EngageProposalSpec | undefined => BY_COMMAND.get(command);
 export const engageProposalOfKind = (kind: string): EngageProposalSpec | undefined => BY_KIND.get(kind);
 export const isEngageProposalKind = (kind: string): boolean => BY_KIND.has(kind);
+export const isEngageCardKind = (kind: string): boolean => BY_KIND.has(kind) || kind === EMAIL_REPLY_SUPPRESS_KIND;

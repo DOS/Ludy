@@ -48,6 +48,7 @@ import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { DyActionBundleSection } from './dy-action-bundle-card.tsx';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 
 export const STATUSES: readonly ConversationStatus[] = ['new', 'pending', 'resolved'];
 // Fallback poll interval for lists, counts, and open threads when the SSE stream is down or unavailable (#8202).
@@ -1145,6 +1146,7 @@ export function useMe() {
   const permissions = org.data?.permissions ?? [];
   return {
     userId: me.data?.userId ?? null,
+    orgSlug: org.data?.slug ?? null,
     members: (org.data?.members ?? []) as readonly Member[],
     canWrite: role === 'owner' || role === 'admin' || role === 'member',
     canWriteDirect: canWriteDirectConversations(role, permissions),
@@ -2058,6 +2060,11 @@ export function ConversationListItem({
                   {t('marketplaceOrderShort', { orderNo: c.marketplaceOrderNo })}
                 </Badge>
               )}
+              {c.campaign && (
+                <Badge variant="outline" className="max-w-44 truncate" data-testid="conversation-item-campaign">
+                  {c.campaign.name ? t('campaignReplyBadge', { name: c.campaign.name }) : t('campaignReplyBadgeGeneric')}
+                </Badge>
+              )}
               {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
             </span>
             {c.composing.length > 0 && (
@@ -2130,6 +2137,49 @@ export function LeadCard({ conversation }: { conversation: ConversationSummary }
   );
 }
 
+// Banner shown when Uy has flagged a campaign reply as an opt-out/stop-sending request (#9834).
+function SuppressionProposalBanner({
+  proposal,
+  orgSlug,
+  isAdmin,
+}: {
+  proposal: NonNullable<ConversationDetail['suppressionProposal']>;
+  orgSlug: string | null;
+  isAdmin: boolean;
+}) {
+  const t = useTranslations('conversations');
+  const marketingName = useCoworkerNames().marketing;
+  const isOpen = proposal.status === 'pending' || proposal.status === 'approved';
+  const text = isOpen
+    ? t('suppressionBannerPending', { name: marketingName })
+    : proposal.status === 'executed'
+      ? t('suppressionBannerExecuted', { name: marketingName })
+      : t('suppressionBannerClosed', { name: marketingName });
+  return (
+    <div
+      role="note"
+      data-testid="conversation-suppression-proposal"
+      className={cn(
+        'mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs',
+        isOpen
+          ? 'border-dashed border-proposal/60 bg-proposal/5 text-foreground'
+          : 'border-border bg-muted/40 text-muted-foreground',
+      )}
+    >
+      <p className="min-w-0 flex-1">{text}</p>
+      {isAdmin && orgSlug && (
+        <a
+          href={`/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(proposal.id)}`}
+          className="inline-flex min-h-11 shrink-0 items-center font-medium text-link underline"
+          data-testid="conversation-suppression-proposal-link"
+        >
+          {isOpen ? t('suppressionBannerReview') : t('suppressionBannerView')}
+        </a>
+      )}
+    </div>
+  );
+}
+
 // `showErase`: draws the personal-data section (erasing the customer) under the thread, for a screen that has no contact panel beside it.
 // `paused`: holds auto-marking the thread read while a modal drawer covers the screen (#3673).
 export function ConversationThread({
@@ -2152,7 +2202,7 @@ export function ConversationThread({
   const t = useTranslations('conversations');
   const f = useFormat();
   const contactName = useContactName();
-  const { userId, members, canWrite, canWriteDirect, isAdmin } = useMe();
+  const { userId, orgSlug, members, canWrite, canWriteDirect, isAdmin } = useMe();
   const streamLive = useStreamLive();
   const detailOptions = conversationDetailQueryOptions(conversationId, streamLive);
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
@@ -2355,6 +2405,11 @@ export function ConversationThread({
                           {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
                         </Badge>
                       )}
+                      {c.campaign && (
+                        <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-campaign-badge">
+                          {c.campaign.name ? t('campaignReplyBadge', { name: c.campaign.name }) : t('campaignReplyBadgeGeneric')}
+                        </Badge>
+                      )}
                     </div>
                     <p className="truncate text-xs text-muted-foreground">
                       {c.channel.displayName}
@@ -2415,6 +2470,9 @@ export function ConversationThread({
                     </p>
                   )}
                 </div>
+              )}
+              {!hideThreadContent && data.suppressionProposal && (
+                <SuppressionProposalBanner proposal={data.suppressionProposal} orgSlug={orgSlug} isAdmin={isAdmin} />
               )}
               {!hideThreadContent && !c.senderUnverified && c.contact.partyId !== null && (
                 <div className="pt-2">

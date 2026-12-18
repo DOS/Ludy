@@ -208,7 +208,7 @@ export function sanitizeContactText(raw: string | null | undefined, maxLen: numb
   return cleaned.slice(0, maxLen);
 }
 
-async function appendConsentAndSyncSubscription(
+export async function appendConsentAndSyncSubscription(
   ctx: CommandContext,
   params: {
     contactPointId: string;

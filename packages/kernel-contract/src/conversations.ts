@@ -494,6 +494,15 @@ export const zConversationSummary = z.strictObject({
     .optional(),
   // Read-only marketplace order reference for a linked TikTok Shop buyer chat thread (#8186); null or absent otherwise.
   marketplaceOrderNo: z.string().nullable().optional(),
+  // Email campaign attribution (#9834): set when a verified inbound email reply matched an outbound campaign mail.
+  campaign: z
+    .strictObject({
+      id: zId,
+      name: z.string().nullable(),
+      mailMessageId: zId.nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type ConversationSummary = z.infer<typeof zConversationSummary>;
 
@@ -847,6 +856,15 @@ export const zConversationDetail = z.strictObject({
   others: z.array(zConversationOther),
   // Linked contact & CRM context used to fill saved reply merge fields when composing a reply (#9086).
   savedReplyContext: zConversationSavedReplyContext.optional(),
+  // Latest Uy marketing-suppression proposal for an opt-out campaign reply (#9834).
+  suppressionProposal: z
+    .strictObject({
+      id: zId,
+      status: z.enum(['pending', 'approved', 'executed', 'rejected', 'failed', 'expired']),
+      detector: z.enum(['keyword', 'ai']).nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type ConversationDetail = z.infer<typeof zConversationDetail>;
 
@@ -1711,3 +1729,13 @@ export const zConversationPersonalDataResult = z.strictObject({
   truncated: z.boolean(),
 });
 export type ConversationPersonalDataResult = z.infer<typeof zConversationPersonalDataResult>;
+
+// Zero-PII outbox event emitted when a verified inbound email reply matches an outbound campaign mail (#9834).
+export const CONVERSATION_CAMPAIGN_REPLY_EVENT = 'kernel.conversation.campaign_reply_recorded';
+export const zConversationCampaignReplyRecordedEvent = z.strictObject({
+  conversationId: zId,
+  messageId: zId,
+  campaignId: zId,
+  campaignMailMessageId: zId,
+});
+export type ConversationCampaignReplyRecordedEvent = z.infer<typeof zConversationCampaignReplyRecordedEvent>;

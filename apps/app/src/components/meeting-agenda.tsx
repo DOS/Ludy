@@ -6,7 +6,7 @@
 // Nothing here uses a model, starts a recording or joins a call; a person clicks every step, and the events are the member's alone (the server's row security).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   AGENDA_PREP_ACTIONS_MAX,
@@ -183,10 +183,12 @@ export function TodayAgenda({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const on = meetingsInstalled();
   const [activeFilter, setActiveFilter] = useState<TodayAgendaFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [trackedSlug, setTrackedSlug] = useState(slug);
   if (trackedSlug !== slug) {
     setTrackedSlug(slug);
     setActiveFilter('all');
+    setSearchQuery('');
   }
   const [liveNowMs, setLiveNowMs] = useState<number>(() => nowMs ?? Date.now());
   // The Today view (#3955): today's events with the facts of each one's brief, read as the member in one call (no model runs; Vy's sentences stay the brief's own click).
@@ -224,8 +226,14 @@ export function TodayAgenda({
   }
   const items = agenda.data.items;
   const effectiveNowMs = nowMs ?? liveNowMs;
-  const counts = countTodayAgendaItems(items);
-  const visibleItems = filterTodayAgendaItems(items, activeFilter);
+  const trimmedSearch = searchQuery.trim();
+  const searchMatchedItems =
+    trimmedSearch === ''
+      ? items
+      : items.filter(({ event }) => matchesUpcomingAgendaSearch(event, trimmedSearch));
+  const counts = countTodayAgendaItems(searchMatchedItems);
+  const visibleItems = filterTodayAgendaItems(searchMatchedItems, activeFilter);
+  const hasActiveControls = activeFilter !== 'all' || trimmedSearch !== '';
   // "2 h 30 min": hours and minutes in the member's own words.
   const hours = Math.floor(agenda.data.totalMinutes / 60);
   const rest = agenda.data.totalMinutes % 60;
@@ -241,29 +249,60 @@ export function TodayAgenda({
         </p>
       )}
       {items.length > 0 && (
-        <div
-          role="group"
-          aria-label={t('filters.groupLabel')}
-          className="flex flex-wrap items-center gap-1.5"
-          data-testid="meeting-agenda-filters"
-        >
-          {TODAY_AGENDA_FILTERS.map((filter) => {
-            const pressed = activeFilter === filter;
-            return (
-              <Button
-                key={filter}
-                type="button"
-                size="sm"
-                variant={pressed ? 'default' : 'outline'}
-                aria-pressed={pressed}
-                className="max-md:min-h-11 tabular-nums"
-                data-testid={`meeting-agenda-filter-${filter}`}
-                onClick={() => setActiveFilter(filter)}
-              >
-                {t(`filters.${filter}`, { count: String(counts[filter]) })}
-              </Button>
-            );
-          })}
+        <div className="space-y-2">
+          {items.length >= 4 && (
+            <div className="flex flex-wrap items-center gap-2" role="search" aria-label={t('searchLabel')}>
+              <Input
+                type="search"
+                maxLength={200}
+                value={searchQuery}
+                aria-label={t('searchLabel')}
+                placeholder={t('searchPlaceholder')}
+                className="h-9 max-w-sm text-base md:text-sm max-md:min-h-11"
+                data-testid="meeting-agenda-search"
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === 'Escape' && searchQuery !== '') {
+                    e.preventDefault();
+                    setSearchQuery('');
+                  }
+                }}
+              />
+            </div>
+          )}
+          <div
+            role="group"
+            aria-label={t('filters.groupLabel')}
+            className="flex flex-wrap items-center gap-1.5"
+            data-testid="meeting-agenda-filters"
+          >
+            {TODAY_AGENDA_FILTERS.map((filter) => {
+              const pressed = activeFilter === filter;
+              return (
+                <Button
+                  key={filter}
+                  type="button"
+                  size="sm"
+                  variant={pressed ? 'default' : 'outline'}
+                  aria-pressed={pressed}
+                  className="max-md:min-h-11 tabular-nums"
+                  data-testid={`meeting-agenda-filter-${filter}`}
+                  onClick={() => setActiveFilter(filter)}
+                >
+                  {t(`filters.${filter}`, { count: String(counts[filter]) })}
+                </Button>
+              );
+            })}
+            <span
+              role="status"
+              aria-live="polite"
+              className="sr-only"
+              data-testid="meeting-agenda-filter-status"
+            >
+              {hasActiveControls ? t('filters.filteredCount', { count: visibleItems.length }) : ''}
+            </span>
+          </div>
         </div>
       )}
       {items.length === 0 ? (
@@ -282,7 +321,10 @@ export function TodayAgenda({
             variant="outline"
             className="max-md:min-h-11"
             data-testid="meeting-agenda-filter-reset"
-            onClick={() => setActiveFilter('all')}
+            onClick={() => {
+              setActiveFilter('all');
+              setSearchQuery('');
+            }}
           >
             {t('filters.reset')}
           </Button>
@@ -811,24 +853,88 @@ export function UpcomingAgenda({
 export function AgendaAttach({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.agenda');
   const on = meetingsInstalled();
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null);
+  const [attachFeedback, setAttachFeedback] = useState<{ meetingId: string; kind: 'attached' | 'unlinked' } | null>(null);
+  const mountedRef = useRef(true);
+  const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
   const suggest = useQuery({ ...orpc.meetings.agenda.suggest.queryOptions({ input: { meetingId } }), enabled: on, staleTime: 60_000, refetchOnWindowFocus: false, retry: false });
-  const link = useMutation({ mutationFn: (v: { agendaId: string; meetingId: string | null }) => orpc.meetings.agenda.link.call(v), onSuccess: refreshAgenda });
+  const link = useMutation({
+    mutationFn: (v: { agendaId: string; meetingId: string | null; ownerMeetingId: string }) =>
+      orpc.meetings.agenda.link.call({ agendaId: v.agendaId, meetingId: v.meetingId }),
+    onMutate: () => {
+      if (mountedRef.current) setAttachFeedback(null);
+    },
+    onSuccess: (_result, vars) => {
+      refreshAgenda();
+      if (!mountedRef.current || vars.ownerMeetingId !== meetingIdRef.current) return;
+      setDismissedFor(null);
+      setAttachFeedback({
+        meetingId: vars.ownerMeetingId,
+        kind: vars.meetingId !== null ? 'attached' : 'unlinked',
+      });
+    },
+  });
+  const linkResetRef = useRef(link.reset);
+  linkResetRef.current = link.reset;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    meetingIdRef.current = meetingId;
+    setDismissedFor(null);
+    setAttachFeedback(null);
+    linkResetRef.current();
+  }, [meetingId]);
+
   const data = suggest.data;
   if (!on || !data) return null;
+  const dismissed = dismissedFor === meetingId;
+  const isCurrentLink = link.variables?.ownerMeetingId === meetingId;
+  const linkPending = isCurrentLink && link.isPending;
+  const linkError = isCurrentLink ? link.error : null;
+  const activeFeedback = attachFeedback?.meetingId === meetingId ? attachFeedback : null;
+  const feedbackText = activeFeedback
+    ? activeFeedback.kind === 'attached'
+      ? t('attachedStatus')
+      : t('unlinkedStatus')
+    : '';
+
   if (data.linked) {
     return (
       <div className="meetings-agenda-root flex flex-wrap items-center gap-2 rounded-lg border border-border p-3 text-sm" data-testid="meeting-agenda-linked">
         <span className="text-xs text-muted-foreground">{t('linkedFrom')}</span>
         <EventLine event={data.linked} />
-        <Button type="button" variant="ghost" size="sm" className="ml-auto" disabled={link.isPending} onClick={() => link.mutate({ agendaId: (data.linked as AgendaEvent).id, meetingId: null })}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="ml-auto max-md:min-h-11"
+          disabled={linkPending}
+          data-testid="meeting-agenda-unlink"
+          onClick={() => link.mutate({ agendaId: (data.linked as AgendaEvent).id, meetingId: null, ownerMeetingId: meetingId })}
+        >
           {t('unlink')}
         </Button>
-        {link.error && <ErrorText>{errorMessage(link.error)}</ErrorText>}
+        <span role="status" aria-live="polite" className="sr-only" data-testid="meeting-agenda-attach-status">
+          {feedbackText}
+        </span>
+        {linkError && <ErrorText>{errorMessage(linkError)}</ErrorText>}
       </div>
     );
   }
-  if (!data.suggestion || dismissed) return null;
+  if (!data.suggestion || dismissed) {
+    return feedbackText !== '' ? (
+      <span role="status" aria-live="polite" className="sr-only" data-testid="meeting-agenda-attach-status">
+        {feedbackText}
+      </span>
+    ) : null;
+  }
   const event = data.suggestion;
   return (
     <div className="meetings-agenda-root space-y-2 rounded-lg border border-border p-3 text-sm" data-testid="meeting-agenda-suggestion">
@@ -837,14 +943,33 @@ export function AgendaAttach({ meetingId }: { meetingId: string }) {
         <EventLine event={event} />
       </div>
       <div className="flex gap-2">
-        <Button type="button" size="sm" loading={link.isPending} disabled={link.isPending} onClick={() => link.mutate({ agendaId: event.id, meetingId })}>
+        <Button
+          type="button"
+          size="sm"
+          className="max-md:min-h-11"
+          loading={linkPending}
+          disabled={linkPending}
+          data-testid="meeting-agenda-attach"
+          onClick={() => link.mutate({ agendaId: event.id, meetingId, ownerMeetingId: meetingId })}
+        >
           {t('attach')}
         </Button>
-        <Button type="button" size="sm" variant="ghost" disabled={link.isPending} onClick={() => setDismissed(true)}>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="max-md:min-h-11"
+          disabled={linkPending}
+          data-testid="meeting-agenda-attach-no"
+          onClick={() => setDismissedFor(meetingId)}
+        >
           {t('attachNo')}
         </Button>
       </div>
-      {link.error && <ErrorText>{errorMessage(link.error)}</ErrorText>}
+      <span role="status" aria-live="polite" className="sr-only" data-testid="meeting-agenda-attach-status">
+        {feedbackText}
+      </span>
+      {linkError && <ErrorText>{errorMessage(linkError)}</ErrorText>}
     </div>
   );
 }

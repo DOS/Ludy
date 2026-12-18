@@ -4,10 +4,10 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -71,6 +71,7 @@ import type { BitbucketClient, GithubClient, GitlabClient } from '@ludy/github';
 import { processInboundEmail, type InboundJob } from './inbound.ts';
 import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow } from './mail-events.ts';
 import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
+import { runEmailCampaignReplyAi, runEmailCampaignReplyEval, type EmailCampaignReplyAiJob, type EmailCampaignReplyEvalJob } from './email-reply-worker.ts';
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
@@ -970,6 +971,8 @@ export interface WorkerDeps {
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
   // Event-driven Dy pre-staged action bundle writer (#9313); null stages deterministic fallback templates.
   dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
+  // Uy's campaign reply opt-out classifier (#9834); null runs deterministic keyword opt-out rules only.
+  emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Dy's words before a customer booking (#6512): the model that writes a short summary and points from a contact's deal facts; null prepares every booking as facts alone.
   bookingBriefReader?: Pick<InboxReader, 'meetingBrief'> | null;
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
@@ -2767,6 +2770,28 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         runtime: deps.runtime,
         dyBundleWriter: deps.dyBundleWriter ?? null,
         meter: deps.dyBundleWriter ? aiMeter : null,
+      },
+      job.data,
+    );
+  });
+  // Event-driven Uy campaign reply opt-out evaluation and optional metered AI classification (#9834).
+  await boss.work<EmailCampaignReplyEvalJob>(QUEUES.emailCampaignReplyEval, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    await runEmailCampaignReplyEval(
+      {
+        runtime: deps.runtime,
+        hasAiWriter: deps.emailReplyOptOutWriter !== null && deps.emailReplyOptOutWriter !== undefined,
+      },
+      job.data,
+    );
+  });
+  await boss.work<EmailCampaignReplyAiJob>(QUEUES.emailCampaignReplyAi, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    await runEmailCampaignReplyAi(
+      {
+        runtime: deps.runtime,
+        emailReplyOptOutWriter: deps.emailReplyOptOutWriter ?? null,
+        meter: deps.emailReplyOptOutWriter ? aiMeter : null,
       },
       job.data,
     );
@@ -5842,6 +5867,36 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryLimit: 0,
                   expireInSeconds: 1800,
                 });
+              }
+              if (deps.runtime.installed('email') && row.type === 'kernel.conversation.campaign_reply_recorded') {
+                const parsed = zConversationCampaignReplyRecordedEvent.safeParse(row.payload);
+                if (parsed.success) {
+                  await boss.send(
+                    QUEUES.emailCampaignReplyEval,
+                    { orgId: row.org_id, ...parsed.data } satisfies EmailCampaignReplyEvalJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.emailCampaignReplyEval, parsed.data.messageId),
+                      retryLimit: 2,
+                      retryDelay: 10,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
+              if (deps.runtime.installed('email') && row.type === 'email.reply.ai_classify_requested') {
+                const parsed = zEmailReplyAiClassifyRequestedEvent.safeParse(row.payload);
+                if (parsed.success) {
+                  await boss.send(
+                    QUEUES.emailCampaignReplyAi,
+                    { orgId: row.org_id, ...parsed.data } satisfies EmailCampaignReplyAiJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.emailCampaignReplyAi, parsed.data.messageId),
+                      retryLimit: 2,
+                      retryDelay: 15,
+                      retryBackoff: true,
+                    },
+                  );
+                }
               }
               if (social && row.type === 'social.link_preview.requested') {
                 const previewId = String(row.payload.preview_id);

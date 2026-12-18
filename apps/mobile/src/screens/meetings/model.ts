@@ -1593,6 +1593,10 @@ export type MeetingFailureReasonKey =
   | 'template-mismatch'
   | 'minutes-template-not-found'
   | 'minutes-template-archived'
+  | 'minutes-template-name-taken'
+  | 'minutes-template-sections-invalid'
+  | 'minutes-templates-max'
+  | 'meeting-settings-invalid'
   | 'template-locked'
   | 'too-many-items'
   | 'invalid-reader'
@@ -1759,6 +1763,11 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.publish.error.nothingToPublish'
   | 'meetings.detail.publish.error.chapterAnchorLost'
   | 'meetings.detail.draft.error.templateMismatch'
+
+  | 'meetings.admin.templates.errorNameTaken'
+  | 'meetings.admin.templates.errorSectionsInvalid'
+  | 'meetings.admin.templates.errorMax'
+  | 'meetings.admin.settings.errorInvalid'
   | 'meetings.detail.settings.template.error.notFound'
   | 'meetings.detail.settings.template.error.archived'
   | 'meetings.detail.settings.template.error.locked'
@@ -1960,6 +1969,15 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.publish.error.chapterAnchorLost';
     case 'template-mismatch':
       return 'meetings.detail.draft.error.templateMismatch';
+
+    case 'minutes-template-name-taken':
+      return 'meetings.admin.templates.errorNameTaken';
+    case 'minutes-template-sections-invalid':
+      return 'meetings.admin.templates.errorSectionsInvalid';
+    case 'minutes-templates-max':
+      return 'meetings.admin.templates.errorMax';
+    case 'meeting-settings-invalid':
+      return 'meetings.admin.settings.errorInvalid';
     case 'minutes-template-not-found':
       return 'meetings.detail.settings.template.error.notFound';
     case 'minutes-template-archived':

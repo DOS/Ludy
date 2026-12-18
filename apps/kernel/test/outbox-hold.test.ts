@@ -75,6 +75,8 @@ describe('which events wait', () => {
     expect(SELF_RECOVERING_EVENTS.has('sign.envelope.document_inspect_queued')).toBe(true);
     expect(heldAppOf('sign.envelope.document_inspect_queued')).toBeNull();
     expect(heldAppOf('notes.todo.handed_over')).toBeNull();
+    expect(heldAppOf('email.reply.ai_classify_requested')).toBe('email');
+    expect(heldAppOf('kernel.conversation.campaign_reply_recorded')).toBe('email');
     expect(heldAppOf('kernel.conversation.inbound_recorded')).toBe('crm');
     expect(heldAppOf('kernel.file.ingested')).toBe('finance');
     expect(heldAppOf('kernel.file.reextract_requested')).toBe('finance');
@@ -118,8 +120,9 @@ describe('which events wait', () => {
       unclassed.push(type);
     }
     expect(unclassed, 'an event of an app that is neither parked nor listed as never parked').toEqual([]);
-    // The kernel events that park under an app's consumer (CRM inbound bundles, Finance file extraction, and Projects GitHub/automation task sync).
+    // The kernel events that park under an app's consumer (Email campaign replies, CRM inbound bundles, Finance file extraction, and Projects GitHub/automation task sync).
     expect(types.filter((t) => t.startsWith('kernel.') && heldAppOf(t) !== null).sort()).toEqual([
+      'kernel.conversation.campaign_reply_recorded',
       'kernel.conversation.inbound_recorded',
       'kernel.file.ingested',
       'kernel.file.reextract_requested',

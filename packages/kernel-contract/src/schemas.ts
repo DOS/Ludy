@@ -1131,6 +1131,7 @@ export const zEngageProposalAbout = z.object({
     'contactPhoneTrust',
     'threadLinkState',
     'fillEvidence',
+    'suppressionDetector',
   ]),
   value: z.string(),
 });

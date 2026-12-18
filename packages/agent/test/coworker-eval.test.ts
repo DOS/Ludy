@@ -7,6 +7,7 @@ import {
   AskBooksCoworker,
   ConversationWriter,
   DyBundleWriter,
+  EmailReplyOptOutWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
@@ -1750,6 +1751,10 @@ function createStubRuntime() {
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },
+      usage: zeroUsage,
+    })),
+    emailReplyOptOut: new EmailReplyOptOutWriter(STUB_CONFIG, async () => ({
+      output: { isOptOut: true, confidence: 'high' },
       usage: zeroUsage,
     })),
     memberPorts: bindPorts({ orgId: 'eval-org', memberUserId: 'eval-user' }, ports),
