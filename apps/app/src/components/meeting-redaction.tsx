@@ -23,8 +23,18 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
+import { Input } from '@ludy/ui/components/input';
 import { ErrorText, Notice } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import {
+  clearFilteredRedactionKeys,
+  countRedactionKinds,
+  countRedactionSurfaceBuckets,
+  filterRedactionItems,
+  selectFilteredRedactionKeys,
+  type RedactionSurfaceBucket,
+} from '../lib/meeting-cleanup-workbench.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // Sensitive read that records an audit row: avoid refetching on window focus or remount.
@@ -318,6 +328,7 @@ export function useRedactCandidatesQuery(meetingId: string, enabled: boolean) {
 export function RedactionNudge({
   count,
   truncated,
+  candidates,
   onOpen,
   testId,
   lastRedacted = null,
@@ -327,6 +338,7 @@ export function RedactionNudge({
 }: {
   count: number;
   truncated: boolean;
+  candidates?: readonly RedactionCandidate[] | undefined;
   onOpen: () => void;
   testId: string;
   lastRedacted?: TranscriptRedacted | null;
@@ -338,6 +350,10 @@ export function RedactionNudge({
   const t = useTranslations('meetings.redaction');
   const taskSlug = slug ?? (typeof window === 'undefined' ? undefined : /^(?:\/o)?\/([^/]+)/.exec(window.location.pathname)?.[1]);
   const hasDone = Boolean(showDone && lastRedacted);
+  const kindCounts = useMemo(
+    () => (count > 0 && candidates && candidates.length > 0 ? countRedactionKinds(candidates) : []),
+    [count, candidates],
+  );
   if (count === 0 && !hasDone) return null;
 
   return (
@@ -375,8 +391,17 @@ export function RedactionNudge({
           <div className="space-y-1">
             <p className="font-medium text-foreground">{t('nudgeTitle', { count: formatCandidateCount(count, truncated) })}</p>
             <p className="text-xs text-muted-foreground">{t('nudgeHint')}</p>
+            {kindCounts.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 tabular-nums" data-testid={`${testId}-kinds`}>
+                {kindCounts.map(({ kind, count: kindCount }) => (
+                  <Badge key={kind} variant="outline" data-testid={`${testId}-kind-${kind}`}>
+                    {t('kindCount', { kind: t(`kinds.${kind}`), count: String(kindCount) })}
+                  </Badge>
+                ))}
+              </div>
+            )}
           </div>
-          <Button type="button" size="sm" variant="outline" onClick={onOpen} data-testid={`${testId}-open`}>
+          <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={onOpen} data-testid={`${testId}-open`}>
             {t('nudgeButton')}
           </Button>
         </div>
@@ -391,6 +416,9 @@ interface PreparedCandidate {
   speaker: string | undefined;
   timeText: string | null;
   excerpt: RedactionExcerpt;
+  excerptText: string;
+  surfaceLabel: string;
+  kindLabel: string;
 }
 
 const CandidateRow = memo(function CandidateRow({
@@ -456,6 +484,8 @@ export function RedactionReviewContent({
   onToggleKey,
   onSelectAll,
   onClearAll,
+  onSelectKeys,
+  onClearKeys,
   onRescan,
   onConfirm,
   onCancel,
@@ -472,6 +502,8 @@ export function RedactionReviewContent({
   onToggleKey: (key: string, checked: boolean) => void;
   onSelectAll: () => void;
   onClearAll: () => void;
+  onSelectKeys?: (keys: readonly string[]) => void;
+  onClearKeys?: (keys: readonly string[]) => void;
   onRescan: () => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -483,7 +515,29 @@ export function RedactionReviewContent({
   const t = useTranslations('meetings.redaction');
   const common = useTranslations('common');
   const candidates = data?.candidates ?? EMPTY_CANDIDATES;
-  const { grouped, preparedKeys } = useMemo(() => {
+
+  const [trackedMeetingId, setTrackedMeetingId] = useState<string | undefined>(data?.meetingId);
+  const [kindFilter, setKindFilter] = useState<RedactionKind | null>(null);
+  const [surfaceFilter, setSurfaceFilter] = useState<RedactionSurfaceBucket | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectionStatus, setSelectionStatus] = useState('');
+  const composingRef = useRef(false);
+
+  if (data?.meetingId !== undefined && data.meetingId !== trackedMeetingId) {
+    setTrackedMeetingId(data.meetingId);
+    setKindFilter(null);
+    setSurfaceFilter(null);
+    setSearchQuery('');
+    setSelectionStatus('');
+  }
+
+  const kindCounts = useMemo(() => countRedactionKinds(candidates), [candidates]);
+  const surfaceCounts = useMemo(() => countRedactionSurfaceBuckets(candidates), [candidates]);
+  const effectiveKindFilter = kindFilter !== null && kindCounts.some((k) => k.kind === kindFilter) ? kindFilter : null;
+  const effectiveSurfaceFilter = surfaceFilter !== null && surfaceCounts.some((s) => s.bucket === surfaceFilter) ? surfaceFilter : null;
+  const hasActiveFilter = effectiveKindFilter !== null || effectiveSurfaceFilter !== null || searchQuery.trim() !== '';
+
+  const { prepared, preparedKeys } = useMemo(() => {
     const segmentsById = new Map((sources.segments ?? []).map((s) => [s.id, s]));
     const itemsById = new Map((sources.items ?? []).map((i) => [i.id, i]));
     const chaptersById = new Map((sources.draftChapters ?? []).map((c) => [c.id, c]));
@@ -496,7 +550,7 @@ export function RedactionReviewContent({
       getChapter: (id) => chaptersById.get(id),
     };
     const charsCache = new Map<string, readonly string[]>();
-    const bySurface = new Map<RedactionSurface, PreparedCandidate[]>();
+    const entries: PreparedCandidate[] = [];
     const keys: string[] = [];
 
     for (const candidate of candidates) {
@@ -510,37 +564,124 @@ export function RedactionReviewContent({
           charsCache.set(source.text, chars);
         }
       }
+      const excerpt = buildExcerptFromChars(source.text, candidate.startPos, candidate.endPos, candidate.matchText, 36, chars);
       const entry: PreparedCandidate = {
         key,
         candidate,
         speaker: source.speaker,
         timeText: candidate.startSeconds !== null ? formatRedactionTimestamp(candidate.startSeconds) : null,
-        excerpt: buildExcerptFromChars(source.text, candidate.startPos, candidate.endPos, candidate.matchText, 36, chars),
+        excerpt,
+        excerptText: `${excerpt.before}${excerpt.match}${excerpt.after}`,
+        surfaceLabel: t(`surfaces.${SURFACE_KEYS[candidate.surface]}`),
+        kindLabel: t(`kinds.${candidate.kind as RedactionKind}`),
       };
       keys.push(key);
-      const list = bySurface.get(candidate.surface);
-      if (list) list.push(entry);
-      else bySurface.set(candidate.surface, [entry]);
+      entries.push(entry);
     }
 
+    return { prepared: entries, preparedKeys: keys };
+  }, [candidates, sources.meetingTitle, sources.place, sources.segments, sources.draftResult, sources.items, sources.draftChapters, t]);
+
+  const { visibleItems, grouped, visibleKeys } = useMemo(() => {
+    const filtered = filterRedactionItems(prepared, {
+      kind: effectiveKindFilter,
+      bucket: effectiveSurfaceFilter,
+      query: searchQuery,
+    });
+    const bySurface = new Map<RedactionSurface, PreparedCandidate[]>();
+    const keys: string[] = [];
+    for (const entry of filtered) {
+      keys.push(entry.key);
+      const list = bySurface.get(entry.candidate.surface);
+      if (list) list.push(entry);
+      else bySurface.set(entry.candidate.surface, [entry]);
+    }
     const groups = SURFACE_ORDER.flatMap((surface) => {
       const list = bySurface.get(surface);
       return list && list.length > 0 ? [{ surface, items: list }] : [];
     });
-
-    return { grouped: groups, preparedKeys: keys };
-  }, [candidates, sources.meetingTitle, sources.place, sources.segments, sources.draftResult, sources.items, sources.draftChapters]);
+    return { visibleItems: filtered, grouped: groups, visibleKeys: keys };
+  }, [prepared, effectiveKindFilter, effectiveSurfaceFilter, searchQuery]);
 
   const selectedCount = useMemo(
     () => preparedKeys.reduce((acc, key) => (selectedKeys.has(key) ? acc + 1 : acc), 0),
     [preparedKeys, selectedKeys],
   );
+  const visibleSelectedCount = useMemo(
+    () => visibleKeys.reduce((acc, key) => (selectedKeys.has(key) ? acc + 1 : acc), 0),
+    [visibleKeys, selectedKeys],
+  );
+
+  const resetFilters = () => {
+    setKindFilter(null);
+    setSurfaceFilter(null);
+    setSearchQuery('');
+    setSelectionStatus('');
+  };
+
+  const handleToggleItem = useCallback(
+    (key: string, checked: boolean) => {
+      setSelectionStatus('');
+      onToggleKey(key, checked);
+    },
+    [onToggleKey],
+  );
+
+  const handleSelectVisible = () => {
+    const result = selectFilteredRedactionKeys(selectedKeys, visibleKeys, REDACTION_SELECTIONS_MAX);
+    if (onSelectKeys) {
+      onSelectKeys(visibleKeys);
+    } else if (!hasActiveFilter) {
+      onSelectAll();
+    } else {
+      for (const key of result.selected) {
+        if (!selectedKeys.has(key)) onToggleKey(key, true);
+      }
+    }
+    if (result.skippedForCap > 0) {
+      setSelectionStatus(t('capReached', { max: String(REDACTION_SELECTIONS_MAX), skipped: String(result.skippedForCap) }));
+    } else if (result.hitCap) {
+      setSelectionStatus(t('capAtMax', { max: String(REDACTION_SELECTIONS_MAX) }));
+    } else if (hasActiveFilter) {
+      setSelectionStatus(t('selectedFilteredStatus', { visible: String(visibleKeys.length), count: String(result.selected.size) }));
+    } else {
+      setSelectionStatus('');
+    }
+  };
+
+  const handleClearVisible = () => {
+    const result = clearFilteredRedactionKeys(selectedKeys, visibleKeys);
+    if (onClearKeys) {
+      onClearKeys(visibleKeys);
+    } else if (!hasActiveFilter) {
+      onClearAll();
+    } else {
+      for (const key of visibleKeys) {
+        if (selectedKeys.has(key)) onToggleKey(key, false);
+      }
+    }
+    if (hasActiveFilter && result.removed > 0) {
+      setSelectionStatus(t('clearedFilteredStatus', { count: String(result.removed) }));
+    } else {
+      setSelectionStatus('');
+    }
+  };
 
   const activeError = submitError ?? queryError;
   const showReload = Boolean(queryError) || isRedactionReloadableError(submitError);
 
   return (
     <div className="space-y-4">
+      {kindCounts.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 tabular-nums" data-testid="redaction-kind-breakdown">
+          {kindCounts.map(({ kind, count: kindCount }) => (
+            <Badge key={kind} variant="secondary" data-testid={`redaction-kind-count-${kind}`}>
+              {t('kindCount', { kind: t(`kinds.${kind}`), count: String(kindCount) })}
+            </Badge>
+          ))}
+        </div>
+      )}
+
       <div className="space-y-1.5 rounded-lg border border-border bg-muted/50 p-3 text-xs text-muted-foreground" data-testid="redaction-disclosures">
         <p className="font-medium text-foreground">{t('disclosuresTitle')}</p>
         <ul className="list-disc space-y-1 pl-4">
@@ -575,27 +716,204 @@ export function RedactionReviewContent({
         </p>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-y border-border py-2">
-        <span className="text-xs text-muted-foreground" data-testid="redaction-selected-count">
-          {t('selectedCount', { selected: String(selectedCount), total: String(candidates.length) })}
-        </span>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="ghost" disabled={isSubmitting || candidates.length === 0} onClick={onSelectAll} data-testid="redaction-select-all">
-            {t('selectAll')}
-          </Button>
-          <Button type="button" size="sm" variant="ghost" disabled={isSubmitting || selectedCount === 0} onClick={onClearAll} data-testid="redaction-clear-all">
-            {t('clearAll')}
-          </Button>
-          <Button type="button" size="sm" variant="outline" loading={rescanPending} disabled={isSubmitting} onClick={onRescan} data-testid="redaction-rescan">
-            {t('rescan')}
-          </Button>
+      {candidates.length > 0 && (
+        <div className="space-y-2" data-testid="redaction-filters">
+          {kindCounts.length > 0 && (
+            <div role="group" aria-label={t('filterKindsLabel')} className="flex flex-wrap items-center gap-1.5" data-testid="redaction-kind-filters">
+              <Button
+                type="button"
+                size="sm"
+                variant={effectiveKindFilter === null ? 'default' : 'outline'}
+                className={PHONE_TARGET}
+                aria-pressed={effectiveKindFilter === null}
+                onClick={() => {
+                  setKindFilter(null);
+                  setSelectionStatus('');
+                }}
+                data-testid="redaction-kind-filter-all"
+              >
+                {t('filterAll', { count: String(candidates.length) })}
+              </Button>
+              {kindCounts.map(({ kind, count: kindCount }) => {
+                const pressed = effectiveKindFilter === kind;
+                return (
+                  <Button
+                    key={kind}
+                    type="button"
+                    size="sm"
+                    variant={pressed ? 'default' : 'outline'}
+                    className={PHONE_TARGET}
+                    aria-pressed={pressed}
+                    onClick={() => {
+                      setKindFilter((cur) => (cur === kind ? null : kind));
+                      setSelectionStatus('');
+                    }}
+                    data-testid={`redaction-kind-filter-${kind}`}
+                  >
+                    {t('filterItem', { label: t(`kinds.${kind}`), count: String(kindCount) })}
+                  </Button>
+                );
+              })}
+            </div>
+          )}
+
+          {surfaceCounts.length > 0 && (
+            <div role="group" aria-label={t('filterSurfacesLabel')} className="flex flex-wrap items-center gap-1.5" data-testid="redaction-surface-filters">
+              <Button
+                type="button"
+                size="sm"
+                variant={effectiveSurfaceFilter === null ? 'default' : 'outline'}
+                className={PHONE_TARGET}
+                aria-pressed={effectiveSurfaceFilter === null}
+                onClick={() => {
+                  setSurfaceFilter(null);
+                  setSelectionStatus('');
+                }}
+                data-testid="redaction-surface-filter-all"
+              >
+                {t('filterAll', { count: String(candidates.length) })}
+              </Button>
+              {surfaceCounts.map(({ bucket, count: bucketCount }) => {
+                const pressed = effectiveSurfaceFilter === bucket;
+                return (
+                  <Button
+                    key={bucket}
+                    type="button"
+                    size="sm"
+                    variant={pressed ? 'default' : 'outline'}
+                    className={PHONE_TARGET}
+                    aria-pressed={pressed}
+                    onClick={() => {
+                      setSurfaceFilter((cur) => (cur === bucket ? null : bucket));
+                      setSelectionStatus('');
+                    }}
+                    data-testid={`redaction-surface-filter-${bucket}`}
+                  >
+                    {t('filterItem', { label: t(`surfaceBuckets.${bucket}`), count: String(bucketCount) })}
+                  </Button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Input
+              type="search"
+              aria-label={t('searchLabel')}
+              placeholder={t('searchPlaceholder')}
+              value={searchQuery}
+              maxLength={200}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSelectionStatus('');
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onBlur={() => {
+                composingRef.current = false;
+              }}
+              onKeyDown={(e) => {
+                const isComposing = composingRef.current || isImeComposing(e);
+                if (e.key === 'Escape' && !isComposing && searchQuery !== '') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchQuery('');
+                  setSelectionStatus('');
+                }
+              }}
+              className="h-8 w-full max-w-sm max-md:min-h-11"
+              data-testid="redaction-search"
+            />
+            {searchQuery !== '' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={PHONE_TARGET}
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectionStatus('');
+                }}
+                data-testid="redaction-search-clear"
+              >
+                {t('searchClear')}
+              </Button>
+            )}
+          </div>
         </div>
+      )}
+
+      <div className="space-y-1.5 border-y border-border py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
+            <span data-testid="redaction-selected-count">
+              {t('selectedCount', { selected: String(selectedCount), total: String(candidates.length) })}
+            </span>
+            {hasActiveFilter && (
+              <span data-testid="redaction-filtered-count">
+                {t('filteredCount', { visible: String(visibleItems.length), total: String(candidates.length) })}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={PHONE_TARGET}
+              disabled={isSubmitting || visibleKeys.length === 0 || visibleSelectedCount === visibleKeys.length}
+              onClick={handleSelectVisible}
+              data-testid="redaction-select-all"
+            >
+              {hasActiveFilter ? t('selectVisible') : t('selectAll')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={PHONE_TARGET}
+              disabled={isSubmitting || visibleSelectedCount === 0}
+              onClick={handleClearVisible}
+              data-testid="redaction-clear-all"
+            >
+              {hasActiveFilter ? t('clearVisible') : t('clearAll')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              loading={rescanPending}
+              disabled={isSubmitting}
+              onClick={onRescan}
+              data-testid="redaction-rescan"
+            >
+              {t('rescan')}
+            </Button>
+          </div>
+        </div>
+        <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="redaction-selection-status">
+          {selectionStatus}
+        </p>
       </div>
 
       {!isLoading && candidates.length === 0 && !activeError ? (
         <p className="py-4 text-center text-sm text-muted-foreground" data-testid="redaction-empty">
           {t('empty')}
         </p>
+      ) : null}
+
+      {!isLoading && candidates.length > 0 && visibleItems.length === 0 && !activeError ? (
+        <div className="flex flex-wrap items-center justify-center gap-2 py-4 text-sm text-muted-foreground" data-testid="redaction-filter-empty">
+          <span>{t('filterEmpty')}</span>
+          <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={resetFilters} data-testid="redaction-filter-reset">
+            {t('filterReset')}
+          </Button>
+        </div>
       ) : null}
 
       {grouped.length > 0 && (
@@ -616,7 +934,7 @@ export function RedactionReviewContent({
                       entry={entry}
                       checked={checked}
                       disabled={disabled}
-                      onToggleKey={onToggleKey}
+                      onToggleKey={handleToggleItem}
                     />
                   );
                 })}
@@ -630,7 +948,7 @@ export function RedactionReviewContent({
         <div className="space-y-2" data-testid="redaction-error">
           <ErrorText>{errorMessage(activeError)}</ErrorText>
           {showReload && (
-            <Button type="button" size="sm" variant="outline" loading={rescanPending} disabled={isSubmitting} onClick={onReload} data-testid="redaction-reload">
+            <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} loading={rescanPending} disabled={isSubmitting} onClick={onReload} data-testid="redaction-reload">
               {t('reloadPrompt')}
             </Button>
           )}
@@ -638,12 +956,13 @@ export function RedactionReviewContent({
       ) : null}
 
       <DialogFooter className="border-t border-border pt-3">
-        <Button type="button" variant="outline" disabled={isSubmitting} onClick={onCancel} data-testid="redaction-cancel">
+        <Button type="button" variant="outline" className={PHONE_TARGET} disabled={isSubmitting} onClick={onCancel} data-testid="redaction-cancel">
           {common('cancel')}
         </Button>
         <Button
           type="button"
           variant="destructive"
+          className={PHONE_TARGET}
           loading={isSubmitting}
           disabled={isSubmitting || selectedCount === 0}
           onClick={onConfirm}
@@ -681,7 +1000,9 @@ export function DraftRedactionDialog({
     selected: new Set(),
     tokens: new Map(),
   }));
+  const [filterResetEpoch, setFilterResetEpoch] = useState(0);
   const confirmedCloseRef = useRef(false);
+  const prevMeetingIdRef = useRef(meetingId);
 
   const candidates = candidatesQuery.data?.candidates ?? EMPTY_CANDIDATES;
   const candidateFingerprint = useMemo(
@@ -704,24 +1025,33 @@ export function DraftRedactionDialog({
     },
   });
 
-  // Initialize cleanly on open and sync user toggles purely when candidates refetch (React StrictMode-safe).
+  // Initialize cleanly on open or meeting switch, and sync user toggles purely when candidates refetch (React StrictMode-safe).
   const wasOpenRef = useRef(false);
   useEffect(() => {
+    const meetingChanged = prevMeetingIdRef.current !== meetingId;
+    if (meetingChanged) {
+      prevMeetingIdRef.current = meetingId;
+    }
     if (!open) {
       wasOpenRef.current = false;
+      if (meetingChanged) {
+        setFilterResetEpoch((n) => n + 1);
+        setSelection({ selected: new Set(), tokens: new Map() });
+      }
       return;
     }
     const justOpened = !wasOpenRef.current;
     wasOpenRef.current = true;
-    if (justOpened) {
+    if (justOpened || meetingChanged) {
       confirmedCloseRef.current = false;
       redactMutation.reset();
+      setFilterResetEpoch((n) => n + 1);
       setSelection(syncSelectedKeys(candidates, new Set(), new Map()));
       void candidatesQuery.refetch({ cancelRefetch: false });
       return;
     }
     setSelection((prev) => syncSelectedKeys(candidates, prev.selected, prev.tokens));
-  }, [open, candidateFingerprint, candidatesQuery.dataUpdatedAt]);
+  }, [open, meetingId, candidateFingerprint, candidatesQuery.dataUpdatedAt]);
 
   const handleToggleKey = useCallback((key: string, checked: boolean) => {
     setSelection((prev) => ({
@@ -740,6 +1070,20 @@ export function DraftRedactionDialog({
   const handleClearAll = useCallback(() => {
     setSelection((prev) => ({
       selected: new Set(),
+      tokens: prev.tokens,
+    }));
+  }, []);
+
+  const handleSelectKeys = useCallback((visibleKeys: readonly string[]) => {
+    setSelection((prev) => ({
+      selected: selectFilteredRedactionKeys(prev.selected, visibleKeys, REDACTION_SELECTIONS_MAX).selected,
+      tokens: prev.tokens,
+    }));
+  }, []);
+
+  const handleClearKeys = useCallback((visibleKeys: readonly string[]) => {
+    setSelection((prev) => ({
+      selected: clearFilteredRedactionKeys(prev.selected, visibleKeys).selected,
       tokens: prev.tokens,
     }));
   }, []);
@@ -773,6 +1117,7 @@ export function DraftRedactionDialog({
           <DialogDescription>{t('dialogDesc')}</DialogDescription>
         </DialogHeader>
         <RedactionReviewContent
+          key={`${meetingId}-${filterResetEpoch}`}
           data={candidatesQuery.data}
           isLoading={candidatesQuery.isPending}
           queryError={candidatesQuery.error}
@@ -781,6 +1126,8 @@ export function DraftRedactionDialog({
           onToggleKey={handleToggleKey}
           onSelectAll={handleSelectAll}
           onClearAll={handleClearAll}
+          onSelectKeys={handleSelectKeys}
+          onClearKeys={handleClearKeys}
           onRescan={handleRescan}
           onConfirm={() => {
             if (!redactMutation.isPending && selection.selected.size > 0) redactMutation.mutate();
