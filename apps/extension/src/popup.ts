@@ -2186,10 +2186,10 @@ async function meetingsView(
         ),
         h('p', { class: 'note note-compact' }, T.liveNotesHint),
       ),
-      readinessStrip,
       startHint,
       takeNoticeBanner(),
       startBtn,
+      readinessStrip,
       h('button', { class: 'btn-outline btn-block btn-sm', onclick: () => void turnOff() }, T.meetingsOff),
     ),
   );
