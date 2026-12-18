@@ -319,7 +319,7 @@ suite('HR Stage 37 S37-2 Ludy Messenger native HR channel and salary-free HR obj
       { kind: 'ludy_messenger', label: 'PDPL Guard Channel', messengerChannelId: msgChannel.id },
     );
 
-    // 1. Command-level rejection in hr.chat.enqueue
+    // 1. Command-level rejection in hr.chat.enqueue (payslip + employee PII)
     await expect(
       runtime.execute(
         'hr.chat.enqueue',
@@ -329,6 +329,20 @@ suite('HR Stage 37 S37-2 Ludy Messenger native HR channel and salary-free HR obj
           dedupeKey: `pdpl-block:${randomUUID()}`,
           deepLinkPath: '/hr/my',
           summaryMeta: { event: 'payslip_published', title: 'Ludy HR: New notice' },
+        },
+        { actor: asUser('owner'), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD', status: 422 });
+
+    await expect(
+      runtime.execute(
+        'hr.chat.enqueue',
+        {
+          channelId: saved.id,
+          kind: 'probation_milestone_reminder',
+          dedupeKey: `pdpl-emp-block:${randomUUID()}`,
+          deepLinkPath: '/hr/employees',
+          summaryMeta: { event: 'probation_milestone_reminder', employee_name: 'Nguyen Van A', title: 'Ludy HR: Probation' },
         },
         { actor: asUser('owner'), orgId },
       ),

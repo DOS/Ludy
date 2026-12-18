@@ -272,9 +272,8 @@ async function loadContractLifecycleQueue(
   const standingPersonalIds = new Set(
     standingChannels.filter((c) => c.kind === 'telegram' || c.kind === 'zalo_oa').map((c) => c.id),
   );
-  // Org admin fallback uses ludy_messenger, slack, or telegram (never zalo_oa).
+  // Org admin fallback strictly uses slack or telegram (never zalo_oa).
   const orgAdminChannel =
-    standingChannels.find((c) => c.kind === 'ludy_messenger') ??
     standingChannels.find((c) => c.kind === 'slack') ??
     standingChannels.find((c) => c.kind === 'telegram') ??
     null;

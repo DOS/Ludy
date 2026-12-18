@@ -110,6 +110,9 @@ export function isHrChatGroupPayloadSafe(input: {
   if (HR_CHAT_GROUP_FORBIDDEN_RE.test(input.kind)) return false;
   const metaCheck = validateHrChatSummaryMeta(input.summaryMeta);
   if (!metaCheck.ok) return false;
+  if ('employee_name' in metaCheck.value && metaCheck.value.employee_name !== null) {
+    return false;
+  }
   for (const val of Object.values(metaCheck.value)) {
     if (typeof val === 'string' && HR_CHAT_GROUP_FORBIDDEN_RE.test(val)) {
       return false;

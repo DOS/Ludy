@@ -1995,7 +1995,6 @@ export const offboardingClearanceRemind = defineCommand({
     let hrRecipientUserId: string | null = null;
     if (wantHr) {
       const orgChannel =
-        standingChannels.find((c) => c.kind === 'ludy_messenger') ??
         standingChannels.find((c) => c.kind === 'slack') ??
         standingChannels.find((c) => c.kind === 'telegram') ??
         null;

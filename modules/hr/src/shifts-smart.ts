@@ -451,8 +451,8 @@ export const shiftRosterPublish = defineCommand({
           .filter((c) => c.kind === 'telegram' || c.kind === 'zalo_oa')
           .map((c) => c.id);
         const slackChannel =
-          standingChannels.find((c) => c.kind === 'ludy_messenger') ??
           standingChannels.find((c) => c.kind === 'slack') ??
+          standingChannels.find((c) => c.kind === 'ludy_messenger') ??
           null;
 
         const candidateUserIds = [

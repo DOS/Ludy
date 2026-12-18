@@ -39,7 +39,9 @@ export function CreateChannelDialog({
   const nameId = useId();
   const descId = useId();
   const [name, setName] = useState('');
-  const [kind, setKind] = useState<'public' | 'private'>('public');
+  const privateOnly = objectType === 'hr_leave_request';
+  const [kind, setKind] = useState<'public' | 'private'>(privateOnly ? 'private' : 'public');
+  const effectiveKind: 'public' | 'private' = privateOnly ? 'private' : kind;
   const [description, setDescription] = useState('');
 
   const create = useMutation(
@@ -64,7 +66,7 @@ export function CreateChannelDialog({
     if (!trimmed || create.isPending) return;
     create.mutate({
       name: trimmed,
-      kind,
+      kind: effectiveKind,
       ...(description.trim() ? { description: description.trim() } : {}),
       ...(objectType && objectId ? { objectType, objectId } : {}),
       idempotencyKey:
@@ -100,23 +102,25 @@ export function CreateChannelDialog({
 
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium text-foreground">{t('kindLabel')}</legend>
-            <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md border border-border/70 px-3 py-2 text-sm hover:bg-muted/40 motion-reduce:transition-none md:min-h-9">
-              <input
-                type="radio"
-                name="channel-kind"
-                value="public"
-                checked={kind === 'public'}
-                onChange={() => setKind('public')}
-                className="size-4 accent-primary"
-              />
-              <span>{t('kindPublic')}</span>
-            </label>
+            {!privateOnly && (
+              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md border border-border/70 px-3 py-2 text-sm hover:bg-muted/40 motion-reduce:transition-none md:min-h-9">
+                <input
+                  type="radio"
+                  name="channel-kind"
+                  value="public"
+                  checked={effectiveKind === 'public'}
+                  onChange={() => setKind('public')}
+                  className="size-4 accent-primary"
+                />
+                <span>{t('kindPublic')}</span>
+              </label>
+            )}
             <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-md border border-border/70 px-3 py-2 text-sm hover:bg-muted/40 motion-reduce:transition-none md:min-h-9">
               <input
                 type="radio"
                 name="channel-kind"
                 value="private"
-                checked={kind === 'private'}
+                checked={effectiveKind === 'private'}
                 onChange={() => setKind('private')}
                 className="size-4 accent-primary"
               />
