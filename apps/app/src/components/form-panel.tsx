@@ -117,7 +117,7 @@ export function FormPanel({
   };
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     // A field that already took the key (the new-step box adds its step on Enter) has had its say: saving too would read a form the add has not reached yet.
-    if (event.defaultPrevented || !isSaveShortcut({ key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, isComposing: event.nativeEvent.isComposing })) return;
+    if (event.defaultPrevented || !isSaveShortcut({ key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, isComposing: (event.nativeEvent as any)?.isComposing ?? false })) return;
     event.preventDefault();
     // Not while the discard question is up (the keys then answer that question), and not while a save is on its way.
     if (!busy && !asking) event.currentTarget.requestSubmit();
