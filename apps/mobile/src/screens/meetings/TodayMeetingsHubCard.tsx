@@ -4,7 +4,8 @@
 // truncation notices, and disabled-calendar prompt (issue #9769, Refs #4889).
 
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { externalBrowser } from '../../platform/browser.ts';
 import { t } from '../../runtime.ts';
 import {
   Badge,
@@ -102,7 +103,7 @@ function TodayBriefFactsPanel(props: {
             {t('meetings.detail.brief.items')}
           </Text>
           {brief.items.map((actionItem) => {
-            const due = actionItem.taskDue ?? actionItem.whenParsed;
+            const due = actionItem.due ?? actionItem.whenDate;
             const dueSuffix = due
               ? ` (${t('meetings.detail.brief.dueOn', { date: formatIsoDayForLocale(due, locale) })})`
               : '';
@@ -227,7 +228,10 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
       return;
     }
     try {
-      await Linking.openURL(safeUrl);
+      const ok = await externalBrowser.openWeb(safeUrl, new URL(safeUrl).origin);
+      if (!ok && mountedRef.current) {
+        setJoinFeedback(t('meetings.today.joinError'));
+      }
     } catch {
       if (mountedRef.current) {
         setJoinFeedback(t('meetings.today.joinError'));
@@ -293,7 +297,7 @@ export function TodayMeetingsHubCard(props: TodayMeetingsHubCardProps) {
             const recordedMeetingId = event.meetingId;
             const isPendingUpload =
               !recordedMeetingId && Boolean(pendingAgendaIds?.has(event.id.toLowerCase()));
-            const showRecordCta = role !== 'viewer' && !recordedMeetingId && !isPendingUpload;
+            const showRecordCta = !recordedMeetingId && !isPendingUpload;
             const briefLines = !brief.empty ? buildMeetingBriefLines(brief) : [];
             const hasBrief = !brief.empty && briefLines.length > 0;
             const briefExpanded = hasBrief && expandedBriefIds.has(event.id);
