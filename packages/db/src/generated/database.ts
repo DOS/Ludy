@@ -50,6 +50,7 @@ export interface LudyCrmSchema {
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
   'ludy_crm.deal_setting': CrmDealSettingTable;
+  'ludy_crm.deal_stage_history': CrmDealStageHistoryTable;
   'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
   'ludy_crm.enrichment_connector': CrmEnrichmentConnectorTable;
   'ludy_crm.enrichment_external_proposal': CrmEnrichmentExternalProposalTable;
@@ -1175,6 +1176,17 @@ export interface CrmDealSettingTable {
   quiet_customer_days: Generated<number>;
 }
 
+/** ludy_crm.deal_stage_history */
+export interface CrmDealStageHistoryTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  deal_id: ColumnType<string, string, NotGranted>;
+  from_stage_id: ColumnType<string | null, string | null, NotGranted>;
+  to_stage_id: ColumnType<string, string, NotGranted>;
+  changed_by: ColumnType<string, string, NotGranted>;
+  changed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_crm.deal */
 export interface CrmDealTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1211,11 +1223,11 @@ export interface CrmDyActionBundleTable {
   party_id: ColumnType<string, string, NotGranted>;
   conversation_id: string | null;
   source_kind: ColumnType<string, string, NotGranted>;
-  source_id: ColumnType<string, string, NotGranted>;
+  source_id: string;
   source_occurred_at: ColumnType<Date, Date | string, NotGranted>;
-  source_version: ColumnType<string | null, string | null, NotGranted>;
-  context_message_ids: ColumnType<string[], string[] | undefined, NotGranted>;
-  idempotency_key: ColumnType<string | null, string | null, NotGranted>;
+  source_version: string | null;
+  context_message_ids: Generated<string[]>;
+  idempotency_key: string | null;
   origin: ColumnType<string, string, NotGranted>;
   coworker: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;

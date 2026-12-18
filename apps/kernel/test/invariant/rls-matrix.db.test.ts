@@ -168,8 +168,7 @@ const PENDING_TABLES = new Set<string>([
   // #9314 Step 0 (#9697) -> Step 1: ludy_crm.rep_style_profile graduated to active RLS checks.
   // #9751 Step 0 (#9754) -> Step 1: ludy_crm.pre_meeting_brief graduated to active RLS checks.
   // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
-  // #9188 (step 0): append-only CRM deal stage transition history (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant). Lands before its migration.
-  'ludy_crm.deal_stage_history',
+  // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -794,7 +793,7 @@ const leScopeOrOrgPredicate = (c: string) =>
 // listed here that exists, that no runtime role holds UPDATE or DELETE on it (a table or a column grant), that an update or delete of its own rows is refused by privilege, and that
 // listing it is not stale. Add a table here when its migration makes it append-only; sorted, one table per line.
 const APPEND_ONLY = new Set<string>([
-  // #9188 (step 0): append-only CRM deal stage transition history (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES before its migration.
+  // #9188: append-only CRM deal stage transition history (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.deal_stage_history',
   // The delivery of a sales order line and its reversal (Q4b, #2697, ADR-0050 point 4): a wrong mark is reversed by a reversing row, never changed or deleted.
   'ludy_crm.sales_order_delivery',
@@ -2303,7 +2302,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-stale-deals.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
-  // #9188 (step 0): append-only CRM deal stage transition history (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES before its migration.
+  // #9188: append-only CRM deal stage transition history (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.deal_stage_history': {
     make: (o) => {
       const stage = randomUUID();

@@ -268,6 +268,7 @@ export const EXPORT_TABLES = {
   'crm.company_dossier': { from: 'ludy_crm.company_dossier', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
+  'crm.deal_stage_history': { from: 'ludy_crm.deal_stage_history', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },
   'crm.deal_setting': { from: 'ludy_crm.deal_setting', omit: [] },
   'crm.dy_action_bundle': {

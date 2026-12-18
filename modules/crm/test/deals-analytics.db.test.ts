@@ -22,8 +22,10 @@ suite('crm.deal.analytics on PostgreSQL (#9084)', () => {
   let adminUrl = '';
   let adminPool: PoolHandle;
   let appPool: PoolHandle;
+  let workerPool: PoolHandle;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string) => ({
     type: 'user' as const,
@@ -77,9 +79,19 @@ suite('crm.deal.analytics on PostgreSQL (#9084)', () => {
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
     });
+    const worker = new URL(adminUrl);
+    worker.username = 'ludy_worker';
+    worker.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: worker.toString(), max: 2 });
+    const workerDb = createDb(workerPool);
+    workerRt = new Runtime(workerDb, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
+    });
   });
 
   afterAll(async () => {
+    await workerPool?.end();
     await appPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
@@ -174,5 +186,87 @@ suite('crm.deal.analytics on PostgreSQL (#9084)', () => {
     expect(serializedCategories).not.toContain('Anh Minh');
     expect(serializedCategories).not.toContain('SECRET_PII');
     expect(serializedCategories).not.toContain('Secret Deal Title');
+  });
+
+  it('tracks deal_stage_history on create/move/create_from_lead and counts lost deals at furthest open stage reached (#9188)', async () => {
+    const o = await org();
+    const stages = await exec<PipelineStage[]>(o, 'crm.pipeline.setup', {});
+    const openStages = stages.filter((s) => s.kind === 'open');
+    const s1 = openStages[0]!;
+    const s2 = openStages[1]!;
+    const s3 = openStages[2]!;
+    const s4 = openStages[3]!;
+    const sLost = stages.find((s) => s.kind === 'lost')!;
+    const party = await exec<{ partyId: string }>(o, 'kernel.party.create', { kind: 'organization', name: 'Cong Ty Lich Su' });
+
+    // Deal 1: s1 -> s3 -> s2 (moved back) -> sLost. Furthest open stage reached is s3!
+    const d1 = await exec<Deal>(o, 'crm.deal.create', {
+      partyId: party.partyId,
+      title: 'Lost After Quotation',
+      amount: '4000000',
+      expectedClose: null,
+      stageId: s1.id,
+    });
+    const d1AtS3 = await exec<Deal>(o, 'crm.deal.move', { dealId: d1.id, version: d1.version, stageId: s3.id });
+    const d1AtS2 = await exec<Deal>(o, 'crm.deal.move', { dealId: d1.id, version: d1AtS3.version, stageId: s2.id });
+    await exec<Deal>(o, 'crm.deal.move', {
+      dealId: d1.id,
+      version: d1AtS2.version,
+      stageId: sLost.id,
+      lostReason: 'Khách tạm hoãn',
+    });
+
+    // Deal 2: created via crm.deal.create_from_lead (system actor) -> stays open at s1.
+    const connId = randomUUID();
+    const identId = randomUUID();
+    const convId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'facebook_page', $3, 'Lead Page', $4)`,
+      [o.orgId, connId, `fb-hist-${o.orgId.slice(0, 8)}`, o.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'facebook_page', 'lead-user-1', 'Lead User', $3)`,
+      [o.orgId, identId, party.partyId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status)
+       VALUES ($1, $2, $3, 'lead', 'lead-th-1', $4, $5, 'new')`,
+      [o.orgId, convId, connId, identId, party.partyId],
+    );
+    const leadDeal = await workerRt.execute<{ dealId: string; created: boolean }>(
+      'crm.deal.create_from_lead',
+      { conversationId: convId, partyId: party.partyId, formName: 'Lead Form A' },
+      { actor: { type: 'system', component: 'test.lead' }, orgId: o.orgId },
+    );
+    expect(leadDeal.created).toBe(true);
+
+    const histRows = await adminPool.query<{ deal_id: string; from_stage_id: string | null; to_stage_id: string }>(
+      `SELECT deal_id, from_stage_id, to_stage_id
+         FROM ludy_crm.deal_stage_history
+        WHERE org_id = $1
+        ORDER BY changed_at ASC, id ASC`,
+      [o.orgId],
+    );
+    expect(histRows.rows.filter((r) => r.deal_id === d1.id)).toEqual([
+      { deal_id: d1.id, from_stage_id: null, to_stage_id: s1.id },
+      { deal_id: d1.id, from_stage_id: s1.id, to_stage_id: s3.id },
+      { deal_id: d1.id, from_stage_id: s3.id, to_stage_id: s2.id },
+      { deal_id: d1.id, from_stage_id: s2.id, to_stage_id: sLost.id },
+    ]);
+    expect(histRows.rows.filter((r) => r.deal_id === leadDeal.dealId)).toEqual([
+      { deal_id: leadDeal.dealId, from_stage_id: null, to_stage_id: s1.id },
+    ]);
+
+    const analytics = await rt.query<DealAnalytics>('crm.deal.analytics', { days: 90 }, { actor: asUser(o.owner), orgId: o.orgId });
+    const byId = new Map(analytics.funnel.map((f) => [f.stageId, f]));
+    expect(byId.get(s1.id)?.reachedCount).toBe(2);
+    expect(byId.get(s2.id)?.reachedCount).toBe(1);
+    expect(byId.get(s2.id)?.reachedAmount).toBe('4000000');
+    expect(byId.get(s3.id)?.reachedCount).toBe(1);
+    expect(byId.get(s3.id)?.reachedAmount).toBe('4000000');
+    expect(byId.get(s4.id)?.reachedCount).toBe(0);
+    expect(byId.get(sLost.id)?.currentCount).toBe(1);
   });
 });

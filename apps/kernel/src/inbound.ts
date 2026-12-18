@@ -14,6 +14,7 @@ import {
   CONVERSATION_BODY_MAX,
   EMAIL_REFS_MAX,
   EMAIL_SUBJECT_MAX,
+  hasAutoReplyHeaders,
   isMailAddress,
   MAX_EMAIL_ARCHIVES,
   MAX_UPLOAD_BYTES,
@@ -387,6 +388,15 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
     mediaKind: item.mediaKind,
     ...(item.fileName ? { fileName: item.fileName } : {}),
   }));
+  const autoReplyHeaders = (email.autoReplyHeaders ?? [])
+    .slice(0, 12)
+    .map((h) => ({
+      key: h.key,
+      // oxlint-disable-next-line no-control-regex
+      value: h.value.replace(/[\u0000\r\n\t]+/g, ' ').trim().slice(0, 120),
+    }))
+    .filter((h) => h.value !== '');
+  const isAutoReply = hasAutoReplyHeaders(autoReplyHeaders);
   return {
     images: files.images,
     event: {
@@ -400,6 +410,8 @@ export function conversationEventOf(email: ExtractedEmail, rawSha256: string, do
       ...(subject ? { subject } : {}),
       ...(refs.length > 0 ? { refs } : {}),
       verified: senderVerified(email.authResults ?? [], authservId, sender.slice(sender.lastIndexOf('@') + 1)),
+      ...(autoReplyHeaders.length > 0 ? { autoReplyHeaders } : {}),
+      ...(isAutoReply ? { isAutoReply: true } : {}),
       ...(files.images.length > 0
         ? {
             mailImages: files.images.length,

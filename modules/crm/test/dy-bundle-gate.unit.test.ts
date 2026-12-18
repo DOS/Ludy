@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
   DY_BUNDLE_DEBOUNCE_MINUTES,
   DY_BUNDLE_TTL_DAYS,
+  hasAutoReplyHeaders,
+  zConversationEvent,
   zDyBundleApproveInput,
   zDyBundleItems,
   zMcpProposeBundleInput,
@@ -117,6 +119,37 @@ describe('crm dy-bundle deterministic gate (#9313)', () => {
         sourceId: id,
         sourceSnapshotToken: snapToken,
         idempotencyKey: 'agent-run-1',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates and evaluates auto-reply headers on zConversationEvent (#9691)', () => {
+    expect(hasAutoReplyHeaders([{ key: 'Auto-Submitted', value: 'auto-replied' }])).toBe(true);
+    expect(hasAutoReplyHeaders([{ key: 'Auto-Submitted', value: 'no' }])).toBe(false);
+    expect(hasAutoReplyHeaders([{ key: 'Precedence', value: 'bulk (mailer)' }])).toBe(true);
+    expect(hasAutoReplyHeaders([{ key: 'X-Auto-Response-Suppress', value: 'OOF, DR' }])).toBe(true);
+    expect(hasAutoReplyHeaders([{ key: 'X-Auto-Response-Suppress', value: 'None' }])).toBe(false);
+
+    const baseEvent = {
+      kind: 'email',
+      threadId: '<m1@khach.test>',
+      messageId: '<m1@khach.test>',
+      direction: 'in',
+      contact: { id: 'lan@khach.test', name: 'Lan' },
+      text: 'Out of office until Monday',
+      at: '2026-12-18T10:00:00.000Z',
+    };
+    expect(
+      zConversationEvent.safeParse({
+        ...baseEvent,
+        isAutoReply: true,
+        autoReplyHeaders: [{ key: 'X-Auto-Response-Suppress', value: 'OOF, DR' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      zConversationEvent.safeParse({
+        ...baseEvent,
+        autoReplyHeaders: [{ key: 'X-Random-Header', value: 'foo' }],
       }).success,
     ).toBe(false);
   });

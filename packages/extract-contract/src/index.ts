@@ -315,6 +315,17 @@ export const zExtractedEmail = z.strictObject({
   // The Authentication-Results headers of the mail, topmost first, as written (RFC 8601): the receiving server's verdict on SPF, DKIM and DMARC. The
   // sandbox only copies them; the worker believes the topmost one written by its own server (INBOUND_AUTHSERV_ID) and no other.
   authResults: z.array(z.string().max(EXTRACT_LIMITS.maxAuthResultChars)).max(EXTRACT_LIMITS.maxAuthResults).optional(),
+  // Bounded auto-reply / suppression headers (#9691) forwarded to conversation intake so Dy bundle staging
+  // suppresses auto-replies (Auto-Submitted, Precedence, X-Auto-Response-Suppress) without dropping valid Inbox mail.
+  autoReplyHeaders: z
+    .array(
+      z.strictObject({
+        key: z.enum(['auto-submitted', 'precedence', 'x-auto-response-suppress']),
+        value: z.string().min(1).max(120),
+      }),
+    )
+    .max(12)
+    .optional(),
 });
 export type ExtractedEmail = z.infer<typeof zExtractedEmail>;
 
