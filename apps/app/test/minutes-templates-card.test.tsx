@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { sectionsToText, type MinutesTemplateCopy, type MinutesTemplateView } from '@ludy/kernel-contract';
+import { TEMPLATES_ACTIVE_MAX, sectionsToText, type MinutesTemplateCopy, type MinutesTemplateView } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -90,6 +90,54 @@ describe('the settings card', () => {
   it('has the same words in both languages', () => {
     expect(Object.keys(viMessages.minutesTemplates).sort()).toEqual(Object.keys(en.minutesTemplates).sort());
     expect(Object.keys(viMessages.meetings.templates).sort()).toEqual(Object.keys(en.meetings.templates).sort());
+  });
+
+  it('shows active capacity bar, All-default status chips, Duplicate on active and archived rows, search at >= 4 templates, and hides Duplicate at active cap (#9838)', () => {
+    const html = render(<MinutesTemplatesCard />);
+    expect(html).toContain('data-testid="minutes-templates-capacity-badge"');
+    expect(html).toContain('2 / 50 active');
+    expect(html).toContain('data-testid="minutes-templates-capacity-bar"');
+    expect(html).toContain('data-testid="minutes-templates-filter-all"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('All (3)');
+    expect(html).toContain('Active (2)');
+    expect(html).toContain('Archived (1)');
+    expect(html).not.toContain('data-testid="minutes-templates-search"');
+    expect(html.split('data-testid="minutes-templates-duplicate"').length - 1).toBe(3);
+    expect(html).toContain('max-md:min-h-11');
+
+    // At 4+ templates, diacritic-folded search input appears.
+    const qc = client.current;
+    qc.setQueryData(['meetings', 'template', 'list'], {
+      templates: [
+        ...templates,
+        view('00000000-0000-7000-8000-000000000004', 'Họp kỹ thuật', ['Hạ tầng']),
+      ],
+    });
+    const withSearch = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')}>
+          <MinutesTemplatesCard />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(withSearch).toContain('data-testid="minutes-templates-search"');
+
+    // At active cap, Duplicate buttons are hidden on all rows.
+    qc.setQueryData(['meetings', 'template', 'list'], {
+      templates: Array.from({ length: TEMPLATES_ACTIVE_MAX }, (_, i) =>
+        view(`00000000-0000-7000-8000-${String(i + 1).padStart(12, '0')}`, `Template ${i + 1}`, ['Mục 1']),
+      ),
+    });
+    const atCap = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')}>
+          <MinutesTemplatesCard />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(atCap).not.toContain('data-testid="minutes-templates-duplicate"');
+    expect(atCap).toContain(`${TEMPLATES_ACTIVE_MAX} / ${TEMPLATES_ACTIVE_MAX} active`);
   });
 });
 

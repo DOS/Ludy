@@ -12,12 +12,14 @@ import {
   type MorningContentMode,
   type MorningState,
 } from '@ludy/kernel-contract';
+import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { MORNING_NOTICE_PRESETS } from '../lib/meeting-settings-workbench.ts';
 import { toast } from '../lib/toast.ts';
 
 // "07:30" and 450 are the same time of day.
@@ -75,10 +77,11 @@ export function MorningNoticeSetting({ muted = false }: { muted?: boolean }) {
   const mailOn = getConfig().mailEnabled;
   // The time is saved when the field is left (a browser fires a change for each part of a time while it is typed).
   const [draft, setDraft] = useState<string | null>(null);
+  const skipBlurCommit = useRef(false);
   const commit = () => {
     const next = draft === null ? null : timeToMinute(draft);
     setDraft(null);
-    if (next !== null && next !== minute) set.mutate({ enabled: true, minute: next, content, vyLines });
+    if (!busy && next !== null && next !== minute) set.mutate({ enabled: true, minute: next, content, vyLines });
   };
 
   const selectContent = (nextMode: MorningContentMode) => {
@@ -132,10 +135,48 @@ export function MorningNoticeSetting({ muted = false }: { muted?: boolean }) {
           value={draft ?? minuteToTime(minute)}
           disabled={!enabled || setting.isPending}
           onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
+          onBlur={() => {
+            if (skipBlurCommit.current) {
+              skipBlurCommit.current = false;
+              return;
+            }
+            commit();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commit();
+            }
+          }}
           data-testid="morning-notice-time"
         />
       </label>
+      {enabled && (
+        <div role="group" aria-label={t('presetsLabel')} className="flex flex-wrap items-center gap-1.5" data-testid="morning-notice-presets">
+          {MORNING_NOTICE_PRESETS.map((preset) => (
+            <Button
+              key={preset}
+              type="button"
+              size="sm"
+              variant={minute === preset ? 'secondary' : 'outline'}
+              aria-pressed={minute === preset}
+              disabled={busy}
+              className="max-md:min-h-11 max-md:min-w-11"
+              data-testid={`morning-notice-preset-${preset}`}
+              onPointerDown={() => {
+                if (document.activeElement?.getAttribute('data-testid') === 'morning-notice-time') skipBlurCommit.current = true;
+              }}
+              onClick={() => {
+                skipBlurCommit.current = false;
+                setDraft(null);
+                if (!busy && preset !== minute) set.mutate({ enabled: true, minute: preset, content, vyLines });
+              }}
+            >
+              {minuteToTime(preset)}
+            </Button>
+          ))}
+        </div>
+      )}
       {enabled && <p id="morning-notice-zone" className="text-xs text-subtle-foreground">{t('zone', { zone: state?.timeZone ?? browserZone() })}</p>}
       {enabled && (
         <>

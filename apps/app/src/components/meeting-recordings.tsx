@@ -6,7 +6,18 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { MEETING_SUMMARY_TEMPLATES, importConsentMethodsFor, importConsentNoticeVersionFor, meetingPlatformNeedsPick, type ImportConsentMethod, type MeetingLanguage, type MeetingPlatformRecordingView, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
+import {
+  MEETING_SUMMARY_TEMPLATES,
+  importConsentMethodsFor,
+  importConsentNoticeVersionFor,
+  meetingPlatformNeedsPick,
+  type BuiltInSummaryTemplate,
+  type ImportConsentMethod,
+  type MeetingLanguage,
+  type MeetingPlatformProvider,
+  type MeetingPlatformRecordingView,
+  type MeetingVisibility,
+} from '@ludy/kernel-contract';
 import { importNoticeFor, noticeLanguageFor } from '@ludy/meeting-recorder';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -19,7 +30,24 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { pickDriveFile } from '../lib/google-picker.ts';
-import { canRetry, canSubmitImport, errorKey, importBlock, isTranscriptImport, lengthParts, matchedSuggestion, pairTaken, pollMs } from '../lib/meeting-platform.ts';
+import {
+  RECORDINGS_SEARCH_THRESHOLD,
+  RECORDING_BUCKETS,
+  canRetry,
+  canSubmitImport,
+  errorKey,
+  filterPlatformRecordings,
+  importBlock,
+  isTranscriptImport,
+  lengthParts,
+  matchedSuggestion,
+  pairTaken,
+  pollMs,
+  recordingBucketCounts,
+  recordingProviders,
+  type RecordingBucket,
+  type RecordingBucketFilter,
+} from '../lib/meeting-platform.ts';
 import { formatBytes } from '../lib/offboarding.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -95,19 +123,19 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
     <form onSubmit={submit} className="space-y-4" data-testid="meeting-import-form">
       <div className="space-y-1">
         <Label htmlFor="import-title">{t('titleLabel')}</Label>
-        <Input id="import-title" value={title} maxLength={200} required onChange={(e) => setTitle(e.target.value)} />
+        <Input id="import-title" className="max-md:min-h-11" value={title} maxLength={200} required onChange={(e) => setTitle(e.target.value)} />
       </div>
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-1">
           <Label htmlFor="import-lang">{tm('form.language')}</Label>
-          <NativeSelect id="import-lang" value={language} onChange={(e) => setLanguage(e.target.value as MeetingLanguage)}>
+          <NativeSelect id="import-lang" className="max-md:min-h-11" value={language} onChange={(e) => setLanguage(e.target.value as MeetingLanguage)}>
             <NativeSelectOption value="vi">{tm('form.langVi')}</NativeSelectOption>
             <NativeSelectOption value="en">{tm('form.langEn')}</NativeSelectOption>
           </NativeSelect>
         </div>
         <div className="space-y-1">
           <Label htmlFor="import-vis">{tm('form.visibility')}</Label>
-          <NativeSelect id="import-vis" value={visibility} onChange={(e) => setVisibility(e.target.value as MeetingVisibility)}>
+          <NativeSelect id="import-vis" className="max-md:min-h-11" value={visibility} onChange={(e) => setVisibility(e.target.value as MeetingVisibility)}>
             <NativeSelectOption value="attendees">{tm('form.visibilityAttendees')}</NativeSelectOption>
             <NativeSelectOption value="org">{tm('form.visibilityOrg')}</NativeSelectOption>
           </NativeSelect>
@@ -115,7 +143,7 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
       </div>
       <div className="space-y-1">
         <Label htmlFor="import-template">{tm('templates.label')}</Label>
-        <NativeSelect id="import-template" value={template} onChange={(e) => setTemplate(e.target.value as BuiltInSummaryTemplate)}>
+        <NativeSelect id="import-template" className="max-md:min-h-11" value={template} onChange={(e) => setTemplate(e.target.value as BuiltInSummaryTemplate)}>
           {MEETING_SUMMARY_TEMPLATES.map((code) => (
             <NativeSelectOption key={code} value={code}>
               {tm(`templates.names.${code}`)}
@@ -142,7 +170,7 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
           </Label>
           <NativeSelect
             id="import-consent-method"
-            className="w-full"
+            className="w-full max-md:min-h-11"
             value={consentMethod}
             onChange={(e) => {
               setConsentMethod(e.target.value as ImportConsentMethod);
@@ -176,10 +204,10 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
       </div>
       {start.error && <ErrorText>{refused ? t('strict') : errorMessage(start.error)}</ErrorText>}
       <DialogFooter>
-        <Button type="button" variant="outline" disabled={start.isPending} onClick={onCancel}>
+        <Button type="button" variant="outline" className="max-md:min-h-11 max-md:min-w-11" disabled={start.isPending} onClick={onCancel}>
           {t('cancel')}
         </Button>
-        <Button type="submit" disabled={!can} loading={start.isPending} data-testid="meeting-import-submit">
+        <Button type="submit" className="max-md:min-h-11 max-md:min-w-11" disabled={!can} loading={start.isPending} data-testid="meeting-import-submit">
           {t('submit')}
         </Button>
       </DialogFooter>
@@ -320,7 +348,7 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
               ) : canImport ? (
                 <>
                   {needsPick && pickButton(t('pickAgain'))}
-                  <Button type="button" size="sm" aria-label={t('importOf', { title: labelTitle })} data-testid="meeting-recording-import" onClick={() => onImport(row)}>
+                  <Button type="button" size="sm" className="max-md:min-h-11 max-md:min-w-11" aria-label={t('importOf', { title: labelTitle })} data-testid="meeting-recording-import" onClick={() => onImport(row)}>
                     {t('import')}
                   </Button>
                 </>
@@ -369,7 +397,7 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
               )}
               {canImport && needsPick && (row.errorCode === 'pick_missing' || row.errorCode === 'pick_mismatch') && pickButton(t('pickAgain'))}
               {canImport && !taken && canRetry(row) && !(needsPick && (row.errorCode === 'pick_missing' || row.errorCode === 'pick_mismatch')) && (
-                <Button type="button" size="sm" variant="outline" aria-label={t('importOf', { title: labelTitle })} data-testid="meeting-recording-retry" onClick={() => onImport(row)}>
+                <Button type="button" size="sm" variant="outline" className="max-md:min-h-11 max-md:min-w-11" aria-label={t('importOf', { title: labelTitle })} data-testid="meeting-recording-retry" onClick={() => onImport(row)}>
                   {t('retry')}
                 </Button>
               )}
@@ -400,8 +428,30 @@ function RecordingRow({ row, slug, canImport, taken, onImport }: { row: MeetingP
   );
 }
 
+function focusLater(...ids: string[]): void {
+  requestAnimationFrame(() => {
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el) {
+        el.focus();
+        return;
+      }
+    }
+  });
+}
+
+function bucketChipLabel(t: ReturnType<typeof useTranslations<'meetings.platform.recordings'>>, bucket: RecordingBucket, count: number): string {
+  const args = { count: String(count) };
+  if (bucket === 'ready') return t('bucketReady', args);
+  if (bucket === 'in_progress') return t('bucketInProgress', args);
+  if (bucket === 'imported') return t('bucketImported', args);
+  if (bucket === 'failed') return t('bucketFailed', args);
+  return t('bucketBlocked', args);
+}
+
 export function PlatformRecordings({ slug }: { slug: string }) {
   const t = useTranslations('meetings.platform.recordings');
+  const tp = useTranslations('meetings.platform');
   const on = meetingsInstalled();
   const recordings = useMeetingPlatformRecordings(on);
   const connections = useQuery({ ...orpc.meetingPlatform.connections.queryOptions(), enabled: on });
@@ -409,17 +459,59 @@ export function PlatformRecordings({ slug }: { slug: string }) {
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: on });
   const canImport = org.data !== undefined && org.data.role !== 'viewer';
   const [target, setTarget] = useState<MeetingPlatformRecordingView | null>(null);
+  const [bucketFilter, setBucketFilter] = useState<RecordingBucketFilter>('all');
+  const [providerFilter, setProviderFilter] = useState<MeetingPlatformProvider | 'all'>('all');
+  const [query, setQuery] = useState('');
+  const manualRefresh = useMutation({
+    mutationFn: () => orpc.meetingPlatform.refresh.call({}),
+    onSuccess: async () => {
+      toast(t('refreshed'), 'success');
+      await refreshRecordings();
+    },
+  });
   if (!on) return null;
   const rows = recordings.data ?? [];
   const hasConnection = (connections.data?.length ?? 0) > 0;
+  const hasActiveConnection = connections.data?.some((c) => c.status === 'active') ?? false;
   // Nothing connected and nothing listed: the card stays out of the way.
   if (!hasConnection && rows.length === 0 && !recordings.error) return null;
+  const counts = recordingBucketCounts(rows);
+  const providers = recordingProviders(rows);
+  const shownProviders: MeetingPlatformProvider[] =
+    providerFilter !== 'all' && !providers.includes(providerFilter) ? [...providers, providerFilter] : providers;
+  const showProviders = shownProviders.length >= 2 || providerFilter !== 'all';
+  const hasQuery = query.trim() !== '';
+  const showSearch = rows.length >= RECORDINGS_SEARCH_THRESHOLD || hasQuery;
+  const filteredRows = filterPlatformRecordings(rows, { bucket: bucketFilter, provider: providerFilter, query });
+  const resetFilters = () => {
+    setBucketFilter('all');
+    setProviderFilter('all');
+    setQuery('');
+    focusLater('meeting-recordings-search', 'meeting-recordings-filter-all');
+  };
   return (
     <section className="space-y-2" aria-labelledby="meeting-recordings-title" data-testid="meeting-recordings">
-      <h2 id="meeting-recordings-title" className="text-sm font-semibold">
-        {t('title')}
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="meeting-recordings-title" className="text-sm font-semibold">
+          {t('title')}
+        </h2>
+        {hasActiveConnection && canImport && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11 max-md:min-w-11"
+            loading={manualRefresh.isPending}
+            disabled={manualRefresh.isPending}
+            data-testid="meeting-recordings-refresh"
+            onClick={() => manualRefresh.mutate()}
+          >
+            {t('refresh')}
+          </Button>
+        )}
+      </div>
       <p className="text-xs text-muted-foreground">{t('hint')}</p>
+      {manualRefresh.error && <ErrorText>{errorMessage(manualRefresh.error)}</ErrorText>}
       {recordings.isPending && !recordings.error && (
         <div data-testid="meeting-recordings-loading" aria-label={t('loading')}>
           <RowsSkeleton rows={2} />
@@ -432,11 +524,124 @@ export function PlatformRecordings({ slug }: { slug: string }) {
         </p>
       )}
       {rows.length > 0 && (
-        <ul className="divide-y rounded-lg border border-border bg-card">
-          {rows.map((row) => (
-            <RecordingRow key={row.id} row={row} slug={slug} canImport={canImport} taken={pairTaken(rows, row)} onImport={setTarget} />
-          ))}
-        </ul>
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('filterStatusLabel')} data-testid="meeting-recordings-filters">
+            <Button
+              id="meeting-recordings-filter-all"
+              type="button"
+              size="sm"
+              variant={bucketFilter === 'all' ? 'secondary' : 'outline'}
+              aria-pressed={bucketFilter === 'all'}
+              className="max-md:min-h-11 max-md:min-w-11"
+              data-testid="meeting-recordings-filter-all"
+              onClick={() => setBucketFilter('all')}
+            >
+              {t('filterAll', { count: String(rows.length) })}
+            </Button>
+            {RECORDING_BUCKETS.filter((bucket) => counts[bucket] > 0 || bucketFilter === bucket).map((bucket) => (
+              <Button
+                key={bucket}
+                type="button"
+                size="sm"
+                variant={bucketFilter === bucket ? 'secondary' : 'outline'}
+                aria-pressed={bucketFilter === bucket}
+                className="max-md:min-h-11 max-md:min-w-11"
+                data-testid={`meeting-recordings-filter-${bucket}`}
+                onClick={() => setBucketFilter(bucket)}
+              >
+                {bucketChipLabel(t, bucket, counts[bucket])}
+              </Button>
+            ))}
+          </div>
+          {(showProviders || showSearch) && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {showProviders && (
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('filterProviderLabel')} data-testid="meeting-recordings-provider-filters">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={providerFilter === 'all' ? 'secondary' : 'outline'}
+                    aria-pressed={providerFilter === 'all'}
+                    className="max-md:min-h-11 max-md:min-w-11"
+                    data-testid="meeting-recordings-provider-all"
+                    onClick={() => setProviderFilter('all')}
+                  >
+                    {t('filterAllProviders')}
+                  </Button>
+                  {shownProviders.map((provider) => (
+                    <Button
+                      key={provider}
+                      type="button"
+                      size="sm"
+                      variant={providerFilter === provider ? 'secondary' : 'outline'}
+                      aria-pressed={providerFilter === provider}
+                      className="max-md:min-h-11 max-md:min-w-11"
+                      data-testid={`meeting-recordings-provider-${provider}`}
+                      onClick={() => setProviderFilter(provider)}
+                    >
+                      {tp(`provider.${provider}`)}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {showSearch && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="meeting-recordings-search" className="sr-only">
+                    {t('searchLabel')}
+                  </label>
+                  <Input
+                    id="meeting-recordings-search"
+                    type="search"
+                    className="w-56 max-w-full max-md:min-h-11"
+                    placeholder={t('searchPlaceholder')}
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    data-testid="meeting-recordings-search"
+                  />
+                  {hasQuery && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="max-md:min-h-11 max-md:min-w-11"
+                      data-testid="meeting-recordings-search-clear"
+                      onClick={() => {
+                        setQuery('');
+                        focusLater('meeting-recordings-search', 'meeting-recordings-filter-all');
+                      }}
+                    >
+                      {t('clearSearch')}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {filteredRows.length === 0 ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground"
+              data-testid="meeting-recordings-filter-empty"
+            >
+              <span>{t('filterEmpty')}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="max-md:min-h-11 max-md:min-w-11"
+                data-testid="meeting-recordings-filter-reset"
+                onClick={resetFilters}
+              >
+                {t('filterReset')}
+              </Button>
+            </div>
+          ) : (
+            <ul className="divide-y rounded-lg border border-border bg-card">
+              {filteredRows.map((row) => (
+                <RecordingRow key={row.id} row={row} slug={slug} canImport={canImport} taken={pairTaken(rows, row)} onImport={setTarget} />
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       <ImportDialog recording={target} onClose={() => setTarget(null)} />
     </section>
