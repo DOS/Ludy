@@ -50,18 +50,27 @@ function apply(): void {
     return;
   }
   applying = true;
-  const css = document.createElement("style");
+  if (typeof document !== "undefined") {
+    const css = document.createElement("style");
   css.textContent = "*,*::before,*::after{transition:none!important;}";
   document.head.appendChild(css);
+  }
   try {
     root.classList?.toggle?.('dark', dark);
     if (root.style) root.style.colorScheme = nextScheme;
     if (meta) meta.content = nextMetaContent;
     activeObserver?.takeRecords?.();
-    void window.getComputedStyle(root).opacity;
+    if (typeof window !== "undefined") void window.getComputedStyle(root).opacity;
   } finally {
     applying = false;
-    document.head.removeChild(css);
+    if (typeof document !== "undefined") {
+      const styleTags = document.head.querySelectorAll("style");
+      styleTags.forEach((s) => {
+        if (s.textContent === "*,*::before,*::after{transition:none!important;}") {
+          document.head.removeChild(s);
+        }
+      });
+    }
   }
 }
 
