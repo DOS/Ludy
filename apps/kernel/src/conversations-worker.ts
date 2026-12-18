@@ -39,7 +39,7 @@ import { AiBudgetExhaustedError, withAiScope, type AiMeter, type ConversationWri
 import type { AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits, UsageReserveResult } from '@ludy/kernel';
 import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
-import { fetchConversationImage, fetchConversationMedia, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
+import { fetchConversationAttachmentMedia, fetchConversationAttachmentUrl, mediaHostsOf, type FetchConversationImageOptions } from './conversation-media.ts';
 import { opsAlert } from './ops-alert.ts';
 
 const SYSTEM = { type: 'system' as const, component: 'conversations' };
@@ -1389,14 +1389,19 @@ export async function runConversationAttachment(deps: AttachmentDeps, job: Conve
   if (!source) return 'none';
   // Fail closed without deleting or mutating the pending attachment owned by source.connectionId when a job carries a different connectionId (#3152).
   if (source.connectionId !== job.connectionId) return 'ATTACHMENT_CONNECTION_MISMATCH';
-  const failed = async (retry: boolean, code: string): Promise<string> => {
-    await deps.runtime.execute('kernel.conversation.attachment_record', { outcome: 'failed', attachmentId: job.attachmentId, retry, code }, options);
-    return retry ? 'retry' : 'dropped';
+  const failed = async (retry: boolean, code: string, keepRefusal = false): Promise<string> => {
+    await deps.runtime.execute(
+      'kernel.conversation.attachment_record',
+      { outcome: 'failed', attachmentId: job.attachmentId, retry, code, ...(keepRefusal ? { keepRefusal: true } : {}) },
+      options,
+    );
+    return retry ? 'retry' : keepRefusal ? 'failed' : 'dropped';
   };
   const hosts = mediaHostsOf(source.provider, deps.hosts, deps.providerHosts);
-  let got: Awaited<ReturnType<typeof fetchConversationImage>>;
+  const mediaKind = source.mediaKind ?? 'image';
+  let got: Awaited<ReturnType<typeof fetchConversationAttachmentUrl>>;
   if (source.sourceUrl !== null) {
-    got = await fetchConversationImage(source.sourceUrl, { hosts, ...(deps.egress ? { egress: deps.egress } : {}) });
+    got = await fetchConversationAttachmentUrl(source.sourceUrl, { hosts, mediaKind, ...(deps.egress ? { egress: deps.egress } : {}) });
   } else if (source.mediaRef !== null) {
     // The reference is turned into bytes by the adapter with the connection's sealed token, opened here and nowhere else; nothing of it is logged or put in a job.
     const adapter = deps.adapter?.(source.provider);
@@ -1410,23 +1415,40 @@ export async function runConversationAttachment(deps: AttachmentDeps, job: Conve
     if (opened.kind === 'refused') return failed(false, opened.code);
     // Defence in depth (#3152): refuse if the opened connection's provider disagrees with the attachment's provider before egress.
     if (opened.provider !== source.provider) return failed(false, 'ATTACHMENT_PROVIDER_MISMATCH');
-    got = await fetchConversationMedia(adapter, { externalAccountId: opened.externalAccountId, secret: opened.secret, mediaRef: source.mediaRef, hosts, ...(deps.egress ? { egress: deps.egress } : {}) });
+    got = await fetchConversationAttachmentMedia(adapter, {
+      externalAccountId: opened.externalAccountId,
+      secret: opened.secret,
+      mediaRef: source.mediaRef,
+      hosts,
+      mediaKind,
+      ...(deps.egress ? { egress: deps.egress } : {}),
+    });
   } else {
     return 'none';
   }
-  if (got.kind === 'failed') return failed(got.retry, got.code);
+  if (got.kind === 'failed') return failed(got.retry, got.code, got.keepRefusal === true);
   const sha256 = sha256Hex(got.bytes);
   let generation: string;
   try {
     generation = await putFile(deps.store, source.storageKey, got.bytes, got.contentType, sha256);
   } catch (error) {
     // The key was reserved for these bytes alone, so other bytes under it mean the same key was written twice with different answers (a
-    // retry of a job that already ran): the image is dropped and its blob deleted with the row. Anything else is the store failing.
+    // retry of a job that already ran): the attachment is dropped and its blob deleted with the row. Anything else is the store failing.
     return failed(!(error instanceof BlobConflictError), error instanceof BlobConflictError ? 'STORE_CONFLICT' : 'STORE_ERROR');
   }
   const done = await deps.runtime.execute<{ recorded: boolean }>(
     'kernel.conversation.attachment_record',
-    { outcome: 'stored', attachmentId: job.attachmentId, sha256, sizeBytes: got.bytes.byteLength, contentType: got.contentType, generation, width: got.width, height: got.height },
+    {
+      outcome: 'stored',
+      attachmentId: job.attachmentId,
+      mediaKind: got.mediaKind,
+      sha256,
+      sizeBytes: got.bytes.byteLength,
+      contentType: got.contentType,
+      generation,
+      width: got.width,
+      height: got.height,
+    },
     options,
   );
   // A row that went while the bytes were being fetched (the customer was erased) recorded nothing; its blob is queued by its deletion.

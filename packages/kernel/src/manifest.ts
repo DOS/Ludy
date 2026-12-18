@@ -43,11 +43,11 @@ export const kernelManifest = defineModule({
       context_key: columns(['id', 'created_at'], { k_ipad: 'sensitive', k_opad: 'sensitive' }),
       context_token_key: columns(['slot', 'installed_at'], { k_ipad: 'sensitive', k_opad: 'sensitive' }),
       conversation: columns(['org_id', 'id', 'channel_connection_id', 'kind', 'parent_conversation_id', 'identity_id', 'party_id', 'party_linked_by', 'sender_unverified', 'status', 'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'opened_at', 'resolved_at', 'resolved_by', 'intent', 'intent_set_by', 'intent_set_at', 'referral_ad_id', 'away_reply_last_day', 'lead_form_name', 'lead_ad_name', 'lead_form_id', 'marketplace_order_no', 'created_at', 'updated_at'], { external_thread_id: 'pii', external_post_id: 'pii', subject: 'pii' }),
-      // A customer's image of a message (#2357): its platform address, or the reference its adapter turns into bytes with the connection's token (#3131), is personal
-      // data (cleared when the bytes are stored), the rest is metadata.
+      // A customer's media attachment of a message (#2357, #9833): its platform address, provider media ref (#3131), and
+      // sender-provided file name are personal data; the rest is metadata.
       conversation_attachment: columns(
-        ['org_id', 'id', 'message_id', 'channel_connection_id', 'kind', 'state', 'storage_key', 'generation', 'sha256', 'content_type', 'size_bytes', 'width', 'height', 'requested_at', 'fetch_attempts', 'created_at', 'stored_at'],
-        { source_url: 'pii', source_ref: 'pii' },
+        ['org_id', 'id', 'message_id', 'channel_connection_id', 'kind', 'media_kind', 'state', 'storage_key', 'generation', 'sha256', 'content_type', 'size_bytes', 'width', 'height', 'duration_seconds', 'failure_code', 'failed_at', 'requested_at', 'fetch_attempts', 'created_at', 'stored_at'],
+        { source_url: 'pii', source_ref: 'pii', file_name: 'pii' },
       ),
       // The "you are replying" marker (CV3, #2306): who is typing and until when; ids and times only.
       conversation_composing: columns(['org_id', 'id', 'conversation_id', 'channel_connection_id', 'kind', 'user_id', 'expires_at', 'updated_at']),

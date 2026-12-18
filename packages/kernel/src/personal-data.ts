@@ -360,6 +360,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason:
       'The Message-IDs a mail answers (#2439), kept only to join a reply to its thread: opaque ids made by mail programs, not addresses or text. They go with the message when the contact is erased, the retention purge runs or the org is offboarded',
   },
+  'ludy_kernel.conversation_attachment.file_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason:
+      'Customer-supplied attachment filename in Hộp thư (#9833), which may name a person; deleted (with its stored blob queued for removal) via ludy_kernel.personal_data_erase_conversation_attachments on linked-person erasure or free-text match',
+  },
   'ludy_kernel.inbound_drop.address_id': { kind: 'other', handling: 'not_personal', reason: 'The id of an inbound address row' },
   // The org itself.
   'ludy_kernel.tenant.tax_code': { kind: 'tax_code', handling: 'keep_org', reason: "The business's own tax code" },
@@ -3727,7 +3733,9 @@ async function findPersonalData(
             ? sql`pg_catalog.to_jsonb(t) - 'search' - 'url_hash'`
             : schema === 'ludy_email' && table === 'subscription'
               ? sql`pg_catalog.to_jsonb(t) - 'search' - 'operator_note'`
-              : sql`pg_catalog.to_jsonb(t) - 'search'`;
+              : schema === 'ludy_kernel' && table === 'conversation_attachment'
+                ? sql`pg_catalog.to_jsonb(t) - 'source_url' - 'source_ref' - 'storage_key'`
+                : sql`pg_catalog.to_jsonb(t) - 'search'`;
     const isUnsealedExpr =
       schema === 'ludy_sign' && table === 'signer'
         ? sql<boolean>`EXISTS (
@@ -4143,6 +4151,37 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  const seenConvAttachmentIds = new Set(matches.filter((m) => m.column.startsWith('ludy_kernel.conversation_attachment.') && m.rowId !== null).map((m) => m.rowId!));
+  const convAttachmentEntry = PERSONAL_DATA_COLUMNS['ludy_kernel.conversation_attachment.file_name'];
+  const linkedConvAttachments = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT DISTINCT ON (a.created_at, a.id)
+           a.id,
+           pg_catalog.to_jsonb(a) - 'source_url' - 'source_ref' - 'storage_key' AS row
+      FROM ludy_kernel.conversation_attachment a
+      JOIN ludy_kernel.conversation_message m ON m.org_id = a.org_id AND m.id = a.message_id
+      JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+      LEFT JOIN ludy_kernel.conversation_identity ci ON ci.org_id = c.org_id AND ci.id = c.identity_id
+      LEFT JOIN ludy_kernel.conversation_identity mi ON mi.org_id = m.org_id AND mi.id = m.author_identity_id
+      JOIN ludy_kernel.party p
+        ON p.org_id = a.org_id
+       AND p.kind = 'person'
+       AND (p.id = c.party_id OR p.id = ci.party_id OR p.id = mi.party_id)
+     WHERE a.org_id = ${orgId}::uuid
+       AND ${partySignalFilter}
+     ORDER BY a.created_at DESC, a.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedConvAttachments.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedConvAttachments.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenConvAttachmentIds.has(r.id)) continue;
+    seenConvAttachmentIds.add(r.id);
+    matches.push({
+      column: 'ludy_kernel.conversation_attachment.file_name',
+      handling: convAttachmentEntry.handling,
+      reason: 'A conversation attachment linked to a person the value matches: deleted (and its blob queued for removal) with the person, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   const seenBriefIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.pre_meeting_brief.') && m.rowId !== null).map((m) => m.rowId!));
   const briefEntry = PERSONAL_DATA_COLUMNS['ludy_crm.pre_meeting_brief.summary'];
   const erasedBriefPointsJsonFind = JSON.stringify([ERASED_TEXT_MARK]);
@@ -4392,6 +4431,7 @@ export const REDACTED_MARK = '[đã xóa]';
 const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_kernel.party.job_title',
   'ludy_kernel.party.website',
+  'ludy_kernel.conversation_attachment.file_name',
   'ludy_kernel.activity.summary',
   'ludy_kernel.task.title',
   'ludy_kernel.task.description',
@@ -5286,6 +5326,11 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.company_dossier.deck_claims', erasedLinkedDossiers.filter((r) => r.deck_claims).length);
       add('ludy_crm.company_dossier.public_verified', erasedLinkedDossiers.filter((r) => r.public_verified).length);
       add('ludy_crm.company_dossier.unverified_and_questions', erasedLinkedDossiers.filter((r) => r.unverified_and_questions).length);
+
+      // Conversation attachments linked to an erased person party (#9833): deleted via owner-only definer, queuing blobs in conversation_blob_doomed.
+      const { rows: erasedLinkedConvAttachments } = await sql<{ rows: number }>`
+        SELECT ludy_kernel.personal_data_erase_conversation_attachments(${linkedPartyIds}::uuid[], NULL, NULL) AS rows`.execute(ctx.trx);
+      add('ludy_kernel.conversation_attachment.file_name', Number(erasedLinkedConvAttachments[0]?.rows ?? 0));
 
       // Wake-driven Dy pre-meeting brief drafts for erased person parties (#9751): scrub text/facts and dismiss pending rows cleanly.
       const erasedBriefPointsJson = JSON.stringify([ERASED_TEXT_MARK]);
@@ -7931,6 +7976,11 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.company_dossier.deck_claims', crmDossiers.filter((r) => r.deck_claims).length);
       add('ludy_crm.company_dossier.public_verified', crmDossiers.filter((r) => r.public_verified).length);
       add('ludy_crm.company_dossier.unverified_and_questions', crmDossiers.filter((r) => r.unverified_and_questions).length);
+
+      // Conversation attachments whose filename mentions the personal-data probe (#9833): deleted via owner-only definer inside !shortNumber.
+      const { rows: erasedMatchingConvAttachments } = await sql<{ rows: number }>`
+        SELECT ludy_kernel.personal_data_erase_conversation_attachments(NULL::uuid[], ${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
+      add('ludy_kernel.conversation_attachment.file_name', Number(erasedMatchingConvAttachments[0]?.rows ?? 0));
 
       // Wake-driven Dy pre-meeting brief drafts quoting the probe in summary, points, or facts (#9751): redact inside !shortNumber.
       const briefSummaryMatch = freeTextMatch(probe, sql.ref('pb.summary'));

@@ -69,8 +69,12 @@ test('a customer’s emailed photo shows in the Hộp thư thread and a PDF show
   await expect(thread.getByText('Ảnh hàng bị hỏng đây ạ.')).toBeVisible();
   await expect(thread.getByTestId('conversation-image')).toHaveCount(1, { timeout: 30_000 });
   await expect(thread.getByTestId('conversation-image')).toBeVisible();
-  // The PDF is a line with its name, type and size; its bytes were never kept.
-  await expect(thread.getByText(/hoa-don\.pdf \(PDF, \d+ KB\)/)).toBeVisible();
+  // The PDF is stored as a downloadable attachment chip (never rendered inline in an iframe/embed; #9833).
+  const pdfCard = thread.getByTestId('conversation-file-chip');
+  await expect(pdfCard).toHaveCount(1, { timeout: 30_000 });
+  await expect(pdfCard).toContainText('hoa-don.pdf');
+  await expect(pdfCard.getByTestId('conversation-attachment-download')).toBeVisible();
+  await expect(thread.locator('iframe, embed, object')).toHaveCount(0);
   await expect(thread.getByText('hong.png')).toHaveCount(0);
   // No orphaned EmailAddressCard below the 3-pane inbox; forwarding address lives in Inbox Settings (#7071).
   await expect(page.getByTestId('email-address-card')).toHaveCount(0);
