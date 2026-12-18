@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { MESSAGES } from '../src/i18n.ts';
 import {
   createHeldRecordingStore,
   recordingBelongsTo,
@@ -7,6 +10,16 @@ import {
   type ActiveRecordingSessionMeta,
   type HeldRecording,
 } from '../src/screens/meetings/active-recording.ts';
+import {
+  acquireQueueItemLock,
+  formatHeldRecordingMetaLine,
+  MIN_RETRY_ALL_FAILED_COUNT,
+  releaseQueueItemLock,
+  resolveOpenableUploadedMeetingId,
+  selectRetryableFailedIds,
+  shouldShowRetryAllFailed,
+  type QueueItemBusyAction,
+} from '../src/screens/meetings/recording-model.ts';
 import { SERVER } from './helpers.ts';
 
 const META: ActiveRecordingSessionMeta = {
@@ -69,5 +82,163 @@ describe('whose recording it is, and what becomes of one the queue refused', () 
     }
     expect(routeRefusedRecording('queue_full', true)).toBe('delete');
     expect(routeRefusedRecording('invalid_scope', true)).toBe('delete');
+  });
+});
+
+describe('cross-org held metadata privacy and multi-item queue recovery helpers (#9900)', () => {
+  it('hides held recording title when it belongs to another org or user and shows size only', () => {
+    expect(
+      formatHeldRecordingMetaLine({
+        belongsToActiveScope: false,
+        title: 'Thỏa thuận M&A bí mật',
+        sizeLabel: '2.4 MB',
+      }),
+    ).toBe('2.4 MB');
+
+    expect(
+      formatHeldRecordingMetaLine({
+        belongsToActiveScope: true,
+        title: 'Họp giao ban',
+        sizeLabel: '2.4 MB',
+      }),
+    ).toBe('Họp giao ban · 2.4 MB');
+
+    expect(
+      formatHeldRecordingMetaLine({
+        belongsToActiveScope: true,
+        title: '   ',
+        sizeLabel: '512 KB',
+      }),
+    ).toBe('512 KB');
+  });
+
+  it('selects only retryable failed queue items and shows batch Retry all failed only at >= 2 items', () => {
+    const items = [
+      { id: 'q-1', status: 'queued' as const, retryable: true },
+      { id: 'u-1', status: 'uploading' as const, retryable: true },
+      { id: 'd-1', status: 'uploaded' as const, retryable: false },
+      { id: 'f-perm', status: 'failed' as const, retryable: false },
+      { id: 'f-1', status: 'failed' as const, retryable: true },
+    ];
+
+    expect(MIN_RETRY_ALL_FAILED_COUNT).toBe(2);
+    expect(selectRetryableFailedIds(items)).toEqual(['f-1']);
+    expect(shouldShowRetryAllFailed(items)).toBe(false);
+
+    const twoRetryable = [...items, { id: 'f-2', status: 'failed' as const, retryable: true }];
+    expect(selectRetryableFailedIds(twoRetryable)).toEqual(['f-1', 'f-2']);
+    expect(shouldShowRetryAllFailed(twoRetryable)).toBe(true);
+  });
+
+  it('resolves openable uploaded meeting IDs strictly for uploaded rows with valid UUIDs', () => {
+    const validId = '00000000-0000-4000-8000-000000000901';
+    expect(
+      resolveOpenableUploadedMeetingId({ status: 'uploaded', serverMeetingId: validId.toUpperCase() }),
+    ).toBe(validId);
+    expect(resolveOpenableUploadedMeetingId({ status: 'uploaded', serverMeetingId: null })).toBeNull();
+    expect(resolveOpenableUploadedMeetingId({ status: 'uploaded', serverMeetingId: 'not-a-uuid' })).toBeNull();
+    expect(resolveOpenableUploadedMeetingId({ status: 'failed', serverMeetingId: validId })).toBeNull();
+    expect(resolveOpenableUploadedMeetingId({ status: 'queued', serverMeetingId: validId })).toBeNull();
+    expect(resolveOpenableUploadedMeetingId({ status: 'uploading', serverMeetingId: validId })).toBeNull();
+  });
+
+  it('enforces deterministic per-item queue busy locks without mutating prior state', () => {
+    const empty: Record<string, QueueItemBusyAction> = {};
+    expect(acquireQueueItemLock(empty, '', 'retry')).toEqual({ acquired: false, next: {} });
+
+    const first = acquireQueueItemLock(empty, 'rec-1', 'retry');
+    expect(first.acquired).toBe(true);
+    expect(first.next).toEqual({ 'rec-1': 'retry' });
+    expect(empty).toEqual({});
+
+    // Duplicate retry or concurrent discard on the same item is rejected.
+    const dupRetry = acquireQueueItemLock(first.next, 'rec-1', 'retry');
+    expect(dupRetry.acquired).toBe(false);
+    const dupDiscard = acquireQueueItemLock(first.next, 'rec-1', 'discard');
+    expect(dupDiscard.acquired).toBe(false);
+
+    // Another item can still acquire its own independent lock.
+    const second = acquireQueueItemLock(first.next, 'rec-2', 'discard');
+    expect(second.acquired).toBe(true);
+    expect(second.next).toEqual({ 'rec-1': 'retry', 'rec-2': 'discard' });
+
+    const afterRelease = releaseQueueItemLock(second.next, 'rec-1');
+    expect(afterRelease).toEqual({ 'rec-2': 'discard' });
+    expect(second.next).toEqual({ 'rec-1': 'retry', 'rec-2': 'discard' });
+
+    // Releasing an unlocked item is a safe no-op.
+    expect(releaseQueueItemLock(afterRelease, 'missing')).toEqual({ 'rec-2': 'discard' });
+  });
+
+  it('wires RecordMeetingScreen privacy/race/recovery guards, MeetingsListScreen onOpenMeeting, and VI/EN i18n parity (#9900)', () => {
+    const mobileRoot = join(import.meta.dirname, '..');
+    const recordSrc = readFileSync(join(mobileRoot, 'src/screens/meetings/RecordMeetingScreen.tsx'), 'utf8');
+    const listSrc = readFileSync(join(mobileRoot, 'src/screens/meetings/MeetingsListScreen.tsx'), 'utf8');
+    const modelSrc = readFileSync(join(mobileRoot, 'src/screens/meetings/recording-model.ts'), 'utf8');
+    const uploaderSrc = readFileSync(join(mobileRoot, 'src/screens/meetings/recording-uploader.ts'), 'utf8');
+
+    // Cross-org held title never rendered directly; consent & confirmation state resets on scope switch.
+    expect(recordSrc).not.toContain('heldRecording.meta.title');
+    expect(recordSrc).toContain('formatHeldRecordingMetaLine');
+    expect(recordSrc).toContain('setConsentConfirmed(false)');
+    expect(recordSrc).toContain('setConsentMethod(null)');
+    expect(recordSrc).toContain('setConfirmingDiscard(false)');
+    expect(recordSrc).toContain('setConfirmingQueueDiscardId(null)');
+
+    // Concurrency hardening: StrictMode-safe mountedRef, pre-await startLockRef, abortStartedRecording, handleSaveHeld epoch guard, handlePauseResume catch.
+    expect(recordSrc).toContain('mountedRef.current = true');
+    expect(recordSrc).toContain('startLockRef.current = true');
+    expect(recordSrc).toContain('abortStartedRecording');
+    expect(recordSrc).toContain('meetingRecordingQueueStore.epoch()');
+    expect(recordSrc).toContain('meetings.record.error.pauseResumeFailed');
+
+    // Safe queue recovery: 2-step discard confirmation, per-item locks, Retry all failed, Open meeting.
+    expect(recordSrc).toContain('confirmingQueueDiscardId');
+    expect(recordSrc).toContain('meetings.record.queueDiscardConfirm');
+    expect(recordSrc).toContain('meetings.record.confirmDiscardButton');
+    expect(recordSrc).toContain('meetings.record.cancelDiscardButton');
+    expect(recordSrc).toContain('acquireQueueItemLock');
+    expect(recordSrc).toContain('releaseQueueItemLock');
+    expect(recordSrc).toContain('shouldShowRetryAllFailed');
+    expect(recordSrc).toContain('ctrl.retryAllFailed');
+    expect(recordSrc).toContain('resolveOpenableUploadedMeetingId');
+    expect(recordSrc).toContain('meetings.record.openMeetingButton');
+    expect(listSrc).toContain('onOpenMeeting={(meetingId) =>');
+
+    // Mobile guardrails: zero kernel-contract imports/mentions, zero em/en dashes, zero dispose/liveRegion, zero coworker chat UI.
+    const forbiddenContract = ['@ludy', 'kernel-contract'].join('/');
+    for (const src of [recordSrc, listSrc, modelSrc, uploaderSrc]) {
+      expect(src).not.toContain(forbiddenContract);
+      expect(src).not.toContain('\u2014');
+      expect(src).not.toMatch(/Hỏi\s+(?:Ly|Uy|Dy|My|Ty)\b/u);
+    }
+    expect(recordSrc).not.toContain('recorder.dispose()');
+    expect(recordSrc).not.toContain('accessibilityLiveRegion');
+
+    // VI/EN parity for new i18n keys.
+    const newKeys = [
+      'meetings.record.retryAllFailed',
+      'meetings.record.retryAllFailedA11y',
+      'meetings.record.queueDiscardConfirm',
+      'meetings.record.confirmDiscardButton',
+      'meetings.record.confirmDiscardItemA11y',
+      'meetings.record.cancelDiscardButton',
+      'meetings.record.cancelDiscardItemA11y',
+      'meetings.record.openMeetingButton',
+      'meetings.record.openMeetingA11y',
+      'meetings.record.error.pauseResumeFailed',
+    ] as const;
+
+    for (const locale of ['vi', 'en'] as const) {
+      for (const key of newKeys) {
+        const value = MESSAGES[locale][key];
+        expect(value, `${locale}.${key}`).toBeTypeOf('string');
+        expect(value.trim().length, `${locale}.${key}`).toBeGreaterThan(0);
+        expect(value.length, `${locale}.${key}`).toBeLessThanOrEqual(140);
+        expect(value, `${locale}.${key}`).not.toMatch(/[\u2014\u2013]/);
+        expect(value.toLowerCase(), `${locale}.${key}`).not.toContain('assistant');
+        expect(value.toLowerCase(), `${locale}.${key}`).not.toContain('trợ lý');
+      }
+    }
   });
 });
