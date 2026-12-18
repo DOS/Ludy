@@ -730,7 +730,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           }
           const nextHealth: CaptureAudioHealth = {
             app: source === 'microphone' ? 'off' : snap.loopbackActivity,
-            mic: micMissing ? 'missing' : snap.micActivity,
+            mic: source === 'system-audio' ? 'off' : micMissing ? 'missing' : snap.micActivity,
           };
           if (
             !lastEmittedHealth ||

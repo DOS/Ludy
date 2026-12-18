@@ -413,6 +413,13 @@ describe('pill-ui DOM and styles', () => {
       mic: { visible: true, state: 'silent', text: 'Micro: Im lặng' },
       containerAriaLabel: 'Trạng thái âm thanh: Micro: Im lặng',
     });
+    expect(formatPillAudioHealth({ app: 'active', mic: 'off' }, false)).toMatchObject({
+      visible: true,
+      app: { visible: true, state: 'active', text: 'Ứng dụng: Đang thu' },
+      mic: { visible: false, state: 'off', text: '' },
+      containerAriaLabel: 'Trạng thái âm thanh: Ứng dụng: Đang thu',
+    });
+    expect(formatPillAudioHealth({ app: 'off', mic: 'off' }, false).visible).toBe(false);
     expect(formatPillAudioHealth({ app: 'active', mic: 'missing' }, true)).toMatchObject({
       visible: true,
       app: { visible: true, state: 'paused', text: 'Ứng dụng: Tạm dừng' },
@@ -522,6 +529,13 @@ describe('pill-ui DOM and styles', () => {
       expect(appBadge.classList.contains('hidden')).toBe(true);
       expect(micBadge.classList.contains('hidden')).toBe(false);
       expect(micBadge.textContent).toBe('Micro: Đang thu');
+
+      // System-audio-only hides mic badge so pill never claims microphone is recording when off.
+      pushUpdate({ meetingId: 'm-health', title: 'Họp giao ban', elapsedMs: 13_000, warning: null, audioHealth: { app: 'active', mic: 'off' } });
+      expect(appBadge.classList.contains('hidden')).toBe(false);
+      expect(appBadge.textContent).toBe('Ứng dụng: Đang thu');
+      expect(micBadge.classList.contains('hidden')).toBe(true);
+      expect(micBadge.textContent).toBe('');
 
       // Paused preserves permanent micMissing while showing app as Tạm dừng.
       pushUpdate({

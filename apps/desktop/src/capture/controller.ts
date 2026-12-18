@@ -780,6 +780,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
                 healthChanged = true;
               }
             } else {
+              if (active.source === 'system-audio') return;
               active.silentMic = true;
               if (!active.micMissing && active.audioHealth.mic !== 'silent') {
                 active.audioHealth = { ...active.audioHealth, mic: 'silent' };
@@ -800,6 +801,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
               }
               if (!wasSilent && !healthChanged) return;
             } else {
+              if (active.source === 'system-audio') return;
               const wasSilent = active.silentMic;
               active.silentMic = false;
               if (!active.micMissing && active.audioHealth.mic === 'silent') {
@@ -818,19 +820,23 @@ export function createCaptureController(deps: CaptureControllerDeps) {
             if (active.paused) return;
             const nextHealth: CaptureAudioHealth = {
               app: active.source === 'microphone' ? 'off' : health.app === 'silent' ? 'silent' : 'active',
-              mic: active.micMissing
-                ? 'missing'
-                : health.mic === 'missing'
-                  ? 'missing'
-                  : health.mic === 'silent'
-                    ? 'silent'
-                    : 'active',
+              mic:
+                active.source === 'system-audio'
+                  ? 'off'
+                  : active.micMissing
+                    ? 'missing'
+                    : health.mic === 'missing'
+                      ? 'missing'
+                      : health.mic === 'silent'
+                        ? 'silent'
+                        : 'active',
             };
             if (nextHealth.app === active.audioHealth.app && nextHealth.mic === active.audioHealth.mic) return;
             active.audioHealth = nextHealth;
             deps.ui.updatePill(pillView(active, elapsedMsOf(active)));
           },
           onMicMissing() {
+            if (draft.source === 'system-audio') return;
             if (!active) {
               initialCaptureState.micMissing = true;
               return;
@@ -875,13 +881,16 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       const recoveryWarning = !metaSaved && deps.recordingStore.keepsOnDisk(recordingId) ? RECOVERY_WARNING_TEXT : null;
       const resolvedAudioHealth: CaptureAudioHealth = {
         app: draft.source === 'microphone' ? 'off' : initialCaptureState.audioHealth?.app === 'silent' ? 'silent' : 'active',
-        mic: initialCaptureState.micMissing
-          ? 'missing'
-          : initialCaptureState.audioHealth?.mic === 'missing'
-            ? 'missing'
-            : initialCaptureState.audioHealth?.mic === 'silent'
-              ? 'silent'
-              : 'active',
+        mic:
+          draft.source === 'system-audio'
+            ? 'off'
+            : initialCaptureState.micMissing
+              ? 'missing'
+              : initialCaptureState.audioHealth?.mic === 'missing'
+                ? 'missing'
+                : initialCaptureState.audioHealth?.mic === 'silent'
+                  ? 'silent'
+                  : 'active',
       };
       const initialComputedWarning = computeActiveWarning({
         silentLoopback: false,
@@ -1100,7 +1109,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     run.silentMic = false;
     run.audioHealth = {
       app: run.source === 'microphone' ? 'off' : 'active',
-      mic: run.micMissing ? 'missing' : 'active',
+      mic: run.source === 'system-audio' ? 'off' : run.micMissing ? 'missing' : 'active',
     };
     const nextWarning = computeActiveWarning(run);
     run.warning = nextWarning.warning;

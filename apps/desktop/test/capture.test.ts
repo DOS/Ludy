@@ -411,6 +411,21 @@ describe('desktop-capture probe, lifecycle, DEVICE_INVALIDATED, timeout cleanup,
     expect(micOnlyHealth).toEqual([{ app: 'off', mic: 'active' }]);
     await mod.stop();
 
+    // System-audio-only mode reports mic: 'off' and never emits silent-mic or claims mic is recording.
+    const sysOnlyHealth: CaptureAudioHealth[] = [];
+    const sysOnlyAlerts: string[] = [];
+    await mod.start('system-audio', '', {
+      allowSystemFallback: true,
+      onSilentAlert: (k) => sysOnlyAlerts.push(k),
+      onAudioHealth: (h) => sysOnlyHealth.push(h),
+    });
+    for (let i = 0; i < 7; i += 1) {
+      tracker.emitLevels(0.05, 0);
+    }
+    expect(sysOnlyAlerts).toEqual([]);
+    expect(sysOnlyHealth).toEqual([{ app: 'active', mic: 'off' }]);
+    await mod.stop();
+
     // Permanent micMissing keeps mic: 'missing' and suppresses spurious silent-mic alerts.
     const missingHealth: CaptureAudioHealth[] = [];
     const missingAlerts: string[] = [];

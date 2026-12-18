@@ -14,7 +14,7 @@ export interface CapturePiece {
 
 export interface CaptureAudioHealth {
   app: 'active' | 'silent' | 'off';
-  mic: 'active' | 'silent' | 'missing';
+  mic: 'active' | 'silent' | 'missing' | 'off';
 }
 
 export interface CaptureStartOptions {

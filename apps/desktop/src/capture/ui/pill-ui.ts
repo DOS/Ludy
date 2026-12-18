@@ -3,7 +3,7 @@
 
 export interface PillAudioHealth {
   app: 'active' | 'silent' | 'off';
-  mic: 'active' | 'silent' | 'missing';
+  mic: 'active' | 'silent' | 'missing' | 'off';
 }
 
 export interface PillViewPayload {
@@ -100,14 +100,14 @@ export function formatPillAudioHealth(
 ): {
   visible: boolean;
   app: { visible: boolean; state: 'active' | 'silent' | 'paused' | 'off'; text: string; ariaLabel: string };
-  mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused'; text: string; ariaLabel: string };
+  mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused' | 'off'; text: string; ariaLabel: string };
   containerAriaLabel: string;
 } {
   if (!health) {
     return {
       visible: false,
       app: { visible: false, state: 'off', text: '', ariaLabel: '' },
-      mic: { visible: false, state: 'active', text: '', ariaLabel: '' },
+      mic: { visible: false, state: 'off', text: '', ariaLabel: '' },
       containerAriaLabel: 'Trạng thái âm thanh trực tiếp',
     };
   }
@@ -123,8 +123,10 @@ export function formatPillAudioHealth(
     app = { visible: true, state: 'active', text: 'Ứng dụng: Đang thu', ariaLabel: 'Âm thanh ứng dụng: Đang thu' };
   }
 
-  let mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused'; text: string; ariaLabel: string };
-  if (health.mic === 'missing') {
+  let mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused' | 'off'; text: string; ariaLabel: string };
+  if (health.mic === 'off') {
+    mic = { visible: false, state: 'off', text: '', ariaLabel: '' };
+  } else if (health.mic === 'missing') {
     mic = {
       visible: true,
       state: 'missing',
@@ -139,12 +141,13 @@ export function formatPillAudioHealth(
     mic = { visible: true, state: 'active', text: 'Micro: Đang thu', ariaLabel: 'Micro: Đang thu' };
   }
 
-  const summaryParts = [...(app.visible ? [app.text] : []), mic.text];
+  const summaryParts = [...(app.visible ? [app.text] : []), ...(mic.visible ? [mic.text] : [])];
+  const visible = app.visible || mic.visible;
   return {
-    visible: true,
+    visible,
     app,
     mic,
-    containerAriaLabel: `Trạng thái âm thanh: ${summaryParts.join(', ')}`,
+    containerAriaLabel: visible ? `Trạng thái âm thanh: ${summaryParts.join(', ')}` : 'Trạng thái âm thanh trực tiếp',
   };
 }
 
