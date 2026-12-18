@@ -91,6 +91,14 @@ import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { MinutesTranslationCard } from './MinutesTranslationCard.tsx';
 import { NextMeetingCard } from './NextMeetingCard.tsx';
 import { OverdueReminderCard } from './OverdueReminderCard.tsx';
+import {
+  planAutoFollowScroll,
+  resetFocusedSegmentYForJump,
+  resetSegmentYMapForJump,
+  resolveManualSeekScrollTarget,
+  scopeAudioSnapshotForMeeting,
+  type AutoFollowScrollPlan,
+} from './playback-sync.ts';
 import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
@@ -832,7 +840,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const copiedQuoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeAudioPort = props.audioPlayerPort ?? deviceAudioPlayer;
-  const audioSnapshot = useSyncExternalStore(activeAudioPort.subscribe, activeAudioPort.snapshot);
+  const rawAudioSnapshot = useSyncExternalStore(activeAudioPort.subscribe, activeAudioPort.snapshot);
+  const audioSnapshot = useMemo(
+    () => scopeAudioSnapshotForMeeting(rawAudioSnapshot, meetingId),
+    [rawAudioSnapshot, meetingId],
+  );
 
   const activeSharePort = useMemo(
     () =>
@@ -1725,6 +1737,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }, [mustStopAudio, serverUrl, orgSlug, meetingId, activeAudioPort]);
 
+  function clearAllTranscriptFilters() {
+    setActiveTranscriptFilter(null);
+    setSelectedSpeaker(null);
+    setTranscriptSearchQuery('');
+    setActiveSearchMatchIndex(0);
+    setSearchNavToken(0);
+  }
+
   function maybeScrollToSegmentId(segmentId: string) {
     const cardY = transcriptCardYRef.current;
     const listY = segmentListYRef.current;
@@ -1736,31 +1756,70 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     return true;
   }
 
+  function applyAutoFollowPlan(plan: AutoFollowScrollPlan) {
+    if (plan.kind === 'noop') return;
+    if (plan.kind === 'shift-window') {
+      if (plan.clearFilters) {
+        clearAllTranscriptFilters();
+      }
+      if (plan.resetExtraWindow) {
+        setExtraBefore(0);
+        setExtraAfter(0);
+      }
+      segmentYMapRef.current = resetSegmentYMapForJump(
+        segmentYMapRef.current,
+        plan.segmentId,
+        plan.targetIndex,
+      );
+      lastAutoScrolledIdRef.current = null;
+      pendingScrollSegmentIdRef.current = plan.segmentId;
+      setWindowAnchorSegmentId(plan.segmentId);
+      return;
+    }
+    if (!maybeScrollToSegmentId(plan.segmentId)) {
+      pendingScrollSegmentIdRef.current = plan.segmentId;
+    }
+  }
+
   useEffect(() => {
-    if (
-      isAnyTranscriptFilterActive ||
-      !autoFollow ||
-      audioSnapshot.status !== 'playing' ||
-      activeSegmentIndex < 0 ||
-      !activeSegmentId
-    ) {
-      return;
+    const pendingId = pendingScrollSegmentIdRef.current;
+    if (!pendingId) return;
+    if (!transcriptWindow.items.some((seg) => seg.id === pendingId)) return;
+    if (maybeScrollToSegmentId(pendingId)) {
+      pendingScrollSegmentIdRef.current = null;
     }
-    if (activeSegmentIndex < transcriptWindow.startIndex || activeSegmentIndex >= transcriptWindow.endIndex) {
-      setWindowAnchorSegmentId(activeSegmentId);
-      return;
-    }
-    if (lastAutoScrolledIdRef.current !== activeSegmentId) {
-      maybeScrollToSegmentId(activeSegmentId);
-    }
+  }, [
+    transcriptWindow.items,
+    isAnyTranscriptFilterActive,
+    windowAnchorSegmentId,
+    activeSegmentId,
+    citedSegmentId,
+    resolvedContextJumpSegmentId,
+    searchNavToken,
+    activeSearchMatchSegmentId,
+  ]);
+
+  useEffect(() => {
+    const plan = planAutoFollowScroll({
+      trigger: 'playback',
+      autoFollow,
+      audioStatus: audioSnapshot.status,
+      activeSegmentId,
+      activeSegmentIndex,
+      isAnyTranscriptFilterActive,
+      filteredSegments: filteredTranscriptSegments,
+      windowItems: transcriptWindow.items,
+      lastAutoScrolledSegmentId: lastAutoScrolledIdRef.current,
+    });
+    applyAutoFollowPlan(plan);
   }, [
     isAnyTranscriptFilterActive,
     autoFollow,
     audioSnapshot.status,
     activeSegmentIndex,
     activeSegmentId,
-    transcriptWindow.startIndex,
-    transcriptWindow.endIndex,
+    filteredTranscriptSegments,
+    transcriptWindow.items,
   ]);
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
@@ -1798,14 +1857,6 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     );
   }
 
-  function clearAllTranscriptFilters() {
-    setActiveTranscriptFilter(null);
-    setSelectedSpeaker(null);
-    setTranscriptSearchQuery('');
-    setActiveSearchMatchIndex(0);
-    setSearchNavToken(0);
-  }
-
   function handleAudioActionOutcome(
     outcome: MeetingAudioActionResult,
     activeScope: string,
@@ -1838,8 +1889,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   async function handleSeekAndPlay(seconds: number, scrollToTranscriptSegment: boolean) {
     if (!audioTarget || !Number.isFinite(seconds) || seconds < 0) return;
+    const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
     const effectiveDuration =
-      audioSnapshot.durationSeconds > 0 ? audioSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
+      latestSnapshot.durationSeconds > 0 ? latestSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
     const clamped = clampAudioSeconds(seconds, effectiveDuration);
 
     if (scrollToTranscriptSegment && transcriptSegments.length > 0) {
@@ -1847,19 +1899,22 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const targetSeg = targetIdx >= 0 ? transcriptSegments[targetIdx] : undefined;
       if (targetSeg) {
         setContextJumpSegmentId(null);
+        const needsWindowShift =
+          isAnyTranscriptFilterActive ||
+          !transcriptWindow.items.some((seg) => seg.id === targetSeg.id);
         if (isAnyTranscriptFilterActive) {
-          segmentYMapRef.current = {};
           clearAllTranscriptFilters();
-          setExtraBefore(0);
-          setExtraAfter(0);
         }
         setAutoFollow(true);
         lastAutoScrolledIdRef.current = null;
-        if (
-          isAnyTranscriptFilterActive ||
-          targetIdx < transcriptWindow.startIndex ||
-          targetIdx >= transcriptWindow.endIndex
-        ) {
+        if (needsWindowShift) {
+          segmentYMapRef.current = resetSegmentYMapForJump(
+            segmentYMapRef.current,
+            targetSeg.id,
+            targetIdx,
+          );
+          setExtraBefore(0);
+          setExtraAfter(0);
           pendingScrollSegmentIdRef.current = targetSeg.id;
           setWindowAnchorSegmentId(targetSeg.id);
         } else if (!maybeScrollToSegmentId(targetSeg.id)) {
@@ -1882,15 +1937,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       if (targetSeg) {
         setCitedSegmentId(targetSeg.id);
         setContextJumpSegmentId(null);
+        const needsWindowShift =
+          isAnyTranscriptFilterActive ||
+          !transcriptWindow.items.some((seg) => seg.id === targetSeg.id);
         if (isAnyTranscriptFilterActive) {
-          const preservedTopY =
-            targetIdx === 0 && segmentYMapRef.current[targetSeg.id] === 0
-              ? { [targetSeg.id]: 0 }
-              : {};
-          segmentYMapRef.current = preservedTopY;
           clearAllTranscriptFilters();
-          setExtraBefore(0);
-          setExtraAfter(0);
         }
         userScrolledRef.current = false;
         if (canPlayAudio) {
@@ -1899,11 +1950,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         } else {
           setAutoFollow(false);
         }
-        if (
-          isAnyTranscriptFilterActive ||
-          targetIdx < transcriptWindow.startIndex ||
-          targetIdx >= transcriptWindow.endIndex
-        ) {
+        if (needsWindowShift) {
+          segmentYMapRef.current = resetSegmentYMapForJump(
+            segmentYMapRef.current,
+            targetSeg.id,
+            targetIdx,
+          );
+          setExtraBefore(0);
+          setExtraAfter(0);
           pendingScrollSegmentIdRef.current = targetSeg.id;
           setWindowAnchorSegmentId(targetSeg.id);
         } else if (!maybeScrollToSegmentId(targetSeg.id)) {
@@ -1922,8 +1976,42 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }
 
+  function applyManualSeekScroll(targetSeconds: number, effectiveDuration: number) {
+    const plan = resolveManualSeekScrollTarget({
+      autoFollow,
+      isAnyTranscriptFilterActive,
+      targetSeconds,
+      durationSeconds: effectiveDuration,
+      segments: transcriptSegments,
+      windowItems: transcriptWindow.items,
+    });
+    if (plan.kind === 'noop') return;
+    lastAutoScrolledIdRef.current = null;
+    if (plan.kind === 'shift-window') {
+      segmentYMapRef.current = resetSegmentYMapForJump(
+        segmentYMapRef.current,
+        plan.segmentId,
+        plan.targetIndex,
+      );
+      if (plan.resetExtraWindow) {
+        setExtraBefore(0);
+        setExtraAfter(0);
+      }
+      pendingScrollSegmentIdRef.current = plan.segmentId;
+      setWindowAnchorSegmentId(plan.segmentId);
+      return;
+    }
+    if (!maybeScrollToSegmentId(plan.segmentId)) {
+      pendingScrollSegmentIdRef.current = plan.segmentId;
+    }
+  }
+
   function handleSeekOnly(seconds: number) {
-    if (!audioTarget) return;
+    if (!audioTarget || !Number.isFinite(seconds)) return;
+    const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
+    const effectiveDuration =
+      latestSnapshot.durationSeconds > 0 ? latestSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
+    applyManualSeekScroll(seconds, effectiveDuration);
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     void activeAudioPort.seekTo(seconds, audioTarget).then((outcome) => {
@@ -1932,7 +2020,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function handleSkipAudioBy(deltaSeconds: number) {
-    if (!audioTarget) return;
+    if (!audioTarget || !Number.isFinite(deltaSeconds)) return;
+    const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
+    const effectiveDuration =
+      latestSnapshot.durationSeconds > 0 ? latestSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
+    applyManualSeekScroll(latestSnapshot.currentSeconds + deltaSeconds, effectiveDuration);
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     void activeAudioPort.skipBy(deltaSeconds, audioTarget).then((outcome) => {
@@ -1943,14 +2035,25 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   function handleToggleAutoFollow() {
     const next = !autoFollow;
     setAutoFollow(next);
-    if (next && activeSegmentId) {
-      lastAutoScrolledIdRef.current = null;
-      if (activeSegmentIndex < transcriptWindow.startIndex || activeSegmentIndex >= transcriptWindow.endIndex) {
-        setWindowAnchorSegmentId(activeSegmentId);
-      } else {
-        maybeScrollToSegmentId(activeSegmentId);
+    if (!next) {
+      if (pendingScrollSegmentIdRef.current === activeSegmentId) {
+        pendingScrollSegmentIdRef.current = null;
       }
+      return;
     }
+    lastAutoScrolledIdRef.current = null;
+    const plan = planAutoFollowScroll({
+      trigger: 'toggle-on',
+      autoFollow: true,
+      audioStatus: audioSnapshot.status,
+      activeSegmentId,
+      activeSegmentIndex,
+      isAnyTranscriptFilterActive,
+      filteredSegments: filteredTranscriptSegments,
+      windowItems: transcriptWindow.items,
+      lastAutoScrolledSegmentId: null,
+    });
+    applyAutoFollowPlan(plan);
   }
 
   function handleRetryAudio() {
@@ -1983,6 +2086,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
 
   function handleJumpToFocusedSegment() {
     if (!resolvedFocusedSegmentId) return;
+    const focusedIndex = transcriptSegments.findIndex((seg) => seg.id === resolvedFocusedSegmentId);
+    const willLayoutChange =
+      isAnyTranscriptFilterActive ||
+      windowAnchorSegmentId !== null ||
+      resolvedContextJumpSegmentId !== null ||
+      !transcriptWindow.items.some((seg) => seg.id === resolvedFocusedSegmentId);
+    focusedSegmentYRef.current = resetFocusedSegmentYForJump(
+      focusedSegmentYRef.current,
+      focusedIndex,
+      willLayoutChange,
+    );
+    if (willLayoutChange) {
+      segmentYMapRef.current = resetSegmentYMapForJump(
+        segmentYMapRef.current,
+        resolvedFocusedSegmentId,
+        focusedIndex,
+      );
+      setExtraBefore(0);
+      setExtraAfter(0);
+    }
+    pendingScrollSegmentIdRef.current = null;
     clearAllTranscriptFilters();
     setContextJumpSegmentId(null);
     setAutoFollow(false);
@@ -2046,7 +2170,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     userScrolledRef.current = false;
     if (targetSeg) {
       if (nextIdx < transcriptWindow.startIndex || nextIdx >= transcriptWindow.endIndex) {
-        segmentYMapRef.current = {};
+        segmentYMapRef.current = resetSegmentYMapForJump(segmentYMapRef.current, targetSeg.id, nextIdx);
         setExtraBefore(0);
         setExtraAfter(0);
         pendingScrollSegmentIdRef.current = targetSeg.id;
@@ -2066,7 +2190,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }
 
   function handleViewSegmentInContext(segmentId: string) {
-    segmentYMapRef.current = {};
+    const targetIdx = transcriptSegments.findIndex((seg) => seg.id === segmentId);
+    segmentYMapRef.current = resetSegmentYMapForJump(segmentYMapRef.current, segmentId, targetIdx);
     clearAllTranscriptFilters();
     setContextJumpSegmentId(segmentId);
     setAutoFollow(false);
@@ -2265,36 +2390,6 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }
 
-  useEffect(() => {
-    if (!hasSearchQuery || searchNavToken === 0 || !activeSearchMatchSegmentId) return;
-    if (
-      pendingScrollSegmentIdRef.current === activeSearchMatchSegmentId &&
-      maybeScrollToSegmentId(activeSearchMatchSegmentId)
-    ) {
-      pendingScrollSegmentIdRef.current = null;
-    }
-  }, [hasSearchQuery, searchNavToken, activeSearchMatchSegmentId, transcriptWindow.items]);
-
-  useEffect(() => {
-    if (isAnyTranscriptFilterActive || !resolvedContextJumpSegmentId) return;
-    if (
-      pendingScrollSegmentIdRef.current === resolvedContextJumpSegmentId &&
-      maybeScrollToSegmentId(resolvedContextJumpSegmentId)
-    ) {
-      pendingScrollSegmentIdRef.current = null;
-    }
-  }, [isAnyTranscriptFilterActive, resolvedContextJumpSegmentId, transcriptWindow.items]);
-
-  useEffect(() => {
-    if (isAnyTranscriptFilterActive || !citedSegmentId) return;
-    if (
-      pendingScrollSegmentIdRef.current === citedSegmentId &&
-      maybeScrollToSegmentId(citedSegmentId)
-    ) {
-      pendingScrollSegmentIdRef.current = null;
-    }
-  }, [isAnyTranscriptFilterActive, citedSegmentId, transcriptWindow.items]);
-
   async function handleExportTranscript(format: MobileTranscriptExportFormat) {
     if (!mountedRef.current || transcriptExportActingRef.current || !canExportTranscript) return;
     const startEpoch = meetingsCache.epoch();
@@ -2382,23 +2477,35 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setCitedSegmentId(resolved.isExactSegment ? resolved.segmentId : null);
     setContextJumpSegmentId(null);
     if (resolved.segmentId) {
+      const targetIdx = transcriptSegments.findIndex((seg) => seg.id === resolved.segmentId);
+      const needsWindowShift =
+        isAnyTranscriptFilterActive ||
+        !transcriptWindow.items.some((seg) => seg.id === resolved.segmentId);
       if (isAnyTranscriptFilterActive) {
-        segmentYMapRef.current = {};
+        segmentYMapRef.current = resetSegmentYMapForJump(
+          segmentYMapRef.current,
+          resolved.segmentId,
+          targetIdx,
+        );
         clearAllTranscriptFilters();
         setExtraBefore(0);
         setExtraAfter(0);
       }
-      const targetIdx = transcriptSegments.findIndex((seg) => seg.id === resolved.segmentId);
       userScrolledRef.current = false;
       if (!canPlayAudio) {
         setAutoFollow(false);
       }
       if (targetIdx >= 0) {
-        if (
-          isAnyTranscriptFilterActive ||
-          targetIdx < transcriptWindow.startIndex ||
-          targetIdx >= transcriptWindow.endIndex
-        ) {
+        if (needsWindowShift) {
+          if (!isAnyTranscriptFilterActive) {
+            segmentYMapRef.current = resetSegmentYMapForJump(
+              segmentYMapRef.current,
+              resolved.segmentId,
+              targetIdx,
+            );
+            setExtraBefore(0);
+            setExtraAfter(0);
+          }
           pendingScrollSegmentIdRef.current = resolved.segmentId;
           setWindowAnchorSegmentId(resolved.segmentId);
         } else if (!maybeScrollToSegmentId(resolved.segmentId)) {
@@ -5502,6 +5609,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                         } else if (
                           isActiveSegment &&
                           autoFollow &&
+                          !isAnyTranscriptFilterActive &&
                           audioSnapshot.status === 'playing' &&
                           lastAutoScrolledIdRef.current !== segment.id
                         ) {
@@ -5801,6 +5909,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       {showAudioPlayer ? (
         <AudioMiniPlayerCard
           snapshot={audioSnapshot}
+          meetingId={meetingId}
           durationHintSeconds={meeting?.lengthSeconds ?? null}
           hasTranscript={transcriptSegments.length > 0}
           autoFollow={autoFollow}

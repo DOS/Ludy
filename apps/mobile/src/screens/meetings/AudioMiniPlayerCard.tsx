@@ -18,6 +18,7 @@ import {
   seekSecondsFromAccessibilityAction,
   seekSecondsFromTrackTap,
 } from './model.ts';
+import { scopeAudioSnapshotForMeeting } from './playback-sync.ts';
 
 const SEEK_TRACK_ACCESSIBILITY_ACTIONS: ReadonlyArray<{ readonly name: 'increment' | 'decrement' }> = [
   { name: 'increment' },
@@ -26,6 +27,7 @@ const SEEK_TRACK_ACCESSIBILITY_ACTIONS: ReadonlyArray<{ readonly name: 'incremen
 
 export interface AudioMiniPlayerCardProps {
   snapshot: MeetingAudioSnapshot;
+  meetingId?: string;
   durationHintSeconds: number | null;
   hasTranscript: boolean;
   autoFollow: boolean;
@@ -42,6 +44,7 @@ export interface AudioMiniPlayerCardProps {
 export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
   const {
     snapshot,
+    meetingId,
     durationHintSeconds,
     hasTranscript,
     autoFollow,
@@ -76,24 +79,30 @@ export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
     );
   }
 
+  const effectiveSnapshot =
+    typeof meetingId === 'string' && meetingId.length > 0
+      ? scopeAudioSnapshotForMeeting(snapshot, meetingId)
+      : snapshot;
+
   const hintDuration =
     typeof durationHintSeconds === 'number' && Number.isFinite(durationHintSeconds) && durationHintSeconds > 0
       ? durationHintSeconds
       : 0;
-  const effectiveDuration = snapshot.durationSeconds > 0 ? snapshot.durationSeconds : hintDuration;
+  const effectiveDuration =
+    effectiveSnapshot.durationSeconds > 0 ? effectiveSnapshot.durationSeconds : hintDuration;
   const clampedCurrent =
     effectiveDuration > 0
-      ? Math.min(Math.max(0, snapshot.currentSeconds), effectiveDuration)
-      : Math.max(0, snapshot.currentSeconds);
+      ? Math.min(Math.max(0, effectiveSnapshot.currentSeconds), effectiveDuration)
+      : Math.max(0, effectiveSnapshot.currentSeconds);
 
   const currentLabel = formatPlaybackClock(clampedCurrent);
   const durationLabel = effectiveDuration > 0 ? formatPlaybackClock(effectiveDuration) : '--:--';
   const progressRatio = computeAudioProgressRatio(clampedCurrent, effectiveDuration);
   const progressPercent = `${Math.round(progressRatio * 100)}%` as `${number}%`;
 
-  const isPlaying = snapshot.status === 'playing';
-  const isLoading = snapshot.status === 'loading';
-  const errorReason = snapshot.status === 'error' ? snapshot.errorReason : null;
+  const isPlaying = effectiveSnapshot.status === 'playing';
+  const isLoading = effectiveSnapshot.status === 'loading';
+  const errorReason = effectiveSnapshot.status === 'error' ? effectiveSnapshot.errorReason : null;
   const isPermanentError =
     errorReason === 'audio-expired' ||
     errorReason === 'meeting-not-found' ||
@@ -106,11 +115,11 @@ export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
     errorReason === 'kernel-step-up' ||
     errorReason === 'playback-error';
   const controlsDisabled = isLoading || isPermanentError;
-  const rateLabel = formatPlaybackRateLabel(snapshot.rate);
+  const rateLabel = formatPlaybackRateLabel(effectiveSnapshot.rate);
 
   const errorMessage = errorReason
-    ? errorReason === 'rate-limited' && snapshot.retryAfterSeconds
-      ? t('meetings.detail.error.rateLimitedWait', { seconds: String(snapshot.retryAfterSeconds) })
+    ? errorReason === 'rate-limited' && effectiveSnapshot.retryAfterSeconds
+      ? t('meetings.detail.error.rateLimitedWait', { seconds: String(effectiveSnapshot.retryAfterSeconds) })
       : t(audioErrorMessageKey(errorReason))
     : null;
 
@@ -162,7 +171,7 @@ export function AudioMiniPlayerCard(props: AudioMiniPlayerCardProps) {
               opacity: controlsDisabled ? 0.55 : 1,
             }}
           >
-            {isLoading || (isPlaying && snapshot.isBuffering) ? (
+            {isLoading || (isPlaying && effectiveSnapshot.isBuffering) ? (
               <ActivityIndicator color={palette.primaryText} />
             ) : (
               <Text style={{ fontSize: 15, fontWeight: '700', color: palette.primaryText }}>
