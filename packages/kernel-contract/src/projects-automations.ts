@@ -171,7 +171,6 @@ export const PROJECT_AUTOMATION_VY_ACTION_TYPES = [
   'draft_subtasks',
   'draft_release_notes',
   'draft_portal_reply',
-  'create_milestone_invoice_draft',
 ] as const;
 export type ProjectAutomationVyActionType = (typeof PROJECT_AUTOMATION_VY_ACTION_TYPES)[number];
 export const zProjectAutomationVyActionType = z.enum(PROJECT_AUTOMATION_VY_ACTION_TYPES);

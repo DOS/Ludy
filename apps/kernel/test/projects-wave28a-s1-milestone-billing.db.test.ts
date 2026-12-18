@@ -360,6 +360,24 @@ suite('Wave 28A Slice 1: milestone billing schema, redaction, transitions & idem
     );
     expect(ownerTime.milestoneBillingSummary?.hasBillableMilestones).toBe(true);
 
+    // Archiving a milestone with unpaid billed > collected is blocked
+    await expect(
+      exec(org.orgId, owner.userId, 'projects.milestone.update', {
+        projectId,
+        milestoneId: createdVnd.milestone.id,
+        status: 'archived',
+      }),
+    ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_LOCKED', status: 409 });
+
+    // Mutating billableAmount on an invoiced/partially collected milestone is blocked
+    await expect(
+      exec(org.orgId, owner.userId, 'projects.milestone.update', {
+        projectId,
+        milestoneId: createdVnd.milestone.id,
+        billableAmount: '99999999',
+      }),
+    ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_LOCKED', status: 409 });
+
     // 6) Collected transition closes cash gap to 0
     const collected = zProjectMilestoneMutateResult.parse(
       await exec<ProjectMilestoneMutateResult>(org.orgId, owner.userId, 'projects.milestone.update_billing', {
@@ -371,6 +389,40 @@ suite('Wave 28A Slice 1: milestone billing schema, redaction, transitions & idem
     expect(collected.milestone.billingStatus).toBe('collected');
     expect(collected.milestone.collectedAmount).toBe('25000000.0000');
     expect(collected.milestoneBillingSummary?.currencies.find((c) => c.currency === 'VND')?.cashGapAmount).toBe('0.0000');
+
+    // Cannot reset a collected milestone back to none/ready_for_acceptance/accepted/invoiced (prevents delete/lock bypass)
+    for (const downgrade of ['none', 'ready_for_acceptance', 'accepted', 'invoiced'] as const) {
+      await expect(
+        exec(org.orgId, owner.userId, 'projects.milestone.update_billing', {
+          projectId,
+          milestoneId: createdVnd.milestone.id,
+          billingStatus: downgrade,
+        }),
+      ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_LOCKED', status: 409 });
+    }
+
+    // Create milestone invoice draft proposal: hidden from non-managers in proposal list
+    await exec(org.orgId, owner.userId, 'projects.automation.proposal.create', {
+      projectId,
+      milestoneId: createdVnd.milestone.id,
+      actionType: 'create_milestone_invoice_draft',
+      title: 'Draft invoice for Phase 1',
+      payload: { amount: '25000000' },
+    });
+    const memberProposals = await query<{ proposals: Array<{ actionType: string }> }>(
+      org.orgId,
+      member.userId,
+      'projects.automation.proposal.list',
+      { projectId },
+    );
+    expect(memberProposals.proposals.some((p) => p.actionType === 'create_milestone_invoice_draft')).toBe(false);
+    const ownerProposals = await query<{ proposals: Array<{ actionType: string }> }>(
+      org.orgId,
+      owner.userId,
+      'projects.automation.proposal.list',
+      { projectId },
+    );
+    expect(ownerProposals.proposals.some((p) => p.actionType === 'create_milestone_invoice_draft')).toBe(true);
   });
 
   it('blocks deletion when collected or linked to acceptance/finance draft, enforces proposal unique index, and isolates private/cross-org access', async () => {

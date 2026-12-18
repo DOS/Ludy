@@ -151,7 +151,33 @@ describe('Wave 28A Slice 1 UI: milestone billing validation, Cash-Loop card & re
       }),
     ).toBe(false);
 
-    // Collected cannot exceed billedAmount
+    // Invoiced rejects collectedAmount > 0 (must use partially_collected or collected)
+    expect(
+      validateMilestoneBillingForm({
+        billingStatus: 'invoiced',
+        billedAmount: '25000000',
+        collectedAmount: '1000000',
+        billableAmount: '25000000',
+      }),
+    ).toBe(false);
+    expect(
+      validateMilestoneBillingForm({
+        billingStatus: 'invoiced',
+        billedAmount: '25000000',
+        collectedAmount: '0',
+        billableAmount: '25000000',
+      }),
+    ).toBe(true);
+
+    // Collected requires exact equality with billedAmount
+    expect(
+      validateMilestoneBillingForm({
+        billingStatus: 'collected',
+        billedAmount: '25000000',
+        collectedAmount: '10000000',
+        billableAmount: '25000000',
+      }),
+    ).toBe(false);
     expect(
       validateMilestoneBillingForm({
         billingStatus: 'collected',
@@ -247,10 +273,10 @@ describe('Wave 28A Slice 1 UI: milestone billing validation, Cash-Loop card & re
       'MILESTONE_BILLING_DELETE_BLOCKED',
     ] as const) {
       expect(KERNEL_ERROR_CODES).toContain(code);
-      expect(viMessages.errors.codes[code]).toBeTruthy();
-      expect(en.errors.codes[code]).toBeTruthy();
-      expect(viMessages.errors.codes[code]).not.toContain('\u2014');
-      expect(en.errors.codes[code]).not.toContain('\u2014');
+      expect(viMessages.kernelErrors.codes[code]).toBeTruthy();
+      expect(en.kernelErrors.codes[code]).toBeTruthy();
+      expect(viMessages.kernelErrors.codes[code]).not.toContain('\u2014');
+      expect(en.kernelErrors.codes[code]).not.toContain('\u2014');
     }
 
     expect(viMessages.projects.budget.milestoneCashLoopTitle).not.toContain('\u2014');

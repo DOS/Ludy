@@ -5039,6 +5039,7 @@ export function ProjectDetailView({
         projectCurrency={project.budgetCurrency}
         activeMilestones={board.milestones ?? []}
         canManage={project.canManage && project.status !== 'archived'}
+        canViewFinancials={project.canManage}
         goalsEnabled={board.goalsEnabled === true}
         selectedMilestoneId={milestoneFilter}
         onFilterMilestone={(nextMilestoneId) => {

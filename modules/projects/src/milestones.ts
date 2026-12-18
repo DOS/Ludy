@@ -487,14 +487,21 @@ export const projectMilestoneUpdate = defineCommand({
     let nextCollectedAmount: string | null = current.collected_amount;
     let nextCollectedAt: Date | null = current.collected_at ? new Date(current.collected_at) : null;
 
+    const billableChanged =
+      (normalizedBillable === null) !== (current.billable_amount === null) ||
+      (normalizedBillable !== null &&
+        current.billable_amount !== null &&
+        !money(normalizedBillable).equals(money(current.billable_amount)));
+
+    if (billableChanged && isBillingProgressLocked(current)) {
+      throw new DomainError(
+        'MILESTONE_BILLING_LOCKED',
+        409,
+        'Không thể thay đổi hoặc bỏ giá trị thanh toán khi cột mốc đã nghiệm thu, xuất hóa đơn hoặc đã ghi nhận thu tiền',
+      );
+    }
+
     if (input.billableAmount === null && current.billable_amount !== null) {
-      if (isBillingProgressLocked(current)) {
-        throw new DomainError(
-          'MILESTONE_BILLING_LOCKED',
-          409,
-          'Không thể bỏ giá trị thanh toán khi cột mốc đã nghiệm thu, xuất hóa đơn hoặc đã ghi nhận thu tiền',
-        );
-      }
       nextBillingStatus = 'none';
       if (input.billingDueOn === undefined) nextBillingDueOn = null;
       nextAcceptedAt = null;
@@ -511,6 +518,18 @@ export const projectMilestoneUpdate = defineCommand({
         409,
         'Không thể đổi đơn vị tiền tệ khi cột mốc đã nghiệm thu, xuất hóa đơn hoặc đã ghi nhận thu tiền',
       );
+    }
+
+    if (nextStatus === 'archived' && current.status !== 'archived') {
+      const billedDec = current.billed_amount !== null ? money(current.billed_amount) : money('0');
+      const collectedDec = current.collected_amount !== null ? money(current.collected_amount) : money('0');
+      if (billedDec.greaterThan(collectedDec) || current.acceptance_envelope_id !== null || current.finance_draft_id !== null) {
+        throw new DomainError(
+          'MILESTONE_BILLING_LOCKED',
+          409,
+          'Không thể lưu trữ cột mốc còn công nợ chưa thu hoặc đang gắn biên bản nghiệm thu / bản nháp hóa đơn',
+        );
+      }
     }
 
     if (
@@ -634,7 +653,7 @@ export const projectMilestoneUpdateBilling = defineCommand({
     }
 
     const nextBillingDueOn = input.billingDueOn !== undefined ? input.billingDueOn : current.billing_due_on;
-    const nextInvoiceRef =
+    let nextInvoiceRef =
       input.invoiceRef !== undefined
         ? (input.invoiceRef === null || input.invoiceRef.trim() === '' ? null : input.invoiceRef.trim())
         : current.invoice_ref;
@@ -642,6 +661,7 @@ export const projectMilestoneUpdateBilling = defineCommand({
     const inputBilled = normalizeMilestoneNonNegativeAmountInput(input.billedAmount);
     const inputCollected = normalizeMilestoneNonNegativeAmountInput(input.collectedAmount);
     const defaultBillableStr = formatMilestoneMoneyOutput(current.billable_amount)!;
+    const currentCollectedDec = current.collected_amount !== null ? money(current.collected_amount) : null;
 
     let nextAcceptedAt: Date | null = current.accepted_at ? new Date(current.accepted_at) : null;
     let nextBilledAmount: string | null = current.billed_amount;
@@ -651,14 +671,15 @@ export const projectMilestoneUpdateBilling = defineCommand({
 
     switch (input.billingStatus) {
       case 'none': {
-        if (current.finance_draft_id !== null || current.acceptance_envelope_id !== null) {
+        if (hasLinkedOrCollectedBilling(current)) {
           throw new DomainError(
             'MILESTONE_BILLING_LOCKED',
             409,
-            'Không thể đặt lại trạng thái thanh toán khi cột mốc đã gắn biên bản nghiệm thu hoặc bản nháp hóa đơn',
+            'Không thể đặt lại trạng thái thanh toán khi cột mốc đã gắn biên bản nghiệm thu, bản nháp hóa đơn hoặc đã ghi nhận thu tiền',
           );
         }
         nextAcceptedAt = null;
+        nextInvoiceRef = null;
         nextBilledAmount = null;
         nextBilledAt = null;
         nextCollectedAmount = null;
@@ -666,36 +687,45 @@ export const projectMilestoneUpdateBilling = defineCommand({
         break;
       }
       case 'ready_for_acceptance': {
-        if (current.finance_draft_id !== null || (current.acceptance_envelope_id !== null && current.accepted_at !== null)) {
+        if (hasLinkedOrCollectedBilling(current)) {
           throw new DomainError(
             'MILESTONE_BILLING_LOCKED',
             409,
-            'Không thể quay lại bước chờ nghiệm thu khi cột mốc đã gắn chứng từ eSign hoặc hóa đơn',
+            'Không thể quay lại bước chờ nghiệm thu khi cột mốc đã gắn chứng từ eSign, hóa đơn hoặc đã ghi nhận thu tiền',
           );
         }
         nextAcceptedAt = null;
-        nextBilledAmount = inputBilled !== undefined ? inputBilled : null;
+        nextInvoiceRef = null;
+        nextBilledAmount = null;
         nextBilledAt = null;
-        nextCollectedAmount = inputCollected !== undefined ? inputCollected : null;
+        nextCollectedAmount = null;
         nextCollectedAt = null;
         break;
       }
       case 'accepted': {
-        if (current.finance_draft_id !== null) {
+        if (current.finance_draft_id !== null || (currentCollectedDec !== null && currentCollectedDec.greaterThan(0))) {
           throw new DomainError(
             'MILESTONE_BILLING_LOCKED',
             409,
-            'Không thể lùi về trạng thái đã nghiệm thu khi cột mốc đã gắn bản nháp hóa đơn',
+            'Không thể lùi về trạng thái đã nghiệm thu khi cột mốc đã gắn bản nháp hóa đơn hoặc đã ghi nhận thu tiền',
           );
         }
         nextAcceptedAt = current.accepted_at ? new Date(current.accepted_at) : ctx.now;
-        nextBilledAmount = inputBilled !== undefined ? inputBilled : null;
+        nextInvoiceRef = null;
+        nextBilledAmount = null;
         nextBilledAt = null;
-        nextCollectedAmount = inputCollected !== undefined ? inputCollected : null;
+        nextCollectedAmount = null;
         nextCollectedAt = null;
         break;
       }
       case 'invoiced': {
+        if (currentCollectedDec !== null && currentCollectedDec.greaterThan(0)) {
+          throw new DomainError(
+            'MILESTONE_BILLING_LOCKED',
+            409,
+            'Không thể chuyển về chưa thu tiền khi cột mốc đã ghi nhận số tiền thu',
+          );
+        }
         nextAcceptedAt = current.accepted_at ? new Date(current.accepted_at) : ctx.now;
         const resolvedBilled =
           inputBilled !== undefined
@@ -708,24 +738,17 @@ export const projectMilestoneUpdateBilling = defineCommand({
             'Số tiền đã lập hóa đơn phải lớn hơn 0',
           );
         }
-        const resolvedCollected =
-          inputCollected !== undefined
-            ? inputCollected
-            : (formatMilestoneMoneyOutput(current.collected_amount) ?? '0.0000');
-        if (resolvedCollected !== null && money(resolvedCollected).greaterThan(money(resolvedBilled))) {
+        if (inputCollected !== undefined && inputCollected !== null && money(inputCollected).greaterThan(0)) {
           throw new DomainError(
             'MILESTONE_BILLING_INVALID_AMOUNT',
             422,
-            'Số tiền đã thu không được vượt quá số tiền đã lập hóa đơn',
+            'Hãy chọn Đã thu một phần hoặc Đã thu đủ khi ghi nhận số tiền đã thu lớn hơn 0',
           );
         }
         nextBilledAmount = resolvedBilled;
         nextBilledAt = current.billed_at ? new Date(current.billed_at) : ctx.now;
-        nextCollectedAmount = resolvedCollected;
-        nextCollectedAt =
-          resolvedCollected !== null && money(resolvedCollected).greaterThan(0)
-            ? (current.collected_at ? new Date(current.collected_at) : ctx.now)
-            : null;
+        nextCollectedAmount = '0.0000';
+        nextCollectedAt = null;
         break;
       }
       case 'partially_collected': {
@@ -760,7 +783,9 @@ export const projectMilestoneUpdateBilling = defineCommand({
         nextBilledAmount = resolvedBilled;
         nextBilledAt = current.billed_at ? new Date(current.billed_at) : ctx.now;
         nextCollectedAmount = resolvedCollected;
-        nextCollectedAt = ctx.now;
+        const collectedUnchanged =
+          currentCollectedDec !== null && money(resolvedCollected).equals(currentCollectedDec);
+        nextCollectedAt = collectedUnchanged && current.collected_at ? new Date(current.collected_at) : ctx.now;
         break;
       }
       case 'collected': {
@@ -777,24 +802,19 @@ export const projectMilestoneUpdateBilling = defineCommand({
           );
         }
         const resolvedCollected = inputCollected !== undefined ? inputCollected : resolvedBilled;
-        if (resolvedCollected === null || money(resolvedCollected).lessThanOrEqualTo(0)) {
+        if (resolvedCollected === null || !money(resolvedCollected).equals(money(resolvedBilled))) {
           throw new DomainError(
             'MILESTONE_BILLING_INVALID_AMOUNT',
             422,
-            'Số tiền đã thu phải lớn hơn 0',
-          );
-        }
-        if (money(resolvedCollected).greaterThan(money(resolvedBilled))) {
-          throw new DomainError(
-            'MILESTONE_BILLING_INVALID_AMOUNT',
-            422,
-            'Số tiền đã thu không được vượt quá số tiền đã lập hóa đơn',
+            'Trạng thái Đã thu đủ yêu cầu số tiền đã thu bằng đúng số tiền đã lập hóa đơn',
           );
         }
         nextBilledAmount = resolvedBilled;
         nextBilledAt = current.billed_at ? new Date(current.billed_at) : ctx.now;
         nextCollectedAmount = resolvedCollected;
-        nextCollectedAt = ctx.now;
+        const collectedUnchanged =
+          currentCollectedDec !== null && money(resolvedCollected).equals(currentCollectedDec);
+        nextCollectedAt = collectedUnchanged && current.collected_at ? new Date(current.collected_at) : ctx.now;
         break;
       }
     }

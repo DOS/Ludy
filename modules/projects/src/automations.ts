@@ -1973,6 +1973,7 @@ export const projectAutomationProposalsList = defineQuery({
 
     if (!isManager) {
       q = q
+        .where('action_type', '<>', 'create_milestone_invoice_draft')
         .where(
           sql<boolean>`NOT EXISTS (
             SELECT 1
@@ -2118,6 +2119,9 @@ export const projectAutomationProposalCreate = defineCommand({
 
     if (input.actionType === 'create_milestone_invoice_draft') {
       assertCanManage(ctx, project, userId);
+      if (!input.milestoneId) {
+        throw invalidProposal('Đề xuất tạo hóa đơn nháp cột mốc bắt buộc phải gắn cột mốc');
+      }
     }
 
     if (input.milestoneId) {
@@ -2168,7 +2172,18 @@ export const projectAutomationProposalCreate = defineCommand({
         'created_at',
         'updated_at',
       ])
-      .executeTakeFirstOrThrow()) as ProposalRow;
+      .executeTakeFirstOrThrow()
+      .catch((error: unknown) => {
+        const pg = error as { code?: string; constraint?: string } | null | undefined;
+        if (pg?.code === '23505' && pg.constraint === 'project_automation_proposal_milestone_invoice_uq') {
+          throw new DomainError(
+            'MILESTONE_BILLING_LOCKED',
+            409,
+            'Cột mốc này đã có đề xuất tạo hóa đơn nháp đang chờ duyệt hoặc đã duyệt',
+          );
+        }
+        throw error;
+      })) as ProposalRow;
 
     const proposal = toProposalView(inserted);
     const actionType = proposal.actionType;

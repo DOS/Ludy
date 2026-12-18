@@ -39,6 +39,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { MILESTONE_BILLING_STATUS_VARIANT, MILESTONE_STATUS_VARIANT } from '../lib/projects.ts';
 import { formatDecimalMoney } from '../lib/projects-time.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -86,7 +87,7 @@ export function validateMilestoneBillingForm(input: {
     if (billedDec.lessThanOrEqualTo(ZERO)) return false;
 
     if (input.billingStatus === 'invoiced') {
-      if (collectedRaw !== '' && money(collectedRaw).greaterThan(billedDec)) return false;
+      if (collectedRaw !== '' && money(collectedRaw).greaterThan(ZERO)) return false;
       return true;
     }
     if (input.billingStatus === 'partially_collected') {
@@ -96,7 +97,7 @@ export function validateMilestoneBillingForm(input: {
     }
     const effectiveCollectedRaw = collectedRaw !== '' ? collectedRaw : effectiveBilledRaw;
     const collectedDec = money(effectiveCollectedRaw);
-    return collectedDec.greaterThan(ZERO) && collectedDec.lessThanOrEqualTo(billedDec);
+    return collectedDec.equals(billedDec);
   }
   return true;
 }
@@ -219,8 +220,17 @@ export function MilestoneBillingUpdateDialog({
 
   const updateBilling = useMutation(
     orpc.projects.milestones.updateBilling.mutationOptions({
-      onSuccess: async () => {
-        if (contextRef.current !== contextKey) return;
+      onMutate: () => ({
+        originContext: contextRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: async (_res, _vars, context) => {
+        if (
+          context?.originContext !== contextRef.current ||
+          context?.originEpoch !== getCacheEpoch(queryClient)
+        ) {
+          return;
+        }
         await onSaved();
         onClose();
       },
@@ -247,7 +257,7 @@ export function MilestoneBillingUpdateDialog({
       projectId,
       milestoneId: milestone.id,
       billingStatus,
-      invoiceRef: trimmedInvoice === '' ? null : trimmedInvoice,
+      invoiceRef: showMoneyInputs ? (trimmedInvoice === '' ? null : trimmedInvoice) : null,
       ...(showMoneyInputs
         ? {
             billedAmount: trimmedBilled === '' ? null : trimmedBilled,
@@ -291,8 +301,10 @@ export function MilestoneBillingUpdateDialog({
               onChange={(e) => {
                 const next = e.target.value as ProjectMilestoneStandaloneBillingStatus;
                 setBillingStatus(next);
-                if (next === 'collected' && collectedAmount.trim() === '') {
+                if (next === 'collected') {
                   setCollectedAmount(billedAmount.trim() || milestone.billableAmount || '');
+                } else if (next === 'invoiced') {
+                  setCollectedAmount('0');
                 }
                 setAmountError(false);
               }}
@@ -414,6 +426,7 @@ export function ProjectMilestonesDialog({
   projectCurrency = 'VND',
   activeMilestones,
   canManage,
+  canViewFinancials = canManage,
   goalsEnabled = false,
   selectedMilestoneId,
   onFilterMilestone,
@@ -425,6 +438,7 @@ export function ProjectMilestonesDialog({
   projectCurrency?: ProjectBudgetCurrency | undefined;
   activeMilestones: readonly ProjectMilestone[];
   canManage: boolean;
+  canViewFinancials?: boolean;
   goalsEnabled?: boolean;
   selectedMilestoneId: string;
   onFilterMilestone: (milestoneId: string) => void;
@@ -471,6 +485,8 @@ export function ProjectMilestonesDialog({
     setEditingId(null);
     setConfirmDelete(null);
     setBillingTarget(null);
+    setBillableAmount('');
+    setBillingDueOn('');
     setCreateBillableError(false);
     setEditBillableError(false);
     setBillingCurrency(projectCurrency);
@@ -494,8 +510,17 @@ export function ProjectMilestonesDialog({
 
   const createMs = useMutation(
     orpc.projects.milestones.create.mutationOptions({
-      onSuccess: async () => {
-        if (contextRef.current !== contextKey) return;
+      onMutate: () => ({
+        originContext: contextRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: async (_res, _vars, context) => {
+        if (
+          context?.originContext !== contextRef.current ||
+          context?.originEpoch !== getCacheEpoch(queryClient)
+        ) {
+          return;
+        }
         setName('');
         setTargetOn('');
         setDescription('');
@@ -509,8 +534,17 @@ export function ProjectMilestonesDialog({
 
   const updateMs = useMutation(
     orpc.projects.milestones.update.mutationOptions({
-      onSuccess: async () => {
-        if (contextRef.current !== contextKey) return;
+      onMutate: () => ({
+        originContext: contextRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: async (_res, _vars, context) => {
+        if (
+          context?.originContext !== contextRef.current ||
+          context?.originEpoch !== getCacheEpoch(queryClient)
+        ) {
+          return;
+        }
         setEditingId(null);
         setEditBillableError(false);
         await invalidate();
@@ -520,8 +554,17 @@ export function ProjectMilestonesDialog({
 
   const deleteMs = useMutation(
     orpc.projects.milestones.delete.mutationOptions({
-      onSuccess: async (_res, vars) => {
-        if (contextRef.current !== contextKey) return;
+      onMutate: () => ({
+        originContext: contextRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: async (_res, vars, context) => {
+        if (
+          context?.originContext !== contextRef.current ||
+          context?.originEpoch !== getCacheEpoch(queryClient)
+        ) {
+          return;
+        }
         if (selectedMilestoneId === vars.milestoneId) {
           onFilterMilestone('');
         }
@@ -610,7 +653,8 @@ export function ProjectMilestonesDialog({
                   const isEditing = editingId === ms.id;
                   const pctValue = milestonePct(ms.doneTaskCount, ms.taskCount);
                   const isFiltering = selectedMilestoneId === ms.id;
-                  const showBilling = canManage && ms.billableAmount !== null && ms.billableAmount !== undefined;
+                  const showBilling = canViewFinancials && ms.billableAmount !== null && ms.billableAmount !== undefined;
+                  const canUpdateBilling = canManage && showBilling && ms.status !== 'archived';
                   const msBillingStatus: ProjectMilestoneBillingStatus = ms.billingStatus ?? 'none';
                   const msCurrency = ms.billingCurrency ?? projectCurrency;
                   return (
@@ -668,6 +712,7 @@ export function ProjectMilestonesDialog({
                                 placeholder={t('softwareMeta.milestoneBillableAmountPlaceholder')}
                                 value={editBillableAmount}
                                 aria-invalid={editBillableError}
+                                aria-describedby={editBillableError ? `edit-ms-billable-err-${ms.id}` : undefined}
                                 onChange={(e) => {
                                   setEditBillableAmount(e.target.value);
                                   if (editBillableError && isValidMilestoneBillableInput(e.target.value)) {
@@ -704,7 +749,9 @@ export function ProjectMilestonesDialog({
                             </div>
                           </div>
                           {editBillableError && (
-                            <p className="text-xs text-destructive">{t('softwareMeta.milestoneBillableInvalidError')}</p>
+                            <p id={`edit-ms-billable-err-${ms.id}`} className="text-xs text-destructive">
+                              {t('softwareMeta.milestoneBillableInvalidError')}
+                            </p>
                           )}
                           <div className="space-y-1">
                             <Label htmlFor={`edit-ms-desc-${ms.id}`}>{t('softwareMeta.milestoneDescLabel')}</Label>
@@ -792,7 +839,7 @@ export function ProjectMilestonesDialog({
                               )}
                             </div>
                             <div className="flex shrink-0 flex-wrap items-center gap-1">
-                              {showBilling && ms.status !== 'archived' && (
+                              {canUpdateBilling && (
                                 <Button
                                   type="button"
                                   size="sm"
