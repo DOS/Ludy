@@ -100,6 +100,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer re-attaching missing channel_member rows for an existing 1:1 DM between ctx_user_id and a verified tenant_member peer in ctx_org_id; reachable only after Runtime MODULE_OFF check in messenger.dm.open (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
   ],
+  [
+    'ludy_kernel.personal_data_erase_conversation_attachments(uuid[],text,text)',
+    'ludy_kernel core PDPL erasure definer (kernel is always effective per ADR-0053; requires sealed ctx_org_id, owner role, and user actor; deletes conversation attachments linked to erased parties or matching personal-data probes so conversation_attachment_doom schedules blob deletion)',
+    { reason: '#9833 (PDPL erasure definer for conversation_attachment, Slice 1 PR pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
