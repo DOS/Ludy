@@ -41341,8 +41341,10 @@ export const en = {
         reschedule: 'Reschedule one or more of your to-dos',
         restore: 'Restore one of your to-dos',
         timeblock: 'Schedule a personal to-do timeblock on the calendar',
+        timeblock_batch: 'Schedule multiple personal to-do timeblocks on the calendar in one batch',
         untimeblock: 'Clear a personal to-do timeblock from the calendar',
         update: 'Edit one of your to-dos',
+        week_capacity: 'Read multi-day personal focus capacity and free calendar windows',
       },
       todo_list: {
         create: 'Create a personal to-do list',
@@ -41391,6 +41393,7 @@ export const en = {
         organize_inputs: 'Read editable unfiled notes and readable notebooks for Vy inbox organization',
         plan_inputs: 'Read your open to-dos for Vy daily planning',
         status: 'Check whether Vy can summarize or suggest to-dos for notes',
+        week_plan_inputs: 'Read weekly capacity, personal to-dos, and assigned team tasks for weekly focus planning',
       },
     },
     projects: {

@@ -52,6 +52,7 @@ import {
   zTodoReorder,
   zTodoReschedule,
   zTodoTimeblock,
+  zTodoTimeblockBatch,
   zTodoUntimeblock,
   zTodoUpdate,
   zonedDate,
@@ -82,6 +83,10 @@ import {
   type TodoStep,
   type TodoStoppedSibling,
   type TodoSummary,
+  type TodoTimeblockBatchAppliedItem,
+  type TodoTimeblockBatchCreatedFocusTodo,
+  type TodoTimeblockBatchResult,
+  type TodoTimeblockBatchSkippedItem,
   type TodoTimeblocked,
   type TodoUntimeblocked,
   type TodoWritten,
@@ -2742,6 +2747,293 @@ export const todoUntimeblock = defineCommand({
   },
 });
 
+// Atomically timeblocks up to 20 existing personal to-dos and/or creates up to 10 private focus to-do blocks
+// linked to caller-visible team tasks (#9782, Epic #9780). Strictly follows the Lock DAG:
+// todo_sort_order (when inserting focus blocks) -> lockTodosInOrder (ludy_notes.todo FOR UPDATE ORDER BY id) ->
+// ludy_kernel.calendar_event FOR UPDATE ORDER BY id (kind = 'todo', title = NULL per ADR-0037).
+export const todoTimeblockBatch = defineCommand({
+  name: 'notes.todo.timeblock_batch',
+  input: zTodoTimeblockBatch,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  handler: async (ctx, input): Promise<TodoTimeblockBatchResult> => {
+    const userId = userOf(ctx.actor);
+    const applied: TodoTimeblockBatchAppliedItem[] = [];
+    const createdFocusTodos: TodoTimeblockBatchCreatedFocusTodo[] = [];
+    const skipped: TodoTimeblockBatchSkippedItem[] = [];
+
+    // Verify caller RLS visibility on ludy_kernel.task before acquiring any locks (no existence oracle).
+    const validTaskBlocks: typeof input.taskFocusBlocks = [];
+    if (input.taskFocusBlocks.length > 0) {
+      const uniqueTaskIds = [...new Set(input.taskFocusBlocks.map((b) => b.taskId.toLowerCase()))];
+      const visibleTasks = await ctx.trx
+        .selectFrom('ludy_kernel.task')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', uniqueTaskIds)
+        .execute();
+      const visibleTaskIds = new Set(visibleTasks.map((t) => t.id.toLowerCase()));
+      for (const block of input.taskFocusBlocks) {
+        if (!visibleTaskIds.has(block.taskId.toLowerCase())) {
+          skipped.push({ id: block.taskId, code: 'TASK_NOT_FOUND' });
+        } else {
+          validTaskBlocks.push(block);
+        }
+      }
+    }
+
+    // Acquire todo_sort_order and allocate sort keys BEFORE locking item rows FOR UPDATE so any rebalance
+    // inside placeFrontBatch acquires ludy_notes.todo FOR UPDATE in canonical id ASC order without inversion.
+    let sortKeys: string[] = [];
+    if (validTaskBlocks.length > 0) {
+      await lockTodoSortOrder(ctx, userId);
+      sortKeys = await placeFrontBatch(ctx, validTaskBlocks.length);
+    }
+
+    if (input.items.length > 0) {
+      const sortedTodoIds = [...new Set(input.items.map((item) => item.todoId.toLowerCase()))].sort();
+      await lockTodosInOrder(ctx, sortedTodoIds);
+      const rows = await ctx.trx
+        .selectFrom('ludy_notes.todo')
+        .select([
+          'id',
+          'status',
+          'due_on',
+          'due_at',
+          'time_zone',
+          'duration_minutes',
+          'calendar_event_id',
+          'remind_at',
+          'revision',
+          'deleted_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', sortedTodoIds)
+        .orderBy('id')
+        .execute();
+      const rowById = new Map(rows.map((r) => [r.id.toLowerCase(), r]));
+
+      const eligible: Array<{ item: (typeof input.items)[number]; before: (typeof rows)[number] }> = [];
+      for (const item of input.items) {
+        const before = rowById.get(item.todoId.toLowerCase());
+        if (!before) {
+          skipped.push({ id: item.todoId, code: 'NOT_FOUND' });
+          continue;
+        }
+        if (before.deleted_at !== null) {
+          skipped.push({ id: item.todoId, code: 'IN_TRASH' });
+          continue;
+        }
+        if (before.status !== 'open') {
+          skipped.push({ id: item.todoId, code: 'NOT_OPEN' });
+          continue;
+        }
+        if (item.revision !== undefined && before.revision !== item.revision) {
+          skipped.push({ id: item.todoId, code: 'REVISION_CONFLICT' });
+          continue;
+        }
+        eligible.push({ item, before });
+      }
+
+      // Lock existing kind = 'todo' calendar events in canonical id ASC order after ludy_notes.todo FOR UPDATE.
+      const existingEventIds = [
+        ...new Set(
+          eligible
+            .map((e) => e.before.calendar_event_id)
+            .filter((id): id is string => id !== null)
+            .map((id) => id.toLowerCase()),
+        ),
+      ].sort();
+      const activeEventById = new Map<string, string>();
+      if (existingEventIds.length > 0) {
+        const lockedEvents = await ctx.trx
+          .selectFrom('ludy_kernel.calendar_event')
+          .select(['id', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', existingEventIds)
+          .where('user_id', '=', userId)
+          .where('kind', '=', 'todo')
+          .orderBy('id')
+          .forUpdate()
+          .execute();
+        for (const ev of lockedEvents) {
+          if (ev.status === 'active') {
+            activeEventById.set(ev.id.toLowerCase(), ev.id);
+          }
+        }
+      }
+
+      for (const { item, before } of eligible) {
+        const startsAt = todoDueInstant(item.dueOn, item.dueTime, item.timeZone);
+        const endsAt = new Date(startsAt.getTime() + item.durationMinutes * 60_000);
+
+        let calendarEventId: string | null = null;
+        const existingKey = before.calendar_event_id?.toLowerCase();
+        if (existingKey !== undefined && activeEventById.has(existingKey)) {
+          const reusedId = activeEventById.get(existingKey)!;
+          activeEventById.delete(existingKey);
+          await ctx.trx
+            .updateTable('ludy_kernel.calendar_event')
+            .set({ starts_at: startsAt, ends_at: endsAt, time_zone: item.timeZone, title: null })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', reusedId)
+            .execute();
+          calendarEventId = reusedId;
+        }
+        if (calendarEventId === null) {
+          const inserted = await ctx.trx
+            .insertInto('ludy_kernel.calendar_event')
+            .values({
+              org_id: ctx.orgId,
+              user_id: userId,
+              starts_at: startsAt,
+              ends_at: endsAt,
+              time_zone: item.timeZone,
+              title: null,
+              kind: 'todo',
+              created_by: userId,
+              created_at: ctx.now,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+          calendarEventId = inserted.id;
+        }
+
+        const beforeDueAt = before.due_at === null ? null : new Date(before.due_at).getTime();
+        const dueMoved = before.due_on !== item.dueOn || beforeDueAt !== startsAt.getTime() || before.time_zone !== item.timeZone;
+        const beforeRemind = before.remind_at === null ? null : new Date(before.remind_at);
+        const wasAuto =
+          beforeRemind === null
+            ? before.due_on === null
+            : beforeRemind.getTime() ===
+              todoAutoReminder({
+                dueOn: before.due_on,
+                dueAt: beforeDueAt === null ? null : new Date(beforeDueAt),
+                timeZone: before.time_zone,
+              })?.getTime();
+        const remind = dueMoved && wasAuto ? remindAt('auto', { due_on: item.dueOn, due_at: startsAt, time_zone: item.timeZone }, ctx.now) : null;
+        const remindChanged = remind !== null && (beforeRemind?.getTime() ?? null) !== (remind.at?.getTime() ?? null);
+
+        const row = await ctx.trx
+          .updateTable('ludy_notes.todo')
+          .set({
+            due_on: item.dueOn,
+            due_at: startsAt,
+            time_zone: item.timeZone,
+            duration_minutes: item.durationMinutes,
+            calendar_event_id: calendarEventId,
+            ...(remind !== null && remindChanged ? { remind_at: remind.at, reminded_at: remind.passed ? ctx.now : null } : {}),
+            revision: before.revision + 1,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', before.id)
+          .returning(['id', 'revision'])
+          .executeTakeFirstOrThrow();
+
+        applied.push({
+          todoId: row.id,
+          revision: row.revision,
+          calendarEventId,
+          dueOn: item.dueOn,
+          dueTime: item.dueTime,
+          durationMinutes: item.durationMinutes,
+          timeZone: item.timeZone,
+        });
+      }
+    }
+
+    for (let i = 0; i < validTaskBlocks.length; i += 1) {
+      const block = validTaskBlocks[i]!;
+      const startsAt = todoDueInstant(block.dueOn, block.dueTime, block.timeZone);
+      const endsAt = new Date(startsAt.getTime() + block.durationMinutes * 60_000);
+      await sql`SAVEPOINT task_focus_block`.execute(ctx.trx);
+      try {
+        const insertedEvent = await ctx.trx
+          .insertInto('ludy_kernel.calendar_event')
+          .values({
+            org_id: ctx.orgId,
+            user_id: userId,
+            starts_at: startsAt,
+            ends_at: endsAt,
+            time_zone: block.timeZone,
+            title: null,
+            kind: 'todo',
+            created_by: userId,
+            created_at: ctx.now,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+
+        const when = { due_on: block.dueOn, due_at: startsAt, time_zone: block.timeZone };
+        const remind = remindAt('auto', when, ctx.now);
+        const insertedTodo = await ctx.trx
+          .insertInto('ludy_notes.todo')
+          .values({
+            org_id: ctx.orgId,
+            owner_user_id: userId,
+            title: block.title,
+            details: null,
+            checklist: checklistOf([]),
+            priority: 4,
+            tags: [],
+            list_id: null,
+            section_id: null,
+            ...when,
+            duration_minutes: block.durationMinutes,
+            calendar_event_id: insertedEvent.id,
+            remind_at: remind.at,
+            reminded_at: remind.passed ? ctx.now : null,
+            sort_key: sortKeys[i]!,
+            source_note_id: null,
+            task_id: block.taskId,
+            recurrence: null,
+            tainted: false,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .returning(['id', 'revision'])
+          .executeTakeFirstOrThrow();
+
+        await sql`RELEASE SAVEPOINT task_focus_block`.execute(ctx.trx);
+        createdFocusTodos.push({
+          todoId: insertedTodo.id,
+          taskId: block.taskId,
+          revision: insertedTodo.revision,
+          calendarEventId: insertedEvent.id,
+          dueOn: block.dueOn,
+          dueTime: block.dueTime,
+          durationMinutes: block.durationMinutes,
+          timeZone: block.timeZone,
+        });
+      } catch (error: unknown) {
+        await sql`ROLLBACK TO SAVEPOINT task_focus_block`.execute(ctx.trx);
+        await sql`RELEASE SAVEPOINT task_focus_block`.execute(ctx.trx);
+        const pgErr = error as { code?: string } | null | undefined;
+        if (pgErr?.code === '42501' || pgErr?.code === '23503') {
+          skipped.push({ id: block.taskId, code: 'TASK_NOT_FOUND' });
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    // ADR-0037 section 3: counts and IDs only, never PII text or linked team task IDs.
+    ctx.audit({
+      appliedCount: applied.length,
+      createdFocusCount: createdFocusTodos.length,
+      skippedCount: skipped.length,
+      todoIds: [...applied.map((a) => a.todoId), ...createdFocusTodos.map((c) => c.todoId)],
+      calendarEventIds: [...applied.map((a) => a.calendarEventId), ...createdFocusTodos.map((c) => c.calendarEventId)],
+      ...(skipped.length > 0 ? { skippedCodes: skipped.map((s) => s.code) } : {}),
+      ...(createdFocusTodos.length > 0 ? { target: 'private' as const } : {}),
+    });
+
+    return { applied, createdFocusTodos, skipped };
+  },
+});
+
 export const todoCommands = [
   todoCreate,
   todoQuickCapture,
@@ -2752,6 +3044,7 @@ export const todoCommands = [
   todoReorder,
   todoReschedule,
   todoTimeblock,
+  todoTimeblockBatch,
   todoUntimeblock,
   todoDelete,
   todoRestore,

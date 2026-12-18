@@ -7,15 +7,19 @@ import type { MemberRole } from '@ludy/db';
 import {
   DEFAULT_TIME_ZONE,
   DEFAULT_WORKING_HOURS,
+  MY_WORK_WEEK_CAPACITY_MAX_DAYS,
   NOTE_BODY_MAX,
   NOTE_KNOWLEDGE_QA_EXCERPT_MAX,
   PROJECT_TASK_MAP_LIMIT,
+  TODO_DURATION_MAX,
   TODO_DURATION_MIN,
   TODO_LISTS_MAX,
   addTodoLocalDays,
   isSopReviewOverdue,
+  vietnamHolidays,
   weekdayOf,
   zId,
+  zMyWorkWeekCapacityInput,
   zNoteAcceptSummary,
   zNoteKnowledgeSearchInput,
   zTimeZone,
@@ -23,6 +27,9 @@ import {
   zonedDate,
   zonedInstant,
   type Interval,
+  type MyWorkDayCapacity,
+  type MyWorkDayCapacityStatus,
+  type MyWorkWeekCapacityResult,
   type NoteDocKind,
   type NoteKnowledgeCitation,
   type NoteSopStatus,
@@ -447,7 +454,10 @@ export const todoAcceptSuggestions = defineCommand({
 });
 
 const MINUTE_MS = 60_000;
+const CALENDAR_EVENT_MAX_MS = 31 * 86_400_000;
 const FREE_WINDOWS_MAX = 48;
+const WEEK_PLAN_TODOS_CAP = 80;
+const WEEK_PLAN_TASKS_CAP = 40;
 
 function formatMinuteOfDay(minute: number): string {
   const clamped = Math.max(0, Math.min(1440, Math.round(minute)));
@@ -471,24 +481,39 @@ function mergeMinuteRanges(ranges: ReadonlyArray<readonly [number, number]>): Ar
   return out;
 }
 
-/** Computes bounded free working-hour windows on `date` (`YYYY-MM-DD`) in `timeZone`, subtracting `busy` intervals. */
-export function computeFreeWindowsForDay(params: {
-  date: string;
-  timeZone: string;
-  hours: WorkingHours;
-  saved: boolean;
-  busy: readonly Interval[];
-  minMinutes?: number;
-}): TodoPlanFreeWindow[] {
-  const minMinutes = params.minMinutes ?? TODO_DURATION_MIN;
-  const dayStartMs = zonedInstant(params.timeZone, params.date, 0);
-  const dayEndMs = zonedInstant(params.timeZone, addTodoLocalDays(params.date, 1), 0);
+function sumMinuteRanges(ranges: ReadonlyArray<readonly [number, number]>): number {
+  let total = 0;
+  for (const [start, end] of ranges) {
+    if (end > start) total += end - start;
+  }
+  return total;
+}
+
+function overlapMinuteRanges(
+  a: ReadonlyArray<readonly [number, number]>,
+  b: ReadonlyArray<readonly [number, number]>,
+): number {
+  let total = 0;
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const [aStart, aEnd] = a[i]!;
+    const [bStart, bEnd] = b[j]!;
+    const lo = Math.max(aStart, bStart);
+    const hi = Math.min(aEnd, bEnd);
+    if (hi > lo) total += hi - lo;
+    if (aEnd <= bEnd) i += 1;
+    else j += 1;
+  }
+  return total;
+}
+
+function workMinuteRangesForDay(
+  dayStartMs: number,
+  dayEndMs: number,
+  effectiveHours: WorkingHours,
+): Array<[number, number]> {
   if (dayEndMs <= dayStartMs) return [];
-
-  const effectiveHours: WorkingHours = params.saved
-    ? params.hours
-    : { timeZone: params.timeZone, windows: DEFAULT_WORKING_HOURS.windows };
-
   const zoneStartDate = zonedDate(effectiveHours.timeZone, dayStartMs);
   const zoneEndDate = zonedDate(effectiveHours.timeZone, dayEndMs - 1);
   const candidateDates = zoneStartDate === zoneEndDate ? [zoneStartDate] : [zoneStartDate, zoneEndDate];
@@ -506,21 +531,32 @@ export function computeFreeWindowsForDay(params: {
       if (endMinute > startMinute) workRanges.push([startMinute, endMinute]);
     }
   }
+  return mergeMinuteRanges(workRanges);
+}
 
-  const busyRanges: Array<[number, number]> = [];
-  for (const b of params.busy) {
+function clipIntervalsToDayMinutes(
+  dayStartMs: number,
+  dayEndMs: number,
+  intervals: readonly Interval[],
+): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  for (const b of intervals) {
     const startMs = Math.max(dayStartMs, b.start);
     const endMs = Math.min(dayEndMs, b.end);
     if (endMs <= startMs) continue;
     const startMinute = Math.max(0, Math.floor((startMs - dayStartMs) / MINUTE_MS));
     const endMinute = Math.min(1440, Math.ceil((endMs - dayStartMs) / MINUTE_MS));
-    if (endMinute > startMinute) busyRanges.push([startMinute, endMinute]);
+    if (endMinute > startMinute) ranges.push([startMinute, endMinute]);
   }
+  return mergeMinuteRanges(ranges);
+}
 
-  const mergedWork = mergeMinuteRanges(workRanges);
-  const mergedBusy = mergeMinuteRanges(busyRanges);
+function subtractBusyFromWork(
+  mergedWork: ReadonlyArray<readonly [number, number]>,
+  mergedBusy: ReadonlyArray<readonly [number, number]>,
+  minMinutes: number,
+): TodoPlanFreeWindow[] {
   const free: TodoPlanFreeWindow[] = [];
-
   for (const [wStart, wEnd] of mergedWork) {
     let cursor = wStart;
     for (const [bStart, bEnd] of mergedBusy) {
@@ -555,9 +591,232 @@ export function computeFreeWindowsForDay(params: {
     }
     if (free.length >= FREE_WINDOWS_MAX) break;
   }
-
   return free.slice(0, FREE_WINDOWS_MAX);
 }
+
+/** Computes bounded free working-hour windows on `date` (`YYYY-MM-DD`) in `timeZone`, subtracting `busy` intervals. */
+export function computeFreeWindowsForDay(params: {
+  date: string;
+  timeZone: string;
+  hours: WorkingHours;
+  saved: boolean;
+  busy: readonly Interval[];
+  minMinutes?: number;
+}): TodoPlanFreeWindow[] {
+  const minMinutes = params.minMinutes ?? TODO_DURATION_MIN;
+  const dayStartMs = zonedInstant(params.timeZone, params.date, 0);
+  const dayEndMs = zonedInstant(params.timeZone, addTodoLocalDays(params.date, 1), 0);
+  if (dayEndMs <= dayStartMs) return [];
+
+  const effectiveHours: WorkingHours = params.saved
+    ? params.hours
+    : { timeZone: params.timeZone, windows: DEFAULT_WORKING_HOURS.windows };
+
+  const mergedWork = workMinuteRangesForDay(dayStartMs, dayEndMs, effectiveHours);
+  const mergedBusy = clipIntervalsToDayMinutes(dayStartMs, dayEndMs, params.busy);
+  return subtractBusyFromWork(mergedWork, mergedBusy, minMinutes);
+}
+
+/**
+ * Deterministic multi-day focus capacity and free-window model (#9782, Epic #9780):
+ * computes per-day working capacity, external busy subtraction, planned to-do timeblocks,
+ * remaining focus capacity, overload status, and bounded free windows across 1..7 days.
+ */
+export function computeWeekCapacityAndWindows(params: {
+  fromDay: string;
+  days: number;
+  timeZone: string;
+  hours: WorkingHours;
+  saved: boolean;
+  allBusy: readonly Interval[];
+  externalBusy: readonly Interval[];
+  plannedTodoIntervals: readonly Interval[];
+  skipVietnamHolidays: boolean;
+  minWindowMinutes?: number;
+}): MyWorkWeekCapacityResult {
+  const dayCount = Math.max(1, Math.min(MY_WORK_WEEK_CAPACITY_MAX_DAYS, Math.trunc(params.days)));
+  const minWindowMinutes = params.minWindowMinutes ?? TODO_DURATION_MIN;
+  const effectiveHours: WorkingHours = params.saved
+    ? params.hours
+    : { timeZone: params.timeZone, windows: DEFAULT_WORKING_HOURS.windows };
+
+  const dayList: string[] = [];
+  const years = new Set<number>();
+  for (let i = 0; i < dayCount; i += 1) {
+    const day = addTodoLocalDays(params.fromDay, i);
+    dayList.push(day);
+    years.add(Number(day.slice(0, 4)));
+  }
+
+  const holidayByDate = new Map<string, string>();
+  for (const year of years) {
+    for (const holiday of vietnamHolidays(year)) {
+      holidayByDate.set(holiday.date, holiday.name);
+    }
+  }
+
+  const dayCapacities: MyWorkDayCapacity[] = [];
+  let totalWorkingMinutes = 0;
+  let totalExternalBusyMinutes = 0;
+  let totalPlannedTodoMinutes = 0;
+  let totalAvailableFocusMinutes = 0;
+  let overloadedDays = 0;
+
+  for (const day of dayList) {
+    const dayStartMs = zonedInstant(params.timeZone, day, 0);
+    const dayEndMs = zonedInstant(params.timeZone, addTodoLocalDays(day, 1), 0);
+    const holidayName = holidayByDate.get(day) ?? null;
+    const isHolidayOff = params.skipVietnamHolidays && holidayName !== null;
+
+    const mergedWork = isHolidayOff ? [] : workMinuteRangesForDay(dayStartMs, dayEndMs, effectiveHours);
+    const workingMinutes = sumMinuteRanges(mergedWork);
+
+    const mergedExternalBusy = mergedWork.length > 0 ? clipIntervalsToDayMinutes(dayStartMs, dayEndMs, params.externalBusy) : [];
+    const externalBusyMinutes = mergedWork.length > 0 ? overlapMinuteRanges(mergedWork, mergedExternalBusy) : 0;
+
+    let plannedTodoMinutes = 0;
+    for (const todoInterval of params.plannedTodoIntervals) {
+      const startMs = Math.max(dayStartMs, todoInterval.start);
+      const endMs = Math.min(dayEndMs, todoInterval.end);
+      if (endMs > startMs) {
+        plannedTodoMinutes += Math.round((endMs - startMs) / MINUTE_MS);
+      }
+    }
+
+    const freeWindows =
+      mergedWork.length > 0
+        ? subtractBusyFromWork(mergedWork, clipIntervalsToDayMinutes(dayStartMs, dayEndMs, params.allBusy), minWindowMinutes)
+        : [];
+
+    let availableFocusMinutes = 0;
+    let utilizationPct = 0;
+    let status: MyWorkDayCapacityStatus = 'off_day';
+    if (workingMinutes > 0) {
+      const totalLoad = externalBusyMinutes + plannedTodoMinutes;
+      availableFocusMinutes = Math.max(0, workingMinutes - totalLoad);
+      const overloaded = totalLoad > workingMinutes;
+      const roundedPct = Math.round((totalLoad / workingMinutes) * 100);
+      utilizationPct = overloaded ? Math.max(101, roundedPct) : roundedPct;
+      status = overloaded
+        ? 'overloaded'
+        : utilizationPct >= 80
+          ? 'tight'
+          : utilizationPct >= 40
+            ? 'balanced'
+            : 'free';
+    }
+
+    totalWorkingMinutes += workingMinutes;
+    totalExternalBusyMinutes += externalBusyMinutes;
+    totalPlannedTodoMinutes += plannedTodoMinutes;
+    totalAvailableFocusMinutes += availableFocusMinutes;
+    if (status === 'overloaded') overloadedDays += 1;
+
+    dayCapacities.push({
+      day,
+      holidayName,
+      workingMinutes,
+      externalBusyMinutes,
+      plannedTodoMinutes,
+      availableFocusMinutes,
+      utilizationPct,
+      status,
+      freeWindows,
+    });
+  }
+
+  return {
+    fromDay: params.fromDay,
+    toDay: dayList[dayList.length - 1] ?? params.fromDay,
+    timeZone: params.timeZone,
+    workingHoursSaved: params.saved,
+    days: dayCapacities,
+    totals: {
+      workingMinutes: totalWorkingMinutes,
+      externalBusyMinutes: totalExternalBusyMinutes,
+      plannedTodoMinutes: totalPlannedTodoMinutes,
+      availableFocusMinutes: totalAvailableFocusMinutes,
+      overloadedDays,
+    },
+  };
+}
+
+async function loadWeekCapacity(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  userId: string,
+  params: { fromDay: string; days: number; timeZone: string; skipVietnamHolidays: boolean },
+): Promise<MyWorkWeekCapacityResult> {
+  const rangeStart = new Date(zonedInstant(params.timeZone, params.fromDay, 0));
+  const rangeEnd = new Date(zonedInstant(params.timeZone, addTodoLocalDays(params.fromDay, params.days), 0));
+
+  const [working, allBusy, externalRows, plannedTodoRows] = await Promise.all([
+    workingHoursOf(ctx, userId),
+    busyOf(ctx, userId, rangeStart, rangeEnd),
+    ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select(['starts_at', 'ends_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .where('status', '=', 'active')
+      .where('kind', '<>', 'todo')
+      .where('starts_at', '<', rangeEnd)
+      .where('starts_at', '>', new Date(rangeStart.getTime() - CALENDAR_EVENT_MAX_MS))
+      .where('ends_at', '>', rangeStart)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_notes.todo')
+      .select(['due_at', 'duration_minutes'])
+      .where('org_id', '=', ctx.orgId)
+      .where('owner_user_id', '=', userId)
+      .where('status', '=', 'open')
+      .where('deleted_at', 'is', null)
+      .where('calendar_event_id', 'is not', null)
+      .where('due_at', 'is not', null)
+      .where('duration_minutes', 'is not', null)
+      .where('due_at', '<', rangeEnd)
+      .where('due_at', '>=', new Date(rangeStart.getTime() - TODO_DURATION_MAX * MINUTE_MS))
+      .execute(),
+  ]);
+
+  const externalBusy: Interval[] = externalRows.map((r) => ({
+    start: new Date(r.starts_at).getTime(),
+    end: new Date(r.ends_at).getTime(),
+  }));
+
+  const plannedTodoIntervals: Interval[] = [];
+  for (const row of plannedTodoRows) {
+    if (row.due_at === null || row.duration_minutes === null) continue;
+    const start = new Date(row.due_at).getTime();
+    const end = start + row.duration_minutes * MINUTE_MS;
+    if (end > rangeStart.getTime() && start < rangeEnd.getTime()) {
+      plannedTodoIntervals.push({ start, end });
+    }
+  }
+
+  return computeWeekCapacityAndWindows({
+    fromDay: params.fromDay,
+    days: params.days,
+    timeZone: params.timeZone,
+    hours: working.hours,
+    saved: working.saved,
+    allBusy,
+    externalBusy,
+    plannedTodoIntervals,
+    skipVietnamHolidays: params.skipVietnamHolidays,
+  });
+}
+
+// Multi-day personal focus capacity and free calendar windows for My Work (#9782, Epic #9780):
+// readable by all org members for their own calendar and private to-dos only (RLS).
+export const todoWeekCapacity = defineQuery({
+  name: 'notes.todo.week_capacity',
+  input: zMyWorkWeekCapacityInput,
+  access: ALL_MEMBERS,
+  handler: async (ctx, input): Promise<MyWorkWeekCapacityResult> => {
+    const userId = userOf(ctx.actor);
+    return loadWeekCapacity(ctx, userId, input);
+  },
+});
 
 // Member-scoped open personal to-dos and today's free calendar windows for Vy daily planner (Notes v2 T4b #3563, Wave 14A #6751):
 // writers only, bounded batch read under caller RLS.
@@ -1222,5 +1481,152 @@ export const notesVyDailyReviewInputs = defineQuery({
   },
 });
 
+// Internal member-scoped weekly focus planner inputs for @Vy (Wave 29A Slice 1, #9782, Epic #9780):
+// writers only; bounded to at most 80 open personal to-dos and 40 assigned open team tasks,
+// attaching project metadata dynamically via ctx.installed('projects') without importing @ludy/mod-projects.
+export const notesVyWeekPlanInputs = defineQuery({
+  name: 'notes.vy.week_plan_inputs',
+  input: z.strictObject({
+    fromDay: z.iso.date().optional(),
+    days: z.number().int().min(1).max(MY_WORK_WEEK_CAPACITY_MAX_DAYS).default(MY_WORK_WEEK_CAPACITY_MAX_DAYS),
+    timeZone: zTimeZone.optional(),
+    skipVietnamHolidays: z.boolean().default(true),
+  }),
+  access: WRITERS,
+  handler: async (ctx, input) => {
+    const userId = userOf(ctx.actor);
+    const now = new Date();
+    const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+    const today = zonedDate(timeZone, now.getTime());
+    const fromDay = input.fromDay ?? today;
+
+    const [capacity, todoRows, listRows, openTasksResult] = await Promise.all([
+      loadWeekCapacity(ctx, userId, {
+        fromDay,
+        days: input.days,
+        timeZone,
+        skipVietnamHolidays: input.skipVietnamHolidays,
+      }),
+      ctx.trx
+        .selectFrom('ludy_notes.todo')
+        .select([...TODO_SUMMARY_COLUMNS, 'details'])
+        .where('org_id', '=', ctx.orgId)
+        .where('owner_user_id', '=', userId)
+        .where('status', '=', 'open')
+        .where('deleted_at', 'is', null)
+        .orderBy('due_on')
+        .orderBy('priority')
+        .orderBy('updated_at', 'desc')
+        .orderBy('id')
+        .limit(WEEK_PLAN_TODOS_CAP)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_notes.todo_list')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('owner_user_id', '=', userId)
+        .where('deleted_at', 'is', null)
+        .limit(TODO_LISTS_MAX)
+        .execute(),
+      ctx.query<{ tasks: KernelTaskItem[] }>('kernel.task.list', {
+        mine: true,
+        status: [...DAILY_REVIEW_OPEN_TASK_STATUSES],
+      }),
+    ]);
+
+    const openTasks = openTasksResult.status === 'ok' ? openTasksResult.value.tasks : [];
+    const sortedTasks = [...openTasks]
+      .sort((a, b) => {
+        if (a.due === b.due) return a.id.localeCompare(b.id);
+        if (a.due === null) return 1;
+        if (b.due === null) return -1;
+        return a.due.localeCompare(b.due);
+      })
+      .slice(0, WEEK_PLAN_TASKS_CAP);
+
+    const taskIds = sortedTasks.map((t) => t.id).slice(0, PROJECT_TASK_MAP_LIMIT);
+    const projectsInstalled = ctx.installed('projects');
+    const [projectLookup, focusTodoTaskRows] = await Promise.all([
+      projectsInstalled && taskIds.length > 0
+        ? ctx.query<ProjectTaskProjectEntry[]>('projects.task_projects', { taskIds })
+        : Promise.resolve(null),
+      taskIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_notes.todo')
+            .select('task_id')
+            .distinct()
+            .where('org_id', '=', ctx.orgId)
+            .where('owner_user_id', '=', userId)
+            .where('status', '=', 'open')
+            .where('deleted_at', 'is', null)
+            .where('calendar_event_id', 'is not', null)
+            .where('task_id', 'in', taskIds)
+            .execute()
+        : Promise.resolve([]),
+    ]);
+
+    const projectByTask = new Map(
+      projectLookup && projectLookup.status === 'ok'
+        ? projectLookup.value.flatMap((entry) => (entry.project ? [[entry.taskId, entry.project] as const] : []))
+        : [],
+    );
+    const focusTaskIds = new Set(focusTodoTaskRows.map((r) => r.task_id).filter((id): id is string => id !== null));
+    const listNames = new Map(listRows.map((l) => [l.id, l.name]));
+
+    return {
+      today,
+      fromDay,
+      toDay: capacity.toDay,
+      timeZone,
+      projectsAvailable: projectsInstalled && (taskIds.length === 0 || projectLookup?.status === 'ok'),
+      capacity,
+      todos: todoRows.map((row) => {
+        const s = todoSummaryRow(row, now);
+        const overdue = s.overdue || (s.dueOn !== null && s.dueOn < today);
+        return {
+          id: s.id,
+          title: s.title,
+          details: (row.details ?? '').trim().slice(0, 240) || null,
+          priority: s.priority,
+          tags: s.tags,
+          dueOn: s.dueOn,
+          dueTime: s.dueTime,
+          deadlineDate: s.deadlineDate,
+          durationMinutes: s.durationMinutes,
+          calendarEventId: s.calendarEventId,
+          taskId: s.taskId,
+          overdue,
+          listName: s.listId ? (listNames.get(s.listId) ?? null) : null,
+          revision: s.revision,
+        };
+      }),
+      tasks: sortedTasks.map((task) => {
+        const dueOn = task.due === null ? null : zonedDate(timeZone, new Date(task.due).getTime());
+        const project = projectByTask.get(task.id) ?? null;
+        return {
+          id: task.id,
+          title: task.title,
+          status: task.status,
+          due: task.due,
+          dueOn,
+          overdue: dueOn !== null && dueOn < today,
+          projectId: project?.id ?? null,
+          projectName: project?.name ?? null,
+          hasFocusBlock: focusTaskIds.has(task.id),
+        };
+      }),
+    };
+  },
+});
+
 export const vyCommands = [noteAcceptSummary, todoAcceptSuggestions];
-export const vyQueries = [notesVyStatus, notesVyAccepted, notesVyPlanInputs, notesVyOrganizeInputs, notesVyKnowledgeSearch, notesVyDailyReviewInputs];
+export const vyQueries = [
+  notesVyStatus,
+  notesVyAccepted,
+  notesVyPlanInputs,
+  notesVyOrganizeInputs,
+  notesVyKnowledgeSearch,
+  notesVyDailyReviewInputs,
+  todoWeekCapacity,
+  notesVyWeekPlanInputs,
+];

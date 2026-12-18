@@ -41365,8 +41365,10 @@ export const vi = {
         reschedule: 'Đổi hạn một hoặc nhiều việc của mình',
         restore: 'Khôi phục việc của mình',
         timeblock: 'Xếp khung giờ trên lịch cho việc của mình',
+        timeblock_batch: 'Xếp khung giờ hàng loạt trên lịch cho nhiều việc của mình',
         untimeblock: 'Bỏ khung giờ trên lịch khỏi việc của mình',
         update: 'Sửa việc của mình',
+        week_capacity: 'Xem sức chứa và khung giờ trống nhiều ngày của mình',
       },
       todo_list: {
         create: 'Tạo danh sách việc riêng',
@@ -41415,6 +41417,7 @@ export const vi = {
         organize_inputs: 'Đọc các ghi chú chưa phân loại có thể sửa và sổ tay để Vy gợi ý sắp xếp',
         plan_inputs: 'Đọc các việc mở của bạn để Vy sắp lịch hôm nay',
         status: 'Xem Vy có thể tóm tắt hoặc gợi ý việc cho ghi chú không',
+        week_plan_inputs: 'Đọc sức chứa tuần, việc cá nhân và việc nhóm của bạn để lập kế hoạch tập trung theo tuần',
       },
     },
     projects: {
