@@ -4,7 +4,6 @@
 // All writes flow through Runtime.execute() -> notifyMembers(), and all reads in system context go through
 // worker-only SECURITY DEFINER helpers preserving ludy_hr.* user-only RLS.
 import { sql } from 'kysely';
-import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { notifyMembers, outboxEvent } from '@ludy/kernel';
 import {
@@ -24,12 +23,12 @@ import {
   isEffectiveHoliday,
   isEffectiveWorkday,
   zHrApprovalWaitingEventPayload,
+  zHrNotificationDispatchInput,
   zHrNotificationRemindersSweepInput,
   zHrNotificationRemindersSweepResult,
   zHrPayslipPublishedEventPayload,
   zHrShiftPublishedEventPayload,
   zHrTimesheetPublishedEventPayload,
-  zId,
   type HrNotificationRemindersSweepInput,
   type HrNotificationRemindersSweepResult,
   type OrgHolidayOverrideEntry,
@@ -112,7 +111,7 @@ function groupByLegalEntity(
 
 export const hrNotificationDispatch = defineCommand({
   name: 'hr.notification.dispatch',
-  input: z.strictObject({ eventId: zId }),
+  input: zHrNotificationDispatchInput,
   risk: 'R2',
   sideEffect: 'external',
   access: 'system',

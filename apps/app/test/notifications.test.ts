@@ -75,16 +75,16 @@ describe('notificationKinds', () => {
       expect(vi.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
       expect(en.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
     }
-    for (const hrKind of [
-      'hr.approval_waiting',
-      'hr.attendance_reminder',
-      'hr.timesheet_published',
-      'hr.shift_published',
-      'hr.payslip_published',
+    for (const [hrKind, key] of [
+      ['hr.approval_waiting', 'hr_approval_waiting'],
+      ['hr.attendance_reminder', 'hr_attendance_reminder'],
+      ['hr.timesheet_published', 'hr_timesheet_published'],
+      ['hr.shift_published', 'hr_shift_published'],
+      ['hr.payslip_published', 'hr_payslip_published'],
     ] as const) {
       expect(isKnownKind(hrKind)).toBe(true);
       expect(notificationApp(hrKind)).toBe('hr');
-      const key = kindKey(hrKind);
+      expect(kindKey(hrKind)).toBe(key);
       expect(vi.notifications.detail.titles[key]).toBeTruthy();
       expect(en.notifications.detail.titles[key]).toBeTruthy();
       expect(vi.notifications.text[key]).toBeTruthy();

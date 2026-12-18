@@ -45,6 +45,10 @@ export const HR_APPROVAL_REQUEST_KINDS = [
 
 export type HrApprovalRequestKind = (typeof HR_APPROVAL_REQUEST_KINDS)[number];
 
+export const zHrNotificationDispatchInput = z.strictObject({
+  eventId: zId,
+});
+
 export const zHrNotificationRemindersSweepInput = z.strictObject({
   atIso: z.string().datetime({ offset: true }).optional(),
   workweek: z.enum(['mon_fri', 'mon_sat', 'all_days']).optional(),
