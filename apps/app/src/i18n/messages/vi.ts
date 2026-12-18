@@ -41724,7 +41724,9 @@ export const vi = {
           convert_to_task: 'Chuyển phản hồi từ cổng khách hàng thành công việc chỉnh sửa',
           digest_source: 'Đọc danh sách phản hồi cổng khách hàng để {gm} tổng hợp yêu cầu chỉnh sửa',
           list: 'Xem danh sách phản hồi từ khách hàng trên cổng khách hàng',
+          reopen: 'Mở lại phản hồi từ cổng khách hàng',
           reply: 'Trả lời phản hồi từ khách hàng trên cổng khách hàng',
+          resolve: 'Đánh dấu đã xử lý phản hồi từ cổng khách hàng',
           share_to_comms: 'Chia sẻ phản hồi từ cổng khách hàng vào mục Trao đổi dự án',
         },
         link: {

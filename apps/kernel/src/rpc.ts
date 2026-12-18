@@ -12646,6 +12646,12 @@ export function createRpcHandler(
           convertToTask: os.projects.portal.feedback.convertToTask.handler(
             projectsCommand('projects.portal.feedback.convert_to_task'),
           ),
+          resolve: os.projects.portal.feedback.resolve.handler(
+            projectsCommand('projects.portal.feedback.resolve'),
+          ),
+          reopen: os.projects.portal.feedback.reopen.handler(
+            projectsCommand('projects.portal.feedback.reopen'),
+          ),
           digest: os.projects.portal.feedback.digest.handler(({ context, input }) =>
             inProjects(context, async (orgId, actor) => {
               const source = await runtime.query<ProjectPortalFeedbackDigestSource>(

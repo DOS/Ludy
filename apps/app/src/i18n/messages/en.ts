@@ -41700,7 +41700,9 @@ export const en = {
           convert_to_task: 'Convert client portal feedback into a project revision task',
           digest_source: 'Read bounded client portal feedback for {gm} revision digest',
           list: 'List client feedback submissions on a client portal link',
+          reopen: 'Reopen a resolved client portal feedback item',
           reply: 'Reply to a client feedback item on a client portal link',
+          resolve: 'Mark a client portal feedback item as resolved',
           share_to_comms: 'Share client portal feedback to Project Comms',
         },
         link: {
