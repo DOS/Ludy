@@ -4144,6 +4144,13 @@ export function ProjectDetailView({
         <ProjectTimeTab
           slug={slug}
           projectId={project.id}
+          project={{
+            id: project.id,
+            name: project.name,
+            status: project.status,
+            visibility: project.visibility,
+            clientPartyId: project.clientPartyId ?? null,
+          }}
           canWrite={project.canWrite}
           tasks={resolveTimeTabTasks({
             boardFiltered,

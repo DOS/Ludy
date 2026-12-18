@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Wave 29D Slice 1 (#9791, Refs #9790): Project Retainer configuration & cycle status API.
-// All writes execute through Runtime.execute() with assertCanManage + assertNotArchived.
+// Wave 29D Slice 1 (#9791, Refs #9790) & Slice 2 (#9792, Refs #9790): Project Retainer configuration,
+// cycle status API, and idempotent cycle rollover engine (manual + opt-in worker).
+// All writes execute through Runtime.execute() with assertCanManage + assertNotArchived (or verified worker actor).
 // All reads execute under caller RLS (private_project_scope + le_scope) and redact feeAmount,
 // feeCurrency, and milestone billing fields to null for non-managers (Wave 25 / 28A parity).
 import { sql } from 'kysely';
+import { notifyMembers, ownersAndAdmins } from '@ludy/kernel';
 import {
+  DEFAULT_TIME_ZONE,
+  PROJECT_MILESTONES_ACTIVE_MAX,
   PROJECT_RETAINER_TEMPLATE_IDS_MAX,
   tableWrite,
+  todoDueInstant,
+  zProjectRetainerRolloverCycleInput,
   zProjectRetainerStatusInput,
   zProjectRetainerUpdateConfigInput,
   type ProjectBudgetCurrency,
@@ -15,8 +21,11 @@ import {
   type ProjectRetainerCadence,
   type ProjectRetainerCurrentCycle,
   type ProjectRetainerCycleHistoryItem,
+  type ProjectRetainerRolloverCycleResult,
   type ProjectRetainerRolloverMode,
   type ProjectRetainerStatusResult,
+  type ProjectTaskIssueType,
+  type ProjectTaskPriority,
 } from '@ludy/kernel-contract';
 import {
   Decimal,
@@ -26,8 +35,11 @@ import {
   resolveRetainerPeriodWindow,
 } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
+import { allocateProjectTaskNumbers } from './github.ts';
+import { syncTaskLabels } from './labels.ts';
 import { projectsManifest } from './manifest.ts';
-import { loadMilestoneTaskCounts } from './milestones.ts';
+import { loadMilestoneTaskCounts, nextMilestoneSortKey } from './milestones.ts';
 import {
   READERS,
   WRITERS,
@@ -48,17 +60,65 @@ import {
 
 const TABLES = projectsManifest.tables;
 const RETAINER_HISTORY_LIMIT = 24;
+const RETAINER_WORKER_COMPONENT = 'worker:projects-retainer';
+const TASK_TITLE_MAX = 300;
 const SIXTY = new Decimal(60);
 
 const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
 
-function addOneIsoDay(isoDate: string): string {
+function addIsoDays(isoDate: string, deltaDays: number): string {
   const [yStr, mStr, dStr] = isoDate.split('-');
-  const dt = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) + 1));
+  const dt = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) + deltaDays));
   const y = String(dt.getUTCFullYear()).padStart(4, '0');
   const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
   const d = String(dt.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+function addOneIsoDay(isoDate: string): string {
+  return addIsoDays(isoDate, 1);
+}
+
+function subtractOneIsoDay(isoDate: string): string {
+  return addIsoDays(isoDate, -1);
+}
+
+function buildRetainerMilestoneName(
+  periodKey: string,
+  startOn: string,
+  activeNamesLower: ReadonlySet<string>,
+): string {
+  const base = `Gói định kỳ ${periodKey}`;
+  if (!activeNamesLower.has(base.toLowerCase())) return base;
+  const withStart = `${base} (${startOn})`;
+  if (!activeNamesLower.has(withStart.toLowerCase())) return withStart;
+  for (let n = 2; n <= PROJECT_MILESTONES_ACTIVE_MAX + 2; n += 1) {
+    const candidate = `${base} (${startOn} #${n})`;
+    if (!activeNamesLower.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${base} (${startOn} #${PROJECT_MILESTONES_ACTIVE_MAX + 3})`;
+}
+
+function shouldAdvanceNextCycleOn(
+  currentNextCycleOn: string | null,
+  windowStartOn: string,
+  windowNextCycleOn: string,
+): boolean {
+  if (currentNextCycleOn === null) return true;
+  return currentNextCycleOn >= windowStartOn && currentNextCycleOn < windowNextCycleOn;
+}
+
+function buildClonedTemplateTaskTitle(
+  tpl: { name: string; title_prefix: string | null },
+  periodKey: string,
+): string {
+  const prefix = tpl.title_prefix?.trim() ?? '';
+  const name = tpl.name.trim();
+  const core = prefix.length > 0 ? `${prefix} ${name}` : name;
+  const suffix = ` (${periodKey})`;
+  const maxCore = Math.max(1, TASK_TITLE_MAX - suffix.length);
+  const clipped = core.length > maxCore ? core.slice(0, maxCore).trimEnd() : core;
+  return `${clipped}${suffix}`;
 }
 
 function minutesToHoursString(minutes: number): string {
@@ -507,5 +567,555 @@ export const projectRetainerUpdateConfig = defineCommand({
   },
 });
 
-export const projectRetainerCommands = [projectRetainerUpdateConfig] as const;
+function noOpRolloverResult(
+  projectId: string,
+  reason: ProjectRetainerRolloverCycleResult['reason'],
+  overrides: Partial<ProjectRetainerRolloverCycleResult> = {},
+): ProjectRetainerRolloverCycleResult {
+  return {
+    projectId,
+    created: false,
+    reason,
+    periodKey: null,
+    startOn: null,
+    endOn: null,
+    nextCycleOn: null,
+    milestoneId: null,
+    hoursCapSnapshot: null,
+    carryInHours: null,
+    billableAmount: null,
+    billingCurrency: null,
+    tasksCreated: 0,
+    notified: 0,
+    ...overrides,
+  };
+}
+
+export const projectRetainerRolloverCycle = defineCommand({
+  name: 'projects.retainer.rollover_cycle',
+  input: zProjectRetainerRolloverCycleInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Writes across ludy_projects.{project,project_milestone,project_task,project_task_label,github_project_binding}
+  // and ludy_kernel.{task,notification} (non-agent, non-proposal command; mirrors projects.recurring.advance & projects.task.create).
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectRetainerRolloverCycleResult> => {
+    const isSystem = ctx.actor.type === 'system';
+    let userId: string | null = null;
+    if (ctx.actor.type === 'system') {
+      if (ctx.actor.component !== RETAINER_WORKER_COMPONENT) {
+        throw new DomainError('FORBIDDEN', 403, 'Không có quyền thực hiện chuyển kỳ định kỳ tự động');
+      }
+    } else {
+      userId = userOf(ctx.actor);
+    }
+
+    // 1. Serialize concurrent manual/worker rollovers for this project before row locking.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.retainer.rollover:${ctx.orgId}:${input.projectId}`}, 0))`.execute(
+      ctx.trx,
+    );
+
+    // 2. Lock project FOR UPDATE and validate authorization, active state, and retainer cadence.
+    let project: ProjectRow;
+    if (isSystem) {
+      const row = await ctx.trx
+        .selectFrom('ludy_projects.project')
+        .select([
+          'id',
+          'name',
+          'description',
+          'owner_user_id',
+          'status',
+          'visibility',
+          'cycles_enabled',
+          'cycle_duration_weeks',
+          'points_enabled',
+          'billing_mode',
+          'budget_amount',
+          'budget_currency',
+          'budget_hours',
+          'default_hourly_cost_rate',
+          'cost_alert_tier',
+          'margin_negative_alerted',
+          'client_party_id',
+          'start_on',
+          'target_on',
+          'health_status',
+          'hr_okr_objective_id',
+          'hr_okr_key_result_id',
+          'retainer_cadence',
+          'retainer_hours_cap',
+          'retainer_fee_amount',
+          'retainer_fee_currency',
+          'retainer_rollover_mode',
+          'retainer_rollover_cap_hours',
+          'retainer_auto_rollover',
+          'retainer_next_cycle_on',
+          'retainer_renewal_on',
+          'retainer_template_ids',
+          'created_by',
+          'created_at',
+          'updated_at',
+          'is_template',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.projectId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row || row.is_template || row.status !== 'active' || row.billing_mode !== 'retainer') {
+        return noOpRolloverResult(input.projectId, 'project_inactive');
+      }
+      project = row as unknown as ProjectRow;
+    } else {
+      project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+      assertCanManage(ctx, project, userId!);
+      assertNotArchived(project);
+      if (project.billing_mode !== 'retainer') {
+        throw new DomainError(
+          'PROJECT_RETAINER_INVALID_CONFIG',
+          422,
+          'Dự án chưa bật hình thức gói dịch vụ định kỳ',
+        );
+      }
+    }
+
+    const cadence = project.retainer_cadence;
+    if (cadence === null) {
+      if (isSystem) {
+        return noOpRolloverResult(project.id, 'cadence_unset', {
+          nextCycleOn: project.retainer_next_cycle_on,
+        });
+      }
+      throw new DomainError(
+        'PROJECT_RETAINER_INVALID_CONFIG',
+        422,
+        'Cần chọn chu kỳ tháng hoặc quý trước khi tạo kỳ định kỳ mới',
+      );
+    }
+
+    const todayVn = await queryVnToday(ctx.trx);
+
+    if (isSystem) {
+      if (!project.retainer_auto_rollover) {
+        return noOpRolloverResult(project.id, 'auto_disabled', {
+          nextCycleOn: project.retainer_next_cycle_on,
+        });
+      }
+      if (project.retainer_next_cycle_on === null || project.retainer_next_cycle_on > todayVn) {
+        return noOpRolloverResult(project.id, 'not_due', {
+          nextCycleOn: project.retainer_next_cycle_on,
+        });
+      }
+    }
+
+    const targetDateOn = isSystem ? project.retainer_next_cycle_on! : (input.targetDateOn ?? todayVn);
+    const targetWindow = resolveRetainerPeriodWindow(targetDateOn, cadence);
+
+    // 3. Renewal-expiry guard: NEVER generate or bill a cycle starting after retainer_renewal_on.
+    if (project.retainer_renewal_on !== null && targetWindow.startOn > project.retainer_renewal_on) {
+      return noOpRolloverResult(project.id, 'renewal_expired', {
+        periodKey: targetWindow.periodKey,
+        startOn: targetWindow.startOn,
+        endOn: targetWindow.endOn,
+        nextCycleOn: project.retainer_next_cycle_on,
+      });
+    }
+
+    // 4. Idempotent lookup across ALL statuses (including archived -> archived-period non-resurrection).
+    const existingPeriod = await ctx.trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select([
+        'id',
+        'status',
+        'retainer_period_start_on',
+        'retainer_period_end_on',
+        'retainer_hours_cap_snapshot',
+        'retainer_carry_in_hours',
+        'billable_amount',
+        'billing_currency',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('retainer_period_key', '=', targetWindow.periodKey)
+      .executeTakeFirst();
+
+    if (existingPeriod) {
+      let nextCycleOn = project.retainer_next_cycle_on;
+      if (shouldAdvanceNextCycleOn(nextCycleOn, targetWindow.startOn, targetWindow.nextCycleOn)) {
+        nextCycleOn = targetWindow.nextCycleOn;
+        await ctx.trx
+          .updateTable('ludy_projects.project')
+          .set({
+            retainer_next_cycle_on: nextCycleOn,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', project.id)
+          .execute();
+      }
+      return {
+        projectId: project.id,
+        created: false,
+        reason: 'already_exists',
+        periodKey: targetWindow.periodKey,
+        startOn: existingPeriod.retainer_period_start_on ?? targetWindow.startOn,
+        endOn: existingPeriod.retainer_period_end_on ?? targetWindow.endOn,
+        nextCycleOn,
+        milestoneId: existingPeriod.id,
+        hoursCapSnapshot: formatRetainerHoursOutput(existingPeriod.retainer_hours_cap_snapshot),
+        carryInHours: formatRetainerHoursOutput(existingPeriod.retainer_carry_in_hours),
+        billableAmount: formatMilestoneMoneyOutput(existingPeriod.billable_amount),
+        billingCurrency: existingPeriod.billing_currency as ProjectBudgetCurrency,
+        tasksCreated: 0,
+        notified: 0,
+      };
+    }
+
+    // 4b. Overlap guard across cadence switches (e.g. monthly 2026-07 + 2026-08 -> quarterly 2026-Q3):
+    // NEVER double-bill overlapping calendar dates across any retainer milestone (including archived).
+    const overlappingPeriod = await ctx.trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select([
+        'id',
+        'retainer_period_key',
+        'retainer_period_start_on',
+        'retainer_period_end_on',
+        'retainer_hours_cap_snapshot',
+        'retainer_carry_in_hours',
+        'billable_amount',
+        'billing_currency',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('retainer_period_key', 'is not', null)
+      .where('retainer_period_start_on', 'is not', null)
+      .where('retainer_period_end_on', 'is not', null)
+      .where('retainer_period_start_on', '<=', targetWindow.endOn)
+      .where('retainer_period_end_on', '>=', targetWindow.startOn)
+      .orderBy('retainer_period_end_on', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+
+    if (overlappingPeriod) {
+      let nextCycleOn = project.retainer_next_cycle_on;
+      if (isSystem && shouldAdvanceNextCycleOn(nextCycleOn, targetWindow.startOn, targetWindow.nextCycleOn)) {
+        nextCycleOn = targetWindow.nextCycleOn;
+        await ctx.trx
+          .updateTable('ludy_projects.project')
+          .set({
+            retainer_next_cycle_on: nextCycleOn,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', project.id)
+          .execute();
+      }
+      return {
+        projectId: project.id,
+        created: false,
+        reason: 'overlaps_existing',
+        periodKey: targetWindow.periodKey,
+        startOn: targetWindow.startOn,
+        endOn: targetWindow.endOn,
+        nextCycleOn,
+        milestoneId: overlappingPeriod.id,
+        hoursCapSnapshot: formatRetainerHoursOutput(overlappingPeriod.retainer_hours_cap_snapshot),
+        carryInHours: formatRetainerHoursOutput(overlappingPeriod.retainer_carry_in_hours),
+        billableAmount: formatMilestoneMoneyOutput(overlappingPeriod.billable_amount),
+        billingCurrency: overlappingPeriod.billing_currency as ProjectBudgetCurrency,
+        tasksCreated: 0,
+        notified: 0,
+      };
+    }
+
+    // 5. Lock project milestones FOR UPDATE and enforce PROJECT_MILESTONES_ACTIVE_MAX (50).
+    const existingMilestones = await ctx.trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select(['id', 'name', 'status', 'sort_key'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .orderBy('sort_key', 'asc')
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+
+    const activeMilestones = existingMilestones.filter((m) => m.status !== 'archived');
+    if (activeMilestones.length >= PROJECT_MILESTONES_ACTIVE_MAX) {
+      throw new DomainError('PROJECT_MILESTONES_MAX', 422, 'Mỗi dự án tối đa 50 cột mốc đang hoạt động');
+    }
+
+    // 6. Compute carryInHours strictly via decimal.js from the immediately preceding non-archived cycle milestone.
+    let carryInHours = '0.00';
+    if (project.retainer_rollover_mode === 'carry_unused') {
+      const priorEndOn = subtractOneIsoDay(targetWindow.startOn);
+      const priorMilestone = await ctx.trx
+        .selectFrom('ludy_projects.project_milestone')
+        .select([
+          'id',
+          'retainer_period_start_on',
+          'retainer_period_end_on',
+          'retainer_hours_cap_snapshot',
+          'retainer_carry_in_hours',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('retainer_period_key', 'is not', null)
+        .where('status', '<>', 'archived')
+        .where('retainer_period_end_on', '=', priorEndOn)
+        .orderBy('created_at', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+
+      if (
+        priorMilestone &&
+        priorMilestone.retainer_period_start_on !== null &&
+        priorMilestone.retainer_period_end_on !== null
+      ) {
+        const priorBaseCap = priorMilestone.retainer_hours_cap_snapshot ?? project.retainer_hours_cap;
+        if (priorBaseCap !== null) {
+          const priorEffectiveCap = money(priorBaseCap)
+            .plus(
+              priorMilestone.retainer_carry_in_hours !== null
+                ? money(priorMilestone.retainer_carry_in_hours)
+                : new Decimal(0),
+            )
+            .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+            .toFixed(2);
+          const priorBuckets = await queryDailyTimeBuckets(
+            ctx.trx,
+            ctx.orgId,
+            project.id,
+            priorMilestone.retainer_period_start_on,
+            priorMilestone.retainer_period_end_on,
+          );
+          const priorMinutes = sumWindowMinutes(
+            priorBuckets,
+            priorMilestone.retainer_period_start_on,
+            priorMilestone.retainer_period_end_on,
+          );
+          const priorUsedHours = minutesToHoursString(priorMinutes.billableMinutes);
+          carryInHours = computeRetainerCarryInHours({
+            rolloverMode: project.retainer_rollover_mode,
+            previousEffectiveCapHours: priorEffectiveCap,
+            previousUsedHours: priorUsedHours,
+            rolloverCapHours: project.retainer_rollover_cap_hours,
+          });
+        }
+      }
+    }
+
+    const hoursCapSnapshot = formatRetainerHoursOutput(project.retainer_hours_cap);
+    const billableAmount = formatMilestoneMoneyOutput(project.retainer_fee_amount);
+    const billingCurrency: ProjectBudgetCurrency = project.retainer_fee_currency;
+    const billingDueOn = billableAmount !== null ? targetWindow.endOn : null;
+    const activeNamesLower = new Set(activeMilestones.map((m) => m.name.toLowerCase()));
+    const milestoneName = buildRetainerMilestoneName(targetWindow.periodKey, targetWindow.startOn, activeNamesLower);
+    const sortKey = await nextMilestoneSortKey(ctx, project.id, existingMilestones);
+
+    // 7. Insert Wave 28A billable project_milestone (billing_status = 'none': strictly human-approved billing).
+    const createdMilestone = await ctx.trx
+      .insertInto('ludy_projects.project_milestone')
+      .values({
+        org_id: ctx.orgId,
+        project_id: project.id,
+        name: milestoneName,
+        description: `Chu kỳ định kỳ ${targetWindow.startOn} đến ${targetWindow.endOn}`,
+        target_on: targetWindow.endOn,
+        status: 'open',
+        sort_key: sortKey,
+        billable_amount: billableAmount,
+        billing_currency: billingCurrency,
+        billing_status: 'none',
+        billing_due_on: billingDueOn,
+        retainer_period_key: targetWindow.periodKey,
+        retainer_period_start_on: targetWindow.startOn,
+        retainer_period_end_on: targetWindow.endOn,
+        retainer_hours_cap_snapshot: hoursCapSnapshot,
+        retainer_carry_in_hours: carryInHours,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning(['id'])
+      .executeTakeFirstOrThrow();
+
+    // 8. Optionally clone <= 20 tasks from valid same-project retainer_template_ids.
+    const shouldSpawnTasks = input.spawnTasks ?? true;
+    const configuredTemplateIds = (project.retainer_template_ids ?? []).slice(0, PROJECT_RETAINER_TEMPLATE_IDS_MAX);
+    let tasksCreated = 0;
+
+    if (shouldSpawnTasks && configuredTemplateIds.length > 0) {
+      const templateRows = await ctx.trx
+        .selectFrom('ludy_projects.project_issue_template')
+        .select(['id', 'name', 'issue_type', 'default_priority', 'default_label_ids', 'title_prefix', 'body_template'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', 'in', configuredTemplateIds)
+        .execute();
+
+      const byId = new Map(templateRows.map((row) => [row.id, row]));
+      const orderedTemplates = configuredTemplateIds
+        .map((id) => byId.get(id))
+        .filter((row): row is NonNullable<typeof row> => row !== undefined);
+
+      if (orderedTemplates.length > 0) {
+        const hasAnyLabels = orderedTemplates.some((tpl) => (tpl.default_label_ids?.length ?? 0) > 0);
+        const [columns, liveLabels, allocatedNumbers] = await Promise.all([
+          loadProjectColumns(ctx.trx, ctx.orgId, project.id, false),
+          hasAnyLabels
+            ? ctx.trx
+                .selectFrom('ludy_projects.project_label')
+                .select('id')
+                .where('org_id', '=', ctx.orgId)
+                .where('project_id', '=', project.id)
+                .execute()
+            : Promise.resolve<Array<{ id: string }>>([]),
+          allocateProjectTaskNumbers(ctx.trx, ctx.orgId, project.id, orderedTemplates.length, ctx.now),
+        ]);
+        const todoColumnId = columns.length > 0 ? resolveTaskColumnId(columns, null, 'todo') : null;
+        const liveLabelSet = new Set(liveLabels.map((l) => l.id));
+        const dueInstant = new Date(todoDueInstant(targetWindow.endOn, '23:59', DEFAULT_TIME_ZONE));
+
+        for (let i = 0; i < orderedTemplates.length; i += 1) {
+          const tpl = orderedTemplates[i]!;
+          const title = buildClonedTemplateTaskTitle(tpl, targetWindow.periodKey);
+          const insertedTask = await ctx.trx
+            .insertInto('ludy_kernel.task')
+            .values({
+              org_id: ctx.orgId,
+              title,
+              description: tpl.body_template,
+              assignee_position_id: null,
+              legal_entity_id: null,
+              status: 'todo',
+              due: dueInstant,
+              source: isSystem ? 'schedule' : 'human',
+              source_ref: JSON.stringify({
+                type: 'projects.retainer_cycle',
+                id: createdMilestone.id,
+                periodKey: targetWindow.periodKey,
+                templateId: tpl.id,
+              }),
+              created_by_type: isSystem ? 'system' : 'user',
+              tainted: false,
+              created_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+
+          const insertedPt = await ctx.trx
+            .insertInto('ludy_projects.project_task')
+            .values({
+              org_id: ctx.orgId,
+              project_id: project.id,
+              task_id: insertedTask.id,
+              task_number: allocatedNumbers[i] ?? null,
+              column_id: todoColumnId,
+              start_on: targetWindow.startOn,
+              priority: tpl.default_priority as ProjectTaskPriority,
+              issue_type: tpl.issue_type as ProjectTaskIssueType,
+              milestone_id: createdMilestone.id,
+              added_by: userId,
+              created_at: ctx.now,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+
+          const validLabelIds = (tpl.default_label_ids ?? []).filter((id) => liveLabelSet.has(id));
+          if (validLabelIds.length > 0) {
+            await syncTaskLabels(ctx.trx, ctx.orgId, project.id, insertedPt.id, ctx.now, validLabelIds);
+          }
+          tasksCreated += 1;
+        }
+      }
+    }
+
+    // 9. Advance retainer_next_cycle_on only when rolling over the due cycle (never skip intermediate cycles on far-future manual targets).
+    let nextCycleOn = project.retainer_next_cycle_on;
+    if (shouldAdvanceNextCycleOn(nextCycleOn, targetWindow.startOn, targetWindow.nextCycleOn)) {
+      nextCycleOn = targetWindow.nextCycleOn;
+      await ctx.trx
+        .updateTable('ludy_projects.project')
+        .set({
+          retainer_next_cycle_on: nextCycleOn,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', project.id)
+        .execute();
+    }
+
+    // 10. Notify project manager on auto-rollover (deduped per project + periodKey, PII-free detail).
+    let notified = 0;
+    if (isSystem) {
+      const recipients = project.owner_user_id ? [project.owner_user_id] : await ownersAndAdmins(ctx);
+      if (recipients.length > 0) {
+        notified = await notifyMembers(ctx, {
+          kind: 'projects.automation_alert',
+          users: recipients,
+          key: `projects:retainer_rollover:${project.id}:${targetWindow.periodKey}`,
+          subject: { type: 'projects.project', id: project.id },
+          detail: {
+            projectId: project.id,
+            milestoneId: createdMilestone.id,
+            periodKey: targetWindow.periodKey,
+            tasksCreated: String(tasksCreated),
+            triggerEvent: 'projects.retainer.cycle_rolled_over',
+          },
+        });
+      }
+    }
+
+    // 11. PII-free audit, outbox event, and activity log.
+    ctx.audit({
+      projectId: project.id,
+      milestoneId: createdMilestone.id,
+      periodKey: targetWindow.periodKey,
+      startOn: targetWindow.startOn,
+      endOn: targetWindow.endOn,
+      nextCycleOn,
+      hoursCapSnapshot,
+      carryInHours,
+      billableAmount,
+      billingCurrency,
+      tasksCreated,
+      notified,
+      triggeredBy: isSystem ? 'system' : 'user',
+    });
+    await ctx.emit('projects.retainer.cycle_rolled_over', {
+      projectId: project.id,
+      milestoneId: createdMilestone.id,
+      periodKey: targetWindow.periodKey,
+      tasksCreated,
+      auto: isSystem,
+    });
+    await ctx.activity(
+      'projects.project',
+      project.id,
+      'projects.retainer.cycle_rolled_over',
+      isSystem ? `Tự động tạo kỳ định kỳ ${targetWindow.periodKey}` : `Tạo kỳ định kỳ ${targetWindow.periodKey}`,
+    );
+
+    return {
+      projectId: project.id,
+      created: true,
+      reason: 'created',
+      periodKey: targetWindow.periodKey,
+      startOn: targetWindow.startOn,
+      endOn: targetWindow.endOn,
+      nextCycleOn,
+      milestoneId: createdMilestone.id,
+      hoursCapSnapshot,
+      carryInHours,
+      billableAmount,
+      billingCurrency,
+      tasksCreated,
+      notified,
+    };
+  },
+});
+
+export const projectRetainerCommands = [projectRetainerUpdateConfig, projectRetainerRolloverCycle] as const;
 export const projectRetainerQueries = [projectRetainerStatus] as const;
