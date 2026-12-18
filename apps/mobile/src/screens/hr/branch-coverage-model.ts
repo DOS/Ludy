@@ -326,14 +326,20 @@ export function formatBranchLaborVnd(raw: string | null | undefined, locale: Loc
 }
 
 export function branchCoverageTone(params: {
-  coveragePercent: number;
+  coveragePercent: number | null;
   criticalUnderstaffedCount: number;
   understaffedCount: number;
 }): 'success' | 'warn' | 'danger' {
-  if (params.criticalUnderstaffedCount > 0 || params.coveragePercent < 80) {
+  if (
+    params.criticalUnderstaffedCount > 0 ||
+    (typeof params.coveragePercent === 'number' && params.coveragePercent < 80)
+  ) {
     return 'danger';
   }
-  if (params.understaffedCount > 0 || params.coveragePercent < 95) {
+  if (
+    params.understaffedCount > 0 ||
+    (typeof params.coveragePercent === 'number' && params.coveragePercent < 95)
+  ) {
     return 'warn';
   }
   return 'success';

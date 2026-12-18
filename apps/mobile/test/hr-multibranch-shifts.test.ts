@@ -434,7 +434,20 @@ describe('multi-branch shifts & cross-branch floater models (#9864)', () => {
     });
     expect(hasMultiBranchOpenSlots([singleLocationSlot])).toBe(false);
 
+    // Single configured branch with no cross-branch slots also hides the filter bar.
     const homeSlot = makeOpenSlot({ id: SLOT_1_ID, isCrossBranch: false });
+    expect(hasMultiBranchOpenSlots([homeSlot])).toBe(false);
+
+    // Two distinct branches trigger the filter bar even without cross-branch flag.
+    const secondBranchHomeSlot = makeOpenSlot({
+      id: SLOT_2_ID,
+      workLocationId: LOC_Q7_ID,
+      workLocationCode: 'CN-Q7',
+      workLocationName: 'Chi nhanh Quan 7',
+      isCrossBranch: false,
+    });
+    expect(hasMultiBranchOpenSlots([homeSlot, secondBranchHomeSlot])).toBe(true);
+
     const crossBranchSlot = makeOpenSlot({
       id: SLOT_2_ID,
       workLocationId: LOC_Q7_ID,
@@ -483,6 +496,24 @@ describe('multi-branch shifts & cross-branch floater models (#9864)', () => {
     expect(shortRest).toEqual({
       gapMinutes: 480,
       gapHours: '8',
+      conflictingShiftCode: 'CA-DEM',
+      conflictingShiftName: 'Night Shift',
+      conflictingWorkDate: '2026-12-21',
+    });
+
+    // 11h 59m (719 min) is strictly < 12h and must truncate to '11.9', never round up to '12'.
+    const elevenFiftyNine = detectAdjacentShortRestConflict(
+      {
+        workDate: '2026-12-22',
+        startMinute: 17 * 60 + 59,
+        endMinute: 22 * 60,
+        crossesMidnight: false,
+      },
+      [nightShift],
+    );
+    expect(elevenFiftyNine).toEqual({
+      gapMinutes: 719,
+      gapHours: '11.9',
       conflictingShiftCode: 'CA-DEM',
       conflictingShiftName: 'Night Shift',
       conflictingWorkDate: '2026-12-21',
@@ -802,6 +833,28 @@ describe('salary-free manager vs biometric-gated owner branch coverage (#9864)',
     expect(
       branchCoverageTone({
         coveragePercent: 90,
+        criticalUnderstaffedCount: 1,
+        understaffedCount: 1,
+      }),
+    ).toBe('danger');
+    // Missing summary totals (coveragePercent: null) must not force a false-positive danger badge.
+    expect(
+      branchCoverageTone({
+        coveragePercent: null,
+        criticalUnderstaffedCount: 0,
+        understaffedCount: 1,
+      }),
+    ).toBe('warn');
+    expect(
+      branchCoverageTone({
+        coveragePercent: null,
+        criticalUnderstaffedCount: 0,
+        understaffedCount: 0,
+      }),
+    ).toBe('success');
+    expect(
+      branchCoverageTone({
+        coveragePercent: null,
         criticalUnderstaffedCount: 1,
         understaffedCount: 1,
       }),

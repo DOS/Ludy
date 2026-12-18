@@ -270,22 +270,6 @@ export function HrShiftsView(props: HrShiftsViewProps) {
         : null,
     [publishedAssignments, selectedAssignmentId],
   );
-  const selectedSwapRestConflict = useMemo(
-    () =>
-      selectedSwapAssignment
-        ? detectAdjacentShortRestConflict(
-            {
-              workDate: selectedSwapAssignment.workDate,
-              startMinute: selectedSwapAssignment.startMinute,
-              endMinute: selectedSwapAssignment.endMinute,
-              crossesMidnight: selectedSwapAssignment.crossesMidnight,
-              excludeAssignmentId: selectedSwapAssignment.id,
-            },
-            publishedAssignments,
-          )
-        : null,
-    [selectedSwapAssignment, publishedAssignments],
-  );
 
   useEffect(() => {
     if (
@@ -414,6 +398,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     setSelectedAssignmentId(assignment.id);
     setSwapActionError(null);
     setSwapActionSuccess(null);
+    setSwapActionWarnings([]);
     setSection('swaps');
   }
 
@@ -461,6 +446,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     setBusyActionKey(`cancel-claim:${claimId}`);
     setOpenActionError(null);
     setOpenActionSuccess(null);
+    setOpenActionWarnings([]);
     setNeedsMfaStepUp(false);
     setMfaFeedback(null);
 
@@ -525,6 +511,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     setBusyActionKey(`cancel-swap:${swapId}`);
     setSwapActionError(null);
     setSwapActionSuccess(null);
+    setSwapActionWarnings([]);
     setNeedsMfaStepUp(false);
     setMfaFeedback(null);
 
@@ -913,15 +900,19 @@ export function HrShiftsView(props: HrShiftsViewProps) {
               );
               const branchBadge = formatShiftBranchBadge(slot);
               const slotOtWarnings = slot.otCapWarnings ?? [];
-              const restConflict = detectAdjacentShortRestConflict(
-                {
-                  workDate: slot.workDate,
-                  startMinute: slot.startMinute,
-                  endMinute: slot.endMinute,
-                  crossesMidnight: slot.crossesMidnight,
-                },
-                publishedAssignments,
-              );
+              const shouldCheckRest =
+                slot.claimStatus !== 'approved' && slot.ineligibleReason !== 'already_assigned';
+              const restConflict = shouldCheckRest
+                ? detectAdjacentShortRestConflict(
+                    {
+                      workDate: slot.workDate,
+                      startMinute: slot.startMinute,
+                      endMinute: slot.endMinute,
+                      crossesMidnight: slot.crossesMidnight,
+                    },
+                    publishedAssignments,
+                  )
+                : null;
               const hasRestWarning = slot.ineligibleReason === 'short_rest' || restConflict !== null;
               const showProactiveWarnings = hasRestWarning || slotOtWarnings.length > 0;
               const proactiveTone =
@@ -1216,29 +1207,15 @@ export function HrShiftsView(props: HrShiftsViewProps) {
               />
             </View>
 
-            {selectedSwapAssignment &&
-            (selectedSwapRestConflict !== null ||
-              (selectedSwapAssignment.otCapWarnings?.length ?? 0) > 0) ? (
+            {selectedSwapAssignment && (selectedSwapAssignment.otCapWarnings?.length ?? 0) > 0 ? (
               <Banner
                 tone={
-                  selectedSwapRestConflict !== null ||
-                  hasCriticalOtCapWarning(selectedSwapAssignment.otCapWarnings)
-                    ? 'danger'
-                    : 'warn'
+                  hasCriticalOtCapWarning(selectedSwapAssignment.otCapWarnings) ? 'danger' : 'warn'
                 }
               >
                 <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
                   {t('hr.shifts.warnings.bannerTitle')}
                 </Text>
-                {selectedSwapRestConflict ? (
-                  <Body tone="danger">
-                    {t('hr.shifts.warnings.restShort', {
-                      hours: selectedSwapRestConflict.gapHours,
-                      shift: selectedSwapRestConflict.conflictingShiftCode,
-                      date: formatDateShort(selectedSwapRestConflict.conflictingWorkDate, locale),
-                    })}
-                  </Body>
-                ) : null}
                 {(selectedSwapAssignment.otCapWarnings ?? []).map((warning) => (
                   <Body
                     key={`swap-pre:${warning.code}`}

@@ -375,13 +375,20 @@ export function resolveSwapBranchBadge(
 }
 
 export function hasMultiBranchOpenSlots(slots: readonly HrSelfShiftOpenSlotView[]): boolean {
-  return slots.some(
-    (slot) =>
-      slot.isCrossBranch === true ||
-      Boolean(slot.workLocationId?.trim()) ||
-      Boolean(slot.workLocationCode?.trim()) ||
-      Boolean(slot.workLocationName?.trim()),
-  );
+  const distinctLocations = new Set<string>();
+  for (const slot of slots) {
+    if (slot.isCrossBranch === true) return true;
+    const key =
+      slot.workLocationId?.trim() ||
+      slot.workLocationCode?.trim() ||
+      slot.workLocationName?.trim() ||
+      '';
+    if (key.length > 0) {
+      distinctLocations.add(key);
+      if (distinctLocations.size > 1) return true;
+    }
+  }
+  return false;
 }
 
 export function countOpenSlotsByBranchFilter(
@@ -429,7 +436,7 @@ function shiftIntervalMinutes(shift: {
 
 function formatRestGapHours(gapMinutes: number): string {
   const safeMin = Math.max(0, Math.trunc(gapMinutes));
-  const tenths = Math.round((safeMin * 10) / 60);
+  const tenths = Math.floor((safeMin * 10) / 60);
   const whole = Math.floor(tenths / 10);
   const rem = tenths % 10;
   return rem === 0 ? String(whole) : `${whole}.${rem}`;

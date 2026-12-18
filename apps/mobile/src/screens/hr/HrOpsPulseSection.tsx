@@ -649,6 +649,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       }
       if (!outcome.ok) {
         if (outcome.reason === 'forbidden') return null;
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          notifyScopeRevokedOnce(outcome.reason);
+        }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
@@ -672,6 +675,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       branchWindow.dateTo,
     ),
     queryFn: async ({ signal }) => {
+      const callScope = scopeRef.current;
       const outcome = await loadHrOwnerBranchLaborCost(
         {
           client,
@@ -695,7 +699,13 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       }
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          branchCostGate.lock('session-inactive');
           notifyScopeRevokedOnce(outcome.reason);
+        } else if (outcome.reason === 'forbidden') {
+          branchCostGate.lock('session-inactive');
+          if (isScopeActive(callScope)) {
+            setOpsForbidden(true);
+          }
         }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
@@ -738,9 +748,18 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     (branchSummaryData !== null && branchSummaryData.branches.length > 0) ||
     (branchGapsData !== null && branchGapsData.totalGaps > 0);
 
+  const isStaleBranchCostError =
+    opsBranchCostQuery.isError && opsBranchCostQuery.error.message === 'stale-session';
+  const branchCostErrorReason =
+    isBranchCostUnlocked && opsBranchCostQuery.isError && !isStaleBranchCostError
+      ? (opsBranchCostQuery.error.reason ?? 'refused')
+      : null;
+
   const needsMfa =
     !isAccessDenied &&
-    (feedErrorReason === 'kernel-step-up' || execErrorReason === 'kernel-step-up');
+    (feedErrorReason === 'kernel-step-up' ||
+      execErrorReason === 'kernel-step-up' ||
+      branchCostErrorReason === 'kernel-step-up');
 
   const filteredFeedItems = useMemo(() => {
     if (!feedData) return [];
@@ -812,12 +831,26 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       await qc.invalidateQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
       await qc.invalidateQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
       await qc.invalidateQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
+      if (isBranchCostUnlocked) {
+        void opsBranchCostQuery.refetch();
+      }
     } finally {
       if (mountedRef.current && scopeRef.current === callScope) {
         setVerifyingMfa(false);
       }
     }
-  }, [isReadOnly, verifyingMfa, canAccessOps, opsForbidden, isScopeActive, qc, serverUrl, orgSlug]);
+  }, [
+    isReadOnly,
+    verifyingMfa,
+    canAccessOps,
+    opsForbidden,
+    isScopeActive,
+    qc,
+    serverUrl,
+    orgSlug,
+    isBranchCostUnlocked,
+    opsBranchCostQuery.refetch,
+  ]);
 
   const handleRequestDigest = useCallback(async () => {
     if (!canAccessOps || opsForbidden || isReadOnly || digestBusy || !execData) return;
@@ -941,7 +974,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
   const isRefreshing =
     (actionFeedQuery.isFetching && !actionFeedQuery.isPending) ||
-    (executiveQuery.isFetching && !executiveQuery.isPending);
+    (executiveQuery.isFetching && !executiveQuery.isPending) ||
+    (opsBranchSummaryQuery.isFetching && !opsBranchSummaryQuery.isPending) ||
+    (opsBranchGapsQuery.isFetching && !opsBranchGapsQuery.isPending);
 
   const listHeader = (
     <View style={{ gap: 12, marginBottom: 12 }}>
@@ -1115,7 +1150,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                 totals?.criticalUnderstaffedCount ?? 0,
                 branchGapsData?.criticalCount ?? 0,
               );
-              const coveragePct = totals?.coveragePercent ?? (totalGaps > 0 ? 0 : 100);
+              const coveragePct = totals?.coveragePercent ?? null;
               const otAlertCount = totals?.otCapAlertCount ?? 0;
               const tone = branchCoverageTone({
                 coveragePercent: coveragePct,
@@ -1403,10 +1438,13 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
                                 {t('hr.ops.branchCoverage.cost.loading')}
                               </Body>
                             </View>
-                          ) : opsBranchCostQuery.isError &&
-                            opsBranchCostQuery.error.message !== 'stale-session' ? (
-                            <Banner tone="danger">
-                              <Body tone="danger">{t('hr.ops.error.generic')}</Body>
+                          ) : branchCostErrorReason ? (
+                            <Banner tone={branchCostErrorReason === 'kernel-step-up' ? 'warn' : 'danger'}>
+                              <Body
+                                tone={branchCostErrorReason === 'kernel-step-up' ? 'warning' : 'danger'}
+                              >
+                                {t(opsPulseFailureMessageKey(branchCostErrorReason))}
+                              </Body>
                             </Banner>
                           ) : !branchCostData ? (
                             <Body tone="muted">

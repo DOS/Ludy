@@ -613,6 +613,9 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       }
       if (!outcome.ok) {
         if (outcome.reason === 'forbidden') return null;
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          onScopeRevoked?.(outcome.reason);
+        }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
@@ -874,6 +877,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
         await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
         await qc.invalidateQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
         await qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
+        await qc.invalidateQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
+        await qc.invalidateQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
       }
       if (!isScopeActive(callScope)) return;
 
@@ -945,6 +950,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           await qc.invalidateQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
           await qc.invalidateQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
           await qc.invalidateQueries({ queryKey: ['approvals', serverUrl, orgSlug] });
+          await qc.invalidateQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
+          await qc.invalidateQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
         }
         if (!isScopeActive(callScope)) return;
 
@@ -1198,7 +1205,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
               totals?.criticalUnderstaffedCount ?? 0,
               teamBranchGaps?.criticalCount ?? 0,
             );
-            const coveragePct = totals?.coveragePercent ?? (totalGaps > 0 ? 0 : 100);
+            const coveragePct = totals?.coveragePercent ?? null;
             const otAlertCount = totals?.otCapAlertCount ?? 0;
             const tone = branchCoverageTone({
               coveragePercent: coveragePct,
