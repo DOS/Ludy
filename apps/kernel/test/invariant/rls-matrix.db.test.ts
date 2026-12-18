@@ -167,6 +167,11 @@ const PENDING_TABLES = new Set<string>([
   // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
   // #9314 Step 0 (#9697) -> Step 1: ludy_crm.rep_style_profile graduated to active RLS checks.
   // #9751 Step 0 (#9754) -> Step 1: ludy_crm.pre_meeting_brief graduated to active RLS checks.
+  // #9795 (WhatsApp Business outbound templates, step 0): proven PDPL consent, fixed server-owned templates, monthly VND cap config, and spend/delivery ledger.
+  'ludy_crm.party_whatsapp_consent',
+  'ludy_crm.whatsapp_template',
+  'ludy_crm.whatsapp_template_config',
+  'ludy_crm.whatsapp_template_send',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -2459,6 +2464,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'lifecycle_stage = lifecycle_stage' },
   },
+  // #9795 (WhatsApp Business outbound templates, step 0): explicit proven PDPL consent for customer WhatsApp template notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.party_whatsapp_consent': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS WhatsApp consent party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          phone_hash: hex64(),
+          consent_version: '2026-12-whatsapp-template-v1',
+          consent_source: 'manual',
+          confirmed_by: o.owner,
+          confirmed_at: '2026-12-18T00:00:00Z',
+        },
+      };
+    },
+  },
   // #8178 (Zalo ZNS order notices, step 0): explicit proven PDPL consent for customer Zalo ZNS notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
   'ludy_crm.party_zns_consent': {
     make: (o) => {
@@ -2798,6 +2822,105 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           shop_id: 'rls-ghn-shop-1',
           enabled: 'true',
           updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #9795 (WhatsApp Business outbound templates, step 0): per-notice-type owner/admin-approved fixed WhatsApp template and switch (UNIQUE (org_id, notice_type), default off). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.whatsapp_template': {
+    noInsertControl: 'at most four rows per org (UNIQUE (org_id, notice_type)); only owner/admin with fresh MFA writes it through crm.whatsapp.template_set (crm-whatsapp-templates.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        notice_type: 'order_confirmation',
+        enabled: 'false',
+        template_name: 'ludy_order_confirm_v1',
+        language_code: 'vi',
+        display_name: 'RLS order confirmation',
+        template_preview: 'Order {{1}} confirmed for {{2}}',
+        param_map: '{}',
+        unit_cost_vnd: '350.00',
+        approved_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // #9795 (WhatsApp Business outbound templates, step 0): one row per org (UNIQUE (org_id)) holding master enable switch, monthly VND cap, default unit cost, and optional WhatsApp channel connection. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.whatsapp_template_config': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only owner/admin with fresh MFA writes it through crm.whatsapp.config_set (crm-whatsapp-templates.db.test.ts tests it)',
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'whatsapp', external_account_id: `rls-wa-${tag()}`, display_name: 'RLS WhatsApp', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          enabled: 'false',
+          channel_connection_id: conn,
+          monthly_cap_vnd: '100000.00',
+          default_unit_cost_vnd: '350.00',
+          approved_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #9795 (WhatsApp Business outbound templates, step 0): monthly VND cap ledger and delivery state per WhatsApp template send (stores org-keyed phone_hash only, never raw phone). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.whatsapp_template_send': {
+    make: (o) => {
+      const eventType = randomUUID();
+      const event = randomUUID();
+      const booking = randomUUID();
+      const conn = randomUUID();
+      const start = new Date(Date.UTC(2031, 0, 1) + 3_600_000 * calendarHour++);
+      return {
+        setup: [
+          { table: 'ludy_crm.event_type', values: { org_id: o.id, id: eventType, slug: `rls-${tag()}`, title: 'RLS WA event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } },
+          {
+            table: 'ludy_kernel.calendar_event',
+            values: { org_id: o.id, id: event, user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', kind: 'booking', created_by: o.owner },
+          },
+          {
+            table: 'ludy_crm.booking',
+            values: {
+              org_id: o.id,
+              id: booking,
+              event_type_id: eventType,
+              calendar_event_id: event,
+              starts_at: start.toISOString(),
+              ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+              status: 'confirmed',
+              visitor_name: 'RLS WA visitor',
+              email: 'wa@rls.example',
+              time_zone: 'Asia/Ho_Chi_Minh',
+            },
+          },
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'whatsapp', external_account_id: `rls-wa-${tag()}`, display_name: 'RLS WhatsApp', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          notice_type: 'booking_reminder',
+          party_id: o.party,
+          booking_id: booking,
+          channel_connection_id: conn,
+          template_name: 'ludy_booking_remind_v1',
+          language_code: 'vi',
+          month_key: '2026-12',
+          idempotency_key: `rls-wa-send-${tag()}`,
+          cost_vnd: '350.00',
+          status: 'queued',
+          transport_mode: 'live',
+          phone_hash: hex64(),
         },
       };
     },
