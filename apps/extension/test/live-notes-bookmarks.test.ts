@@ -194,6 +194,90 @@ describe('session-only live notes storage helper (#8827)', () => {
   });
 });
 
+describe('session live notes hardening (#10018)', () => {
+  const noLoneSurrogate = (value: string) =>
+    !/[\uD800-\uDFFF]/.test(value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ''));
+  const base = { isBookmark: false, savedAt: '2026-12-19T01:00:00.000Z' };
+
+  function slowSessionArea(): ReturnType<typeof makeSessionArea> {
+    const area = makeSessionArea();
+    const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
+    const { get, set, remove } = area;
+    area.get = async (key: string) => {
+      const out = await get(key);
+      await delay();
+      return out;
+    };
+    area.set = async (items: Record<string, unknown>) => {
+      await delay();
+      await set(items);
+    };
+    area.remove = async (key: string) => {
+      await delay();
+      await remove(key);
+    };
+    return area;
+  }
+
+  it('keeps every note when appends run concurrently on slow storage', async () => {
+    const session = slowSessionArea();
+    await Promise.all(
+      [1, 2, 3, 4].map((n) =>
+        appendSessionLiveNote(session, MEETING_ID, { ...base, elapsedSeconds: n, stamp: `[00:0${n}]`, text: `n${n}` }),
+      ),
+    );
+    const stored = await loadSessionLiveNotes(session, MEETING_ID);
+    expect(stored.map((e) => e.text)).toEqual(['n1', 'n2', 'n3', 'n4']);
+  });
+
+  it('does not resurrect a note when clear is queued behind an in-flight append', async () => {
+    const session = slowSessionArea();
+    const pending = appendSessionLiveNote(session, MEETING_ID, { ...base, elapsedSeconds: 1, stamp: '[00:01]', text: 'a' });
+    const cleared = clearSessionLiveNotes(session);
+    await Promise.all([pending, cleared]);
+    expect(await loadSessionLiveNotes(session, MEETING_ID)).toEqual([]);
+    expect(LIVE_NOTES_SESSION_KEY in session.data).toBe(false);
+  });
+
+  it('normalizes non-finite elapsed seconds', () => {
+    expect(formatElapsedStamp(Number.NaN)).toBe('[00:00]');
+    expect(formatElapsedStamp(Number.POSITIVE_INFINITY)).toBe('[00:00]');
+    expect(formatElapsedStamp(Number.NEGATIVE_INFINITY)).toBe('[00:00]');
+  });
+
+  it('truncates on code points and never leaves a lone surrogate', () => {
+    const emoji = '😀'.repeat(LIVE_NOTE_TEXT_MAX + 10);
+    const cleaned = cleanQuickNoteText(emoji);
+    expect(Array.from(cleaned)).toHaveLength(LIVE_NOTE_TEXT_MAX);
+    noLoneSurrogate(expect(cleaned)).toBe(true);
+    const tagged = applyLiveNoteQuickTagPrefix(emoji, 'decision', 'en');
+    expect(Array.from(tagged)).toHaveLength(LIVE_NOTE_TEXT_MAX);
+    noLoneSurrogate(expect(tagged)).toBe(true);
+  });
+
+  it('persists sanitized entries on append', async () => {
+    const session = makeSessionArea();
+    const out = await appendSessionLiveNote(session, MEETING_ID, {
+      ...base,
+      elapsedSeconds: Number.NaN,
+      stamp: '[00:\n09]\u0007',
+      text: '😀'.repeat(LIVE_NOTE_TEXT_MAX + 5),
+    });
+    expect(out[0]?.elapsedSeconds).toBe(0);
+    expect(out[0]?.stamp).toBe('[00: 09]');
+    noLoneSurrogate(expect(out[0]?.text)).toBe(true);
+    expect(Array.from(out[0]?.text ?? '')).toHaveLength(LIVE_NOTE_TEXT_MAX);
+  });
+
+  it('copy output strips control chars from stamps and orders non-finite entries first', () => {
+    const copy = formatSessionLiveNotesForCopy([
+      { ...base, elapsedSeconds: 5, stamp: '[00:05]', text: 'later' },
+      { ...base, elapsedSeconds: Number.NaN, stamp: '[00:\n00]\u0000', text: 'first' },
+    ]);
+    expect(copy).toBe('[00: 00] first\n[00:05] later');
+  });
+});
+
 describe('bilingual live quick notes strings (#8827, #9708)', () => {
   it('keeps all live quick-note strings <= 75 chars without em dashes in both VI and EN', () => {
     const keys = [

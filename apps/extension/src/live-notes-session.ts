@@ -63,9 +63,23 @@ export interface SessionStorageLike {
 const WHITESPACE_RUN_RE = /[\s\u0085]+/g;
 const CONTROL_CHARS_RE = /\p{Cc}/gu;
 
+const LIVE_NOTE_STAMP_MAX = 20;
+const LIVE_NOTE_SAVED_AT_MAX = 64;
+
+/** Truncates to at most `max` code points so a surrogate pair is never split. */
+function clampCodePoints(value: string, max: number): string {
+  return Array.from(value).slice(0, max).join('');
+}
+
+/** Normalizes any number to a finite, non-negative integer (`NaN`, `Infinity` and negatives become 0). */
+function normalizeElapsedSeconds(value: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.floor(value));
+}
+
 /** Formats elapsed seconds as `[mm:ss]` (or `[h:mm:ss]` when >= 3600s), matching server `meetings.notes.append`. */
 export function formatElapsedStamp(elapsedSeconds: number): string {
-  const total = Math.max(0, Math.floor(elapsedSeconds));
+  const total = normalizeElapsedSeconds(elapsedSeconds);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
@@ -75,12 +89,10 @@ export function formatElapsedStamp(elapsedSeconds: number): string {
 
 /** Cleans quick-note text for local preview display (single line, control chars stripped, bounded). */
 export function cleanQuickNoteText(raw: string): string {
-  return raw
-    .replace(WHITESPACE_RUN_RE, ' ')
-    .replace(CONTROL_CHARS_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, LIVE_NOTE_TEXT_MAX);
+  return clampCodePoints(
+    raw.replace(WHITESPACE_RUN_RE, ' ').replace(CONTROL_CHARS_RE, '').replace(/\s+/g, ' ').trim(),
+    LIVE_NOTE_TEXT_MAX,
+  );
 }
 
 /** Detects which canonical quick-tag prefix (VI or EN) currently leads a note draft, if any. */
@@ -107,7 +119,7 @@ export function applyLiveNoteQuickTagPrefix(
   const tag = LIVE_NOTE_QUICK_TAGS.find((item) => item.id === tagId);
   if (!tag) return text;
   const stripped = text.replace(LEADING_QUICK_TAG_RE, '').replace(/^\s+/, '');
-  return `${tag.prefixes[lang]}${stripped}`.slice(0, LIVE_NOTE_TEXT_MAX);
+  return clampCodePoints(`${tag.prefixes[lang]}${stripped}`, LIVE_NOTE_TEXT_MAX);
 }
 
 /**
@@ -120,10 +132,14 @@ export function formatSessionLiveNotesForCopy(
 ): string {
   if (entries.length === 0) return '';
   const cleanBookmarkLabel = typeof bookmarkLabel === 'string' ? cleanQuickNoteText(bookmarkLabel) : '';
-  const ordered = [...entries].sort((a, b) => a.elapsedSeconds - b.elapsedSeconds);
+  const ordered = [...entries].sort(
+    (a, b) => normalizeElapsedSeconds(a.elapsedSeconds) - normalizeElapsedSeconds(b.elapsedSeconds),
+  );
   const lines: string[] = [];
   for (const entry of ordered) {
-    const stamp = entry.stamp.trim() || formatElapsedStamp(entry.elapsedSeconds);
+    const stamp =
+      clampCodePoints(cleanQuickNoteText(String(entry.stamp ?? '')), LIVE_NOTE_STAMP_MAX) ||
+      formatElapsedStamp(entry.elapsedSeconds);
     if (entry.isBookmark) {
       lines.push(cleanBookmarkLabel ? `${stamp} ★ ${cleanBookmarkLabel}` : `${stamp} ★`);
       continue;
@@ -150,10 +166,10 @@ function parseEntry(raw: unknown): LiveNoteSessionEntry | null {
   }
   return {
     elapsedSeconds: Math.floor(rec.elapsedSeconds),
-    stamp: rec.stamp.slice(0, 20),
-    text: rec.text.slice(0, LIVE_NOTE_TEXT_MAX),
+    stamp: clampCodePoints(cleanQuickNoteText(rec.stamp), LIVE_NOTE_STAMP_MAX),
+    text: clampCodePoints(rec.text, LIVE_NOTE_TEXT_MAX),
     isBookmark: rec.isBookmark,
-    savedAt: rec.savedAt.slice(0, 64),
+    savedAt: clampCodePoints(rec.savedAt, LIVE_NOTE_SAVED_AT_MAX),
   };
 }
 
@@ -182,22 +198,55 @@ export async function loadSessionLiveNotes(
   }
 }
 
+const sessionOpQueues = new WeakMap<SessionStorageLike, Promise<void>>();
+
+/** Runs `op` after every earlier mutation on the same storage object finished, in FIFO order. */
+function enqueueSessionOp<T>(sessionArea: SessionStorageLike, op: () => Promise<T>): Promise<T> {
+  const tail = sessionOpQueues.get(sessionArea) ?? Promise.resolve();
+  const run = tail.then(op, op);
+  sessionOpQueues.set(
+    sessionArea,
+    run.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return run;
+}
+
+function sanitizeEntry(entry: LiveNoteSessionEntry): LiveNoteSessionEntry {
+  const elapsedSeconds = normalizeElapsedSeconds(entry.elapsedSeconds);
+  return {
+    elapsedSeconds,
+    stamp:
+      clampCodePoints(cleanQuickNoteText(typeof entry.stamp === 'string' ? entry.stamp : ''), LIVE_NOTE_STAMP_MAX) ||
+      formatElapsedStamp(elapsedSeconds),
+    text: clampCodePoints(typeof entry.text === 'string' ? entry.text : '', LIVE_NOTE_TEXT_MAX),
+    isBookmark: entry.isBookmark === true,
+    savedAt: clampCodePoints(typeof entry.savedAt === 'string' ? entry.savedAt : '', LIVE_NOTE_SAVED_AT_MAX),
+  };
+}
+
 export async function appendSessionLiveNote(
   sessionArea: SessionStorageLike | null | undefined,
   meetingId: string,
   entry: LiveNoteSessionEntry,
 ): Promise<LiveNoteSessionEntry[]> {
-  const existing = await loadSessionLiveNotes(sessionArea, meetingId);
-  const next = [...existing, entry].slice(-LIVE_NOTES_SESSION_MAX);
-  if (sessionArea && meetingId) {
-    await sessionArea.set({ [LIVE_NOTES_SESSION_KEY]: { meetingId, entries: next } satisfies LiveNoteSessionStore }).catch(() => undefined);
-  }
-  return next;
+  const clean = sanitizeEntry(entry);
+  if (!sessionArea || !meetingId) return [clean].slice(-LIVE_NOTES_SESSION_MAX);
+  return enqueueSessionOp(sessionArea, async () => {
+    const existing = await loadSessionLiveNotes(sessionArea, meetingId);
+    const next = [...existing, clean].slice(-LIVE_NOTES_SESSION_MAX);
+    await sessionArea
+      .set({ [LIVE_NOTES_SESSION_KEY]: { meetingId, entries: next } satisfies LiveNoteSessionStore })
+      .catch(() => undefined);
+    return next;
+  });
 }
 
 export async function clearSessionLiveNotes(
   sessionArea: SessionStorageLike | null | undefined,
 ): Promise<void> {
   if (!sessionArea) return;
-  await sessionArea.remove(LIVE_NOTES_SESSION_KEY).catch(() => undefined);
+  await enqueueSessionOp(sessionArea, () => sessionArea.remove(LIVE_NOTES_SESSION_KEY).catch(() => undefined));
 }
