@@ -728,6 +728,7 @@ function Item({
   notesOn = false,
   slug,
   savedTodo = null,
+  onJump,
   onEditingStateChange,
 }: {
   meetingId: string;
@@ -741,6 +742,7 @@ function Item({
   notesOn?: boolean;
   slug?: string | undefined;
   savedTodo?: NoteMeetingHandoffActionItemTodo | null;
+  onJump?: ((second: number) => void) | undefined;
   onEditingStateChange?: ((itemId: string, active: boolean) => void) | undefined;
 }) {
   const t = useTranslations('meetings.results');
@@ -1132,7 +1134,20 @@ function Item({
       data-testid="action-item"
     >
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        {item.transcriptSeconds !== null && <span className="font-mono">{clock(item.transcriptSeconds)}</span>}
+        {item.transcriptSeconds != null &&
+          (onJump ? (
+            <button
+              type="button"
+              className="inline-flex items-center rounded px-1 font-mono text-link underline-offset-2 hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"
+              aria-label={t('jumpToTranscript', { time: clock(item.transcriptSeconds) })}
+              onClick={() => onJump(item.transcriptSeconds as number)}
+              data-testid="action-item-timestamp-jump"
+            >
+              {clock(item.transcriptSeconds)}
+            </button>
+          ) : (
+            <span className="font-mono">{clock(item.transcriptSeconds)}</span>
+          ))}
         {item.who && <span>{item.who}</span>}
         {item.when && <span>{item.when}</span>}
         {item.flags.includes('contact_in_title') && <Badge variant="outline">{t('flagContact')}</Badge>}
@@ -1754,6 +1769,7 @@ export function MeetingResults({
   minutesLink,
   signInfo,
   redaction,
+  onJump,
 }: {
   meetingId: string;
   readers: readonly string[];
@@ -1775,6 +1791,7 @@ export function MeetingResults({
     canEdit?: boolean;
   };
   redaction?: MeetingRedactionControl;
+  onJump?: ((second: number) => void) | undefined;
 }) {
   const t = useTranslations('meetings.results');
   const rootT = useTranslations();
@@ -2103,6 +2120,7 @@ export function MeetingResults({
                   notesOn={notesOn}
                   slug={slug}
                   savedTodo={savedTodoByActionItem.get(item.id.toLowerCase()) ?? null}
+                  onJump={onJump}
                   onEditingStateChange={handleItemEditingChange}
                 />
               ))}

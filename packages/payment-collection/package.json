@@ -1,0 +1,14 @@
+{
+  "name": "@ludy/payment-collection",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Collection-only payment gateway and Virtual Account (VA) adapters (Tingee and offline sandbox)",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

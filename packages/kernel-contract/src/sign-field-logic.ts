@@ -1670,7 +1670,7 @@ export function evaluateSignFieldLogic<D extends SignDecimalLike<D>>(params: {
     const valueText = (ans?.valueText ?? f.valueText ?? '').trim();
     const valueChecked = ans?.valueChecked === true;
     let filled = false;
-    if (f.fieldType === 'signature' || f.fieldType === 'stamp') {
+    if (f.fieldType === 'signature' || f.fieldType === 'stamp' || f.fieldType === 'image') {
       filled = Boolean(ans?.signaturePngBase64);
     } else if (f.fieldType === 'initials') {
       filled = Boolean(ans?.signaturePngBase64 || valueText);

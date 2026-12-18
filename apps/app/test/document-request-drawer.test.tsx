@@ -49,13 +49,13 @@ const sampleLines: BankLine[] = [
   },
 ];
 
-function renderDrawer(locale: 'vi' | 'en' = 'vi'): string {
+function renderDrawer(locale: 'vi' | 'en' = 'vi', lines: readonly BankLine[] = sampleLines): string {
   setActiveLocale(locale);
   return renderToStaticMarkup(
     <QueryClientProvider client={cache.current}>
       <I18nProvider>
         <DocumentRequestDrawer
-          bankLines={sampleLines}
+          bankLines={lines}
           legalEntityId="00000000-0000-4000-8000-0000000000e1"
           open={true}
           onOpenChange={() => {}}
@@ -77,12 +77,37 @@ describe('DocumentRequestDrawer (#9562, #9597)', () => {
     expect(html).toContain('min-h-11');
   });
 
-  it('renders localized labels in English without offering email or link', () => {
-    const html = renderDrawer('en');
+  it('renders localized labels and preview message in English without hardcoded Vietnamese', () => {
+    const fourLines: BankLine[] = [
+      ...sampleLines,
+      { ...sampleLines[0]!, id: '00000000-0000-4000-8000-0000000000a2', description: 'Line 2' },
+      { ...sampleLines[0]!, id: '00000000-0000-4000-8000-0000000000a3', description: 'Line 3' },
+      { ...sampleLines[0]!, id: '00000000-0000-4000-8000-0000000000a4', description: 'Line 4' },
+    ];
+    const html = renderDrawer('en', fourLines);
     expect(html).toContain('Copy for Zalo/Chat');
+    expect(html).toContain('Document request:');
+    expect(html).toContain('Transactions requiring documents:');
+    expect(html).toContain('... and 1 more lines');
+    expect(html).not.toContain('Yêu cầu bổ sung chứng từ:');
+    expect(html).not.toContain('Các giao dịch cần bổ sung:');
+    expect(html).not.toContain('dòng khác');
     expect(html).not.toContain('Send email');
     expect(html).not.toContain('value="email"');
     expect(html).not.toContain('Create link');
     expect(html).not.toContain('value="link"');
+  });
+
+  it('renders localized Vietnamese preview message with overflow count', () => {
+    const fourLines: BankLine[] = [
+      ...sampleLines,
+      { ...sampleLines[0]!, id: '00000000-0000-4000-8000-0000000000a2', description: 'Line 2' },
+      { ...sampleLines[0]!, id: '00000000-0000-4000-8000-0000000000a3', description: 'Line 3' },
+      { ...sampleLines[0]!, id: '00000000-0000-4000-8000-0000000000a4', description: 'Line 4' },
+    ];
+    const html = renderDrawer('vi', fourLines);
+    expect(html).toContain('Yêu cầu bổ sung chứng từ:');
+    expect(html).toContain('Các giao dịch cần bổ sung:');
+    expect(html).toContain('... và 1 dòng khác');
   });
 });

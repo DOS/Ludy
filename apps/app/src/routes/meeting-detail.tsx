@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { MEETING_TITLE_MAX, cleanTemplateText, type MeetingDetail, type TranscriptRedacted } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -54,7 +54,11 @@ import { MeetingSpeakingStyle } from '../components/meeting-speaking-style.tsx';
 import { MeetingTalkTime } from '../components/meeting-talk-time.tsx';
 import { MeetingTrackerHits } from '../components/meeting-trackers.tsx';
 import { MeetingTranscript, clock } from '../components/meeting-transcript.tsx';
-import { MeetingMiniPlayer } from '../components/meeting-mini-player.tsx';
+import {
+  MeetingMiniPlayer,
+  selectVisibleMiniPlayerChapters,
+  type MiniPlayerChapter,
+} from '../components/meeting-mini-player.tsx';
 import { SmoothDisclosure } from '../components/smooth-disclosure.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { RoadmapSignalModal } from '../components/roadmap-signal-modal.tsx';
@@ -390,6 +394,7 @@ interface MeetingSyncedMediaColumnProps {
   audioError: string | null;
   videoError: string | null;
   rate: PlaybackRate;
+  chapters: readonly MiniPlayerChapter[];
   onRateChange: (rate: PlaybackRate) => void;
   onTranscriptSeek: (second: number) => void;
   canHaveDraftRedactions: boolean;
@@ -419,6 +424,7 @@ function MeetingSyncedMediaColumn({
   audioError,
   videoError,
   rate,
+  chapters,
   onRateChange,
   onTranscriptSeek,
   canHaveDraftRedactions,
@@ -504,6 +510,9 @@ function MeetingSyncedMediaColumn({
       <MeetingMiniPlayer
         key={`mini-player-${id}`}
         containerRef={miniPlayerRef}
+        shortcutScopeRef={sidePaneRef}
+        shortcutsEnabled={showMediaAndTranscript}
+        chapters={chapters}
         audioRef={audioRef}
         videoRef={videoRef}
         hasAudioSource={Boolean(audioUrl)}
@@ -732,6 +741,11 @@ export function MeetingDetailPage() {
   const resultsData =
     resultsQuery.error && isMeetingResultsAccessRevokedError(resultsQuery.error) ? undefined : resultsQuery.data;
   const chaptersData = chaptersQuery.data;
+  const visibleChaptersData = chaptersQuery.error ? undefined : chaptersData;
+  const miniPlayerChapters = useMemo(
+    () => selectVisibleMiniPlayerChapters(visibleChaptersData, isRecorder, id),
+    [visibleChaptersData, isRecorder, id],
+  );
   const hasAnyPublished = Boolean(
     transcriptData?.segments.some((s) => s.stage === 'published') ||
       (resultsData?.published !== null && resultsData?.published !== undefined) ||
@@ -1114,6 +1128,7 @@ export function MeetingDetailPage() {
                 doneRef,
                 redactedEpoch,
               }}
+              onJump={jumpTo}
             />
             {meeting.isRecorder && (
               <MeetingNotes
@@ -1321,6 +1336,7 @@ export function MeetingDetailPage() {
             audioError={audioError}
             videoError={videoError}
             rate={rate}
+            chapters={miniPlayerChapters}
             onRateChange={pickRate}
             onTranscriptSeek={seekTo}
             canHaveDraftRedactions={canHaveDraftRedactions}

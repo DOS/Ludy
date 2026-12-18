@@ -5,8 +5,8 @@
 // meeting the member does not read is not there, and an erased or deleted meeting is gone with no code of its own. No AI takes part, so it works with AI off.
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import { DECISIONS_WORDS_MAX, type DecisionRegisterRow } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -17,7 +17,16 @@ import { Empty, ErrorText, ListSkeleton, LoadError } from './ui.tsx';
 import { MeetingDecisionsAsk } from './meeting-decisions-ask.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
-import { NO_FILTERS, decisionInput, type Filters } from '../lib/decision-filters.ts';
+import {
+  NO_FILTERS,
+  activeDecisionDatePreset,
+  copyDecisionsText,
+  decisionDatePresetRange,
+  decisionInput,
+  formatDecisionListPlainText,
+  type DecisionDatePreset,
+  type Filters,
+} from '../lib/decision-filters.ts';
 import { markMatches } from '../lib/search-fold.ts';
 
 function DecisionCard({ slug, row, typed, seriesTitle }: { slug: string; row: DecisionRegisterRow; typed: string; seriesTitle: string | null }) {
@@ -51,35 +60,84 @@ function DecisionCard({ slug, row, typed, seriesTitle }: { slug: string; row: De
 
 export function MeetingDecisions({ slug }: { slug: string }) {
   const t = useTranslations('meetings.decisions');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   // The words typed, applied with Enter or the button; every other filter applies when it is chosen.
   const [typed, setTyped] = useState('');
   const [page, setPage] = useState(0);
+  const [preferredPreset, setPreferredPreset] = useState<DecisionDatePreset | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copyRequestSeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const clearCopyFeedback = () => {
+    copyRequestSeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+    setCopyStatus(null);
+    setCopyFailed(false);
+  };
+  useEffect(() => {
+    clearCopyFeedback();
+    setPreferredPreset(null);
+  }, [slug]);
+  useEffect(
+    () => () => {
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    },
+    [],
+  );
+  const dateOrder = filters.from !== '' && filters.to !== '' && filters.from > filters.to;
   const query = useQuery({
     ...orpc.meetings.decisions.list.queryOptions({ input: decisionInput(filters, page) }),
     placeholderData: keepPreviousData,
     // Two days the wrong way round are the member's to fix, not a question for the server.
-    enabled: !(filters.from !== '' && filters.to !== '' && filters.from > filters.to),
+    enabled: !dateOrder,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
   const data = query.data;
+  const visibleRows = !query.error && !dateOrder && data ? data.rows : [];
   const deals = data?.dealOptions ?? [];
   const projects = data?.projectOptions ?? [];
   // The series filter holds the newest few; the series of the rows on this page that it does not hold come named by `rowSeries`, so a card always shows its series (#7571).
   const seriesTitles = new Map([...(data?.series ?? []), ...(data?.rowSeries ?? [])].map((s) => [s.seriesId, s.title]));
   const wordsTyped = new Set(typed.split(/\s+/u).filter((w) => w !== '')).size;
+  const activePreset = activeDecisionDatePreset(filters.from, filters.to, undefined, preferredPreset);
 
-  const change = (patch: Partial<Filters>) => {
+  const change = (patch: Partial<Filters>, nextPreferredPreset?: DecisionDatePreset | null) => {
+    clearCopyFeedback();
+    if (nextPreferredPreset !== undefined) {
+      setPreferredPreset(nextPreferredPreset);
+    } else if (patch.from !== undefined || patch.to !== undefined) {
+      setPreferredPreset(null);
+    }
     setFilters((current) => ({ ...current, ...patch }));
     setPage(0);
+  };
+  const toggleDatePreset = (preset: DecisionDatePreset) => {
+    if (activePreset === preset) {
+      change({ from: '', to: '' }, null);
+    } else {
+      change(decisionDatePresetRange(preset), preset);
+    }
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();
     change({ q: typed });
   };
   const clear = () => {
+    clearCopyFeedback();
+    setPreferredPreset(null);
     setFilters(NO_FILTERS);
     setTyped('');
     setPage(0);
@@ -87,10 +145,39 @@ export function MeetingDecisions({ slug }: { slug: string }) {
   const filtered = Object.values(filters).some((v) => v !== '');
   // A page changes under the member's focus: it moves to the list, so a keyboard or screen reader user starts at the top of the new page.
   const turn = (delta: -1 | 1) => {
+    clearCopyFeedback();
     setPage((p) => Math.max(0, p + delta));
     listRef.current?.focus();
   };
-  const dateOrder = filters.from !== '' && filters.to !== '' && filters.from > filters.to;
+  const handleCopyDecisions = () => {
+    if (visibleRows.length === 0) return;
+    const seq = ++copyRequestSeqRef.current;
+    const text = formatDecisionListPlainText(visibleRows, locale);
+    const count = visibleRows.length;
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void copyDecisionsText(text, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopied(true);
+        setCopyFailed(false);
+        setCopyStatus(t('copyListStatus', { count }));
+        copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
+          setCopied(false);
+          setCopyStatus(null);
+          copyTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopied(false);
+        setCopyFailed(true);
+        setCopyStatus(t('copyListFailed'));
+      }
+    });
+  };
 
   return (
     <section className="space-y-4" aria-labelledby="meeting-decisions-title" data-testid="meeting-decisions">
@@ -163,13 +250,62 @@ export function MeetingDecisions({ slug }: { slug: string }) {
           <Label htmlFor="decisions-to">{t('to')}</Label>
           <Input id="decisions-to" type="date" value={filters.to} onChange={(e) => change({ to: e.target.value })} aria-invalid={dateOrder} aria-describedby={dateOrder ? 'decisions-date-order' : undefined} className="max-md:min-h-11" />
         </div>
-        {filtered && (
-          <div className="flex items-end">
-            <Button type="button" variant="ghost" onClick={clear} className="max-md:min-h-11">
+        <div
+          className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-3"
+          role="group"
+          aria-label={t('datePresets.group')}
+          data-testid="decisions-date-presets"
+        >
+          {(
+            [
+              ['7d', 'datePresets.last7d'],
+              ['30d', 'datePresets.last30d'],
+              ['this_quarter', 'datePresets.thisQuarter'],
+            ] as const
+          ).map(([preset, labelKey]) => {
+            const active = activePreset === preset;
+            return (
+              <Button
+                key={preset}
+                type="button"
+                size="sm"
+                variant={active ? 'secondary' : 'outline'}
+                aria-pressed={active}
+                className="max-md:min-h-11"
+                data-testid={`decisions-preset-${preset}`}
+                onClick={() => toggleDatePreset(preset)}
+              >
+                {t(labelKey)}
+              </Button>
+            );
+          })}
+          {filtered && (
+            <Button type="button" size="sm" variant="ghost" onClick={clear} className="max-md:min-h-11">
               {t('clear')}
             </Button>
+          )}
+          <div className="flex flex-wrap items-center gap-2 sm:ms-auto">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={visibleRows.length === 0}
+              onClick={handleCopyDecisions}
+              className="max-md:min-h-11"
+              data-testid="decisions-copy-list"
+            >
+              {copied ? t('copiedList') : t('copyList')}
+            </Button>
+            <span
+              role="status"
+              aria-live="polite"
+              data-testid="decisions-copy-status"
+              className={copyFailed ? 'text-xs text-destructive' : copyStatus ? 'text-xs text-muted-foreground' : 'sr-only'}
+            >
+              {copyStatus ?? ''}
+            </span>
           </div>
-        )}
+        </div>
       </form>
       {dateOrder && <ErrorText id="decisions-date-order">{t('dateOrder')}</ErrorText>}
 

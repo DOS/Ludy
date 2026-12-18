@@ -3448,13 +3448,13 @@ export function decodeStrictBase64(value: string, label: string): Uint8Array {
   return new Uint8Array(Buffer.from(value, 'base64'));
 }
 
-function validatePng(base64: string): PngInfo {
+function validatePng(base64: string, maxBytes: number = EXTRACT_LIMITS.maxSignatureImageBytes): PngInfo {
   const bytes = decodeStrictBase64(base64, 'Ảnh chữ ký PNG');
   if (bytes.byteLength < 45) {
     throw new PdfSignError('Ảnh chữ ký PNG quá nhỏ hoặc bị hỏng');
   }
-  if (bytes.byteLength > EXTRACT_LIMITS.maxSignatureImageBytes) {
-    throw new PdfSignError(`Ảnh chữ ký PNG vượt quá ${EXTRACT_LIMITS.maxSignatureImageBytes} byte`);
+  if (bytes.byteLength > maxBytes) {
+    throw new PdfSignError(`Ảnh PNG vượt quá ${maxBytes} byte`);
   }
 
   const headText = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, 128)).trimStart().toLowerCase();
@@ -3564,8 +3564,9 @@ async function embedSignaturePng(
   pdfDoc: PDFDocument,
   cache: Map<string, { readonly image: PDFImage; readonly info: PngInfo }>,
   base64: string,
+  maxBytes: number = EXTRACT_LIMITS.maxSignatureImageBytes,
 ): Promise<{ readonly image: PDFImage; readonly info: PngInfo }> {
-  const info = validatePng(base64);
+  const info = validatePng(base64, maxBytes);
   const existing = cache.get(info.sha256);
   if (existing) return existing;
   try {
@@ -3920,6 +3921,11 @@ async function stampFields(
       case 'signature':
       case 'stamp': {
         const embedded = await embedSignaturePng(pdfDoc, pngCache, field.imagePngBase64);
+        drawFittedImage(page, box, rot, vx, vy, vw, vh, embedded.image, embedded.info);
+        break;
+      }
+      case 'image': {
+        const embedded = await embedSignaturePng(pdfDoc, pngCache, field.imagePngBase64, EXTRACT_LIMITS.maxInlineImageBytes);
         drawFittedImage(page, box, rot, vx, vy, vw, vh, embedded.image, embedded.info);
         break;
       }

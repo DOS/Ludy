@@ -16,11 +16,13 @@ import { BankFeedsCard } from './bank-feeds.tsx';
 import { EInvoiceConnectionsCard } from './einvoice-connections.tsx';
 import { MarketplaceConnectionsCard } from './marketplace-connections.tsx';
 import { MisaAmisConnectionsCard } from './misa-amis-connections.tsx';
+import { TingeeCollectionCard } from '../components/finance/tingee-collection-card.tsx';
 
 export function IntegrationsSection({ role, orgSlug }: { role: Role; orgSlug: string }) {
   const t = useTranslations('integrations');
   const headingId = useId();
   const bank = showsBankFeeds(getConfig());
+  const tingeeOffered = Boolean(getConfig().bankFeeds?.tingee);
   // The same queries as the card's, so the answers are shared and nothing is asked twice.
   const providers = useQuery(orpc.einvoice.providers.queryOptions());
   const connections = useQuery(orpc.einvoice.connections.list.queryOptions());
@@ -45,6 +47,7 @@ export function IntegrationsSection({ role, orgSlug }: { role: Role; orgSlug: st
       <p className="mt-1 text-sm text-muted-foreground">{t('lead')}</p>
       <div className="mt-4 grid gap-6">
         {bank && <BankFeedsCard key={`bank-feeds:${orgSlug}`} role={role} offers={{ sandbox: Boolean(getConfig().bankFeeds?.sandbox), tingee: Boolean(getConfig().bankFeeds?.tingee), sepay: Boolean(getConfig().bankFeeds?.sepay) }} />}
+        {bank && <TingeeCollectionCard key={`tingee-collection:${orgSlug}`} role={role} tingeeOffered={tingeeOffered} />}
         {einvoice && <EInvoiceConnectionsCard key={`einvoice-connections:${orgSlug}`} role={role} />}
         {marketplace && <MarketplaceConnectionsCard key={`marketplace-connections:${orgSlug}`} role={role} orgSlug={orgSlug} />}
         {misaAmis && <MisaAmisConnectionsCard key={`misa-amis-connections:${orgSlug}`} role={role} />}

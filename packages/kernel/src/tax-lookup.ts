@@ -170,17 +170,20 @@ export class TaxLookupLimiter {
     this.backoffUntilMs = Math.max(this.backoffUntilMs, now + duration);
   }
 
-  tryAcquire(orgId: string, userId: string): TaxLookupAcquireResult {
+  tryAcquire(orgId: string, userId: string, options?: { skipMemberLimit?: boolean }): TaxLookupAcquireResult {
     const now = this.now();
     if (now < this.backoffUntilMs) {
       return { ok: false, scope: 'backoff', retryAfterSeconds: Math.max(1, Math.ceil((this.backoffUntilMs - now) / 1000)) };
     }
 
     const memberKey = `${orgId}:${userId}`;
-    const memberWindow = this.pruneWindow(this.memberHits, memberKey, now - MINUTE_MS);
-    if (memberWindow.length >= this.memberPerMinute) {
-      const oldest = memberWindow[0] ?? now;
-      return { ok: false, scope: 'member', retryAfterSeconds: Math.max(1, Math.ceil((oldest + MINUTE_MS - now) / 1000)) };
+    let memberWindow: number[] | null = null;
+    if (!options?.skipMemberLimit) {
+      memberWindow = this.pruneWindow(this.memberHits, memberKey, now - MINUTE_MS);
+      if (memberWindow.length >= this.memberPerMinute) {
+        const oldest = memberWindow[0] ?? now;
+        return { ok: false, scope: 'member', retryAfterSeconds: Math.max(1, Math.ceil((oldest + MINUTE_MS - now) / 1000)) };
+      }
     }
 
     const orgWindow = this.pruneWindow(this.orgHits, orgId, now - DAY_MS);
@@ -197,7 +200,7 @@ export class TaxLookupLimiter {
       return { ok: false, scope: 'org_day', retryAfterSeconds: Math.max(1, Math.ceil((oldestDay + DAY_MS - now) / 1000)) };
     }
 
-    this.recordHit(this.memberHits, memberKey, memberWindow, now);
+    if (memberWindow) this.recordHit(this.memberHits, memberKey, memberWindow, now);
     this.recordHit(this.orgHits, orgId, orgWindow, now);
     return { ok: true, orgDailyCount: orgWindow.length, orgDailyLimit: this.orgPerDay };
   }
@@ -905,7 +908,9 @@ export const partyTaxLookupBatch = defineCommand({
   sideEffect: 'external',
   access: WRITERS,
   handler: async (ctx, input): Promise<{ hitCount: number; missCount: number }> => {
-    userOf(ctx.actor);
+    if (ctx.actor.type !== 'user' && ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên hoặc hệ thống mới được ghi kết quả tra cứu mã số thuế');
+    }
     if (input.provider === 'off') {
       throw new DomainError('TAX_LOOKUP_DISABLED', 404, 'Máy chủ chưa bật tra cứu mã số thuế');
     }

@@ -1,10 +1,10 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
-import { type FinanceBooksHealthResult } from '@ludy/kernel-contract';
+import { type FinanceBooksHealthResult, type MessengerMessageSendResult } from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { Db } from '@ludy/db';
-import type { ExtractClient } from '@ludy/extract-contract';
+import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
@@ -14,6 +14,7 @@ import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
+import { dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
@@ -36,11 +37,21 @@ import type { EmailBlock, EmailCampaignDetail, EmailLintResult, EmailTemplateLoc
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
+  CrmEnrichmentConnectorListOutput,
+  CrmEnrichmentConnectorRemoveOutput,
   CrmEnrichmentCoverageOutput,
+  CrmEnrichmentExternalProposalDecideOutput,
+  CrmEnrichmentExternalProposalListOutput,
+  EnrichmentConnectorSummary,
+  EnrichmentBatchRunGetOutput,
+  EnrichmentBatchRunSummary,
+  EnrichmentBatchRunsListOutput,
+  EnrichmentBatchScheduleOutput,
   McpWakeView,
   MeetingHookView,
   MeetingResearchSourceOutput,
 } from '@ludy/kernel-contract';
+import { noCredentialBroker } from './credentials.ts';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
 import { adLaunchCapable } from './ads-launch-capable.ts';
@@ -81,7 +92,6 @@ import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
   TODAY_WEEKLY_READ,
-  TaxLookupLimiter,
   TaxLookupUpstreamError,
   caldavUrlHashes,
   clientOverviews,
@@ -124,6 +134,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
+import { analyzeCompanyDossierFromBase64, getSharedTaxLookupLimiter, getSharedWebsiteProbe } from './crm-company-dossier.ts';
 import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
@@ -379,7 +390,7 @@ import {
 import { pipelineInsightsAi, summarizePipelineInsightsWithDy } from './crm-pipeline-insights-ai.ts';
 import { runContactHygiene, runCrmEnrichmentPreview, runCrmHygieneSummary } from './crm-enrichment-preview.ts';
 import { createMxHealthChecker } from './crm-enrichment-mx.ts';
-import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
+import { createEnrichmentConnectorService } from './crm-enrichment-connector.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
 import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from './project-portfolio-brief-ai.ts';
@@ -844,6 +855,8 @@ export interface RpcChannels {
   // Injectable BigQuery live-query push-down port for Analytics V1 Layer 2 (#9128, docs/plan/analytics-v1.md D-2 & D-3).
   // Unset fails closed with BIGQUERY_NOT_CONFIGURED (503). Rides on RpcChannels so http.ts needs no changes.
   analyticsBigQueryClient?: BigQueryClientPort | undefined;
+  // Metered @Vy reply responder for Ludy Messenger Phase 2A (#9580, Refs #9274). Unset degrades cleanly to disabled.
+  messengerVyResponder?: MessengerVyResponder | undefined;
   // Browser push for Social notifications (#1238, VAPID_*): the public key browsers subscribe with; unset: no push is
   // offered. Rides here for the same reason.
   push?: { publicKey: string };
@@ -1122,7 +1135,7 @@ export function createRpcHandler(
   // Shared per-user + per-org + per-process rate limiter for pre-save connector probes (#8835).
   const connectorProbeLimiter = channels?.connectorProbeLimiter ?? new ConnectorProbeRateLimiter(connectClock);
   const oauthPendingSelections = channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(connectClock);
-  const defaultTaxLookupLimiter = new TaxLookupLimiter();
+  const defaultTaxLookupLimiter = getSharedTaxLookupLimiter(runtime);
   // Vy's brief on Home has its own rate limit and one-at-a-time lock, so opening Home never makes a reply or post draft wait.
   const briefs = draftBucket();
   // "Tuần này" has a rate limit of its own, apart from the brief's, so the two cards of Home never make each other wait.
@@ -1653,7 +1666,8 @@ export function createRpcHandler(
     conversationReader?.summarizePipelineInsights ? { summarizePipelineInsights: conversationReader.summarizePipelineInsights.bind(conversationReader) } : null,
     drafts,
   );
-  const companyWebsiteProbe = createCompanyWebsiteProbeService();
+  const companyWebsiteProbe = getSharedWebsiteProbe(runtime);
+  const enrichmentConnectors = createEnrichmentConnectorService();
   const contactMxChecker = createMxHealthChecker();
   // Dy's task title suggestion in "Tạo việc" from a conversation (#6577): reads caller-scoped thread facts under RLS.
   const conversationTaskTitleCoworker = conversationTaskTitleAi(
@@ -2371,6 +2385,31 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inAnalytics(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
+
+  // Ludy Messenger Phase 2A (#9580, Refs #9274): answers 404 when the deployment leaves it out; per-org toggle enforced via MODULE_OFF.
+  const messenger = runtime.installed('messenger');
+  const messengerVyBudget = draftBucket(6, 30);
+  const inMessenger = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!messenger) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Tin nhắn chưa được bật' });
+    return inOrg(context, fn);
+  };
+  const messengerCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({
+      context,
+      input,
+    }: {
+      context: RpcContext;
+      input: I;
+    }): Promise<O> =>
+      inMessenger(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
+  const messengerQuery =
+    (name: string) =>
+    <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inMessenger(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
 
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
@@ -4993,6 +5032,13 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => runtime.query('crm.sales_week.summary', input, { actor, orgId })),
         ),
       },
+      targets: {
+        progress: os.crm.targets.progress.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.sales_target.progress', input, { actor, orgId })),
+        ),
+        upsert: os.crm.targets.upsert.handler(crmCommand('crm.sales_target.upsert')),
+        delete: os.crm.targets.delete.handler(crmCommand('crm.sales_target.delete')),
+      },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),
@@ -5224,6 +5270,10 @@ export function createRpcHandler(
         hygieneBatch: os.crm.contacts.hygieneBatch.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.contact.hygiene_batch', input, { actor, orgId })),
         ),
+        getProfile: os.crm.contacts.getProfile.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.party_profile.get', input, { actor, orgId })),
+        ),
+        setProfile: os.crm.contacts.setProfile.handler(crmCommand('crm.party_profile.set')),
         // The company a person may work at (#2438): the three rules read in the member's own transaction, then the model orders the names outside it, through the
         // AI meter. Nothing is stored or linked. The org's switch for AI on its customers' messages covers it too (the names of its contacts reach the model):
         // with it off the companies come in their own order and the answer says `off`.
@@ -5304,6 +5354,171 @@ export function createRpcHandler(
             prioritizeCrmEnrichmentWithDy(crmEnrichmentCoworker, orgId, actor.userId, {
               readSource: () => runtime.query<EnrichmentAiSourceOutput>('crm.enrichment.ai_source', {}, { actor, orgId }),
             }),
+          ),
+        ),
+        connectors: {
+          list: os.crm.enrichment.connectors.list.handler(({ context }) =>
+            inCrm(context, async (orgId, actor): Promise<CrmEnrichmentConnectorListOutput> => {
+              const res = await runtime.query<{ items: EnrichmentConnectorSummary[] }>(
+                'crm.enrichment.connectors.list',
+                {},
+                { actor, orgId },
+              );
+              const sealingAvailable = Boolean(channels?.broker) && channels?.broker.id !== 'none';
+              return { sealingAvailable, items: res.items };
+            }),
+          ),
+          upsert: os.crm.enrichment.connectors.upsert.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              enrichmentConnectors.upsert(
+                { runtime, broker: channels?.broker ?? noCredentialBroker, orgId, actor },
+                input,
+              ),
+            ),
+          ),
+          remove: os.crm.enrichment.connectors.remove.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              runtime.execute<CrmEnrichmentConnectorRemoveOutput>(
+                'crm.enrichment.connector.remove',
+                { connectorId: input.connectorId },
+                { actor, orgId },
+              ),
+            ),
+          ),
+          test: os.crm.enrichment.connectors.test.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              enrichmentConnectors.test(
+                { runtime, broker: channels?.broker ?? noCredentialBroker, orgId, actor },
+                input.connectorId,
+              ),
+            ),
+          ),
+          lookup: os.crm.enrichment.connectors.lookup.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              enrichmentConnectors.lookup(
+                { runtime, broker: channels?.broker ?? noCredentialBroker, orgId, actor },
+                input,
+              ),
+            ),
+          ),
+        },
+        externalProposals: {
+          list: os.crm.enrichment.externalProposals.list.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              runtime.query<CrmEnrichmentExternalProposalListOutput>(
+                'crm.enrichment.external_proposal.list',
+                input,
+                { actor, orgId },
+              ),
+            ),
+          ),
+          decide: os.crm.enrichment.externalProposals.decide.handler(({ context, input }) =>
+            inCrm(context, (orgId, actor) =>
+              runtime.execute<CrmEnrichmentExternalProposalDecideOutput>(
+                'crm.enrichment.external_proposal.decide',
+                {
+                  proposalId: input.proposalId,
+                  decision: input.decision,
+                  ...(input.expectedPartyVersion !== undefined
+                    ? { expectedPartyVersion: input.expectedPartyVersion }
+                    : {}),
+                  ...(input.confirmOverwriteVerified !== undefined
+                    ? { confirmOverwriteVerified: input.confirmOverwriteVerified }
+                    : {}),
+                },
+                {
+                  actor,
+                  orgId,
+                  ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+                },
+              ),
+            ),
+          ),
+        },
+        batchScheduleGet: os.crm.enrichment.batchScheduleGet.handler(({ context }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.query<EnrichmentBatchScheduleOutput>('crm.enrichment.batch_schedule.get', {}, { actor, orgId }),
+          ),
+        ),
+        batchScheduleSet: os.crm.enrichment.batchScheduleSet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute<EnrichmentBatchScheduleOutput>(
+              'crm.enrichment.batch_schedule.set',
+              { cadence: input.cadence },
+              { actor, orgId, idempotencyKey: input.idempotencyKey },
+            ),
+          ),
+        ),
+        batchRuns: os.crm.enrichment.batchRuns.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const out = await runtime.query<EnrichmentBatchRunsListOutput>('crm.enrichment.batch_runs.list', input, { actor, orgId });
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return { ...out, taxLookupEnabled: out.taxLookupEnabled && provider !== undefined && provider.id !== 'off' };
+          }),
+        ),
+        batchRunGet: os.crm.enrichment.batchRunGet.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            const out = await runtime.query<EnrichmentBatchRunGetOutput>('crm.enrichment.batch_run.get', input, { actor, orgId });
+            const provider = getPartyTaxLookupAdapter(runtime)?.provider;
+            return { ...out, taxLookupEnabled: out.taxLookupEnabled && provider !== undefined && provider.id !== 'off' };
+          }),
+        ),
+        batchStart: os.crm.enrichment.batchStart.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute<EnrichmentBatchRunSummary>(
+              'crm.enrichment.batch_scan.start',
+              {
+                limit: input.limit,
+                includeMst: input.includeMst,
+                includeWebsite: input.includeWebsite,
+                triggerKind: 'manual',
+              },
+              { actor, orgId, idempotencyKey: input.idempotencyKey },
+            ),
+          ),
+        ),
+      },
+      dossier: {
+        analyze: os.crm.dossier.analyze.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            analyzeCompanyDossierFromBase64({
+              runtime,
+              orgId,
+              actor,
+              input,
+              taxLookupAdapter: getPartyTaxLookupAdapter(runtime),
+              defaultTaxLookupLimiter,
+              websiteProbe: companyWebsiteProbe,
+            }),
+          ),
+        ),
+        list: os.crm.dossier.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.dossier.list', input, { actor, orgId })),
+        ),
+        get: os.crm.dossier.get.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.dossier.get', input, { actor, orgId })),
+        ),
+        requestResearch: os.crm.dossier.requestResearch.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute(
+              'crm.dossier.request_research',
+              { dossierId: input.dossierId },
+              { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+            ),
+          ),
+        ),
+        applyToCompany: os.crm.dossier.applyToCompany.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.execute(
+              'crm.dossier.apply_to_company',
+              {
+                dossierId: input.dossierId,
+                partyId: input.partyId,
+                fields: input.fields,
+                confirmOverwriteVerified: input.confirmOverwriteVerified,
+              },
+              { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+            ),
           ),
         ),
       },
@@ -8067,6 +8282,26 @@ export function createRpcHandler(
       confirmAccount: os.supplierPayment.confirmAccount.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.confirm_account', input, { actor, orgId }))),
       cancel: os.supplierPayment.cancel.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.cancel', input, { actor, orgId }))),
     },
+    paymentCollection: {
+      createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.create_intent', input, { actor, orgId })),
+      ),
+      cancelIntent: os.paymentCollection.cancelIntent.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.cancel_intent', input, { actor, orgId })),
+      ),
+      listIntents: os.paymentCollection.listIntents.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.payment_collection.list_intents', input ?? {}, { actor, orgId })),
+      ),
+      assignVa: os.paymentCollection.assignVa.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.assign_va', input, { actor, orgId })),
+      ),
+      closeVa: os.paymentCollection.closeVa.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.close_va', input, { actor, orgId })),
+      ),
+      listVas: os.paymentCollection.listVas.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.payment_collection.list_vas', input ?? {}, { actor, orgId })),
+      ),
+    },
     paymentReminders: {
       list: os.paymentReminders.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.payment_reminders.list', input ?? {}, { actor, orgId })),
@@ -9493,6 +9728,9 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
           if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối nguồn giao dịch Tingee');
+          }
           const hosted = channels?.bankFeedHosted;
           if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_tingee')) throw new DomainError('BANK_FEED_TINGEE_DISABLED', 404, 'Nguồn giao dịch Tingee chưa được bật trên máy chủ này');
           if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
@@ -11167,6 +11405,9 @@ export function createRpcHandler(
         get: os.projects.settings.get.handler(projectsQuery('projects.settings.get')),
         goalsToggle: os.projects.settings.goalsToggle.handler(projectsCommand('projects.settings.goals_toggle')),
       },
+      okr: {
+        linkedProjects: os.projects.okr.linkedProjects.handler(projectsQuery('projects.okr.linked_projects')),
+      },
       goal: {
         list: os.projects.goal.list.handler(projectsQuery('projects.goal.list')),
         create: os.projects.goal.create.handler(projectsCommand('projects.goal.create')),
@@ -12534,6 +12775,163 @@ export function createRpcHandler(
         acknowledge_decline: os.sign.envelope.acknowledge_decline.handler(signCommand('sign.envelope.acknowledge_decline')),
         folder_set: os.sign.envelope.folder_set.handler(signCommand('sign.envelope.folder_set')),
         star_set: os.sign.envelope.star_set.handler(signCommand('sign.envelope.star_set')),
+        prep_pages: os.sign.envelope.prep_pages.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (!store || !extract) {
+              throw new ORPCError('SERVICE_UNAVAILABLE', {
+                status: 503,
+                message: 'Dịch vụ xử lý và lưu trữ tệp PDF chưa được cấu hình',
+              });
+            }
+            const source = await runtime.query<{
+              envelopeId: string;
+              documentId: string | null;
+              docIndex: number;
+              fileId: string;
+              storageKey: string;
+              generation: string;
+              sha256: string;
+              filename: string;
+              expectedVersion: number;
+              pageCount: number | null;
+            }>(
+              'sign.envelope.prep_pages_source',
+              {
+                envelopeId: input.envelopeId,
+                ...(input.documentId !== undefined ? { documentId: input.documentId } : {}),
+                pages: input.pages,
+                ...(input.confirmDropAffectedFields !== undefined
+                  ? { confirmDropAffectedFields: input.confirmDropAffectedFields }
+                  : {}),
+              },
+              { actor, orgId },
+            );
+
+            let sourceBytes: Uint8Array;
+            try {
+              sourceBytes = await readVerified(
+                store,
+                {
+                  key: source.storageKey,
+                  sha256: source.sha256,
+                  generation: source.generation,
+                },
+                EXTRACT_LIMITS.maxFileBytes,
+              );
+            } catch (error) {
+              if (error instanceof BlobNotFoundError || error instanceof BlobIntegrityError) {
+                throw new ORPCError('CONFLICT', {
+                  status: 409,
+                  message: 'Không thể đọc tệp PDF nguồn để chỉnh sửa trang',
+                });
+              }
+              throw error;
+            }
+
+            const requestBytes = encodePdfTransformInput({
+              pdfBase64: Buffer.from(sourceBytes).toString('base64'),
+              pages: input.pages,
+            });
+            const transformed = await extract.extract('pdf_transform', requestBytes);
+            if (!transformed.ok) {
+              throw new ORPCError(transformed.code === 'too_large' ? 'PAYLOAD_TOO_LARGE' : 'UNPROCESSABLE_CONTENT', {
+                status: transformed.code === 'too_large' ? 413 : 422,
+                message: transformed.message,
+              });
+            }
+
+            const outBytes = new Uint8Array(Buffer.from(transformed.pdfBase64, 'base64'));
+            const computedSha256 = sha256Hex(outBytes);
+            if (computedSha256 !== transformed.sha256 || outBytes.byteLength !== transformed.byteSize) {
+              throw new ORPCError('INTERNAL_SERVER_ERROR', {
+                status: 500,
+                message: 'Kết quả chỉnh sửa PDF không khớp mã kiểm tra toàn vẹn',
+              });
+            }
+
+            await runtime.execute(
+              'kernel.file.upload.admit',
+              { sizeBytes: outBytes.byteLength, sha256: transformed.sha256 },
+              { actor, orgId },
+            );
+            const newStorageKey = fileKey(orgId, transformed.sha256);
+            const generation = await putFile(store, newStorageKey, outBytes, 'application/pdf', transformed.sha256);
+            const ingested = await runtime.execute<{ fileId: string }>(
+              'kernel.file.ingest',
+              {
+                filename: source.filename,
+                contentType: 'application/pdf',
+                sizeBytes: outBytes.byteLength,
+                sha256: transformed.sha256,
+                storageKey: newStorageKey,
+                generation,
+                source: 'sign_document',
+              },
+              { actor, orgId },
+            );
+
+            const pageDimensions = transformed.inspect.pages.map((p) => ({
+              page: p.page,
+              widthPt: p.widthPt,
+              heightPt: p.heightPt,
+              rotation: p.rotation,
+            }));
+            const pageTexts = transformed.inspect.pages.map((p) => ({
+              page: p.page,
+              text: p.text,
+            }));
+
+            const queued = await runtime.execute<{
+              envelopeId: string;
+              documentId: string | null;
+              fileId: string;
+              sha256: string;
+              pageCount: number;
+              version: number;
+              droppedFieldCount: number;
+              remappedFieldCount: number;
+            }>(
+              'sign.envelope.prep_pages_request',
+              {
+                envelopeId: input.envelopeId,
+                documentId: source.documentId,
+                expectedVersion: source.expectedVersion,
+                newFileId: ingested.fileId,
+                newSha256: transformed.sha256,
+                pages: input.pages,
+                pageCount: transformed.inspect.pageCount,
+                pageDimensions,
+                detectedTags: transformed.inspect.detectedTags,
+                pageTexts,
+                confirmDropAffectedFields: input.confirmDropAffectedFields ?? false,
+                actedByUserId: actor.userId,
+                actedByLabel: `user:${actor.userId}`,
+              },
+              {
+                actor,
+                orgId,
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+              },
+            );
+
+            // Wait briefly for ludy_worker to commit sign.envelope.prep_pages from the outbox so the UI sees the updated PDF immediately.
+            const deadline = Date.now() + 4000;
+            while (Date.now() < deadline) {
+              const latest = await runtime
+                .query<{ envelope: { version: number; sourceFileId: string | null } }>(
+                  'sign.envelope.get',
+                  { envelopeId: input.envelopeId },
+                  { actor, orgId },
+                )
+                .catch(() => null);
+              if (latest && latest.envelope.version > source.expectedVersion) {
+                return { ...queued, version: latest.envelope.version };
+              }
+              await new Promise((resolve) => setTimeout(resolve, 150));
+            }
+            return queued;
+          }),
+        ),
         document: {
           add: os.sign.envelope.document.add.handler(signCommand('sign.envelope.document.add')),
           remove: os.sign.envelope.document.remove.handler(signCommand('sign.envelope.document.remove')),
@@ -13720,6 +14118,48 @@ export function createRpcHandler(
           ),
         ),
       },
+    },
+    messenger: {
+      channelList: os.messenger.channelList.handler(messengerQuery('messenger.channel.list')),
+      channelGet: os.messenger.channelGet.handler(messengerQuery('messenger.channel.get')),
+      channelCreate: os.messenger.channelCreate.handler(messengerCommand('messenger.channel.create')),
+      channelUpdate: os.messenger.channelUpdate.handler(messengerCommand('messenger.channel.update')),
+      channelArchive: os.messenger.channelArchive.handler(messengerCommand('messenger.channel.archive')),
+      dmOpen: os.messenger.dmOpen.handler(messengerCommand('messenger.dm.open')),
+      memberList: os.messenger.memberList.handler(messengerQuery('messenger.member.list')),
+      memberAdd: os.messenger.memberAdd.handler(messengerCommand('messenger.member.add')),
+      memberRemove: os.messenger.memberRemove.handler(messengerCommand('messenger.member.remove')),
+      messageList: os.messenger.messageList.handler(messengerQuery('messenger.message.list')),
+      messageSend: os.messenger.messageSend.handler(({ context, input }) =>
+        inMessenger(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          const result = await runtime.execute<MessengerMessageSendResult>('messenger.message.send', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          if (!result.deduplicated && result.vyDispatch.status === 'queued') {
+            const vyDispatch = await dispatchMessengerVyMention({
+              runtime,
+              orgId,
+              actor,
+              channelId: result.message.channelId,
+              parentMessageId: result.message.parentMessageId,
+              triggerMessageId: result.message.id,
+              body: result.message.body,
+              aiEnabled,
+              responder: channels?.messengerVyResponder ?? null,
+              budget: messengerVyBudget,
+            });
+            return { ...result, vyDispatch };
+          }
+          return result;
+        }),
+      ),
+      messageEdit: os.messenger.messageEdit.handler(messengerCommand('messenger.message.edit')),
+      messageDelete: os.messenger.messageDelete.handler(messengerCommand('messenger.message.delete')),
+      reactionToggle: os.messenger.reactionToggle.handler(messengerCommand('messenger.reaction.toggle')),
+      readMark: os.messenger.readMark.handler(messengerCommand('messenger.read.mark')),
     },
   });
 

@@ -18,7 +18,9 @@ import {
   projectsPortfolioOverview,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
+import { projectsOkrLinkedProjects } from './okr-alignment.ts';
 export {
+  projectsOkrLinkedProjects,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
   type ProjectPortfolioExecutiveBriefInputs,
@@ -794,6 +796,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTaskProjects,
   ...projectEmbedQueries,
   projectsToday,
+  projectsOkrLinkedProjects,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
   projectWeeklyStatusSource,

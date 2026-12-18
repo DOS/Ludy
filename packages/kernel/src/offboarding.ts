@@ -241,6 +241,10 @@ export const EXPORT_TABLES = {
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },
   'finance.payment_reminder_log': { from: 'ludy_finance.payment_reminder_log', omit: [] },
+  // Tingee payment collection and Virtual Accounts (VA) foundation (#9532): collection intents, VA assignments, and webhook event log (omitting signature hash).
+  'finance.payment_collection_intent': { from: 'ludy_finance.payment_collection_intent', omit: [] },
+  'finance.virtual_account_assignment': { from: 'ludy_finance.virtual_account_assignment', omit: [] },
+  'finance.payment_collection_webhook_event': { from: 'ludy_finance.payment_collection_webhook_event', omit: ['signature_sha512'] },
   // The crm module's event types (#1314).
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
@@ -248,14 +252,19 @@ export const EXPORT_TABLES = {
   'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
+  'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },
+  'crm.sales_target': { from: 'ludy_crm.sales_target', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.activity_log': { from: 'ludy_crm.activity_log', omit: [] },
+  'crm.company_dossier': { from: 'ludy_crm.company_dossier', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },
   'crm.deal_setting': { from: 'ludy_crm.deal_setting', omit: [] },
+  'crm.enrichment_run': { from: 'ludy_crm.enrichment_run', omit: ['results'] },
+  'crm.enrichment_schedule': { from: 'ludy_crm.enrichment_schedule', omit: [] },
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
   'crm.quote_line': { from: 'ludy_crm.quote_line', omit: [] },
   'crm.quote_link': { from: 'ludy_crm.quote_link', omit: ['token_sha256'] },
@@ -269,6 +278,9 @@ export const EXPORT_TABLES = {
   'crm.import_batch': { from: 'ludy_crm.import_batch', omit: [] },
   // Import rows are temporary staging (a commit, a cancel or the 7-day expiry deletes them): an org that offboards with a staged import carries that file's names and contacts in its copy.
   'crm.import_row': { from: 'ludy_crm.import_row', omit: [] },
+  // BYO external enrichment connectors and human-reviewed external enrichment proposals (#9548); sealed keys stay in ludy_crm.enrichment_connector_secret.
+  'crm.enrichment_connector': { from: 'ludy_crm.enrichment_connector', omit: [] },
+  'crm.enrichment_external_proposal': { from: 'ludy_crm.enrichment_external_proposal', omit: [] },
   // Ads (#2217, ADR-0040): the org's ad accounts, the daily figures their platforms reported and the sync runs. They hold
   // no credential (that is ludy_kernel.credential, which no export reads) and no personal data; the keyed hashes of the Meta user who granted a connection (granted_by_hash, write_granted_by_hash) are
   // the deployment's, not the org's, and stay out.

@@ -31,15 +31,11 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only).
+// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), and #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611).
+const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
 // #9313 (Step 0): ludy_crm.dy_action_bundle allows INSERT-only staging of pending tainted action bundles under mcp_engage_write (graduates to ENGAGE_TABLES in Step 1).
-// #9548 (Step 0): ludy_crm.enrichment_external_proposal allows INSERT-only staging of pending tainted external enrichment proposals under mcp_engage_write (graduates to ENGAGE_TABLES in Step 1).
-// #9552 (Step 0): ludy_crm.company_dossier allows narrow UPDATE-only appending of tainted mcpResearch findings inside public_verified under mcp_engage_write (graduates to ENGAGE_TABLES in Step 1).
 const ENGAGE_TABLES_PENDING: readonly string[] = [
-  'ludy_crm.company_dossier',
   'ludy_crm.dy_action_bundle',
-  'ludy_crm.enrichment_external_proposal',
 ];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
@@ -241,11 +237,11 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // `ludy_email.chat_opt_out_suppress(uuid,uuid)` (#8187, graduated from Step 0 #8512): narrow SECURITY DEFINER helper that records a `marketing` / `unsubscribe_all` suppression row for a chat contact after validating the sealed engage write or member context, the party, and the inbound message.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
       const pendingCallers: readonly string[] = [
-        'ludy_crm.company_dossier_guard()',
-        'ludy_crm.enrichment_external_proposal_guard()',
       ];
       const requiredCallers = [
         'ludy_crm.booking_no_show_guard()',
+        'ludy_crm.company_dossier_guard()',
+        'ludy_crm.enrichment_external_proposal_guard()',
         'ludy_email.chat_opt_out_suppress(uuid,uuid)',
         'ludy_kernel.conversation_intent_guard()',
         ...(linkMark ? ['ludy_kernel.conversation_party_linked_by_stamp()'] : []),
@@ -736,9 +732,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     });
   });
 
-  it('lets ludy.engage.write insert only pending tainted mcp_external proposals into ludy_crm.enrichment_external_proposal when present, never UPDATE/DELETE/forge status (#9548)', async () => {
-    const exists = (await q<{ ok: boolean }>(`SELECT pg_catalog.to_regclass('ludy_crm.enrichment_external_proposal') IS NOT NULL AS ok`)).rows[0]?.ok === true;
-    if (!exists) return;
+  it('lets ludy.engage.write insert only pending tainted mcp_external proposals into ludy_crm.enrichment_external_proposal, never UPDATE/DELETE/forge status (#9548)', async () => {
     const existingId = randomUUID();
     await q(
       `INSERT INTO ludy_crm.enrichment_external_proposal
@@ -854,10 +848,11 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     }
   });
 
-  it('lets ludy.engage.write append only tainted mcpResearch entries on ludy_crm.company_dossier when present, never INSERT/DELETE/alter deck_claims or MST/website (#9552)', async () => {
+  it('lets ludy.engage.write append only tainted mcpResearch entries on ludy_crm.company_dossier, never INSERT/DELETE/alter deck_claims or MST/website (#9552)', async () => {
     const exists = (await q<{ ok: boolean }>(`SELECT pg_catalog.to_regclass('ludy_crm.company_dossier') IS NOT NULL AS ok`)).rows[0]?.ok === true;
-    if (!exists) return;
+    expect(exists).toBe(true);
     const dossierId = randomUUID();
+    const otherDossierId = randomUUID();
     const initialPublic = {
       mst: { status: 'verified', taxCode: '0101234567', legalName: 'Cong ty A' },
       website: { status: 'reachable', url: 'https://a.example.com' },
@@ -882,6 +877,12 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
          (org_id, id, party_id, source_filename, status, deck_claims, public_verified, unverified_and_questions, created_by_user_id)
        VALUES ($1, $2, $3, 'partner-deck.pdf', 'ready', '{"claims":[]}'::jsonb, $4::jsonb, '{"gaps":[]}'::jsonb, $5)`,
       [orgId, dossierId, s.party, JSON.stringify(initialPublic), users.owner],
+    );
+    await q(
+      `INSERT INTO ludy_crm.company_dossier
+         (org_id, id, party_id, source_filename, status, deck_claims, public_verified, unverified_and_questions, created_by_user_id)
+       VALUES ($1, $2, NULL, 'other-org-deck.pdf', 'ready', '{"claims":[]}'::jsonb, $3::jsonb, '{"gaps":[]}'::jsonb, $4)`,
+      [otherOrg, otherDossierId, JSON.stringify(initialPublic), users.other],
     );
     try {
       const g = await grant(orgId, users.owner);
@@ -921,14 +922,13 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
           mcpResearch: [...validAppend.mcpResearch, nextValid],
         };
 
-        refused(
-          'company_dossier insert under mcp_engage_write',
-          await attempt(
-            `INSERT INTO ludy_crm.company_dossier (org_id, id, party_id, source_filename, status, created_by_user_id) VALUES ($1, $2, $3, 'forged.pdf', 'ready', $4)`,
-            [orgId, randomUUID(), s.party, users.owner],
-          ),
+        const insertErr = await attempt(
+          `INSERT INTO ludy_crm.company_dossier (org_id, id, party_id, source_filename, status, created_by_user_id) VALUES ($1, $2, $3, 'forged.pdf', 'ready', $4)`,
+          [orgId, randomUUID(), s.party, users.owner],
         );
-        refused('company_dossier default values', await attempt(`INSERT INTO ludy_crm.company_dossier DEFAULT VALUES`));
+        expect(insertErr, 'company_dossier insert under mcp_engage_write').toMatch(/AGENT_FORBIDDEN|permission denied|row-level security/);
+        const defaultInsertErr = await attempt(`INSERT INTO ludy_crm.company_dossier DEFAULT VALUES`);
+        expect(defaultInsertErr, 'company_dossier default values').toMatch(/AGENT_FORBIDDEN|permission denied|row-level security/);
         await kept('company_dossier delete under mcp_engage_write', c, attempt, 'ludy_crm.company_dossier', dossierId);
         refused(
           'company_dossier alter deck_claims alongside valid append',
@@ -1049,13 +1049,103 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
             ],
           ),
         );
+        refused(
+          'company_dossier bare https:// sourceUrl without host',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [
+              orgId,
+              dossierId,
+              JSON.stringify({
+                ...validAppend,
+                mcpResearch: [...validAppend.mcpResearch, { ...nextValid, sourceUrl: 'https://' }],
+              }),
+            ],
+          ),
+        );
+        const withoutTainted = { ...nextValid } as Record<string, unknown>;
+        delete withoutTainted.tainted;
+        refused(
+          'company_dossier missing tainted property',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [
+              orgId,
+              dossierId,
+              JSON.stringify({
+                ...validAppend,
+                mcpResearch: [...validAppend.mcpResearch, withoutTainted],
+              }),
+            ],
+          ),
+        );
+        refused(
+          'company_dossier non-string title object',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [
+              orgId,
+              dossierId,
+              JSON.stringify({
+                ...validAppend,
+                mcpResearch: [...validAppend.mcpResearch, { ...nextValid, title: { forged: true } }],
+              }),
+            ],
+          ),
+        );
+        refused(
+          'company_dossier unknown key inside mcpResearch finding',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [
+              orgId,
+              dossierId,
+              JSON.stringify({
+                ...validAppend,
+                mcpResearch: [...validAppend.mcpResearch, { ...nextValid, injected: true }],
+              }),
+            ],
+          ),
+        );
+        refused(
+          'company_dossier non-array mcpResearch',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [orgId, dossierId, JSON.stringify({ ...validAppend, mcpResearch: { forged: true } })],
+          ),
+        );
+        refused(
+          'company_dossier batch exceeding 10 findings',
+          await attempt(
+            `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [
+              orgId,
+              dossierId,
+              JSON.stringify({
+                ...validAppend,
+                mcpResearch: [...validAppend.mcpResearch, ...Array.from({ length: 11 }, (_, i) => makeValidFinding(`Batch ${i}`))],
+              }),
+            ],
+          ),
+        );
+        // Cross-org UPDATE is invisible to orgId's sealed grant (0 rows affected; otherOrg row stays untouched).
+        const crossOrgUpdate = await c.query(
+          `UPDATE ludy_crm.company_dossier SET public_verified = $3::jsonb, updated_at = now() WHERE org_id = $1 AND id = $2`,
+          [otherOrg, otherDossierId, JSON.stringify(validAppend)],
+        );
+        expect(crossOrgUpdate.rowCount).toBe(0);
         const storedAfterRefusals = (
           await c.query<{ public_verified: unknown }>(`SELECT public_verified FROM ludy_crm.company_dossier WHERE org_id = $1 AND id = $2`, [orgId, dossierId])
         ).rows[0]?.public_verified;
         expect(storedAfterRefusals).toEqual(validAppend);
       });
+      const otherOrgRow = (
+        await q<{ public_verified: unknown }>(`SELECT public_verified FROM ludy_crm.company_dossier WHERE org_id = $1 AND id = $2`, [otherOrg, otherDossierId])
+      ).rows[0]?.public_verified;
+      expect(otherOrgRow).toEqual(initialPublic);
     } finally {
       await q(`DELETE FROM ludy_crm.company_dossier WHERE org_id = $1 AND id = $2`, [orgId, dossierId]);
+      await q(`DELETE FROM ludy_crm.company_dossier WHERE org_id = $1 AND id = $2`, [otherOrg, otherDossierId]);
     }
   });
 

@@ -1,8 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { labelKey, type MeetingListItem, type MeetingListLink, type MeetingPlatform, type MeetingStatus, type MeetingSummary, type MeetingVisibility } from '@ludy/kernel-contract';
+import {
+  MEETING_PLATFORMS,
+  MEETING_STATUSES,
+  MEETING_VISIBILITIES,
+  cleanLabelText,
+  labelKey,
+  labelProblem,
+  vietnamDate,
+  vietnamToday,
+  type MeetingListItem,
+  type MeetingListLink,
+  type MeetingPlatform,
+  type MeetingStatus,
+  type MeetingSummary,
+  type MeetingVisibility,
+} from '@ludy/kernel-contract';
 import { foldWord } from './search-fold.ts';
 
 export type MeetingMediaFilter = 'all' | 'audio' | 'video' | 'transcript';
+export type MeetingDateRangeFilter = 'all' | '7d' | '30d' | 'this_month';
 export type MeetingSort = 'started_desc' | 'started_asc' | 'title_asc' | 'duration_desc';
 
 export interface MeetingListFilter {
@@ -17,6 +33,20 @@ export interface MeetingListFilter {
   partyId: string;
   dealId: string;
   projectId: string;
+  // Quick-triage presets (#9683).
+  mineOnly: boolean;
+  hasOpenActions: boolean;
+  dateRange: MeetingDateRangeFilter;
+}
+
+export interface MeetingFilterOptions {
+  currentUserId?: string | null | undefined;
+  now?: Date | undefined;
+}
+
+export interface MeetingsUrlState {
+  filter: MeetingListFilter;
+  sort: MeetingSort;
 }
 
 export const EMPTY_MEETING_FILTER: MeetingListFilter = {
@@ -29,7 +59,46 @@ export const EMPTY_MEETING_FILTER: MeetingListFilter = {
   partyId: '',
   dealId: '',
   projectId: '',
+  mineOnly: false,
+  hasOpenActions: false,
+  dateRange: 'all',
 };
+
+const DAY_MS = 86_400_000;
+const SEARCH_QUERY_MAX_CHARS = 200;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MEDIA_FILTERS: readonly Exclude<MeetingMediaFilter, 'all'>[] = ['audio', 'video', 'transcript'];
+const DATE_RANGE_FILTERS: readonly Exclude<MeetingDateRangeFilter, 'all'>[] = ['7d', '30d', 'this_month'];
+const SORT_MODES: readonly MeetingSort[] = ['started_desc', 'started_asc', 'title_asc', 'duration_desc'];
+
+function shiftIsoDay(isoDay: string, deltaDays: number): string {
+  const ms = Date.parse(`${isoDay}T00:00:00Z`);
+  return new Date(ms + deltaDays * DAY_MS).toISOString().slice(0, 10);
+}
+
+function monthEndIsoDay(isoDay: string): string {
+  const year = Number(isoDay.slice(0, 4));
+  const month = Number(isoDay.slice(5, 7));
+  return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+}
+
+/** Computes Vietnam-calendar (Asia/Ho_Chi_Minh) inclusive [from, to] ISO days for a Recorded date range preset, or null for 'all'. */
+export function meetingDateRangeBounds(
+  range: MeetingDateRangeFilter,
+  now: Date = new Date(),
+): { from: string; to: string } | null {
+  if (range === 'all') return null;
+  const today = vietnamToday(now);
+  if (range === '7d') return { from: shiftIsoDay(today, -6), to: today };
+  if (range === '30d') return { from: shiftIsoDay(today, -29), to: today };
+  return { from: `${today.slice(0, 7)}-01`, to: monthEndIsoDay(today) };
+}
+
+/** Resets org-scoped entity filters (customer, deal, project) when navigating between orgs. */
+export function clearOrgScopedMeetingFilters(filter: MeetingListFilter): MeetingListFilter {
+  if (filter.partyId === '' && filter.dealId === '' && filter.projectId === '') return filter;
+  return { ...filter, partyId: '', dealId: '', projectId: '' };
+}
 
 /** Counts non-search filter selections active in the Filter popover. */
 export function countActiveMeetingFilters(filter: MeetingListFilter): number {
@@ -45,9 +114,15 @@ export function countActiveMeetingFilters(filter: MeetingListFilter): number {
   return count;
 }
 
-/** True when any filter dropdown or title search term is active. */
+/** True when any filter dropdown, quick-triage preset, or title search term is active. */
 export function hasActiveMeetingFilter(filter: MeetingListFilter): boolean {
-  return filter.search.trim() !== '' || countActiveMeetingFilters(filter) > 0;
+  return (
+    filter.search.trim() !== '' ||
+    filter.mineOnly ||
+    filter.hasOpenActions ||
+    filter.dateRange !== 'all' ||
+    countActiveMeetingFilters(filter) > 0
+  );
 }
 
 function matchesMedia(meeting: MeetingSummary, media: MeetingMediaFilter): boolean {
@@ -55,6 +130,117 @@ function matchesMedia(meeting: MeetingSummary, media: MeetingMediaFilter): boole
   if (media === 'audio') return meeting.hasAudio;
   if (media === 'video') return meeting.hasVideo;
   return meeting.hasTranscript;
+}
+
+function matchesDateRange(meeting: MeetingSummary, bounds: { from: string; to: string } | null): boolean {
+  if (bounds === null) return true;
+  const ms = Date.parse(meeting.startedAt ?? meeting.createdAt);
+  if (!Number.isFinite(ms)) return false;
+  const day = vietnamDate(new Date(ms));
+  return day >= bounds.from && day <= bounds.to;
+}
+
+function sanitizeUuidParam(raw: string | null): string {
+  if (raw === null) return '';
+  const trimmed = raw.trim();
+  return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : '';
+}
+
+function sanitizeSearchParam(raw: string | null): string {
+  if (raw === null) return '';
+  // Strip ASCII control characters so pasted or malformed URLs cannot inject invisible text.
+  let out = '';
+  for (const ch of raw) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0x20 && code !== 0x7f) out += ch;
+  }
+  return out.trim().slice(0, SEARCH_QUERY_MAX_CHARS);
+}
+
+function sanitizeLabelParam(raw: string | null): string {
+  if (raw === null) return '';
+  return labelProblem(raw) === null ? cleanLabelText(raw) : '';
+}
+
+function pickAllowlisted<T extends string>(raw: string | null, allowed: readonly T[], fallback: T): T;
+function pickAllowlisted<T extends string, F extends string>(raw: string | null, allowed: readonly T[], fallback: F): T | F;
+function pickAllowlisted<T extends string, F extends string>(raw: string | null, allowed: readonly T[], fallback: F): T | F {
+  if (raw === null) return fallback;
+  const trimmed = raw.trim();
+  return (allowed as readonly string[]).includes(trimmed) ? (trimmed as T) : fallback;
+}
+
+/** Parses and strictly validates Recorded tab filters and sort from a URL query string. Malformed values are ignored cleanly. */
+export function parseMeetingsFilterUrl(search: string | null | undefined): MeetingsUrlState {
+  if (!search) {
+    return { filter: { ...EMPTY_MEETING_FILTER }, sort: 'started_desc' };
+  }
+  const params = new URLSearchParams(search);
+  const filter: MeetingListFilter = {
+    search: sanitizeSearchParam(params.get('q')),
+    status: pickAllowlisted(params.get('status'), MEETING_STATUSES, 'all'),
+    visibility: pickAllowlisted(params.get('vis'), MEETING_VISIBILITIES, 'all'),
+    media: pickAllowlisted(params.get('media'), MEDIA_FILTERS, 'all'),
+    platform: pickAllowlisted(params.get('platform'), MEETING_PLATFORMS, 'all'),
+    label: sanitizeLabelParam(params.get('label')),
+    partyId: sanitizeUuidParam(params.get('party')),
+    dealId: sanitizeUuidParam(params.get('deal')),
+    projectId: sanitizeUuidParam(params.get('project')),
+    mineOnly: params.get('mine') === '1',
+    hasOpenActions: params.get('open') === '1',
+    dateRange: pickAllowlisted(params.get('range'), DATE_RANGE_FILTERS, 'all'),
+  };
+  const sort = pickAllowlisted(params.get('sort'), SORT_MODES, 'started_desc');
+  return { filter, sort };
+}
+
+/** Builds a relative URL preserving unrelated query parameters (such as meetingsTab/tab/tool/ask) and hash while updating Recorded filter/sort params. */
+export function buildMeetingsFilterUrl(
+  location: { pathname: string; search?: string | undefined; hash?: string | undefined },
+  state: MeetingsUrlState,
+): string {
+  const params = new URLSearchParams(location.search ?? '');
+  const setOrDelete = (key: string, value: string | null) => {
+    if (value !== null && value !== '') params.set(key, value);
+    else params.delete(key);
+  };
+  const { filter, sort } = state;
+  const cleanSearch = sanitizeSearchParam(filter.search);
+  setOrDelete('q', cleanSearch !== '' ? cleanSearch : null);
+  setOrDelete('status', filter.status !== 'all' ? filter.status : null);
+  setOrDelete('vis', filter.visibility !== 'all' ? filter.visibility : null);
+  setOrDelete('media', filter.media !== 'all' ? filter.media : null);
+  setOrDelete('platform', filter.platform !== 'all' ? filter.platform : null);
+  const cleanLabel = sanitizeLabelParam(filter.label);
+  setOrDelete('label', cleanLabel !== '' ? cleanLabel : null);
+  const cleanParty = sanitizeUuidParam(filter.partyId);
+  const cleanDeal = sanitizeUuidParam(filter.dealId);
+  const cleanProject = sanitizeUuidParam(filter.projectId);
+  setOrDelete('party', cleanParty !== '' ? cleanParty : null);
+  setOrDelete('deal', cleanDeal !== '' ? cleanDeal : null);
+  setOrDelete('project', cleanProject !== '' ? cleanProject : null);
+  setOrDelete('mine', filter.mineOnly ? '1' : null);
+  setOrDelete('open', filter.hasOpenActions ? '1' : null);
+  setOrDelete('range', filter.dateRange !== 'all' ? filter.dateRange : null);
+  setOrDelete('sort', sort !== 'started_desc' ? sort : null);
+
+  const query = params.toString();
+  const hash = location.hash ?? '';
+  return `${location.pathname}${query ? `?${query}` : ''}${hash}`;
+}
+
+/** Persists Recorded tab filters and sort in the address bar via history.replaceState without polluting browser history. */
+export function syncMeetingsFilterUrl(state: MeetingsUrlState): void {
+  if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
+  try {
+    const current = `${window.location.pathname}${window.location.search ?? ''}${window.location.hash ?? ''}`;
+    const next = buildMeetingsFilterUrl(window.location, state);
+    if (next !== current) {
+      window.history.replaceState(window.history.state ?? null, '', next);
+    }
+  } catch {
+    // Ignore history API restrictions in sandboxed environments.
+  }
 }
 
 function meetingTimeMs(meeting: MeetingSummary): number {
@@ -134,22 +320,27 @@ export function entityChoicesOf(meetings: readonly MeetingListItem[]): MeetingEn
   };
 }
 
-/** Filters meetings client-side by title, status, visibility, media, platform, label, and linked entity, then applies the chosen sort.
+/** Filters meetings client-side by title, status, visibility, media, platform, label, linked entity, and quick-triage presets, then applies the chosen sort.
  *
  * The entity filter (party, deal, project) reads the STORED links, which only the server sees whole: a row carries at most ten display links (#8773), so a meeting whose chosen entity is past the tenth would be left
  * out by a check on `links` (#8815). When the server was asked with the same entity filter (`meetings.meeting.list` takes partyId, dealId and projectId and matches `meeting_link`), pass the ids it answered as
  * `entityMatchIds`: the entity filter is then "the server matched it". Without it (the answer is not here yet) the display links are the best effort.
  */
-export function filterAndSortMeetings<T extends MeetingSummary & { links?: readonly MeetingListLink[] | undefined }>(
+export function filterAndSortMeetings<
+  T extends MeetingSummary & { links?: readonly MeetingListLink[] | undefined; openActionCount?: number | undefined },
+>(
   meetings: readonly T[],
   filter: MeetingListFilter,
   sort: MeetingSort,
   labelsByMeeting: ReadonlyMap<string, readonly string[]> = new Map(),
   entityMatchIds?: ReadonlySet<string> | undefined,
+  options?: MeetingFilterOptions | undefined,
 ): T[] {
   const entityFilterOn = filter.partyId !== '' || filter.dealId !== '' || filter.projectId !== '';
   const rawQuery = filter.search.trim().toLocaleLowerCase();
   const foldedQuery = foldWord(filter.search.trim());
+  const dateBounds = meetingDateRangeBounds(filter.dateRange, options?.now);
+  const currentUserId = options?.currentUserId ?? null;
   const filtered = meetings.filter((m) => {
     if (rawQuery !== '') {
       const titleLower = m.title.toLocaleLowerCase();
@@ -161,6 +352,11 @@ export function filterAndSortMeetings<T extends MeetingSummary & { links?: reado
     if (!matchesMedia(m, filter.media)) return false;
     if (filter.platform !== 'all' && m.platform !== filter.platform) return false;
     if (filter.label !== '' && !hasLabel(labelsByMeeting, m.id, filter.label)) return false;
+    if (filter.mineOnly) {
+      if (!currentUserId || m.recorderUserId !== currentUserId) return false;
+    }
+    if (filter.hasOpenActions && (m.openActionCount ?? 0) <= 0) return false;
+    if (!matchesDateRange(m, dateBounds)) return false;
     if (entityFilterOn && entityMatchIds !== undefined) {
       if (!entityMatchIds.has(m.id)) return false;
     } else {
