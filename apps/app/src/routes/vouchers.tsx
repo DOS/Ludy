@@ -1127,7 +1127,7 @@ export function VouchersPage() {
       ) : rows.length === 0 ? (
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
-        <>
+        <div className="ludy-cv-section">
           <DataTable
             stacked
             numeric={[5]}
@@ -1189,6 +1189,7 @@ export function VouchersPage() {
               </TableRow>
             ))}
           </DataTable>
+        </div>
           {/* A failed page or background refetch keeps the vouchers already shown; its error shows here, by Load more. */}
           {vouchers.error && (
             <div className="mt-3">
