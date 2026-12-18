@@ -6,7 +6,7 @@
 // Texts are plain text. Absent when AI is off (the status says so), for a person who is not the recorder, and for a meeting with no transcript.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { ProcedureAnswer, ProcedureSaved } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -17,7 +17,14 @@ import { clock } from './meeting-transcript.tsx';
 import { MeetingSopVyDialogHost } from './meeting-sop-handoff.tsx';
 import { NoteSopBadge } from './notes/note-sop-controls.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  copyHandoffText,
+  filterProcedureSteps,
+  formatProcedurePlainText,
+  summarizeProcedureSteps,
+} from '../lib/meeting-handoffs-workbench.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // The failures of a run the person is told about in their own words; any other code gets the general line.
 const RUN_CODES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'PROCEDURE_TIMEOUT', 'PROCEDURE_FAILED', 'PROCEDURE_TOO_LONG', 'PROCEDURE_NO_TRANSCRIPT', 'PROCEDURE_BUSY', 'PROCEDURE_UNPARSABLE'] as const;
@@ -38,25 +45,51 @@ export const procedureOutOfTalkOrder = (steps: readonly { cites: readonly number
 export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, onJump }: { slug: string; meetingId: string; isRecorder: boolean; hasTranscript: boolean; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.procedure');
   const status = useQuery({ ...orpc.meetings.procedure.status.queryOptions({ input: { meetingId } }), enabled: isRecorder && hasTranscript });
+  const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
   const save = useMutation({
     // The run's id only: the server copies the proposal it stored for that run and refuses it when the transcript changed since.
-    mutationFn: (runId: string) => orpc.meetings.procedure.save.call({ meetingId, runId }),
-    onSuccess: () => {
+    mutationFn: ({ targetMeetingId, runId }: { targetMeetingId: string; runId: string }) =>
+      orpc.meetings.procedure.save.call({ meetingId: targetMeetingId, runId }),
+    onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       // The button that held the focus is gone: the focus goes to its result.
-      requestAnimationFrame(() => document.getElementById('procedure-saved')?.focus());
+      if (vars.targetMeetingId === meetingIdRef.current) {
+        requestAnimationFrame(() => document.getElementById('procedure-saved')?.focus());
+      }
     },
   });
   const run = useMutation({
-    mutationFn: () => orpc.meetings.procedure.propose.call({ meetingId }),
+    mutationFn: (targetMeetingId: string) => orpc.meetings.procedure.propose.call({ meetingId: targetMeetingId }),
     // A new proposal replaces the old one, and the old save result with it.
     onMutate: () => save.reset(),
   });
+
+  const prevMeetingIdRef = useRef(meetingId);
+  const resetRunRef = useRef(run.reset);
+  resetRunRef.current = run.reset;
+  const resetSaveRef = useRef(save.reset);
+  resetSaveRef.current = save.reset;
+
+  useEffect(() => {
+    if (prevMeetingIdRef.current === meetingId) return;
+    prevMeetingIdRef.current = meetingId;
+    resetRunRef.current();
+    resetSaveRef.current();
+  }, [meetingId]);
+
   // The recorder alone, with a transcript to read, and only when this system lets Vy work: otherwise no card and no word about it.
   if (!isRecorder || !hasTranscript || !status.data?.enabled) return null;
+  const runScoped = run.variables === meetingId;
+  const saveScoped = save.variables?.targetMeetingId === meetingId;
+  const activeRunPending = runScoped && run.isPending;
+  const activeSavePending = saveScoped && save.isPending;
+  const activeRunError = runScoped ? run.error : null;
+  const activeSaveError = saveScoped ? save.error : null;
+  const activeSaved = saveScoped ? save.data ?? null : null;
   // A proposal the server refused as out of date is cleared; its words stay below until the recorder asks Vy again.
-  const cleared = procedureGoneCodes.includes(procedureErrorCodeOf(save.error) ?? '');
-  const answer = cleared ? undefined : run.data;
+  const cleared = procedureGoneCodes.includes(procedureErrorCodeOf(activeSaveError) ?? '');
+  const answer = cleared || !runScoped ? undefined : run.data;
   const proposal = answer?.proposal ?? null;
   return (
     <Card data-testid="meeting-procedure">
@@ -65,27 +98,28 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
         <CardDescription className="text-xs text-muted-foreground">{t('desc')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Button size="sm" variant={answer ? 'outline' : 'default'} loading={run.isPending} disabled={run.isPending || save.isPending} onClick={() => run.mutate()} data-testid="procedure-run">
+        <Button size="sm" variant={answer ? 'outline' : 'default'} className="max-md:min-h-11" loading={activeRunPending} disabled={activeRunPending || activeSavePending} onClick={() => run.mutate(meetingId)} data-testid="procedure-run">
           {answer ? t('restart') : t('button')}
         </Button>
         {/* One live region that is always in the page, so the changes are announced. */}
         <div role="status" aria-live="polite" className="space-y-2 empty:hidden">
-          {run.isPending && <p className="text-xs">{t('running')}</p>}
+          {activeRunPending && <p className="text-xs">{t('running')}</p>}
           {/* What the answer is, said once when it arrives; the steps below it are not read out, the member moves to them (WCAG 4.1.3). */}
-          {proposal && !run.isPending && <p className="sr-only">{t('found', { count: proposal.steps.length })}</p>}
-          {answer && !proposal && !run.isPending && answer.reason !== 'failed' && <p className="sr-only">{t(answer.reason === 'refused' ? 'refused' : 'empty')}</p>}
+          {proposal && !activeRunPending && <p className="sr-only">{t('found', { count: proposal.steps.length })}</p>}
+          {answer && !proposal && !activeRunPending && answer.reason !== 'failed' && <p className="sr-only">{t(answer.reason === 'refused' ? 'refused' : 'empty')}</p>}
         </div>
-        {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
-        {cleared && <ErrorText>{errorMessage(save.error)}</ErrorText>}
-        {answer && !run.isPending && (
+        {activeRunError && <ErrorText>{errorMessage(activeRunError)}</ErrorText>}
+        {cleared && <ErrorText>{errorMessage(activeSaveError)}</ErrorText>}
+        {answer && !activeRunPending && (
           <ProcedureResult
+            key={`${meetingId}-${run.submittedAt}`}
             answer={answer}
             slug={slug}
             onJump={onJump}
-            onSave={() => answer?.runId && save.mutate(answer.runId)}
-            saving={save.isPending}
-            saved={save.data ?? null}
-            saveError={save.error}
+            onSave={() => answer?.runId && save.mutate({ targetMeetingId: meetingId, runId: answer.runId })}
+            saving={activeSavePending}
+            saved={activeSaved}
+            saveError={activeSaveError}
           />
         )}
       </CardContent>
@@ -114,6 +148,16 @@ export function ProcedureResult({
   const t = useTranslations('meetings.procedure');
   const [sopState, setSopState] = useState<{ noteId: string; revision: number; reviewDueOn: string | null } | null>(null);
   const [sopVyOpen, setSopVyOpen] = useState(false);
+  const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
+  const prevProposalRef = useRef(answer.proposal);
+  const copy = useCopyFeedback(copyHandoffText);
+
+  useEffect(() => {
+    if (prevProposalRef.current === answer.proposal) return;
+    prevProposalRef.current = answer.proposal;
+    setSelectedSpeaker(null);
+  }, [answer.proposal]);
+
   const effectiveRevision = saved ? (sopState?.noteId === saved.noteId ? sopState.revision : saved.revision) : null;
   const effectiveReviewDueOn = saved && sopState?.noteId === saved.noteId ? sopState.reviewDueOn : null;
   const proposal = answer.proposal;
@@ -132,6 +176,23 @@ export function ProcedureResult({
       </div>
     );
   }
+
+  const summary = summarizeProcedureSteps(proposal.steps);
+  const effectiveSpeaker = selectedSpeaker !== null && summary.speakers.some((s) => s.who === selectedSpeaker) ? selectedSpeaker : null;
+  const visibleSteps = filterProcedureSteps(proposal.steps, effectiveSpeaker);
+
+  const handleCopy = () => {
+    const plainText = formatProcedurePlainText({
+      title: proposal.title,
+      steps: visibleSteps,
+      formatTime: clock,
+      labels: {
+        doneBy: (who) => t('who', { who }),
+      },
+    });
+    copy.run(plainText);
+  };
+
   return (
     <div className="space-y-3 rounded-lg border border-border bg-card p-3" data-testid="procedure-proposal">
       {/* Plain text: the title and the steps are the model's words, never markup. */}
@@ -141,14 +202,67 @@ export function ProcedureResult({
       <h3 className="text-sm font-semibold" data-testid="procedure-title">
         {proposal.title}
       </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground tabular-nums" data-testid="procedure-summary">
+          {summary.speakers.length > 0
+            ? t('summaryWithSpeakers', { steps: summary.totalSteps, speakers: summary.speakers.length })
+            : t('summaryStepsOnly', { steps: summary.totalSteps })}
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          disabled={visibleSteps.length === 0}
+          onClick={handleCopy}
+          data-procedure-copy="true"
+        >
+          {t('copy')}
+        </Button>
+      </div>
+      {summary.speakers.length >= 2 && (
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('filterSpeakerLabel')} data-testid="procedure-speaker-filters">
+          <Button
+            type="button"
+            size="sm"
+            variant={effectiveSpeaker === null ? 'default' : 'outline'}
+            aria-pressed={effectiveSpeaker === null}
+            className="max-md:min-h-11 tabular-nums"
+            onClick={() => setSelectedSpeaker(null)}
+            data-procedure-speaker="all"
+          >
+            {t('filterAll', { count: String(summary.totalSteps) })}
+          </Button>
+          {summary.speakers.map((speaker) => {
+            const pressed = effectiveSpeaker === speaker.who;
+            return (
+              <Button
+                key={speaker.who}
+                type="button"
+                size="sm"
+                variant={pressed ? 'default' : 'outline'}
+                aria-pressed={pressed}
+                className="max-md:min-h-11 tabular-nums"
+                onClick={() => setSelectedSpeaker(pressed ? null : speaker.who)}
+                data-procedure-speaker={speaker.who}
+              >
+                {t('filterSpeaker', { who: speaker.who, count: String(speaker.count) })}
+              </Button>
+            );
+          })}
+        </div>
+      )}
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="procedure-copy-status">
+        {copy.state === 'copied' ? t('copied') : copy.state === 'failed' ? t('copyFailed') : ''}
+      </p>
       {procedureOutOfTalkOrder(proposal.steps) && (
         <p className="text-xs text-muted-foreground" data-testid="procedure-order">
           {t('order')}
         </p>
       )}
       <ol className="list-decimal space-y-2 pl-5" aria-label={t('steps')}>
-        {proposal.steps.map((step, index) => (
-          <li key={`${index}-${step.cites.join('-')}`} className="space-y-1 text-sm" data-testid="procedure-step">
+        {visibleSteps.map(({ stepNumber, step }) => (
+          <li key={`${stepNumber}-${step.cites.join('-')}`} value={stepNumber} className="space-y-1 text-sm" data-testid="procedure-step" data-step-number={stepNumber}>
             <span>{step.text}</span>
             <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
               {step.who !== null && <span data-testid="procedure-who">{t('who', { who: step.who })}</span>}
@@ -172,7 +286,7 @@ export function ProcedureResult({
       {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
       {saved ? null : <p className="text-xs text-muted-foreground">{t('private')}</p>}
       {saved ? null : (
-        <Button size="sm" loading={saving} disabled={saving} onClick={onSave} data-testid="procedure-save">
+        <Button size="sm" className="max-md:min-h-11" loading={saving} disabled={saving} onClick={onSave} data-testid="procedure-save">
           {t('save')}
         </Button>
       )}

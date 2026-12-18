@@ -23,7 +23,21 @@ import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  copyHandoffText,
+  countPortalDraftStats,
+  formatPortalUpdatePlainText,
+  getCharLimitStatus,
+  type CharLimitStatus,
+} from '../lib/meeting-handoffs-workbench.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
+
+function charCounterClass(limit: CharLimitStatus): string {
+  if (limit.atLimit) return 'text-xs font-medium text-destructive tabular-nums';
+  if (limit.nearLimit) return 'text-xs font-medium text-warning tabular-nums';
+  return 'text-xs text-muted-foreground tabular-nums';
+}
 
 // Sensitive read that writes an audit row: avoid refetching on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -108,6 +122,13 @@ function PortalUpdateCard({
   const [savedUpdateId, setSavedUpdateId] = useState<string | null>(null);
   const idempotencyKeyRef = useRef<string | null>(null);
   const prevMeetingIdRef = useRef<string>(meetingId);
+  const mountedRef = useRef(true);
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
 
   const touch = () => {
     idempotencyKeyRef.current = null;
@@ -154,6 +175,8 @@ function PortalUpdateCard({
   const titleFieldId = useId();
   const bodyFieldId = useId();
   const blockedReasonId = useId();
+  const saveDisabledReasonId = useId();
+  const copy = useCopyFeedback(copyHandoffText);
 
   // The link the card shows now, read when an answer comes back: an answer written for another link (the person changed project or link while Vy was writing) belongs to a draft that is gone.
   const shownLinkRef = useRef(selectedLink.portalLinkId);
@@ -168,7 +191,7 @@ function PortalUpdateCard({
       }),
     onMutate: () => setVyProposal(null),
     onSuccess: (res: MeetingPortalUpdateDraftWithVyResult, askedLinkId: string) => {
-      if (askedLinkId !== shownLinkRef.current) return;
+      if (!mountedRef.current || askedLinkId !== shownLinkRef.current) return;
       const action = vyRewriteAction(res, handEditedRef.current);
       // While a rewrite waits for the person's choice, their own text is still in the editor: no "Vy rewrote this" line.
       setVyState(action === 'ask' ? null : res.ai);
@@ -197,6 +220,7 @@ function PortalUpdateCard({
       });
     },
     onSuccess: (res) => {
+      if (!mountedRef.current) return;
       setSavedUpdateId(res.update.id);
       idempotencyKeyRef.current = null;
       void queryClient.invalidateQueries({ queryKey: orpc.projects.portal.key() });
@@ -214,7 +238,18 @@ function PortalUpdateCard({
   const estimate = source.ai.estimate;
   const estimateTokens = estimate ? estimate.inputTokens + estimate.outputTokens : null;
 
-  const canSave = title.trim().length > 0 && bodyMd.trim().length > 0 && !saveDraft.isPending && savedUpdateId === null;
+  const blankFields = title.trim().length === 0 || bodyMd.trim().length === 0;
+  const canSave = !blankFields && !saveDraft.isPending && savedUpdateId === null;
+  const canCopy = title.trim().length > 0 || bodyMd.trim().length > 0;
+  const canReset = dirty || aiAssisted;
+  const titleLimit = getCharLimitStatus(title, MEETING_PORTAL_UPDATE_TITLE_MAX);
+  const bodyLimit = getCharLimitStatus(bodyMd, MEETING_PORTAL_UPDATE_BODY_MAX);
+  const bodyStats = countPortalDraftStats(bodyMd);
+
+  const copyDraft = () => {
+    const plainText = formatPortalUpdatePlainText({ title, bodyMd });
+    copy.run(plainText);
+  };
 
   return (
     <section
@@ -338,18 +373,6 @@ function PortalUpdateCard({
               {t('estimateTokens', { tokens: f.number(estimateTokens) })}
             </span>
           )}
-          {aiAssisted && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11"
-              data-testid="portal-update-reset-btn"
-              onClick={resetDraftState}
-            >
-              {t('resetDraftBtn')}
-            </Button>
-          )}
         </div>
       )}
 
@@ -382,9 +405,14 @@ function PortalUpdateCard({
       )}
 
       <div className="space-y-1">
-        <label htmlFor={titleFieldId} className="text-xs font-medium text-muted-foreground">
-          {t('draftTitleLabel')}
-        </label>
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={titleFieldId} className="text-xs font-medium text-muted-foreground">
+            {t('draftTitleLabel')}
+          </label>
+          <span className={charCounterClass(titleLimit)} data-testid="portal-update-title-count">
+            {t('charCount', { used: String(titleLimit.used), max: String(titleLimit.max) })}
+          </span>
+        </div>
         <Input
           id={titleFieldId}
           value={title}
@@ -401,9 +429,19 @@ function PortalUpdateCard({
       </div>
 
       <div className="space-y-1">
-        <label htmlFor={bodyFieldId} className="text-xs font-medium text-muted-foreground">
-          {t('draftBodyLabel')}
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor={bodyFieldId} className="text-xs font-medium text-muted-foreground">
+            {t('draftBodyLabel')}
+          </label>
+          <div className="flex items-center gap-2 text-xs tabular-nums">
+            <span className="text-muted-foreground" data-testid="portal-update-body-stats">
+              {t('bodyStats', { lines: bodyStats.lines, words: bodyStats.words })}
+            </span>
+            <span className={charCounterClass(bodyLimit)} data-testid="portal-update-body-count">
+              {t('charCount', { used: String(bodyLimit.used), max: String(bodyLimit.max) })}
+            </span>
+          </div>
+        </div>
         <Textarea
           id={bodyFieldId}
           rows={5}
@@ -427,6 +465,12 @@ function PortalUpdateCard({
         </p>
       )}
 
+      {blankFields && (
+        <p id={saveDisabledReasonId} className="text-xs text-muted-foreground" data-testid="portal-update-save-why">
+          {t('needTitleAndBody')}
+        </p>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
@@ -434,12 +478,39 @@ function PortalUpdateCard({
           className="min-h-11"
           loading={saveDraft.isPending}
           disabled={!canSave}
+          aria-describedby={blankFields ? saveDisabledReasonId : undefined}
           data-testid="portal-update-save-btn"
           onClick={() => saveDraft.mutate()}
         >
           {saveDraft.isPending ? t('saving') : t('saveDraftBtn')}
         </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11"
+          disabled={!canCopy}
+          data-testid="portal-update-copy-btn"
+          onClick={copyDraft}
+        >
+          {t('copyBtn')}
+        </Button>
+        {canReset && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-h-11"
+            data-testid="portal-update-reset-btn"
+            onClick={resetDraftState}
+          >
+            {t('resetDraftBtn')}
+          </Button>
+        )}
       </div>
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="portal-update-copy-status">
+        {copy.state === 'copied' ? t('copied') : copy.state === 'failed' ? t('copyFailed') : ''}
+      </p>
     </section>
   );
 }
