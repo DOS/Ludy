@@ -41,6 +41,12 @@ export function MeetingsOrgTemplatesTab({
   const [draftName, setDraftName] = useState('');
   const [draftSections, setDraftSections] = useState<Array<{ clientId: string; key?: string; title: string; hint: string }>>([]);
   const [submitting, setSubmitting] = useState(false);
+  const mountedRef = React.useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
 
   const templates = query.data?.templates || [];
   const activeCount = templates.filter((t: any) => !t.archived).length;
@@ -132,19 +138,6 @@ const filtered = useMemo(() => {
     if (ok) setEditingId(null);
   }
 
-  async function handleArchive(id: string) {
-    Alert.alert(t('meetings.admin.templates.archiveConfirmTitle'), t('meetings.admin.templates.archiveConfirmBody'), [
-      { text: t('meetings.admin.cancel'), style: 'cancel' },
-      {
-        text: t('meetings.admin.templates.archive'),
-        style: 'destructive',
-        onPress: () => {
-          setSubmitting(true);
-          onArchive(id).catch(() => {}).finally(() => setSubmitting(false));
-        },
-      },
-    ]);
-  }
 
   if (editingId !== null) {
     return (
@@ -161,6 +154,7 @@ const filtered = useMemo(() => {
           <TextInput
             style={[styles.input, { color: palette.text, borderColor: palette.border }]}
             value={draftName}
+            accessibilityLabel={t('meetings.admin.templates.name')}
             onChangeText={setDraftName}
             maxLength={TEMPLATE_NAME_MAX}
             editable={!submitting && !isArchivedView && !isReadOnly}
@@ -173,9 +167,9 @@ const filtered = useMemo(() => {
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{t('meetings.admin.templates.section', { index: String(idx + 1) })}</Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>
-                <View style={{ minWidth: 48 }}><LinkButton label="↑" accessibilityLabel={t('meetings.admin.templates.moveUp')} onPress={() => handleMoveUp(idx)} disabled={idx === 0 || submitting} /></View>
-                <View style={{ minWidth: 48 }}><LinkButton label="↓" accessibilityLabel={t('meetings.admin.templates.moveDown')} onPress={() => handleMoveDown(idx)} disabled={idx === draftSections.length - 1 || submitting} /></View>
-                <View style={{ minWidth: 48 }}><LinkButton label="✕" accessibilityLabel={t('meetings.admin.templates.remove')} onPress={() => handleRemoveSection(idx)} disabled={draftSections.length <= SECTIONS_MIN || submitting} /></View>
+                <View style={{ minWidth: 48 }}><LinkButton label="↑" accessibilityLabel={t('meetings.admin.templates.moveUp')} onPress={() => handleMoveUp(idx)} disabled={idx === 0 || submitting || isArchivedView || isReadOnly} /></View>
+                <View style={{ minWidth: 48 }}><LinkButton label="↓" accessibilityLabel={t('meetings.admin.templates.moveDown')} onPress={() => handleMoveDown(idx)} disabled={idx === draftSections.length - 1 || submitting || isArchivedView || isReadOnly} /></View>
+                <View style={{ minWidth: 48 }}><LinkButton label="✕" accessibilityLabel={t('meetings.admin.templates.remove')} onPress={() => handleRemoveSection(idx)} disabled={draftSections.length <= SECTIONS_MIN || submitting || isArchivedView || isReadOnly} /></View>
               </View>
             </View>
             <TextInput
@@ -187,6 +181,7 @@ const filtered = useMemo(() => {
                 if (curr) { next[idx] = { ...curr, title: v }; setDraftSections(next); }
               }}
               placeholder={t('meetings.admin.templates.sectionTitle')}
+              accessibilityLabel={t('meetings.admin.templates.sectionTitle')}
               placeholderTextColor={palette.muted}
               maxLength={SECTION_TITLE_MAX}
               editable={!submitting && !isArchivedView && !isReadOnly}
@@ -206,6 +201,7 @@ const filtered = useMemo(() => {
                 if (curr) { next[idx] = { ...curr, hint: v }; setDraftSections(next); }
               }}
               placeholder={t('meetings.admin.templates.sectionHint')}
+              accessibilityLabel={t('meetings.admin.templates.sectionHint')}
               placeholderTextColor={palette.muted}
               multiline
               maxLength={SECTION_HINT_MAX}
@@ -215,7 +211,7 @@ const filtered = useMemo(() => {
           </View>
         ))}
 
-        {!isArchivedView ? <SecondaryButton label={t('meetings.admin.templates.addSection')} onPress={handleAddSection} disabled={draftSections.length >= SECTIONS_MAX || submitting} /> : null}
+        {!isArchivedView ? <SecondaryButton label={t('meetings.admin.templates.addSection')} onPress={handleAddSection} disabled={draftSections.length >= SECTIONS_MAX || submitting || isArchivedView || isReadOnly} /> : null}
 
         <View style={styles.actionsRow}>
           {!isArchivedView ? <PrimaryButton label={t('meetings.admin.settings.save')} onPress={() => void handleSave()} busy={submitting} disabled={submitting || isReadOnly} /> : null}
@@ -238,6 +234,7 @@ const filtered = useMemo(() => {
         value={searchQuery}
         onChangeText={setSearchQuery}
         placeholder={t('meetings.admin.templates.search')}
+        accessibilityLabel={t('meetings.admin.templates.search')}
         placeholderTextColor={palette.muted}
       />
 
@@ -246,8 +243,8 @@ const filtered = useMemo(() => {
           <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
             {t('meetings.admin.templates.capacity', { count: String(activeCount), max: String(TEMPLATES_ACTIVE_MAX) })}
           </Text>
-          <View style={{ height: 8, borderRadius: 4, backgroundColor: palette.border, overflow: 'hidden' }} accessibilityRole="progressbar" accessibilityLabel={t('meetings.admin.templates.capacity', { count: String(activeCount), max: String(TEMPLATES_ACTIVE_MAX) })}> 
-            <View style={{ height: 8, width: `${(activeCount / TEMPLATES_ACTIVE_MAX) * 100}%`, backgroundColor: activeCount >= TEMPLATES_ACTIVE_MAX ? palette.danger : palette.primary }} />
+          <View style={{ height: 8, borderRadius: 4, backgroundColor: palette.border, overflow: 'hidden' }} accessibilityRole="progressbar" accessibilityLabel={t('meetings.admin.templates.capacity', { count: String(activeCount), max: String(TEMPLATES_ACTIVE_MAX) })} accessibilityValue={{ min: 0, max: TEMPLATES_ACTIVE_MAX, now: activeCount }}> 
+            <View style={{ height: 8, width: `${Math.min(1, Math.max(0, activeCount / TEMPLATES_ACTIVE_MAX)) * 100}%`, backgroundColor: activeCount >= TEMPLATES_ACTIVE_MAX ? palette.danger : palette.primary }} />
           </View>
         </View>
       ) : null}
@@ -288,7 +285,16 @@ const filtered = useMemo(() => {
                   {!tpl.archived ? (
                     <>
                       <SecondaryButton label={t('meetings.admin.templates.edit')} onPress={() => handleEdit(tpl)} disabled={isReadOnly} />
-                      <SecondaryButton label={t('meetings.admin.templates.archive')} onPress={() => void handleArchive(tpl.id)} disabled={isReadOnly || submitting} />
+                      <SecondaryButton label={t('meetings.admin.templates.archive')} onPress={() => {
+                        setSubmitting(true);
+                        void onArchive(tpl.id).then(ok => {
+                          if (!ok) {
+                            /* handled by modal */
+                          }
+                        }).catch(() => {
+                          /* handled by modal */
+                        }).finally(() => { if (mountedRef.current) setSubmitting(false); });
+                      }} disabled={isReadOnly || submitting} />
                     </>
                   ) : (
                     <SecondaryButton label={t('meetings.admin.templates.view')} onPress={() => handleEdit(tpl)} disabled={isReadOnly} />

@@ -177,3 +177,19 @@ describe('Slice 3z actions tests', () => {
     }
   });
 });
+
+  it('clearRevokedMeetingsQueries sweeps Slice 3z query keys', async () => {
+    const { clearRevokedMeetingsQueries } = await import('../src/screens/meetings/model.ts');
+    let removedKeys: string[][] = [];
+    const mockQc = {
+      removeQueries: (opts: any) => {
+        removedKeys.push(opts.queryKey);
+      }
+    };
+    clearRevokedMeetingsQueries(mockQc as any, { serverUrl: 'url', orgSlug: 'slug' });
+    const keys = removedKeys.map(k => k[1]);
+    expect(keys).toContain('org-settings');
+    expect(keys).toContain('admin-templates');
+    expect(keys).toContain('consent-policy');
+    expect(keys).toContain('minutes-esign');
+  });
