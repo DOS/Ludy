@@ -90,8 +90,7 @@ describe('mic page', () => {
     expect(root.children).toHaveLength(0);
   });
 
-  it('denied shows Retry and Close; Retry asks again and rapid clicks do not double-request', async () => {
-    const stop = vi.fn();
+  it('denied shows Retry and Close; Retry asks again', async () => {
     let n = 0;
     const getUserMedia = vi.fn(() => (++n === 1 ? Promise.reject(new Error('no')) : new Promise<never>(() => undefined)));
     const { root, deps } = setup({ getUserMedia: getUserMedia as unknown as MicPageDeps['getUserMedia'] });
@@ -99,8 +98,8 @@ describe('mic page', () => {
     await flush();
     expect(status(root)).toBe(T.micDenied);
     click(find(root, 'mic-retry'));
+    click(find(root, 'mic-retry'));
     expect(getUserMedia).toHaveBeenCalledTimes(2);
-    expect(stop).not.toHaveBeenCalled();
   });
 
   it('serializes: a request while one is in flight is ignored', () => {

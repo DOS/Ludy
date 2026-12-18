@@ -66,6 +66,8 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
   let closeTimer: unknown = null;
 
   async function closeThisTab(): Promise<void> {
+    if (closeTimer !== null) deps.clearTimeout(closeTimer);
+    closeTimer = null;
     try {
       const id = await deps.currentTabId();
       if (id !== undefined) {
@@ -86,7 +88,7 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
     const b = doc.createElement('button');
     b.type = 'button';
     b.id = id;
-    b.className = 'btn';
+    b.className = 'btn btn-secondary';
     b.textContent = label;
     b.setAttribute('aria-label', label);
     b.addEventListener('click', onClick);
