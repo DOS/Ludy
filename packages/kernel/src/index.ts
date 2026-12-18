@@ -47,7 +47,7 @@ export type { MemberVyRunErrorCode } from './member-vy.ts';
 export { MEMBER_VY_SINKS, MEMBER_VY_KNOWN_CONSUMERS } from './member-vy-sinks.ts';
 export * from './archives.ts';
 export { PARTY_KIND_HOLDERS, PARTY_NAME_MAX_LENGTH, checkPartyFields, duplicateHints, nameCore, nameSimilarity, phoneKey, type DuplicateHint, type HintParty, type PartyFieldsCheck } from './parties.ts';
-export { isArchiveType } from './files.ts';
+export { ingestFileRow, isArchiveType } from './files.ts';
 export * from './proposal-resubmit.ts';
 export { normalizeEntityName } from './legal-entities.ts';
 export { busyOf, workingHoursOf } from './calendar.ts';

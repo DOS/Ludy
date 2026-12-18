@@ -2353,6 +2353,8 @@ export interface FinanceDocumentRequestItemTable {
   status: Generated<string>;
   matched_document_id: string | null;
   resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  received_file_ids: Generated<string[]>;
+  received_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
@@ -2370,6 +2372,12 @@ export interface FinanceDocumentRequestTable {
   next_remind_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   note: string | null;
+  link_token_hash: string | null;
+  link_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  link_revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  max_uploads: Generated<number>;
+  upload_count: Generated<number>;
+  general_file_ids: Generated<string[]>;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
