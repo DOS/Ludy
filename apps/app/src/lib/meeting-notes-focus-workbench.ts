@@ -462,21 +462,14 @@ export function extractTranscriptPreviewLines(
   let totalNonEmptyLines = 0;
   let anyClipped = false;
 
+  const normalized = text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text;
   let pos = 0;
-  const len = text.length;
+  const len = normalized.length;
   while (pos <= len) {
-    const nextNl = text.indexOf('\n', pos);
-    const nextCr = text.indexOf('\r', pos);
-    let end = len;
-    if (nextNl !== -1 && nextNl < end) end = nextNl;
-    if (nextCr !== -1 && nextCr < end) end = nextCr;
-
-    const rawLine = text.slice(pos, end);
-    if (end < len) {
-      pos = text[end] === '\r' && text[end + 1] === '\n' ? end + 2 : end + 1;
-    } else {
-      pos = len + 1;
-    }
+    const nextNl = normalized.indexOf('\n', pos);
+    const end = nextNl === -1 ? len : nextNl;
+    const rawLine = normalized.slice(pos, end);
+    pos = nextNl === -1 ? len + 1 : end + 1;
 
     if (preview.length < safeMaxLines) {
       const clean = sanitizeWorkbenchInline(rawLine);
