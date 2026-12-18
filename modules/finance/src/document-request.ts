@@ -390,8 +390,8 @@ export const documentRequestLinkRevoke = defineCommand({
 export const documentRequestRecordPublicUpload = defineCommand({
   name: 'finance.document_request.record_public_upload',
   input: zDocumentRequestRecordPublicUploadInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: 'system',
   async handler(ctx, payload): Promise<DocumentRequestPublicUploadResult> {
     if (ctx.actor.type !== 'system') {

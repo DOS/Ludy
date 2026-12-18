@@ -14,7 +14,6 @@ import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
-import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -122,7 +121,7 @@ suite('finance document request public upload link (#9725)', () => {
     if (params.token !== undefined) form.append('token', params.token);
     if (params.itemId !== undefined) form.append('itemId', params.itemId);
     if (params.fileBytes !== undefined) {
-      const blob = new Blob([params.fileBytes], { type: params.mimeType ?? 'application/octet-stream' });
+      const blob = new Blob([Buffer.from(params.fileBytes)], { type: params.mimeType ?? 'application/octet-stream' });
       form.append('file', blob, params.filename ?? 'invoice.pdf');
     }
     const headers: Record<string, string> = {};
@@ -158,7 +157,6 @@ suite('finance document request public upload link (#9725)', () => {
 
     rt = new Runtime(db, {
       manifests: TEST_MANIFESTS,
-      sessions: createSessionStatusSource('off'),
     }).register({
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],

@@ -117,6 +117,8 @@ function noIdempotencyListProblems(
 describe('commands that declare noIdempotency (#3428)', () => {
   const PINNED_NO_IDEMPOTENCY_COMMANDS = [
     'finance.bank_feed.hook_set',
+    'finance.document_request.create',
+    'finance.document_request.link_rotate',
     'finance.marketplace_connection.push_hook_set',
     'hr.attendance.qr.rotate',
     'hr.preboarding.invite.create',

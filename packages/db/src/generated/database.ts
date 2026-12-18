@@ -2353,9 +2353,9 @@ export interface FinanceDocumentRequestItemTable {
   status: Generated<string>;
   matched_document_id: string | null;
   resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   received_file_ids: Generated<string[]>;
   received_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.document_request */
@@ -2372,6 +2372,9 @@ export interface FinanceDocumentRequestTable {
   next_remind_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_reminded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   link_token_hash: string | null;
   link_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   link_revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
@@ -2379,9 +2382,6 @@ export interface FinanceDocumentRequestTable {
   max_uploads: Generated<number>;
   upload_count: Generated<number>;
   general_file_ids: Generated<string[]>;
-  created_by: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.einvoice_connection */
