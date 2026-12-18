@@ -431,43 +431,45 @@ export function MyWorkSplitCalendarRail({
                     {todo.title}
                   </button>
                   <div className="flex flex-wrap items-center gap-1">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="default"
-                      disabled={loading || transitioning || isOptimistic}
-                      aria-label={t('calendar.smartScheduleTodoAria', { title: todo.title })}
-                      onClick={() => {
-                        if (loading || transitioning || isOptimistic) return;
-                        const duration = todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES;
-                        const slot = findNextFreeTimeboxSlot(
-                          [day],
-                          { [day]: items },
-                          workingHours,
-                          holiday ? { [day]: holiday } : {},
-                          duration,
-                          day,
-                          nowMs ?? Date.now(),
-                          timeZone,
-                        );
-                        if (slot && onSmartSchedule) {
-                          onSmartSchedule({
-                            todo,
-                            dueOn: slot.day,
-                            dueTime: slot.startTime,
-                            durationMinutes: slot.durationMinutes,
-                          });
-                        } else {
-                          if (!slot) onNoFreeSlot?.();
-                          onQuickSchedule(todo, day);
-                        }
-                      }}
-                      data-testid={`split-rail-smart-schedule-${todo.id}`}
-                      className="shrink-0 gap-1 max-md:min-h-11"
-                    >
-                      <ProjectIcon name="clock" className="size-3" />
-                      {t('calendar.smartScheduleButton')}
-                    </Button>
+                    {onSmartSchedule && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="default"
+                        disabled={loading || transitioning || isOptimistic}
+                        aria-label={t('calendar.smartScheduleTodoAria', { title: todo.title })}
+                        onClick={() => {
+                          if (loading || transitioning || isOptimistic) return;
+                          const duration = todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES;
+                          const slot = findNextFreeTimeboxSlot(
+                            [day],
+                            { [day]: items },
+                            workingHours,
+                            holiday ? { [day]: holiday } : {},
+                            duration,
+                            day,
+                            nowMs ?? Date.now(),
+                            timeZone,
+                          );
+                          if (slot) {
+                            onSmartSchedule({
+                              todo,
+                              dueOn: slot.day,
+                              dueTime: slot.startTime,
+                              durationMinutes: slot.durationMinutes,
+                            });
+                          } else {
+                            onNoFreeSlot?.();
+                            onQuickSchedule(todo, day);
+                          }
+                        }}
+                        data-testid={`split-rail-smart-schedule-${todo.id}`}
+                        className="shrink-0 gap-1 max-md:min-h-11"
+                      >
+                        <ProjectIcon name="clock" className="size-3" />
+                        {t('calendar.smartScheduleButton')}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       size="xs"
