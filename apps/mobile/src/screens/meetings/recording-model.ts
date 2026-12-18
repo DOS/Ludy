@@ -53,6 +53,7 @@ export function normalizeSummaryTemplate(value: unknown): BuiltInSummaryTemplate
 export const LIVE_CONSENT_METHODS = ['told_at_start', 'in_invite', 'in_writing', 'in_call_chat'] as const;
 export type LiveConsentMethod = (typeof LIVE_CONSENT_METHODS)[number];
 
+export const DEFAULT_STANDARD_CONSENT_METHOD: LiveConsentMethod = 'told_at_start';
 export const WRITTEN_CONSENT_METHODS: readonly LiveConsentMethod[] = ['in_invite', 'in_writing', 'in_call_chat'];
 
 export const RECORDING_NOTICE_TEXT: Record<MeetingLanguage, string> = {
@@ -105,6 +106,29 @@ export function isLiveConsentMethod(value: unknown): value is LiveConsentMethod 
 
 export function allowedConsentMethodsForPolicy(policy: MeetingConsentPolicy): readonly LiveConsentMethod[] {
   return policy === 'strict' ? WRITTEN_CONSENT_METHODS : LIVE_CONSENT_METHODS;
+}
+
+export function requiresPreRecordingConsentBox(policy: MeetingConsentPolicy): boolean {
+  return policy === 'strict';
+}
+
+/**
+ * Resolves the effective recording consent policy fail-closed:
+ * - Always `'strict'` when server policy is `'strict'`.
+ * - Fails closed to `'strict'` after observing `CONSENT_METHOD_NOT_ALLOWED` until a newer server response succeeds.
+ * - Fails closed to `'strict'` when online and `consentPolicy.get` failed with no cached policy.
+ * - Defaults to `'standard'` otherwise (online standard org or offline recording).
+ */
+export function resolveEffectiveConsentPolicy(input: {
+  policy: MeetingConsentPolicy | null | undefined;
+  isReadOnly: boolean;
+  policyQueryError: boolean;
+  strictFallbackAfterReject: boolean;
+}): MeetingConsentPolicy {
+  if (input.policy === 'strict') return 'strict';
+  if (input.strictFallbackAfterReject) return 'strict';
+  if (!input.isReadOnly && input.policyQueryError && !input.policy) return 'strict';
+  return 'standard';
 }
 
 export function consentMethodAllowedForPolicy(policy: MeetingConsentPolicy, method: unknown): method is LiveConsentMethod {
@@ -191,9 +215,13 @@ export type ConsentGateValidationResult =
   | { ok: false; reason: ConsentGateErrorReason };
 
 /**
- * Enforces ADR-0055 pre-audio consent rules before microphone capture can begin:
- * non-viewer role, valid meeting title (1..200 chars), live consent method allowed under org policy
- * (never `platform_notice`; never `told_at_start` under `strict` policy), and explicit confirmation.
+ * Enforces pre-audio recording validation before microphone capture can begin:
+ * - Always requires a non-viewer role and a valid meeting title (1..200 chars).
+ * - Under default `standard` org policy, allows 1-click start covered by Terms of Service,
+ *   defaulting `consentMethod` to `'told_at_start'` and `consentNoticeVersion` to `CONSENT_NOTICE_VERSION`
+ *   without requiring per-meeting consent checkbox interaction (still rejects `platform_notice` or unknown methods).
+ * - Under `strict` org policy, requires an explicit written consent method (`in_invite`, `in_writing`, `in_call_chat`)
+ *   and explicit confirmation (`consentConfirmed === true`).
  */
 export function validatePreRecordingConsent(input: {
   title: string;
@@ -213,6 +241,25 @@ export function validatePreRecordingConsent(input: {
   }
   if (title.length > MEETING_TITLE_MAX) {
     return { ok: false, reason: 'title_too_long' };
+  }
+  if (input.consentPolicy !== 'strict') {
+    if (input.consentMethod !== null && input.consentMethod !== undefined && !isLiveConsentMethod(input.consentMethod)) {
+      return { ok: false, reason: 'invalid_consent_method' };
+    }
+    const resolvedMethod: LiveConsentMethod = isLiveConsentMethod(input.consentMethod)
+      ? input.consentMethod
+      : DEFAULT_STANDARD_CONSENT_METHOD;
+    return {
+      ok: true,
+      value: {
+        title,
+        language: input.language,
+        visibility: input.visibility,
+        consentMethod: resolvedMethod,
+        consentNoticeVersion: CONSENT_NOTICE_VERSION,
+        consentConfirmed: true,
+      },
+    };
   }
   if (!isLiveConsentMethod(input.consentMethod)) {
     return { ok: false, reason: 'invalid_consent_method' };
@@ -506,4 +553,27 @@ export function releaseQueueItemLock(
   const next = { ...locks };
   delete next[itemId];
   return next;
+}
+
+export interface ConsentRejectionQueueItemLike {
+  id: string;
+  status: 'queued' | 'uploading' | 'uploaded' | 'failed';
+  lastErrorCode: string | null;
+}
+
+export function collectNewConsentRejectionIds(
+  items: readonly ConsentRejectionQueueItemLike[],
+  seenIds: ReadonlySet<string>,
+): string[] {
+  const newlyRejected: string[] = [];
+  for (const item of items) {
+    if (
+      item.status === 'failed' &&
+      item.lastErrorCode === 'CONSENT_METHOD_NOT_ALLOWED' &&
+      !seenIds.has(item.id)
+    ) {
+      newlyRejected.push(item.id);
+    }
+  }
+  return newlyRejected;
 }

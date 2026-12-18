@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { MESSAGES } from '../src/i18n.ts';
 import { cleanTemplateText, meetingSettingsProblem } from '../src/screens/meetings/slice3z-model.ts';
 
 describe('Slice 3z: Org Settings & Templates Governance logic', () => {
@@ -201,3 +204,30 @@ describe('Slice 3z actions tests', () => {
     expect(predicate!({ queryKey: ['meetings', 'org-settings', 'url', 'slug-other'] })).toBe(false);
     expect(predicate!({ queryKey: ['meetings', 'org-settings', 'url-other', 'slug'] })).toBe(false);
   });
+
+describe('Slice 3z: MeetingsOrgSettingsTab consent policy copy and hygiene (#9916)', () => {
+  it('renders both standard (1-click ToS) and strict (written consent box) explanations in VI and EN with mobile guardrails', () => {
+    const mobileRoot = join(import.meta.dirname, '..');
+    const settingsTabSrc = readFileSync(
+      join(mobileRoot, 'src/screens/meetings/MeetingsOrgSettingsTab.tsx'),
+      'utf8',
+    );
+    const forbiddenContract = ['@ludy', 'kernel-contract'].join('/');
+
+    expect(settingsTabSrc).not.toContain(forbiddenContract);
+    expect(settingsTabSrc).not.toContain('\u2014');
+    expect(settingsTabSrc).toContain("t('meetings.admin.settings.standardNote')");
+    expect(settingsTabSrc).toContain("t('meetings.admin.settings.strictNote')");
+    expect(settingsTabSrc).toContain("'meetings.admin.settings.consentPolicy.standard'");
+    expect(settingsTabSrc).toContain("'meetings.admin.settings.consentPolicy.strict'");
+    expect(settingsTabSrc).toContain('accessibilityLabel=');
+
+    expect(MESSAGES.vi['meetings.admin.settings.standardNote']).toContain('1 chạm');
+    expect(MESSAGES.vi['meetings.admin.settings.standardNote']).toContain('Điều khoản sử dụng');
+    expect(MESSAGES.vi['meetings.admin.settings.strictNote']).toContain('văn bản');
+
+    expect(MESSAGES.en['meetings.admin.settings.standardNote']).toContain('1-click');
+    expect(MESSAGES.en['meetings.admin.settings.standardNote']).toContain('Terms of Service');
+    expect(MESSAGES.en['meetings.admin.settings.strictNote']).toContain('written-consent');
+  });
+});
