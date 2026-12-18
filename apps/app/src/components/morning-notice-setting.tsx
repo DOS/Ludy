@@ -81,7 +81,7 @@ export function MorningNoticeSetting({ muted = false }: { muted?: boolean }) {
   const commit = () => {
     const next = draft === null ? null : timeToMinute(draft);
     setDraft(null);
-    if (!busy && next !== null && next !== minute) set.mutate({ enabled: true, minute: next, content, vyLines });
+    if (!setting.isPending && next !== null && next !== minute) set.mutate({ enabled: true, minute: next, content, vyLines });
   };
 
   const selectContent = (nextMode: MorningContentMode) => {

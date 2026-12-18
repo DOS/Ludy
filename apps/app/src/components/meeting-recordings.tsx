@@ -471,8 +471,9 @@ export function PlatformRecordings({ slug }: { slug: string }) {
   });
   if (!on) return null;
   const rows = recordings.data ?? [];
-  const hasConnection = (connections.data?.length ?? 0) > 0;
-  const hasActiveConnection = connections.data?.some((c) => c.status === 'active') ?? false;
+  const connectionList = Array.isArray(connections.data) ? connections.data : [];
+  const hasConnection = connectionList.length > 0;
+  const hasActiveConnection = connectionList.some((c) => c.status === 'active');
   // Nothing connected and nothing listed: the card stays out of the way.
   if (!hasConnection && rows.length === 0 && !recordings.error) return null;
   const counts = recordingBucketCounts(rows);
