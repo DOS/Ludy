@@ -100,11 +100,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer re-attaching missing channel_member rows for an existing 1:1 DM between ctx_user_id and a verified tenant_member peer in ctx_org_id; reachable only after Runtime MODULE_OFF check in messenger.dm.open (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
   ],
-  [
-    'ludy_hr.is_active_location_manager(uuid,uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    { reason: '#9861 (Stage 38A S38A-1 branch-manager RLS helper definer, Step 1 PR pending)', expires: '2027-03-31' },
-  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -329,6 +324,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.is_active_dept_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_active_dept_manager_of_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_active_linked_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_hr.is_active_location_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_active_operational_l1_delegate(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_active_self_employee(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.is_dept_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

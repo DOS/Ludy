@@ -276,10 +276,12 @@ export interface LudyHrSchema {
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_open_claim': HrShiftOpenClaimTable;
   'ludy_hr.shift_open_slot': HrShiftOpenSlotTable;
+  'ludy_hr.shift_staffing_target': HrShiftStaffingTargetTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
   'ludy_hr.timesheet_confirmation': HrTimesheetConfirmationTable;
   'ludy_hr.timesheet_period': HrTimesheetPeriodTable;
+  'ludy_hr.work_location': HrWorkLocationTable;
   'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
 }
 
@@ -3989,6 +3991,7 @@ export interface HrAttendanceLogTable {
   exception_status: string | null;
   exception_decided_by: string | null;
   exception_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  work_location_id: string | null;
 }
 
 /** ludy_hr.attendance_qr_config */
@@ -4898,6 +4901,8 @@ export interface HrPayrollEmployeeTable {
   advance_terms_snapshot: ColumnType<unknown, string | undefined, NotGranted>;
   phone: string | null;
   emergency_contact: string | null;
+  home_location_id: string | null;
+  allow_cross_branch_shifts: Generated<boolean>;
 }
 
 /** ludy_hr.payroll_employment */
@@ -5307,6 +5312,7 @@ export interface HrShiftAssignmentTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   publish_status: Generated<string>;
   published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  work_location_id: string | null;
 }
 
 /** ludy_hr.shift_open_claim */
@@ -5337,6 +5343,25 @@ export interface HrShiftOpenSlotTable {
   slots_needed: Generated<number>;
   status: Generated<string>;
   note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  work_location_id: string | null;
+  cross_branch_allowed: Generated<boolean>;
+}
+
+/** ludy_hr.shift_staffing_target */
+export interface HrShiftStaffingTargetTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  work_location_id: string | null;
+  department_id: string | null;
+  shift_template_id: string;
+  day_of_week: number | null;
+  min_headcount: number;
+  target_headcount: number;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -5437,6 +5462,21 @@ export interface HrTimesheetPeriodTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.work_location */
+export interface HrWorkLocationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  code: string;
+  name: string;
+  address: string | null;
+  manager_user_id: string | null;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.workplace_geofence */
 export interface HrWorkplaceGeofenceTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5454,6 +5494,7 @@ export interface HrWorkplaceGeofenceTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  work_location_id: string | null;
 }
 
 /** ludy_kernel.activity */

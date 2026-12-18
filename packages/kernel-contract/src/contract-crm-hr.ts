@@ -383,6 +383,20 @@ import {
   zDyBundleListOutput,
 } from './crm-dy-bundles.ts';
 import {
+  zHrShiftStaffingTargetArchive,
+  zHrShiftStaffingTargetList,
+  zHrShiftStaffingTargetListResult,
+  zHrShiftStaffingTargetUpsert,
+  zHrShiftStaffingTargetView,
+  zHrWorkLocationArchive,
+  zHrWorkLocationCreate,
+  zHrWorkLocationList,
+  zHrWorkLocationListResult,
+  zHrWorkLocationSetManager,
+  zHrWorkLocationUpdate,
+  zHrWorkLocationView,
+} from './hr-work-locations.ts';
+import {
   zHrDepartmentAdd,
   zHrDepartmentEdit,
   zHrDepartmentList,
@@ -1466,6 +1480,13 @@ export const hrContract = {
     setManager: oc.input(zHrDepartmentSetManager).output(zHrDepartmentWritten),
     archive: oc.input(zHrDepartmentRef).output(zHrDepartmentWritten),
   },
+  workLocations: {
+    list: oc.input(zHrWorkLocationList).output(zHrWorkLocationListResult),
+    create: oc.input(zHrWorkLocationCreate).output(zHrWorkLocationView),
+    update: oc.input(zHrWorkLocationUpdate).output(zHrWorkLocationView),
+    archive: oc.input(zHrWorkLocationArchive).output(zHrWorkLocationView),
+    setManager: oc.input(zHrWorkLocationSetManager).output(zHrWorkLocationView),
+  },
   employee: {
     contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
   },
@@ -1676,6 +1697,11 @@ export const hrContract = {
       list: oc.input(zHrShiftOpenClaimList).output(zHrShiftOpenClaimListResult),
       approve: oc.input(zHrShiftOpenClaimDecide).output(zHrShiftOpenClaimDecisionResult),
       reject: oc.input(zHrShiftOpenClaimDecide).output(zHrShiftOpenClaimDecisionResult),
+    },
+    staffingTargets: {
+      list: oc.input(zHrShiftStaffingTargetList).output(zHrShiftStaffingTargetListResult),
+      upsert: oc.input(zHrShiftStaffingTargetUpsert).output(zHrShiftStaffingTargetView),
+      archive: oc.input(zHrShiftStaffingTargetArchive).output(zHrShiftStaffingTargetView),
     },
     aiScheduleCheck: oc.input(zHrShiftScheduleAiAsk).output(zHrShiftScheduleAiResult),
   },

@@ -169,6 +169,7 @@ export type HrSelfAttendanceListResult = z.infer<typeof zHrSelfAttendanceListRes
 export const zHrWorkplaceGeofenceView = z.object({
   id: zId,
   legalEntityId: zId,
+  workLocationId: zId.nullable().optional(),
   name: z.string(),
   latitude: z.string().nullable(),
   longitude: z.string().nullable(),
@@ -196,6 +197,7 @@ export type HrWorkplaceGeofenceListResult = z.infer<typeof zHrWorkplaceGeofenceL
 export const zHrWorkplaceGeofenceCreate = z
   .strictObject({
     legalEntityId: zId.optional(),
+    workLocationId: zId.nullable().optional(),
     name: z.string().trim().min(1).max(HR_GEOFENCE_NAME_MAX),
     latitude: z.number().finite().min(-90).max(90).nullable().optional(),
     longitude: z.number().finite().min(-180).max(180).nullable().optional(),
@@ -215,6 +217,7 @@ export type HrWorkplaceGeofenceCreate = z.input<typeof zHrWorkplaceGeofenceCreat
 export const zHrWorkplaceGeofenceUpdate = z
   .strictObject({
     geofenceId: zId,
+    workLocationId: zId.nullable().optional(),
     name: z.string().trim().min(1).max(HR_GEOFENCE_NAME_MAX),
     latitude: z.number().finite().min(-90).max(90).nullable().optional(),
     longitude: z.number().finite().min(-180).max(180).nullable().optional(),
