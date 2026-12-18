@@ -7,7 +7,7 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType } from '@ludy/kernel-contract';
+import type { McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { crmEngageProposalCommands } from '@ludy/mod-crm';
@@ -163,6 +163,15 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose sending a Zalo ZNS order notice',
     description:
       'Proposes sending ONE Zalo ZNS order notice (orderId from ludy_sales_orders_list; noticeType: order_confirmed, order_shipped, or order_delivered; optional shipmentId from ludy_order_shipments) using the organization\'s fixed Zalo-approved template (never AI text). Check ludy_zns_status and znsNoticeConsent on ludy_sales_order or ludy_order_shipments first. Only propose when znsNoticeConsent.proven is true (confirmed by a member or matching a verified Zalo OA shared phone) and the notice type is enabled within the shared monthly VND cap; otherwise propose ludy_conversation_reply instead. The shared monthly VND cap is checked at proposal creation, at human approval, and again right before sending.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.whatsapp.template_send_approved',
+    tool: 'ludy_whatsapp_template_send',
+    title: 'Propose sending a WhatsApp Business outbound template notice',
+    description:
+      'Proposes sending ONE pre-approved WhatsApp Business outbound template notice (noticeType: booking_confirmation or booking_reminder with bookingId; order_confirmation or payment_receipt with orderId; optional idempotencyKey) using the organization\'s fixed server-owned template (never AI text). Check ludy_whatsapp_template_status first. Only propose when WhatsApp templates and that noticeType are enabled within the monthly VND spend cap and the customer has explicit proven PDPL opt-in consent (not revoked, not erased). Monthly VND spend cap and notice enablement are checked at proposal creation, at human approval, and right before delivery; PDPL consent and erasure are verified at human approval and right before delivery.' +
       HOW,
     module: 'crm',
   },
@@ -346,6 +355,28 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
               monthKey: znsStatus.monthKey,
               spentVnd: znsStatus.spentVnd,
               monthlyCapVnd: znsStatus.monthlyCapVnd,
+              unitCostVnd: unitCost,
+            });
+          }
+        }
+        if (spec.command === 'crm.whatsapp.template_send_approved' && typeof runtime.query === 'function') {
+          const noticeType = args.noticeType as WhatsAppTemplateNoticeType;
+          const waStatus = await runtime.query<McpWhatsAppTemplateStatus>('crm.mcp.whatsapp_template_status', {}, { actor, orgId });
+          if (!waStatus.configured || !waStatus.enabled) {
+            throw new DomainError('WHATSAPP_TEMPLATES_DISABLED', 409, 'Gửi mẫu WhatsApp Business đang tắt cho tổ chức');
+          }
+          if (waStatus.transportMode === 'live' && !waStatus.channelActive) {
+            throw new DomainError('WHATSAPP_CHANNEL_INACTIVE', 409, 'Kết nối WhatsApp Business của tổ chức hiện không hoạt động');
+          }
+          const unitCost = waStatus.noticeCostsVnd[noticeType];
+          if (!waStatus.enabledNoticeTypes.includes(noticeType) || !unitCost) {
+            throw new DomainError('WHATSAPP_TEMPLATE_DISABLED', 409, 'Loại mẫu thông báo WhatsApp này chưa được bật cho tổ chức');
+          }
+          if (money(waStatus.spentVnd).plus(money(unitCost)).greaterThan(money(waStatus.monthlyCapVnd))) {
+            throw new DomainError('WHATSAPP_MONTHLY_CAP_REACHED', 409, 'Đã đạt hạn mức chi tiêu mẫu WhatsApp trong tháng; việc gửi tạm dừng cho đến tháng sau hoặc khi quản trị viên tăng hạn mức', {
+              monthKey: waStatus.monthKey,
+              spentVnd: waStatus.spentVnd,
+              monthlyCapVnd: waStatus.monthlyCapVnd,
               unitCostVnd: unitCost,
             });
           }

@@ -56,45 +56,71 @@ async function allocatedVoucherRows(
   const voucherTypes = isSale ? sql`('cash_receipt', 'bank_credit')` : sql`('cash_payment', 'bank_debit')`;
   const netControl = isSale ? sql`coalesce(pg_catalog.sum(l.credit - l.debit), 0)` : sql`coalesce(pg_catalog.sum(l.debit - l.credit), 0)`;
   const { rows } = await sql<{ document_id: string; voucher_id: string; applied: string; doc_total: string }>`
-    SELECT d.id::text AS document_id,
-           cv.id::text AS voucher_id,
-           GREATEST(0, LEAST((elem ->> 'amount')::numeric, x.settled))::text AS applied,
-           d.total::text AS doc_total
-      FROM ludy_finance.purchase_document d
-      JOIN ludy_kernel.party pd ON pd.org_id = d.org_id AND pd.id = d.party_id
-      JOIN ludy_finance.cash_voucher cv
-        ON cv.org_id = d.org_id
-       AND cv.legal_entity_id = d.legal_entity_id
-       AND cv.voucher_type IN ${voucherTypes}
-       AND cv.proposal_id IS NOT NULL
-       AND cv.party_id IN (
-         SELECT pg.id FROM ludy_kernel.party pg
-          WHERE pg.org_id = d.org_id AND (pg.id = coalesce(pd.duplicate_of, pd.id) OR pg.duplicate_of = coalesce(pd.duplicate_of, pd.id))
-       )
-      JOIN ludy_kernel.proposal q
-        ON q.org_id = cv.org_id
-       AND q.id = cv.proposal_id
-       AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
-      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(q.payload -> 'invoiceAllocations') AS elem
-      CROSS JOIN LATERAL (
-        SELECT ${netControl} AS settled
-          FROM ludy_finance.journal_entry e
-          JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
-         WHERE e.org_id = cv.org_id
-           AND e.source_type = ${VOUCHER_SOURCE}
-           AND e.source_id = cv.id
-           AND e.reverses_entry_id IS NULL
-           AND ${latestRevision('e')}
-           AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
-      ) x
-     WHERE d.org_id = ${ctx.orgId}::uuid
-       AND d.id = ANY(${sql.val(ids)}::uuid[])
-       AND d.direction = ${direction}
-       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
-       AND d.total > 0
-       AND pg_catalog.lower(elem ->> 'documentId') = d.id::text
-       AND (elem ->> 'amount') ~ '^[0-9]{1,15}$'
-       AND ${voucherActiveAsOfSql('cv', beforeEntryDate)}`.execute(ctx.trx);
+    WITH target_docs AS MATERIALIZED (
+      SELECT d.id,
+             d.legal_entity_id,
+             coalesce(pd.duplicate_of, pd.id) AS party_group_id,
+             d.total
+        FROM ludy_finance.purchase_document d
+        JOIN ludy_kernel.party pd ON pd.org_id = d.org_id AND pd.id = d.party_id
+       WHERE d.org_id = ${ctx.orgId}::uuid
+         AND d.id = ANY(${sql.val(ids)}::uuid[])
+         AND d.direction = ${direction}
+         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
+         AND d.total > 0
+    ),
+    party_groups AS MATERIALIZED (
+      SELECT DISTINCT legal_entity_id, party_group_id
+        FROM target_docs
+    ),
+    group_parties AS MATERIALIZED (
+      SELECT DISTINCT pg.legal_entity_id, pg.party_group_id, p.id AS party_id
+        FROM party_groups pg
+        JOIN ludy_kernel.party p
+          ON p.org_id = ${ctx.orgId}::uuid
+         AND (p.id = pg.party_group_id OR p.duplicate_of = pg.party_group_id)
+    ),
+    active_vouchers AS MATERIALIZED (
+      SELECT cv.id AS voucher_id,
+             gp.legal_entity_id,
+             gp.party_group_id,
+             q.payload -> 'invoiceAllocations' AS allocations,
+             x.settled
+        FROM group_parties gp
+        JOIN ludy_finance.cash_voucher cv
+          ON cv.org_id = ${ctx.orgId}::uuid
+         AND cv.legal_entity_id = gp.legal_entity_id
+         AND cv.party_id = gp.party_id
+         AND cv.voucher_type IN ${voucherTypes}
+         AND cv.proposal_id IS NOT NULL
+        JOIN ludy_kernel.proposal q
+          ON q.org_id = cv.org_id
+         AND q.id = cv.proposal_id
+         AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
+        CROSS JOIN LATERAL (
+          SELECT ${netControl} AS settled
+            FROM ludy_finance.journal_entry e
+            JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
+           WHERE e.org_id = cv.org_id
+             AND e.source_type = ${VOUCHER_SOURCE}
+             AND e.source_id = cv.id
+             AND e.reverses_entry_id IS NULL
+             AND ${latestRevision('e')}
+             AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
+        ) x
+       WHERE ${voucherActiveAsOfSql('cv', beforeEntryDate)}
+    )
+    SELECT td.id::text AS document_id,
+           av.voucher_id::text AS voucher_id,
+           GREATEST(0, LEAST((elem ->> 'amount')::numeric, av.settled))::text AS applied,
+           td.total::text AS doc_total
+      FROM active_vouchers av
+      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(av.allocations) AS elem
+      JOIN target_docs td
+        ON td.legal_entity_id = av.legal_entity_id
+       AND td.party_group_id = av.party_group_id
+       AND td.id::text = pg_catalog.lower(elem ->> 'documentId')
+     WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}$'`.execute(ctx.trx);
   return rows;
 }
 
@@ -128,106 +154,168 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
   const ids = [...new Set(documentIds.map((id) => id.toLowerCase()))];
   const allocationRows = await allocatedVoucherRows(ctx, ids, 'sale', beforeEntryDate);
   const { rows: proposalRows } = await sql<{ document_id: string; voucher_id: string; applied: string; doc_total: string }>`
-    SELECT d.id::text AS document_id,
-           cv.id::text AS voucher_id,
-           LEAST(cv.amount, x.credited)::text AS applied,
-           d.total::text AS doc_total
-      FROM ludy_finance.purchase_document d
-      JOIN ludy_kernel.party pd ON pd.org_id = d.org_id AND pd.id = d.party_id
-      JOIN ludy_finance.cash_voucher cv
-        ON cv.org_id = d.org_id
-       AND cv.legal_entity_id = d.legal_entity_id
-       AND cv.voucher_type IN ('cash_receipt', 'bank_credit')
-       AND cv.fx_settlements IS NULL
-       AND cv.proposal_id IS NOT NULL
-       AND cv.party_id IN (
-         SELECT pg.id FROM ludy_kernel.party pg
-          WHERE pg.org_id = d.org_id AND (pg.id = coalesce(pd.duplicate_of, pd.id) OR pg.duplicate_of = coalesce(pd.duplicate_of, pd.id))
-       )
-      JOIN ludy_kernel.proposal q
-        ON q.org_id = cv.org_id
-       AND q.id = cv.proposal_id
-       AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') IS DISTINCT FROM 'array'
-       AND q.payload #>> '{matchedBy,invoice,series}' = d.invoice_series
-       AND q.payload #>> '{matchedBy,invoice,number}' = d.invoice_number
-      CROSS JOIN LATERAL (
-        SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0) AS credited
-          FROM ludy_finance.journal_entry e
-          JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
-         WHERE e.org_id = cv.org_id
-           AND e.source_type = ${VOUCHER_SOURCE}
-           AND e.source_id = cv.id
-           AND e.reverses_entry_id IS NULL
-           AND ${latestRevision('e')}
-           AND ${prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT)}
-      ) x
-     WHERE d.org_id = ${ctx.orgId}::uuid
-       AND d.id = ANY(${sql.val(ids)}::uuid[])
-       AND d.direction = 'sale'
-       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
-       AND d.total > 0
-       AND ${voucherActiveAsOfSql('cv', beforeEntryDate)}`.execute(ctx.trx);
+    WITH target_docs AS MATERIALIZED (
+      SELECT d.id,
+             d.legal_entity_id,
+             coalesce(pd.duplicate_of, pd.id) AS party_group_id,
+             d.invoice_series,
+             d.invoice_number,
+             d.total
+        FROM ludy_finance.purchase_document d
+        JOIN ludy_kernel.party pd ON pd.org_id = d.org_id AND pd.id = d.party_id
+       WHERE d.org_id = ${ctx.orgId}::uuid
+         AND d.id = ANY(${sql.val(ids)}::uuid[])
+         AND d.direction = 'sale'
+         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
+         AND d.total > 0
+    ),
+    party_groups AS MATERIALIZED (
+      SELECT DISTINCT legal_entity_id, party_group_id
+        FROM target_docs
+    ),
+    group_parties AS MATERIALIZED (
+      SELECT DISTINCT pg.legal_entity_id, pg.party_group_id, p.id AS party_id
+        FROM party_groups pg
+        JOIN ludy_kernel.party p
+          ON p.org_id = ${ctx.orgId}::uuid
+         AND (p.id = pg.party_group_id OR p.duplicate_of = pg.party_group_id)
+    ),
+    active_vouchers AS MATERIALIZED (
+      SELECT cv.id AS voucher_id,
+             gp.legal_entity_id,
+             gp.party_group_id,
+             q.payload #>> '{matchedBy,invoice,series}' AS matched_series,
+             q.payload #>> '{matchedBy,invoice,number}' AS matched_number,
+             LEAST(cv.amount, x.credited) AS applied
+        FROM group_parties gp
+        JOIN ludy_finance.cash_voucher cv
+          ON cv.org_id = ${ctx.orgId}::uuid
+         AND cv.legal_entity_id = gp.legal_entity_id
+         AND cv.party_id = gp.party_id
+         AND cv.voucher_type IN ('cash_receipt', 'bank_credit')
+         AND cv.fx_settlements IS NULL
+         AND cv.proposal_id IS NOT NULL
+        JOIN ludy_kernel.proposal q
+          ON q.org_id = cv.org_id
+         AND q.id = cv.proposal_id
+         AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') IS DISTINCT FROM 'array'
+         AND q.payload #>> '{matchedBy,invoice,number}' IS NOT NULL
+        CROSS JOIN LATERAL (
+          SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0) AS credited
+            FROM ludy_finance.journal_entry e
+            JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
+           WHERE e.org_id = cv.org_id
+             AND e.source_type = ${VOUCHER_SOURCE}
+             AND e.source_id = cv.id
+             AND e.reverses_entry_id IS NULL
+             AND ${latestRevision('e')}
+             AND ${prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT)}
+        ) x
+       WHERE ${voucherActiveAsOfSql('cv', beforeEntryDate)}
+    )
+    SELECT td.id::text AS document_id,
+           av.voucher_id::text AS voucher_id,
+           av.applied::text AS applied,
+           td.total::text AS doc_total
+      FROM active_vouchers av
+      JOIN target_docs td
+        ON td.legal_entity_id = av.legal_entity_id
+       AND td.party_group_id = av.party_group_id
+       AND av.matched_series = td.invoice_series
+       AND av.matched_number = td.invoice_number`.execute(ctx.trx);
 
   // Bank-line-backed receipts whose statement description explicitly carries the deterministic `LDY` tag (#7910),
   // even when the proposal's matchedBy recorded `reminder` (legacy `LN...` tag) or `manual` instead of `invoice`.
   const { rows: bankTagRows } = await sql<{
     document_id: string;
     voucher_id: string;
+    legal_entity_id: string;
+    party_group_id: string;
     invoice_series: string;
     invoice_number: string;
     bank_description: string;
     applied: string;
     doc_total: string;
   }>`
-    SELECT d.id::text AS document_id,
-           cv.id::text AS voucher_id,
-           d.invoice_series,
-           d.invoice_number,
-           bl.description AS bank_description,
-           LEAST(cv.amount, x.credited)::text AS applied,
-           d.total::text AS doc_total
-      FROM ludy_finance.purchase_document d
-      JOIN ludy_kernel.party pd ON pd.org_id = d.org_id AND pd.id = d.party_id
-      JOIN ludy_finance.cash_voucher cv
-        ON cv.org_id = d.org_id
-       AND cv.legal_entity_id = d.legal_entity_id
-       AND cv.voucher_type = 'bank_credit'
-       AND cv.fx_settlements IS NULL
-       AND cv.bank_line_id IS NOT NULL
-       AND NOT EXISTS (
-         SELECT 1 FROM ludy_kernel.proposal q
-          WHERE q.org_id = cv.org_id
-            AND q.id = cv.proposal_id
-            AND (
-              q.payload #>> '{matchedBy,invoice,number}' IS NOT NULL
-              OR pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
-            )
-       )
-       AND cv.party_id IN (
-         SELECT pg.id FROM ludy_kernel.party pg
-          WHERE pg.org_id = d.org_id AND (pg.id = coalesce(pd.duplicate_of, pd.id) OR pg.duplicate_of = coalesce(pd.duplicate_of, pd.id))
-       )
-      JOIN ludy_finance.bank_line bl
-        ON bl.org_id = cv.org_id
-       AND bl.id = cv.bank_line_id
-       AND bl.description ~* 'LDY'
-      CROSS JOIN LATERAL (
-        SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0) AS credited
-          FROM ludy_finance.journal_entry e
-          JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
-         WHERE e.org_id = cv.org_id
-           AND e.source_type = ${VOUCHER_SOURCE}
-           AND e.source_id = cv.id
-           AND e.reverses_entry_id IS NULL
-           AND ${latestRevision('e')}
-           AND ${prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT)}
-      ) x
-     WHERE d.org_id = ${ctx.orgId}::uuid
-       AND d.id = ANY(${sql.val(ids)}::uuid[])
-       AND d.direction = 'sale'
-       AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
-       AND d.total > 0
-       AND ${voucherActiveAsOfSql('cv', beforeEntryDate)}`.execute(ctx.trx);
+    WITH target_docs AS MATERIALIZED (
+      SELECT d.id,
+             d.legal_entity_id,
+             coalesce(pd.duplicate_of, pd.id) AS party_group_id,
+             d.invoice_series,
+             d.invoice_number,
+             d.total
+        FROM ludy_finance.purchase_document d
+        JOIN ludy_kernel.party pd ON pd.org_id = d.org_id AND pd.id = d.party_id
+       WHERE d.org_id = ${ctx.orgId}::uuid
+         AND d.id = ANY(${sql.val(ids)}::uuid[])
+         AND d.direction = 'sale'
+         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
+         AND d.total > 0
+    ),
+    party_groups AS MATERIALIZED (
+      SELECT DISTINCT legal_entity_id, party_group_id
+        FROM target_docs
+    ),
+    group_parties AS MATERIALIZED (
+      SELECT DISTINCT pg.legal_entity_id, pg.party_group_id, p.id AS party_id
+        FROM party_groups pg
+        JOIN ludy_kernel.party p
+          ON p.org_id = ${ctx.orgId}::uuid
+         AND (p.id = pg.party_group_id OR p.duplicate_of = pg.party_group_id)
+    ),
+    active_vouchers AS MATERIALIZED (
+      SELECT cv.id AS voucher_id,
+             gp.legal_entity_id,
+             gp.party_group_id,
+             bl.description AS bank_description,
+             LEAST(cv.amount, x.credited) AS applied
+        FROM group_parties gp
+        JOIN ludy_finance.cash_voucher cv
+          ON cv.org_id = ${ctx.orgId}::uuid
+         AND cv.legal_entity_id = gp.legal_entity_id
+         AND cv.party_id = gp.party_id
+         AND cv.voucher_type = 'bank_credit'
+         AND cv.fx_settlements IS NULL
+         AND cv.bank_line_id IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM ludy_kernel.proposal q
+            WHERE q.org_id = cv.org_id
+              AND q.id = cv.proposal_id
+              AND (
+                q.payload #>> '{matchedBy,invoice,number}' IS NOT NULL
+                OR pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
+              )
+         )
+        JOIN ludy_finance.bank_line bl
+          ON bl.org_id = cv.org_id
+         AND bl.id = cv.bank_line_id
+         AND bl.description ~* 'LDY'
+        CROSS JOIN LATERAL (
+          SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0) AS credited
+            FROM ludy_finance.journal_entry e
+            JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
+           WHERE e.org_id = cv.org_id
+             AND e.source_type = ${VOUCHER_SOURCE}
+             AND e.source_id = cv.id
+             AND e.reverses_entry_id IS NULL
+             AND ${latestRevision('e')}
+             AND ${prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT)}
+        ) x
+       WHERE ${voucherActiveAsOfSql('cv', beforeEntryDate)}
+    )
+    SELECT td.id::text AS document_id,
+           av.voucher_id::text AS voucher_id,
+           av.legal_entity_id::text AS legal_entity_id,
+           av.party_group_id::text AS party_group_id,
+           td.invoice_series,
+           td.invoice_number,
+           av.bank_description,
+           av.applied::text AS applied,
+           td.total::text AS doc_total
+      FROM active_vouchers av
+      JOIN target_docs td
+        ON td.legal_entity_id = av.legal_entity_id
+       AND td.party_group_id = av.party_group_id`.execute(ctx.trx);
 
   const sums = new Map<string, DecimalValue>();
   const totals = new Map<string, DecimalValue>();
@@ -250,23 +338,116 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
     sums.set(docId, (sums.get(docId) ?? money(0)).plus(money(r.applied)));
   }
 
-  // Group bank-line candidates by voucher so a single bank transfer is only attributed when its LDY tag
-  // unambiguously matches exactly one invoice among the candidates and was not already counted by proposal matchedBy.
-  const bankMatchesByVoucher = new Map<string, Array<{ docId: string; applied: string; docTotal: string }>>();
+  // Group bank-line candidates by voucher so a single bank transfer is only attributed when its LDY tag is
+  // unambiguous independently of the caller's `documentIds` subset (#9825):
+  // 1. The memo carries exactly one distinct `LDY` tag (`extractLdyInvoiceTags(...).length === 1`).
+  // 2. Across ALL non-voided VND sale documents of that party group (not just `documentIds`), it matches exactly one invoice.
+  type BankCandidate = {
+    docId: string;
+    legalEntityId: string;
+    partyGroupId: string;
+    bankDescription: string;
+    applied: string;
+    docTotal: string;
+  };
+  const singleLdyTagByVoucher = new Map<string, boolean>();
+  const bankMatchesByVoucher = new Map<string, BankCandidate[]>();
   for (const r of bankTagRows) {
     const voucherId = r.voucher_id.toLowerCase();
     if (countedVouchers.has(voucherId)) continue;
+    let hasSingleTag = singleLdyTagByVoucher.get(voucherId);
+    if (hasSingleTag === undefined) {
+      hasSingleTag = extractLdyInvoiceTags(r.bank_description).length === 1;
+      singleLdyTagByVoucher.set(voucherId, hasSingleTag);
+    }
+    if (!hasSingleTag) continue;
     if (!matchesInvoiceTransferTag(r.bank_description, { series: r.invoice_series, number: r.invoice_number })) continue;
     const list = bankMatchesByVoucher.get(voucherId) ?? [];
-    list.push({ docId: r.document_id.toLowerCase(), applied: r.applied, docTotal: r.doc_total });
+    list.push({
+      docId: r.document_id.toLowerCase(),
+      legalEntityId: r.legal_entity_id.toLowerCase(),
+      partyGroupId: r.party_group_id.toLowerCase(),
+      bankDescription: r.bank_description,
+      applied: r.applied,
+      docTotal: r.doc_total,
+    });
     bankMatchesByVoucher.set(voucherId, list);
   }
+
+  const singleMatches: BankCandidate[] = [];
   for (const matches of bankMatchesByVoucher.values()) {
     if (matches.length !== 1) continue;
     const only = matches[0];
-    if (!only) continue;
-    totals.set(only.docId, money(only.docTotal));
-    sums.set(only.docId, (sums.get(only.docId) ?? money(0)).plus(money(only.applied)));
+    if (only) singleMatches.push(only);
+  }
+
+  if (singleMatches.length > 0) {
+    const groupPairs = new Map<string, { legalEntityId: string; partyGroupId: string }>();
+    for (const m of singleMatches) {
+      const groupKey = `${m.legalEntityId}:${m.partyGroupId}`;
+      if (!groupPairs.has(groupKey)) groupPairs.set(groupKey, { legalEntityId: m.legalEntityId, partyGroupId: m.partyGroupId });
+    }
+    const groupLeIds = [...groupPairs.values()].map((g) => g.legalEntityId);
+    const groupPartyIds = [...groupPairs.values()].map((g) => g.partyGroupId);
+    const { rows: groupDocs } = await sql<{
+      id: string;
+      legal_entity_id: string;
+      party_group_id: string;
+      invoice_series: string;
+      invoice_number: string;
+    }>`
+      WITH group_parties AS MATERIALIZED (
+        SELECT DISTINCT g.legal_entity_id, g.party_group_id, p.id AS party_id
+          FROM ROWS FROM (
+            pg_catalog.unnest(${sql.val(groupLeIds)}::uuid[]),
+            pg_catalog.unnest(${sql.val(groupPartyIds)}::uuid[])
+          ) AS g(legal_entity_id, party_group_id)
+          JOIN ludy_kernel.party p
+            ON p.org_id = ${ctx.orgId}::uuid
+           AND (p.id = g.party_group_id OR p.duplicate_of = g.party_group_id)
+      )
+      SELECT d.id::text AS id,
+             gp.legal_entity_id::text AS legal_entity_id,
+             gp.party_group_id::text AS party_group_id,
+             d.invoice_series,
+             d.invoice_number
+        FROM group_parties gp
+        JOIN ludy_finance.purchase_document d
+          ON d.org_id = ${ctx.orgId}::uuid
+         AND d.legal_entity_id = gp.legal_entity_id
+         AND d.party_id = gp.party_id
+         AND d.direction = 'sale'
+         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
+         AND d.total > 0
+         AND NOT EXISTS (
+           SELECT 1 FROM ludy_finance.purchase_document_void v
+            WHERE v.org_id = d.org_id AND v.document_id = d.id
+         )`.execute(ctx.trx);
+
+    const docsByGroup = new Map<string, Array<{ id: string; series: string; number: string }>>();
+    for (const d of groupDocs) {
+      const groupKey = `${d.legal_entity_id.toLowerCase()}:${d.party_group_id.toLowerCase()}`;
+      const list = docsByGroup.get(groupKey) ?? [];
+      list.push({ id: d.id.toLowerCase(), series: d.invoice_series, number: d.invoice_number });
+      docsByGroup.set(groupKey, list);
+    }
+
+    for (const only of singleMatches) {
+      const groupKey = `${only.legalEntityId}:${only.partyGroupId}`;
+      const allGroupDocs = docsByGroup.get(groupKey) ?? [];
+      let matchCount = 0;
+      let matchedDocId: string | null = null;
+      for (const doc of allGroupDocs) {
+        if (matchesInvoiceTransferTag(only.bankDescription, { series: doc.series, number: doc.number })) {
+          matchCount += 1;
+          matchedDocId = doc.id;
+          if (matchCount > 1) break;
+        }
+      }
+      if (matchCount !== 1 || matchedDocId !== only.docId) continue;
+      totals.set(only.docId, money(only.docTotal));
+      sums.set(only.docId, (sums.get(only.docId) ?? money(0)).plus(money(only.applied)));
+    }
   }
 
   for (const [docId, sum] of sums) {

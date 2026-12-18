@@ -1023,6 +1023,21 @@
       "outputSchemaSha256": "da1eda2ad6c1543eaca68361798dac2c9b3231879be32c09b34b095f90473d9d"
     },
     {
+      "name": "ludy_whatsapp_template_status",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "7baa123011f95e0ae06ffb7dc813765fec9da353f59cf93dca55b04ee0454d93"
+    },
+    {
       "name": "ludy_zalo_audience",
       "module": null,
       "writeScope": null,
@@ -3720,6 +3735,43 @@
       ],
       "inputSchemaSha256": "5f8a13e506d7a853105e0cf52b98bf584d35b6deabd044d8ebdd32a8af838741",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_whatsapp_template_send",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bookingId",
+        "idempotencyKey",
+        "noticeType",
+        "orderId"
+      ],
+      "required": [
+        "noticeType"
+      ],
+      "inputSchemaSha256": "c8631a96e5e6bd956c46ef0ea54f296d96dc60413c28a04059775f61470c2adf",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_whatsapp_template_status",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "7baa123011f95e0ae06ffb7dc813765fec9da353f59cf93dca55b04ee0454d93"
     },
     {
       "name": "ludy_zalo_audience",

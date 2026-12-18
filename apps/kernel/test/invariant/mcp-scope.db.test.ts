@@ -217,6 +217,8 @@ const REACHABLE = [
   // Composite Dy deal and conversation context reads (#9313, graduated from CRM_READS and KERNEL_READS_PENDING in Step 1): company grants of owner/admin holding `ludy.engage.write` only, `tainted: true`, control-char scrubbed (`plainLine`/`plainText`).
   'crm.mcp.deal_context:ludy.read',
   'kernel.mcp.conversation_context:ludy.read',
+  // WhatsApp Business outbound template status read (#9795, graduated from CRM_READS in Step 1; Step 0 was #9801): company grants (owner/admin) holding `ludy.read` only; decimal-string monthly VND cap/spend/remaining, counts, and enabled fixed notice types (zero PII, tokens, or template preview text). Pinned in test/invariant/mcp-whatsapp-template-status.db.test.ts.
+  'crm.mcp.whatsapp_template_status:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -292,12 +294,11 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.quote_presets:ludy.read` (#9084): graduated into REACHABLE in Step 1 (Step 0 was #9094).
 // `crm.mcp.deal_context:ludy.read` (#9313): graduated into REACHABLE in Step 1.
 // `crm.mcp.rep_style_get:ludy.read` (#9314, step 0 #9697): graduated into REACHABLE in Step 1.
+// `crm.mcp.whatsapp_template_status:ludy.read` (#9795, step 0 #9801): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-whatsapp-template-status.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
-  // #9795 (Step 0): read-only WhatsApp Business outbound template status (enabled state, monthly VND cap/spend/remaining, configured fixed templates; zero PII) gated to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.whatsapp_template_status:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.

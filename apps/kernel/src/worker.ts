@@ -9,7 +9,7 @@ import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
-import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
+import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
@@ -91,7 +91,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -364,6 +364,11 @@ interface BookingZnsRemindJob {
   orgId: string;
   sendId: string;
   noticeType?: string;
+}
+
+interface WhatsAppTemplateSendJob {
+  orgId: string;
+  sendId: string;
 }
 
 interface CrmEnrichmentBatchJob {
@@ -2024,6 +2029,86 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
     });
+    // WhatsApp Business outbound template delivery (#9795): re-verifies all guards inside DB, claims atomically with
+    // PDPL consent/erasure re-check before HTTP, sends via allowlisted Meta Graph API strictly outside any DB
+    // transaction (or opt-in non-production stub settled as 'simulated' with zero cap spend), and settles outcomes.
+    await boss.work<WhatsAppTemplateSendJob>(QUEUES.crmWhatsAppTemplateSend, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, sendId } = job.data;
+      if (!(await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) return;
+      const actor = { type: 'system' as const, component: 'crm.whatsapp.template' };
+      const payload = await deps.runtime.query<{
+        sendId: string;
+        transportMode: 'live' | 'stub';
+        channelConnectionId: string | null;
+        externalAccountId: string | null;
+        phone: string;
+        templateName: string;
+        languageCode: string;
+        bodyParams: string[];
+      } | null>('crm.whatsapp.template_send_read', { sendId }, { actor, orgId });
+      if (!payload) {
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND', onlyUnclaimed: true }, { actor, orgId });
+        return;
+      }
+      const adapter = deps.channels?.conversationAdapters?.whatsapp;
+      if (payload.transportMode === 'stub') {
+        if (adapter?.sendTemplate || !isWhatsAppTemplateStubAllowed()) {
+          // Refuse stub mode whenever live WhatsApp credentials exist or the explicit non-production switch is off.
+          await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: 'WHATSAPP_CHANNEL_REQUIRED', onlyUnclaimed: true }, { actor, orgId });
+          return;
+        }
+        const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.whatsapp.template_send_claim', { sendId }, { actor, orgId });
+        if (!claim.claimed) return;
+        await deps.runtime.execute(
+          'crm.whatsapp.template_send_settle',
+          { sendId, status: 'simulated', providerMsgId: null, errorCode: 'STUB_SIMULATED' },
+          { actor, orgId },
+        );
+        return;
+      }
+      const broker = deps.channels?.broker;
+      if (!broker || !adapter?.sendTemplate || !payload.channelConnectionId || !payload.externalAccountId) {
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: 'WHATSAPP_NOT_CONFIGURED', onlyUnclaimed: true }, { actor, orgId });
+        return;
+      }
+      let secret: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        secret = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'WHATSAPP_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
+        return;
+      }
+      const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.whatsapp.template_send_claim', { sendId }, { actor, orgId });
+      if (!claim.claimed) return;
+      let result;
+      try {
+        result = await adapter.sendTemplate({
+          secret,
+          externalAccountId: payload.externalAccountId,
+          phone: payload.phone,
+          templateName: payload.templateName,
+          languageCode: payload.languageCode,
+          bodyParams: payload.bodyParams,
+        });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'WHATSAPP_NETWORK_ERROR';
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'unknown', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      await deps.runtime.execute(
+        'crm.whatsapp.template_send_settle',
+        {
+          sendId,
+          status: result.kind,
+          providerMsgId: result.kind === 'sent' ? result.msgId : null,
+          errorCode: result.kind === 'sent' ? null : result.code,
+        },
+        { actor, orgId },
+      );
+    });
     // GHN shipping fee quote (#6823): calls GHN's read-only fee quote API using the org's sealed GHN token.
     await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentQuote, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
@@ -2212,6 +2297,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (recovered.recovered > 0) console.log(`[crm-quote-self-accept-recover] recovered ${recovered.recovered} self-accepted quote order(s) in ${recovered.orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmZnsStale, CRM_ZNS_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // WhatsApp Business outbound template sends that stayed queued after claim (#9795): settle as unknown after 30 minutes.
+    await boss.work(QUEUES.crmWhatsAppTemplateStale, { batchSize: 1 }, async () => {
+      const { orgs, settled } = await sweepStaleWhatsAppTemplateQueued({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (settled > 0) console.log(`[crm-whatsapp-template-stale] settled ${settled} stale queued sends in ${orgs} orgs`);
+    });
+    await boss.schedule(QUEUES.crmWhatsAppTemplateStale, CRM_WHATSAPP_TEMPLATE_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     // GHN shipments that stayed quoting or queued after claim (#8428): every 30 minutes, settle stale quoting as failed (redacting PII) and stale claimed queued as unknown.
     await boss.work(QUEUES.crmOrderShipmentStale, { batchSize: 1 }, async () => {
       const { orgs, settled } = await sweepStaleOrderShipments({ runtime: deps.runtime, workerDb: deps.workerDb });
@@ -2246,6 +2337,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.crmBookingPrep);
     await dropCron(QUEUES.crmOrderShipmentTrack);
     await dropCron(QUEUES.crmZnsStale);
+    await dropCron(QUEUES.crmWhatsAppTemplateStale);
     await dropCron(QUEUES.crmOrderShipmentStale);
     await dropCron(QUEUES.crmEnrichmentBatchSweep);
   }
@@ -5621,6 +5713,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   { orgId: row.org_id, sendId, ...(typeof noticeType === 'string' && noticeType ? { noticeType } : {}) } satisfies BookingZnsRemindJob,
                   {
                     singletonKey: jobKey(row.org_id, QUEUES.crmBookingZnsRemind, sendId),
+                    retryLimit: 0,
+                  },
+                );
+              }
+              if (crm && row.type === 'crm.whatsapp.template_send_queued') {
+                const sendId = String(row.payload.send_id ?? row.payload.sendId ?? '');
+                if (!sendId) return null;
+                return boss.send(
+                  QUEUES.crmWhatsAppTemplateSend,
+                  { orgId: row.org_id, sendId } satisfies WhatsAppTemplateSendJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmWhatsAppTemplateSend, sendId),
                     retryLimit: 0,
                   },
                 );

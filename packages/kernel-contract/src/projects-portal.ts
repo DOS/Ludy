@@ -1264,6 +1264,55 @@ export const zProjectPortalFeedbackDigestResult: z.ZodType<
   tainted: z.literal(true),
 });
 
+export const PROJECT_PORTAL_REPLY_DRAFT_TONES = ['polite', 'concise'] as const;
+export type ProjectPortalReplyDraftTone = (typeof PROJECT_PORTAL_REPLY_DRAFT_TONES)[number];
+
+export const PROJECT_PORTAL_REPLY_DRAFT_FALLBACK_REASONS = [
+  'ai_off',
+  'budget_exceeded',
+  'unavailable',
+  'leak_refused',
+] as const;
+export type ProjectPortalReplyDraftFallbackReason =
+  (typeof PROJECT_PORTAL_REPLY_DRAFT_FALLBACK_REASONS)[number];
+
+export const zProjectPortalFeedbackDraftReplyInput = z.strictObject({
+  projectId: zId,
+  feedbackId: zId,
+  tone: z.enum(PROJECT_PORTAL_REPLY_DRAFT_TONES).default('polite'),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectPortalFeedbackDraftReplyInput = z.input<typeof zProjectPortalFeedbackDraftReplyInput>;
+
+export interface ProjectPortalFeedbackDraftReplyResult {
+  projectId: string;
+  portalLinkId: string;
+  feedbackId: string;
+  tone: ProjectPortalReplyDraftTone;
+  locale: 'vi' | 'en';
+  draftReply: string;
+  source: 'ai' | 'deterministic';
+  fallbackReason?: ProjectPortalReplyDraftFallbackReason | undefined;
+  tainted: true;
+  humanApprovalRequired: true;
+}
+
+export const zProjectPortalFeedbackDraftReplyResult: z.ZodType<
+  ProjectPortalFeedbackDraftReplyResult,
+  ProjectPortalFeedbackDraftReplyResult
+> = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId,
+  feedbackId: zId,
+  tone: z.enum(PROJECT_PORTAL_REPLY_DRAFT_TONES),
+  locale: z.enum(['vi', 'en']),
+  draftReply: z.string().min(1).max(PROJECT_PORTAL_FEEDBACK_BODY_MAX),
+  source: z.enum(['ai', 'deterministic']),
+  fallbackReason: z.enum(PROJECT_PORTAL_REPLY_DRAFT_FALLBACK_REASONS).optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+
 export const PORTAL_OTP_MAIL_SOURCE = 'projects.portal.otp_request';
 export const PORTAL_OTP_MAIL_TEMPLATE = 'projects.portal_otp';
 

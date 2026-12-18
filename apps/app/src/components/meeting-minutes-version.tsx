@@ -13,8 +13,29 @@ import { Button } from '@ludy/ui/components/button';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import { copyInsightsText } from '../lib/meeting-insights-workbench.ts';
+import {
+  VERSION_SEGMENT_FILTERS,
+  filterVersionSegments,
+  formatPublishedMinutesVersionCopy,
+  sanitizeShareCopyText,
+  summarizeVersionSegments,
+  type VersionSegmentFilter,
+} from '../lib/meeting-share-governance-workbench.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { langTag } from '../lib/translation-targets.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 import type { TranslationOriginal } from './meeting-translation.tsx';
+
+function isButtonFocusTarget(target: EventTarget | null): boolean {
+  let node = target as { tagName?: string; parentNode?: unknown } | null;
+  while (node && typeof node === 'object') {
+    if (typeof node.tagName === 'string' && node.tagName.toLowerCase() === 'button') return true;
+    node = (node.parentNode as { tagName?: string; parentNode?: unknown } | null) ?? null;
+  }
+  return false;
+}
 
 // The segments the translation run works on, in the order the server reads them (readTranslationSource): the summary, each decision, the title of each item of the shown stage.
 export function segmentsOf(original: TranslationOriginal): Array<{ key: string; text: string }> {
@@ -89,8 +110,54 @@ function VersionLines({ version, original }: { version: MinutesVersion; original
   );
 }
 
+function VersionCopyAction({
+  version,
+  original,
+  languageName,
+}: {
+  version: MinutesVersion;
+  original: TranslationOriginal;
+  languageName: string;
+}) {
+  const t = useTranslations('meetings.results.minutesVersion');
+  const copy = useCopyFeedback(copyInsightsText);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className={PHONE_TARGET}
+        data-testid="minutes-version-copy"
+        onClick={() => {
+          const text = formatPublishedMinutesVersionCopy(version, original, {
+            heading: `${t('title')} (${languageName})`,
+            decisions: t('copyDecisions'),
+            items: t('copyItems'),
+            note: t('note'),
+          });
+          copy.run(text);
+        }}
+      >
+        {t('copyVersion')}
+      </Button>
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="minutes-version-copy-status">
+        {copy.state === 'copied' ? t('copyVersionCopied') : copy.state === 'failed' ? t('copyVersionFailed') : ''}
+      </p>
+    </div>
+  );
+}
+
 // Readers: the original is the child; with a published version a switch shows the version instead, on the reader's own choice.
 export function MinutesVersionSwitch({ meetingId, original, children }: { meetingId: string; original: TranslationOriginal; children: ReactNode }) {
+  return (
+    <MinutesVersionSwitchInner key={meetingId} meetingId={meetingId} original={original}>
+      {children}
+    </MinutesVersionSwitchInner>
+  );
+}
+
+function MinutesVersionSwitchInner({ meetingId, original, children }: { meetingId: string; original: TranslationOriginal; children: ReactNode }) {
   const t = useTranslations('meetings.results.minutesVersion');
   const tt = useTranslations('meetings.translationTargets');
   const versions = useQuery({ ...orpc.meetings.minutesVersion.get.queryOptions({ input: { meetingId } }), staleTime: 0, refetchOnWindowFocus: false });
@@ -103,11 +170,11 @@ export function MinutesVersionSwitch({ meetingId, original, children }: { meetin
   return (
     <div className="space-y-2" data-testid="minutes-version-switch">
       <div role="group" aria-label={t('switchLabel')} className="flex flex-wrap items-center gap-1">
-        <Button size="sm" variant={active === null ? 'default' : 'outline'} aria-pressed={active === null} onClick={() => setShown(null)}>
+        <Button type="button" size="sm" className={PHONE_TARGET} variant={active === null ? 'default' : 'outline'} aria-pressed={active === null} onClick={() => setShown(null)}>
           {t('original')}
         </Button>
         {list.map((v) => (
-          <Button key={v.language} size="sm" variant={active?.language === v.language ? 'default' : 'outline'} aria-pressed={active?.language === v.language} lang={langTag(v.language)} onClick={() => setShown(v.language)}>
+          <Button key={v.language} type="button" size="sm" className={PHONE_TARGET} variant={active?.language === v.language ? 'default' : 'outline'} aria-pressed={active?.language === v.language} lang={langTag(v.language)} onClick={() => setShown(v.language)}>
             {names[v.language]}
           </Button>
         ))}
@@ -117,6 +184,7 @@ export function MinutesVersionSwitch({ meetingId, original, children }: { meetin
       ) : (
         <div className="space-y-2">
           <VersionLines version={active} original={original} />
+          <VersionCopyAction key={active.language} version={active} original={original} languageName={names[active.language]} />
           <p className="text-xs text-muted-foreground">{t('note')}</p>
         </div>
       )}
@@ -145,11 +213,19 @@ function draftForLanguage(
 
 // The recorder: review, edit and publish the translation of the shared minutes (from Vy or typed manually when AI is off), or take a published one down (#4777, #8238).
 export function MinutesVersionPublisher({ meetingId, original }: { meetingId: string; original: TranslationOriginal }) {
+  return <MinutesVersionPublisherInner key={meetingId} meetingId={meetingId} original={original} />;
+}
+
+function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: string; original: TranslationOriginal }) {
   const t = useTranslations('meetings.results.minutesVersion');
   const tt = useTranslations('meetings.translationTargets');
   const [open, setOpen] = useState(false);
   const [language, setLanguage] = useState<TranslationTarget | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [segmentFilter, setSegmentFilter] = useState<VersionSegmentFilter>('all');
+  // Snapshot of segment keys when the user selects "Missing", so typing or clicking "Copy original" never unmounts the active textarea mid-edit.
+  const [pinnedMissingKeys, setPinnedMissingKeys] = useState<readonly string[] | null>(null);
+  const [origCopyNote, setOrigCopyNote] = useState('');
   // The button that opened the review (or the one that took a version down) is gone when the work is done: focus goes to the card, so a keyboard user is not dropped at the top of the page.
   const box = useRef<HTMLDivElement>(null);
   const focusBox = () => queueMicrotask(() => box.current?.focus());
@@ -182,6 +258,9 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
     onSuccess: () => {
       refreshVersions();
       setOpen(false);
+      setSegmentFilter('all');
+      setPinnedMissingKeys(null);
+      setOrigCopyNote('');
       focusBox();
     },
   });
@@ -201,10 +280,32 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
     publish.reset();
     setLanguage(activeLang);
     setDraft(draftForLanguage(original, activeLang, ready, published));
+    setSegmentFilter('all');
+    setPinnedMissingKeys(null);
+    setOrigCopyNote('');
     setOpen(true);
   };
   const nothingToPublish = publishable(original, draft).length === 0;
   const missingCount = missingParts(original, draft).length;
+  const translatedSegments = chosenReady?.segments ?? [];
+  const indexedSegments = segments.map((seg, index) => ({ ...seg, index }));
+  const progress = summarizeVersionSegments(segments, draft, translatedSegments);
+  const visibleSegments =
+    segmentFilter === 'missing' && pinnedMissingKeys !== null
+      ? indexedSegments.filter((seg) => pinnedMissingKeys.includes(seg.key) || (draft[seg.key] ?? '').trim() === '')
+      : filterVersionSegments(indexedSegments, segmentFilter, draft, translatedSegments);
+  const selectSegmentFilter = (next: VersionSegmentFilter) => {
+    setSegmentFilter(next);
+    setPinnedMissingKeys(
+      next === 'missing' ? filterVersionSegments(segments, 'missing', draft, translatedSegments).map((s) => s.key) : null,
+    );
+  };
+  const filterCounts: Record<VersionSegmentFilter, number> = {
+    all: progress.total,
+    missing: progress.missing,
+    needs_review: progress.needsReview,
+  };
+  const canPublish = !publish.isPending && !nothingToPublish && missingCount === 0 && Boolean(source.data);
   const openLabel = chosenReady ? (chosenIsPublished ? t('replace') : t('review')) : chosenIsPublished ? t('editPublished') : t('writeManual');
   return (
     <div ref={box} tabIndex={-1} className="space-y-2 rounded-lg border p-3 outline-none" data-testid="minutes-version-publisher">
@@ -225,21 +326,41 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
         </Button>
       )}
       {open && (
-        <div className="space-y-3">
+        <div
+          className="space-y-3"
+          data-testid="minutes-version-editor"
+          onKeyDown={(e) => {
+            if (
+              (e.metaKey || e.ctrlKey) &&
+              e.key === 'Enter' &&
+              !e.repeat &&
+              !isImeComposing(e) &&
+              !isButtonFocusTarget(e.target) &&
+              canPublish
+            ) {
+              e.preventDefault();
+              publish.mutate();
+            }
+          }}
+        >
           <p className="text-xs text-muted-foreground">{chosenReady ? t('reviewHint') : t('manualHint')}</p>
           {targets.length > 1 && (
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('language')}>
               {targets.map((lang) => (
                 <Button
                   key={lang}
+                  type="button"
                   size="sm"
-                  className="max-md:min-h-11"
+                  className={PHONE_TARGET}
                   variant={activeLang === lang ? 'default' : 'outline'}
                   aria-pressed={activeLang === lang}
                   lang={langTag(lang)}
                   onClick={() => {
                     setLanguage(lang);
                     setDraft(draftForLanguage(original, lang, ready, published));
+                    setSegmentFilter('all');
+                    setPinnedMissingKeys(null);
+                    setOrigCopyNote('');
                   }}
                 >
                   {names[lang]}
@@ -247,39 +368,117 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
               ))}
             </div>
           )}
-          <ol className="space-y-3">
-            {segments.map(({ key, text }, i) => {
-              const translated = chosenReady?.segments.find((s) => s.key === key);
-              return (
-                <li key={key} className="space-y-1">
-                  <p className="text-xs text-muted-foreground" id={`mv-orig-${key}`}>
-                    <span className="sr-only">{t('originalOf', { n: String(i + 1) })}: </span>
-                    {text}
-                  </p>
-                  <Textarea
-                    aria-label={t('segment', { n: String(i + 1) })}
-                    aria-describedby={`mv-orig-${key}`}
-                    lang={langTag(activeLang)}
-                    value={draft[key] ?? ''}
-                    maxLength={12000}
-                    rows={key === 'summary' ? 5 : 2}
-                    onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
-                  />
-                  {translated?.state === 'refused' && <p className="text-xs text-muted-foreground">{t('refused')}</p>}
-                  {translated !== undefined && translated.state !== 'refused' && translated.codes.length > 0 && <p className="text-xs text-warning">{t('mark')}</p>}
-                </li>
-              );
-            })}
-          </ol>
+          <div className="space-y-2">
+            <p className="text-xs text-muted-foreground" data-testid="minutes-version-progress">
+              {t('progressSummary', {
+                filled: String(progress.filled),
+                total: String(progress.total),
+                refused: String(progress.refused),
+                flagged: String(progress.flagged),
+              })}
+            </p>
+            <div role="group" aria-label={t('filterLabel')} className="flex flex-wrap items-center gap-1" data-testid="minutes-version-filters">
+              {VERSION_SEGMENT_FILTERS.map((key) => (
+                <Button
+                  key={key}
+                  type="button"
+                  size="sm"
+                  variant={segmentFilter === key ? 'default' : 'outline'}
+                  aria-pressed={segmentFilter === key}
+                  className={PHONE_TARGET}
+                  onClick={() => selectSegmentFilter(key)}
+                  data-testid={`minutes-version-filter-${key}`}
+                >
+                  {`${t(`filter.${key}`)} (${filterCounts[key]})`}
+                </Button>
+              ))}
+            </div>
+          </div>
+          {visibleSegments.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2" data-testid="minutes-version-filter-empty">
+              <p className="text-xs text-muted-foreground">{t('filterEmpty')}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                onClick={() => selectSegmentFilter('all')}
+                data-testid="minutes-version-filter-reset"
+              >
+                {t('filterReset')}
+              </Button>
+            </div>
+          ) : (
+            <ol className="space-y-3">
+              {visibleSegments.map(({ key, text, index }) => {
+                const translated = translatedSegments.find((s) => s.key === key);
+                return (
+                  <li key={key} className="space-y-1" data-testid={`minutes-version-segment-${key}`}>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <p className="min-w-0 flex-1 text-xs text-muted-foreground" id={`mv-orig-${key}`}>
+                        <span className="sr-only">{t('originalOf', { n: String(index + 1) })}: </span>
+                        {text}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={`shrink-0 ${PHONE_TARGET}`}
+                        aria-label={t('copyOriginalOf', { n: String(index + 1) })}
+                        data-testid={`minutes-version-copy-orig-${key}`}
+                        onClick={() => {
+                          if ((draft[key] ?? '').trim() === '') {
+                            setDraft((d) => ({ ...d, [key]: text }));
+                            setOrigCopyNote(t('copiedOriginal', { n: String(index + 1) }));
+                            return;
+                          }
+                          const clean = sanitizeShareCopyText(text);
+                          void copyInsightsText(clean).then((ok) => {
+                            setOrigCopyNote(ok ? t('copiedOriginalClipboard', { n: String(index + 1) }) : t('copyVersionFailed'));
+                          });
+                        }}
+                      >
+                        {t('copyOriginal')}
+                      </Button>
+                    </div>
+                    <Textarea
+                      aria-label={t('segment', { n: String(index + 1) })}
+                      aria-describedby={`mv-orig-${key}`}
+                      lang={langTag(activeLang)}
+                      value={draft[key] ?? ''}
+                      maxLength={12000}
+                      rows={key === 'summary' ? 5 : 2}
+                      onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
+                    />
+                    {translated?.state === 'refused' && <p className="text-xs text-muted-foreground">{t('refused')}</p>}
+                    {translated !== undefined && translated.state !== 'refused' && translated.codes.length > 0 && <p className="text-xs text-warning">{t('mark')}</p>}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+          <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="minutes-version-orig-copy-status">
+            {origCopyNote}
+          </p>
           {source.error && <ErrorText>{errorMessage(source.error)}</ErrorText>}
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" className="max-md:min-h-11" loading={publish.isPending} disabled={publish.isPending || nothingToPublish || missingCount > 0 || !source.data} onClick={() => publish.mutate()}>
+            <Button type="button" size="sm" className={PHONE_TARGET} loading={publish.isPending} disabled={!canPublish} onClick={() => publish.mutate()} data-testid="minutes-version-publish">
               {chosenIsPublished ? t('replace') : t('publish')}
             </Button>
-            <Button size="sm" variant="outline" className="max-md:min-h-11" disabled={publish.isPending} onClick={() => {
-              setOpen(false);
-              focusBox();
-            }}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_TARGET}
+              disabled={publish.isPending}
+              onClick={() => {
+                setOpen(false);
+                setSegmentFilter('all');
+                setPinnedMissingKeys(null);
+                setOrigCopyNote('');
+                focusBox();
+              }}
+            >
               {t('cancel')}
             </Button>
             {missingCount > 0 ? (
@@ -288,6 +487,9 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
               nothingToPublish && <span className="text-xs text-muted-foreground">{t('empty')}</span>
             )}
           </div>
+          <p className="text-xs text-muted-foreground" data-testid="minutes-version-shortcut-hint">
+            {t('shortcutHint')}
+          </p>
         </div>
       )}
       {publish.error && <ErrorText>{errorMessage(publish.error)}</ErrorText>}

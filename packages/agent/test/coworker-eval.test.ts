@@ -562,6 +562,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPortalReplyDraft: async () => ({
+      output: {
+        draftReply:
+          'Chao Anh Tuan, cam on anh da gui gop y cho hang muc Thiet ke trang chu. Nhom da tiep nhan va se cap nhat ban sua som tren cong khach hang.',
+      },
+      usage: zeroUsage,
+    }),
     projectScheduleRiskAssist: async () => ({
       output: {
         summary: 'Du an co 1 cong viec qua han can dieu chinh han chot sang ngay lam viec tiep theo.',

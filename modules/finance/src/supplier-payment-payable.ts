@@ -15,6 +15,7 @@ import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { allocateAskablePayables, type SupplierPayableCandidate } from './domain/supplier-payable.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
+import { namedPaymentsByDocument } from './named-receipts.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const SUPPLIER_PAYABLE_SCAN_MAX = 2000;
@@ -54,8 +55,11 @@ function ledgerSettledError(): DomainError {
 function toCandidate(
   r: Pick<LedgerCandidateRow, 'id' | 'invoice_date' | 'invoice_series' | 'invoice_number' | 'total' | 'is_reserved'>,
   fxSettled: Map<string, { settledBookVnd: ReturnType<typeof money> }>,
+  namedSettled: Map<string, ReturnType<typeof money>>,
 ): SupplierPayableCandidate {
-  const fx = fxSettled.get(r.id.toLowerCase());
+  const key = r.id.toLowerCase();
+  const fx = fxSettled.get(key);
+  const named = namedSettled.get(key);
   return {
     id: r.id,
     invoiceDate: r.invoice_date,
@@ -64,6 +68,7 @@ function toCandidate(
     total: r.total,
     isReserved: r.is_reserved,
     fxSettledBookVnd: fx ? fx.settledBookVnd.toFixed() : undefined,
+    namedSettledVnd: named ? named.toFixed() : undefined,
     hasActiveFxSettlement: fx !== undefined,
   };
 }
@@ -73,21 +78,35 @@ export async function assertInvoiceOpenOnPayableLedger(
   params: { legalEntityId: string; keptPartyId: string; documentId: string; excludeProposalId?: string },
 ): Promise<void> {
   const docId = params.documentId.toLowerCase();
+  const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${params.keptPartyId}::uuid OR pg.duplicate_of = ${params.keptPartyId}::uuid)`;
   const { rows: balRows } = await sql<{ balance: string }>`
     SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0)::text AS balance
       FROM ludy_finance.journal_line l
-      JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
      WHERE l.org_id = ${ctx.orgId}::uuid
        AND l.legal_entity_id = ${params.legalEntityId}::uuid
        AND ${prefixConditionSql(sql.ref('l.account_code'), '331')}
-       AND coalesce(x.duplicate_of, x.id) = ${params.keptPartyId}::uuid`.execute(ctx.trx);
+       AND l.party_id IN (${partyGroupIdsSql})`.execute(ctx.trx);
   const balance = balRows[0]?.balance ?? '0';
   if (money(balance).lessThanOrEqualTo(0)) {
     throw ledgerSettledError();
   }
 
   const { rows } = await sql<LedgerCandidateRow>`
-    WITH candidates AS (
+    WITH named_paid_docs AS MATERIALIZED (
+      SELECT DISTINCT pg_catalog.lower(elem ->> 'documentId') AS document_id
+        FROM ludy_finance.cash_voucher cv
+        JOIN ludy_kernel.proposal q
+          ON q.org_id = cv.org_id
+         AND q.id = cv.proposal_id
+         AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
+        CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(q.payload -> 'invoiceAllocations') AS elem
+       WHERE cv.org_id = ${ctx.orgId}::uuid
+         AND cv.legal_entity_id = ${params.legalEntityId}::uuid
+         AND cv.voucher_type IN ('cash_payment', 'bank_debit')
+         AND cv.proposal_id IS NOT NULL
+         AND cv.party_id IN (${partyGroupIdsSql})
+    ),
+    candidates AS (
       SELECT d.id,
              coalesce(d.invoice_series, '') AS invoice_series,
              d.invoice_number,
@@ -105,12 +124,13 @@ export async function assertInvoiceOpenOnPayableLedger(
                     AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text
                     ${params.excludeProposalId ? sql`AND q.id <> ${params.excludeProposalId}::uuid` : sql``}
                )
-             ) AS is_reserved
+             ) AS is_reserved,
+             (np.document_id IS NOT NULL) AS has_named_payment
         FROM ludy_finance.purchase_document d
-        JOIN ludy_kernel.party pa ON pa.org_id = d.org_id AND pa.id = d.party_id
+        LEFT JOIN named_paid_docs np ON np.document_id = d.id::text
        WHERE d.org_id = ${ctx.orgId}::uuid
          AND d.legal_entity_id = ${params.legalEntityId}::uuid
-         AND coalesce(pa.duplicate_of, pa.id) = ${params.keptPartyId}::uuid
+         AND d.party_id IN (${partyGroupIdsSql})
          AND d.direction = 'purchase'
          AND d.total > 0
          AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
@@ -119,12 +139,12 @@ export async function assertInvoiceOpenOnPayableLedger(
     bounded AS (
       SELECT c.*,
              coalesce(
-               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
                  ORDER BY c.invoice_date_raw DESC
                  RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
                ), 0
              ) - coalesce(
-               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+               pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
                  PARTITION BY c.invoice_date_raw
                ), 0
              ) AS strictly_newer_vnd_total
@@ -137,9 +157,11 @@ export async function assertInvoiceOpenOnPayableLedger(
         OR b.id = ${docId}::uuid`.execute(ctx.trx);
 
   const fxIds = rows.filter((r) => r.currency.trim().toUpperCase() !== 'VND').map((r) => r.id);
+  const vndIds = rows.filter((r) => r.currency.trim().toUpperCase() === 'VND').map((r) => r.id);
   const fxSettled = await settledFxAmountsByDocument(ctx, fxIds);
+  const namedSettled = await namedPaymentsByDocument(ctx, vndIds);
   const askable = allocateAskablePayables(
-    rows.map((r) => toCandidate(r, fxSettled)),
+    rows.map((r) => toCandidate(r, fxSettled, namedSettled)),
     balance,
   );
   if (!askable.has(docId)) {
@@ -164,6 +186,28 @@ export const supplierPaymentPayable = defineQuery({
          GROUP BY l.legal_entity_id, coalesce(x.duplicate_of, x.id)
         HAVING pg_catalog.sum(l.credit - l.debit) > 0
       ),
+      owed_parties AS MATERIALIZED (
+        SELECT DISTINCT o.legal_entity_id, p.id AS party_id
+          FROM owed o
+          JOIN ludy_kernel.party p
+            ON p.org_id = ${ctx.orgId}::uuid
+           AND (p.id = o.kept_party_id OR p.duplicate_of = o.kept_party_id)
+      ),
+      named_paid_docs AS MATERIALIZED (
+        SELECT DISTINCT pg_catalog.lower(elem ->> 'documentId') AS document_id
+          FROM owed_parties op
+          JOIN ludy_finance.cash_voucher cv
+            ON cv.org_id = ${ctx.orgId}::uuid
+           AND cv.legal_entity_id = op.legal_entity_id
+           AND cv.party_id = op.party_id
+           AND cv.voucher_type IN ('cash_payment', 'bank_debit')
+           AND cv.proposal_id IS NOT NULL
+          JOIN ludy_kernel.proposal q
+            ON q.org_id = cv.org_id
+           AND q.id = cv.proposal_id
+           AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
+          CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(q.payload -> 'invoiceAllocations') AS elem
+      ),
       candidates AS (
         SELECT d.id,
                d.legal_entity_id,
@@ -180,10 +224,12 @@ export const supplierPaymentPayable = defineQuery({
                (
                  EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status = 'approved')
                  OR EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = d.org_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND} AND q.status = 'pending' AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text)
-               ) AS is_reserved
+               ) AS is_reserved,
+               (np.document_id IS NOT NULL) AS has_named_payment
           FROM ludy_finance.purchase_document d
           JOIN ludy_kernel.party pa ON pa.org_id = d.org_id AND pa.id = d.party_id
           JOIN owed o ON o.legal_entity_id = d.legal_entity_id AND o.kept_party_id = coalesce(pa.duplicate_of, pa.id)
+          LEFT JOIN named_paid_docs np ON np.document_id = d.id::text
          WHERE d.org_id = ${ctx.orgId}::uuid
            AND d.direction = 'purchase'
            AND d.total > 0
@@ -193,13 +239,13 @@ export const supplierPaymentPayable = defineQuery({
       bounded AS (
         SELECT c.*,
                coalesce(
-                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
                    PARTITION BY c.legal_entity_id, c.kept_party_id
                    ORDER BY c.invoice_date_raw DESC
                    RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
                  ), 0
                ) - coalesce(
-                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
+                 pg_catalog.sum(CASE WHEN NOT c.is_reserved AND NOT c.has_named_payment AND pg_catalog.upper(pg_catalog.btrim(c.currency)) = 'VND' THEN c.total ELSE 0 END) OVER (
                    PARTITION BY c.legal_entity_id, c.kept_party_id, c.invoice_date_raw
                  ), 0
                ) AS strictly_newer_vnd_total
@@ -228,7 +274,9 @@ export const supplierPaymentPayable = defineQuery({
     const scanned = rows.slice(0, SUPPLIER_PAYABLE_SCAN_MAX);
 
     const fxIds = scanned.filter((r) => r.currency.trim().toUpperCase() !== 'VND').map((r) => r.id);
+    const vndIds = scanned.filter((r) => r.currency.trim().toUpperCase() === 'VND').map((r) => r.id);
     const fxSettled = await settledFxAmountsByDocument(ctx, fxIds);
+    const namedSettled = await namedPaymentsByDocument(ctx, vndIds);
 
     const byGroup = new Map<string, Row[]>();
     for (const row of scanned) {
@@ -244,7 +292,7 @@ export const supplierPaymentPayable = defineQuery({
       if (group.length < (group[0]?.group_row_count ?? 0)) continue;
       const balance = group[0]?.party_balance ?? '0';
       const askable = allocateAskablePayables(
-        group.map((r) => toCandidate(r, fxSettled)),
+        group.map((r) => toCandidate(r, fxSettled, namedSettled)),
         balance,
       );
       for (const row of group) {

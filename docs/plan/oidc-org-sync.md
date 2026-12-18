@@ -127,3 +127,41 @@ Register 2-step `PENDING_*` invariant boundaries ahead of Steps 1-3 so `Invarian
 
 - Every implementation PR targets `dev` (`Refs #<issue>`) and passes CI typecheck, unit/DB/invariant tests, `oxlint`, `pnpm docs:check`, `gitleaks`, and `Migration order` (for Step 1).
 - Steps 0, 1, and 2 touch protected paths and shared-core files (`supabase/migrations/`, `apps/kernel/src/auth.ts`, `apps/kernel/src/http.ts`, `packages/kernel/src/identity.ts`, invariant suites) and therefore require both Platform PO shared-core review and fresh-context flagship-tier independent security review before merge.
+
+---
+
+## 5. Operator Rollout: Pre-Linking Existing Tenants
+
+`kernel.org.sync_external` resolves organizations strictly by the immutable `(external_issuer, external_org_id)` key and never attaches to an existing local tenant by mutable `slug`. If an environment already has local tenants that correspond to organizations in the external identity provider, pre-link them in `ludy_kernel.org_external_link` **before** enabling `EXTERNAL_ORG_SYNC_MODE=jwt` so the first verified JWT sync updates the existing tenant instead of provisioning a duplicate organization.
+
+### Pre-link checklist (before enabling `jwt`)
+
+1. Confirm the exact `external_issuer` string emitted in the IdP's verified JWT `iss` claim (this must match `AUTH_ISSUER` on the host) and each existing tenant's `org_id` in `ludy_kernel.tenant` alongside its immutable `external_org_id` and `external_slug` from the IdP.
+2. Insert the immutable mapping row for each existing tenant inside a transaction using a privileged database role (idempotent on `(external_issuer, external_org_id)`):
+   ```sql
+   BEGIN;
+
+   INSERT INTO ludy_kernel.org_external_link (
+     org_id,
+     external_issuer,
+     external_org_id,
+     external_slug,
+     status
+   )
+   VALUES (
+     '<existing-ludy-org-uuid>',
+     '<idp-jwt-issuer>',
+     '<immutable-external-org-id>',
+     '<external-org-slug>',
+     'active'
+   )
+   ON CONFLICT (external_issuer, external_org_id) DO NOTHING;
+
+   COMMIT;
+   ```
+3. Verify every pre-linked tenant resolves to the intended `org_id` (confirm the returned `org_id` equals `<existing-ludy-org-uuid>`, since `ON CONFLICT ... DO NOTHING` skips rows if `(external_issuer, external_org_id)` is already linked to another tenant):
+   ```sql
+   SELECT *
+   FROM ludy_kernel.external_org_lookup('<idp-jwt-issuer>', '<immutable-external-org-id>');
+   ```
+4. Enable `EXTERNAL_ORG_SYNC_MODE=jwt` on the target environment via the opt-in deploy workflow variables (`DEPLOY_EXTERNAL_ORG_SYNC_ENVIRONMENT=<beta|pilot>` and `DEPLOY_EXTERNAL_ORG_SYNC_MODE=jwt`, defined at the environment level only). To disable sync again, set `DEPLOY_EXTERNAL_ORG_SYNC_MODE=off` and redeploy (`deploy.sh rollback` only restores the `.env` backup immediately after the deploy that enabled `jwt`, and also rolls back the release).

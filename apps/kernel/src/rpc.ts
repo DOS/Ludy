@@ -145,7 +145,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectPortalFeedbackDigestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -419,7 +419,7 @@ import {
   projectCommsAi,
 } from './project-comms-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
-import { preparePortalFeedbackDigest, preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
+import { preparePortalFeedbackDigest, preparePortalReplyDraft, preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { projectScheduleAi, runProjectScheduleAssist } from './project-schedule-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
@@ -1803,6 +1803,12 @@ export function createRpcHandler(
             ? {
                 projectPortalFeedbackDigest:
                   conversationReader.projectPortalFeedbackDigest.bind(conversationReader),
+              }
+            : {}),
+          ...(conversationReader.projectPortalReplyDraft
+            ? {
+                projectPortalReplyDraft:
+                  conversationReader.projectPortalReplyDraft.bind(conversationReader),
               }
             : {}),
         }
@@ -5305,6 +5311,15 @@ export function createRpcHandler(
         ),
         confirmPartyZnsConsent: os.crm.salesOrders.confirmPartyZnsConsent.handler(crmCommand('crm.party.confirm_zns_consent')),
         revokePartyZnsConsent: os.crm.salesOrders.revokePartyZnsConsent.handler(crmCommand('crm.party.revoke_zns_consent')),
+      },
+      whatsappTemplates: {
+        config: os.crm.whatsappTemplates.config.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.whatsapp.config', {}, { actor, orgId }))),
+        setConfig: os.crm.whatsappTemplates.setConfig.handler(crmCommand('crm.whatsapp.config_set')),
+        setTemplate: os.crm.whatsappTemplates.setTemplate.handler(crmCommand('crm.whatsapp.template_set')),
+        disableTemplate: os.crm.whatsappTemplates.disableTemplate.handler(crmCommand('crm.whatsapp.template_disable')),
+        confirmConsent: os.crm.whatsappTemplates.confirmConsent.handler(crmCommand('crm.party.confirm_whatsapp_consent')),
+        revokeConsent: os.crm.whatsappTemplates.revokeConsent.handler(crmCommand('crm.party.revoke_whatsapp_consent')),
+        send: os.crm.whatsappTemplates.send.handler(crmCommand('crm.whatsapp.template_send')),
       },
       eventTypes: {
         list: os.crm.eventTypes.list.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.event_type.list', {}, { actor, orgId }))),
@@ -12679,6 +12694,28 @@ export function createRpcHandler(
                 actor.userId,
                 source,
                 input.locale ?? 'vi',
+              );
+            }),
+          ),
+          draftReplyWithVy: os.projects.portal.feedback.draftReplyWithVy.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<ProjectPortalReplyDraftSource>(
+                'projects.portal.feedback.reply_draft_source',
+                {
+                  projectId: input.projectId,
+                  feedbackId: input.feedbackId,
+                },
+                { actor, orgId },
+              );
+              return preparePortalReplyDraft(
+                projectPortalCoworker,
+                orgId,
+                actor.userId,
+                source,
+                {
+                  tone: input.tone ?? 'polite',
+                  locale: input.locale ?? 'vi',
+                },
               );
             }),
           ),

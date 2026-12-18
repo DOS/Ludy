@@ -347,4 +347,248 @@ suite('bank lines matched with several invoices, or several lines with one invoi
       }),
     ).rejects.toMatchObject({ code: 'INVOICE_ALLOCATION_INVALID', status: 422, details: { problems: ['UNKNOWN_INVOICE'] } });
   });
+
+  it('treats multi-tag LDY bank memos as ambiguous independently of the documentIds subset (#9825)', async () => {
+    const partyD = randomUUID();
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Khách D')`, [o.orgId, partyD]));
+    await invoice('101', o.orgId, entity, partyD, '2026-09-01', '2000000');
+    await invoice('102', o.orgId, entity, partyD, '2026-09-10', '3000000');
+
+    // Import a bank credit whose description carries TWO distinct numeric LDY tags, and record it as a manual voucher
+    // (no matchedBy.invoice, no invoiceAllocations). It must not be attributed to 102 even when invoice-allocations
+    // queries namedReceiptsByDocument with only [102].
+    await rt.execute(
+      'finance.bank.import',
+      {
+        bankAccount: '1121',
+        filename: 'sao-ke-ldy-multi.xlsx',
+        legalEntityId: entity,
+        rows: [
+          {
+            rowNo: 1,
+            date: '05/10/2026',
+            description: 'TT LDY C26T-101 va LDY C26T-102',
+            moneyIn: normalizeStatementAmount('1.000.000'),
+            moneyOut: '',
+            balance: '',
+            reference: 'LDY_MULTI_1',
+          },
+        ],
+      },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const [ldyLine] = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id::text AS id FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref = 'LDY_MULTI_1'`,
+            [o.orgId],
+          )
+        ).rows,
+    );
+    const manualVoucher = await request({
+      type: 'bank_credit',
+      date: '2026-10-05',
+      cashAccount: '1121',
+      partyId: partyD,
+      description: 'Thu tiền khách D',
+      lines: [{ account: '131', amount: '1000000' }],
+      bankLineId: ldyLine!.id,
+      matchedBy: { kind: 'manual' },
+      legalEntityId: entity,
+    });
+    await approve(manualVoucher.proposalId);
+
+    // Remaining 131 balance = 4,000,000: oldest-first leaves 102 (3,000,000) fully open and 101 (1,000,000) open.
+    // Allocating 3,000,000 explicitly to 102 must succeed (not 409) because the multi-tag LDY memo is subset-invariantly ambiguous.
+    const alloc102 = await request({
+      type: 'cash_receipt',
+      date: '2026-10-05',
+      cashAccount: '1111',
+      partyId: partyD,
+      description: 'Thu đủ hóa đơn 102',
+      lines: [{ account: '131', amount: '3000000' }],
+      invoiceAllocations: [{ documentId: invoices['102']!, amount: '3000000' }],
+      legalEntityId: entity,
+    });
+    await approve(alloc102.proposalId);
+  });
+
+  it('gates N-1 draft invoiceAllocations on max(invoice_date, je.entry_date) <= line.date for late-posted invoices (#9825)', async () => {
+    const partyE = randomUUID();
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Khách E')`, [o.orgId, partyE]));
+    // Invoice dated 2026-09-01 but posted late on 2026-09-10.
+    const lateDocId = await admin(async (c) => {
+      await c.query('SET session_replication_role = replica');
+      const doc = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction)
+           VALUES ($1, $2, $3, 'C26T', 'E1', '2026-09-01'::date, 4000000, 0, 4000000, 'sale') RETURNING id::text AS id`,
+          [o.orgId, entity, partyE],
+        )
+      ).rows[0]?.id as string;
+      const entryId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, '2026-09-10'::date, 'Bán hàng ghi sổ muộn', 'finance.purchase_document', $2, $3) RETURNING id::text AS id`,
+          [o.orgId, doc, entity],
+        )
+      ).rows[0]?.id as string;
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', 4000000, 0, $3, $4), ($1, $2, 2, '511', 0, 4000000, NULL, $4)`,
+        [o.orgId, entryId, partyE, entity],
+      );
+      return doc;
+    });
+
+    await rt.execute(
+      'finance.bank.import',
+      {
+        bankAccount: '1121',
+        filename: 'sao-ke-late-post.xlsx',
+        legalEntityId: entity,
+        rows: [
+          { rowNo: 1, date: '05/09/2026', description: 'CK E1 dot 1', moneyIn: normalizeStatementAmount('1.500.000'), moneyOut: '', balance: '', reference: 'LATE_1' },
+          { rowNo: 2, date: '12/09/2026', description: 'CK E1 dot 2', moneyIn: normalizeStatementAmount('2.500.000'), moneyOut: '', balance: '', reference: 'LATE_2' },
+        ],
+      },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const lateLines = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string; bank_ref: string }>(
+            `SELECT id::text AS id, bank_ref FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref IN ('LATE_1', 'LATE_2') ORDER BY bank_ref`,
+            [o.orgId],
+          )
+        ).rows,
+    );
+    const l1 = lateLines.find((r) => r.bank_ref === 'LATE_1')!.id;
+    const l2 = lateLines.find((r) => r.bank_ref === 'LATE_2')!.id;
+
+    const result = await match([l1, l2], partyE);
+    expect(result.fit).toBe('exact');
+    // Line 1 (2026-09-05 < je.entry_date 2026-09-10) must omit invoiceAllocations so preparing it does not fail with 422.
+    expect(result.drafts[0]?.request.invoiceAllocations).toBeUndefined();
+    // Line 2 (2026-09-12 >= je.entry_date 2026-09-10) keeps invoiceAllocations.
+    expect(result.drafts[1]?.request.invoiceAllocations).toEqual([{ documentId: lateDocId, amount: '2500000' }]);
+
+    for (const draft of result.drafts) {
+      const asked = await request(draft.request);
+      await approve(asked.proposalId);
+    }
+  });
+
+  it('subtracts namedPaymentsByDocument in finance.supplier_payment.payable (#9825)', async () => {
+    const supplier = randomUUID();
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'NCC S')`, [o.orgId, supplier]));
+    const purchaseBill = (num: string, date: string, total: string) =>
+      admin(async (c) => {
+        await c.query('SET session_replication_role = replica');
+        const doc = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction)
+             VALUES ($1, $2, $3, '1C26T', $4, $5::date, $6, 0, $6, 'purchase') RETURNING id::text AS id`,
+            [o.orgId, entity, supplier, num, date, total],
+          )
+        ).rows[0]?.id as string;
+        const entryId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, $2::date, 'Mua hàng', 'finance.purchase_document', $3, $4) RETURNING id::text AS id`,
+            [o.orgId, date, doc, entity],
+          )
+        ).rows[0]?.id as string;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '156', $3, 0, NULL, $4), ($1, $2, 2, '331', 0, $3, $5, $4)`,
+          [o.orgId, entryId, total, entity, supplier],
+        );
+        return doc;
+      });
+
+    const oldBill = await purchaseBill('S1', '2026-09-01', '2000000');
+    const newBill = await purchaseBill('S2', '2026-09-10', '2000000');
+
+    // Explicitly pay the NEWER bill S2 via invoiceAllocations (331 balance drops from 4M to 2M).
+    const payNew = await request({
+      type: 'cash_payment',
+      date: '2026-09-15',
+      cashAccount: '1111',
+      partyId: supplier,
+      description: 'Trả tiền hóa đơn S2',
+      lines: [{ account: '331', amount: '2000000' }],
+      invoiceAllocations: [{ documentId: newBill, amount: '2000000' }],
+      legalEntityId: entity,
+    });
+    await approve(payNew.proposalId);
+
+    const payable = await rt.query<{ items: Array<{ purchaseDocumentId: string }> }>(
+      'finance.supplier_payment.payable',
+      {},
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const ids = payable.items.map((i) => i.purchaseDocumentId);
+    expect(ids).toContain(oldBill);
+    expect(ids).not.toContain(newBill);
+  });
+
+  it('serializes document reversal against concurrent FX settlement approval via lockFxPartyBalance + lockFxDocument (#9825)', async () => {
+    const partyF = randomUUID();
+    await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Khách FX')`, [o.orgId, partyF]));
+    const { docId, entryId } = await admin(async (c) => {
+      await c.query('SET session_replication_role = replica');
+      const doc = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total)
+           VALUES ($1, $2, $3, 'C26T', 'FX1', '2026-09-01'::date, 2500000, 0, 2500000, 'sale', 'USD', 25000, 'entered', 100, 0, 100) RETURNING id::text AS id`,
+          [o.orgId, entity, partyF],
+        )
+      ).rows[0]?.id as string;
+      const entry = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, '2026-09-01'::date, 'Bán hàng USD', 'finance.purchase_document', $2, $3) RETURNING id::text AS id`,
+          [o.orgId, doc, entity],
+        )
+      ).rows[0]?.id as string;
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', 2500000, 0, $3, $4), ($1, $2, 2, '511', 0, 2500000, NULL, $4)`,
+        [o.orgId, entry, partyF, entity],
+      );
+      return { docId: doc, entryId: entry };
+    });
+
+    const revProposal = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.journal.reverse', input: { entryId, entryDate: '2026-10-05', reason: 'Kiểm thử đua khóa' } },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const fxVoucherProposal = await request({
+      type: 'cash_receipt',
+      date: '2026-10-05',
+      cashAccount: '1111',
+      partyId: partyF,
+      description: 'Thu tiền ngoại tệ FX1',
+      lines: [
+        {
+          account: '131',
+          amount: '2500000',
+          fxSettlement: { documentId: docId, foreignAmount: '100', exchangeRate: '25000' },
+        },
+      ],
+      legalEntityId: entity,
+    });
+
+    const results = await Promise.allSettled([approve(revProposal.proposalId), approve(fxVoucherProposal.proposalId)]);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    // Under lockFxPartyBalance -> lockFxDocument serialization, exactly one must commit and the other must fail cleanly (no deadlock, no double commit).
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    const err = rejected[0]!.reason as { code?: string };
+    expect(err.code).not.toBe('40P01');
+  });
 });

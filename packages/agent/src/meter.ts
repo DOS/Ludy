@@ -262,6 +262,8 @@ export const AI_FEATURES = {
   'projects.portal_status_draft': 'projects',
   // Vy's client portal feedback & revision digest (#8704, Wave 19A Slice 4): <<< >>> fenced feedback, strict sourceFeedbackId grounding, deterministic AI-off fallback, human confirms reply or task creation.
   'projects.portal_feedback_digest': 'projects',
+  // Vy's client-safe status reply drafter for portal feedback (#9788, Wave 29B Slice 3): <<< >>> fenced untrusted feedback, strict internal cost/margin/expense redaction, summaryNumbersOutside + link/contact/injection guards, 100% deterministic VI/EN fallback across 3 verdicts x 2 tones; zero DB writes.
+  'projects.portal_reply_draft': 'projects',
   // Vy's schedule & deadline risk helper (#8918, Wave 19C Slice 4): <<< >>> fenced board tasks/milestones/seats, strict taskId & weekday YYYY-MM-DD grounding, deterministic AI-off fallback, strictly read-only.
   'projects.schedule_risk_assist': 'projects',
   // Vy's omnichannel roadmap signal match suggestions (#4492): suggests up to 3 existing items or 1 tainted new-idea draft, never writes signals.

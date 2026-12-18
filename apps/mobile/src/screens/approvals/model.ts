@@ -51,6 +51,7 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'crm.booking_rebook_invite',
   'crm.booking_zns_remind',
   'crm.order_zns_notify',
+  'crm.whatsapp_template_send',
   'crm.order_shipment_create',
   'crm.sales_order_deliver',
   'crm.sales_order_cancel',
