@@ -166,6 +166,10 @@ function throwActionError(row: RawSqlActionResult): never {
       throw new DomainError('SIGN_SIGNATURE_FIELD_REQUIRED', status, message);
     case 'SIGN_FIELD_OUT_OF_BOUNDS':
       throw new DomainError('SIGN_FIELD_OUT_OF_BOUNDS', status, message);
+    case 'SIGN_DOCUMENT_NOT_FOUND':
+      throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', status, message);
+    case 'SIGN_INVALID_FIELD':
+      throw new DomainError('SIGN_INVALID_FIELD', status, message);
     case 'SIGN_API_DIRECT_SEND_DISABLED':
       throw new DomainError('SIGN_API_DIRECT_SEND_DISABLED', status, message);
     default:

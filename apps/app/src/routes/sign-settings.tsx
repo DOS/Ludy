@@ -1380,6 +1380,8 @@ export function computeApiKeyExpiresAt(preset: SignApiKeyExpiryPreset, nowMs = D
   return new Date(nowMs + days * 24 * 60 * 60 * 1000).toISOString();
 }
 
+const EMPTY_EMBED_ORIGINS: readonly string[] = [];
+
 export interface SignApiKeysViewProps {
   role: string | null | undefined;
   orgSlug?: string | null;
@@ -1418,7 +1420,7 @@ export function SignApiKeysView({
   revokingId = null,
   createError = null,
   embedEnabled = false,
-  embedAllowedOrigins = [],
+  embedAllowedOrigins = EMPTY_EMBED_ORIGINS,
   apiDirectSendEnabled = false,
   optionsReady = true,
   savingOptions = false,
@@ -1455,9 +1457,10 @@ export function SignApiKeysView({
     setDraftEmbedEnabled(embedEnabled);
   }, [embedEnabled]);
 
+  const embedOriginsKey = embedAllowedOrigins.join('\n');
   useEffect(() => {
-    setDraftOrigins([...embedAllowedOrigins]);
-  }, [embedAllowedOrigins]);
+    setDraftOrigins(embedOriginsKey ? embedOriginsKey.split('\n') : []);
+  }, [embedOriginsKey]);
 
   useEffect(() => {
     setDraftDirectSendEnabled(apiDirectSendEnabled);
@@ -2020,7 +2023,7 @@ export function SignApiKeysSection({ slug, role }: { slug: string | null; role: 
       revokingId={revokingId}
       createError={createMutation.error}
       embedEnabled={brandingQuery.data?.branding?.embedEnabled ?? false}
-      embedAllowedOrigins={brandingQuery.data?.branding?.embedAllowedOrigins ?? []}
+      embedAllowedOrigins={brandingQuery.data?.branding?.embedAllowedOrigins ?? EMPTY_EMBED_ORIGINS}
       apiDirectSendEnabled={brandingQuery.data?.branding?.apiDirectSendEnabled ?? false}
       optionsReady={brandingQuery.isSuccess}
       savingOptions={saveOptionsMutation.isPending}

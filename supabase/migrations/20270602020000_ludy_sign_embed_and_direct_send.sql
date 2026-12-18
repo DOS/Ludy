@@ -299,6 +299,7 @@ DECLARE
   v_to_hash text;
   v_suppressed boolean;
   v_doc_count integer := 0;
+  v_doc1_page_count integer := NULL;
   v_total_pages integer := 0;
   v_total_bytes bigint := 0;
   v_threshold_enabled boolean := false;
@@ -435,6 +436,14 @@ BEGIN
   END IF;
 
   IF v_doc_count > 0 THEN
+    SELECT ed.page_count
+    INTO v_doc1_page_count
+    FROM ludy_sign.envelope_document ed
+    WHERE ed.org_id = v_ak.org_id
+      AND ed.envelope_id = v_env.id
+    ORDER BY ed.doc_index ASC, ed.id ASC
+    LIMIT 1;
+
     IF EXISTS (
       SELECT 1
       FROM ludy_sign.envelope_document ed
@@ -583,16 +592,61 @@ BEGIN
     FROM ludy_sign.field f
     LEFT JOIN ludy_sign.envelope_document ed
       ON ed.org_id = f.org_id
+     AND ed.envelope_id = f.envelope_id
      AND ed.id = f.document_id
     WHERE f.org_id = v_ak.org_id
       AND f.envelope_id = v_env.id
-      AND f.page_number > COALESCE(ed.page_count, v_env.page_count)
+      AND f.document_id IS NOT NULL
+      AND (v_doc_count = 0 OR ed.id IS NULL)
+  ) THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_DOCUMENT_NOT_FOUND',
+      'httpStatus', 404,
+      'message', 'A field references an unknown packet document'
+    );
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM ludy_sign.field f
+    LEFT JOIN ludy_sign.envelope_document ed
+      ON ed.org_id = f.org_id
+     AND ed.envelope_id = f.envelope_id
+     AND ed.id = f.document_id
+    WHERE f.org_id = v_ak.org_id
+      AND f.envelope_id = v_env.id
+      AND f.page_number > CASE
+        WHEN v_doc_count > 0 THEN COALESCE(ed.page_count, v_doc1_page_count)
+        ELSE v_env.page_count
+      END
   ) THEN
     RETURN pg_catalog.jsonb_build_object(
       'status', 'error',
       'code', 'SIGN_FIELD_OUT_OF_BOUNDS',
       'httpStatus', 409,
       'message', 'A field references a page beyond the document page count'
+    );
+  END IF;
+
+  -- Envelopes with conditional or formula field logic require canonical UI send to run validateSignFieldLogicGraph.
+  IF EXISTS (
+    SELECT 1
+    FROM ludy_sign.field f
+    WHERE f.org_id = v_ak.org_id
+      AND f.envelope_id = v_env.id
+      AND (
+        f.field_key IS NOT NULL
+        OR f.field_type = 'formula'
+        OR f.condition_json IS NOT NULL
+        OR f.formula_json IS NOT NULL
+      )
+  ) THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_INVALID_FIELD',
+      'httpStatus', 409,
+      'message', 'Envelopes with conditional or formula fields must be sent from the Ludy UI'
     );
   END IF;
 
@@ -695,12 +749,16 @@ BEGIN
           'sign.invite',
           v_to_email,
           v_to_hash,
-          pg_catalog.left('Moi ky: ' || v_doc_title, 300),
+          pg_catalog.left(
+            CASE WHEN v_signer.signer_role = 'approver' THEN 'Moi duyet: ' ELSE 'Moi ky: ' END || v_doc_title,
+            300
+          ),
           pg_catalog.jsonb_build_object(
             'lang', 'vi',
             'orgName', v_ak.org_name,
             'envelopeId', v_env.id::text,
             'signerId', v_signer.id::text,
+            'signerRole', CASE WHEN v_signer.signer_role = 'approver' THEN 'approver' ELSE 'signer' END,
             'docTitle', v_doc_title,
             'roleLabel', COALESCE(NULLIF(pg_catalog.left(pg_catalog.btrim(pg_catalog.regexp_replace(v_signer.role_label, '[[:cntrl:]]+', ' ', 'g')), 120), ''), 'Nguoi ky'),
             'expiresAt', CASE WHEN v_env.expires_at IS NOT NULL
