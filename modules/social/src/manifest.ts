@@ -54,7 +54,7 @@ export const socialManifest = defineModule({
       report_schedule: columns(['org_id', 'id', 'name', 'cadence', 'weekday', 'month_day', 'send_hour', 'time_zone', 'period', 'connection_ids', 'paused', 'next_run_at', 'last_run_at', 'created_by', 'created_at', 'updated_at', 'sections', 'top_count', 'note', 'label_id', 'include_audience'], { recipients: 'contact' }),
       report_schedule_run: columns(['org_id', 'id', 'schedule_id', 'kind', 'period_start', 'period_end', 'mails', 'suppressed', 'created_by', 'created_at']),
       review_check: columns(['org_id', 'id', 'channel_connection_id', 'position', 'label', 'created_by', 'created_at']),
-      review_feedback: columns(['org_id', 'id', 'link_id', 'post_id', 'verdict', 'body', 'changed', 'created_at', 'reply_body', 'replied_by', 'replied_at'], { reviewer_name: 'pii' }),
+      review_feedback: columns(['org_id', 'id', 'link_id', 'post_id', 'verdict', 'changed', 'created_at', 'reply_body', 'replied_by', 'replied_at', 'file_id', 'pin_x', 'pin_y', 'pin_timestamp_ms', 'resolved_at', 'resolved_by'], { reviewer_name: 'pii', body: 'pii' }),
       review_link: columns(['org_id', 'id', 'post_id', 'token_sha256', 'content_key', 'created_by', 'created_at', 'expires_at', 'revoked_at', 'revoked_by', 'kind', 'plan_from', 'plan_to']),
       review_link_post: columns(['org_id', 'id', 'link_id', 'post_id', 'position', 'content_key']),
       // Free text a member writes that may name a person, matching ludy_kernel.saved_view (#2250).

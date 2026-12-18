@@ -6249,6 +6249,8 @@ export function createRpcHandler(
         plans: os.social.reviewLinks.plans.handler(socialQuery('social.review_link.list_plans')),
         revoke: os.social.reviewLinks.revoke.handler(socialCommand('social.review_link.revoke')),
         reply: os.social.reviewLinks.reply.handler(socialCommand('social.review.reply')),
+        resolve: os.social.reviewLinks.resolve.handler(socialCommand('social.review.resolve')),
+        reopen: os.social.reviewLinks.reopen.handler(socialCommand('social.review.reopen')),
       },
       media: {
         list: os.social.media.list.handler(socialQuery('social.media.list')),

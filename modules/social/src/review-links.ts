@@ -10,8 +10,9 @@ import { z } from 'zod';
 import { zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
-import { channelScope, postsInScope, refusePostOutside } from './channel-access.ts';
+import { channelScope, connectionInScope, postsInScope, refusePostOutside } from './channel-access.ts';
 import { plainNote } from './report-links.ts';
+import { mediaOf } from './variants.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
@@ -284,6 +285,15 @@ export interface ReviewLinkView {
   // The post's content changed since the link was made.
   changed: boolean;
 }
+export interface ReviewFeedbackPinView {
+  fileId: string;
+  mime: string;
+  filename: string;
+  x: number | null;
+  y: number | null;
+  timestampMs: number | null;
+  current: boolean;
+}
 export interface ReviewFeedbackView {
   id: string;
   linkId: string;
@@ -294,6 +304,11 @@ export interface ReviewFeedbackView {
   createdAt: string;
   // The team's reply (#1301), which the client sees under their answer, or null.
   reply: ReviewReplyView | null;
+  // Optional media pin dropped by the client on the public review link (#9796), or null.
+  pin: ReviewFeedbackPinView | null;
+  // Internal resolution state (#9796): when and by whom an org editor+ resolved the client feedback.
+  resolvedAt: string | null;
+  resolvedBy: string | null;
 }
 export interface ReviewReplyView {
   body: string;
@@ -308,7 +323,8 @@ export const reviewLinkList = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<{ links: ReviewLinkView[]; feedback: ReviewFeedbackView[] }> => {
     // Nothing of a post a member limited to some channels may not see (#1081).
-    if ((await postsInScope(ctx, await channelScope(ctx), [input.postId])).length === 0) return { links: [], feedback: [] };
+    const scope = await channelScope(ctx);
+    if ((await postsInScope(ctx, scope, [input.postId])).length === 0) return { links: [], feedback: [] };
     const [links, feedback, key, counts] = await Promise.all([
       // The post's own links and the plan links it is in (#902), with the content key each was made for.
       ctx.trx
@@ -337,7 +353,7 @@ export const reviewLinkList = defineQuery({
         .execute(),
       ctx.trx
         .selectFrom('ludy_social.review_feedback')
-        .select(['id', 'link_id', 'reviewer_name', 'verdict', 'body', 'changed', 'created_at', 'reply_body', 'replied_by', 'replied_at'])
+        .select(['id', 'link_id', 'reviewer_name', 'verdict', 'body', 'changed', 'created_at', 'reply_body', 'replied_by', 'replied_at', 'file_id', 'pin_x', 'pin_y', 'pin_timestamp_ms', 'resolved_at', 'resolved_by'])
         .where('org_id', '=', ctx.orgId)
         .where('post_id', '=', input.postId)
         .orderBy('created_at', 'desc')
@@ -353,6 +369,20 @@ export const reviewLinkList = defineQuery({
         .groupBy('link_id')
         .execute(),
     ]);
+    // Batch-load file metadata and current post/channel media ids for any pinned client feedback (#9796).
+    const pinnedIds = [...new Set(feedback.flatMap((f) => (f.file_id ? [f.file_id] : [])))];
+    const pinFiles = new Map<string, { mime: string; filename: string }>();
+    const currentMedia = new Set<string>();
+    if (pinnedIds.length > 0) {
+      const [files, used, variants] = await Promise.all([
+        ctx.trx.selectFrom('ludy_kernel.file').select(['id', 'content_type', 'filename']).where('org_id', '=', ctx.orgId).where('id', 'in', pinnedIds).execute(),
+        ctx.trx.selectFrom('ludy_social.post_media').select('file_id').where('org_id', '=', ctx.orgId).where('post_id', '=', input.postId).execute(),
+        ctx.trx.selectFrom('ludy_social.post_variant').select(['media']).where('org_id', '=', ctx.orgId).where('post_id', '=', input.postId).where(connectionInScope(scope, 'channel_connection_id')).execute(),
+      ]);
+      for (const f of files) pinFiles.set(f.id, { mime: f.content_type, filename: f.filename });
+      for (const m of used) currentMedia.add(m.file_id);
+      for (const v of variants) for (const m of mediaOf(v.media) ?? []) currentMedia.add(m.fileId);
+    }
     const answers = new Map(counts.map((c) => [c.link_id, Number(c.n)]));
     const current = key.rows[0]?.key ?? '';
     return {
@@ -368,16 +398,32 @@ export const reviewLinkList = defineQuery({
         revokedAt: l.revoked_at?.toISOString() ?? null,
         changed: (l.kind === 'plan' ? (l.plan_key ?? '') : l.content_key) !== current,
       })),
-      feedback: feedback.map((f) => ({
-        id: f.id,
-        linkId: f.link_id,
-        name: f.reviewer_name,
-        verdict: f.verdict,
-        body: f.body,
-        changed: f.changed,
-        createdAt: f.created_at.toISOString(),
-        reply: f.reply_body !== null && f.replied_by !== null && f.replied_at !== null ? { body: f.reply_body, by: f.replied_by, at: f.replied_at.toISOString() } : null,
-      })),
+      feedback: feedback.map((f) => {
+        const file = f.file_id ? pinFiles.get(f.file_id) : undefined;
+        return {
+          id: f.id,
+          linkId: f.link_id,
+          name: f.reviewer_name,
+          verdict: f.verdict,
+          body: f.body,
+          changed: f.changed,
+          createdAt: f.created_at.toISOString(),
+          reply: f.reply_body !== null && f.replied_by !== null && f.replied_at !== null ? { body: f.reply_body, by: f.replied_by, at: f.replied_at.toISOString() } : null,
+          pin: f.file_id
+            ? {
+                fileId: f.file_id,
+                mime: file?.mime ?? '',
+                filename: file?.filename ?? '',
+                x: f.pin_x,
+                y: f.pin_y,
+                timestampMs: f.pin_timestamp_ms,
+                current: currentMedia.has(f.file_id),
+              }
+            : null,
+          resolvedAt: f.resolved_at?.toISOString() ?? null,
+          resolvedBy: f.resolved_by,
+        };
+      }),
     };
   },
 });
@@ -529,5 +575,54 @@ export const reviewLinkLive = defineQuery({
   },
 });
 
-export const reviewLinkCommands = [reviewLinkCreate, reviewPlanCreate, reviewLinkRevoke, linksRevokeForMember, reviewReply];
+// Internal editors+ resolve or reopen client review feedback (#9796). Nothing is deleted and client fields never change.
+// A member limited to some channels (#1081) acts only on posts with a channel of theirs; viewers are refused (403).
+async function setReviewFeedbackResolved(ctx: CommandContext, feedbackId: string, resolved: boolean): Promise<{ feedbackId: string; postId: string; resolvedAt: string | null; resolvedBy: string | null }> {
+  const userId = requireUser(ctx);
+  const answer = await ctx.trx
+    .selectFrom('ludy_social.review_feedback')
+    .select(['id', 'post_id', 'link_id', 'resolved_at', 'resolved_by'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', feedbackId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!answer) throw new DomainError('REVIEW_FEEDBACK_NOT_FOUND', 404, 'Không tìm thấy ý kiến này của khách');
+  await refusePostOutside(ctx, answer.post_id);
+  let row = { resolved_at: answer.resolved_at, resolved_by: answer.resolved_by };
+  const changed = resolved !== (answer.resolved_at !== null);
+  if (changed) {
+    // The guard trigger verifies resolved_by = ctx_user_id() and stamps resolved_at with the database's clock.
+    row = await ctx.trx
+      .updateTable('ludy_social.review_feedback')
+      .set({ resolved_at: resolved ? ctx.now : null, resolved_by: resolved ? userId : null })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', answer.id)
+      .returning(['resolved_at', 'resolved_by'])
+      .executeTakeFirstOrThrow();
+  }
+  ctx.audit({ post_id: answer.post_id, link_id: answer.link_id, changed });
+  return { feedbackId: answer.id, postId: answer.post_id, resolvedAt: row.resolved_at?.toISOString() ?? null, resolvedBy: row.resolved_by };
+}
+
+export const reviewFeedbackResolve = defineCommand({
+  name: 'social.review.resolve',
+  input: z.strictObject({ feedbackId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  target: (input) => ({ type: 'social.review_feedback', id: input.feedbackId }),
+  handler: (ctx, input) => setReviewFeedbackResolved(ctx, input.feedbackId, true),
+});
+
+export const reviewFeedbackReopen = defineCommand({
+  name: 'social.review.reopen',
+  input: z.strictObject({ feedbackId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  target: (input) => ({ type: 'social.review_feedback', id: input.feedbackId }),
+  handler: (ctx, input) => setReviewFeedbackResolved(ctx, input.feedbackId, false),
+});
+
+export const reviewLinkCommands = [reviewLinkCreate, reviewPlanCreate, reviewLinkRevoke, linksRevokeForMember, reviewReply, reviewFeedbackResolve, reviewFeedbackReopen];
 export const reviewLinkQueries = [reviewLinkList, reviewPlanList, reviewLinkLive];
