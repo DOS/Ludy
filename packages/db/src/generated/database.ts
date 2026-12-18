@@ -9918,6 +9918,12 @@ export interface SocialReviewFeedbackTable {
   reply_body: ColumnType<string | null, NotGranted, string | null>;
   replied_by: ColumnType<string | null, NotGranted, string | null>;
   replied_at: ColumnType<Date | null, NotGranted, Date | string | null>;
+  file_id: ColumnType<string | null, NotGranted, NotGranted>;
+  pin_x: ColumnType<number | null, NotGranted, NotGranted>;
+  pin_y: ColumnType<number | null, NotGranted, NotGranted>;
+  pin_timestamp_ms: ColumnType<number | null, NotGranted, NotGranted>;
+  resolved_at: ColumnType<Date | null, NotGranted, Date | string | null>;
+  resolved_by: ColumnType<string | null, NotGranted, string | null>;
 }
 
 /** ludy_social.review_link_post */

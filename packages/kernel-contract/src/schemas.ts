@@ -2991,6 +2991,21 @@ export const zSocialPostDuplicateResult = z.object({
 // Client review links (#589): the team's view of a post's links and what clients said through them.
 // A plan link (#902) the post is in is listed too, with the posts it covers and its own cap of answers per post.
 export const zSocialReviewReply = z.object({ body: z.string(), by: zId, at: z.string() });
+export const zSocialReviewFeedbackPin = z.object({
+  fileId: zId,
+  mime: z.string(),
+  filename: z.string(),
+  x: z.number().nullable(),
+  y: z.number().nullable(),
+  timestampMs: z.number().int().nullable(),
+  current: z.boolean(),
+});
+export const zSocialReviewResolveResult = z.object({
+  feedbackId: zId,
+  postId: zId,
+  resolvedAt: z.string().nullable(),
+  resolvedBy: zId.nullable(),
+});
 export const zSocialReviewLinks = z.object({
   links: z.array(
     z.object({
@@ -3017,6 +3032,11 @@ export const zSocialReviewLinks = z.object({
       createdAt: z.string(),
       // The team's reply the client sees under their answer (#1301), or null; by is the member who wrote it last.
       reply: zSocialReviewReply.nullable(),
+      // Optional media pin dropped by the client on the public review link (#9796), or null.
+      pin: zSocialReviewFeedbackPin.nullable(),
+      // Resolution state written by authenticated org editors+ (#9796).
+      resolvedAt: z.string().nullable(),
+      resolvedBy: zId.nullable(),
     }),
   ),
 });

@@ -270,7 +270,7 @@ import { RateLimiter } from './rate-limit.ts';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { mountMcp, mountOauthProvider } from './mcp-endpoint.ts';
 import type { OauthServer } from './oauth-server.ts';
-import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
+import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
 import { minutesView, MINUTES_VIEWS_PER_MINUTE } from './minutes-link.ts';
 import {
   DOCUMENT_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
@@ -749,8 +749,8 @@ export interface HttpDeps {
   signupRefusalLimiter?: RefusalLimiter;
   // Per-user request limit on /api (issue #162). Default: built from API_RATE_LIMIT_PER_MINUTE; null turns it off.
   rateLimiter?: RateLimiter | null;
-  // Per-client budgets of the public review page (#589). Unset: REVIEW_VIEWS_PER_MINUTE and REVIEW_ANSWERS_PER_MINUTE.
-  reviewLimits?: { views: RateLimiter; answers: RateLimiter; files?: RateLimiter };
+  // Per-client budgets of the public review page (#589, #9796). Unset: REVIEW_VIEWS_PER_MINUTE, REVIEW_ANSWERS_PER_MINUTE, REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE.
+  reviewLimits?: { views: RateLimiter; answers: RateLimiter; answerTokens?: RateLimiter; files?: RateLimiter };
   // The public report page's budget per client (#643). Unset: REPORT_VIEWS_PER_MINUTE.
   reportLimit?: RateLimiter;
   // The public quote page's budget per client (#2694). Unset: QUOTE_VIEWS_PER_MINUTE.
@@ -5367,10 +5367,16 @@ export function createHttpApp(deps: HttpDeps) {
       c.header('retry-after', String(decision.retryAfterSeconds));
       return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
     };
+    const setReviewSecurityHeaders = (c: Context) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+    };
+    const reviewAnswerTokens = deps.reviewLimits?.answerTokens ?? new RateLimiter({ perMinute: REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE });
     app.post('/api/review/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      setReviewSecurityHeaders(c);
       const limited = reviewBudget(c, reviewLimits.views);
       if (limited) return limited;
-      c.header('cache-control', 'no-store');
       try {
         const view = await reviewView(runtime, await c.req.json().catch(() => null));
         return view ? c.json(view) : c.json({ code: 'REVIEW_LINK_INVALID', message: 'Liên kết duyệt không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
@@ -5637,9 +5643,9 @@ export function createHttpApp(deps: HttpDeps) {
     let reviewStreams = 0;
     const REVIEW_STREAMS_MAX = 4;
     app.post('/api/review/media', bodyLimit({ maxSize: 1024 }), async (c) => {
+      setReviewSecurityHeaders(c);
       const limited = reviewBudget(c, reviewLimits.views);
       if (limited) return limited;
-      c.header('cache-control', 'no-store');
       try {
         const media = await reviewMedia(runtime, await c.req.json().catch(() => null));
         return media ? c.json({ channels: media }) : c.json({ code: 'REVIEW_LINK_INVALID', message: 'Liên kết duyệt không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
@@ -5648,6 +5654,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
     app.post('/api/review/file', bodyLimit({ maxSize: 1024 }), async (c) => {
+      setReviewSecurityHeaders(c);
       const limited = reviewBudget(c, reviewFiles);
       if (limited) return limited;
       try {
@@ -5660,12 +5667,10 @@ export function createHttpApp(deps: HttpDeps) {
           reviewStreams -= 1;
         }
         if (!file) {
-          c.header('cache-control', 'no-store');
           return c.json({ code: 'REVIEW_LINK_INVALID', message: 'Liên kết duyệt không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
         }
         // A presigned GET of the exact version: the page fetches it itself, without this request's headers.
         if ('url' in file) {
-          c.header('cache-control', 'no-store');
           return c.json({ url: file.url });
         }
         return new Response(body(file.bytes), {
@@ -5676,6 +5681,7 @@ export function createHttpApp(deps: HttpDeps) {
             'x-content-type-options': 'nosniff',
             'cache-control': 'no-store',
             'referrer-policy': 'no-referrer',
+            'x-robots-tag': 'noindex, nofollow',
           },
         });
       } catch (error) {
@@ -5683,13 +5689,20 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
     app.post('/api/review/answer', bodyLimit({ maxSize: 8 * 1024 }), async (c) => {
+      setReviewSecurityHeaders(c);
       const limited = reviewBudget(c, reviewLimits.answers);
       if (limited) return limited;
-      c.header('cache-control', 'no-store');
       try {
-        const done = await reviewAnswer(runtime, await c.req.json().catch(() => null));
+        const done = await reviewAnswer(runtime, await c.req.json().catch(() => null), { tokenLimit: reviewAnswerTokens });
         return done ? c.json(done) : c.json({ code: 'REVIEW_LINK_INVALID', message: 'Liên kết duyệt không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
       } catch (error) {
+        if (error instanceof DomainError && error.code === 'RATE_LIMITED') {
+          const wait = (error.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+          if (typeof wait === 'number' && Number.isFinite(wait) && wait > 0) {
+            c.header('retry-after', String(Math.ceil(wait)));
+          }
+          return c.json({ code: 'RATE_LIMITED', message: error.message, retryAfterSeconds: typeof wait === 'number' ? Math.ceil(wait) : 60 }, 429);
+        }
         return problem(c, error);
       }
     });
@@ -9847,6 +9860,9 @@ export function createHttpApp(deps: HttpDeps) {
       const isPublicNotePage =
         c.req.path === NOTE_SHARE_PAGE_PREFIX ||
         c.req.path.startsWith(`${NOTE_SHARE_PAGE_PREFIX}/`);
+      const isPublicReviewPage =
+        c.req.path === '/-/review' ||
+        c.req.path.startsWith('/-/review/');
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
       let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage || isPublicNotePage ? signCsp : csp;
       if (roadmapRoute) {
@@ -9857,12 +9873,12 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicIntakePage || isPublicNotePage) {
+      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicReviewPage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
       }
-      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isInterviewBookingPage) {
+      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isInterviewBookingPage || isPublicReviewPage) {
         c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');
