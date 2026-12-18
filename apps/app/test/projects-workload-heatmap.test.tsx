@@ -661,9 +661,12 @@ describe('projects-workload heatmap pure helpers (#9778)', () => {
     });
   });
 
-  it('picks a safe non-holiday, non-leave weekday inside a dropped week', () => {
+  it('picks a safe non-holiday, non-leave weekday inside a dropped week and clamps to today when provided', () => {
     const week = { weekStart: '2026-04-27', weekEnd: '2026-05-03' };
     expect(pickDropTargetDueDate(week, ['2026-04-27', '2026-04-30'], ['2026-04-28'])).toBe('2026-04-29');
+    // Clamps to >= today (Wednesday 2026-04-29) so drops into the current week never create past/overdue due dates.
+    expect(pickDropTargetDueDate(week, ['2026-04-30'], [], '2026-04-29')).toBe('2026-04-29');
+    expect(pickDropTargetDueDate(week, ['2026-04-30'], ['2026-04-29'], '2026-04-29')).toBe('2026-05-01');
     // All Mon-Fri blocked by holidays except Fri -> picks Fri.
     expect(
       pickDropTargetDueDate(week, ['2026-04-27', '2026-04-28', '2026-04-29', '2026-04-30'], []),
@@ -749,11 +752,27 @@ describe('projects-workload heatmap pure helpers (#9778)', () => {
       cell: summary.members[1]!.weeks[1]!,
       week: week2,
       seats: summary.seats,
+      today: '2026-05-06',
     });
     expect(clean).toEqual({
       kind: 'direct_move',
       targetSeatId: SEAT_CLEAN,
-      targetDueDate: '2026-05-04',
+      targetDueDate: '2026-05-06',
+    });
+
+    // Reassigning a task already due Friday inside the target week preserves its Friday due date.
+    const preserveSameWeekDue = evaluateWorkloadDrop({
+      task: { ...task, assigneePositionId: SEAT_OVERLOADED, dueDate: '2026-05-08', due: '2026-05-08T10:00:00.000Z' },
+      member: summary.members[1]!,
+      cell: summary.members[1]!.weeks[1]!,
+      week: week2,
+      seats: summary.seats,
+      today: '2026-05-04',
+    });
+    expect(preserveSameWeekDue).toEqual({
+      kind: 'direct_move',
+      targetSeatId: SEAT_CLEAN,
+      targetDueDate: '2026-05-08',
     });
   });
 });

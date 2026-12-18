@@ -258,13 +258,15 @@ function utcDayOfWeek(dateStr: string): number {
 }
 
 /**
- * Picks the first safe non-holiday, non-leave weekday (Mon-Fri) inside `[week.weekStart, week.weekEnd]`.
+ * Picks the first safe non-holiday, non-leave weekday (Mon-Fri) inside `[week.weekStart, week.weekEnd]`,
+ * preferring dates on or after `minDate` (e.g. `today`) so drops into the current week never create overdue tasks.
  * Falls back to the first non-leave weekday, then `week.weekStart` when every weekday is blocked.
  */
 export function pickDropTargetDueDate(
   week: Pick<ProjectWorkloadWeekBucket, 'weekStart' | 'weekEnd'>,
   holidayDates: readonly string[],
   leaveDates: readonly string[],
+  minDate?: string | undefined,
 ): string {
   if (!isCalendarDate(week.weekStart) || !isCalendarDate(week.weekEnd)) {
     return week.weekStart;
@@ -282,13 +284,22 @@ export function pickDropTargetDueDate(
     }
   }
 
+  const floor = minDate && isCalendarDate(minDate) ? minDate : null;
+  const upcomingWeekdays = floor ? weekdays.filter((day) => day >= floor) : weekdays;
+
+  const cleanUpcoming = upcomingWeekdays.find((day) => !holidaySet.has(day) && !leaveSet.has(day));
+  if (cleanUpcoming) return cleanUpcoming;
+
+  const nonLeaveUpcoming = upcomingWeekdays.find((day) => !leaveSet.has(day));
+  if (nonLeaveUpcoming) return nonLeaveUpcoming;
+
   const cleanWeekday = weekdays.find((day) => !holidaySet.has(day) && !leaveSet.has(day));
   if (cleanWeekday) return cleanWeekday;
 
   const nonLeaveWeekday = weekdays.find((day) => !leaveSet.has(day));
   if (nonLeaveWeekday) return nonLeaveWeekday;
 
-  return weekdays[0] ?? week.weekStart;
+  return upcomingWeekdays[0] ?? weekdays[0] ?? week.weekStart;
 }
 
 export type WorkloadDropConfirmReason =
@@ -312,9 +323,14 @@ export function evaluateWorkloadDrop(input: {
   cell: ProjectWorkloadCell;
   week: Pick<ProjectWorkloadWeekBucket, 'weekStart' | 'weekEnd'>;
   seats: readonly ProjectSeat[];
+  today?: string | undefined;
 }): WorkloadDropDecision {
-  const { task, member, cell, week, seats } = input;
-  const targetDueDate = pickDropTargetDueDate(week, cell.holidayDates, cell.leaveDates);
+  const { task, member, cell, week, seats, today } = input;
+  const dueAlreadyInWeek =
+    task.dueDate !== null && task.dueDate >= week.weekStart && task.dueDate <= week.weekEnd;
+  const targetDueDate = dueAlreadyInWeek
+    ? task.dueDate!
+    : pickDropTargetDueDate(week, cell.holidayDates, cell.leaveDates, today);
   const activeSeatIds = member.positionIds.filter((pid) => {
     const seat = seats.find((item) => item.id === pid);
     return !seat || seat.status !== 'archived';
@@ -327,10 +343,8 @@ export function evaluateWorkloadDrop(input: {
   const alreadyOnMemberSeat =
     task.assigneePositionId !== null && activeSeatIds.includes(task.assigneePositionId);
   const preferredSeatId = alreadyOnMemberSeat ? task.assigneePositionId! : activeSeatIds[0]!;
-  const dueAlreadyInWeek =
-    task.dueDate !== null && task.dueDate >= week.weekStart && task.dueDate <= week.weekEnd;
   if (alreadyOnMemberSeat && dueAlreadyInWeek) {
-    return { kind: 'noop', targetSeatId: preferredSeatId, targetDueDate: task.dueDate ?? targetDueDate };
+    return { kind: 'noop', targetSeatId: preferredSeatId, targetDueDate };
   }
 
   if (activeSeatIds.length > 1) {

@@ -28112,7 +28112,7 @@ export const vi = {
       dropConfirmLeaveConflict: '{name} có ngày nghỉ phép trong tuần đích. Hãy kiểm tra lại hạn hoàn thành trước khi xác nhận.',
       dropConfirmHolidayConflict: 'Tuần đích có ngày nghỉ lễ. Hãy kiểm tra lại hạn hoàn thành trước khi xác nhận.',
       dropConfirmOverloaded: '{name} đang quá tải hoặc sẽ vượt định mức tuần đích. Hãy xác nhận nếu bạn vẫn muốn điều phối.',
-      dropConfirmUnavailable: '{name} không có giờ làm khả dụng trong tuần đích. Hãy chọn tuần hoặc người phụ trách khác.',
+      dropConfirmUnavailable: '{name} không có giờ làm khả dụng trong tuần đích. Hãy đổi tuần hoặc người phụ trách, hoặc xác nhận nếu vẫn muốn giao.',
       dropCellHint: 'Thả để chuyển vào tuần này',
     },
     weeklyStatus: {

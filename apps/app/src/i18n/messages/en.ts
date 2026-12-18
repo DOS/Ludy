@@ -28089,7 +28089,7 @@ export const en = {
       dropConfirmLeaveConflict: '{name} has approved leave in the target week. Review the due date before confirming.',
       dropConfirmHolidayConflict: 'The target week includes a public holiday. Review the due date before confirming.',
       dropConfirmOverloaded: '{name} is already overloaded or would exceed capacity in the target week. Confirm to proceed.',
-      dropConfirmUnavailable: '{name} has no available capacity in the target week. Pick another week or assignee.',
+      dropConfirmUnavailable: '{name} has no available capacity in the target week. Pick another week or assignee, or confirm if you still want to proceed.',
       dropCellHint: 'Drop to move into this week',
     },
     weeklyStatus: {

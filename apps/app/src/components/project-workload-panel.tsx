@@ -268,13 +268,12 @@ export function RebalanceTaskDialog({
     orpc.projects.rebalanceTask.mutationOptions({
       onSuccess: async () => {
         const guard = submitGuardRef.current;
-        if (
-          guard &&
-          (!isSameOrgContext(guard.originOrg) || getCacheEpoch(queryClient) !== guard.originEpoch)
-        ) {
-          return;
+        const stale =
+          guard !== null &&
+          (!isSameOrgContext(guard.originOrg) || getCacheEpoch(queryClient) !== guard.originEpoch);
+        if (!stale) {
+          await refreshProjectQueries();
         }
-        await refreshProjectQueries();
         if (mountedRef.current) onClose();
       },
     }),
@@ -1038,6 +1037,7 @@ export function ProjectWorkloadView({
       cell,
       week,
       seats: summary.seats,
+      today: summary.today,
     });
     const targetName = memberLabel(member);
 
