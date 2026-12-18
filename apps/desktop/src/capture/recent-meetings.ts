@@ -192,10 +192,17 @@ export function createRecentMeetingsStore(options: {
       pruneAll(nowMs);
       return;
     }
-    loadedFromDisk = true;
     const hadInMemoryEntries = memory.size > 0;
+    let blob: Uint8Array | null;
     try {
-      const blob = await io.read(file);
+      blob = await io.read(file);
+    } catch {
+      // Transient read error: do not latch loadedFromDisk or overwrite disk with partial in-memory entries.
+      pruneAll(nowMs);
+      return;
+    }
+    loadedFromDisk = true;
+    try {
       if (blob !== null && blob.byteLength > 0) {
         const parsed = JSON.parse(box.decrypt(blob)) as unknown;
         if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -213,7 +220,7 @@ export function createRecentMeetingsStore(options: {
       }
       pruneAll(nowMs);
     } catch {
-      // Corrupt, rotated-key, or unreadable history file: preserve any in-memory entries without crashing.
+      // Corrupt or rotated-key history file: preserve any in-memory entries without crashing.
       pruneAll(nowMs);
     }
     if (hadInMemoryEntries && memory.size > 0) {
