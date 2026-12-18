@@ -481,7 +481,11 @@ suite('Projects Wave 29C Slice 3: Today Workload/Leave Alerts & @Vy Rebalancer I
 
     // After applying the rebalance batch, admin's workload alerts clear completely!
     const adminTodayAfter = zTodayItems.parse(await query<TodayItem[]>(admin, 'projects.today', { now: WEEK_NOW_ISO }));
-    expect(adminTodayAfter.filter((i) => i.id.startsWith('workload-'))).toEqual([]);
+    expect(
+      adminTodayAfter
+        .filter((i) => i.id.startsWith('workload-'))
+        .map((i) => ({ severity: i.severity, title: i.title })),
+    ).toEqual([]);
 
     // Re-submitting with stale revisions fails atomically with 409 TASK_STALE_REVISION.
     await expect(

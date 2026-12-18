@@ -293,8 +293,7 @@ export async function fetchHrWorkloadAvailability(
   if (ctx.appEnabled && !(await ctx.appEnabled('hr'))) return null;
   try {
     const res = await ctx.query<HrWorkloadAvailabilityResult>('hr.workload.availability', { startOn, endOn });
-    if (res.status !== 'ok') return null;
-    return res.value;
+    return res;
   } catch (error) {
     if (
       error instanceof DomainError &&
