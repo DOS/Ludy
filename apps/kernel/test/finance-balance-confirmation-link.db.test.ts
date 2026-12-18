@@ -393,6 +393,8 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
       },
     );
     expect(seenPrompt).not.toContain('0109998887');
+    expect(seenPrompt).not.toContain('Cong ty A');
+    expect(seenPrompt).not.toContain('Cong ty Doi Tac dispute');
     expect(aiText).toContain('Kế toán kiểm tra');
   });
 

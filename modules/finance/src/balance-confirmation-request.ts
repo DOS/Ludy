@@ -262,8 +262,11 @@ export async function summarizeBalanceDisputeWithAi(
   complete?: (prompt: string) => Promise<string | null>,
 ): Promise<string | null> {
   if (!complete) return null;
-  const shield = createPiiShield();
-  const maskedPrompt = shield.mask(
+  const shield = createPiiShield({
+    parties: [input.entityName, input.partyName],
+    taxCodes: [input.entityTaxCode, input.partyTaxCode],
+  });
+  const maskedPrompt = shield.maskText(
     [
       `Loại công nợ: TK ${input.direction}`,
       `Đơn vị: ${input.entityName}${input.entityTaxCode ? ` (MST: ${input.entityTaxCode})` : ''}`,
@@ -282,7 +285,7 @@ export async function summarizeBalanceDisputeWithAi(
   try {
     const raw = await complete(maskedPrompt);
     if (!raw || !raw.trim()) return null;
-    return shield.restore(raw.trim()).slice(0, 2000);
+    return shield.unmaskText(raw.trim()).slice(0, 2000);
   } catch {
     return null;
   }
@@ -515,12 +518,12 @@ export const balanceConfirmationMarkSent = defineCommand({
     const updated = await ctx.trx
       .updateTable('ludy_finance.balance_confirmation_request')
       .set({
-        status: 'sent',
+        status: sql<'draft' | 'sent' | 'viewed' | 'confirmed' | 'disputed' | 'cancelled'>`CASE WHEN status = 'draft' THEN 'sent' ELSE status END`,
         updated_at: now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
-      .where('status', 'in', ['draft', 'sent'])
+      .where('status', 'in', ['draft', 'sent', 'viewed'])
       .returning(['id', 'legal_entity_id'])
       .executeTakeFirst();
 
@@ -719,7 +722,10 @@ export const balanceConfirmationTriageDispute = defineCommand({
       delta,
       matches,
     });
-    const aiSummary = input.aiSummary && input.aiSummary.trim().length > 0 ? input.aiSummary.trim().slice(0, 2000) : null;
+    const aiSummary =
+      ctx.actor.type === 'system' && input.aiSummary && input.aiSummary.trim().length > 0
+        ? input.aiSummary.trim().slice(0, 2000)
+        : null;
     const result: BalanceConfirmationTriageResult = {
       bookClosingBalance: bookClosing,
       claimedAmount: claimed,
