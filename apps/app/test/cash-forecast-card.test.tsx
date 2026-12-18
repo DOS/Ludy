@@ -231,4 +231,27 @@ describe('CashForecastView', () => {
     expect(hiddenHtml).toContain('data-testid="cash-forecast-tax-hidden"');
     expect(hiddenHtml).not.toContain('data-testid="cash-forecast-tax-estimate-badge"');
   });
+
+  it('renders fct_payable estimates cleanly alongside vat_payable and cit_provisional in VI and EN (#9887)', () => {
+    const withFct: CashForecast = {
+      ...FORECAST,
+      taxEstimates: [
+        { kind: 'vat_payable', obligation: 'vat_return', period: '2026-11', dueDate: '2026-12-21', amount: '12000000', source: 'derived_tax' },
+        { kind: 'fct_payable', obligation: 'fct_withholding', period: '2026-12', dueDate: '2026-12-22', amount: '3500000', source: 'derived_tax' },
+        { kind: 'cit_provisional', obligation: 'cit_provisional', period: '2026-Q3', dueDate: '2026-12-28', amount: '8000000', source: 'derived_tax' },
+      ],
+      includeTaxEstimates: true,
+    };
+    const htmlVi = card(withFct, null, 'vi');
+    expect(htmlVi).toContain('Thuế GTGT phải nộp kỳ 2026-11');
+    expect(htmlVi).toContain('Thuế nhà thầu (FCT) kỳ 2026-12');
+    expect(htmlVi).toContain('Thuế TNDN tạm nộp kỳ 2026-Q3');
+    expect(htmlVi).toContain('3.500.000');
+
+    const htmlEn = card(withFct, null, 'en');
+    expect(htmlEn).toContain('VAT payable for 2026-11');
+    expect(htmlEn).toContain('Foreign Contractor Tax (FCT) for 2026-12');
+    expect(htmlEn).toContain('Provisional CIT for 2026-Q3');
+    expect(htmlEn).toContain('3,500,000');
+  });
 });
