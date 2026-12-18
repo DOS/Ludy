@@ -477,6 +477,8 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
       openTrackingEnabled: false,
       openCount: 0,
       links: [],
+      replyCount: 0,
+      replies: [],
     });
   });
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageProposalKind, vietnamToday, type CashVoucherProposal, type InboxJournalVoucherProposal } from '@ludy/kernel-contract';
+import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageCardKind, vietnamToday, type CashVoucherProposal, type InboxJournalVoucherProposal } from '@ludy/kernel-contract';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -822,7 +822,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   // What an AI coworker asks to do in an Engage line (E4 #3863): approved as shown, on its own card, like an ads change.
   const engage = item?.engage ?? null;
   // A member or a viewer who opens one gets no `engage` view from the kernel (only owners and admins read the proposed text); they see a plain card, not the invoice layout.
-  const engageHidden = item !== undefined && engage === null && isEngageProposalKind(item.kind);
+  const engageHidden = item !== undefined && engage === null && isEngageCardKind(item.kind);
   const plain = reversal !== null || voucher !== null || journalVoucher !== null || ads || issue || engage !== null || engageHidden;
   const failed = payload?.checks.filter((c) => c.status === 'fail').length ?? 0;
   const blocked = payload?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_IDS.includes(c.id)) ?? false;

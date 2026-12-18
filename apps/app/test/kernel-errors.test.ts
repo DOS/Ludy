@@ -207,6 +207,9 @@ const NOT_SHOWN: Record<string, string> = {
   BUNDLE_STAGE_CONFLICT: 'crm dy bundle stage',
   CONVERSATION_REQUIRED: 'crm dy bundle stage',
   PARTY_MISMATCH: 'crm dy bundle stage',
+  // System/worker-only staging refusals for campaign reply suppression proposals (#9834): never raised by SPA screens.
+  ALREADY_SUPPRESSED: 'email campaign reply suppression stage',
+  PROPOSAL_ALREADY_EXISTS: 'email campaign reply suppression stage',
 };
 
 function sources(dir: string): string[] {
