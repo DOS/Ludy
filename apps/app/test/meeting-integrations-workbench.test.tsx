@@ -62,7 +62,7 @@ const rpcState = vi.hoisted(() => ({
   botStop: vi.fn<(input: { meetingId: string }) => Promise<{ stopped: boolean; chunksDiscarded: number; liveLinesDeleted: number }>>(),
   claimImportedMedia: vi.fn<(meetingId: string, recordingId: string) => Promise<{ fileId: string }>>(),
   claimImportedTranscript: vi.fn<(meetingId: string, recordingId: string) => Promise<{ fileId: string }>>(),
-  toastCalls: [] as Array<{ message: string; variant?: string }>,
+  toastCalls: [] as Array<{ message: string; variant?: string | undefined }>,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
