@@ -35,7 +35,7 @@ export function DocumentRequestDrawer({
   legalEntityId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  initialCreatedLink?: CreatedUploadLink | null;
+  initialCreatedLink?: CreatedUploadLink | null | undefined;
 }) {
   const t = useTranslations('bank');
   const tCommon = useTranslations('common');
@@ -52,15 +52,6 @@ export function DocumentRequestDrawer({
   const [copiedLink, setCopiedLink] = useState(false);
 
   const shouldGenerateLink = channel === 'link' || includeUploadLink;
-
-  const handleOpenChange = (next: boolean) => {
-    if (!next) {
-      setCreatedLink(null);
-      setCopiedLink(false);
-      setCopiedZalo(false);
-    }
-    onOpenChange(next);
-  };
 
   const { mutate: createRequest, isPending } = useMutation({
     mutationFn: async (): Promise<DocumentRequestCreateResult> => {
@@ -84,13 +75,26 @@ export function DocumentRequestDrawer({
           expiresAt: result.linkExpiresAt ?? null,
         });
       } else {
-        handleOpenChange(false);
+        setCreatedLink(null);
+        setCopiedLink(false);
+        setCopiedZalo(false);
+        onOpenChange(false);
       }
     },
     onError: (err) => {
       toast(`${t('document_request_failed')}: ${errorMessage(err)}`, 'error');
     },
   });
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next && isPending) return;
+    if (!next) {
+      setCreatedLink(null);
+      setCopiedLink(false);
+      setCopiedZalo(false);
+    }
+    onOpenChange(next);
+  };
 
   const formatMessage = (maxLines?: number, uploadUrl?: string) => {
     const shown = maxLines !== undefined ? bankLines.slice(0, maxLines) : bankLines;
@@ -254,7 +258,7 @@ export function DocumentRequestDrawer({
             )}
 
             <div className="mt-4 flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)} className="min-h-11">{t('cancel')}</Button>
+              <Button type="button" variant="outline" disabled={isPending} onClick={() => handleOpenChange(false)} className="min-h-11">{t('cancel')}</Button>
               <Button type="button" onClick={() => createRequest()} disabled={!recipientName.trim() || isPending} className="min-h-11">
                 {isPending ? t('sending') : shouldGenerateLink ? t('create_request_and_link') : t('send_request')}
               </Button>

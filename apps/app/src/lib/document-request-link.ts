@@ -11,7 +11,7 @@ import {
 import { apiUrl } from './api-base.ts';
 import { apiErrorFromResponse } from './errors.ts';
 
-export { addNoindexMeta, copyText, type CopyEnv, type RobotsDocument } from './minutes-link.ts';
+export { addNoindexMeta, copyText } from './minutes-link.ts';
 export { subscribeToHash } from './quote-hash.ts';
 
 export const DOCUMENT_REQUEST_UPLOAD_PATH = '/-/doc-upload';

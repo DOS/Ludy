@@ -67,9 +67,9 @@ export function DocumentRequestUploadView({
   onUploadFile,
 }: {
   state: DocumentRequestUploadViewState;
-  uploadingTarget?: string | null;
-  uploadError?: string | null;
-  uploadSuccess?: string | null;
+  uploadingTarget?: string | null | undefined;
+  uploadError?: string | null | undefined;
+  uploadSuccess?: string | null | undefined;
   onRetry?: (() => void) | undefined;
   onUploadFile?: ((file: File, itemId?: string) => void) | undefined;
 }) {
