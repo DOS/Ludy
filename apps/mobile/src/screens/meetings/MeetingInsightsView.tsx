@@ -56,7 +56,6 @@ import {
   filterWeeklyTrackerTerms,
   formatIsoDayForLocale,
   formatLoadDuration,
-  formatLoadSeriesSignalText,
   formatWeeklyLoadSummaryPlainText,
   formatWeeklyTrackerReportPlainText,
   LOAD_SERIES_MIN_MEETINGS,
@@ -187,7 +186,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const mountedRef = useRef(true);
   const scopeRef = useRef(currentScope);
-  const actionSeqRef = useRef(0);
+  const termActionSeqRef = useRef(0);
+  const alertActionSeqRef = useRef(0);
+  const trackerShareSeqRef = useRef(0);
+  const loadShareSeqRef = useRef(0);
   const revokedErrRef = useRef<Error | null>(null);
 
   useEffect(() => {
@@ -199,7 +201,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
 
   useEffect(() => {
     scopeRef.current = currentScope;
-    actionSeqRef.current += 1;
+    termActionSeqRef.current += 1;
+    alertActionSeqRef.current += 1;
+    trackerShareSeqRef.current += 1;
+    loadShareSeqRef.current += 1;
     revokedErrRef.current = null;
     setTrackerWeeksBack(0);
     setTermFilter('');
@@ -228,7 +233,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         cur.orgSlug === orgSlug &&
         (bound === null || bound === userId);
       if (!stillValid && mountedRef.current) {
-        actionSeqRef.current += 1;
+        termActionSeqRef.current += 1;
+        alertActionSeqRef.current += 1;
+        trackerShareSeqRef.current += 1;
+        loadShareSeqRef.current += 1;
         setAddingTerm(false);
         setRemovingTermId(null);
         setSavingAlert(false);
@@ -427,13 +435,12 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
 
   // Revoke Meetings caches immediately on tenant/module revocation across member-level reads.
   useEffect(() => {
-    const memberErr = trackerWeekQuery.error ?? trackerListQuery.error ?? trackerAlertQuery.error;
-    const loadModuleDisabled =
-      loadWeekQuery.error?.reason === 'module-disabled' ? loadWeekQuery.error : null;
     const revokingErr =
-      memberErr && (memberErr.reason === 'module-disabled' || memberErr.reason === 'auth')
-        ? memberErr
-        : loadModuleDisabled;
+      [trackerWeekQuery.error, trackerListQuery.error, trackerAlertQuery.error].find(
+        (err): err is QueryReasonError =>
+          Boolean(err && (err.reason === 'module-disabled' || err.reason === 'auth')),
+      ) ??
+      (loadWeekQuery.error?.reason === 'module-disabled' ? loadWeekQuery.error : null);
 
     if (revokingErr && (revokingErr.reason === 'module-disabled' || revokingErr.reason === 'auth')) {
       if (revokedErrRef.current !== revokingErr) {
@@ -519,8 +526,14 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     }
   }
 
+  function triggerScopeRevocation(reason: 'module-disabled' | 'auth') {
+    void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+    clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+    onScopeRevoked?.(reason);
+  }
+
   async function handleAddTerm() {
-    if (!canManageTrackers || effectiveOffline || addingTerm) return;
+    if (!canManageTrackers || effectiveOffline || addingTerm || removingTermId !== null) return;
     setTermFeedback(null);
     const validation = validateTrackerTermInput(newTerm, trackedTerms);
     if (!validation.ok) {
@@ -528,7 +541,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       return;
     }
 
-    const seq = ++actionSeqRef.current;
+    const seq = ++termActionSeqRef.current;
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
     setAddingTerm(true);
@@ -541,10 +554,13 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         },
         { term: validation.term, role },
       );
-      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || actionSeqRef.current !== seq) {
+      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || termActionSeqRef.current !== seq) {
         return;
       }
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled') {
+          triggerScopeRevocation('module-disabled');
+        }
         setTermFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
         return;
       }
@@ -556,18 +572,19 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug] }),
       ]);
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+      if (mountedRef.current && scopeRef.current === activeScope && termActionSeqRef.current === seq) {
         setAddingTerm(false);
       }
     }
   }
 
   async function handleRemoveTerm(termId: string, termLabel: string) {
-    if (!canManageTrackers || effectiveOffline || removingTermId !== null) return;
+    if (!canManageTrackers || effectiveOffline || removingTermId !== null || addingTerm) return;
     setTermFeedback(null);
-    const seq = ++actionSeqRef.current;
+    const seq = ++termActionSeqRef.current;
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
     setRemovingTermId(termId);
@@ -580,13 +597,19 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         },
         { termId, role },
       );
-      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || actionSeqRef.current !== seq) {
+      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || termActionSeqRef.current !== seq) {
         return;
       }
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled') {
+          triggerScopeRevocation('module-disabled');
+        }
         setTermFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
         if (outcome.reason === 'tracker-term-not-found') {
-          await qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] });
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] }),
+            qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug] }),
+          ]);
         }
         return;
       }
@@ -597,9 +620,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug] }),
       ]);
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+      if (mountedRef.current && scopeRef.current === activeScope && termActionSeqRef.current === seq) {
         setRemovingTermId(null);
       }
     }
@@ -609,7 +633,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     if (!canViewInsights || effectiveOffline || savingAlert || !trackerAlertQuery.data) return;
     const nextOn = !trackerAlertQuery.data.on;
     setAlertFeedback(null);
-    const seq = ++actionSeqRef.current;
+    const seq = ++alertActionSeqRef.current;
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
     setSavingAlert(true);
@@ -622,14 +646,18 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         },
         { on: nextOn, language: locale, role },
       );
-      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || actionSeqRef.current !== seq) {
+      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || alertActionSeqRef.current !== seq) {
         return;
       }
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          triggerScopeRevocation(outcome.reason);
+        }
         setAlertFeedback({
           tone: 'danger',
           text:
             outcome.reason === 'offline' ||
+            outcome.reason === 'module-disabled' ||
             outcome.reason === 'auth' ||
             outcome.reason === 'kernel-step-up' ||
             outcome.reason === 'rate-limited'
@@ -646,7 +674,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
           : t('meetings.insights.alert.savedOff'),
       });
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+      if (mountedRef.current && scopeRef.current === activeScope && alertActionSeqRef.current === seq) {
         setSavingAlert(false);
       }
     }
@@ -661,7 +689,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     });
     if (plainText === '') return;
 
-    const seq = ++actionSeqRef.current;
+    const seq = ++trackerShareSeqRef.current;
     const activeScope = scopeRef.current;
     setTrackerShareBusy(true);
     setTrackerShareFeedback(null);
@@ -671,7 +699,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         mode === 'copy'
           ? await copyOrShareQuoteText(plainText, activeSharePort, title)
           : await activeSharePort.shareText({ message: plainText, title });
-      if (!mountedRef.current || scopeRef.current !== activeScope || actionSeqRef.current !== seq) {
+      if (!mountedRef.current || scopeRef.current !== activeScope || trackerShareSeqRef.current !== seq) {
         return;
       }
       if (result === 'copied') {
@@ -691,7 +719,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         });
       }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+      if (mountedRef.current && scopeRef.current === activeScope && trackerShareSeqRef.current === seq) {
         setTrackerShareBusy(false);
       }
     }
@@ -706,7 +734,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     });
     if (plainText === '') return;
 
-    const seq = ++actionSeqRef.current;
+    const seq = ++loadShareSeqRef.current;
     const activeScope = scopeRef.current;
     setLoadShareBusy(true);
     setLoadShareFeedback(null);
@@ -716,7 +744,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         mode === 'copy'
           ? await copyOrShareQuoteText(plainText, activeSharePort, title)
           : await activeSharePort.shareText({ message: plainText, title });
-      if (!mountedRef.current || scopeRef.current !== activeScope || actionSeqRef.current !== seq) {
+      if (!mountedRef.current || scopeRef.current !== activeScope || loadShareSeqRef.current !== seq) {
         return;
       }
       if (result === 'copied') {
@@ -736,7 +764,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         });
       }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && actionSeqRef.current === seq) {
+      if (mountedRef.current && scopeRef.current === activeScope && loadShareSeqRef.current === seq) {
         setLoadShareBusy(false);
       }
     }
@@ -1334,14 +1362,31 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
                                 tone="info"
                               />
                             </Pressable>
-                            {s.signals.map((sig) => (
-                              <Text
-                                key={`${s.seriesId}-${sig}`}
-                                style={[styles.meta, { color: palette.muted }]}
-                              >
-                                {`- ${formatLoadSeriesSignalText(s, sig, locale)}`}
-                              </Text>
-                            ))}
+                            {s.signals.map((sig) => {
+                              const signalText =
+                                sig === 'few_people'
+                                  ? t('meetings.insights.load.signals.few_people', {
+                                      solo: String(s.soloMeetings),
+                                      meetings: String(s.meetings),
+                                    })
+                                  : sig === 'no_minutes'
+                                    ? t('meetings.insights.load.signals.no_minutes', {
+                                        withMinutes: String(s.withMinutes),
+                                        meetings: String(s.meetings),
+                                      })
+                                    : t('meetings.insights.load.signals.items_piling', {
+                                        latest: String(s.openItems[0] ?? 0),
+                                        previous: String(s.openItems[1] ?? 0),
+                                      });
+                              return (
+                                <Text
+                                  key={`${s.seriesId}-${sig}`}
+                                  style={[styles.meta, { color: palette.muted }]}
+                                >
+                                  {`- ${signalText}`}
+                                </Text>
+                              );
+                            })}
                           </View>
                         ))}
                       </View>

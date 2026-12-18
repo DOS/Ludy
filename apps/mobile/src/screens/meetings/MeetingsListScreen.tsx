@@ -786,7 +786,11 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setCopyingQuoteSegmentId(hit.segmentId);
     setSearchQuoteFeedback(null);
     try {
-      const outcome = await copyOrShareQuoteText(quoteText, sharePort, hit.meetingTitle);
+      const outcome = await copyOrShareQuoteText(
+        quoteText,
+        sharePort,
+        t('meetings.search.copyQuote'),
+      );
       if (!mountedRef.current || scopeRef.current !== activeScope || quoteShareSeqRef.current !== seq) {
         return;
       }

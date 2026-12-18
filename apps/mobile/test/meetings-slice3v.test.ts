@@ -156,10 +156,10 @@ describe('Slice 3v: Cross-Meeting Search Triage helpers (#9764)', () => {
     );
 
     const dirty = formatSearchHitQuotePlainText({
-      meetingTitle: `Họp — ${MEETING_1}`,
+      meetingTitle: `Họp \u2014 ${MEETING_1}`,
       startSeconds: 12,
       speakerLabel: `  ${USER_1}  `,
-      text: `Nội dung — kiểm tra ${SEG_1}`,
+      text: `Nội dung \u2014 kiểm tra ${SEG_1}`,
     });
     expect(dirty).not.toMatch(UUID_RE);
     expect(dirty).not.toContain('\u2014');
@@ -224,7 +224,7 @@ describe('Slice 3v: Weekly Keyword Trackers & Term Validation (#9764)', () => {
           term: 'Giá hợp đồng',
           count: 7,
           meetings: [
-            { meetingId: MEETING_1, title: `Họp chốt giá — ${MEETING_1}`, count: 5 },
+            { meetingId: MEETING_1, title: `Họp chốt giá \u2014 ${MEETING_1}`, count: 5 },
             { meetingId: MEETING_2, title: 'Rà soát báo giá', count: 2 },
           ],
           moreMeetings: 2,
@@ -319,7 +319,7 @@ describe('Slice 3v: Weekly Meeting Load sorting, member resolution, trim signals
         {
           seriesId: SERIES_1,
           latestMeetingId: MEETING_1,
-          title: `Giao ban tuần — ${SERIES_1}`,
+          title: `Giao ban tuần \u2014 ${SERIES_1}`,
           meetings: 4,
           averageMinutes: 45,
           soloMeetings: 2,
