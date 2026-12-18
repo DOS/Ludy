@@ -17,15 +17,6 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import {
-  Sheet,
-  SheetBody,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from '@ludy/ui/components/sheet';
-import {
   Table,
   TableBody,
   TableCell,
@@ -47,6 +38,10 @@ import { taskTitleHidden, taskTitleText } from '../../lib/task-title.ts';
 
 export const WORKLOAD_DRAG_MIME = 'application/x-ludy-workload-task';
 
+// Opaque neutral badge surface over tinted heatmap/summary containers so every badge exceeds 4.5:1 WCAG 2.2 AA
+// contrast in both light and dark modes (overriding Badge's dark translucent surface).
+const HEATMAP_BADGE_SURFACE = 'bg-card dark:bg-card';
+
 export function WorkloadTaskPill({
   task,
   onSelect,
@@ -57,10 +52,10 @@ export function WorkloadTaskPill({
 }: {
   task: ProjectWorkloadTaskItem;
   onSelect: (task: ProjectWorkloadTaskItem) => void;
-  compact?: boolean;
-  canDrag?: boolean;
-  onDragStartTask?: (task: ProjectWorkloadTaskItem) => void;
-  onDragEndTask?: () => void;
+  compact?: boolean | undefined;
+  canDrag?: boolean | undefined;
+  onDragStartTask?: ((task: ProjectWorkloadTaskItem) => void) | undefined;
+  onDragEndTask?: (() => void) | undefined;
 }) {
   const t = useTranslations('projects');
   const title = taskTitleText(task);
@@ -72,9 +67,11 @@ export function WorkloadTaskPill({
       e.preventDefault();
       return;
     }
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData(WORKLOAD_DRAG_MIME, task.id);
-    e.dataTransfer.setData('text/plain', task.id);
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData(WORKLOAD_DRAG_MIME, task.id);
+      e.dataTransfer.setData('text/plain', task.id);
+    }
     onDragStartTask?.(task);
   };
 
@@ -167,8 +164,8 @@ export interface WorkloadCellDrillDownDrawerProps {
   canWriteTasks: boolean;
   onClose: () => void;
   onSelectTask: (task: ProjectWorkloadTaskItem) => void;
-  onDragStartTask?: (task: ProjectWorkloadTaskItem) => void;
-  onDragEndTask?: () => void;
+  onDragStartTask?: ((task: ProjectWorkloadTaskItem) => void) | undefined;
+  onDragEndTask?: (() => void) | undefined;
 }
 
 function WorkloadCellDrillDownDrawerContent({
@@ -187,8 +184,8 @@ function WorkloadCellDrillDownDrawerContent({
   canWriteTasks: boolean;
   onClose: () => void;
   onSelectTask: (task: ProjectWorkloadTaskItem) => void;
-  onDragStartTask?: (task: ProjectWorkloadTaskItem) => void;
-  onDragEndTask?: () => void;
+  onDragStartTask?: ((task: ProjectWorkloadTaskItem) => void) | undefined;
+  onDragEndTask?: (() => void) | undefined;
 }) {
   const t = useTranslations('projects');
   const tc = useTranslations('common');
@@ -197,169 +194,185 @@ function WorkloadCellDrillDownDrawerContent({
   const barPct = workloadUsagePct(cell.estimatedMinutes, cell.effectiveWeeklyMinutes);
   const breakdownTotalMinutes = cell.projectBreakdown.reduce((acc, item) => acc + item.estimatedMinutes, 0);
   const breakdownDenominator = Math.max(breakdownTotalMinutes, cell.effectiveWeeklyMinutes, 1);
+  const drawerTitle = t('workload.drillDownTitle', { name });
 
   return (
-    <Sheet open onOpenChange={(next) => !next && onClose()}>
-      <SheetContent closeLabel={tc('close')} data-testid="workload-heatmap-drilldown-drawer">
-        <SheetHeader>
-          <SheetTitle>{t('workload.drillDownTitle', { name })}</SheetTitle>
-          <SheetDescription>
+    <Card
+      padding="md"
+      role="region"
+      aria-label={drawerTitle}
+      className="space-y-4 border-primary/40"
+      data-testid="workload-heatmap-drilldown-drawer"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
+        <div className="min-w-0 space-y-0.5">
+          <h3 className="text-base font-semibold text-foreground">{drawerTitle}</h3>
+          <p className="text-xs text-muted-foreground tabular-nums">
             {t('workload.drillDownSubtitle', {
               week: String(week.isoWeek),
               start: formatShortDayMonth(week.weekStart),
               end: formatShortDayMonth(week.weekEnd),
             })}
-          </SheetDescription>
-        </SheetHeader>
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 shrink-0"
+          aria-label={tc('close')}
+          onClick={onClose}
+          data-testid="workload-drilldown-close"
+        >
+          <ProjectIcon name="remove" />
+          {tc('close')}
+        </Button>
+      </div>
 
-        <SheetBody className="space-y-4 overflow-y-auto p-4">
+      <div
+        className={cn('space-y-2.5 rounded-lg border p-3', tone.surfaceClass, tone.borderClass)}
+        data-testid="workload-drilldown-capacity-summary"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-sm font-semibold text-foreground">{t('workload.drillDownCapacityTitle')}</h4>
+          <Badge variant={tone.badgeVariant} className={cn(HEATMAP_BADGE_SURFACE, 'tabular-nums')}>
+            {t(`workload.heatBand.${cell.heatBand}` as never)} · {String(cell.utilizationPct)}%
+          </Badge>
+        </div>
+
+        <p className="text-xs font-medium text-foreground tabular-nums">
+          {t('workload.drillDownHoursSummary', {
+            estimated: formatWorkloadHours(cell.estimatedMinutes),
+            effective: formatWorkloadHours(cell.effectiveWeeklyMinutes),
+            base: formatWorkloadHours(member.capacity.weeklyMinutes),
+          })}
+        </p>
+
+        <div className="h-2 w-full overflow-hidden rounded-full bg-background/80" aria-hidden="true">
           <div
-            className={cn('space-y-2.5 rounded-lg border p-3', tone.surfaceClass, tone.borderClass)}
-            data-testid="workload-drilldown-capacity-summary"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-foreground">{t('workload.drillDownCapacityTitle')}</h3>
-              <Badge variant={tone.badgeVariant} className="tabular-nums">
-                {t(`workload.heatBand.${cell.heatBand}` as never)} · {String(cell.utilizationPct)}%
-              </Badge>
-            </div>
-
-            <p className="text-xs font-medium text-foreground tabular-nums">
-              {t('workload.drillDownHoursSummary', {
-                estimated: formatWorkloadHours(cell.estimatedMinutes),
-                effective: formatWorkloadHours(cell.effectiveWeeklyMinutes),
-                base: formatWorkloadHours(member.capacity.weeklyMinutes),
-              })}
-            </p>
-
-            <div className="h-2 w-full overflow-hidden rounded-full bg-background/80" aria-hidden="true">
-              <div
-                className={cn(
-                  'h-full rounded-full transition-all',
-                  cell.overloaded ? 'bg-destructive' : cell.heatBand === 'near_limit' ? 'bg-warning' : 'bg-primary',
-                )}
-                style={{ width: `${barPct}%` }}
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-foreground tabular-nums">
-              {cell.leaveDays > 0 && (
-                <Badge variant="warning" className="tabular-nums">
-                  {t('workload.leaveDaysPill', { days: formatWorkloadDays(cell.leaveDays) })}
-                </Badge>
-              )}
-              {cell.holidayDays > 0 && (
-                <Badge variant="secondary" className="tabular-nums">
-                  {t('workload.holidayDaysPill', { days: String(cell.holidayDays) })}
-                </Badge>
-              )}
-              <span>
-                {t('workload.statusBreakdown', {
-                  todo: String(cell.todoTasks),
-                  inProgress: String(cell.inProgressTasks),
-                  blocked: String(cell.blockedTasks),
-                })}
-              </span>
-            </div>
-
-            {cell.leaveDates.length > 0 && (
-              <p className="text-xs text-foreground tabular-nums" data-testid="workload-drilldown-leave-dates">
-                {t('workload.drillDownLeaveDates', {
-                  dates: cell.leaveDates.map(formatShortDayMonth).join(', '),
-                })}
-              </p>
+            className={cn(
+              'h-full rounded-full transition-all',
+              cell.overloaded ? 'bg-destructive' : cell.heatBand === 'near_limit' ? 'bg-warning' : 'bg-primary',
             )}
-            {cell.holidayDates.length > 0 && (
-              <p className="text-xs text-foreground tabular-nums" data-testid="workload-drilldown-holiday-dates">
-                {t('workload.drillDownHolidayDates', {
-                  dates: cell.holidayDates.map(formatShortDayMonth).join(', '),
-                })}
-              </p>
+            style={{ width: `${barPct}%` }}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-foreground tabular-nums">
+          {cell.leaveDays > 0 && (
+            <Badge variant="warning" className={cn(HEATMAP_BADGE_SURFACE, 'tabular-nums')}>
+              {t('workload.leaveDaysPill', { days: formatWorkloadDays(cell.leaveDays) })}
+            </Badge>
+          )}
+          {cell.holidayDays > 0 && (
+            <Badge variant="secondary" className={cn(HEATMAP_BADGE_SURFACE, 'tabular-nums')}>
+              {t('workload.holidayDaysPill', { days: String(cell.holidayDays) })}
+            </Badge>
+          )}
+          <span>
+            {t('workload.statusBreakdown', {
+              todo: String(cell.todoTasks),
+              inProgress: String(cell.inProgressTasks),
+              blocked: String(cell.blockedTasks),
+            })}
+          </span>
+        </div>
+
+        {cell.leaveDates.length > 0 && (
+          <p className="text-xs text-foreground tabular-nums" data-testid="workload-drilldown-leave-dates">
+            {t('workload.drillDownLeaveDates', {
+              dates: cell.leaveDates.map(formatShortDayMonth).join(', '),
+            })}
+          </p>
+        )}
+        {cell.holidayDates.length > 0 && (
+          <p className="text-xs text-foreground tabular-nums" data-testid="workload-drilldown-holiday-dates">
+            {t('workload.drillDownHolidayDates', {
+              dates: cell.holidayDates.map(formatShortDayMonth).join(', '),
+            })}
+          </p>
+        )}
+      </div>
+
+      {cell.hasLeaveConflict && (
+        <Alert className="border-destructive/40 bg-destructive/10">
+          <AlertDescription>{t('workload.rebalanceLeaveConflictNotice')}</AlertDescription>
+        </Alert>
+      )}
+      {cell.hasHolidayConflict && (
+        <Alert className="border-warning/40 bg-warning/10">
+          <AlertDescription>{t('workload.rebalanceHolidayConflictNotice')}</AlertDescription>
+        </Alert>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <section className="space-y-2.5" aria-label={t('workload.drillDownProjectsTitle')}>
+          <h4 className="text-sm font-semibold text-foreground">{t('workload.drillDownProjectsTitle')}</h4>
+          {cell.projectBreakdown.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{t('workload.drillDownProjectsEmpty')}</p>
+          ) : (
+            <ul className="space-y-2" data-testid="workload-drilldown-project-list">
+              {cell.projectBreakdown.map((item) => {
+                const widthPct = Math.min(100, Math.round((item.estimatedMinutes / breakdownDenominator) * 100));
+                return (
+                  <li
+                    key={item.projectId}
+                    className="space-y-1 rounded-lg border bg-background p-2.5 text-xs"
+                    data-testid={`workload-drilldown-project-${item.projectId}`}
+                  >
+                    <div className="flex items-center justify-between gap-2 tabular-nums">
+                      <span className="truncate font-medium text-foreground">{item.projectName}</span>
+                      <span className="shrink-0 text-muted-foreground">
+                        {formatWorkloadHours(item.estimatedMinutes)}h · {t('workload.heatmapTaskCount', { count: String(item.openTasks) })}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                      <div className="h-full rounded-full bg-primary" style={{ width: `${widthPct}%` }} />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        <section
+          className="space-y-2.5"
+          aria-label={t('workload.drillDownTasksTitle', { count: String(cell.tasks.length) })}
+        >
+          <div className="space-y-0.5">
+            <h4 className="text-sm font-semibold text-foreground">
+              {t('workload.drillDownTasksTitle', { count: String(cell.tasks.length) })}
+            </h4>
+            {canWriteTasks ? (
+              <p className="text-xs text-muted-foreground">{t('workload.drillDownDragHint')}</p>
+            ) : (
+              <p className="text-xs text-muted-foreground">{t('workload.rebalanceReadOnlyNotice')}</p>
             )}
           </div>
-
-          {cell.hasLeaveConflict && (
-            <Alert className="border-destructive/40 bg-destructive/10">
-              <AlertDescription>{t('workload.rebalanceLeaveConflictNotice')}</AlertDescription>
-            </Alert>
-          )}
-          {cell.hasHolidayConflict && (
-            <Alert className="border-warning/40 bg-warning/10">
-              <AlertDescription>{t('workload.rebalanceHolidayConflictNotice')}</AlertDescription>
-            </Alert>
-          )}
-
-          <section className="space-y-2.5" aria-label={t('workload.drillDownProjectsTitle')}>
-            <h3 className="text-sm font-semibold text-foreground">{t('workload.drillDownProjectsTitle')}</h3>
-            {cell.projectBreakdown.length === 0 ? (
-              <p className="text-xs text-muted-foreground">{t('workload.drillDownProjectsEmpty')}</p>
-            ) : (
-              <ul className="space-y-2" data-testid="workload-drilldown-project-list">
-                {cell.projectBreakdown.map((item) => {
-                  const widthPct = Math.min(100, Math.round((item.estimatedMinutes / breakdownDenominator) * 100));
-                  return (
-                    <li
-                      key={item.projectId}
-                      className="space-y-1 rounded-lg border bg-card p-2.5 text-xs"
-                      data-testid={`workload-drilldown-project-${item.projectId}`}
-                    >
-                      <div className="flex items-center justify-between gap-2 tabular-nums">
-                        <span className="truncate font-medium text-foreground">{item.projectName}</span>
-                        <span className="shrink-0 text-muted-foreground">
-                          {formatWorkloadHours(item.estimatedMinutes)}h · {t('workload.heatmapTaskCount', { count: String(item.openTasks) })}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                        <div className="h-full rounded-full bg-primary" style={{ width: `${widthPct}%` }} />
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          <section className="space-y-2.5" aria-label={t('workload.drillDownTasksTitle', { count: String(cell.tasks.length) })}>
-            <div className="space-y-0.5">
-              <h3 className="text-sm font-semibold text-foreground">
-                {t('workload.drillDownTasksTitle', { count: String(cell.tasks.length) })}
-              </h3>
-              {canWriteTasks ? (
-                <p className="text-xs text-muted-foreground">{t('workload.drillDownDragHint')}</p>
-              ) : (
-                <p className="text-xs text-muted-foreground">{t('workload.rebalanceReadOnlyNotice')}</p>
-              )}
+          {cell.tasks.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{t('workload.drillDownTasksEmpty')}</p>
+          ) : (
+            <div className="space-y-2" data-testid="workload-drilldown-task-list">
+              {cell.tasks.map((task) => (
+                <WorkloadTaskPill
+                  key={task.id}
+                  task={task}
+                  canDrag={canWriteTasks}
+                  onSelect={onSelectTask}
+                  onDragStartTask={onDragStartTask}
+                  onDragEndTask={onDragEndTask}
+                />
+              ))}
             </div>
-            {cell.tasks.length === 0 ? (
-              <p className="text-xs text-muted-foreground">{t('workload.drillDownTasksEmpty')}</p>
-            ) : (
-              <div className="space-y-2" data-testid="workload-drilldown-task-list">
-                {cell.tasks.map((task) => (
-                  <WorkloadTaskPill
-                    key={task.id}
-                    task={task}
-                    canDrag={canWriteTasks}
-                    onSelect={onSelectTask}
-                    onDragStartTask={onDragStartTask}
-                    onDragEndTask={onDragEndTask}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
-        </SheetBody>
-
-        <SheetFooter>
-          <Button type="button" variant="outline" className="min-h-11 w-full sm:w-auto" onClick={onClose}>
-            {tc('close')}
-          </Button>
-        </SheetFooter>
-      </SheetContent>
-    </Sheet>
+          )}
+        </section>
+      </div>
+    </Card>
   );
 }
 
-/** Lazy-mounted Cell Drill-Down Drawer (#9293): returns null with zero Sheet hooks when closed. */
+/** Lazy-mounted Cell Drill-Down Drawer (#9293): returns null with zero child hooks when closed. */
 export function WorkloadCellDrillDownDrawer(props: WorkloadCellDrillDownDrawerProps) {
   if (!props.open || !props.member || !props.cell || !props.week) {
     return null;
@@ -485,7 +498,7 @@ export function ProjectWorkloadHeatmap({
       </div>
 
       <div className="hidden overflow-x-auto rounded-xl border bg-card md:block">
-        <Table role="grid" aria-label={t('workload.heatmapGridLabel')} data-testid="workload-heatmap-grid">
+        <Table aria-label={t('workload.heatmapGridLabel')} data-testid="workload-heatmap-grid">
           <TableHeader>
             <TableRow>
               <TableHead className="min-w-52">{t('workload.colMember')}</TableHead>
@@ -650,12 +663,13 @@ export function ProjectWorkloadHeatmap({
                             {cell.overloaded ? (
                               <Badge
                                 variant="destructive"
+                                className={HEATMAP_BADGE_SURFACE}
                                 data-testid={`workload-overloaded-badge-${member.userId}-${cell.weekStart}`}
                               >
                                 {t('workload.overloadedBadge')}
                               </Badge>
                             ) : (
-                              <Badge variant={tone.badgeVariant}>
+                              <Badge variant={tone.badgeVariant} className={HEATMAP_BADGE_SURFACE}>
                                 {t(`workload.heatBand.${cell.heatBand}` as never)}
                               </Badge>
                             )}
@@ -665,7 +679,10 @@ export function ProjectWorkloadHeatmap({
                             <span className="font-medium">
                               {estHours}h / {effHours}h
                             </span>
-                            <Badge variant="outline" className="bg-background/80 text-foreground tabular-nums">
+                            <Badge
+                              variant="outline"
+                              className={cn(HEATMAP_BADGE_SURFACE, 'text-foreground tabular-nums')}
+                            >
                               {t('workload.heatmapTaskCount', { count: String(cell.openTasks) })}
                             </Badge>
                           </div>
@@ -678,6 +695,7 @@ export function ProjectWorkloadHeatmap({
                               {cell.leaveDays > 0 && (
                                 <Badge
                                   variant="warning"
+                                  className={HEATMAP_BADGE_SURFACE}
                                   data-testid={`workload-leave-pill-${member.userId}-${cell.weekStart}`}
                                 >
                                   {t('workload.leaveDaysPill', { days: formatWorkloadDays(cell.leaveDays) })}
@@ -686,6 +704,7 @@ export function ProjectWorkloadHeatmap({
                               {cell.holidayDays > 0 && (
                                 <Badge
                                   variant="secondary"
+                                  className={HEATMAP_BADGE_SURFACE}
                                   data-testid={`workload-holiday-pill-${member.userId}-${cell.weekStart}`}
                                 >
                                   {t('workload.holidayDaysPill', { days: String(cell.holidayDays) })}
@@ -694,6 +713,7 @@ export function ProjectWorkloadHeatmap({
                               {cell.hasLeaveConflict && (
                                 <Badge
                                   variant="destructive"
+                                  className={HEATMAP_BADGE_SURFACE}
                                   data-testid={`workload-cell-leave-conflict-${member.userId}-${cell.weekStart}`}
                                 >
                                   {t('workload.onLeaveConflictTag')}
@@ -702,6 +722,7 @@ export function ProjectWorkloadHeatmap({
                               {cell.hasHolidayConflict && (
                                 <Badge
                                   variant="warning"
+                                  className={HEATMAP_BADGE_SURFACE}
                                   data-testid={`workload-cell-holiday-conflict-${member.userId}-${cell.weekStart}`}
                                 >
                                   {t('workload.onHolidayConflictTag')}
@@ -821,7 +842,7 @@ export function ProjectWorkloadHeatmap({
                       data-testid={`workload-heatmap-mobile-cell-${member.userId}-${cell.weekStart}`}
                       data-heat-band={cell.heatBand}
                       className={cn(
-                        'flex min-h-11 w-full flex-col items-start gap-1 rounded-lg border p-2.5 text-left text-xs text-foreground transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+                        'flex min-h-11 min-w-0 w-full flex-col items-start gap-1 rounded-lg border p-2.5 text-left text-xs text-foreground transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
                         tone.surfaceClass,
                         tone.borderClass,
                         isSelected && 'ring-2 ring-ring',
@@ -840,20 +861,38 @@ export function ProjectWorkloadHeatmap({
                         <span>{t('workload.heatmapTaskCount', { count: String(cell.openTasks) })}</span>
                       </div>
                       {(cell.overloaded || cell.leaveDays > 0 || cell.hasLeaveConflict || cell.hasHolidayConflict) && (
-                        <div className="flex flex-wrap gap-1 tabular-nums">
+                        <div className="flex max-w-full flex-wrap gap-1 tabular-nums">
                           {cell.overloaded && (
-                            <Badge variant="destructive">{t('workload.overloadedBadge')}</Badge>
+                            <Badge
+                              variant="destructive"
+                              className={cn(HEATMAP_BADGE_SURFACE, 'max-w-full whitespace-normal text-left')}
+                            >
+                              {t('workload.overloadedBadge')}
+                            </Badge>
                           )}
                           {cell.leaveDays > 0 && (
-                            <Badge variant="warning">
+                            <Badge
+                              variant="warning"
+                              className={cn(HEATMAP_BADGE_SURFACE, 'max-w-full whitespace-normal text-left')}
+                            >
                               {t('workload.leaveDaysPill', { days: formatWorkloadDays(cell.leaveDays) })}
                             </Badge>
                           )}
                           {cell.hasLeaveConflict && (
-                            <Badge variant="destructive">{t('workload.onLeaveConflictTag')}</Badge>
+                            <Badge
+                              variant="destructive"
+                              className={cn(HEATMAP_BADGE_SURFACE, 'max-w-full whitespace-normal text-left')}
+                            >
+                              {t('workload.onLeaveConflictTag')}
+                            </Badge>
                           )}
                           {cell.hasHolidayConflict && (
-                            <Badge variant="warning">{t('workload.onHolidayConflictTag')}</Badge>
+                            <Badge
+                              variant="warning"
+                              className={cn(HEATMAP_BADGE_SURFACE, 'max-w-full whitespace-normal text-left')}
+                            >
+                              {t('workload.onHolidayConflictTag')}
+                            </Badge>
                           )}
                         </div>
                       )}

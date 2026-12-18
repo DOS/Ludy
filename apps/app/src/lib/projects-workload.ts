@@ -219,8 +219,8 @@ function foldVietnameseSearchText(input: string): string {
 }
 
 export interface FilterWorkloadMembersOptions {
-  search?: string;
-  quickFilter?: ProjectWorkloadQuickFilter;
+  search?: string | undefined;
+  quickFilter?: ProjectWorkloadQuickFilter | undefined;
 }
 
 /** Filters workload member rows by search text (name/email/seat title) and quick filter mode. */
@@ -300,7 +300,7 @@ export type WorkloadDropConfirmReason =
 
 export interface WorkloadDropDecision {
   kind: 'noop' | 'reject_no_seat' | 'confirm_dialog' | 'direct_move';
-  reason?: WorkloadDropConfirmReason;
+  reason?: WorkloadDropConfirmReason | undefined;
   targetSeatId: string | null;
   targetDueDate: string;
 }
@@ -324,15 +324,12 @@ export function evaluateWorkloadDrop(input: {
     return { kind: 'reject_no_seat', targetSeatId: null, targetDueDate };
   }
 
-  const preferredSeatId =
-    task.assigneePositionId && activeSeatIds.includes(task.assigneePositionId)
-      ? task.assigneePositionId
-      : activeSeatIds[0]!;
-
-  const sameSeat = task.assigneePositionId === preferredSeatId;
+  const alreadyOnMemberSeat =
+    task.assigneePositionId !== null && activeSeatIds.includes(task.assigneePositionId);
+  const preferredSeatId = alreadyOnMemberSeat ? task.assigneePositionId! : activeSeatIds[0]!;
   const dueAlreadyInWeek =
     task.dueDate !== null && task.dueDate >= week.weekStart && task.dueDate <= week.weekEnd;
-  if (activeSeatIds.length === 1 && sameSeat && dueAlreadyInWeek) {
+  if (alreadyOnMemberSeat && dueAlreadyInWeek) {
     return { kind: 'noop', targetSeatId: preferredSeatId, targetDueDate: task.dueDate ?? targetDueDate };
   }
 

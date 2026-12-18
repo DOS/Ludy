@@ -233,10 +233,10 @@ export function RebalanceTaskDialog({
   today: string;
   canWrite: boolean;
   onClose: () => void;
-  initialValidationError?: RebalanceValidationError | null;
-  initialSeatId?: string | null;
-  initialDueDate?: string | null;
-  dropConfirmationNotice?: string | null;
+  initialValidationError?: RebalanceValidationError | null | undefined;
+  initialSeatId?: string | null | undefined;
+  initialDueDate?: string | null | undefined;
+  dropConfirmationNotice?: string | null | undefined;
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
@@ -533,18 +533,20 @@ function WorkloadCellSummary({
 }: {
   cell: ProjectWorkloadCell;
   member: ProjectWorkloadMemberRow;
-  week?: ProjectWorkloadWeekBucket;
+  week?: ProjectWorkloadWeekBucket | undefined;
   canWriteTasks: boolean;
   draggingTaskId: string | null;
   onSelectTask: (task: ProjectWorkloadTaskItem) => void;
   onDragStartTask: (task: ProjectWorkloadTaskItem) => void;
   onDragEndTask: () => void;
-  onDropTaskOnCell?: (
-    taskId: string,
-    member: ProjectWorkloadMemberRow,
-    cell: ProjectWorkloadCell,
-    week: ProjectWorkloadWeekBucket,
-  ) => void;
+  onDropTaskOnCell?:
+    | ((
+        taskId: string,
+        member: ProjectWorkloadMemberRow,
+        cell: ProjectWorkloadCell,
+        week: ProjectWorkloadWeekBucket,
+      ) => void)
+    | undefined;
 }) {
   const t = useTranslations('projects');
   const [dragOver, setDragOver] = useState(false);
@@ -874,9 +876,9 @@ function WorkloadAssistSection({
 
 interface RebalanceDialogRequest {
   task: ProjectWorkloadTaskItem;
-  initialSeatId?: string | null;
-  initialDueDate?: string | null;
-  dropConfirmationNotice?: string | null;
+  initialSeatId?: string | null | undefined;
+  initialDueDate?: string | null | undefined;
+  dropConfirmationNotice?: string | null | undefined;
 }
 
 function findSummaryTaskById(
@@ -919,9 +921,9 @@ export function ProjectWorkloadView({
   onNavigateWeek: (direction: -1 | 1) => void;
   onResetToday: () => void;
   onProjectChange: (projectId: string) => void;
-  initialAssistState?: ProjectWorkloadRebalanceAssistResult | null;
-  initialViewMode?: ProjectWorkloadViewMode;
-  initialQuickFilter?: ProjectWorkloadQuickFilter;
+  initialAssistState?: ProjectWorkloadRebalanceAssistResult | null | undefined;
+  initialViewMode?: ProjectWorkloadViewMode | undefined;
+  initialQuickFilter?: ProjectWorkloadQuickFilter | undefined;
 }) {
   const t = useTranslations('projects');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -946,6 +948,7 @@ export function ProjectWorkloadView({
   const [assistError, setAssistError] = useState<unknown>(null);
   const [exportStatus, setExportStatus] = useState<{ count: number; truncated: boolean } | null>(null);
   const assistEpochRef = useRef(0);
+  const dropInFlightRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -1025,7 +1028,7 @@ export function ProjectWorkloadView({
     week: ProjectWorkloadWeekBucket,
   ) => {
     setDraggingTaskId(null);
-    if (!summary.canWriteTasks || dropMoveMutation.isPending) return;
+    if (!summary.canWriteTasks || dropInFlightRef.current || dropMoveMutation.isPending) return;
     const task = findSummaryTaskById(summary, taskId);
     if (!task || task.checkedOut) return;
 
@@ -1066,6 +1069,7 @@ export function ProjectWorkloadView({
 
     const originOrg = captureCurrentOrg();
     const originEpoch = getCacheEpoch(queryClient);
+    dropInFlightRef.current = true;
     setDropError(null);
     setDropNotice(null);
 
@@ -1102,6 +1106,8 @@ export function ProjectWorkloadView({
         return;
       }
       setDropError(errorMessage(err));
+    } finally {
+      dropInFlightRef.current = false;
     }
   };
 
@@ -1596,21 +1602,34 @@ export function ProjectWorkloadView({
           </Button>
         </Card>
       ) : viewMode === 'heatmap' ? (
-        <ProjectWorkloadHeatmap
-          summary={summary}
-          members={filteredMembers}
-          canWriteTasks={summary.canWriteTasks}
-          draggingTaskId={draggingTaskId}
-          selectedCellKey={selectedCellKey}
-          onSelectCell={(member, cell) => setDrillDownTarget({ userId: member.userId, weekStart: cell.weekStart })}
-          onEditCapacity={setEditingCapacityFor}
-          onSelectTask={openRebalanceForTask}
-          onDragStartTask={(item) => setDraggingTaskId(item.id)}
-          onDragEndTask={() => setDraggingTaskId(null)}
-          onDropTaskOnCell={(taskId, member, cell, week) => {
-            void handleDropTaskOnCell(taskId, member, cell, week);
-          }}
-        />
+        <div className="space-y-4">
+          <ProjectWorkloadHeatmap
+            summary={summary}
+            members={filteredMembers}
+            canWriteTasks={summary.canWriteTasks}
+            draggingTaskId={draggingTaskId}
+            selectedCellKey={selectedCellKey}
+            onSelectCell={(member, cell) => setDrillDownTarget({ userId: member.userId, weekStart: cell.weekStart })}
+            onEditCapacity={setEditingCapacityFor}
+            onSelectTask={openRebalanceForTask}
+            onDragStartTask={(item) => setDraggingTaskId(item.id)}
+            onDragEndTask={() => setDraggingTaskId(null)}
+            onDropTaskOnCell={(taskId, member, cell, week) => {
+              void handleDropTaskOnCell(taskId, member, cell, week);
+            }}
+          />
+          <WorkloadCellDrillDownDrawer
+            open={Boolean(drillDownMember && drillDownCell && drillDownWeek)}
+            member={drillDownMember}
+            cell={drillDownCell}
+            week={drillDownWeek}
+            canWriteTasks={summary.canWriteTasks}
+            onClose={() => setDrillDownTarget(null)}
+            onSelectTask={openRebalanceForTask}
+            onDragStartTask={(item) => setDraggingTaskId(item.id)}
+            onDragEndTask={() => setDraggingTaskId(null)}
+          />
+        </div>
       ) : (
         <>
           <div className="hidden overflow-x-auto rounded-xl border bg-card md:block">
@@ -1936,18 +1955,6 @@ export function ProjectWorkloadView({
         </Card>
       )}
 
-      <WorkloadCellDrillDownDrawer
-        open={Boolean(drillDownMember && drillDownCell && drillDownWeek)}
-        member={drillDownMember}
-        cell={drillDownCell}
-        week={drillDownWeek}
-        canWriteTasks={summary.canWriteTasks}
-        onClose={() => setDrillDownTarget(null)}
-        onSelectTask={openRebalanceForTask}
-        onDragStartTask={(item) => setDraggingTaskId(item.id)}
-        onDragEndTask={() => setDraggingTaskId(null)}
-      />
-
       {editingCapacityFor && (
         <MemberCapacityDialog
           member={editingCapacityFor}
@@ -1973,7 +1980,7 @@ export function ProjectWorkloadView({
   );
 }
 
-export function ProjectWorkloadPanel({ orgSlug }: { orgSlug: string }) {
+function ProjectWorkloadPanelInner({ orgSlug }: { orgSlug: string }) {
   const timeZone = browserTimeZone();
   const [urlParams] = useState(() => readWorkloadUrlParams());
   const [horizon, setHorizon] = useState<ProjectWorkloadHorizon>('2w');
@@ -2013,4 +2020,8 @@ export function ProjectWorkloadPanel({ orgSlug }: { orgSlug: string }) {
       onProjectChange={setSelectedProjectId}
     />
   );
+}
+
+export function ProjectWorkloadPanel({ orgSlug }: { orgSlug: string }) {
+  return <ProjectWorkloadPanelInner key={orgSlug} orgSlug={orgSlug} />;
 }

@@ -720,6 +720,16 @@ describe('projects-workload heatmap pure helpers (#9778)', () => {
     expect(multiSeat.kind).toBe('confirm_dialog');
     expect(multiSeat.reason).toBe('multi_seat');
 
+    // Dropping a multi-seat member's task back onto its own cell -> noop.
+    const sameMultiSeatCell = evaluateWorkloadDrop({
+      task: { ...task, assigneePositionId: SEAT_MULTI_2, dueDate: '2026-05-05' },
+      member: summary.members[3]!,
+      cell: summary.members[3]!.weeks[1]!,
+      week: week2,
+      seats: summary.seats,
+    });
+    expect(sameMultiSeatCell.kind).toBe('noop');
+
     // Leave in target week -> confirm dialog with safe weekday prefilled.
     const leaveWeek = evaluateWorkloadDrop({
       task,
@@ -773,6 +783,7 @@ describe('ProjectWorkloadHeatmap SSR, WCAG non-color indicators & lazy drill-dow
     expect(viHtml).toContain('bg-warning/20');
     expect(viHtml).toContain('bg-success/15');
     expect(viHtml).toContain('bg-muted/30');
+    expect(viHtml).toContain('bg-card dark:bg-card');
     expect(viHtml).toContain('125%');
     expect(viHtml).toContain('30h / 24h');
     expect(viHtml).toContain('2 việc');
@@ -913,13 +924,30 @@ describe('ProjectWorkloadHeatmap mounted interactions: URL hydration, drill-down
       expect(drawer!.querySelector(`[data-testid="workload-drilldown-project-${PROJ_A}"]`)).not.toBeNull();
       expect(drawer!.querySelector(`[data-testid="workload-drilldown-project-${PROJ_B}"]`)).not.toBeNull();
 
-      // Reset filter to All & test search filter.
+      // Reset filter to All -> drag task pill directly from non-blocking drill-down drawer onto Trần Lan's Week 19 cell.
       await act(async () => {
         container
           .querySelector('[data-testid="workload-filter-all"]')!
           .dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
       });
       expect(container.querySelector(`[data-testid="workload-member-row-${USER_CLEAN}"]`)).not.toBeNull();
+
+      const drawerPill = container
+        .querySelector('[data-testid="workload-heatmap-drilldown-drawer"]')!
+        .querySelector(`[data-testid="workload-task-pill-${TASK_LEAVE_CONFLICT}"]`);
+      const cleanWeek2Cell = container.querySelector(`[data-testid="workload-heatmap-cell-${USER_CLEAN}-2026-05-04"]`);
+      const dtDrawer = makeDragTransfer();
+      await act(async () => {
+        drawerPill!.dispatchEvent({ type: 'dragstart', bubbles: true, cancelable: true, dataTransfer: dtDrawer });
+        cleanWeek2Cell!.dispatchEvent({ type: 'drop', bubbles: true, cancelable: true, dataTransfer: dtDrawer });
+      });
+      expect(mutationState.calls).toHaveLength(1);
+      expect(mutationState.calls[0]?.variables).toMatchObject({
+        projectId: PROJ_A,
+        taskId: TASK_LEAVE_CONFLICT,
+        assigneePositionId: SEAT_CLEAN,
+        expectedRevision: 2,
+      });
 
       await typeInto(container.querySelector('[data-testid="workload-member-search"]'), 'lan');
       expect(container.querySelector(`[data-testid="workload-member-row-${USER_CLEAN}"]`)).not.toBeNull();
