@@ -223,7 +223,6 @@ export function CeremonyPricingTableField({
                 role="checkbox"
                 aria-checked={isSelected}
                 aria-disabled={isMandatory || undefined}
-                disabled={isMandatory}
                 onClick={() => toggleMultiPackage(pkg.id)}
                 data-testid={`ceremony-pricing-pkg-${pkg.id}`}
                 className={cn(

@@ -63,6 +63,51 @@ function parseClampedInt(raw: string, min: number, max: number): number {
   return Math.min(max, Math.max(min, parsed));
 }
 
+interface QtyDraftInputProps {
+  value: number;
+  min: number;
+  max: number;
+  disabled?: boolean;
+  onCommit: (next: number) => void;
+  testId: string;
+}
+
+function QtyDraftInput({ value, min, max, disabled = false, onCommit, testId }: QtyDraftInputProps) {
+  const [draft, setDraft] = useState<string>(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  return (
+    <Input
+      type="text"
+      inputMode="numeric"
+      value={draft}
+      disabled={disabled}
+      className="h-7 text-xs tabular-nums max-md:min-h-11"
+      onChange={(e) => {
+        const digits = e.target.value.replace(/[^0-9]/g, '').slice(0, 4);
+        setDraft(digits);
+        if (digits.length > 0) {
+          const parsed = Number.parseInt(digits, 10);
+          if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+            onCommit(parsed);
+          }
+        }
+      }}
+      onBlur={() => {
+        const next = parseClampedInt(draft, min, max);
+        setDraft(String(next));
+        if (next !== value) {
+          onCommit(next);
+        }
+      }}
+      data-testid={testId}
+    />
+  );
+}
+
 function makeUniqueItemId(prefix: string, existingIds: readonly string[]): string {
   const used = new Set(existingIds);
   let idx = existingIds.length + 1;
@@ -253,7 +298,7 @@ export function PricingTableConfigEditor({
               size="sm"
               variant={config.vatRate === rate ? 'default' : 'outline'}
               disabled={disabled}
-              className="h-6 px-2 text-xs tabular-nums max-md:min-h-11"
+              className="h-6 px-2 text-xs tabular-nums max-md:min-h-11 max-md:min-w-11"
               onClick={() => onChange({ ...config, vatRate: rate })}
               data-testid={`pricing-vat-preset-${rate}`}
             >
@@ -298,7 +343,7 @@ export function PricingTableConfigEditor({
               size="sm"
               variant={currentDiscount === rate ? 'default' : 'outline'}
               disabled={disabled}
-              className="h-6 px-2 text-xs tabular-nums max-md:min-h-11"
+              className="h-6 px-2 text-xs tabular-nums max-md:min-h-11 max-md:min-w-11"
               onClick={() => commitDiscountPercent(rate)}
               data-testid={`pricing-discount-preset-${rate}`}
             >
@@ -371,7 +416,7 @@ export function PricingTableConfigEditor({
                   variant="ghost"
                   size="sm"
                   disabled={disabled}
-                  className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive max-md:min-h-11"
+                  className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive max-md:min-h-11 max-md:min-w-11"
                   onClick={() => removePackage(idx)}
                   aria-label={t('removePackage')}
                 >
@@ -502,7 +547,7 @@ export function PricingTableConfigEditor({
                     variant="ghost"
                     size="sm"
                     disabled={disabled}
-                    className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive max-md:min-h-11"
+                    className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive max-md:min-h-11 max-md:min-w-11"
                     onClick={() => removeAddon(idx)}
                     aria-label={t('removeAddon')}
                   >
@@ -570,51 +615,43 @@ export function PricingTableConfigEditor({
                   <div className="grid grid-cols-3 gap-1.5">
                     <label className="space-y-0.5 text-xs text-muted-foreground">
                       <span>{t('minQtyLabel')}</span>
-                      <Input
-                        type="text"
-                        inputMode="numeric"
-                        value={String(minQty)}
+                      <QtyDraftInput
+                        value={minQty}
+                        min={0}
+                        max={SIGN_PRICING_TABLE_MAX_QTY}
                         disabled={disabled}
-                        className="h-7 text-xs tabular-nums max-md:min-h-11"
-                        onChange={(e) => {
-                          const nextMin = parseClampedInt(e.target.value, 0, SIGN_PRICING_TABLE_MAX_QTY);
+                        onCommit={(nextMin) => {
                           const nextMax = Math.max(1, maxQty, nextMin);
                           const nextDef = Math.min(nextMax, Math.max(nextMin, defaultQty));
                           updateAddon(idx, { minQty: nextMin, maxQty: nextMax, defaultQty: nextDef });
                         }}
-                        data-testid={`pricing-addon-min-qty-${idx}`}
+                        testId={`pricing-addon-min-qty-${idx}`}
                       />
                     </label>
                     <label className="space-y-0.5 text-xs text-muted-foreground">
                       <span>{t('maxQtyLabel')}</span>
-                      <Input
-                        type="text"
-                        inputMode="numeric"
-                        value={String(maxQty)}
+                      <QtyDraftInput
+                        value={maxQty}
+                        min={1}
+                        max={SIGN_PRICING_TABLE_MAX_QTY}
                         disabled={disabled}
-                        className="h-7 text-xs tabular-nums max-md:min-h-11"
-                        onChange={(e) => {
-                          const nextMax = parseClampedInt(e.target.value, 1, SIGN_PRICING_TABLE_MAX_QTY);
+                        onCommit={(nextMax) => {
                           const nextMin = Math.min(minQty, nextMax);
                           const nextDef = Math.min(nextMax, Math.max(nextMin, defaultQty));
                           updateAddon(idx, { minQty: nextMin, maxQty: nextMax, defaultQty: nextDef });
                         }}
-                        data-testid={`pricing-addon-max-qty-${idx}`}
+                        testId={`pricing-addon-max-qty-${idx}`}
                       />
                     </label>
                     <label className="space-y-0.5 text-xs text-muted-foreground">
                       <span>{t('defaultQtyLabel')}</span>
-                      <Input
-                        type="text"
-                        inputMode="numeric"
-                        value={String(defaultQty)}
+                      <QtyDraftInput
+                        value={defaultQty}
+                        min={minQty}
+                        max={maxQty}
                         disabled={disabled}
-                        className="h-7 text-xs tabular-nums max-md:min-h-11"
-                        onChange={(e) => {
-                          const nextDef = parseClampedInt(e.target.value, minQty, maxQty);
-                          updateAddon(idx, { defaultQty: nextDef });
-                        }}
-                        data-testid={`pricing-addon-default-qty-${idx}`}
+                        onCommit={(nextDef) => updateAddon(idx, { defaultQty: nextDef })}
+                        testId={`pricing-addon-default-qty-${idx}`}
                       />
                     </label>
                   </div>
