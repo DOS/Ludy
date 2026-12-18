@@ -1632,13 +1632,7 @@ export const projectWorkloadRebalanceBatch = defineCommand({
   access: WRITERS,
   // Intentionally omits `writes`: delegates assigneePositionId/due changes to kernel.task.update via ctx.run inside a single
   // atomic DB transaction, preserving TASK_CHECKED_OUT, POSITION_ARCHIVED, OUTSIDE_LEGAL_ENTITY, CAS, and notifications.
-  target: (input) => {
-    const projectIds = new Set(input.moves.map((m) => m.projectId.toLowerCase()));
-    if (projectIds.size === 1) {
-      return { type: 'projects.project', id: input.moves[0]!.projectId };
-    }
-    return null;
-  },
+  target: (input) => ({ type: 'projects.project', id: input.moves[0]!.projectId }),
   handler: async (ctx, input): Promise<ProjectWorkloadRebalanceBatchResult> => {
     userOf(ctx.actor);
 

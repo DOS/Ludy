@@ -892,10 +892,11 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
     });
 
     // Anchor on 2026-04-27 (VN holidays: Thu 2026-04-30 and Fri 2026-05-01 -> effective capacity 3/5 * 2400 = 1440 min).
-    const holidayDueIso = '2026-04-30T10:00:00+07:00';
-    const week1WorkIso = '2026-04-28T10:00:00+07:00';
-    const week2WorkIso = '2026-05-05T10:00:00+07:00';
-    const week6WorkIso = '2026-06-03T10:00:00+07:00';
+    // 03:00:00.000Z = 10:00:00+07:00 in Asia/Ho_Chi_Minh (projects.task.create expects UTC ISO datetime).
+    const holidayDueIso = '2026-04-30T03:00:00.000Z';
+    const week1WorkIso = '2026-04-28T03:00:00.000Z';
+    const week2WorkIso = '2026-05-05T03:00:00.000Z';
+    const week6WorkIso = '2026-06-03T03:00:00.000Z';
 
     const tAlpha1 = (
       await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
