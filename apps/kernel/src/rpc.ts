@@ -11498,6 +11498,7 @@ export function createRpcHandler(
         list: os.projects.milestones.list.handler(projectsQuery('projects.milestone.list')),
         create: os.projects.milestones.create.handler(projectsCommand('projects.milestone.create')),
         update: os.projects.milestones.update.handler(projectsCommand('projects.milestone.update')),
+        updateBilling: os.projects.milestones.updateBilling.handler(projectsCommand('projects.milestone.update_billing')),
         delete: os.projects.milestones.delete.handler(projectsCommand('projects.milestone.delete')),
       },
       roadmap: {

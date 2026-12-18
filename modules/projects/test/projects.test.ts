@@ -198,7 +198,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 174 commands and 102 queries with consistent module prefix', () => {
+  it('exports all 175 commands and 102 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -295,6 +295,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.milestone.create',
       'projects.milestone.delete',
       'projects.milestone.update',
+      'projects.milestone.update_billing',
       'projects.portal.feedback.convert_to_task',
       'projects.portal.feedback.reply',
       'projects.portal.feedback.share_to_comms',

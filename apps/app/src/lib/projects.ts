@@ -11,6 +11,7 @@ import {
   type ProjectColumnColor,
   type ProjectHealthStatus,
   type ProjectLabelColorToken,
+  type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
   type ProjectStatus,
   type ProjectSummary,
@@ -103,6 +104,20 @@ export const MILESTONE_STATUS_VARIANT: Record<ProjectMilestoneStatus, 'default' 
   open: 'default',
   completed: 'success',
   archived: 'outline',
+};
+
+export const MILESTONE_BILLING_STATUS_VARIANT: Record<
+  ProjectMilestoneBillingStatus,
+  'outline' | 'brand' | 'warning' | 'success'
+> = {
+  none: 'outline',
+  ready_for_acceptance: 'brand',
+  acceptance_sent: 'warning',
+  accepted: 'brand',
+  invoice_proposed: 'warning',
+  invoiced: 'warning',
+  partially_collected: 'warning',
+  collected: 'success',
 };
 
 export function normalizeStringSet(values: readonly string[]): string[] {
