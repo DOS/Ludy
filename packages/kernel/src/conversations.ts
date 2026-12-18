@@ -8516,7 +8516,7 @@ export const conversationAttachmentAiRecord: CommandDef<any, any> = defineComman
     requireSystem(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_kernel.conversation_attachment')
-      .select(['message_id', 'state'])
+      .select(['message_id', 'state', 'ai_state'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.attachmentId)
       .forUpdate()
@@ -8524,6 +8524,7 @@ export const conversationAttachmentAiRecord: CommandDef<any, any> = defineComman
     if (!row || row.state !== 'stored') return { recorded: false };
     if (await isAttachmentPartyErased(ctx, row.message_id)) return { recorded: false };
     if (input.outcome === 'ready') {
+      if (row.ai_state !== 'requested') return { recorded: false };
       await ctx.trx
         .updateTable('ludy_kernel.conversation_attachment')
         .set({
@@ -8540,6 +8541,7 @@ export const conversationAttachmentAiRecord: CommandDef<any, any> = defineComman
       return { recorded: true };
     }
     if (input.outcome === 'reset') {
+      if (row.ai_state !== 'requested') return { recorded: false };
       await ctx.trx
         .updateTable('ludy_kernel.conversation_attachment')
         .set({
@@ -8555,6 +8557,9 @@ export const conversationAttachmentAiRecord: CommandDef<any, any> = defineComman
         .execute();
       ctx.audit({ attachment_id: input.attachmentId, outcome: 'reset' });
       return { recorded: true };
+    }
+    if (row.ai_state !== 'requested' && !(input.code === 'AI_OFF' && row.ai_state === 'none')) {
+      return { recorded: false };
     }
     await ctx.trx
       .updateTable('ludy_kernel.conversation_attachment')

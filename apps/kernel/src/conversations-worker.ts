@@ -1809,7 +1809,6 @@ export async function runConversationDraft(deps: DraftDeps, job: ConversationDra
     budgetSpent = error instanceof AiBudgetExhaustedError;
     // Any other failure (the model, the endpoint, the network): nothing of the error (it may quote the prompt) goes to the log.
   } finally {
-    bytes?.fill(0);
     ticket?.release();
   }
   if (budgetSpent) {
@@ -1900,8 +1899,11 @@ async function measureAudioSeconds(source: AttachmentAiSource, bytes: Uint8Array
       // Fall back to metadata or conservative byte-rate estimate when media probe cannot read the container.
     }
   }
-  if (source.durationSeconds && source.durationSeconds > 0) return source.durationSeconds;
-  return Math.max(1, Math.min(3_600, Math.ceil(source.sizeBytes / 16_000)));
+  const byteRateEstimate = Math.max(1, Math.min(3_600, Math.ceil(source.sizeBytes / 16_000)));
+  if (source.durationSeconds && source.durationSeconds > 0) {
+    return Math.min(3_600, Math.max(source.durationSeconds, byteRateEstimate));
+  }
+  return byteRateEstimate;
 }
 
 export async function runConversationAttachmentAi(deps: AttachmentAiDeps, job: ConversationAttachmentAiJob): Promise<string> {
@@ -1935,8 +1937,8 @@ export async function runConversationAttachmentAi(deps: AttachmentAiDeps, job: C
   }
   const ticket = deps.budget?.take(job.orgId, `dy-att:${job.attachmentId}`);
   if (ticket && !ticket.allowed) {
-    // Throw so pg-boss retries with backoff rather than permanently failing a multi-attachment burst.
-    throw new Error('ATTACHMENT_AI_RATE_LIMITED');
+    await fail('RATE_LIMITED');
+    return 'rate';
   }
   let bytes: Uint8Array | null = null;
   try {
