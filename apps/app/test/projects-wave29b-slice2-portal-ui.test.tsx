@@ -114,6 +114,7 @@ const {
   normalizePortalBrandAccent,
   portalBrandAccentContrast,
   portalBrandAccentStyle,
+  resolvePortalTaskEffectiveVerdict,
   submitProjectPortalFeedback,
   summarizePortalPublicApprovals,
   validatePortalLogoFile,
@@ -379,6 +380,66 @@ describe('Wave 29B Slice 2: Interactive Client Portal, Branded Intake & Triage P
     expect(tasks.filter((item) => matchesPortalApprovalFilter(item, 'approved')).map((t) => t.id)).toEqual([PTASK_1]);
     expect(tasks.filter((item) => matchesPortalApprovalFilter(item, 'changes_requested')).map((t) => t.id)).toEqual([PTASK_2]);
     expect(tasks.filter((item) => matchesPortalApprovalFilter(item, 'awaiting')).map((t) => t.id)).toEqual([PTASK_3]);
+
+    // Approving a deliverable and later adding a plain comment keeps it approved in summary, filter, and card badge.
+    const approvedThenCommentedTask: ProjectPortalPublicTask = {
+      id: PTASK_1,
+      title: 'Bản đã duyệt có thêm bình luận',
+      summary: null,
+      status: 'done',
+      due: null,
+      latestVerdict: 'comment',
+    };
+    const approvedThenCommentedFeedback = [
+      {
+        id: FB_2,
+        portalTaskId: PTASK_1,
+        verdict: 'comment' as const,
+        authorName: 'Chị Hương',
+        body: 'Cảm ơn nhóm nhiều nhé!',
+        tainted: true as const,
+        replyBody: null,
+        repliedAt: null,
+        createdAt: '2027-06-15T10:00:00.000Z',
+      },
+      {
+        id: FB_1,
+        portalTaskId: PTASK_1,
+        verdict: 'approved' as const,
+        authorName: 'Chị Hương',
+        body: 'Duyệt bản cuối.',
+        tainted: true as const,
+        replyBody: null,
+        repliedAt: null,
+        createdAt: '2027-06-14T10:00:00.000Z',
+      },
+    ];
+    expect(resolvePortalTaskEffectiveVerdict(approvedThenCommentedTask, approvedThenCommentedFeedback)).toBe('approved');
+    expect(summarizePortalPublicApprovals([approvedThenCommentedTask], approvedThenCommentedFeedback)).toEqual({
+      total: 1,
+      approved: 1,
+      changesRequested: 0,
+      awaiting: 0,
+    });
+    expect(matchesPortalApprovalFilter(approvedThenCommentedTask, 'approved', approvedThenCommentedFeedback)).toBe(true);
+    expect(matchesPortalApprovalFilter(approvedThenCommentedTask, 'awaiting', approvedThenCommentedFeedback)).toBe(false);
+    const preservedHtml = renderWithIntl(
+      'vi',
+      <PortalDeliverableCard
+        task={approvedThenCommentedTask}
+        token={'b'.repeat(43)}
+        showDueDate={false}
+        allowClientFeedback
+        deliverableFiles={[]}
+        feedbackItems={approvedThenCommentedFeedback}
+        downloadingFileId={null}
+        onDownloadFile={() => undefined}
+        defaultAuthorName="Chị Hương"
+        onAuthorNameChange={() => undefined}
+      />,
+    );
+    expect(preservedHtml).toContain(`portal-task-verdict-${PTASK_1}`);
+    expect(preservedHtml).toContain('Khách đã duyệt');
 
     const portalState: PublicPortalState = {
       kind: 'ok',

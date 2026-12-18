@@ -41,6 +41,7 @@ import {
   type ProjectIntakePublicSubmitInput,
   type ProjectIntakePublicView,
   type ProjectPortalFeedbackSubmitInput,
+  type ProjectPortalFeedbackVerdict,
   type ProjectPortalPublicFeedback,
   type ProjectPortalPublicTask,
   type ProjectPortalPublicView,
@@ -960,16 +961,34 @@ export interface PortalPublicApprovalSummary {
   awaiting: number;
 }
 
+export function resolvePortalTaskEffectiveVerdict(
+  task: ProjectPortalPublicTask,
+  feedback: readonly ProjectPortalPublicFeedback[] = [],
+): ProjectPortalFeedbackVerdict | null {
+  if (task.latestVerdict === 'approved' || task.latestVerdict === 'changes_requested') {
+    return task.latestVerdict;
+  }
+  for (const item of feedback) {
+    if (item.portalTaskId !== task.id) continue;
+    if (item.verdict === 'approved' || item.verdict === 'changes_requested') {
+      return item.verdict;
+    }
+  }
+  return task.latestVerdict ?? null;
+}
+
 export function summarizePortalPublicApprovals(
   tasks: readonly ProjectPortalPublicTask[],
+  feedback: readonly ProjectPortalPublicFeedback[] = [],
 ): PortalPublicApprovalSummary {
   let approved = 0;
   let changesRequested = 0;
   let awaiting = 0;
   for (const task of tasks) {
-    if (task.latestVerdict === 'approved') {
+    const effective = resolvePortalTaskEffectiveVerdict(task, feedback);
+    if (effective === 'approved') {
       approved += 1;
-    } else if (task.latestVerdict === 'changes_requested') {
+    } else if (effective === 'changes_requested') {
       changesRequested += 1;
     } else {
       awaiting += 1;
@@ -986,9 +1005,11 @@ export function summarizePortalPublicApprovals(
 export function matchesPortalApprovalFilter(
   task: ProjectPortalPublicTask,
   filter: PortalDeliverableApprovalFilter,
+  feedback: readonly ProjectPortalPublicFeedback[] = [],
 ): boolean {
   if (filter === 'all') return true;
-  if (filter === 'approved') return task.latestVerdict === 'approved';
-  if (filter === 'changes_requested') return task.latestVerdict === 'changes_requested';
-  return task.latestVerdict !== 'approved' && task.latestVerdict !== 'changes_requested';
+  const effective = resolvePortalTaskEffectiveVerdict(task, feedback);
+  if (filter === 'approved') return effective === 'approved';
+  if (filter === 'changes_requested') return effective === 'changes_requested';
+  return effective !== 'approved' && effective !== 'changes_requested';
 }

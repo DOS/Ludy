@@ -709,7 +709,27 @@ export function ProjectTriagePanel({
         sourceFilter === 'projects.intake_form' ? (
           <div className="space-y-3" data-testid="triage-intake-filter-empty">
             <Empty title={t('intakeFilterEmptyTitle')} hint={t('intakeFilterEmptyBody')} />
-            <div className="flex justify-center">
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {activeNextCursor !== null && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  loading={loadMoreMutation.isPending}
+                  onClick={() =>
+                    loadMoreMutation.mutate({
+                      cursor: activeNextCursor,
+                      capturedScope: scopeKey,
+                      ...(activeProjectId ? { capturedProjectId: activeProjectId } : {}),
+                      capturedStatuses: STATUS_TAB_VALUES[statusTab],
+                    })
+                  }
+                  data-testid="triage-load-more-btn"
+                >
+                  {t('loadMore')}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"

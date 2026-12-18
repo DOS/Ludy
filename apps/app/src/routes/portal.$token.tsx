@@ -111,18 +111,21 @@ export function PublicPortalView({
   }, [openView, activeMilestoneId]);
 
   const approvalSummary = useMemo(
-    () => summarizePortalPublicApprovals(openView?.tasks ?? []),
-    [openView?.tasks],
+    () => summarizePortalPublicApprovals(openView?.tasks ?? [], openView?.feedback ?? []),
+    [openView?.tasks, openView?.feedback],
   );
 
   const visibleApprovalCounts = useMemo(
-    () => summarizePortalPublicApprovals(milestoneFilteredTasks),
-    [milestoneFilteredTasks],
+    () => summarizePortalPublicApprovals(milestoneFilteredTasks, openView?.feedback ?? []),
+    [milestoneFilteredTasks, openView?.feedback],
   );
 
   const visibleTasks = useMemo(
-    () => milestoneFilteredTasks.filter((item) => matchesPortalApprovalFilter(item, approvalFilter)),
-    [milestoneFilteredTasks, approvalFilter],
+    () =>
+      milestoneFilteredTasks.filter((item) =>
+        matchesPortalApprovalFilter(item, approvalFilter, openView?.feedback ?? []),
+      ),
+    [milestoneFilteredTasks, approvalFilter, openView?.feedback],
   );
 
   const grouped = openView ? groupPortalTasksByStatus(visibleTasks) : [];
@@ -952,11 +955,14 @@ export function PublicPortalPage({ token }: { token: string }) {
               view: {
                 ...prev.view,
                 tasks: feedback.portalTaskId
-                  ? prev.view.tasks.map((task) =>
-                      task.id === feedback.portalTaskId
-                        ? { ...task, latestVerdict: feedback.verdict }
-                        : task,
-                    )
+                  ? prev.view.tasks.map((task) => {
+                      if (task.id !== feedback.portalTaskId) return task;
+                      // A follow-up plain comment must never overwrite an existing approval or changes-requested decision.
+                      const keepExistingDecision =
+                        feedback.verdict === 'comment' &&
+                        (task.latestVerdict === 'approved' || task.latestVerdict === 'changes_requested');
+                      return keepExistingDecision ? task : { ...task, latestVerdict: feedback.verdict };
+                    })
                   : prev.view.tasks,
                 feedback: [feedback, ...prev.view.feedback],
               },

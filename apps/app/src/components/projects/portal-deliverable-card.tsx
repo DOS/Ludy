@@ -27,7 +27,7 @@ import { ErrorText } from '../ui.tsx';
 import type { Locale } from '../../i18n/locale.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import { formatFileSize } from '../../lib/format.ts';
-import { submitProjectPortalFeedback } from '../../lib/project-portal.ts';
+import { resolvePortalTaskEffectiveVerdict, submitProjectPortalFeedback } from '../../lib/project-portal.ts';
 import { publicErrorMessage } from '../../lib/public-errors.ts';
 
 function statusBadgeVariant(status: ProjectPortalPublicTask['status']): 'default' | 'secondary' | 'outline' | 'destructive' {
@@ -149,18 +149,20 @@ export function PortalDeliverableCard({
         ? t('deliverableBodyPlaceholderChanges')
         : t('deliverableBodyPlaceholderComment');
 
+  const effectiveVerdict = resolvePortalTaskEffectiveVerdict(task, feedbackItems);
+
   return (
     <Card data-testid={`portal-task-card-${task.id}`}>
       <CardContent className="space-y-3 p-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <h3 className="min-w-0 flex-1 break-words text-sm font-medium text-foreground">{task.title}</h3>
           <div className="flex flex-wrap items-center gap-1.5">
-            {task.latestVerdict ? (
+            {effectiveVerdict ? (
               <Badge
-                variant={verdictBadgeVariant(task.latestVerdict)}
+                variant={verdictBadgeVariant(effectiveVerdict)}
                 data-testid={`portal-task-verdict-${task.id}`}
               >
-                {t(`deliverableVerdicts.${task.latestVerdict}`)}
+                {t(`deliverableVerdicts.${effectiveVerdict}`)}
               </Badge>
             ) : allowClientFeedback ? (
               <Badge variant="outline" data-testid={`portal-task-awaiting-${task.id}`}>
