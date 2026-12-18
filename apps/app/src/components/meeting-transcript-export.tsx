@@ -16,7 +16,10 @@ export function TranscriptExport({ meetingId }: { meetingId: string }) {
   const [trackedMeetingId, setTrackedMeetingId] = useState(meetingId);
   const [failure, setFailure] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
-  const [pendingTarget, setPendingTarget] = useState<{ meetingId: string; format: TranscriptExportFormat } | null>(null);
+  const [pendingByMeeting, setPendingByMeeting] = useState<ReadonlyMap<string, { id: number; format: TranscriptExportFormat }>>(
+    () => new Map(),
+  );
+  const requestSeqRef = useRef(0);
   const latestMeetingIdRef = useRef(meetingId);
   latestMeetingIdRef.current = meetingId;
 
@@ -34,10 +37,15 @@ export function TranscriptExport({ meetingId }: { meetingId: string }) {
     },
     onMutate: (format) => {
       const targetMeetingId = meetingId;
-      setPendingTarget({ meetingId: targetMeetingId, format });
+      const requestId = ++requestSeqRef.current;
+      setPendingByMeeting((prev) => {
+        const next = new Map(prev);
+        next.set(targetMeetingId, { id: requestId, format });
+        return next;
+      });
       setFailure(null);
       setStatusMessage(t('downloading', { format: t(format) }));
-      return { targetMeetingId, format };
+      return { targetMeetingId, requestId };
     },
     onSuccess: ({ targetMeetingId, file }, format) => {
       saveBase64File(file);
@@ -51,13 +59,17 @@ export function TranscriptExport({ meetingId }: { meetingId: string }) {
       setFailure(errorMessage(error));
     },
     onSettled: (_data, _error, _format, context) => {
-      setPendingTarget((cur) =>
-        cur && context && cur.meetingId === context.targetMeetingId && cur.format === context.format ? null : cur,
-      );
+      if (!context) return;
+      setPendingByMeeting((prev) => {
+        if (prev.get(context.targetMeetingId)?.id !== context.requestId) return prev;
+        const next = new Map(prev);
+        next.delete(context.targetMeetingId);
+        return next;
+      });
     },
   });
 
-  const isPendingForCurrent = pendingTarget !== null && pendingTarget.meetingId === meetingId;
+  const pendingCurrent = pendingByMeeting.get(meetingId) ?? null;
 
   return (
     <div className="space-y-1.5" role="group" aria-label={t('label')} data-testid="transcript-export">
@@ -70,8 +82,8 @@ export function TranscriptExport({ meetingId }: { meetingId: string }) {
             size="sm"
             variant="outline"
             className={PHONE_TARGET}
-            loading={isPendingForCurrent && pendingTarget.format === format}
-            disabled={isPendingForCurrent}
+            loading={pendingCurrent?.format === format}
+            disabled={pendingCurrent !== null}
             onClick={() => download.mutate(format)}
             data-testid={`transcript-export-${format}`}
           >

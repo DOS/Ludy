@@ -2,7 +2,7 @@
 // Pure deterministic helpers for the Pre-Publish Transcript Cleanup, PII Redaction & Export Workbench (#9774):
 // PII kind and surface breakdown counts, Vietnamese diacritic-insensitive candidate filtering, selection cap
 // helpers strictly respecting REDACTION_SELECTIONS_MAX, safe inline whole-word match segmentation for bulk
-// draft word-fix previews (matching server NFC + redaction-mark skipping without dangerouslySetInnerHTML),
+// draft word-fix previews (matching server NFC + redaction-mark skipping via plain React text nodes),
 // and batch filter/count/toggle helpers. Zero AI and zero RPCs.
 import {
   REDACTION_KINDS,

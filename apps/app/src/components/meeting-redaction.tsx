@@ -348,7 +348,7 @@ export function RedactionNudge({
   slug?: string;
 }) {
   const t = useTranslations('meetings.redaction');
-  const taskSlug = slug ?? (typeof window === 'undefined' ? undefined : /^(?:\/o)?\/([^/]+)/.exec(window.location.pathname)?.[1]);
+  const taskSlug = slug ?? (typeof window === 'undefined' ? undefined : /^(?:\/o)?\/([^/]+)/.exec(window.location?.pathname ?? '')?.[1]);
   const hasDone = Boolean(showDone && lastRedacted);
   const kindCounts = useMemo(
     () => (count > 0 && candidates && candidates.length > 0 ? countRedactionKinds(candidates) : []),
