@@ -123,4 +123,41 @@ describe('computeDealAnalytics', () => {
       { category: 'price', count: 55, amount: '5500000', sharePct: 100 },
     ]);
   });
+
+  it('credits lost deals up to their furthest open stage reached before Lost (#9188)', () => {
+    const result = computeDealAnalytics({
+      days: 90,
+      stages,
+      stageTotals: [
+        { stage_id: 's1', n: 1, amount: '1000000' },
+        { stage_id: 's2', n: 1, amount: '2000000' },
+        { stage_id: 's3', n: 0, amount: '0' },
+        { stage_id: 's4', n: 1, amount: '5000000' },
+        { stage_id: 's5', n: 3, amount: '4500000' },
+      ],
+      // Of 3 lost deals ($4.5M total): 1 reached s3 ($2.5M), 1 reached s2 ($1.5M), 1 had no open history ($0.5M -> s1).
+      lostFurthestOpenTotals: [
+        { stage_id: 's3', n: 1, amount: '2500000' },
+        { stage_id: 's2', n: 1, amount: '1500000' },
+      ],
+      lostReasons: [{ reason: 'Giá cao', n: 3, amount: '4500000' }],
+      avgCycleDaysRaw: '8.0',
+    });
+
+    expect(
+      result.funnel.map((f) => ({
+        name: f.name,
+        current: f.currentCount,
+        reached: f.reachedCount,
+        reachedAmount: f.reachedAmount,
+        prev: f.conversionFromPrevPct,
+      })),
+    ).toEqual([
+      { name: 'Mới', current: 1, reached: 6, reachedAmount: '12500000', prev: 100 },
+      { name: 'Báo giá', current: 1, reached: 4, reachedAmount: '11000000', prev: 66.7 },
+      { name: 'Thương lượng', current: 0, reached: 2, reachedAmount: '7500000', prev: 50 },
+      { name: 'Thắng', current: 1, reached: 1, reachedAmount: '5000000', prev: 50 },
+      { name: 'Thua', current: 3, reached: 3, reachedAmount: '4500000', prev: null },
+    ]);
+  });
 });

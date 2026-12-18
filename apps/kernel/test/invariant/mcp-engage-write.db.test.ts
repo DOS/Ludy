@@ -31,10 +31,9 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), and #9313 Step 1 (`ludy_crm.dy_action_bundle`).
-const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// Step 0 (#9188): `ludy_crm.deal_stage_history` (append-only INSERT-only stage transition log written by `crm.mcp.deal_create` and `crm.mcp.deal_move` with `changed_by = p_grantor` and non-null `deal_id` and `to_stage_id`; UPDATE and DELETE revoked) is allowed in `mcp_write_row_ok`'s engage branch ahead of Step 1. Step 1 graduates it into `ENGAGE_TABLES`.
-const ENGAGE_TABLES_PENDING: readonly string[] = ['ludy_crm.deal_stage_history'];
+// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), #9313 Step 1 (`ludy_crm.dy_action_bundle`), and #9188 Step 1 (`ludy_crm.deal_stage_history`, graduated from Step 0 #9944).
+const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.deal_stage_history', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
+const ENGAGE_TABLES_PENDING: readonly string[] = [];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -791,6 +790,54 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         await attempt(`UPDATE ludy_crm.dy_action_bundle SET status = 'dismissed', decided_by = $2, decided_at = now() WHERE org_id = $3 AND id = $1`, [mcpBundleId, users.owner, orgId]),
       );
       await kept('dy_action_bundle delete from mcp', c, attempt, 'ludy_crm.dy_action_bundle', systemBundleId);
+    });
+  });
+
+  it('lets the engage context insert append-only deal_stage_history in the grantor name and refuses forged changed_by, NULL keys, cross-org, update, and delete (#9188)', async () => {
+    const g = await grant(orgId, users.owner);
+    const seedId = randomUUID();
+    const mcpHistId = randomUUID();
+    await q(
+      `INSERT INTO ludy_crm.deal_stage_history (org_id, id, deal_id, from_stage_id, to_stage_id, changed_by)
+       VALUES ($1, $2, $3, NULL, $4, $5)`,
+      [orgId, seedId, s.deal, s.stageOpen, users.owner],
+    );
+
+    await inWrite(g, ENGAGE, async (attempt, c) => {
+      // Positive: append-only INSERT with changed_by = grantor and valid same-org deal + stage.
+      expect(
+        await attempt(
+          `INSERT INTO ludy_crm.deal_stage_history (org_id, id, deal_id, from_stage_id, to_stage_id, changed_by)
+           VALUES ($1, $2, $3, NULL, $4, $5)`,
+          [orgId, mcpHistId, s.deal, s.stageOpen, users.owner],
+        ),
+      ).toBeNull();
+
+      // Negative inserts: forged changed_by, DEFAULT VALUES (NULL deal_id / to_stage_id), cross-org insert.
+      refused(
+        'deal_stage_history forged changed_by',
+        await attempt(
+          `INSERT INTO ludy_crm.deal_stage_history (org_id, id, deal_id, from_stage_id, to_stage_id, changed_by)
+           VALUES ($1, $2, $3, NULL, $4, $5)`,
+          [orgId, randomUUID(), s.deal, s.stageOpen, users.admin],
+        ),
+      );
+      refused('deal_stage_history DEFAULT VALUES', await attempt(`INSERT INTO ludy_crm.deal_stage_history DEFAULT VALUES`));
+      refused(
+        'deal_stage_history cross-org insert',
+        await attempt(
+          `INSERT INTO ludy_crm.deal_stage_history (org_id, id, deal_id, from_stage_id, to_stage_id, changed_by)
+           VALUES ($1, $2, $3, NULL, $4, $5)`,
+          [otherOrg, randomUUID(), s.deal, s.stageOpen, users.owner],
+        ),
+      );
+
+      // Negative updates & deletes: append-only table revokes UPDATE/DELETE and mcp_write_row_ok refuses both.
+      refused(
+        'deal_stage_history update from mcp',
+        await attempt(`UPDATE ludy_crm.deal_stage_history SET to_stage_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, seedId, s.stageOpen]),
+      );
+      await kept('deal_stage_history delete from mcp', c, attempt, 'ludy_crm.deal_stage_history', seedId);
     });
   });
 

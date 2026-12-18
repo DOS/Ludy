@@ -21,6 +21,7 @@ import { migrate } from '@ludy/db/migrate';
 import { buildFallbackDyBundle, type AiMeter } from '@ludy/agent';
 import { computeMcpSourceSnapshotToken, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  DY_BUNDLE_ERASED_SOURCE_ID,
   dyBundleConversationAdvisoryKey,
   type Deal,
   type DyBundleApproveOutput,
@@ -1167,14 +1168,61 @@ suite('CRM Dy action bundle security invariants (#9313)', () => {
     expect(eraseRaceResult.ok).toBe(true);
     if (!eraseRaceResult.ok) throw eraseRaceResult.error;
     expect(eraseRaceResult.value.erased.some((e) => e.column === 'ludy_crm.dy_action_bundle.items' && e.rows >= 1)).toBe(true);
-    const eraseBundlesAfter = await rows<{ id: string; status: string; items: unknown }>(
-      `SELECT id, status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+    const eraseBundlesAfter = await rows<{
+      id: string;
+      status: string;
+      items: unknown;
+      source_id: string;
+      source_version: string | null;
+      context_message_ids: string[];
+      idempotency_key: string | null;
+    }>(
+      `SELECT id, status, items, source_id, source_version, context_message_ids, idempotency_key
+         FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = ANY($2::uuid[])`,
       [o.orgId, [erasePendingBundle.id, pass2Bundle.id]],
     );
-    expect(eraseBundlesAfter.find((r) => r.id === erasePendingBundle.id)?.status).toBe('dismissed');
-    expect(eraseBundlesAfter.find((r) => r.id === erasePendingBundle.id)?.items).toEqual(SENTINEL_ITEMS_OBJ);
-    expect(eraseBundlesAfter.find((r) => r.id === pass2Bundle.id)?.status).toBe('pending');
-    expect(JSON.stringify(eraseBundlesAfter.find((r) => r.id === pass2Bundle.id)?.items)).toContain('[đã xóa]');
+    const pass1After = eraseBundlesAfter.find((r) => r.id === erasePendingBundle.id);
+    const pass2After = eraseBundlesAfter.find((r) => r.id === pass2Bundle.id);
+    expect(pass1After?.status).toBe('dismissed');
+    expect(pass1After?.items).toEqual(SENTINEL_ITEMS_OBJ);
+    // Pass 1 PDPL erasure scrubs residual source handles (source_id, source_version, context_message_ids, idempotency_key) (#9691).
+    expect(pass1After?.source_id).toBe(DY_BUNDLE_ERASED_SOURCE_ID);
+    expect(pass1After?.source_version).toBeNull();
+    expect(pass1After?.context_message_ids).toEqual([]);
+    expect(pass1After?.idempotency_key).toBeNull();
+    expect(pass2After?.status).toBe('pending');
+    expect(JSON.stringify(pass2After?.items)).toContain('[đã xóa]');
+    // Pass 2 partial redaction keeps provenance handles immutable.
+    expect(pass2After?.source_id).toBe(mOtherErase);
+    expect(pass2After?.idempotency_key).toContain('inv-erase-lock-pass2-bundle');
+
+    // Direct SQL mutation of source_id / source_version / context_message_ids / idempotency_key outside Pass 1 sentinel scrub
+    // is rejected by dy_action_bundle_guard (#9691).
+    await expect(
+      inUserSql(o.owner, o.orgId, async (c) => {
+        await c.query(`UPDATE ludy_crm.dy_action_bundle SET source_id = $3::uuid WHERE org_id = $1 AND id = $2`, [
+          o.orgId,
+          pass2Bundle.id,
+          randomUUID(),
+        ]);
+      }),
+    ).rejects.toThrow(/DY_BUNDLE_IMMUTABLE/);
+    await expect(
+      inUserSql(o.owner, o.orgId, async (c) => {
+        await c.query(
+          `UPDATE ludy_crm.dy_action_bundle SET source_id = $3::uuid, source_version = NULL, context_message_ids = '{}'::uuid[], idempotency_key = NULL WHERE org_id = $1 AND id = $2`,
+          [o.orgId, pass2Bundle.id, DY_BUNDLE_ERASED_SOURCE_ID],
+        );
+      }),
+    ).rejects.toThrow(/DY_BUNDLE_IMMUTABLE/);
+    await expect(
+      inUserSql(o.owner, o.orgId, async (c) => {
+        await c.query(`UPDATE ludy_crm.dy_action_bundle SET idempotency_key = NULL WHERE org_id = $1 AND id = $2`, [
+          o.orgId,
+          pass2Bundle.id,
+        ]);
+      }),
+    ).rejects.toThrow(/DY_BUNDLE_IMMUTABLE/);
   });
 
   it('scrubs deal_inbound bundles on provider removal and TikTok partial message purge, and blocks spam/unverified direct events', async () => {

@@ -371,6 +371,17 @@ export const dealCreate = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    await ctx.trx
+      .insertInto('ludy_crm.deal_stage_history')
+      .values({
+        org_id: ctx.orgId,
+        deal_id: row.id,
+        from_stage_id: null,
+        to_stage_id: stage.id,
+        changed_by: userId,
+        changed_at: ctx.now,
+      })
+      .execute();
     ctx.audit({ dealId: row.id, partyId: input.partyId, stageId: stage.id, ownerUserId: owner, ...(referredByPartyId ? { referredByPartyId } : {}) });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Tạo cơ hội bán hàng');
     return loadView(ctx, row.id);
@@ -532,6 +543,19 @@ export const dealMove = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.dealId)
       .execute();
+    if (!sameStage) {
+      await ctx.trx
+        .insertInto('ludy_crm.deal_stage_history')
+        .values({
+          org_id: ctx.orgId,
+          deal_id: input.dealId,
+          from_stage_id: before.stage_id,
+          to_stage_id: stage.id,
+          changed_by: userId,
+          changed_at: ctx.now,
+        })
+        .execute();
+    }
     // A move (or a close, won or lost) is a change too.
     await closeNextSteps(ctx, input.dealId, closing ? 'deal_closed' : 'deal_moved');
     ctx.audit({
@@ -795,6 +819,17 @@ export const dealCreateFromLead = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    await ctx.trx
+      .insertInto('ludy_crm.deal_stage_history')
+      .values({
+        org_id: ctx.orgId,
+        deal_id: row.id,
+        from_stage_id: null,
+        to_stage_id: stage.id,
+        changed_by: createdBy,
+        changed_at: ctx.now,
+      })
+      .execute();
     ctx.audit({ dealId: row.id, partyId: input.partyId, conversationId: input.conversationId, stageId: stage.id });
     await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Mở cơ hội mới');
     return { dealId: row.id, created: true };

@@ -18,7 +18,10 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  CONVERSATION_INBOUND_RECORDED_EVENT,
+  DY_BUNDLE_ERASED_SOURCE_ID,
   MINUTES_PUBLISHED_EVENT,
+  type ConversationInboundRecordedEvent,
   type Deal,
   type DyBundleApproveOutput,
   type DyBundleListOutput,
@@ -30,6 +33,7 @@ import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { systemMeter } from '../src/ai-meter.ts';
 import { sweepExpiredDyBundles } from '../src/crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate } from '../src/dy-bundle-worker.ts';
+import { conversationEventOf } from '../src/inbound.ts';
 import { wakeEvent } from '../src/mcp-wake-body.ts';
 import { engageWakeFeed } from '../src/mcp-wake-engage.ts';
 import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
@@ -1583,30 +1587,63 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
     );
     expect(ownerErased.erased.some((e) => e.column === 'ludy_crm.dy_action_bundle.items' && e.rows >= 2)).toBe(true);
     const erasedRow = (
-      await rows<{ status: string; conversation_id: string | null; items: unknown }>(
-        `SELECT status, conversation_id, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+      await rows<{
+        status: string;
+        conversation_id: string | null;
+        source_id: string;
+        source_version: string | null;
+        context_message_ids: string[];
+        idempotency_key: string | null;
+        items: unknown;
+      }>(
+        `SELECT status, conversation_id, source_id, source_version, context_message_ids, idempotency_key, items
+           FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
         [o.orgId, secondInbound.id],
       )
     )[0]!;
     expect(erasedRow.status).toBe('dismissed');
     expect(erasedRow.conversation_id).toBeNull();
+    expect(erasedRow.source_id).toBe(DY_BUNDLE_ERASED_SOURCE_ID);
+    expect(erasedRow.source_version).toBeNull();
+    expect(erasedRow.context_message_ids).toEqual([]);
+    expect(erasedRow.idempotency_key).toBeNull();
     expect(JSON.stringify(erasedRow.items)).toContain('[đã xóa]');
     const erasedAppliedRow = (
-      await rows<{ status: string; conversation_id: string | null; items: unknown }>(
-        `SELECT status, conversation_id, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+      await rows<{
+        status: string;
+        conversation_id: string | null;
+        source_id: string;
+        source_version: string | null;
+        context_message_ids: string[];
+        idempotency_key: string | null;
+        items: unknown;
+      }>(
+        `SELECT status, conversation_id, source_id, source_version, context_message_ids, idempotency_key, items
+           FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
         [o.orgId, inboundBundle.id],
       )
     )[0]!;
     expect(erasedAppliedRow.status).toBe('applied');
     expect(erasedAppliedRow.conversation_id).toBeNull();
+    expect(erasedAppliedRow.source_id).toBe(DY_BUNDLE_ERASED_SOURCE_ID);
+    expect(erasedAppliedRow.source_version).toBeNull();
+    expect(erasedAppliedRow.context_message_ids).toEqual([]);
+    expect(erasedAppliedRow.idempotency_key).toBeNull();
     expect(JSON.stringify(erasedAppliedRow.items)).toContain('[đã xóa]');
     const pass2Row = (
-      await rows<{ status: string; items: { dealNote?: { summary?: string }; proposedTask?: { title?: string } } }>(
-        `SELECT status, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
+      await rows<{
+        status: string;
+        source_id: string;
+        idempotency_key: string | null;
+        items: { dealNote?: { summary?: string }; proposedTask?: { title?: string } };
+      }>(
+        `SELECT status, source_id, idempotency_key, items FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`,
         [o.orgId, otherPartyPass2Bundle.id],
       )
     )[0]!;
     expect(pass2Row.status).toBe('pending');
+    expect(pass2Row.source_id).toBe(otherMeetingId);
+    expect(pass2Row.idempotency_key).not.toBeNull();
     expect(pass2Row.items.dealNote?.summary).toContain('[đã xóa]');
     expect(pass2Row.items.dealNote?.summary).not.toContain('lan9313@khach.test');
     expect(pass2Row.items.proposedTask?.title).toBe('Rà soát điều khoản chung');
@@ -2054,5 +2091,78 @@ suite('event-driven Dy pre-staged action bundles (#9313)', () => {
       status: 409,
       code: 'CONTENT_CHANGED',
     });
+  });
+
+  it('propagates email auto-reply headers to kernel.conversation.inbound_recorded, suppresses Dy staging, and creates org-wide list index (#9691)', async () => {
+    const o = await setupOrg();
+    const partyId = await o.party('Anh Dũng OOO', 'dung-ooo@khach.test');
+    const deal = await o.deal(partyId, 'Deal Auto-Reply Header');
+
+    const mailConv = conversationEventOf(
+      {
+        messageId: '<ooo-9691@khach.test>',
+        from: 'dung-ooo@khach.test',
+        fromName: 'Anh Dũng',
+        subject: 'Tự động phản hồi: Nghỉ phép',
+        text: 'Tôi đang nghỉ phép đến thứ Hai.',
+        deliveredTo: 'sales@in.test',
+        to: ['sales@in.test'],
+        attachments: [],
+        sentAt: new Date().toISOString(),
+        automated: false,
+        authResults: ['mx.in.test; dmarc=pass header.from=khach.test'],
+        autoReplyHeaders: [{ key: 'x-auto-response-suppress', value: 'OOF, DR' }],
+      },
+      'a'.repeat(64),
+      'in.test',
+      new Date(),
+      'mx.in.test',
+    );
+    expect('event' in mailConv).toBe(true);
+    if (!('event' in mailConv)) throw new Error('expected mail event');
+    expect(mailConv.event.isAutoReply).toBe(true);
+    expect(mailConv.event.autoReplyHeaders).toEqual([{ key: 'x-auto-response-suppress', value: 'OOF, DR' }]);
+
+    await worker.execute(
+      'kernel.conversation.email_ingest',
+      { events: [mailConv.event] },
+      { actor: { type: 'system', component: 'inbound.conversation' }, orgId: o.orgId },
+    );
+
+    const outboxRows = await rows<{ payload: ConversationInboundRecordedEvent }>(
+      `SELECT payload
+         FROM ludy_kernel.outbox_event
+        WHERE org_id = $1
+          AND type = $2
+        ORDER BY created_at DESC
+        LIMIT 1`,
+      [o.orgId, CONVERSATION_INBOUND_RECORDED_EVENT],
+    );
+    const emitted = outboxRows[0]?.payload;
+    expect(emitted).toBeDefined();
+    expect(emitted?.isAutoReply).toBe(true);
+
+    // Link party to the conversation so only the auto-reply flag blocks Dy staging.
+    await rows(
+      `UPDATE ludy_kernel.conversation SET id = id, party_id = $2, party_linked_by = 'person', sender_unverified = false WHERE org_id = $1 AND id = $3`,
+      [o.orgId, partyId, emitted!.conversationId],
+    );
+    expect(deal.id).toBeTruthy();
+    const evalRes = await runDyBundleEval(
+      { runtime: worker, hasAiWriter: true, wakeEnabled: false },
+      { orgId: o.orgId, eventId: randomUUID(), sourceKind: 'deal_inbound', payload: { ...emitted!, partyId } },
+    );
+    expect(evalRes.outcome).toBe('skip_filtered_auto_or_kind');
+    expect((await rows<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_kernel.ai_step WHERE org_id = $1`, [o.orgId]))[0]?.n).toBe(0);
+
+    // Org-wide composite index backs crm.dy_bundle.list (#9691).
+    const idx = await rows<{ indexname: string }>(
+      `SELECT indexname
+         FROM pg_catalog.pg_indexes
+        WHERE schemaname = 'ludy_crm'
+          AND tablename = 'dy_action_bundle'
+          AND indexname = 'dy_action_bundle_org_status_created_idx'`,
+    );
+    expect(idx).toHaveLength(1);
   });
 });
