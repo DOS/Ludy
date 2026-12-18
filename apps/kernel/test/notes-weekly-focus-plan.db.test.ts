@@ -274,13 +274,13 @@ suite('Wave 29A Slice 3 notes.weeklyFocusPlan PG17 integration (#9784)', () => {
     // 4. Budget-exhausted meter falls back deterministically with ai: 'budget'.
     const exhaustedMeter: AiMeter = {
       admit: async () => {
-        throw new AiBudgetExhaustedError('monthly cap reached');
+        throw new AiBudgetExhaustedError('org', null);
       },
       record: async () => {},
     };
     const budgetModel: ModelPort = {
       generate: vi.fn(async () => {
-        throw new AiBudgetExhaustedError('monthly cap reached');
+        throw new AiBudgetExhaustedError('org', null);
       }),
     };
     const budgetRes = await runNotesWeeklyFocusPlan(makeDeps(budgetModel, exhaustedMeter), orgId, asUser(alice.userId), {

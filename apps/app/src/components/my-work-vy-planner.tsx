@@ -654,7 +654,7 @@ export function MyWorkVyPlannerPanel({
               code === 'REVISION_CONFLICT' ||
               code === 'TASK_NOT_FOUND'
                 ? t(`weekly.skipCodes.${code}`)
-                : tv('errors.GENERIC');
+                : tv('errors.default');
             next[key] = { ...cur, error: msg };
           }
         }
@@ -685,7 +685,7 @@ export function MyWorkVyPlannerPanel({
               applied: String(appliedKeys.length),
               skipped: String(skippedByKey.size),
             }),
-            'info',
+            'success',
           );
         } else {
           toast(t('weekly.batchAppliedToast', { count: String(appliedKeys.length) }), 'success');
