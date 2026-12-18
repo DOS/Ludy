@@ -2095,7 +2095,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         });
       } catch (error) {
         const code = error instanceof DomainError ? error.code : 'WHATSAPP_NETWORK_ERROR';
-        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'unknown', errorCode: code.slice(0, 64) }, { actor, orgId });
         return;
       }
       await deps.runtime.execute(

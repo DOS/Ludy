@@ -243,7 +243,7 @@ export function normalizeVietnamZnsPhone(raw: string | null | undefined): string
 const zVndDecimal = z
   .string()
   .trim()
-  .regex(/^\d{1,14}(\.\d{1,2})?$/, 'invalid VND amount');
+  .regex(/^\d{1,13}(\.\d{1,2})?$/, 'invalid VND amount');
 
 export const zBookingZnsConfigSet = z.strictObject({
   enabled: z.boolean(),
@@ -813,7 +813,7 @@ export type WhatsAppNoticeConsent = z.infer<typeof zWhatsAppNoticeConsent>;
 const zVndNonNegativeDecimal = z
   .string()
   .trim()
-  .regex(/^\d{1,12}(\.\d{1,2})?$/, 'VND amount must be a non-negative decimal string');
+  .regex(/^\d{1,13}(\.\d{1,2})?$/, 'VND amount must be a non-negative decimal string');
 
 export const zWhatsAppTemplateConfigSet = z.strictObject({
   enabled: z.boolean(),
