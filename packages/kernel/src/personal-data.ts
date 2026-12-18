@@ -457,16 +457,31 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_org',
     reason: 'Email address used to request missing supporting documents for a bank statement line (#9415); operational accounting trail kept with the org and deleted on offboarding',
   },
-  // Online balance confirmation snapshots (#9888): frozen entity and counterparty tax codes on accounting balance confirmation letters, kept with accounting records and deleted on org purge.
+  // Online balance confirmation snapshots (#9888): frozen entity and counterparty names/tax codes and responder name on accounting balance confirmation letters, kept with accounting records and deleted on org purge.
+  'ludy_finance.balance_confirmation_request.entity_name': {
+    kind: 'name',
+    handling: 'keep_org',
+    reason: "The legal entity's own name frozen on a balance confirmation letter (#9888)",
+  },
   'ludy_finance.balance_confirmation_request.entity_tax_code': {
     kind: 'tax_code',
     handling: 'keep_org',
     reason: "The legal entity's own tax code frozen on a balance confirmation letter (#9888)",
   },
+  'ludy_finance.balance_confirmation_request.party_name': {
+    kind: 'name',
+    handling: 'keep_legal',
+    reason: 'Frozen legal name of a customer or supplier on an accounting balance confirmation letter (#9888); part of accounting records and deleted on org purge',
+  },
   'ludy_finance.balance_confirmation_request.party_tax_code': {
     kind: 'tax_code',
     handling: 'keep_legal',
     reason: 'Frozen tax code of a customer or supplier on an accounting balance confirmation letter (#9888); part of accounting records and deleted on org purge',
+  },
+  'ludy_finance.balance_confirmation_request.responder_name': {
+    kind: 'name',
+    handling: 'keep_legal',
+    reason: 'Name of the counterparty representative who confirmed or disputed an accounting balance confirmation letter (#9888); audit evidence kept with accounting records and deleted on org purge',
   },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },

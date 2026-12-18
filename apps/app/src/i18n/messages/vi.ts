@@ -39536,6 +39536,16 @@ export const vi = {
         list: 'Danh sách yêu cầu',
         by_bank_lines: 'Yêu cầu theo dòng sao kê',
       },
+      balance_confirmation: {
+        create: 'Tạo biên bản đối chiếu công nợ trực tuyến',
+        link_rotate: 'Tạo lại liên kết đối chiếu công nợ',
+        link_revoke: 'Thu hồi liên kết đối chiếu công nợ',
+        cancel: 'Hủy biên bản đối chiếu công nợ',
+        mark_sent: 'Đánh dấu đã gửi biên bản đối chiếu công nợ',
+        triage_dispute: 'Phân tích chênh lệch đối chiếu công nợ',
+        list: 'Danh sách biên bản đối chiếu công nợ',
+        get: 'Xem chi tiết biên bản đối chiếu công nợ',
+      },
       books_health: { summary: "Xem sức khỏe sổ sách" },
       ad_invoice: {
         posting_status: 'Xem trạng thái hạch toán của các hóa đơn quảng cáo',

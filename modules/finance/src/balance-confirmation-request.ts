@@ -361,6 +361,7 @@ export const balanceConfirmationCreate = defineCommand({
         .returning('id')
         .executeTakeFirstOrThrow();
 
+      const { closingBalance } = snapshot.summary;
       ctx.audit({
         requestId: inserted.id,
         legalEntityId: snapshot.legalEntityId,
@@ -368,7 +369,7 @@ export const balanceConfirmationCreate = defineCommand({
         direction: snapshot.accountCode,
         fromDate: snapshot.fromDate,
         asOfDate: snapshot.asOfDate,
-        closingBalance: snapshot.summary.closingBalance,
+        closingBalance,
         openInvoiceCount: frozenInvoices.length,
       });
 

@@ -39512,6 +39512,16 @@ export const en = {
         list: 'Document requests',
         by_bank_lines: 'Requests by bank lines',
       },
+      balance_confirmation: {
+        create: 'Create online balance confirmation request',
+        link_rotate: 'Rotate balance confirmation link',
+        link_revoke: 'Revoke balance confirmation link',
+        cancel: 'Cancel balance confirmation request',
+        mark_sent: 'Mark balance confirmation as sent',
+        triage_dispute: 'Triage balance confirmation discrepancy',
+        list: 'List balance confirmation requests',
+        get: 'View balance confirmation request',
+      },
       books_health: { summary: "View books health" },
       ad_invoice: {
         posting_status: 'Read the posting status of ad invoices',

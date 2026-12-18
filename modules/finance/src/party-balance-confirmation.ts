@@ -378,6 +378,7 @@ export const partyBalanceConfirmation = defineCommand({
   access: EDITORS,
   handler: async (ctx, input: PartyBalanceConfirmationInput): Promise<PartyBalanceConfirmation> => {
     const confirmation = await computePartyBalanceConfirmationSnapshot(ctx, input);
+    const { closingBalance } = confirmation.summary;
 
     ctx.audit({
       legal_entity_id: confirmation.legalEntityId,
@@ -385,7 +386,7 @@ export const partyBalanceConfirmation = defineCommand({
       account_code: confirmation.accountCode,
       from_date: confirmation.fromDate,
       as_of_date: confirmation.asOfDate,
-      closing_balance: confirmation.summary.closingBalance,
+      closing_balance: closingBalance,
       open_invoice_count: confirmation.openInvoices.length,
     });
 
