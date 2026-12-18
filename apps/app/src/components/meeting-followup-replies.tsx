@@ -4,17 +4,33 @@
 // have their own Vy check verified reply bodies per published action item (`confirmed`, `disputed`, `no_word`) with an exact quoted sentence from that verified reply. Read-only, never auto-writes action items.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FOLLOWUP_REPLY_ITEMS_MAX, FOLLOWUP_REPLY_MESSAGE_CHARS_MAX, type FollowupReplies, type FollowupReplyCheckAnswer, type FollowupReplyStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
 import { AiActionButton } from './ai-action-button.tsx';
 import { conversationInboxInstalled } from './task-conversation-link.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { formatDate } from '../lib/format.ts';
+import { copyInsightsText } from '../lib/meeting-insights-workbench.ts';
+import {
+  FOLLOWUP_RECIPIENT_FILTERS,
+  FOLLOWUP_VY_ITEM_FILTERS,
+  countFollowupRecipients,
+  countFollowupVyItems,
+  filterFollowupRecipients,
+  filterFollowupVyItems,
+  formatFollowupAwaitingCopy,
+  formatFollowupVyStatusCopy,
+  type FollowupRecipientFilter,
+  type FollowupVyItemFilter,
+} from '../lib/meeting-share-governance-workbench.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // A reply can arrive while the page is open: the panel looks again when it is seen, never trusting an old answer for long.
 const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
@@ -94,7 +110,7 @@ export function FollowupRepliesPanel({
           {t('noAccess')}
         </p>
       ) : (
-        <FollowupRepliesList replies={replies} initialReplyStatus={initialReplyStatus} initialVyAnswer={initialVyAnswer} />
+        <FollowupRepliesList key={replies.meetingId} replies={replies} initialReplyStatus={initialReplyStatus} initialVyAnswer={initialVyAnswer} />
       )}
     </section>
   );
@@ -113,7 +129,13 @@ function FollowupRepliesList({
   const { locale } = useLocaleSetting();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const { recipients, unverified } = replies;
-  const replied = recipients.filter((r) => r.repliedAt !== null).length;
+  const [recipientFilter, setRecipientFilter] = useState<FollowupRecipientFilter>('all');
+  const [vyFilter, setVyFilter] = useState<FollowupVyItemFilter>('all');
+  const awaitingCopy = useCopyFeedback(copyInsightsText);
+  const vyCopy = useCopyFeedback(copyInsightsText);
+  const recipientCounts = countFollowupRecipients(recipients);
+  const visibleRecipients = filterFollowupRecipients(recipients, recipientFilter);
+  const replied = recipientCounts.replied;
   const canOpen = conversationInboxInstalled();
 
   const statusQuery = useQuery({
@@ -132,25 +154,83 @@ function FollowupRepliesList({
   return (
     <>
       <p data-testid="followup-replies-summary">{t('summary', { replied: String(replied), total: String(recipients.length) })}</p>
-      <ul className="space-y-0.5">
-        {recipients.map((r) => (
-          <li key={r.address} className="flex flex-wrap items-baseline gap-x-2" data-testid="followup-replies-recipient">
-            <span className="break-all">{r.address}</span>
-            {r.repliedAt === null ? (
-              <span className="text-xs text-muted-foreground">{t('notYet')}</span>
-            ) : (
-              <>
-                <span className="text-xs text-muted-foreground">{t('repliedOn', { date: formatDate(r.repliedAt, locale) })}</span>
-                {canOpen && r.conversationId !== null && (
-                  <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: r.conversationId }} className={`text-xs text-link underline ${PHONE_TARGET}`} data-testid="followup-replies-open">
-                    {t('open')}
-                  </Link>
-                )}
-              </>
-            )}
-          </li>
-        ))}
-      </ul>
+      <p className="text-xs text-muted-foreground" data-testid="followup-replies-counts">
+        {t('countsSummary', { replied: String(recipientCounts.replied), awaiting: String(recipientCounts.awaiting) })}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <div role="group" aria-label={t('filterLabel')} className="flex flex-wrap items-center gap-1" data-testid="followup-replies-filters">
+          {FOLLOWUP_RECIPIENT_FILTERS.map((key) => (
+            <Button
+              key={key}
+              type="button"
+              size="sm"
+              variant={recipientFilter === key ? 'default' : 'outline'}
+              aria-pressed={recipientFilter === key}
+              className={PHONE_TARGET}
+              onClick={() => setRecipientFilter(key)}
+              data-testid={`followup-replies-filter-${key}`}
+            >
+              {`${t(`filter.${key}`)} (${recipientCounts[key]})`}
+            </Button>
+          ))}
+        </div>
+        {recipientCounts.awaiting > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            onClick={() => {
+              const text = formatFollowupAwaitingCopy(recipients, {
+                heading: t('copyAwaitingHeading'),
+                status: t('notYet'),
+              });
+              awaitingCopy.run(text);
+            }}
+            data-testid="followup-replies-copy-awaiting"
+          >
+            {t('copyAwaiting')}
+          </Button>
+        )}
+      </div>
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="followup-replies-copy-awaiting-status">
+        {awaitingCopy.state === 'copied' ? t('copyAwaitingCopied') : awaitingCopy.state === 'failed' ? t('copyAwaitingFailed') : ''}
+      </p>
+      {visibleRecipients.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2" data-testid="followup-replies-filter-empty">
+          <p className="text-xs text-muted-foreground">{t('filterEmpty')}</p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            onClick={() => setRecipientFilter('all')}
+            data-testid="followup-replies-filter-reset"
+          >
+            {t('filterReset')}
+          </Button>
+        </div>
+      ) : (
+        <ul className="space-y-0.5">
+          {visibleRecipients.map((r) => (
+            <li key={r.address} className="flex flex-wrap items-baseline gap-x-2" data-testid="followup-replies-recipient">
+              <span className="break-all">{r.address}</span>
+              {r.repliedAt === null ? (
+                <span className="text-xs text-muted-foreground">{t('notYet')}</span>
+              ) : (
+                <>
+                  <span className="text-xs text-muted-foreground">{t('repliedOn', { date: formatDate(r.repliedAt, locale) })}</span>
+                  {canOpen && r.conversationId !== null && (
+                    <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: r.conversationId }} className={`text-xs text-link underline ${PHONE_TARGET}`} data-testid="followup-replies-open">
+                      {t('open')}
+                    </Link>
+                  )}
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       {unverified > 0 && (
         <p className="text-xs text-muted-foreground" data-testid="followup-replies-unverified">
           {t('unverified', { count: String(unverified) })}
@@ -182,7 +262,10 @@ function FollowupRepliesList({
             className="min-h-11 sm:min-h-9"
             loading={vy.isPending}
             disabled={vy.isPending}
-            onClick={() => vy.mutate()}
+            onClick={() => {
+              setVyFilter('all');
+              vy.mutate();
+            }}
             data-testid="followup-replies-vy-button"
           >
             {vyAnswer ? t('vy.retry') : t('vy.ask')}
@@ -208,53 +291,123 @@ function FollowupRepliesList({
               <ErrorText>{`${t('vy.failed')} ${t(`vy.codes.${followupReplyRunCodeOf(vyAnswer.errorCode)}`)}`}</ErrorText>
             </div>
           )}
-          {vyAnswer?.state === 'checked' && !vy.isPending && (
-            <div className="space-y-2 rounded-md border border-border p-2" data-testid="followup-replies-vy-results">
-              <p className="text-xs font-medium text-foreground">{t('vy.resultsTitle')}</p>
-              {vyAnswer.dropped > 0 && (
-                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-dropped">
-                  {t('vy.dropped', { count: vyAnswer.dropped })}
+          {vyAnswer?.state === 'checked' && !vy.isPending && (() => {
+            const vyCounts = countFollowupVyItems(vyAnswer.items);
+            const visibleVyItems = filterFollowupVyItems(vyAnswer.items, vyFilter);
+            return (
+              <div className="space-y-2 rounded-md border border-border p-2" data-testid="followup-replies-vy-results">
+                <p className="text-xs font-medium text-foreground">{t('vy.resultsTitle')}</p>
+                <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-counts">
+                  {t('vy.countsSummary', {
+                    confirmed: String(vyCounts.confirmed),
+                    disputed: String(vyCounts.disputed),
+                    noWord: String(vyCounts.no_word),
+                  })}
                 </p>
-              )}
-              <CutNotes answer={vyAnswer} />
-              <ul className="space-y-2" data-testid="followup-replies-vy-items">
-                {vyAnswer.items.map((item) => {
-                  const variant = item.status === 'confirmed' ? 'success' : item.status === 'disputed' ? 'destructive' : 'outline';
-                  return (
-                    <li key={item.itemId} className="space-y-1 text-xs" data-testid="followup-replies-vy-item" data-status={item.status}>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant={variant}>{t(`vy.status.${item.status}`)}</Badge>
-                        <span className="font-medium text-foreground">{item.title}</span>
-                      </div>
-                      {item.quote !== null && (
-                        <blockquote className="border-l-2 border-border pl-2 text-muted-foreground" data-testid="followup-replies-vy-quote">
-                          {item.quote}
-                        </blockquote>
-                      )}
-                      {item.address !== null && item.repliedAt !== null && (
-                        <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-                          <span className="break-all">{item.address}</span>
-                          <span>{formatDate(item.repliedAt, locale)}</span>
-                          {canOpen && item.conversationId !== null && (
-                            <Link
-                              to="/$slug/social/inbox"
-                              params={{ slug }}
-                              search={{ c: item.conversationId }}
-                              className="inline-flex min-h-11 items-center text-link underline sm:min-h-0"
-                              data-testid="followup-replies-vy-open"
-                            >
-                              {t('open')}
-                            </Link>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div role="group" aria-label={t('vy.filterLabel')} className="flex flex-wrap items-center gap-1" data-testid="followup-replies-vy-filters">
+                    {FOLLOWUP_VY_ITEM_FILTERS.map((key) => (
+                      <Button
+                        key={key}
+                        type="button"
+                        size="sm"
+                        variant={vyFilter === key ? 'default' : 'outline'}
+                        aria-pressed={vyFilter === key}
+                        className={PHONE_TARGET}
+                        onClick={() => setVyFilter(key)}
+                        data-testid={`followup-replies-vy-filter-${key}`}
+                      >
+                        {`${t(`vy.filter.${key}`)} (${vyCounts[key]})`}
+                      </Button>
+                    ))}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={PHONE_TARGET}
+                    disabled={vyAnswer.items.length === 0}
+                    onClick={() => {
+                      const text = formatFollowupVyStatusCopy(vyAnswer.items, {
+                        heading: t('vy.resultsTitle'),
+                        draftLabel: t('vy.copyDraftLabel'),
+                        statusLabels: {
+                          confirmed: t('vy.status.confirmed'),
+                          disputed: t('vy.status.disputed'),
+                          no_word: t('vy.status.no_word'),
+                        },
+                      });
+                      vyCopy.run(text);
+                    }}
+                    data-testid="followup-replies-vy-copy"
+                  >
+                    {t('vy.copySummary')}
+                  </Button>
+                </div>
+                <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="followup-replies-vy-copy-status">
+                  {vyCopy.state === 'copied' ? t('vy.copySummaryCopied') : vyCopy.state === 'failed' ? t('vy.copySummaryFailed') : ''}
+                </p>
+                {vyAnswer.dropped > 0 && (
+                  <p className="text-xs text-muted-foreground" data-testid="followup-replies-vy-dropped">
+                    {t('vy.dropped', { count: vyAnswer.dropped })}
+                  </p>
+                )}
+                <CutNotes answer={vyAnswer} />
+                {visibleVyItems.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2" data-testid="followup-replies-vy-filter-empty">
+                    <p className="text-xs text-muted-foreground">{t('vy.filterEmpty')}</p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className={PHONE_TARGET}
+                      onClick={() => setVyFilter('all')}
+                      data-testid="followup-replies-vy-filter-reset"
+                    >
+                      {t('vy.filterReset')}
+                    </Button>
+                  </div>
+                ) : (
+                  <ul className="space-y-2" data-testid="followup-replies-vy-items">
+                    {visibleVyItems.map((item) => {
+                      const variant = item.status === 'confirmed' ? 'success' : item.status === 'disputed' ? 'destructive' : 'outline';
+                      return (
+                        <li key={item.itemId} className="space-y-1 text-xs" data-testid="followup-replies-vy-item" data-status={item.status}>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant={variant}>{t(`vy.status.${item.status}`)}</Badge>
+                            <span className="font-medium text-foreground">{item.title}</span>
+                          </div>
+                          {item.quote !== null && (
+                            <blockquote className="border-l-2 border-border pl-2 text-muted-foreground" data-testid="followup-replies-vy-quote">
+                              {item.quote}
+                            </blockquote>
                           )}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-              <p className="text-xs text-muted-foreground">{t('vy.readOnlyNote')}</p>
-            </div>
-          )}
+                          {item.address !== null && item.repliedAt !== null && (
+                            <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
+                              <span className="break-all">{item.address}</span>
+                              <span>{formatDate(item.repliedAt, locale)}</span>
+                              {canOpen && item.conversationId !== null && (
+                                <Link
+                                  to="/$slug/social/inbox"
+                                  params={{ slug }}
+                                  search={{ c: item.conversationId }}
+                                  className="inline-flex min-h-11 items-center text-link underline sm:min-h-0"
+                                  data-testid="followup-replies-vy-open"
+                                >
+                                  {t('open')}
+                                </Link>
+                              )}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                <p className="text-xs text-muted-foreground">{t('vy.readOnlyNote')}</p>
+              </div>
+            );
+          })()}
         </div>
       )}
     </>
