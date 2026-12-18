@@ -29,7 +29,6 @@ import {
 // Reading the notes and the expansion are sensitive reads that leave an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const NOTES_MAX = NOTES_BODY_MAX;
-const COPY_FEEDBACK_MS = 4000;
 
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
 type NotesSaveVars = { meetingId: string; text: string; basedOn: string | null };
@@ -137,17 +136,12 @@ export function NotesPreviewPanel({
   const onCopiedRef = useRef(onCopied);
   onCopiedRef.current = onCopied;
   const copySeqRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -170,10 +164,6 @@ export function NotesPreviewPanel({
     if (lastPreviewKeyRef.current !== previewKey) {
       lastPreviewKeyRef.current = previewKey;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
       setFilter('all');
       setCopyFeedback('idle');
       copyResetRef.current();
@@ -204,12 +194,6 @@ export function NotesPreviewPanel({
       (ok) => {
         if (!mountedRef.current || copySeqRef.current !== seq || latestPreviewKeyRef.current !== activeKey) return;
         setCopyFeedback(ok ? 'copied' : 'failed');
-        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => {
-          if (mountedRef.current && copySeqRef.current === seq && latestPreviewKeyRef.current === activeKey) {
-            setCopyFeedback('idle');
-          }
-        }, COPY_FEEDBACK_MS);
       },
       () => {
         if (!mountedRef.current || copySeqRef.current !== seq || latestPreviewKeyRef.current !== activeKey) return;
@@ -238,7 +222,10 @@ export function NotesPreviewPanel({
               variant={active ? 'secondary' : 'outline'}
               className="max-md:min-h-11"
               aria-pressed={active}
-              onClick={() => setFilter(kind)}
+              onClick={() => {
+                setFilter(kind);
+                setCopyFeedback('idle');
+              }}
               data-testid={`notes-preview-filter-${kind}`}
             >
               {label}
@@ -357,17 +344,12 @@ export function MeetingNotes({
   latestMeetingIdRef.current = meetingId;
   const lastMeetingIdRef = useRef(meetingId);
   const copySeqRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -412,10 +394,6 @@ export function MeetingNotes({
     if (lastMeetingIdRef.current !== meetingId) {
       lastMeetingIdRef.current = meetingId;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
       setDraftState(null);
       setCopyFeedback('idle');
       saveResetRef.current();
@@ -465,12 +443,6 @@ export function MeetingNotes({
       (ok) => {
         if (!mountedRef.current || copySeqRef.current !== seq || latestMeetingIdRef.current !== targetMeetingId) return;
         setCopyFeedback(ok ? 'copied' : 'failed');
-        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => {
-          if (mountedRef.current && copySeqRef.current === seq && latestMeetingIdRef.current === targetMeetingId) {
-            setCopyFeedback('idle');
-          }
-        }, COPY_FEEDBACK_MS);
       },
       () => {
         if (!mountedRef.current || copySeqRef.current !== seq || latestMeetingIdRef.current !== targetMeetingId) return;
@@ -511,6 +483,7 @@ export function MeetingNotes({
           onChange={(e) => {
             const nextValue = e.target.value;
             if (!withinNotesLimit(nextValue)) return;
+            setCopyFeedback('idle');
             setDraftState((prev) => ({
               meetingId,
               draft: editNotes(prev?.meetingId === meetingId ? prev.draft : null, nextValue, notes.data?.updatedAt ?? null),
@@ -579,6 +552,7 @@ export function MeetingNotes({
               disabled={savePending}
               onClick={() => {
                 setDraftState(null);
+                setCopyFeedback('idle');
                 save.reset();
                 areaRef.current?.focus();
               }}

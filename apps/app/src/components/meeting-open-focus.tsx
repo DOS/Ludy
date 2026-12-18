@@ -22,7 +22,6 @@ import {
   type OpenFocusFilter,
 } from '../lib/meeting-notes-focus-workbench.ts';
 
-const COPY_FEEDBACK_MS = 4000;
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
 type OpenFocusVars = { scopeKey: string; ask: OpenFocusAsk };
 
@@ -117,17 +116,12 @@ export function OpenFocusResult({
     answer,
   });
   const copySeqRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -136,10 +130,6 @@ export function OpenFocusResult({
     if (prev.slug !== slug || prev.scopeKey !== scopeKey || prev.answer !== answer) {
       resetTokenRef.current = { slug, scopeKey, answer };
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
       setFilter('all');
       setCopyFeedback('idle');
     }
@@ -171,12 +161,6 @@ export function OpenFocusResult({
       (ok) => {
         if (!mountedRef.current || copySeqRef.current !== seq || !isSameToken()) return;
         setCopyFeedback(ok ? 'copied' : 'failed');
-        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => {
-          if (mountedRef.current && copySeqRef.current === seq && isSameToken()) {
-            setCopyFeedback('idle');
-          }
-        }, COPY_FEEDBACK_MS);
       },
       () => {
         if (!mountedRef.current || copySeqRef.current !== seq || !isSameToken()) return;
@@ -260,7 +244,10 @@ export function OpenFocusResult({
                   variant={active ? 'secondary' : 'outline'}
                   className="max-md:min-h-11"
                   aria-pressed={active}
-                  onClick={() => setFilter(kind)}
+                  onClick={() => {
+                    setFilter(kind);
+                    setCopyFeedback('idle');
+                  }}
                   data-testid={`open-focus-filter-${kind}`}
                 >
                   {label}

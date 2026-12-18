@@ -208,6 +208,13 @@ function setFieldValue(node: FakeDomNode, value: string): void {
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
+// React 19 initTextarea writes initial controlled <textarea> text to defaultValue on FakeDomNode
+// and writes subsequent updates to value; read both so mount and post-edit assertions agree.
+function readTextareaValue(node: FakeDomNode | null | undefined): string {
+  if (!node) return '';
+  return node.value || ((node as unknown as { defaultValue?: string }).defaultValue ?? '') || node.textContent;
+}
+
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 6; i += 1) {
     await Promise.resolve();
@@ -490,7 +497,7 @@ describe('mounted component cross-meeting isolation and workbench flows (#9880)'
 
     const { container, render } = await mountNode(<MeetingNotes meetingId={MEETING_1} />, 'en');
     const textarea = container.querySelector('textarea')!;
-    expect(textarea.value).toBe('Saved M1');
+    expect(readTextareaValue(textarea)).toBe('Saved M1');
 
     // Type enough astral emoji to cross >= 85% warning threshold.
     await act(async () => {
@@ -505,7 +512,7 @@ describe('mounted component cross-meeting isolation and workbench flows (#9880)'
       clickNode(container.querySelector('[data-testid="meeting-notes-discard"]'));
       await flushMicrotasks();
     });
-    expect(textarea.value).toBe('Saved M1');
+    expect(readTextareaValue(textarea)).toBe('Saved M1');
     expect(container.querySelector('[data-testid="meeting-notes-discard"]')).toBeNull();
 
     // Edit M1: Ctrl+Shift+S and IME keyCode 229 must be ignored, while plain Ctrl+S triggers save.
@@ -532,14 +539,14 @@ describe('mounted component cross-meeting isolation and workbench flows (#9880)'
 
     // Switch to M2 while M1 save is in flight.
     await render(<MeetingNotes meetingId={MEETING_2} />);
-    expect(container.querySelector('textarea')?.value).toBe('Saved M2');
+    expect(readTextareaValue(container.querySelector('textarea'))).toBe('Saved M2');
 
     // Resolve M1 save: cache for M1 updates, M2 cache and textarea remain completely untouched.
     await act(async () => {
       pendingSave.resolve({ meetingId: MEETING_1, saved: true, updatedAt: '2026-12-18T10:05:00.000Z' });
       await flushMicrotasks();
     });
-    expect(container.querySelector('textarea')?.value).toBe('Saved M2');
+    expect(readTextareaValue(container.querySelector('textarea'))).toBe('Saved M2');
     expect(mocks.client.getQueryData(['meetings', 'results', 'notesGet', { meetingId: MEETING_2 }])).toEqual({
       meetingId: MEETING_2,
       body: 'Saved M2',

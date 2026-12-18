@@ -19,7 +19,6 @@ import {
   summarizeNotesMinutesDraft,
 } from '../lib/meeting-notes-focus-workbench.ts';
 
-const COPY_FEEDBACK_MS = 4000;
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
 
 const NOTES_MINUTES_RUN_CODES = [
@@ -104,17 +103,12 @@ export function NotesMinutesBody({
   latestScopeRef.current = copyScopeKey;
   const lastScopeRef = useRef(copyScopeKey);
   const copySeqRef = useRef(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -122,10 +116,6 @@ export function NotesMinutesBody({
     if (lastScopeRef.current !== copyScopeKey) {
       lastScopeRef.current = copyScopeKey;
       copySeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
       setCopyFeedback('idle');
     }
   }, [copyScopeKey]);
@@ -165,12 +155,6 @@ export function NotesMinutesBody({
       (ok) => {
         if (!mountedRef.current || copySeqRef.current !== seq || latestScopeRef.current !== activeScope) return;
         setCopyFeedback(ok ? 'copied' : 'failed');
-        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => {
-          if (mountedRef.current && copySeqRef.current === seq && latestScopeRef.current === activeScope) {
-            setCopyFeedback('idle');
-          }
-        }, COPY_FEEDBACK_MS);
       },
       () => {
         if (!mountedRef.current || copySeqRef.current !== seq || latestScopeRef.current !== activeScope) return;
@@ -181,10 +165,6 @@ export function NotesMinutesBody({
 
   const handleClear = () => {
     copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     setCopyFeedback('idle');
     onClear?.();
     runButtonRef.current?.focus();

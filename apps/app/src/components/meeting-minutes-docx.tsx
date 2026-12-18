@@ -10,8 +10,6 @@ import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
-const STATUS_FEEDBACK_MS = 6000;
-
 /** The bytes of a base64 string. */
 export function bytesOfBase64(base64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(base64);
@@ -66,17 +64,12 @@ export function MinutesDocxButton({
   latestMeetingIdRef.current = meetingId;
   const lastMeetingIdRef = useRef(meetingId);
   const downloadSeqRef = useRef(0);
-  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       downloadSeqRef.current += 1;
-      if (statusTimerRef.current !== null) {
-        clearTimeout(statusTimerRef.current);
-        statusTimerRef.current = null;
-      }
     };
   }, []);
 
@@ -109,10 +102,6 @@ export function MinutesDocxButton({
             : {}),
       }),
     onMutate: (vars) => {
-      if (statusTimerRef.current !== null) {
-        clearTimeout(statusTimerRef.current);
-        statusTimerRef.current = null;
-      }
       setFailureState(null);
       setStatusState(null);
       setPendingDownload({ meetingId: vars.meetingId, seq: vars.seq });
@@ -130,12 +119,6 @@ export function MinutesDocxButton({
       }
       setFailureState(null);
       setStatusState({ meetingId: vars.meetingId, kind: 'downloaded', filename: file.filename });
-      if (statusTimerRef.current !== null) clearTimeout(statusTimerRef.current);
-      statusTimerRef.current = setTimeout(() => {
-        if (mountedRef.current && latestMeetingIdRef.current === vars.meetingId && downloadSeqRef.current === vars.seq) {
-          setStatusState(null);
-        }
-      }, STATUS_FEEDBACK_MS);
     },
     onError: (error, vars) => {
       if (!mountedRef.current || latestMeetingIdRef.current !== vars.meetingId || downloadSeqRef.current !== vars.seq) {
@@ -157,10 +140,6 @@ export function MinutesDocxButton({
     if (lastMeetingIdRef.current !== meetingId) {
       lastMeetingIdRef.current = meetingId;
       downloadSeqRef.current += 1;
-      if (statusTimerRef.current !== null) {
-        clearTimeout(statusTimerRef.current);
-        statusTimerRef.current = null;
-      }
       setPendingDownload(null);
       setFailureState(null);
       setStatusState(null);
@@ -201,7 +180,10 @@ export function MinutesDocxButton({
               variant={activeMode.kind === 'original' ? 'secondary' : 'outline'}
               aria-pressed={activeMode.kind === 'original'}
               disabled={isPendingForCurrent || disabled}
-              onClick={() => setSelection(null)}
+              onClick={() => {
+                setSelection(null);
+                setStatusState(null);
+              }}
               data-testid="minutes-docx-lang-original"
             >
               {t('docxOriginal', { lang: languageNames[originalLanguage] })}
@@ -216,7 +198,10 @@ export function MinutesDocxButton({
                 aria-pressed={activeMode.kind === 'language' && activeMode.language === lang}
                 lang={lang}
                 disabled={isPendingForCurrent || disabled}
-                onClick={() => setSelection({ meetingId, originalLanguage, mode: { kind: 'language', language: lang } })}
+                onClick={() => {
+                  setSelection({ meetingId, originalLanguage, mode: { kind: 'language', language: lang } });
+                  setStatusState(null);
+                }}
                 data-testid={`minutes-docx-lang-${lang}`}
               >
                 {languageNames[lang]}
@@ -229,7 +214,10 @@ export function MinutesDocxButton({
               variant={activeMode.kind === 'bilingual' ? 'secondary' : 'outline'}
               aria-pressed={activeMode.kind === 'bilingual'}
               disabled={isPendingForCurrent || disabled}
-              onClick={() => setSelection({ meetingId, originalLanguage, mode: { kind: 'bilingual' } })}
+              onClick={() => {
+                setSelection({ meetingId, originalLanguage, mode: { kind: 'bilingual' } });
+                setStatusState(null);
+              }}
               data-testid="minutes-docx-lang-bilingual"
             >
               {t('docxBilingual')}
