@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DOM and keyboard-shortcut unit tests for Settings window (shortcut capture, OS reserved keys, Option+key, serverHost, signed-out UX).
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -8,6 +9,7 @@ import {
   formatAcceleratorLabel,
   isReservedSingleModifierShortcut,
   keyFromKeyboardEvent,
+  validateHotkeyConflicts,
   type SettingsViewState,
 } from '../src/capture/ui/settings-ui.ts';
 
@@ -259,5 +261,205 @@ describe('settings-ui DOM behavior and HTML copy', () => {
     } finally {
       signedOut.cleanup();
     }
+  });
+
+  it('shows live hotkey conflict/reserved preview before Save and resets all 4 hotkeys in 1 click (#9855)', async () => {
+    // Pure conflict validator handles reserved keys, OS aliases, and clean configs.
+    expect(
+      validateHotkeyConflicts(
+        [
+          { id: 'quick-add', label: 'Lưu nhanh', value: 'Ctrl+C' },
+          { id: 'recording-bookmark', label: 'Đánh dấu', value: 'CommandOrControl+Alt+M' },
+        ],
+        'win32',
+      ),
+    ).toMatchObject({ kind: 'reserved', invalidIds: ['quick-add'] });
+
+    expect(
+      validateHotkeyConflicts(
+        [
+          { id: 'quick-add', label: 'Lưu nhanh', value: 'Control+Alt+M' },
+          { id: 'recording-bookmark', label: 'Đánh dấu', value: 'CommandOrControl+Alt+M' },
+        ],
+        'win32',
+      ),
+    ).toMatchObject({ kind: 'duplicate', invalidIds: ['recording-bookmark', 'quick-add'] });
+
+    // On darwin, Control+Alt+M and CommandOrControl+Alt+M (Cmd+Alt+M) are distinct.
+    expect(
+      validateHotkeyConflicts(
+        [
+          { id: 'quick-add', label: 'Lưu nhanh', value: 'Control+Alt+M' },
+          { id: 'recording-bookmark', label: 'Đánh dấu', value: 'CommandOrControl+Alt+M' },
+        ],
+        'darwin',
+      ),
+    ).toBeNull();
+
+    const ids = [
+      'settings-heading',
+      'settings-account',
+      'settings-signed-out',
+      'settings-reconnect-box',
+      'settings-reconnect-btn',
+      'settings-form',
+      'notify-toggle',
+      'open-web-notify-btn',
+      'quick-add-toggle',
+      'quick-add-shortcut',
+      'shortcut-reset-btn',
+      'shortcut-error',
+      'recording-hotkeys-toggle',
+      'recording-bookmark-shortcut',
+      'recording-bookmark-reset-btn',
+      'recording-note-shortcut',
+      'recording-note-reset-btn',
+      'recording-pause-shortcut',
+      'recording-pause-reset-btn',
+      'recording-hotkeys-status',
+      'recording-hotkeys-error',
+      'hotkey-conflict-preview',
+      'hotkeys-reset-all-btn',
+      'settings-error',
+      'settings-status',
+      'settings-close',
+      'settings-save',
+    ];
+    const byId = new Map(ids.map((id) => [id, makeEl()]));
+    const savedPatches: Array<Record<string, unknown>> = [];
+    let pushState: ((s: SettingsViewState) => void) | null = null;
+
+    const initial: SettingsViewState = {
+      orgSlug: 'acme',
+      serverHost: 'app.ludy.vn',
+      notificationsAvailable: true,
+      notesAvailable: true,
+      reconnectNeeded: false,
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'CommandOrControl+Shift+K',
+      defaultAccelerator: 'CommandOrControl+Shift+L',
+      recordingHotkeysEnabled: true,
+      recordingBookmarkAccelerator: 'CommandOrControl+Alt+1',
+      recordingNoteAccelerator: 'CommandOrControl+Alt+2',
+      recordingPauseAccelerator: 'CommandOrControl+Alt+3',
+      defaultRecordingBookmarkAccelerator: 'CommandOrControl+Alt+M',
+      defaultRecordingNoteAccelerator: 'CommandOrControl+Alt+N',
+      defaultRecordingPauseAccelerator: 'CommandOrControl+Alt+P',
+      platform: 'darwin',
+      shortcutError: null,
+    };
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          settingsInit: async () => initial,
+          settingsSave: async (patch: Record<string, unknown>) => {
+            savedPatches.push(patch);
+            return { ok: true, state: { ...initial, ...patch } };
+          },
+          settingsOpenWebNotifications: async () => undefined,
+          settingsReconnect: async () => undefined,
+          settingsClose: async () => undefined,
+          onSettingsState: (cb: (s: SettingsViewState) => void) => {
+            pushState = cb;
+            return () => undefined;
+          },
+        },
+        addEventListener: () => undefined,
+      };
+
+      bootSettingsUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const previewBox = byId.get('hotkey-conflict-preview')!;
+      const resetAllBtn = byId.get('hotkeys-reset-all-btn')!;
+      expect(previewBox.classList.contains('hidden')).toBe(true);
+      expect(resetAllBtn.disabled).toBe(false);
+
+      // Typing a reserved single-modifier shortcut warns live BEFORE Save without stealing focus.
+      byId.get('quick-add-shortcut')!.value = 'Cmd+Q';
+      byId.get('quick-add-shortcut')!.dispatch('input');
+      expect(previewBox.classList.contains('hidden')).toBe(false);
+      expect(previewBox.textContent).toContain('phím tắt hệ thống');
+      expect(byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(byId.get('quick-add-shortcut')!.focused).toBe(false);
+
+      // Capturing a duplicate hotkey warns live BEFORE Save on both colliding inputs.
+      byId.get('quick-add-shortcut')!.dispatch('keydown', { key: 'k', code: 'KeyK', metaKey: true, shiftKey: true });
+      expect(previewBox.classList.contains('hidden')).toBe(true);
+      byId.get('recording-bookmark-shortcut')!.dispatch('keydown', { key: 'k', code: 'KeyK', metaKey: true, shiftKey: true });
+      expect(previewBox.classList.contains('hidden')).toBe(false);
+      expect(previewBox.textContent).toContain('Đánh dấu');
+      expect(previewBox.textContent).toContain('Lưu nhanh');
+      expect(byId.get('recording-bookmark-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(savedPatches).toHaveLength(0);
+
+      // Submitting while conflicted hands off to #settings-error and hides #hotkey-conflict-preview (no duplicate banners).
+      byId.get('settings-form')!.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(savedPatches).toHaveLength(0);
+      expect(byId.get('settings-error')!.classList.contains('hidden')).toBe(false);
+      expect(previewBox.classList.contains('hidden')).toBe(true);
+
+      // Editing a shortcut clears stale #settings-error cleanly.
+      byId.get('recording-bookmark-shortcut')!.dispatch('keydown', { key: 'b', code: 'KeyB', metaKey: true, altKey: true });
+      expect(byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+      expect(previewBox.classList.contains('hidden')).toBe(true);
+
+      // Re-introduce conflict then verify 1-click Reset All restores all 4 hotkeys to darwin defaults, marks form dirty, clears conflict preview, and announces status.
+      byId.get('recording-bookmark-shortcut')!.dispatch('keydown', { key: 'k', code: 'KeyK', metaKey: true, shiftKey: true });
+      expect(previewBox.classList.contains('hidden')).toBe(false);
+      resetAllBtn.dispatch('click');
+      expect(byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+L');
+      expect(byId.get('recording-bookmark-shortcut')!.value).toBe('Cmd+Option+M');
+      expect(byId.get('recording-note-shortcut')!.value).toBe('Cmd+Option+N');
+      expect(byId.get('recording-pause-shortcut')!.value).toBe('Cmd+Option+P');
+      expect(previewBox.classList.contains('hidden')).toBe(true);
+      expect(byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBeNull();
+      expect(byId.get('recording-bookmark-shortcut')!.getAttribute('aria-invalid')).toBeNull();
+      expect(byId.get('settings-status')!.classList.contains('hidden')).toBe(false);
+      expect(byId.get('settings-status')!.textContent).toContain('mặc định');
+
+      // Form is dirty after Reset All -> background state push must not clobber the reset values.
+      pushState?.(initial);
+      expect(byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+L');
+      expect(byId.get('recording-pause-shortcut')!.value).toBe('Cmd+Option+P');
+
+      // Saving persists canonical defaults for all 4 hotkeys.
+      byId.get('settings-form')!.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(savedPatches).toHaveLength(1);
+      expect(savedPatches[0]).toMatchObject({
+        quickAddAccelerator: 'CommandOrControl+Shift+L',
+        recordingBookmarkAccelerator: 'CommandOrControl+Alt+M',
+        recordingNoteAccelerator: 'CommandOrControl+Alt+N',
+        recordingPauseAccelerator: 'CommandOrControl+Alt+P',
+      });
+
+      // Signed-out update disables Reset All button and hides preview cleanly.
+      pushState?.({ ...initial, orgSlug: null });
+      expect(resetAllBtn.disabled).toBe(true);
+      expect(previewBox.classList.contains('hidden')).toBe(true);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+
+    // Invariants: settings-ui.ts stays strictly zero-runtime-imports and settings.html carries conflict preview + reset-all button cleanly.
+    const settingsUiSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/settings-ui.ts', import.meta.url)), 'utf8');
+    const settingsHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/settings.html', import.meta.url)), 'utf8');
+    expect(stripTypeScriptTypes(settingsUiSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
+    expect(settingsUiSrc).not.toContain('\u2014');
+    expect(settingsHtml).not.toContain('\u2014');
+    expect(settingsHtml).toContain('id="hotkey-conflict-preview"');
+    expect(settingsHtml).toMatch(/id="hotkey-conflict-preview"[^>]*role="status"[^>]*aria-live="polite"/);
+    expect(settingsHtml).toContain('id="hotkeys-reset-all-btn"');
+    expect(settingsHtml).toContain('Khôi phục tất cả mặc định');
   });
 });

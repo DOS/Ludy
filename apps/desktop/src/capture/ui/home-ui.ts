@@ -9,6 +9,7 @@ import type {
   HomeRecentMeetingStatus,
   HomeRecentStatusBucket,
   HomeRecentStatusCounts,
+  HomeUpcomingCountdown,
   HomeUpcomingEvent,
   HomeViewState,
 } from './home-model.ts';
@@ -57,6 +58,7 @@ export interface HomeCallbacks {
   onAction: (id: string) => void;
   onRecordEvent?: (eventId: string) => void;
   onOpenPrepMeeting?: (meetingId: string) => void;
+  onCopyPrep?: (text: string) => Promise<void>;
   onOpenRecentMeeting?: (meetingId: string) => void;
   onRequestMacMic?: () => void;
   onOpenMacSettings?: (target: MacSettingsTarget) => void;
@@ -146,8 +148,12 @@ function renderButtons(
 const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
 const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MAX_PREP_DISPLAY_ITEMS = 3;
+const MINUTE_MS = 60_000;
+const IMMINENT_BEFORE_MS = 5 * 60 * 1000;
+const IMMINENT_AFTER_MS = 2 * 60 * 1000;
+export const HOME_COUNTDOWN_TICK_MS = 30_000;
 
-// Self-contained Vietnam UTC+7 overdue & prep summary helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717).
+// Self-contained Vietnam UTC+7 overdue, prep-copy & countdown helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717/#9855).
 function vietnamDateKeyLocal(nowMs: number): string | null {
   if (!Number.isFinite(nowMs)) return null;
   const vn = new Date(nowMs + VIETNAM_UTC_OFFSET_MS);
@@ -187,6 +193,179 @@ function isPrepActionOverdueLocal(dueDate: string | null | undefined, nowMs: num
   return dueKey !== null && dueKey < todayKey;
 }
 
+function formatVietnamDisplayDateLocal(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const ymd = ISO_DATE_ONLY_RE.exec(trimmed);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    const probe = new Date(Date.UTC(year, month - 1, day));
+    if (
+      probe.getUTCFullYear() === year &&
+      probe.getUTCMonth() === month - 1 &&
+      probe.getUTCDate() === day
+    ) {
+      return `${ymd[3]}/${ymd[2]}/${ymd[1]}`;
+    }
+    return '';
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return '';
+  const vnKey = vietnamDateKeyLocal(parsedMs);
+  if (!vnKey) return '';
+  const [y, m, d] = vnKey.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function formatHomePrepForCopyLocal(prep: HomeAgendaPrep, nowMs: number | undefined): string {
+  const title = prep.previousMeetingTitle.trim() || 'Cuộc họp';
+  const prevDate = formatVietnamDisplayDateLocal(prep.previousMeetingDate);
+  const sections: string[] = [prevDate ? `Chuẩn bị họp: ${title} (${prevDate})` : `Chuẩn bị họp: ${title}`];
+
+  const actionLines: string[] = [];
+  for (const action of prep.openActions.slice(0, MAX_PREP_DISPLAY_ITEMS)) {
+    const actionTitle = action.title.trim();
+    if (!actionTitle) continue;
+    const dueLabel = action.dueDate ? formatVietnamDisplayDateLocal(action.dueDate) : '';
+    const overdue =
+      action.overdue === true ||
+      (action.overdue !== false && isPrepActionOverdueLocal(action.dueDate, nowMs));
+    const metaParts: string[] = [];
+    if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
+    if (overdue) metaParts.push('Quá hạn');
+    actionLines.push(metaParts.length > 0 ? `- ${actionTitle} (${metaParts.join(', ')})` : `- ${actionTitle}`);
+  }
+  if (actionLines.length > 0) {
+    sections.push(`Việc còn dở:\n${actionLines.join('\n')}`);
+  }
+
+  const decisionLines = prep.decisions
+    .slice(0, MAX_PREP_DISPLAY_ITEMS)
+    .map((d) => d.trim())
+    .filter((d) => d !== '')
+    .map((d) => `- ${d}`);
+  if (decisionLines.length > 0) {
+    sections.push(`Quyết định buổi trước:\n${decisionLines.join('\n')}`);
+  }
+
+  return sections.join('\n\n');
+}
+
+function isImminentLocal(startsAt: string, nowMs: number | undefined): boolean {
+  if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return false;
+  const startsAtMs = Date.parse(startsAt);
+  if (Number.isNaN(startsAtMs)) return false;
+  const deltaMs = startsAtMs - nowMs;
+  return deltaMs <= IMMINENT_BEFORE_MS && deltaMs >= -IMMINENT_AFTER_MS;
+}
+
+function formatUpcomingCountdownLocal(
+  startsAt: string,
+  endsAt: string,
+  nowMs: number | undefined,
+): HomeUpcomingCountdown | null {
+  if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return null;
+  const startsAtMs = Date.parse(startsAt);
+  if (Number.isNaN(startsAtMs)) return null;
+  const endsAtMs = endsAt.length > 0 ? Date.parse(endsAt) : Number.NaN;
+  const hasValidEnd = !Number.isNaN(endsAtMs) && endsAtMs > startsAtMs;
+
+  if (nowMs >= startsAtMs) {
+    if (hasValidEnd && nowMs < endsAtMs) {
+      return { kind: 'in-progress', label: 'Đang diễn ra', tone: 'ok' };
+    }
+    return null;
+  }
+
+  const deltaMs = startsAtMs - nowMs;
+  if (deltaMs < MINUTE_MS) {
+    return { kind: 'imminent', label: 'Sắp bắt đầu', tone: 'warn' };
+  }
+
+  const minutes = Math.ceil(deltaMs / MINUTE_MS);
+  const label =
+    minutes < 60
+      ? `Còn ${minutes} phút`
+      : minutes % 60 === 0
+        ? `Còn ${Math.floor(minutes / 60)} giờ`
+        : `Còn ${Math.floor(minutes / 60)} giờ ${minutes % 60} phút`;
+
+  if (deltaMs <= IMMINENT_BEFORE_MS) {
+    return { kind: 'imminent', label, tone: 'warn' };
+  }
+  return { kind: 'upcoming', label, tone: 'info' };
+}
+
+function resolveHomeRecentFilterKeyLocal(key: string): HomeRecentFilterId | null {
+  if (key === '1') return 'all';
+  if (key === '2') return 'ready';
+  if (key === '3') return 'processing';
+  if (key === '4') return 'error';
+  return null;
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    tagName?: unknown;
+    isContentEditable?: unknown;
+    getAttribute?: (name: string) => string | null;
+  };
+  if (el.isContentEditable === true) return true;
+  const contentEditable = el.getAttribute?.('contenteditable');
+  if (contentEditable === '' || contentEditable === 'true' || contentEditable === 'plaintext-only') return true;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function execCommandCopyFallback(text: string): boolean {
+  const doc = (globalThis as { document?: Document }).document;
+  if (!doc || typeof doc.createElement !== 'function' || typeof doc.execCommand !== 'function' || !doc.body) {
+    return false;
+  }
+  const prevActive = doc.activeElement as { focus?: () => void } | null;
+  const textarea = doc.createElement('textarea');
+  textarea.value = text;
+  textarea.className = 'visually-hidden';
+  textarea.readOnly = true;
+  textarea.tabIndex = -1;
+  textarea.setAttribute?.('aria-hidden', 'true');
+  doc.body.appendChild(textarea);
+  try {
+    textarea.focus?.();
+    textarea.select?.();
+    return Boolean(doc.execCommand('copy'));
+  } catch {
+    return false;
+  } finally {
+    if (typeof textarea.remove === 'function') {
+      textarea.remove();
+    } else {
+      doc.body.removeChild?.(textarea);
+    }
+    prevActive?.focus?.();
+  }
+}
+
+export async function defaultCopyPrepText(text: string): Promise<void> {
+  const clipboard = (
+    globalThis as { navigator?: { clipboard?: { writeText?: (value: string) => Promise<void> } } }
+  ).navigator?.clipboard;
+  if (clipboard && typeof clipboard.writeText === 'function') {
+    try {
+      await clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to CSP-safe execCommand copy fallback when Electron permission handler denies clipboard-sanitized-write.
+    }
+  }
+  if (!execCommandCopyFallback(text)) {
+    throw new Error('Clipboard unavailable');
+  }
+}
+
 function formatPrepSummaryCountsLocal(actionCount: number, decisionCount: number): string {
   const parts: string[] = [];
   if (actionCount > 0) parts.push(`${actionCount} việc`);
@@ -209,6 +388,7 @@ export function buildPrepCard(
   onOpenPrepMeeting: ((meetingId: string) => void) | undefined,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
   nowMs: number = Date.now(),
+  onCopyPrep?: (text: string) => Promise<void>,
 ): HTMLElement {
   const card = doc.createElement('div');
   card.className = 'home-prep-card';
@@ -351,6 +531,16 @@ export function buildPrepCard(
     body.appendChild(section);
   }
 
+  const actionsRow = doc.createElement('div');
+  actionsRow.className = 'home-card-actions';
+
+  const copyBtn = doc.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'home-inline-btn home-prep-copy';
+  copyBtn.textContent = 'Sao chép chuẩn bị';
+  copyBtn.dataset.prepCopyId = prep.agendaId;
+  copyBtn.setAttribute?.('aria-label', `Sao chép chuẩn bị: ${prep.previousMeetingTitle}`);
+
   const openBtn = doc.createElement('button');
   openBtn.type = 'button';
   openBtn.className = 'home-inline-btn home-prep-open';
@@ -360,11 +550,105 @@ export function buildPrepCard(
   openBtn.addEventListener('click', () => {
     onOpenPrepMeeting?.(prep.previousMeetingId);
   });
-  body.appendChild(openBtn);
+
+  const copyStatus = doc.createElement('p');
+  copyStatus.className = 'hint home-prep-copy-status';
+  copyStatus.classList.toggle('hidden', true);
+  copyStatus.setAttribute?.('role', 'status');
+  copyStatus.setAttribute?.('aria-live', 'polite');
+
+  let copyOpSeq = 0;
+  copyBtn.addEventListener('click', () => {
+    const seq = ++copyOpSeq;
+    const text = formatHomePrepForCopyLocal(prep, nowMs);
+    const write = onCopyPrep ?? defaultCopyPrepText;
+    let copyPromise: Promise<void>;
+    try {
+      copyPromise = Promise.resolve(write(text));
+    } catch (err) {
+      copyPromise = Promise.reject(err);
+    }
+    void copyPromise
+      .then(() => {
+        if (seq !== copyOpSeq) return;
+        copyStatus.textContent = 'Đã sao chép';
+        copyStatus.classList.toggle('hidden', false);
+      })
+      .catch(() => {
+        if (seq !== copyOpSeq) return;
+        copyStatus.textContent = 'Không sao chép được';
+        copyStatus.classList.toggle('hidden', false);
+      });
+  });
+
+  actionsRow.appendChild(copyBtn);
+  actionsRow.appendChild(openBtn);
+  body.appendChild(actionsRow);
+  body.appendChild(copyStatus);
 
   card.appendChild(toggle);
   card.appendChild(body);
   return card;
+}
+
+interface UpcomingRowHandle {
+  event: HomeUpcomingEvent;
+  titleRow: HTMLElement;
+  titleEl: HTMLElement;
+  badgeKey: string;
+}
+
+interface UpcomingRenderResult {
+  key: string;
+  vnDay: string | null;
+  rows: UpcomingRowHandle[];
+}
+
+function appendUpcomingBadges(
+  titleRow: HTMLElement,
+  countdown: HomeUpcomingCountdown | null,
+  imminent: boolean,
+  doc: Pick<Document, 'createElement' | 'activeElement'>,
+): void {
+  if (countdown) {
+    if (imminent && countdown.kind === 'imminent' && countdown.label !== 'Sắp bắt đầu') {
+      const imminentBadge = doc.createElement('span');
+      imminentBadge.className = 'home-perm-badge home-imminent-badge';
+      imminentBadge.dataset.tone = 'warn';
+      imminentBadge.textContent = 'Sắp bắt đầu';
+      titleRow.appendChild(imminentBadge);
+    }
+    const countdownBadge = doc.createElement('span');
+    countdownBadge.className =
+      countdown.label === 'Sắp bắt đầu'
+        ? 'home-perm-badge home-imminent-badge home-countdown-badge'
+        : 'home-perm-badge home-countdown-badge';
+    countdownBadge.dataset.tone = countdown.tone;
+    countdownBadge.dataset.countdown = countdown.kind;
+    countdownBadge.textContent = countdown.label;
+    titleRow.appendChild(countdownBadge);
+  } else if (imminent) {
+    const badge = doc.createElement('span');
+    badge.className = 'home-perm-badge home-imminent-badge';
+    badge.dataset.tone = 'warn';
+    badge.textContent = 'Sắp bắt đầu';
+    titleRow.appendChild(badge);
+  }
+}
+
+function findButtonByDataset(
+  root: HTMLElement,
+  key: 'prepToggleId' | 'prepCopyId' | 'prepMeetingId',
+  value: string,
+): HTMLElement | null {
+  const dataset = (root as HTMLElement & { dataset?: Record<string, string | undefined> }).dataset;
+  if (dataset?.[key] === value) return root;
+  const children = Array.from(root.children ?? []) as HTMLElement[];
+  for (const child of children) {
+    const found = findButtonByDataset(child, key, value);
+    if (found) return found;
+  }
+  return null;
 }
 
 function renderUpcoming(
@@ -372,37 +656,46 @@ function renderUpcoming(
   state: HomeViewState,
   onRecordEvent: ((eventId: string) => void) | undefined,
   onOpenPrepMeeting: ((meetingId: string) => void) | undefined,
+  onCopyPrep: ((text: string) => Promise<void>) | undefined,
   collapsedAgendaIds: Set<string>,
-  prevKey: string | null,
+  prev: UpcomingRenderResult | null,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
   nowMs: number,
-): string {
+): UpcomingRenderResult {
   const section = elements.upcomingSection;
   const list = elements.upcomingList;
-  if (!section || !list) return prevKey ?? '';
+  if (!section || !list) {
+    return prev ?? { key: '', vnDay: null, rows: [] };
+  }
 
   const hasPrep = state.upcomingEvents.some((ev) => ev.prep !== undefined);
+  const vnDay = hasPrep ? vietnamDateKeyLocal(nowMs) : null;
   const nextKey = JSON.stringify({
     agendaEnabled: state.agendaEnabled,
     canRecord: state.canRecord,
     upcomingEvents: state.upcomingEvents,
-    ...(hasPrep ? { vnDay: vietnamDateKeyLocal(nowMs) } : {}),
+    ...(hasPrep ? { vnDay } : {}),
   });
-  if (nextKey === prevKey) return prevKey;
+  if (prev && nextKey === prev.key) return prev;
 
   const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
-  const focusedEventId = active && list.contains(active) ? (active.dataset?.eventId ?? null) : null;
+  const inList = Boolean(active && list.contains(active));
+  const focusedEventId = inList ? (active?.dataset?.eventId ?? null) : null;
+  const focusedPrepToggleId = inList ? (active?.dataset?.prepToggleId ?? null) : null;
+  const focusedPrepCopyId = inList ? (active?.dataset?.prepCopyId ?? null) : null;
+  const focusedPrepMeetingId = inList ? (active?.dataset?.prepMeetingId ?? null) : null;
 
   section.classList.toggle('hidden', !state.agendaEnabled);
   list.textContent = '';
   if (!state.agendaEnabled) {
     elements.upcomingEmpty?.classList.toggle('hidden', true);
-    return nextKey;
+    return { key: nextKey, vnDay, rows: [] };
   }
 
   const isEmpty = state.upcomingEvents.length === 0;
   elements.upcomingEmpty?.classList.toggle('hidden', !isEmpty);
-  let refocusTarget: HTMLButtonElement | null = null;
+  let refocusTarget: HTMLElement | null = null;
+  const rows: UpcomingRowHandle[] = [];
 
   for (const ev of state.upcomingEvents) {
     const li = doc.createElement('li');
@@ -419,30 +712,9 @@ function renderUpcoming(
     title.textContent = ev.title;
     titleRow.appendChild(title);
 
-    if (ev.countdown) {
-      if (ev.imminent && ev.countdown.kind === 'imminent' && ev.countdown.label !== 'Sắp bắt đầu') {
-        const imminentBadge = doc.createElement('span');
-        imminentBadge.className = 'home-perm-badge home-imminent-badge';
-        imminentBadge.dataset.tone = 'warn';
-        imminentBadge.textContent = 'Sắp bắt đầu';
-        titleRow.appendChild(imminentBadge);
-      }
-      const countdownBadge = doc.createElement('span');
-      countdownBadge.className =
-        ev.countdown.label === 'Sắp bắt đầu'
-          ? 'home-perm-badge home-imminent-badge home-countdown-badge'
-          : 'home-perm-badge home-countdown-badge';
-      countdownBadge.dataset.tone = ev.countdown.tone;
-      countdownBadge.dataset.countdown = ev.countdown.kind;
-      countdownBadge.textContent = ev.countdown.label;
-      titleRow.appendChild(countdownBadge);
-    } else if (ev.imminent) {
-      const badge = doc.createElement('span');
-      badge.className = 'home-perm-badge home-imminent-badge';
-      badge.dataset.tone = 'warn';
-      badge.textContent = 'Sắp bắt đầu';
-      titleRow.appendChild(badge);
-    }
+    const countdown = ev.countdown ?? null;
+    const imminent = Boolean(ev.imminent);
+    appendUpcomingBadges(titleRow, countdown, imminent, doc);
     meta.appendChild(titleRow);
 
     const detailText = formatEventMeta(ev);
@@ -467,9 +739,24 @@ function renderUpcoming(
     li.appendChild(meta);
     li.appendChild(btn);
     if (ev.prep) {
-      li.appendChild(buildPrepCard(ev.prep, collapsedAgendaIds, onOpenPrepMeeting, doc, nowMs));
+      const prepCard = buildPrepCard(ev.prep, collapsedAgendaIds, onOpenPrepMeeting, doc, nowMs, onCopyPrep);
+      li.appendChild(prepCard);
+      if (refocusTarget === null && focusedPrepToggleId !== null && ev.prep.agendaId === focusedPrepToggleId) {
+        refocusTarget = findButtonByDataset(prepCard, 'prepToggleId', focusedPrepToggleId);
+      } else if (refocusTarget === null && focusedPrepCopyId !== null && ev.prep.agendaId === focusedPrepCopyId) {
+        refocusTarget = findButtonByDataset(prepCard, 'prepCopyId', focusedPrepCopyId);
+      } else if (refocusTarget === null && focusedPrepMeetingId !== null && ev.prep.previousMeetingId === focusedPrepMeetingId) {
+        refocusTarget = findButtonByDataset(prepCard, 'prepMeetingId', focusedPrepMeetingId);
+      }
     }
     list.appendChild(li);
+
+    rows.push({
+      event: ev,
+      titleRow,
+      titleEl: title,
+      badgeKey: JSON.stringify({ countdown, imminent }),
+    });
 
     if (focusedEventId !== null && ev.id === focusedEventId && state.canRecord) {
       refocusTarget = btn;
@@ -477,7 +764,7 @@ function renderUpcoming(
   }
 
   refocusTarget?.focus();
-  return nextKey;
+  return { key: nextKey, vnDay, rows };
 }
 
 const RECENT_STATUS_SPECS: Record<
@@ -579,7 +866,8 @@ function renderRecentMeetings(
   let refocusFilterTarget: HTMLButtonElement | null = null;
   if (filtersBox) {
     const counts = recentStatusCounts(items);
-    for (const spec of RECENT_FILTER_SPECS) {
+    for (let idx = 0; idx < RECENT_FILTER_SPECS.length; idx += 1) {
+      const spec = RECENT_FILTER_SPECS[idx]!;
       const count = counts[spec.id];
       const pill = doc.createElement('button');
       pill.type = 'button';
@@ -588,6 +876,7 @@ function renderRecentMeetings(
       const isSelected = activeFilter === spec.id;
       pill.setAttribute?.('aria-pressed', isSelected ? 'true' : 'false');
       pill.setAttribute?.('aria-label', `${spec.label} (${count} cuộc họp)`);
+      pill.setAttribute?.('aria-keyshortcuts', String(idx + 1));
 
       const labelSpan = doc.createElement('span');
       labelSpan.className = 'home-filter-label';
@@ -826,19 +1115,28 @@ function renderMacPermissions(
   return nextKey;
 }
 
+export interface HomeApplier {
+  (state: HomeViewState | null): void;
+  tickCountdowns(tickNowMs?: number): boolean;
+  selectRecentFilter(filter: HomeRecentFilterId): boolean;
+  hasUpcomingEvents(): boolean;
+  hasRecentMeetings(): boolean;
+}
+
 export function createHomeApplier(
   elements: HomeDomElements,
   handlers: ((id: string) => void) | HomeCallbacks,
   doc: Pick<Document, 'createElement' | 'activeElement'> = document,
   now: () => number = () => Date.now(),
-): (state: HomeViewState | null) => void {
+): HomeApplier {
   const callbacks: HomeCallbacks = typeof handlers === 'function' ? { onAction: handlers } : handlers;
   let prevStatusKey: string | null = null;
   let prevPrimaryKey: string | null = null;
   let prevSecondaryKey: string | null = null;
-  let prevUpcomingKey: string | null = null;
+  let prevUpcoming: UpcomingRenderResult | null = null;
   let prevRecentKey: string | null = null;
   let prevMacPermsKey: string | null = null;
+  let latestState: HomeViewState | null = null;
   let activeRecentFilter: HomeRecentFilterId = 'all';
   let latestRecentItems: readonly HomeRecentMeeting[] = [];
   let latestRecentRefreshing = false;
@@ -859,8 +1157,9 @@ export function createHomeApplier(
     );
   };
 
-  return (state: HomeViewState | null): void => {
+  const apply = ((state: HomeViewState | null): void => {
     if (!state) return;
+    latestState = state;
     if (elements.dot) elements.dot.dataset.state = state.icon;
     // Pause polite live announcements while the 1-second recording timer ticks so screen readers are not spammed.
     if (elements.statusSection) {
@@ -881,13 +1180,14 @@ export function createHomeApplier(
       }
     }
     prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, callbacks.onAction, prevPrimaryKey, doc);
-    prevUpcomingKey = renderUpcoming(
+    prevUpcoming = renderUpcoming(
       elements,
       state,
       callbacks.onRecordEvent,
       callbacks.onOpenPrepMeeting,
+      callbacks.onCopyPrep,
       collapsedAgendaIds,
-      prevUpcomingKey,
+      prevUpcoming,
       doc,
       now(),
     );
@@ -906,7 +1206,198 @@ export function createHomeApplier(
     );
     prevMacPermsKey = renderMacPermissions(elements, state.macPermissions, callbacks, prevMacPermsKey, doc);
     prevSecondaryKey = renderButtons(elements.secondaryBox, state.secondaryActions, callbacks.onAction, prevSecondaryKey, doc);
+  }) as HomeApplier;
+
+  apply.tickCountdowns = (tickNowMs: number = now()): boolean => {
+    if (!latestState || !latestState.agendaEnabled || latestState.upcomingEvents.length === 0) return false;
+    if (!prevUpcoming || prevUpcoming.rows.length === 0) return false;
+
+    const hasPrep = latestState.upcomingEvents.some((ev) => ev.prep !== undefined);
+    const nextVnDay = hasPrep ? vietnamDateKeyLocal(tickNowMs) : null;
+    if (hasPrep && nextVnDay !== prevUpcoming.vnDay) {
+      const updatedState: HomeViewState = {
+        ...latestState,
+        upcomingEvents: latestState.upcomingEvents.map((ev) => {
+          const countdown = formatUpcomingCountdownLocal(ev.startsAt, ev.endsAt, tickNowMs);
+          const imminent = isImminentLocal(ev.startsAt, tickNowMs);
+          return {
+            ...ev,
+            ...(imminent ? { imminent: true } : { imminent: undefined }),
+            ...(countdown ? { countdown } : { countdown: undefined }),
+          };
+        }),
+      };
+      latestState = updatedState;
+      prevUpcoming = renderUpcoming(
+        elements,
+        updatedState,
+        callbacks.onRecordEvent,
+        callbacks.onOpenPrepMeeting,
+        callbacks.onCopyPrep,
+        collapsedAgendaIds,
+        prevUpcoming,
+        doc,
+        tickNowMs,
+      );
+      return true;
+    }
+
+    let changed = false;
+    for (const row of prevUpcoming.rows) {
+      const countdown = formatUpcomingCountdownLocal(row.event.startsAt, row.event.endsAt, tickNowMs);
+      const imminent = isImminentLocal(row.event.startsAt, tickNowMs);
+      const nextBadgeKey = JSON.stringify({ countdown, imminent });
+      if (nextBadgeKey === row.badgeKey) continue;
+      row.badgeKey = nextBadgeKey;
+      row.titleRow.textContent = '';
+      row.titleRow.appendChild(row.titleEl);
+      appendUpcomingBadges(row.titleRow, countdown, imminent, doc);
+      changed = true;
+    }
+    return changed;
   };
+
+  apply.selectRecentFilter = (filter: HomeRecentFilterId): boolean => {
+    if (latestRecentItems.length === 0) return false;
+    onSelectRecentFilter(filter);
+    return true;
+  };
+
+  apply.hasUpcomingEvents = (): boolean =>
+    Boolean(latestState && latestState.agendaEnabled && latestState.upcomingEvents.length > 0);
+
+  apply.hasRecentMeetings = (): boolean => latestRecentItems.length > 0;
+
+  return apply;
+}
+
+export interface CountdownTickerOptions {
+  readonly intervalMs?: number;
+  readonly isHidden: () => boolean;
+  readonly hasUpcoming: () => boolean;
+  readonly onTick: () => void;
+  readonly addVisibilityListener: (cb: () => void) => () => void;
+  readonly setIntervalFn?: (cb: () => void, ms: number) => ReturnType<typeof setInterval>;
+  readonly clearIntervalFn?: (id: ReturnType<typeof setInterval>) => void;
+}
+
+export interface CountdownTickerHandle {
+  sync(): void;
+  dispose(): void;
+  isRunning(): boolean;
+}
+
+/** Visibility-aware client-side countdown ticker: runs every 30s while visible, pauses when hidden, syncs on visibility restore (#9855). */
+export function createVisibilityCountdownTicker(options: CountdownTickerOptions): CountdownTickerHandle {
+  const intervalMs = options.intervalMs ?? HOME_COUNTDOWN_TICK_MS;
+  const setIntervalFn = options.setIntervalFn ?? ((cb, ms) => setInterval(cb, ms));
+  const clearIntervalFn = options.clearIntervalFn ?? ((id) => clearInterval(id));
+  let timerId: ReturnType<typeof setInterval> | null = null;
+  let disposed = false;
+
+  const stop = (): void => {
+    if (timerId !== null) {
+      clearIntervalFn(timerId);
+      timerId = null;
+    }
+  };
+
+  const start = (): void => {
+    if (disposed || timerId !== null) return;
+    const id = setIntervalFn(() => {
+      if (disposed || options.isHidden() || !options.hasUpcoming()) {
+        stop();
+        return;
+      }
+      options.onTick();
+    }, intervalMs);
+    if (typeof id === 'object' && id !== null && 'unref' in id && typeof (id as { unref?: unknown }).unref === 'function') {
+      (id as { unref: () => void }).unref();
+    }
+    timerId = id;
+  };
+
+  const sync = (): void => {
+    if (disposed) return;
+    if (!options.isHidden() && options.hasUpcoming()) {
+      start();
+    } else {
+      stop();
+    }
+  };
+
+  const onVisibilityChange = (): void => {
+    if (disposed) return;
+    if (options.isHidden()) {
+      stop();
+    } else if (options.hasUpcoming()) {
+      options.onTick();
+      start();
+    }
+  };
+
+  const removeVisibilityListener = options.addVisibilityListener(onVisibilityChange);
+
+  return {
+    sync,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      stop();
+      removeVisibilityListener();
+    },
+    isRunning() {
+      return timerId !== null;
+    },
+  };
+}
+
+export interface HomeKeyboardShortcutEvent {
+  readonly key: string;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly altKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly repeat?: boolean;
+  readonly defaultPrevented?: boolean;
+  readonly isComposing?: boolean;
+  readonly target?: EventTarget | null;
+  preventDefault(): void;
+}
+
+export interface HomeKeyboardShortcutOptions {
+  readonly addKeydownListener: (cb: (event: HomeKeyboardShortcutEvent) => void) => () => void;
+  readonly isFilterBarVisible: () => boolean;
+  readonly onRefresh: () => void;
+  readonly onSelectFilter: (filter: HomeRecentFilterId) => void;
+}
+
+/** Wires Desktop Home keyboard triage shortcuts outside editable fields: Cmd/Ctrl+R or F5 refresh, 1-4 recent filter pills (#9855). */
+export function bindHomeKeyboardShortcuts(options: HomeKeyboardShortcutOptions): () => void {
+  return options.addKeydownListener((event) => {
+    if (event.defaultPrevented || event.isComposing || event.repeat) return;
+    if (isEditableKeyboardTarget(event.target ?? null)) return;
+
+    const isRefresh =
+      (event.key === 'F5' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) ||
+      ((event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'r');
+    if (isRefresh) {
+      event.preventDefault();
+      options.onRefresh();
+      return;
+    }
+
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      const filter = resolveHomeRecentFilterKeyLocal(event.key);
+      if (filter !== null && options.isFilterBarVisible()) {
+        event.preventDefault();
+        options.onSelectFilter(filter);
+      }
+    }
+  });
 }
 
 export interface DisclosureElements {
@@ -1038,13 +1529,73 @@ export function bootHomeUi(): void {
     void bridge.homeRefreshPermissions();
   });
 
+  const countdownTicker = createVisibilityCountdownTicker({
+    intervalMs: HOME_COUNTDOWN_TICK_MS,
+    isHidden: () => Boolean(document.hidden),
+    hasUpcoming: () => applyState.hasUpcomingEvents(),
+    onTick: () => {
+      applyState.tickCountdowns();
+    },
+    addVisibilityListener: (cb) => {
+      document.addEventListener?.('visibilitychange', cb);
+      return () => {
+        document.removeEventListener?.('visibilitychange', cb);
+      };
+    },
+  });
+
+  const isRecentFilterBarVisible = (): boolean => {
+    if (!applyState.hasRecentMeetings()) return false;
+    if (recentSection && (recentSection.hidden || recentSection.classList?.contains?.('hidden'))) return false;
+    if (!recentFilters || recentFilters.hidden || recentFilters.classList?.contains?.('hidden')) return false;
+    if (recentBody) {
+      if (recentBody.dataset?.open === 'false' || recentBody.getAttribute?.('data-open') === 'false') return false;
+      const inertAttr = recentBody.getAttribute?.('inert');
+      if (inertAttr !== null && inertAttr !== undefined) return false;
+    }
+    return true;
+  };
+
+  const disposeShortcuts = bindHomeKeyboardShortcuts({
+    addKeydownListener: (cb) => {
+      const listener = (event: KeyboardEvent) => cb(event);
+      window.addEventListener?.('keydown', listener);
+      return () => {
+        window.removeEventListener?.('keydown', listener);
+      };
+    },
+    isFilterBarVisible: isRecentFilterBarVisible,
+    onRefresh: () => {
+      void bridge.homeRefreshAgenda();
+      if (recentRefresh?.getAttribute?.('aria-disabled') !== 'true') {
+        void bridge.homeRefreshRecent?.();
+      }
+    },
+    onSelectFilter: (filter) => {
+      applyState.selectRecentFilter(filter);
+    },
+  });
+
   let receivedPushedState = false;
-  bridge.onHomeState((state) => {
+  const disposeHomeState = bridge.onHomeState((state) => {
     receivedPushedState = true;
     applyState(state);
+    countdownTicker.sync();
   });
+
+  const cleanup = (): void => {
+    countdownTicker.dispose();
+    disposeShortcuts();
+    disposeHomeState?.();
+  };
+  window.addEventListener?.('beforeunload', cleanup, { once: true });
+  window.addEventListener?.('pagehide', cleanup, { once: true });
+
   void bridge.homeInit().then((state) => {
-    if (!receivedPushedState) applyState(state);
+    if (!receivedPushedState) {
+      applyState(state);
+      countdownTicker.sync();
+    }
     heading?.focus();
   });
 }
