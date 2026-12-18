@@ -72,8 +72,8 @@ const IDEMP_1 = '00000000-0000-4000-8000-000000000701';
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 const ORG_MEMBERS: OrgMemberSummary[] = [
-  { userId: USER_1, displayName: 'Minh An', email: 'an@company.vn', role: 'owner' },
-  { userId: USER_2, displayName: 'Thanh Bình', email: 'binh@company.vn', role: 'member' },
+  { userId: USER_1, displayName: 'Minh An', email: 'an@example.com', role: 'owner' },
+  { userId: USER_2, displayName: 'Thanh Bình', email: 'binh@example.com', role: 'member' },
 ];
 
 function makeActionItem(overrides: Partial<MeetingActionItem> = {}): MeetingActionItem {
@@ -124,14 +124,14 @@ function makeSuggestedRecipients(): MeetingFollowupRecipient[] {
       kind: 'party',
       id: USER_2,
       name: 'Anh Nam',
-      email: 'nam@khachhang.vn',
+      email: 'nam@example.org',
       alreadySent: false,
     },
     {
       kind: 'attendee',
       id: USER_1,
       name: 'Chị Lan',
-      email: 'lan@company.vn',
+      email: 'lan@example.com',
       alreadySent: true,
     },
   ];
@@ -264,9 +264,9 @@ describe('Slice 3t - Eligibility and recorder-only guards', () => {
 
 describe('Slice 3t - Recipient & outsider validation, deduplication, and 20-recipient cap', () => {
   it('validates single RFC 5322 email addresses and rejects lists or malformed values', () => {
-    expect(normalizeFollowupEmail('  Nam.Nguyen+1@CongTy.VN ')).toBe('nam.nguyen+1@congty.vn');
-    expect(normalizeFollowupEmail('a@x.vn,b@y.vn')).toBeNull();
-    expect(normalizeFollowupEmail('Name <a@x.vn>')).toBeNull();
+    expect(normalizeFollowupEmail('  Nam.Nguyen+1@Example.COM ')).toBe('nam.nguyen+1@example.com');
+    expect(normalizeFollowupEmail('a@x.test,b@y.test')).toBeNull();
+    expect(normalizeFollowupEmail('Name <a@x.test>')).toBeNull();
     expect(normalizeFollowupEmail('bad@localhost')).toBeNull();
     expect(normalizeFollowupEmail('')).toBeNull();
   });
@@ -276,7 +276,7 @@ describe('Slice 3t - Recipient & outsider validation, deduplication, and 20-reci
 
     // Re-adding a suggested email selects it without duplicating into extra.
     const reAddSuggested = addFollowupExtraRecipient({
-      rawEmail: 'NAM@KHACHHANG.VN',
+      rawEmail: 'NAM@EXAMPLE.ORG',
       suggested,
       extra: [],
       chosen: [],
@@ -285,21 +285,21 @@ describe('Slice 3t - Recipient & outsider validation, deduplication, and 20-reci
     if (reAddSuggested.ok) {
       expect(reAddSuggested.wasSuggested).toBe(true);
       expect(reAddSuggested.extra).toEqual([]);
-      expect(reAddSuggested.chosen).toEqual(['nam@khachhang.vn']);
+      expect(reAddSuggested.chosen).toEqual(['nam@example.org']);
     }
 
     // Adding an outsider email appends to extra & chosen.
     const addedOutsider = addFollowupExtraRecipient({
-      rawEmail: '  ngoai@doitac.vn ',
+      rawEmail: '  ngoai@example.net ',
       suggested,
       extra: [],
-      chosen: ['nam@khachhang.vn'],
+      chosen: ['nam@example.org'],
     });
     expect(addedOutsider.ok).toBe(true);
     if (addedOutsider.ok) {
       expect(addedOutsider.wasSuggested).toBe(false);
-      expect(addedOutsider.extra).toEqual(['ngoai@doitac.vn']);
-      expect(addedOutsider.chosen).toEqual(['nam@khachhang.vn', 'ngoai@doitac.vn']);
+      expect(addedOutsider.extra).toEqual(['ngoai@example.net']);
+      expect(addedOutsider.chosen).toEqual(['nam@example.org', 'ngoai@example.net']);
     }
 
     // Rejects invalid email.
@@ -313,10 +313,10 @@ describe('Slice 3t - Recipient & outsider validation, deduplication, and 20-reci
     ).toEqual({ ok: false, reason: 'invalid-email' });
 
     // Enforces 20-recipient maximum cap.
-    const twenty = Array.from({ length: FOLLOWUP_RECIPIENTS_MAX }, (_, idx) => `u${idx}@khach.vn`);
+    const twenty = Array.from({ length: FOLLOWUP_RECIPIENTS_MAX }, (_, idx) => `u${idx}@example.test`);
     expect(
       addFollowupExtraRecipient({
-        rawEmail: 'overflow@khach.vn',
+        rawEmail: 'overflow@example.test',
         suggested: [],
         extra: twenty,
         chosen: twenty,
@@ -328,28 +328,28 @@ describe('Slice 3t - Recipient & outsider validation, deduplication, and 20-reci
     const classified = classifyFollowupRecipients({
       suggested: makeSuggestedRecipients(),
       chosenEmails: [
-        'nam@khachhang.vn',
-        'lan@company.vn',
-        'an@company.vn',
-        'outsider1@ext.vn',
-        'outsider2@ext.vn',
-        'OUTSIDER1@EXT.VN',
+        'nam@example.org',
+        'lan@example.com',
+        'an@example.com',
+        'outsider1@example.net',
+        'outsider2@example.net',
+        'OUTSIDER1@EXAMPLE.NET',
       ],
-      confirmedOutsiderEmails: ['outsider1@ext.vn'],
-      recorderEmail: 'an@company.vn',
+      confirmedOutsiderEmails: ['outsider1@example.net'],
+      recorderEmail: 'an@example.com',
     });
 
     expect(classified.picked).toEqual([
-      'nam@khachhang.vn',
-      'lan@company.vn',
-      'an@company.vn',
-      'outsider1@ext.vn',
-      'outsider2@ext.vn',
+      'nam@example.org',
+      'lan@example.com',
+      'an@example.com',
+      'outsider1@example.net',
+      'outsider2@example.net',
     ]);
-    expect(classified.outsiders).toEqual(['outsider1@ext.vn', 'outsider2@ext.vn']);
-    expect(classified.confirmedOutsiders).toEqual(['outsider1@ext.vn']);
-    expect(classified.unconfirmedOutsiders).toEqual(['outsider2@ext.vn']);
-    expect(classified.repeats.map((r) => r.email)).toEqual(['lan@company.vn']);
+    expect(classified.outsiders).toEqual(['outsider1@example.net', 'outsider2@example.net']);
+    expect(classified.confirmedOutsiders).toEqual(['outsider1@example.net']);
+    expect(classified.unconfirmedOutsiders).toEqual(['outsider2@example.net']);
+    expect(classified.repeats.map((r) => r.email)).toEqual(['lan@example.com']);
     expect(classified.overLimit).toBe(false);
   });
 });
@@ -371,7 +371,7 @@ describe('Slice 3t - Safety-gate enforcement in buildFollowupSendPayload', () =>
       reviewed: false,
       confirmUnpublished: false,
       suggestedRecipients: draft.recipients,
-      recipients: ['nam@khachhang.vn'],
+      recipients: ['nam@example.org'],
       confirmedOutsiders: [],
       confirmRepeat: false,
       sendsLeft: 3,
@@ -401,7 +401,7 @@ describe('Slice 3t - Safety-gate enforcement in buildFollowupSendPayload', () =>
     expect(
       buildFollowupSendPayload({
         ...baseSendInput(),
-        recipients: ['nam@khachhang.vn', 'khachmoi@ngoai.vn'],
+        recipients: ['nam@example.org', 'khachmoi@example.net'],
         confirmedOutsiders: [],
       }),
     ).toEqual({ ok: false, reason: 'followup-outsider-unconfirmed' });
@@ -409,8 +409,8 @@ describe('Slice 3t - Safety-gate enforcement in buildFollowupSendPayload', () =>
     expect(
       buildFollowupSendPayload({
         ...baseSendInput(),
-        recipients: ['nam@khachhang.vn', 'khachmoi@ngoai.vn'],
-        confirmedOutsiders: ['khachmoi@ngoai.vn'],
+        recipients: ['nam@example.org', 'khachmoi@example.net'],
+        confirmedOutsiders: ['khachmoi@example.net'],
       }).ok,
     ).toBe(true);
 
@@ -418,7 +418,7 @@ describe('Slice 3t - Safety-gate enforcement in buildFollowupSendPayload', () =>
     expect(
       buildFollowupSendPayload({
         ...baseSendInput(),
-        recipients: ['lan@company.vn'],
+        recipients: ['lan@example.com'],
         confirmRepeat: false,
       }),
     ).toEqual({ ok: false, reason: 'followup-already-sent' });
@@ -434,7 +434,7 @@ describe('Slice 3t - Safety-gate enforcement in buildFollowupSendPayload', () =>
     expect(
       buildFollowupSendPayload({
         ...baseSendInput(),
-        recipients: ['lan@company.vn'],
+        recipients: ['lan@example.com'],
         confirmRepeat: true,
       }).ok,
     ).toBe(true);
@@ -718,7 +718,7 @@ describe('Slice 3t - All 8 RPC action wrappers, AI-off skip guards, and domain e
           reviewed: false,
           confirmUnpublished: false,
           suggestedRecipients: makeSuggestedRecipients(),
-          recipients: ['nam@khachhang.vn'],
+          recipients: ['nam@example.org'],
           confirmedOutsiders: [],
           confirmRepeat: false,
           idempotencyKey: IDEMP_1,
@@ -798,8 +798,8 @@ describe('Slice 3t - Reply tracking summary, cap notices, load fallbacks, and te
       inboxAccess: true,
       unverified: 2,
       recipients: [
-        { address: 'nam@khachhang.vn', repliedAt: '2026-12-18T08:00:00.000Z', conversationId: CONV_1 },
-        { address: 'lan@khachhang.vn', repliedAt: null, conversationId: null },
+        { address: 'nam@example.org', repliedAt: '2026-12-18T08:00:00.000Z', conversationId: CONV_1 },
+        { address: 'lan@example.com', repliedAt: null, conversationId: null },
       ],
     };
     expect(summarizeFollowupReplies(replies)).toEqual({

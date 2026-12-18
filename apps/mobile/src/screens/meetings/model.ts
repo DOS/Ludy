@@ -8276,7 +8276,7 @@ export interface FollowupAiCostEstimate {
 
 /**
  * Normalizes and validates one single mailbox address matching `followupAddress` / `isMailAddress`
- * in `@ludy/kernel-contract` (RFC 5322 dot-atom local part, ASCII domain labels, max 254 chars).
+ * in `kernel-contract` (RFC 5322 dot-atom local part, ASCII domain labels, max 254 chars).
  */
 export function normalizeFollowupEmail(raw: string): string | null {
   if (typeof raw !== 'string') return null;

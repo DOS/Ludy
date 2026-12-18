@@ -1720,12 +1720,12 @@ describe('mobile meetings.create request body matches contract schema', () => {
     expect(FOLLOWUP_REPLY_QUOTE_CHARS_MAX).toBe(contract.FOLLOWUP_REPLY_QUOTE_CHARS_MAX);
 
     for (const sample of [
-      'Minh.An+sales@Company.VN',
-      '  a@b.co  ',
+      'Minh.An+sales@Example.COM',
+      '  a@b.example.test  ',
       'a@x.test,b@y.test',
       'not-an-email',
       'user@localhost',
-      'bad@-domain.com',
+      'bad@-domain.test',
       '',
     ]) {
       expect(normalizeFollowupEmail(sample)).toBe(contract.followupAddress(sample));
@@ -1786,7 +1786,7 @@ describe('mobile meetings.create request body matches contract schema', () => {
             kind: 'party',
             id: USER_ID,
             name: 'Anh Nam',
-            email: 'nam@khachhang.vn',
+            email: 'nam@example.com',
             alreadySent: false,
           },
         ],
@@ -1866,8 +1866,8 @@ describe('mobile meetings.create request body matches contract schema', () => {
       reviewed: false,
       confirmUnpublished: false,
       suggestedRecipients: sanitizedDraft.recipients,
-      recipients: ['nam@khachhang.vn', 'ngoai@doitac.vn'],
-      confirmedOutsiders: ['ngoai@doitac.vn'],
+      recipients: ['nam@example.com', 'ngoai@example.org'],
+      confirmedOutsiders: ['ngoai@example.org'],
       confirmRepeat: false,
       sendsLeft: 3,
       idempotencyKey: IDEMPOTENCY_KEY,
@@ -1888,7 +1888,7 @@ describe('mobile meetings.create request body matches contract schema', () => {
       reviewed: true,
       confirmUnpublished: true,
       suggestedRecipients: sanitizedDraft.recipients,
-      recipients: ['nam@khachhang.vn'],
+      recipients: ['nam@example.com'],
       confirmedOutsiders: [],
       confirmRepeat: false,
       sendsLeft: 2,
@@ -1918,12 +1918,12 @@ describe('mobile meetings.create request body matches contract schema', () => {
             unverified: 1,
             recipients: [
               {
-                address: 'nam@khachhang.vn',
+                address: 'nam@example.com',
                 repliedAt: '2026-12-18T08:00:00.000Z',
                 conversationId: CONV_ID,
               },
               {
-                address: 'lan@khachhang.vn',
+                address: 'lan@example.com',
                 repliedAt: null,
                 conversationId: null,
               },
@@ -1961,7 +1961,7 @@ describe('mobile meetings.create request body matches contract schema', () => {
               title: 'Gửi hợp đồng',
               status: 'confirmed',
               quote: 'Bên mình đồng ý với tiến độ gửi hợp đồng trước thứ Sáu.',
-              address: 'nam@khachhang.vn',
+              address: 'nam@example.com',
               conversationId: CONV_ID,
               repliedAt: '2026-12-18T08:00:00.000Z',
             },
