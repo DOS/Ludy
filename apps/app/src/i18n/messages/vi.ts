@@ -37837,6 +37837,7 @@ export const vi = {
       CONTACT_NOT_IN_CONVERSATION: 'Email hoặc số điện thoại này không xuất hiện trong hội thoại được dẫn nguồn',
       MESSAGE_NOT_FOUND: 'Không tìm thấy tin nhắn này',
       ATTACHMENT_NOT_FOUND: 'Không tìm thấy ảnh này',
+      ATTACHMENT_AI_UNSUPPORTED: 'Chỉ hỗ trợ chép lời thoại hoặc tóm tắt tệp PDF/Office',
       DRAFT_NOT_FOUND: 'Không tìm thấy bản nháp này',
       DRAFT_NOT_NEEDED: 'Chưa có tin nhắn mới của khách để soạn câu trả lời',
       AWAY_REPLY_TEXT_REQUIRED: 'Hãy lưu nội dung tin nhắn tự động trước khi duyệt',

@@ -2,7 +2,7 @@
 // Customer conversation attachments UI (#2357, #9833): renders stored images, voice notes (audio player with duration),
 // short videos (video player with poster), and PDF/Office document chips (name, size, download; never rendered inline),
 // plus clear refusal cards for oversize or unsupported inbound attachments.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import type { ConversationAttachmentView } from '@ludy/kernel-contract';
@@ -172,12 +172,16 @@ function AttachmentAiSection({
 }) {
   const t = useTranslations('conversations.attachment');
   const [queuedSince, setQueuedSince] = useState<number | null>(null);
+  const onAiRequestedRef = useRef(onAiRequested);
+  useEffect(() => {
+    onAiRequestedRef.current = onAiRequested;
+  }, [onAiRequested]);
   const requestAi = useMutation({
     mutationFn: (retry: boolean) =>
       client.conversations.attachmentAiRequest({ attachmentId: attachment.id, ...(retry ? { retry: true } : {}) }),
     onSuccess: (res) => {
       if (res.queued) setQueuedSince(Date.now());
-      onAiRequested?.();
+      onAiRequestedRef.current?.();
     },
   });
   useEffect(() => {
@@ -188,18 +192,19 @@ function AttachmentAiSection({
       return;
     }
     const poll = setInterval(() => {
-      onAiRequested?.();
+      onAiRequestedRef.current?.();
     }, 2_000);
     // Bound optimistic pending state so a fast retry returning straight to failed never traps the UI in a skeleton.
+    const remaining = Math.max(0, 15_000 - (Date.now() - queuedSince));
     const cap = setTimeout(() => {
       setQueuedSince(null);
-      onAiRequested?.();
-    }, 15_000);
+      onAiRequestedRef.current?.();
+    }, remaining);
     return () => {
       clearInterval(poll);
       clearTimeout(cap);
     };
-  }, [queuedSince, attachment.aiState, onAiRequested]);
+  }, [queuedSince, attachment.aiState]);
 
   const isAudio = attachment.mediaKind === 'audio';
   if (attachment.aiState === 'ready' && attachment.aiNote) {
@@ -520,9 +525,9 @@ export function MessageAttachment({
   onAiRequested,
 }: {
   attachment: ConversationAttachmentView;
-  enabled?: boolean;
+  enabled?: boolean | undefined;
   aiOn?: boolean | undefined;
-  canWrite?: boolean;
+  canWrite?: boolean | undefined;
   onAiRequested?: (() => void) | undefined;
 }) {
   const effectiveAiOn = aiOn ?? getConfig().aiEnabled === true;

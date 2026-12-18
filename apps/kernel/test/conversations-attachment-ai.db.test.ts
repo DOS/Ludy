@@ -117,6 +117,11 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
       "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')",
       [orgId, adm, member, viewer],
     );
+    // Direct threads require kernel.conversation.direct.read (and direct.write for writes), both seeded on desk.agent (#2306, #2331).
+    await rows(
+      "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, granted_by) VALUES ($1, $2, 'desk.agent', $4), ($1, $3, 'desk.agent', $4)",
+      [orgId, member, viewer, owner],
+    );
     const connectionId = randomUUID();
     await rows(
       "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'zalo_oa', $3, 'Kênh thử', $4)",

@@ -2218,17 +2218,31 @@ export function ConversationThread({
   const detail = useQuery({
     ...detailOptions,
     enabled: active,
-    refetchInterval: (query) => {
-      const pendingAi = Boolean(query.state.data?.messages.some((m) => m.attachments.some((a) => a.aiState === 'requested')));
-      if (pendingAi && active && pageVisible) return 2_000;
-      return conversationPollInterval({ active, streamLive, pageVisible, intervalMs: POLL_MS });
-    },
+    refetchInterval: conversationPollInterval({ active, streamLive, pageVisible, intervalMs: POLL_MS }),
     refetchOnWindowFocus: active,
     refetchOnReconnect: active,
   });
   refetchDetailRef.current = () => detail.refetch({ cancelRefetch: false });
   const data = detail.data;
   const hasDetail = data !== undefined;
+  const hasPendingAttachmentAi = Boolean(data?.messages.some((m) => m.attachments.some((a) => a.aiState === 'requested')));
+  useEffect(() => {
+    if (!active || !pageVisible || !hasPendingAttachmentAi) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      timer = setTimeout(() => {
+        void refetchDetailRef.current?.().finally(() => {
+          if (!cancelled) arm();
+        });
+      }, 2_000);
+    };
+    arm();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [active, pageVisible, hasPendingAttachmentAi]);
   const expiryReplyAllowed = data?.reply.allowed ?? false;
   const expiryReplyWindowUntil = data?.conversation.replyWindowUntil ?? null;
   const expiryHasComposing = (data?.conversation.composing.length ?? 0) > 0;

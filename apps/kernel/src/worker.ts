@@ -3788,7 +3788,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   if (draftWriter || attachmentTranscribe) {
     await boss.work<ConversationDraftJob | ConversationAttachmentAiJob>(QUEUES.conversationsDraft, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
-      if ('action' in job.data && job.data.action === 'attachment_ai') {
+      if ('action' in job.data) {
         const outcome = await runConversationAttachmentAi(
           {
             runtime: deps.runtime,

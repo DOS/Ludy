@@ -37813,6 +37813,7 @@ export const en = {
       CONTACT_NOT_IN_CONVERSATION: 'That email or phone number does not appear in the cited conversation.',
       MESSAGE_NOT_FOUND: 'This message was not found',
       ATTACHMENT_NOT_FOUND: 'This image was not found',
+      ATTACHMENT_AI_UNSUPPORTED: 'Only voice notes and PDF or Office files can be transcribed or summarized',
       DRAFT_NOT_FOUND: 'This draft was not found',
       DRAFT_NOT_NEEDED: 'There is no new customer message to draft a reply to',
       AWAY_REPLY_TEXT_REQUIRED: 'Save the away message text before approving it',

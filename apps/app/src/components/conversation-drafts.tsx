@@ -856,8 +856,10 @@ export function useAutoAttachmentAiState() {
       if (activeOrg() !== org) return;
       const key = orpc.conversations?.autoAttachmentAi?.queryOptions?.({ input: {} }).queryKey;
       if (key) queryClient.setQueryData(key, { autoAttachmentAi });
-      void queryClient.invalidateQueries({ queryKey: orpc.conversations.autoAttachmentAi.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.conversations.get.key() });
+      const autoKey = orpc.conversations?.autoAttachmentAi?.key?.();
+      if (autoKey) void queryClient.invalidateQueries({ queryKey: autoKey });
+      const getKey = orpc.conversations?.get?.key?.();
+      if (getKey) void queryClient.invalidateQueries({ queryKey: getKey });
     },
   });
 }
