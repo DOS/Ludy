@@ -199,6 +199,8 @@ describe('popup UX & accessibility fixes (#6545)', () => {
   async function mountPopup(opts: {
     meHandler?: () => Promise<Response>;
     linkTargetsHandler?: () => Promise<Response>;
+    sendMessage?: (msg: unknown) => Promise<unknown>;
+    multiOrg?: boolean;
     initialPermissions?: string[];
     initialEnabled?: Record<string, boolean>;
     failRemove?: boolean;
@@ -234,6 +236,17 @@ describe('popup UX & accessibility fixes (#6545)', () => {
             expiresAt: '2027-01-01T00:00:00Z',
             tokenId: 'tok-1',
           },
+          ...(opts.multiOrg
+            ? {
+                org2: {
+                  orgId: 'org2',
+                  orgSlug: 'chi-nhanh',
+                  token: 'crx_test_2',
+                  expiresAt: '2027-01-01T00:00:00Z',
+                  tokenId: 'tok-2',
+                },
+              }
+            : {}),
         },
         activeOrg: 'org1',
         enabled: opts.initialEnabled ?? { meetings: true },
@@ -337,10 +350,12 @@ describe('popup UX & accessibility fixes (#6545)', () => {
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/extension/me')) {
         if (opts.meHandler) return opts.meHandler();
+        const auth = new Headers(init?.headers).get('authorization');
+        const isSecond = auth === 'Bearer crx_test_2';
         return new Response(
           JSON.stringify({
-            tokenId: 'tok-1',
-            orgId: 'org1',
+            tokenId: isSecond ? 'tok-2' : 'tok-1',
+            orgId: isSecond ? 'org2' : 'org1',
             scopes: ['meetings', 'notes'],
             expiresAt: '2027-01-01T00:00:00Z',
             features: { meetings: true, agenda: false, notes: true },
@@ -365,6 +380,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
         getManifest: () => ({ web_accessible_resources: [] }),
         sendMessage: async (msg: unknown) => {
           sentMessages.push(msg);
+          if (opts.sendMessage) return opts.sendMessage(msg);
           return { ok: true, meetingId: 'mtg-started', startedAt: Date.now(), micMissing: false };
         },
       },
@@ -627,7 +643,10 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       expect(ui.getActiveElement()).toBe(tabMeetings);
       expect(tabMeetings.attributes['aria-selected']).toBe('true');
 
-      // #start blocker hint tracks each missing requirement in real time.
+      // Default standard org hides the consent box completely: #start blocker hint tracks only missing title (1-click start, #9906).
+      expect(ui.getById('method')).toBeUndefined();
+      expect(ui.getById('agreed')).toBeUndefined();
+      expect(ui.getById('strict-note')).toBeUndefined();
       const startBtn = ui.getById('start')!;
       const startHint = ui.getById('start-hint')!;
       expect(startBtn.disabled).toBe(true);
@@ -636,14 +655,6 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       expect(startHint.textContentValue()).toBe(VIETNAMESE.blockers.title);
 
       ui.getById('title')!.setValue('Họp sản phẩm');
-      expect(startBtn.disabled).toBe(true);
-      expect(startHint.textContentValue()).toBe(VIETNAMESE.blockers.consentMethod);
-
-      ui.getById('method')!.selectOption('in_call_chat');
-      expect(startBtn.disabled).toBe(true);
-      expect(startHint.textContentValue()).toBe(VIETNAMESE.blockers.consentAgreed);
-
-      ui.getById('agreed')!.setChecked(true);
       expect(startBtn.disabled).toBe(false);
       expect(startBtn.attributes['aria-describedby']).toBeUndefined();
       expect(startHint.hidden).toBe(true);
@@ -715,7 +726,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
     }
   });
 
-  it('places #start-hint above #start, supports 1-click #quick-title, auto-fills meeting tab titles, and restores last consent method without ticking #agreed (#7919)', async () => {
+  it('places #start-hint above #start, supports 1-click #quick-title, and enables 1-click start on auto-filled meeting tabs with consent box hidden (#7919, #9906)', async () => {
     const ui = await mountPopup({
       activeTab: { id: 1, url: 'https://meet.google.com/qxp-egvu-cfr?pli=1', title: 'Meet - qxp-egvu-cfr' },
       extraStorage: { [LAST_CONSENT_METHOD_KEY]: 'in_call_chat' },
@@ -727,17 +738,16 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       });
 
       const titleInput = ui.getById('title')!;
-      const methodSelect = ui.getById('method')!;
-      const agreedBox = ui.getById('agreed')!;
       const startBtn = ui.getById('start')!;
       const startHint = ui.getById('start-hint')!;
 
-      // Auto-filled clean Google Meet title and remembered consent method, while #agreed stays unchecked and #start stays disabled.
+      // Auto-filled clean Google Meet title enables 1-click start immediately; consent box is completely hidden in standard orgs.
       expect(titleInput.value).toMatch(/^Họp Google Meet \d{2}:\d{2} \d{2}\/\d{2}$/);
-      expect(methodSelect.children.some((c) => typeof c !== 'string' && c.attributes.value === 'in_call_chat' && (c as unknown as { selected?: boolean }).selected === true)).toBe(true);
-      expect(agreedBox.checked).toBe(false);
-      expect(startBtn.disabled).toBe(true);
-      expect(startHint.textContentValue()).toBe(VIETNAMESE.blockers.consentAgreed);
+      expect(ui.getById('method')).toBeUndefined();
+      expect(ui.getById('agreed')).toBeUndefined();
+      expect(ui.getById('strict-note')).toBeUndefined();
+      expect(startBtn.disabled).toBe(false);
+      expect(startHint.hidden).toBe(true);
 
       // Verify #start-hint sits immediately before #start inside the card.
       let hintIdx = -1;
@@ -757,16 +767,135 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       expect(hintIdx).toBeGreaterThanOrEqual(0);
       expect(hintIdx).toBeLessThan(startIdx);
 
-      // Clicking #quick-title replaces title with timestamped quick title and focuses #title.
+      // Clearing title disables #start and shows title blocker; #quick-title restores title and enables #start again.
+      titleInput.setValue('');
+      expect(startBtn.disabled).toBe(true);
+      expect(startHint.hidden).toBe(false);
+      expect(startHint.textContentValue()).toBe(VIETNAMESE.blockers.title);
+
       const quickBtn = ui.getById('quick-title')!;
       quickBtn.click();
       expect(titleInput.value).toMatch(/^Cuộc họp \d{2}:\d{2} \d{2}\/\d{2}$/);
       expect(ui.getActiveElement()).toBe(titleInput);
-
-      // Ticking #agreed enables #start and hides #start-hint.
-      agreedBox.setChecked(true);
       expect(startBtn.disabled).toBe(false);
       expect(startHint.hidden).toBe(true);
+
+      // 1-click start sends told_at_start + consentAgreed: true and does not overwrite a remembered written method.
+      startBtn.click();
+      await waitForUi(() => {
+        expect(ui.sentMessages.length).toBe(1);
+      });
+      expect(ui.sentMessages[0]).toMatchObject({
+        type: 'start',
+        consentMethod: 'told_at_start',
+        consentAgreed: true,
+      });
+      expect(ui.storageData[LAST_CONSENT_METHOD_KEY]).toBe('in_call_chat');
+    } finally {
+      await ui.cleanup();
+    }
+  });
+
+  it('reveals written-only consent box fail-closed on consentPolicy and resets strictOrg on org switch and sign-out (#9906)', async () => {
+    let replyStrict = true;
+    const ui = await mountPopup({
+      multiOrg: true,
+      activeTab: { id: 1, url: 'https://meet.google.com/qxp-egvu-cfr?pli=1', title: 'Meet - qxp-egvu-cfr' },
+      extraStorage: { [LAST_CONSENT_METHOD_KEY]: 'told_at_start' },
+      sendMessage: async (msg) => {
+        const req = msg as { consentMethod?: string };
+        if (replyStrict && req.consentMethod === 'told_at_start') {
+          return { ok: false, reason: 'consentPolicy' };
+        }
+        return { ok: true, meetingId: 'mtg-strict', startedAt: Date.now(), micMissing: false };
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(ui.getById('start')).toBeDefined();
+      });
+
+      // Initially hidden for standard assumption: 1-click start sends told_at_start.
+      expect(ui.getById('method')).toBeUndefined();
+      expect(ui.getById('agreed')).toBeUndefined();
+      expect(ui.getById('start')!.disabled).toBe(false);
+
+      ui.getById('start')!.click();
+      await waitForUi(() => {
+        expect(ui.getById('method')).toBeDefined();
+        expect(ui.getById('agreed')).toBeDefined();
+        expect(ui.getById('strict-note')).toBeDefined();
+      });
+
+      // Legacy told_at_start was cleared; dropdown shows only written methods (no told_at_start).
+      expect(ui.storageData[LAST_CONSENT_METHOD_KEY]).toBeUndefined();
+      const methodSelect = ui.getById('method')!;
+      const optionValues = methodSelect.children.map((c) => (typeof c === 'string' ? '' : c.attributes.value));
+      expect(optionValues).toEqual(['', 'in_invite', 'in_writing', 'in_call_chat']);
+      expect(optionValues).not.toContain('told_at_start');
+      expect(ui.getById('strict-note')!.textContentValue()).toBe(VIETNAMESE.strictNote);
+      expect(ui.getById('popup-notice')!.textContentValue()).toBe(VIETNAMESE.blockers.consentPolicy);
+      expect(ui.getById('agreed')!.checked).toBe(false);
+      expect(ui.getById('start')!.disabled).toBe(true);
+      expect(ui.getById('start-hint')!.textContentValue()).toBe(VIETNAMESE.blockers.consentMethod);
+
+      // Selecting a written method + ticking confirmation enables #start and submits written consent.
+      methodSelect.selectOption('in_call_chat');
+      expect(ui.getById('start')!.disabled).toBe(true);
+      expect(ui.getById('start-hint')!.textContentValue()).toBe(VIETNAMESE.blockers.consentAgreed);
+
+      ui.getById('agreed')!.setChecked(true);
+      expect(ui.getById('start')!.disabled).toBe(false);
+      expect(ui.getById('start-hint')!.hidden).toBe(true);
+
+      ui.getById('start')!.click();
+      await waitForUi(() => {
+        expect(ui.sentMessages.length).toBe(2);
+      });
+      expect(ui.sentMessages[1]).toMatchObject({
+        type: 'start',
+        consentMethod: 'in_call_chat',
+        consentAgreed: true,
+      });
+      await waitForUi(() => {
+        expect(ui.storageData[LAST_CONSENT_METHOD_KEY]).toBe('in_call_chat');
+      });
+
+      // Switching from strict org1 to standard org2 resets strictOrg and hides the consent box immediately.
+      replyStrict = false;
+      ui.getById('org')!.selectOption('org2');
+      await waitForUi(() => {
+        expect(ui.getById('start')).toBeDefined();
+        expect(ui.getById('method')).toBeUndefined();
+      });
+      expect(ui.getById('agreed')).toBeUndefined();
+      expect(ui.getById('strict-note')).toBeUndefined();
+      expect(ui.getById('start')!.disabled).toBe(false);
+
+      // Trigger strict mode on org2 and verify sign-out resets strictOrg back to 1-click on org1.
+      replyStrict = true;
+      ui.getById('start')!.click();
+      await waitForUi(() => {
+        expect(ui.getById('method')).toBeDefined();
+      });
+      // Remembered written method ('in_call_chat') is restored on strict reveal while #agreed stays unchecked.
+      const restoredMethod = ui.getById('method')!;
+      expect(
+        restoredMethod.children.some(
+          (c) => typeof c !== 'string' && c.attributes.value === 'in_call_chat' && (c as unknown as { selected?: boolean }).selected === true,
+        ),
+      ).toBe(true);
+      expect(ui.getById('agreed')!.checked).toBe(false);
+      expect(ui.getById('start')!.disabled).toBe(true);
+
+      ui.getById('sign-out')!.click();
+      await waitForUi(() => {
+        expect(ui.getById('start')).toBeDefined();
+        expect(ui.getById('method')).toBeUndefined();
+      });
+      expect(ui.getById('agreed')).toBeUndefined();
+      expect(ui.getById('strict-note')).toBeUndefined();
+      expect(ui.getById('start')!.disabled).toBe(false);
     } finally {
       await ui.cleanup();
     }
@@ -807,8 +936,6 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       ui.getById('title')!.setValue('Họp dự án Alpha');
       projectSelect.selectOption(projectId);
       partySelect.selectOption(partyId);
-      ui.getById('method')!.selectOption('in_call_chat');
-      ui.getById('agreed')!.setChecked(true);
       ui.getById('start')!.click();
 
       await waitForUi(() => {
@@ -817,6 +944,8 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       expect(ui.sentMessages[0]).toMatchObject({
         type: 'start',
         title: 'Họp dự án Alpha',
+        consentMethod: 'told_at_start',
+        consentAgreed: true,
         projectId,
         partyId,
       });

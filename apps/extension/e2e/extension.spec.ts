@@ -533,34 +533,13 @@ test('a stop the member asks for carries no reason code', async () => {
   expect(fakeApi.uploads[0]).toMatchObject({ stopReason: null });
 });
 
-test('the consent step keeps notice collapsible, toggles language, copies, and disables Start until consent is complete (A1, #3159, #5224)', async () => {
+test('hides consent box by default for 1-click start and reveals written-only collapsible notice on strict org refusal (A1 #3159, A2 #3160, #5224, #9906)', async () => {
   await seed({ meetings: true });
   const page = await popupGranted();
-  // Recording notice starts collapsed inside .notice-disclosure; opening it reveals the notice, copy button, and plain-language draft disclaimer without internal issue numbers.
-  await expect(page.locator('#notice-text')).toBeHidden();
-  await page.locator('.notice-disclosure summary').click();
-  await expect(page.locator('#notice-text')).toContainText('Cuộc họp này đang được ghi âm để lập biên bản');
-  await expect(page.getByText('Bản nháp chờ luật sư duyệt. Bạn tự dán vào khung chat.')).toBeVisible();
-  await expect(page.getByText('#2585')).toHaveCount(0);
-  await expect(page.locator('#method option')).toHaveText(['Chọn...', 'Nói ở đầu cuộc họp', 'Ghi trong lời mời', 'Bằng văn bản', 'Đã dán thông báo vào khung chat cuộc họp']);
-  await page.evaluate(() => {
-    (window as unknown as { copied: string[] }).copied = [];
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => void (window as unknown as { copied: string[] }).copied.push(text) }, configurable: true });
-  });
-  await page.locator('#copy-notice').click();
-  await expect(page.locator('#copy-note')).toContainText('Đã sao chép');
-  // The English one is one click away, and copying then copies that text.
-  await page.locator('#notice-lang').click();
-  await expect(page.locator('#notice-text')).toContainText('This meeting is being recorded to prepare the minutes');
-  await expect(page.locator('#copy-note')).toHaveCount(0);
-  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => void (window as unknown as { copied: string[] }).copied.push(text) }, configurable: true }));
-  await page.locator('#copy-notice').click();
-  await expect(page.locator('#copy-note')).toContainText('Đã sao chép');
-  const copied = await page.evaluate(() => (window as unknown as { copied: string[] }).copied);
-  expect(copied).toHaveLength(2);
-  expect(copied[0]).toContain('Cuộc họp này đang được ghi âm');
-  expect(copied[1]).toContain('This meeting is being recorded');
-  // Copying ticks nothing: #start stays disabled until title + consentMethod + consentAgreed are all completed.
+  // Default standard org: consent box is completely hidden; only meeting title blocks #start (1-click recording).
+  await expect(page.locator('.consent')).toHaveCount(0);
+  await expect(page.locator('#method')).toHaveCount(0);
+  await expect(page.locator('#agreed')).toHaveCount(0);
   const titleInput = page.locator('#title');
   await expect(titleInput).toBeEditable();
   await expect(page.locator('#start')).toBeDisabled();
@@ -571,12 +550,58 @@ test('the consent step keeps notice collapsible, toggles language, copies, and d
   expect(hintBox).not.toBeNull();
   expect(startBox).not.toBeNull();
   expect(hintBox!.y).toBeLessThan(startBox!.y);
-  // 1-click quick title fills a timestamped title and advances the blocker hint to consentMethod.
+  // 1-click quick title fills a timestamped title and enables #start immediately.
   await page.locator('#quick-title').click();
   await expect(titleInput).toHaveValue(/^Cuộc họp \d{2}:\d{2} \d{2}\/\d{2}$/);
-  await expect(page.locator('#start')).toBeDisabled();
-  await expect(page.locator('#start-hint')).toContainText('Vui lòng chọn cách đã báo cho người tham gia.');
+  await expect(page.locator('#start')).toBeEnabled();
+  await expect(page.locator('#start-hint')).toBeHidden();
   await titleInput.fill('Họp thử');
+  await expect(page.locator('#start')).toBeEnabled();
+
+  // Trigger a strict-org refusal (422 CONSENT_METHOD_NOT_ALLOWED -> consentPolicy) on the 1-click attempt.
+  await page.evaluate(() => {
+    const win = window as unknown as { copied: string[]; sent: unknown[] };
+    win.copied = [];
+    win.sent = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => void win.copied.push(text) },
+      configurable: true,
+    });
+    (chrome.tabs as { query: unknown }).query = async () => [{ id: 1, url: 'https://meet.google.com/abc-defg-hij' }];
+    (chrome as unknown as { tabCapture: { getMediaStreamId: unknown } }).tabCapture = {
+      getMediaStreamId: async () => 'fake-stream',
+    };
+    (chrome.runtime as { sendMessage: unknown }).sendMessage = async (msg: unknown) => {
+      win.sent.push(msg);
+      return { ok: false, reason: 'consentPolicy' };
+    };
+  });
+  await page.locator('#start').click();
+  await expect(page.locator('.consent')).toBeVisible();
+  const sent = await page.evaluate(() => (window as unknown as { sent: unknown[] }).sent);
+  expect(sent[0]).toMatchObject({ type: 'start', title: 'Họp thử', consentMethod: 'told_at_start', consentAgreed: true });
+
+  // Recording notice starts collapsed inside .notice-disclosure; opening it reveals the notice, copy button, and plain-language draft disclaimer without internal issue numbers.
+  await expect(page.locator('#notice-text')).toBeHidden();
+  await page.locator('.notice-disclosure summary').click();
+  await expect(page.locator('#notice-text')).toContainText('Cuộc họp này đang được ghi âm để lập biên bản');
+  await expect(page.getByText('Bản nháp chờ luật sư duyệt. Bạn tự dán vào khung chat.')).toBeVisible();
+  await expect(page.getByText('#2585')).toHaveCount(0);
+  await expect(page.locator('#strict-note')).toBeVisible();
+  await expect(page.locator('#method option')).toHaveText(['Chọn...', 'Ghi trong lời mời', 'Bằng văn bản', 'Đã dán thông báo vào khung chat cuộc họp']);
+  await page.locator('#copy-notice').click();
+  await expect(page.locator('#copy-note')).toContainText('Đã sao chép');
+  // The English one is one click away, and copying then copies that text.
+  await page.locator('#notice-lang').click();
+  await expect(page.locator('#notice-text')).toContainText('This meeting is being recorded to prepare the minutes');
+  await expect(page.locator('#copy-note')).toHaveCount(0);
+  await page.locator('#copy-notice').click();
+  await expect(page.locator('#copy-note')).toContainText('Đã sao chép');
+  const copied = await page.evaluate(() => (window as unknown as { copied: string[] }).copied);
+  expect(copied).toHaveLength(2);
+  expect(copied[0]).toContain('Cuộc họp này đang được ghi âm');
+  expect(copied[1]).toContain('This meeting is being recorded');
+  // Copying ticks nothing: in strict mode #start stays disabled until a written consentMethod and #agreed are completed.
   await expect(page.locator('#start')).toBeDisabled();
   await expect(page.locator('#start-hint')).toContainText('Vui lòng chọn cách đã báo cho người tham gia.');
   await page.locator('#method').selectOption('in_call_chat');
