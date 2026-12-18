@@ -175,4 +175,89 @@ describe('parseNativePushRoute for safe HR deep-links (issue #9617)', () => {
     expect(parseNativePushRoute({ path: '/acme/hr/my\t' })).toBeNull();
     expect(parseNativePushRoute({ path: '/acme/hr\u0000/my' })).toBeNull();
   });
+
+  it('supports explicit hr.* kind fallbacks when path is absent while remaining fail-closed on malformed path (#9727)', () => {
+    expect(parseNativePushRoute({ kind: 'hr.approval_waiting', orgSlug: 'Cong-Ty-A' })).toEqual({
+      kind: 'hr',
+      orgSlug: 'cong-ty-a',
+      tab: 'team',
+    });
+
+    expect(parseNativePushRoute({ kind: 'hr.attendance_reminder', orgSlug: 'acme-co' })).toEqual({
+      kind: 'hr',
+      orgSlug: 'acme-co',
+      tab: 'attendance',
+      attendanceSection: 'checkin',
+    });
+
+    expect(parseNativePushRoute({ kind: 'hr.shift_published', orgSlug: 'acme-co' })).toEqual({
+      kind: 'hr',
+      orgSlug: 'acme-co',
+      tab: 'attendance',
+      attendanceSection: 'checkin',
+    });
+
+    expect(
+      parseNativePushRoute({
+        kind: 'hr.timesheet_published',
+        orgSlug: 'acme-co',
+        subjectId: PERIOD_ID.toUpperCase(),
+      }),
+    ).toEqual({
+      kind: 'hr',
+      orgSlug: 'acme-co',
+      tab: 'attendance',
+      attendanceSection: 'timesheet',
+      timesheetPeriodId: PERIOD_ID,
+    });
+
+    expect(
+      parseNativePushRoute({
+        kind: 'hr.payslip_published',
+        orgSlug: 'acme-co',
+        subjectId: RUN_ID.toUpperCase(),
+      }),
+    ).toEqual({
+      kind: 'hr',
+      orgSlug: 'acme-co',
+      tab: 'payslips',
+      runId: RUN_ID,
+    });
+
+    expect(
+      parseNativePushRoute({
+        kind: 'hr.payslip_published',
+        orgSlug: 'acme-co',
+        subjectId: 'not-a-uuid',
+      }),
+    ).toEqual({
+      kind: 'hr',
+      orgSlug: 'acme-co',
+      tab: 'payslips',
+    });
+
+    // When path is present, routeFromPath takes precedence and rejects tampered/malformed paths.
+    expect(
+      parseNativePushRoute({
+        kind: 'hr.payslip_published',
+        orgSlug: 'acme-co',
+        subjectId: RUN_ID,
+        path: `/acme-co/hr/my?tab=payslips&runId=${RUN_ID}`,
+      }),
+    ).toEqual({
+      kind: 'hr',
+      orgSlug: 'acme-co',
+      tab: 'payslips',
+      runId: RUN_ID,
+    });
+
+    expect(
+      parseNativePushRoute({
+        kind: 'hr.payslip_published',
+        orgSlug: 'acme-co',
+        subjectId: RUN_ID,
+        path: 'https://evil.example/acme-co/hr/my?tab=payslips',
+      }),
+    ).toBeNull();
+  });
 });

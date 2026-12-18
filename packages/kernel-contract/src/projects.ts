@@ -3630,6 +3630,7 @@ export const zProjectPortfolioItem = z.object({
   milestones: z.array(zProjectPortfolioMilestone),
   budgetSummary: zProjectBudgetSummary.nullable(),
   marginSummary: zProjectMarginSummary.nullable().optional(),
+  milestoneBillingSummary: zProjectMilestoneBillingSummary.nullable().optional(),
   metaFieldValues: z.array(zProjectMetaFieldValue).optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
@@ -3724,6 +3725,8 @@ export const zProjectPortfolioOverviewResult = z.object({
   metaFields: z.array(zProjectMetaField).optional(),
   // Aggregated strictly over the loaded caller-visible portfolio slice (`limit <= 200`).
   metaFieldRollups: z.array(zProjectMetaFieldRollup).optional(),
+  // Manager-only per-currency milestone cash-loop rollup across manageable visible projects (never mixes currencies).
+  cashLoopByCurrency: z.array(zProjectMilestoneBillingCurrencyBucket).optional(),
   canWrite: z.boolean(),
   truncated: z.boolean(),
 });
@@ -3907,6 +3910,97 @@ export const zProjectOkrRiskBriefResult = z.object({
   truncated: z.boolean(),
 });
 export type ProjectOkrRiskBriefResult = z.infer<typeof zProjectOkrRiskBriefResult>;
+
+// Wave 28A Slice 3 (#9734, Refs #9731): On-demand read-only @Vy Milestone Revenue-at-Risk & Cash-Gap Advisor.
+export const PROJECT_CASH_GAP_BRIEF_PROJECTS_MAX = 10;
+export const PROJECT_CASH_GAP_BRIEF_MILESTONES_MAX = 20;
+
+const PROJECT_CASH_GAP_BRIEF_STATES = [
+  'used',
+  'off',
+  'paused',
+  'forbidden',
+  'budget',
+  'busy',
+  'unavailable',
+  'empty',
+] as const;
+const zProjectCashGapBriefState = z.enum(PROJECT_CASH_GAP_BRIEF_STATES);
+export type ProjectCashGapBriefState = z.infer<typeof zProjectCashGapBriefState>;
+
+const PROJECT_CASH_GAP_MILESTONE_RISK_KINDS = [
+  'pending_acceptance',
+  'accepted_unbilled_stale',
+  'billing_overdue',
+] as const;
+const zProjectCashGapMilestoneRiskKind = z.enum(PROJECT_CASH_GAP_MILESTONE_RISK_KINDS);
+export type ProjectCashGapMilestoneRiskKind = z.infer<typeof zProjectCashGapMilestoneRiskKind>;
+
+const zProjectCashGapBriefMilestoneFact = z.object({
+  milestoneId: zId,
+  projectId: zId,
+  projectName: z.string(),
+  milestoneName: z.string(),
+  status: zProjectMilestoneStatus,
+  billingStatus: zProjectMilestoneBillingStatus,
+  currency: zProjectBudgetCurrency,
+  billableAmount: z.string(),
+  billedAmount: z.string(),
+  collectedAmount: z.string(),
+  outstandingAmount: z.string(),
+  billingDueOn: zLocalDate.nullable(),
+  acceptedAt: z.string().nullable(),
+  taskCount: z.number().int().nonnegative(),
+  doneTaskCount: z.number().int().nonnegative(),
+  riskKinds: z.array(zProjectCashGapMilestoneRiskKind).min(1),
+  daysOverdue: z.number().int().nonnegative().nullable(),
+});
+export type ProjectCashGapBriefMilestoneFact = z.infer<typeof zProjectCashGapBriefMilestoneFact>;
+
+const zProjectCashGapBriefProjectFact = z.object({
+  projectId: zId,
+  name: z.string(),
+  currencySummary: z.array(zProjectMilestoneBillingCurrencyBucket),
+  pendingAcceptanceCount: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+  acceptedStaleCount: z.number().int().nonnegative(),
+  riskMilestoneCount: z.number().int().nonnegative(),
+});
+export type ProjectCashGapBriefProjectFact = z.infer<typeof zProjectCashGapBriefProjectFact>;
+
+const zProjectCashGapBriefCounts = z.object({
+  manageableProjectsWithBillable: z.number().int().nonnegative(),
+  atRiskProjects: z.number().int().nonnegative(),
+  totalBillableMilestones: z.number().int().nonnegative(),
+  pendingAcceptanceMilestones: z.number().int().nonnegative(),
+  billingOverdueMilestones: z.number().int().nonnegative(),
+  acceptedStaleMilestones: z.number().int().nonnegative(),
+});
+export type ProjectCashGapBriefCounts = z.infer<typeof zProjectCashGapBriefCounts>;
+
+export const zProjectCashGapBriefInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+  includeArchived: z.boolean().optional(),
+});
+export type ProjectCashGapBriefInput = z.infer<typeof zProjectCashGapBriefInput>;
+
+export const zProjectCashGapBriefResult = z.object({
+  asOfDate: zLocalDate,
+  language: z.enum(['vi', 'en']),
+  aiState: zProjectCashGapBriefState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.boolean(),
+  title: z.string(),
+  bullets: z.array(z.string()),
+  markdown: z.string(),
+  counts: zProjectCashGapBriefCounts,
+  cashLoopByCurrency: z.array(zProjectMilestoneBillingCurrencyBucket),
+  atRiskProjects: z.array(zProjectCashGapBriefProjectFact),
+  riskMilestones: z.array(zProjectCashGapBriefMilestoneFact),
+  includesPrivateProjects: z.boolean(),
+  truncated: z.boolean(),
+});
+export type ProjectCashGapBriefResult = z.infer<typeof zProjectCashGapBriefResult>;
 
 export * from './projects-calendar-feed.ts';
 export * from './projects-goals.ts';

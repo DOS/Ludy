@@ -358,7 +358,6 @@ interface SelfAcceptedQuoteRow {
   vat_amount: string;
   total: string;
   accepted_line_nos: number[] | null;
-  accepted_note: string | null;
   accepted_at: Date | null;
   decided_at: Date | null;
   created_by: string;
@@ -549,7 +548,6 @@ export const quotePublicAcceptFinalize = defineCommand({
         'vat_amount',
         'total',
         'accepted_line_nos',
-        'accepted_note',
         'accepted_at',
         'decided_at',
         'created_by',
@@ -584,7 +582,6 @@ export const quotePublicAcceptFinalize = defineCommand({
       linkId: payload.linkId,
       selectedLines: ensured.selectedLineCount,
       acceptedVia: 'public_link',
-      hasNote: quote.accepted_note !== null,
       createdOrder: ensured.createdOrder,
       dropped: stale,
       grants: grants.length,
@@ -635,7 +632,6 @@ export const quotePublicAcceptRecover = defineCommand({
         'q.vat_amount',
         'q.total',
         'q.accepted_line_nos',
-        'q.accepted_note',
         'q.accepted_at',
         'q.decided_at',
         'q.created_by',

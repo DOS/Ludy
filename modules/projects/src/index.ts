@@ -14,8 +14,10 @@ import {
 import { projectsToday } from './today.ts';
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
+  projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectCashGapBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
 import {
@@ -24,10 +26,12 @@ import {
   type ProjectOkrRiskBriefInputs,
 } from './okr-alignment.ts';
 export {
+  projectsCashGapBriefInputs,
   projectsOkrLinkedProjects,
   projectsOkrRiskBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectCashGapBriefInputs,
   type ProjectOkrRiskBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 };
@@ -804,6 +808,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectsToday,
   projectsOkrLinkedProjects,
   projectsOkrRiskBriefInputs,
+  projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
   projectWeeklyStatusSource,

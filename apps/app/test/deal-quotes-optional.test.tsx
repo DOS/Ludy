@@ -14,6 +14,10 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, ...rest }: { children?: unknown }) => <a {...(rest as object)}>{children as never}</a>,
 }));
 
+vi.mock('../src/components/linked-meetings.tsx', () => ({
+  meetingsInstalled: () => false,
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   client.current = new QC();
@@ -146,7 +150,7 @@ describe('internal quote editor & detail for optional lines and self-accept (#97
     expect(html).toContain('Trần Thị Lan');
     expect(html).toContain('Chọn gói cơ bản trước');
     expect(html).toContain('data-testid="quote-line-selection-state-2"');
-    expect(html).toContain('Không chọn');
+    expect(html).toContain('Khách không chọn');
     expect(html).not.toContain('Hỏi Dy');
   });
 });

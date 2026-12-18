@@ -585,6 +585,15 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCashGapBrief: async () => ({
+      output: {
+        bullets: [
+          'Co 1 du an can thu tien voi 1 cot moc cho nghiem thu va 1 cot moc qua han.',
+          'Tien te VND co khoang ho 15.000.000 VND tai du an Cong thanh toan SME can theo doi thu tien.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [

@@ -394,6 +394,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
       'projects.calendar_feed.get',
+      'projects.cash_gap.brief_inputs',
       'projects.comms.ai_digest_source',
       'projects.comms.attachment.download_meta',
       'projects.comms.attachment.list',
