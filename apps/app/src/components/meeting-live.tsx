@@ -3,19 +3,30 @@
 // them as a draft that the full transcript replaces. Shown only to the recorder of a meeting that opted into live notes. One ticker copies finished windows and
 // starts the next; it never overlaps itself. Whatever happens here (no AI, no budget, an error) the recording itself is not affected.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
-import { useTranslations } from 'use-intl';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import type { LiveAssembleState, LiveLine, LiveStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { assembleLivePieces, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import { resolveQuickTitleLocale } from '../lib/meeting-quick-title.ts';
+import {
+  extractRunningVyNotes,
+  filterLiveTranscriptLines,
+  formatLiveTranscriptPlainText,
+  formatRunningVyNotesPlainText,
+} from '../lib/meeting-record-workbench.ts';
+import { copyPlainText } from '../lib/open-actions-filters.ts';
 
 // The cadence of the status poll and of the tick, in milliseconds, and of the running notes (ADR-0052: every five minutes, or on the recorder's click).
 export const LIVE_POLL_MS = 10_000;
 export const LIVE_NOTES_MS = 5 * 60_000;
+const COPY_RESET_MS = 2_000;
 
 // What the pane says about the state: a message key under `meetings.live` and the code, when the server stopped it.
 export type LiveNotice = { key: 'notEnabled' | 'budget' | 'aiStopped' | 'otherStopped'; code: string | null } | null;
@@ -125,6 +136,12 @@ export function MeetingLive({ meetingId, liveNotes, isRecorder }: { meetingId: s
 
 function LivePane({ meetingId }: { meetingId: string }) {
   const t = useTranslations('meetings.live');
+  const locale = resolveQuickTitleLocale(useLocale());
+  const [searchQuery, setSearchQuery] = useState('');
+  const [copyFeedback, setCopyFeedback] = useState<{ target: 'transcript' | 'notes'; state: 'copied' | 'failed' } | null>(null);
+  const copyMountedRef = useRef(true);
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cursorRef = useRef<{ meetingId: string; lines: LiveLine[]; lastSeq: number | null }>({
     meetingId,
     lines: [],
@@ -134,12 +151,34 @@ function LivePane({ meetingId }: { meetingId: string }) {
   useEffect(() => {
     activeMeetingIdRef.current = meetingId;
     cursorRef.current = { meetingId, lines: [], lastSeq: null };
+    setSearchQuery('');
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyFeedback(null);
     return () => {
       if (activeMeetingIdRef.current === meetingId) {
         activeMeetingIdRef.current = null;
       }
     };
   }, [meetingId]);
+  useEffect(() => {
+    copyMountedRef.current = true;
+    return () => {
+      copyMountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+  const cachedResults = useQuery({
+    ...orpc.meetings.results.get.queryOptions({ input: { meetingId } }),
+    enabled: false,
+  });
   const baseQuery = orpc.meetings.liveStatus.queryOptions({ input: { meetingId } });
   const status = useQuery({
     ...baseQuery,
@@ -187,6 +226,45 @@ function LivePane({ meetingId }: { meetingId: string }) {
 
   const data = status.data;
   const active = data ? liveActive(data) : false;
+  const rawLines = data?.lines;
+  const filteredLines = useMemo(
+    () => (rawLines ? filterLiveTranscriptLines(rawLines, searchQuery) : []),
+    [rawLines, searchQuery],
+  );
+  const transcriptCopyText = useMemo(
+    () => formatLiveTranscriptPlainText(filteredLines),
+    [filteredLines],
+  );
+  const runningVyNotesText = useMemo(
+    () =>
+      data?.notesUpdatedAt
+        ? formatRunningVyNotesPlainText(extractRunningVyNotes(cachedResults.data), locale)
+        : '',
+    [data?.notesUpdatedAt, cachedResults.data, locale],
+  );
+  const handleCopy = (target: 'transcript' | 'notes', text: string) => {
+    if (text === '') return;
+    const seq = ++copySeqRef.current;
+    void (async () => {
+      const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+      const ok = await copyPlainText(text, clipboard);
+      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopyFeedback({ target, state: 'copied' });
+        copyTimerRef.current = setTimeout(() => {
+          if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+          setCopyFeedback(null);
+          copyTimerRef.current = null;
+        }, COPY_RESET_MS);
+      } else {
+        setCopyFeedback({ target, state: 'failed' });
+      }
+    })();
+  };
   const tickRef = useRef(tick.mutate);
   const notesRef = useRef(notes.mutate);
   useEffect(() => {
@@ -269,17 +347,112 @@ function LivePane({ meetingId }: { meetingId: string }) {
           </div>
         )}
         {data.enabled && data.lines.length === 0 && <p className="text-xs text-muted-foreground">{t('empty')}</p>}
+        {((data.enabled && data.lines.length > 0) || runningVyNotesText !== '') && (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('copy.groupLabel')} data-testid="live-copy-actions">
+            {data.enabled && data.lines.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="max-md:min-h-11"
+                disabled={transcriptCopyText === ''}
+                onClick={() => handleCopy('transcript', transcriptCopyText)}
+                data-testid="live-copy-transcript"
+              >
+                {copyFeedback?.target === 'transcript' && copyFeedback.state === 'copied'
+                  ? t('copy.copied')
+                  : t('copy.transcript')}
+              </Button>
+            )}
+            {runningVyNotesText !== '' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="max-md:min-h-11"
+                onClick={() => handleCopy('notes', runningVyNotesText)}
+                data-testid="live-copy-notes"
+              >
+                {copyFeedback?.target === 'notes' && copyFeedback.state === 'copied'
+                  ? t('copy.copied')
+                  : t('copy.notes')}
+              </Button>
+            )}
+            <span
+              role="status"
+              aria-live="polite"
+              className={copyFeedback?.state === 'failed' ? 'text-xs text-destructive' : 'sr-only'}
+              data-testid="live-copy-status"
+            >
+              {copyFeedback === null
+                ? ''
+                : copyFeedback.state === 'failed'
+                  ? t('copy.failed')
+                  : copyFeedback.target === 'notes'
+                    ? t('copy.notesCopied')
+                    : t('copy.transcriptCopied')}
+            </span>
+          </div>
+        )}
         {data.enabled && data.lines.length > 0 && (
-          <ul className="divide-y" data-testid="live-lines">
-            {data.lines.map((line) => (
-              <li key={line.id} className="space-y-1 py-2" data-testid="live-line">
-                <span className="font-mono text-xs text-muted-foreground" title={t('lineTime', { start: clock(line.startSeconds), end: clock(line.endSeconds) })}>
-                  {clock(line.startSeconds)}
-                </span>
-                <p>{line.text}</p>
-              </li>
-            ))}
-          </ul>
+          <>
+            <div className="flex flex-wrap items-center gap-2" data-testid="live-search-bar">
+              <Input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && !isImeComposing(e) && searchQuery !== '') {
+                    e.preventDefault();
+                    setSearchQuery('');
+                  }
+                }}
+                placeholder={t('search.placeholder')}
+                aria-label={t('search.label')}
+                className="min-w-0 flex-1 max-md:min-h-11"
+                data-testid="live-search-input"
+              />
+              {searchQuery !== '' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="max-md:min-h-11"
+                  aria-label={t('search.clearAria')}
+                  onClick={() => setSearchQuery('')}
+                  data-testid="live-search-clear"
+                >
+                  {t('search.clear')}
+                </Button>
+              )}
+              <span
+                role="status"
+                aria-live="polite"
+                className={searchQuery.trim() !== '' ? 'text-xs text-muted-foreground tabular-nums' : 'sr-only'}
+                data-testid="live-search-count"
+              >
+                {searchQuery.trim() !== ''
+                  ? t('search.matchCount', { matched: String(filteredLines.length), total: String(data.lines.length) })
+                  : ''}
+              </span>
+            </div>
+            {filteredLines.length === 0 ? (
+              <p className="text-xs text-muted-foreground" data-testid="live-search-empty">
+                {t('search.noMatches')}
+              </p>
+            ) : (
+              <ul className="divide-y" data-testid="live-lines">
+                {filteredLines.map((line) => (
+                  <li key={line.id} className="space-y-1 py-2" data-testid="live-line">
+                    <span className="font-mono text-xs text-muted-foreground" title={t('lineTime', { start: clock(line.startSeconds), end: clock(line.endSeconds) })}>
+                      {clock(line.startSeconds)}
+                    </span>
+                    <p>{line.text}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
         )}
       </CardContent>
     </Card>
