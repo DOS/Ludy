@@ -8,11 +8,18 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { NEXT_MEETING_STEP, type NextMeetingConfirmed, type NextMeetingStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, ListSkeleton, LoadError } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { copyPlainText } from '../lib/open-actions-filters.ts';
+import {
+  countSelectedAgendaItems,
+  execCopyFallback,
+  selectNextMeetingAgendaItems,
+} from '../lib/meeting-recap-digest-workbench.ts';
+import { copyText } from '../lib/minutes-link.ts';
 
 // Read fresh each time the card mounts: the days are the minutes' now (an item redacted since is gone).
 const FRESH = { staleTime: 0, gcTime: 0, refetchOnMount: 'always', refetchOnWindowFocus: false } as const;
@@ -82,11 +89,34 @@ function NextMeetingOpenItemsFallback({
 }) {
   const t = useTranslations('meetings.next');
   const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
+  const [failedText, setFailedText] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const items = uniqueNonEmptyItems(agenda);
-  const text = openItemsAgendaText({ title, agendaTitle: t('agendaTitle'), agenda: items });
+  const itemsKey = `${meetingId}\u0000${items.join('\u0001')}`;
+  const [excludedState, setExcludedState] = useState<{ key: string; indices: Set<number> }>(() => ({
+    key: itemsKey,
+    indices: new Set(),
+  }));
+  const excludedIndices = excludedState.key === itemsKey ? excludedState.indices : new Set<number>();
+  const selectedItems = selectNextMeetingAgendaItems(items, excludedIndices);
+  const selectionCounts = countSelectedAgendaItems(items.length, excludedIndices);
+  const text =
+    selectedItems.length > 0
+      ? openItemsAgendaText({ title, agendaTitle: t('agendaTitle'), agenda: selectedItems })
+      : '';
+
+  const clearCopyFeedback = () => {
+    seqRef.current += 1;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setCopied(null);
+    setFailedText(null);
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -107,17 +137,56 @@ function NextMeetingOpenItemsFallback({
       timerRef.current = null;
     }
     setCopied(null);
+    setFailedText(null);
   }, [meetingId, text]);
 
+  useEffect(() => {
+    if (copied !== 'failed' || failedText === null) return;
+    const el = fallbackTextareaRef.current;
+    if (el) {
+      el.focus?.();
+      el.select?.();
+    }
+  }, [copied, failedText]);
+
+  const toggleItem = (index: number, checked: boolean) => {
+    setExcludedState((prev) => {
+      const next = new Set(prev.key === itemsKey ? prev.indices : []);
+      if (checked) {
+        next.delete(index);
+      } else {
+        next.add(index);
+      }
+      return { key: itemsKey, indices: next };
+    });
+    clearCopyFeedback();
+  };
+
+  const toggleAllItems = () => {
+    if (selectionCounts.allSelected) {
+      const allExcluded = new Set<number>();
+      for (let i = 0; i < items.length; i += 1) allExcluded.add(i);
+      setExcludedState({ key: itemsKey, indices: allExcluded });
+    } else {
+      setExcludedState({ key: itemsKey, indices: new Set() });
+    }
+    clearCopyFeedback();
+  };
+
   const copyOpenItems = async () => {
+    if (selectedItems.length === 0 || text === '') return;
     const seq = ++seqRef.current;
-    const ok = await copyPlainText(text, typeof navigator === 'undefined' ? undefined : navigator.clipboard);
+    const ok = await copyText(text, {
+      clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+      execCopy: () => execCopyFallback(text, fallbackTextareaRef.current),
+    });
     if (!mountedRef.current || seqRef.current !== seq) return;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     setCopied(ok ? 'ok' : 'failed');
+    setFailedText(ok ? null : text);
     if (ok) {
       timerRef.current = setTimeout(() => {
         if (!mountedRef.current || seqRef.current !== seq) return;
@@ -135,11 +204,40 @@ function NextMeetingOpenItemsFallback({
       </div>
       {items.length > 0 ? (
         <>
-          <div className="space-y-1">
-            <h4 className="text-xs font-medium text-muted-foreground">{t('agendaTitle')}</h4>
-            <ul className="list-disc space-y-0.5 pl-5 text-xs" data-testid="next-fallback-agenda">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="text-xs font-medium text-muted-foreground">{t('agendaTitle')}</h4>
+                <span className="text-xs tabular-nums text-muted-foreground" data-testid="next-fallback-selected-count">
+                  {t('selectedCount', {
+                    selected: String(selectionCounts.selected),
+                    total: String(selectionCounts.total),
+                  })}
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="max-md:min-h-11"
+                onClick={toggleAllItems}
+                data-testid="next-fallback-toggle-all"
+              >
+                {selectionCounts.allSelected ? t('clearSelection') : t('selectAll')}
+              </Button>
+            </div>
+            <ul className="space-y-1 text-xs" data-testid="next-fallback-agenda">
               {items.map((item, idx) => (
-                <li key={`${idx}-${item}`}>{item}</li>
+                <li key={`${idx}-${item}`}>
+                  <label className="flex cursor-pointer items-center gap-2 max-md:min-h-11">
+                    <Checkbox
+                      checked={!excludedIndices.has(idx)}
+                      onCheckedChange={(checked) => toggleItem(idx, checked === true)}
+                      data-testid={`next-fallback-item-${idx}`}
+                    />
+                    <span>{item}</span>
+                  </label>
+                </li>
               ))}
             </ul>
           </div>
@@ -149,12 +247,23 @@ function NextMeetingOpenItemsFallback({
               size="sm"
               variant="outline"
               className="max-md:min-h-11"
+              disabled={selectedItems.length === 0 || text === ''}
               onClick={() => void copyOpenItems()}
               data-testid="next-copy-open-items"
             >
-              {t('copyOpenItems')}
+              {copied === 'ok' ? t('copiedLabel') : t('copyOpenItems')}
             </Button>
           </div>
+          {copied === 'failed' && failedText !== null && (
+            <Textarea
+              ref={fallbackTextareaRef}
+              readOnly
+              aria-label={t('copyFallbackLabel')}
+              rows={Math.min(10, Math.max(4, failedText.split('\n').length))}
+              value={failedText}
+              data-testid="next-fallback-copy-text"
+            />
+          )}
         </>
       ) : (
         <p className="text-xs text-muted-foreground">{t('agendaNone')}</p>
@@ -236,9 +345,19 @@ function NextMeetingCard({
   const [length, setLength] = useState(status.lengthMinutes);
   const [done, setDone] = useState<NextMeetingConfirmed | null>(null);
   const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
+  const [failedText, setFailedText] = useState<string | null>(null);
+  const agendaKey = `${meetingId}\u0000${status.agenda.join('\u0001')}`;
+  const [excludedState, setExcludedState] = useState<{ key: string; indices: Set<number> }>(() => ({
+    key: agendaKey,
+    indices: new Set(),
+  }));
+  const excludedIndices = excludedState.key === agendaKey ? excludedState.indices : new Set<number>();
+  const selectedAgenda = selectNextMeetingAgendaItems(status.agenda, excludedIndices);
+  const selectionCounts = countSelectedAgendaItems(status.agenda.length, excludedIndices);
   const mountedRef = useRef(true);
   const copySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const minute = toMinute(time);
   const lengths = LENGTHS.includes(length as (typeof LENGTHS)[number]) ? LENGTHS : ([...LENGTHS, length] as number[]).sort((a, b) => a - b);
   const dayText = (d: string): string => new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`));
@@ -281,21 +400,75 @@ function NextMeetingCard({
     }
     setDone(null);
     setCopied(null);
+    setFailedText(null);
     addResetRef.current();
   }, [meetingId]);
+
+  useEffect(() => {
+    if (copied !== 'failed' || failedText === null) return;
+    const el = fallbackTextareaRef.current;
+    if (el) {
+      el.focus?.();
+      el.select?.();
+    }
+  }, [copied, failedText]);
+
+  const clearCopyFeedback = () => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(null);
+    setFailedText(null);
+  };
+
+  const toggleAgendaItem = (index: number, checked: boolean) => {
+    setExcludedState((prev) => {
+      const next = new Set(prev.key === agendaKey ? prev.indices : []);
+      if (checked) {
+        next.delete(index);
+      } else {
+        next.add(index);
+      }
+      return { key: agendaKey, indices: next };
+    });
+    clearCopyFeedback();
+  };
+
+  const toggleAllAgenda = () => {
+    if (selectionCounts.allSelected) {
+      const allExcluded = new Set<number>();
+      for (let i = 0; i < status.agenda.length; i += 1) allExcluded.add(i);
+      setExcludedState({ key: agendaKey, indices: allExcluded });
+    } else {
+      setExcludedState({ key: agendaKey, indices: new Set() });
+    }
+    clearCopyFeedback();
+  };
 
   const copy = async () => {
     // A time that is not valid or missing day has no text to copy (the button is off then): never a made-up midnight.
     if (minute === null || day === '') return;
     const seq = ++copySeqRef.current;
-    const text = nextMeetingAgendaText({ title: status.title, dayText: dayText(day), minute, agendaTitle: t('agendaTitle'), agenda: status.agenda });
-    const ok = await copyPlainText(text, typeof navigator === 'undefined' ? undefined : navigator.clipboard);
+    const text = nextMeetingAgendaText({
+      title: status.title,
+      dayText: dayText(day),
+      minute,
+      agendaTitle: t('agendaTitle'),
+      agenda: selectedAgenda,
+    });
+    const ok = await copyText(text, {
+      clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+      execCopy: () => execCopyFallback(text, fallbackTextareaRef.current),
+    });
     if (!mountedRef.current || copySeqRef.current !== seq) return;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
     setCopied(ok ? 'ok' : 'failed');
+    setFailedText(ok ? null : text);
     if (ok) {
       copyTimerRef.current = setTimeout(() => {
         if (!mountedRef.current || copySeqRef.current !== seq) return;
@@ -308,13 +481,8 @@ function NextMeetingCard({
   const ids = { day: `next-day-${meetingId}`, time: `next-time-${meetingId}`, length: `next-length-${meetingId}`, why: `next-why-${meetingId}` };
   // Any edit starts a new proposal: the answer of the last click, a copy notice and an error of the last try no longer describe what is on screen.
   const edited = () => {
-    copySeqRef.current += 1;
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
+    clearCopyFeedback();
     setDone(null);
-    setCopied(null);
     add.reset();
   };
   const blocked = minute === null || day === '';
@@ -403,11 +571,40 @@ function NextMeetingCard({
       )}
       <p className="text-xs text-muted-foreground">{t('calendarTitle', { title: status.title })}</p>
       {status.agenda.length > 0 ? (
-        <div className="space-y-1">
-          <h4 className="text-xs font-medium text-muted-foreground">{t('agendaTitle')}</h4>
-          <ul className="list-disc space-y-0.5 pl-5 text-xs" data-testid="next-agenda">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-xs font-medium text-muted-foreground">{t('agendaTitle')}</h4>
+              <span className="text-xs tabular-nums text-muted-foreground" data-testid="next-agenda-selected-count">
+                {t('selectedCount', {
+                  selected: String(selectionCounts.selected),
+                  total: String(selectionCounts.total),
+                })}
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="max-md:min-h-11"
+              onClick={toggleAllAgenda}
+              data-testid="next-agenda-toggle-all"
+            >
+              {selectionCounts.allSelected ? t('clearSelection') : t('selectAll')}
+            </Button>
+          </div>
+          <ul className="space-y-1 text-xs" data-testid="next-agenda">
             {status.agenda.map((a, i) => (
-              <li key={`${i}-${a}`}>{a}</li>
+              <li key={`${i}-${a}`}>
+                <label className="flex cursor-pointer items-center gap-2 max-md:min-h-11">
+                  <Checkbox
+                    checked={!excludedIndices.has(i)}
+                    onCheckedChange={(checked) => toggleAgendaItem(i, checked === true)}
+                    data-testid={`next-agenda-item-${i}`}
+                  />
+                  <span>{a}</span>
+                </label>
+              </li>
             ))}
           </ul>
         </div>
@@ -425,9 +622,19 @@ function NextMeetingCard({
           {t('add')}
         </Button>
         <Button size="sm" variant="outline" className="max-md:min-h-11" disabled={blocked} aria-describedby={blocked ? ids.why : undefined} onClick={() => void copy()} data-testid="next-copy">
-          {t('copy')}
+          {copied === 'ok' ? t('copiedLabel') : t('copy')}
         </Button>
       </div>
+      {copied === 'failed' && failedText !== null && (
+        <Textarea
+          ref={fallbackTextareaRef}
+          readOnly
+          aria-label={t('copyFallbackLabel')}
+          rows={Math.min(10, Math.max(4, failedText.split('\n').length))}
+          value={failedText}
+          data-testid="next-copy-fallback"
+        />
+      )}
       {add.error && <ErrorText>{errorMessage(add.error)}</ErrorText>}
       <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="next-state">
         {done !== null ? (done.alreadyAdded ? t('alreadyAdded') : t('saved')) : chosen?.added ? t('onCalendar') : ''}

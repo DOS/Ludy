@@ -7,7 +7,17 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { briefLines, factsKeyOf, vnDateOf, type BriefAnswer, type BriefFacts, type BriefLine, type BriefTarget } from '@ludy/kernel-contract';
+import {
+  briefItemDue,
+  briefLines,
+  factsKeyOf,
+  vnDateOf,
+  type BriefAnswer,
+  type BriefFacts,
+  type BriefLine,
+  type BriefTarget,
+  type SeriesOpenItem,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -16,15 +26,25 @@ import { askBlocked } from './meeting-ask.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { formatBriefPrepPlainText } from '../lib/meeting-prep-copy.ts';
+import {
+  briefFactDomId,
+  briefLineFilterBucket,
+  countBriefSections,
+  isBriefSectionVisible,
+  type BriefFilter,
+} from '../lib/meeting-recap-digest-workbench.ts';
 import { copyPlainText, type OpenActionMemberLike } from '../lib/open-actions-filters.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
-import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
+import { FactNumber } from './meeting-open-item.tsx';
+import { useMe } from './conversation-inbox.tsx';
+import { memberLabel } from './meeting-results.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
 // Reading the facts is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const COPY_RESET_MS = 2000;
+const HIGHLIGHT_RESET_MS = 2500;
 const EMPTY_MEMBERS: readonly OpenActionMemberLike[] = [];
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'BRIEF_TIMEOUT', 'BRIEF_FAILED', 'BRIEF_UNPARSABLE', 'BRIEF_TOO_LONG', 'BRIEF_NOTHING', 'BRIEF_BUSY'] as const;
 
@@ -196,12 +216,77 @@ export function BriefBody({
   const orgQuery = useQuery({ ...orpc.org.get.queryOptions(), enabled: false });
   const members = (orgQuery.data?.members ?? EMPTY_MEMBERS) as readonly OpenActionMemberLike[];
   const lines = useMemo(() => briefLines(facts), [facts]);
+  const counts = useMemo(() => countBriefSections(facts, lines), [facts, lines]);
   const pageKey = useMemo(() => factsKeyOf(lines.map((line) => line.text)), [lines]);
+  const factScope = input.meetingId ? `m-${input.meetingId}` : `a-${input.agendaId ?? 'brief'}`;
   const scopeKey = `${slug}:${input.meetingId ? `m:${input.meetingId}` : `a:${input.agendaId ?? ''}`}`;
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
+  const [trackedScopeKey, setTrackedScopeKey] = useState(scopeKey);
+  const [activeFilter, setActiveFilter] = useState<BriefFilter>('all');
+  const [highlightedFact, setHighlightedFact] = useState<number | null>(null);
+  const [pendingJump, setPendingJump] = useState<{ fact: number; seq: number } | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [vyState, setVyState] = useState<{ scopeKey: string; answer: BriefAnswer } | null>(null);
   const activeVyAnswer = vyState !== null && vyState.scopeKey === scopeKey ? vyState.answer : null;
+
+  if (trackedScopeKey !== scopeKey) {
+    setTrackedScopeKey(scopeKey);
+    setActiveFilter('all');
+    setHighlightedFact(null);
+    setPendingJump(null);
+  }
+
+  useEffect(() => {
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, [scopeKey]);
+
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!pendingJump || typeof document === 'undefined') return;
+    const el = document.getElementById(briefFactDomId(factScope, pendingJump.fact));
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [pendingJump, factScope]);
+
+  const effectiveFilter: BriefFilter =
+    counts.triageGroupCount >= 2 &&
+    (activeFilter === 'all' ||
+      (activeFilter === 'decisions' && counts.decisions > 0) ||
+      (activeFilter === 'items' && counts.items > 0) ||
+      (activeFilter === 'commercial' && counts.commercial > 0))
+      ? activeFilter
+      : 'all';
+
+  const handleJumpToFact = (factNumber: number) => {
+    const targetLine = lines.find((line) => line.n === factNumber);
+    if (effectiveFilter !== 'all' && targetLine && briefLineFilterBucket(targetLine.kind) !== effectiveFilter) {
+      setActiveFilter('all');
+    }
+    setHighlightedFact(factNumber);
+    setPendingJump((prev) => ({ fact: factNumber, seq: (prev?.seq ?? 0) + 1 }));
+    if (highlightTimerRef.current !== null) {
+      clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedFact(null);
+      highlightTimerRef.current = null;
+    }, HIGHLIGHT_RESET_MS);
+  };
+
   const prepText = useMemo(
     () =>
       formatBriefPrepPlainText(facts, {
@@ -224,7 +309,85 @@ export function BriefBody({
           </Link>
         </p>
       )}
-      <Facts slug={slug} facts={facts} />
+      {counts.triageGroupCount >= 2 ? (
+        <div
+          role="group"
+          aria-label={t('filterGroupLabel')}
+          className="flex flex-wrap items-center gap-1.5"
+          data-testid="brief-filters"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant={effectiveFilter === 'all' ? 'default' : 'outline'}
+            className="max-md:min-h-11"
+            aria-pressed={effectiveFilter === 'all'}
+            onClick={() => setActiveFilter('all')}
+            data-testid="brief-filter-all"
+          >
+            {t('filterAll', { count: String(counts.all) })}
+          </Button>
+          {counts.decisions > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveFilter === 'decisions' ? 'default' : 'outline'}
+              className="max-md:min-h-11"
+              aria-pressed={effectiveFilter === 'decisions'}
+              onClick={() => setActiveFilter('decisions')}
+              data-testid="brief-filter-decisions"
+            >
+              {t('filterDecisions', { count: String(counts.decisions) })}
+            </Button>
+          )}
+          {counts.items > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveFilter === 'items' ? 'default' : 'outline'}
+              className="max-md:min-h-11"
+              aria-pressed={effectiveFilter === 'items'}
+              onClick={() => setActiveFilter('items')}
+              data-testid="brief-filter-items"
+            >
+              {t('filterItems', { count: String(counts.items) })}
+            </Button>
+          )}
+          {counts.commercial > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant={effectiveFilter === 'commercial' ? 'default' : 'outline'}
+              className="max-md:min-h-11"
+              aria-pressed={effectiveFilter === 'commercial'}
+              onClick={() => setActiveFilter('commercial')}
+              data-testid="brief-filter-commercial"
+            >
+              {t('filterCommercial', { count: String(counts.commercial) })}
+            </Button>
+          )}
+        </div>
+      ) : counts.sectionCount >= 2 ? (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="brief-section-counts">
+          {counts.decisions > 0 && (
+            <Badge variant="secondary">{t('filterDecisions', { count: String(counts.decisions) })}</Badge>
+          )}
+          {counts.items > 0 && (
+            <Badge variant="secondary">{t('filterItems', { count: String(counts.items) })}</Badge>
+          )}
+          {counts.commercial > 0 && (
+            <Badge variant="secondary">{t('filterCommercial', { count: String(counts.commercial) })}</Badge>
+          )}
+        </div>
+      ) : null}
+      <Facts
+        slug={slug}
+        facts={facts}
+        lines={lines}
+        filter={effectiveFilter}
+        factScope={factScope}
+        highlightedFact={highlightedFact}
+      />
       {prepText !== '' && (
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <PrepCopyButton
@@ -244,6 +407,7 @@ export function BriefBody({
         input={input}
         lines={lines}
         pageKey={pageKey}
+        onJumpToFact={handleJumpToFact}
         onAnswerChange={(answer) => {
           if (scopeKeyRef.current !== scopeKey) return;
           setVyState(answer ? { scopeKey, answer } : null);
@@ -253,11 +417,57 @@ export function BriefBody({
   );
 }
 
+const HIGHLIGHT_CLASS = 'rounded bg-accent/60 px-1 ring-1 ring-ring transition-colors';
+
+function BriefOpenItemRow({
+  n,
+  item,
+  domId,
+  highlighted,
+}: {
+  n: number;
+  item: SeriesOpenItem;
+  domId: string;
+  highlighted: boolean;
+}) {
+  const series = useTranslations('meetings.series');
+  const { members } = useMe();
+  const who = item.whoUserId ? memberLabel(members, item.whoUserId, item.who) : (item.assigneeSeat ?? item.who);
+  return (
+    <li
+      id={domId}
+      className={highlighted ? `flex flex-wrap items-center gap-2 ${HIGHLIGHT_CLASS}` : 'flex flex-wrap items-center gap-2'}
+      data-testid="brief-fact"
+      data-assigned={item.assigned}
+      data-highlighted={highlighted ? 'true' : undefined}
+    >
+      <FactNumber n={n} />
+      <span className="font-medium">{item.title}</span>
+      {who !== '' && <span className="text-muted-foreground">{who}</span>}
+      {item.assigned ? item.taskStatus && <Badge variant="outline">{series(`status.${item.taskStatus}`)}</Badge> : <Badge variant="secondary">{series('unassigned')}</Badge>}
+      {briefItemDue(item) !== null && <span className="text-xs text-muted-foreground">{series('due', { date: briefItemDue(item) as string })}</span>}
+    </li>
+  );
+}
+
 // The numbered facts, grouped: the number is the one a sentence of Vy cites.
-function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
+function Facts({
+  slug,
+  facts,
+  lines,
+  filter,
+  factScope,
+  highlightedFact,
+}: {
+  slug: string;
+  facts: BriefFacts;
+  lines: readonly BriefLine[];
+  filter: BriefFilter;
+  factScope: string;
+  highlightedFact: number | null;
+}) {
   const t = useTranslations('meetings.brief');
   const f = useFormat();
-  const lines = briefLines(facts);
   const of = (kind: BriefLine['kind']) => lines.filter((l) => l.kind === kind);
   const decisions = of('decision');
   const items = of('item');
@@ -272,14 +482,21 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
   const signObligations = of('sign_obligation');
   const hasSign = facts.sign !== null && (signContracts.length > 0 || signObligations.length > 0);
   const formatMoney = (amount: string, currency: string): string => f.money(amount, currency);
+  const rowHighlight = (n: number) => highlightedFact === n;
   return (
     <div className="space-y-3 text-sm">
-      {decisions.length > 0 && (
+      {decisions.length > 0 && isBriefSectionVisible('decisions', filter) && (
         <section className="space-y-1" data-testid="brief-decisions">
           <h3 className="text-xs font-medium text-muted-foreground">{t('decisions')}</h3>
           <ol className="space-y-1">
             {decisions.map((line, index) => (
-              <li key={line.n} className="flex gap-2" data-testid="brief-fact">
+              <li
+                key={line.n}
+                id={briefFactDomId(factScope, line.n)}
+                className={rowHighlight(line.n) ? `flex gap-2 ${HIGHLIGHT_CLASS}` : 'flex gap-2'}
+                data-testid="brief-fact"
+                data-highlighted={rowHighlight(line.n) ? 'true' : undefined}
+              >
                 <FactNumber n={line.n} />
                 <span>{facts.decisions[index]}</span>
               </li>
@@ -292,13 +509,21 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           )}
         </section>
       )}
-      {items.length > 0 && (
+      {items.length > 0 && isBriefSectionVisible('items', filter) && (
         <section className="space-y-1" data-testid="brief-items">
           <h3 className="text-xs font-medium text-muted-foreground">{t('items')}</h3>
           <ol className="space-y-1">
             {items.map((line, index) => {
               const item = facts.items[index];
-              return item ? <OpenItemLine key={line.n} n={line.n} item={item} testId="brief-fact" /> : null;
+              return item ? (
+                <BriefOpenItemRow
+                  key={line.n}
+                  n={line.n}
+                  item={item}
+                  domId={briefFactDomId(factScope, line.n)}
+                  highlighted={rowHighlight(line.n)}
+                />
+              ) : null;
             })}
           </ol>
           {facts.omitted && facts.omitted.items > 0 && (
@@ -308,7 +533,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           )}
         </section>
       )}
-      {deals.length > 0 && (
+      {deals.length > 0 && isBriefSectionVisible('deals', filter) && (
         <section className="space-y-1" data-testid="brief-deals">
           <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('deals', { name: facts.customer.name }) : t('dealsNoName')}</h3>
           <ol className="space-y-1">
@@ -316,7 +541,13 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               const deal = facts.deals[index];
               if (!deal) return null;
               return (
-                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                <li
+                  key={line.n}
+                  id={briefFactDomId(factScope, line.n)}
+                  className={rowHighlight(line.n) ? `flex flex-wrap items-center gap-2 ${HIGHLIGHT_CLASS}` : 'flex flex-wrap items-center gap-2'}
+                  data-testid="brief-fact"
+                  data-highlighted={rowHighlight(line.n) ? 'true' : undefined}
+                >
                   <FactNumber n={line.n} />
                   <Link to="/$slug/deals" params={{ slug }} className={`font-medium text-link underline ${PHONE_TARGET}`} title={t('openDeals')} data-testid="brief-deal-link">
                     {deal.title}
@@ -335,7 +566,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           )}
         </section>
       )}
-      {hasSupplier && facts.supplier && (
+      {hasSupplier && facts.supplier && isBriefSectionVisible('supplier', filter) && (
         <section className="space-y-1" data-testid="brief-supplier">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('supplier', { name: facts.customer.name }) : t('supplierNoName')}</h3>
@@ -350,7 +581,13 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           )}
           <ol className="space-y-1">
             {supplierPayable[0] && (
-              <li key={supplierPayable[0].n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+              <li
+                key={supplierPayable[0].n}
+                id={briefFactDomId(factScope, supplierPayable[0].n)}
+                className={rowHighlight(supplierPayable[0].n) ? `flex flex-wrap items-center gap-2 ${HIGHLIGHT_CLASS}` : 'flex flex-wrap items-center gap-2'}
+                data-testid="brief-fact"
+                data-highlighted={rowHighlight(supplierPayable[0].n) ? 'true' : undefined}
+              >
                 <FactNumber n={supplierPayable[0].n} />
                 <span className="font-medium">
                   {t('supplierPayable', {
@@ -372,7 +609,13 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               const bill = facts.supplier?.recentBills[index];
               if (!bill) return null;
               return (
-                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                <li
+                  key={line.n}
+                  id={briefFactDomId(factScope, line.n)}
+                  className={rowHighlight(line.n) ? `flex flex-wrap items-center gap-2 ${HIGHLIGHT_CLASS}` : 'flex flex-wrap items-center gap-2'}
+                  data-testid="brief-fact"
+                  data-highlighted={rowHighlight(line.n) ? 'true' : undefined}
+                >
                   <FactNumber n={line.n} />
                   <span className="font-medium">{bill.number !== '' ? bill.number : t('supplierBillNoNumber')}</span>
                   <span className="text-xs text-muted-foreground">{f.date(bill.date)}</span>
@@ -384,7 +627,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           </ol>
         </section>
       )}
-      {hasReceivable && facts.receivable && (
+      {hasReceivable && facts.receivable && isBriefSectionVisible('receivable', filter) && (
         <section className="space-y-1" data-testid="brief-receivable">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('receivable', { name: facts.customer.name }) : t('receivableNoName')}</h3>
@@ -400,7 +643,13 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           )}
           <ol className="space-y-1">
             {customerReceivable[0] && (
-              <li key={customerReceivable[0].n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+              <li
+                key={customerReceivable[0].n}
+                id={briefFactDomId(factScope, customerReceivable[0].n)}
+                className={rowHighlight(customerReceivable[0].n) ? `flex flex-wrap items-center gap-2 ${HIGHLIGHT_CLASS}` : 'flex flex-wrap items-center gap-2'}
+                data-testid="brief-fact"
+                data-highlighted={rowHighlight(customerReceivable[0].n) ? 'true' : undefined}
+              >
                 <FactNumber n={customerReceivable[0].n} />
                 <span className="font-medium">
                   {t('receivableOpen', {
@@ -439,7 +688,13 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               const badgeVariant = inv.status === 'paid' ? 'success' : inv.status === 'overdue' ? 'warning' : 'outline';
               const statusLabel = inv.status === 'paid' ? t('invoicePaid') : inv.status === 'overdue' ? t('invoiceOverdue') : t('invoiceOpen');
               return (
-                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                <li
+                  key={line.n}
+                  id={briefFactDomId(factScope, line.n)}
+                  className={rowHighlight(line.n) ? `flex flex-wrap items-center gap-2 ${HIGHLIGHT_CLASS}` : 'flex flex-wrap items-center gap-2'}
+                  data-testid="brief-fact"
+                  data-highlighted={rowHighlight(line.n) ? 'true' : undefined}
+                >
                   <FactNumber n={line.n} />
                   <Link to="/$slug/documents" params={{ slug }} className={`font-medium text-link underline ${PHONE_TARGET}`} data-testid="brief-receivable-invoice-link">
                     {inv.number !== '' ? inv.number : t('receivableInvoiceNoNumber')}
@@ -454,7 +709,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           </ol>
         </section>
       )}
-      {hasSign && facts.sign && (
+      {hasSign && facts.sign && isBriefSectionVisible('sign', filter) && (
         <section className="space-y-1" data-testid="brief-sign">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-medium text-muted-foreground">{facts.customer ? t('sign', { name: facts.customer.name }) : t('signNoName')}</h3>
@@ -467,7 +722,13 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               const contract = facts.sign?.contracts[index];
               if (!contract) return null;
               return (
-                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                <li
+                  key={line.n}
+                  id={briefFactDomId(factScope, line.n)}
+                  className={rowHighlight(line.n) ? `flex flex-wrap items-center gap-2 ${HIGHLIGHT_CLASS}` : 'flex flex-wrap items-center gap-2'}
+                  data-testid="brief-fact"
+                  data-highlighted={rowHighlight(line.n) ? 'true' : undefined}
+                >
                   <FactNumber n={line.n} />
                   <Link
                     to="/$slug/sign/envelopes/$id"
@@ -500,7 +761,13 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
               const obl = facts.sign?.obligations[index];
               if (!obl) return null;
               return (
-                <li key={line.n} className="flex flex-wrap items-center gap-2" data-testid="brief-fact">
+                <li
+                  key={line.n}
+                  id={briefFactDomId(factScope, line.n)}
+                  className={rowHighlight(line.n) ? `flex flex-wrap items-center gap-2 ${HIGHLIGHT_CLASS}` : 'flex flex-wrap items-center gap-2'}
+                  data-testid="brief-fact"
+                  data-highlighted={rowHighlight(line.n) ? 'true' : undefined}
+                >
                   <FactNumber n={line.n} />
                   <Link
                     to="/$slug/sign/envelopes/$id"
@@ -540,7 +807,7 @@ function Facts({ slug, facts }: { slug: string; facts: BriefFacts }) {
           </ol>
         </section>
       )}
-      {facts.customer && deals.length === 0 && !hasSupplier && !hasReceivable && !hasSign && (
+      {facts.customer && deals.length === 0 && !hasSupplier && !hasReceivable && !hasSign && isBriefSectionVisible('deals', filter) && (
         <Link to="/$slug/contacts" params={{ slug }} className={`text-sm text-link underline ${PHONE_TARGET}`} title={t('openContacts')} data-testid="brief-customer-link">
           {facts.customer.name}
         </Link>
@@ -554,11 +821,13 @@ function VyWords({
   input,
   lines,
   pageKey,
+  onJumpToFact,
   onAnswerChange,
 }: {
   input: BriefTarget;
   lines: BriefLine[];
   pageKey: string;
+  onJumpToFact: (factNumber: number) => void;
   onAnswerChange: (answer: BriefAnswer | null) => void;
 }) {
   const t = useTranslations('meetings.brief');
@@ -595,7 +864,17 @@ function VyWords({
   return (
     <div className="space-y-2 border-t border-border pt-3" data-testid="brief-vy">
       <div className="flex flex-wrap items-center gap-2">
-        <AiActionButton size="sm" variant="outline" loading={write.isPending} disabled={write.isPending} blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => write.mutate()} data-testid="brief-write">
+        <AiActionButton
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          loading={write.isPending}
+          disabled={write.isPending}
+          blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null}
+          blockedReasonId={blockedId}
+          onClick={() => write.mutate()}
+          data-testid="brief-write"
+        >
           {t('submit')}
         </AiActionButton>
         {blocked !== null && (
@@ -609,14 +888,22 @@ function VyWords({
       <div aria-live="polite" className="space-y-2">
         {write.isPending && <p className="text-xs">{t('running')}</p>}
         {write.error && <ErrorText>{errorMessage(write.error)}</ErrorText>}
-        {write.data && <BriefResult answer={write.data} pageKey={pageKey} />}
+        {write.data && <BriefResult answer={write.data} pageKey={pageKey} onJumpToFact={onJumpToFact} />}
       </div>
     </div>
   );
 }
 
 // The answer from the server's answer alone: the sentences with the numbers of the facts they rest on, or "nothing to add", or the fixed words of a failure.
-export function BriefResult({ answer, pageKey }: { answer: BriefAnswer; pageKey?: string }) {
+export function BriefResult({
+  answer,
+  pageKey,
+  onJumpToFact,
+}: {
+  answer: BriefAnswer;
+  pageKey?: string;
+  onJumpToFact?: ((factNumber: number) => void) | undefined;
+}) {
   const t = useTranslations('meetings.brief');
   if (answer.state === 'written') {
     return (
@@ -626,7 +913,27 @@ export function BriefResult({ answer, pageKey }: { answer: BriefAnswer; pageKey?
           {answer.sentences.map((sentence, index) => (
             <li key={index} className="space-y-1" data-testid="brief-sentence">
               <p className="whitespace-pre-wrap text-sm">{sentence.text}</p>
-              <p className="text-xs text-muted-foreground">{t('cites', { numbers: sentence.facts.join(', ') })}</p>
+              {onJumpToFact ? (
+                <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                  <span>{t('citesLabel')}</span>
+                  {sentence.facts.map((factNumber, factIndex) => (
+                    <Button
+                      key={`${index}-${factIndex}-${factNumber}`}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 min-w-6 px-1.5 text-xs max-md:min-h-11 max-md:min-w-11"
+                      aria-label={t('jumpToFact', { n: String(factNumber) })}
+                      data-testid={`brief-cite-${factNumber}`}
+                      onClick={() => onJumpToFact(factNumber)}
+                    >
+                      [{factNumber}]
+                    </Button>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">{t('cites', { numbers: sentence.facts.join(', ') })}</p>
+              )}
             </li>
           ))}
         </ol>

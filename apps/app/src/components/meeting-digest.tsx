@@ -7,10 +7,11 @@ import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { DIGEST_DAYS, digestLines, factsKeyOf, vnDateOf, type DigestAnswer, type DigestAsk, type DigestFacts } from '@ludy/kernel-contract';
+import { DIGEST_DAYS, digestLines, factsKeyOf, vnDateOf, type DigestAnswer, type DigestAsk } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
 import { askBlocked } from './meeting-ask.tsx';
@@ -19,6 +20,14 @@ import { useAiAvailability } from '../lib/ai-availability.ts';
 import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import {
+  countDigestSummary,
+  filterDigestMeetings,
+  formatFilteredDigestPlainText,
+  type DigestKindFilter,
+  type FilteredDigestMeeting,
+} from '../lib/meeting-recap-digest-workbench.ts';
 import { copyPlainText, formatWeeklyDigestPlainText, isDigestAnswerStale } from '../lib/open-actions-filters.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -39,7 +48,10 @@ export function MeetingDigest({ slug }: { slug: string }) {
   // The picker changes the facts below it while the focus stays on it: once the new window has loaded, a polite line says which one is shown (WCAG 4.1.3). Empty until the member uses the picker.
   const [picked, setPicked] = useState(false);
   const [vyRecap, setVyRecap] = useState<{ slug: string; days: DigestAsk['days']; answer: DigestAnswer } | null>(null);
+  const [kindFilter, setKindFilter] = useState<DigestKindFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedFiltered, setCopiedFiltered] = useState(false);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const copyRequestSeqRef = useRef(0);
@@ -55,6 +67,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
       copyTimerRef.current = null;
     }
     setCopied(false);
+    setCopiedFiltered(false);
     setCopyStatus(null);
     setCopyFailed(false);
   }, []);
@@ -64,7 +77,10 @@ export function MeetingDigest({ slug }: { slug: string }) {
     setTrackedSlug(slug);
     setDigestEpoch((e) => e + 1);
     setVyRecap(null);
+    setKindFilter('all');
+    setSearchQuery('');
     setCopied(false);
+    setCopiedFiltered(false);
     setCopyStatus(null);
     setCopyFailed(false);
   }
@@ -111,7 +127,20 @@ export function MeetingDigest({ slug }: { slug: string }) {
       vyAnswerDays: vyRecap?.days,
     });
   }, [data, facts.isPlaceholderData, facts.error, locale, members, freshVyAnswer, vyRecap?.days]);
+  const summary = useMemo(() => (data && !data.empty ? countDigestSummary(data) : null), [data]);
+  const hasActiveFilter = kindFilter !== 'all' || searchQuery.trim() !== '';
+  const filtered = useMemo(
+    () => (data && !data.empty ? filterDigestMeetings(data, { kind: kindFilter, query: searchQuery, members }) : null),
+    [data, kindFilter, searchQuery, members],
+  );
+  const filteredDigestText = useMemo(() => {
+    if (!data || data.empty || facts.isPlaceholderData || facts.error || !hasActiveFilter || !filtered || filtered.meetings.length === 0) {
+      return '';
+    }
+    return formatFilteredDigestPlainText(data.days, filtered.meetings, { locale, members });
+  }, [data, facts.isPlaceholderData, facts.error, hasActiveFilter, filtered, locale, members]);
   const canCopyDigest = digestText !== '';
+  const canCopyFiltered = filteredDigestText !== '' && (filtered?.visibleFacts ?? 0) > 0;
 
   const handleCopyDigest = () => {
     if (!data || !canCopyDigest) return;
@@ -126,6 +155,7 @@ export function MeetingDigest({ slug }: { slug: string }) {
       }
       if (ok) {
         setCopied(true);
+        setCopiedFiltered(false);
         setCopyFailed(false);
         setCopyStatus(t('copyDigestStatus', { count: windowDays }));
         copyTimerRef.current = setTimeout(() => {
@@ -136,6 +166,38 @@ export function MeetingDigest({ slug }: { slug: string }) {
         }, 2000);
       } else {
         setCopied(false);
+        setCopiedFiltered(false);
+        setCopyFailed(true);
+        setCopyStatus(t('copyDigestFailed'));
+      }
+    });
+  };
+
+  const handleCopyFiltered = () => {
+    if (!filtered || !canCopyFiltered) return;
+    const seq = ++copyRequestSeqRef.current;
+    const shownCount = filtered.visibleFacts;
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void copyPlainText(filteredDigestText, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopied(false);
+        setCopiedFiltered(true);
+        setCopyFailed(false);
+        setCopyStatus(t('copyFilteredStatus', { count: shownCount }));
+        copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
+          setCopiedFiltered(false);
+          setCopyStatus(null);
+          copyTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopied(false);
+        setCopiedFiltered(false);
         setCopyFailed(true);
         setCopyStatus(t('copyDigestFailed'));
       }
@@ -166,6 +228,19 @@ export function MeetingDigest({ slug }: { slug: string }) {
             >
               {copied ? t('copiedDigest') : t('copyDigest')}
             </Button>
+            {hasActiveFilter && filtered && filtered.visibleFacts > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!canCopyFiltered}
+                onClick={handleCopyFiltered}
+                className="max-md:min-h-11"
+                data-testid="digest-copy-filtered"
+              >
+                {copiedFiltered ? t('copiedFiltered') : t('copyFiltered', { count: String(filtered.visibleFacts) })}
+              </Button>
+            )}
             <span
               role="status"
               aria-live="polite"
@@ -178,7 +253,11 @@ export function MeetingDigest({ slug }: { slug: string }) {
         </div>
         <CardDescription className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{t('description')}</span>
-          <NativeSelect aria-label={t('window')} value={String(days)} onChange={(e) => {
+          <NativeSelect
+            aria-label={t('window')}
+            className="max-md:min-h-11"
+            value={String(days)}
+            onChange={(e) => {
               const nextDays = Number(e.target.value) as DigestAsk['days'];
               setPicked(true);
               setDays(nextDays);
@@ -217,7 +296,112 @@ export function MeetingDigest({ slug }: { slug: string }) {
           </>
         ) : (
           <>
-            <Meetings slug={slug} facts={data} />
+            {summary && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="digest-summary-counts">
+                  <Badge variant="secondary">{t('summaryMeetings', { count: summary.meetings })}</Badge>
+                  <Badge variant="secondary">{t('summaryDecisions', { count: summary.decisions })}</Badge>
+                  <Badge variant="secondary">{t('summaryOpen', { count: summary.open })}</Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="search"
+                    aria-label={t('searchLabel')}
+                    placeholder={t('searchPlaceholder')}
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      clearCopyFeedback();
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
+                      if (e.key === 'Escape' && searchQuery !== '') {
+                        e.preventDefault();
+                        setSearchQuery('');
+                        clearCopyFeedback();
+                      }
+                    }}
+                    className="h-9 max-w-sm text-base md:text-sm max-md:min-h-11"
+                    data-testid="digest-search"
+                  />
+                  <div
+                    role="group"
+                    aria-label={t('filterGroupLabel')}
+                    className="flex flex-wrap items-center gap-1.5"
+                    data-testid="digest-kind-filters"
+                  >
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={kindFilter === 'all' ? 'default' : 'outline'}
+                      className="max-md:min-h-11"
+                      aria-pressed={kindFilter === 'all'}
+                      onClick={() => {
+                        setKindFilter('all');
+                        clearCopyFeedback();
+                      }}
+                      data-testid="digest-filter-all"
+                    >
+                      {t('filterAll', { count: String(summary.total) })}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={kindFilter === 'decision' ? 'default' : 'outline'}
+                      className="max-md:min-h-11"
+                      aria-pressed={kindFilter === 'decision'}
+                      onClick={() => {
+                        setKindFilter('decision');
+                        clearCopyFeedback();
+                      }}
+                      data-testid="digest-filter-decision"
+                    >
+                      {t('filterDecision', { count: String(summary.decisions) })}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={kindFilter === 'open' ? 'default' : 'outline'}
+                      className="max-md:min-h-11"
+                      aria-pressed={kindFilter === 'open'}
+                      onClick={() => {
+                        setKindFilter('open');
+                        clearCopyFeedback();
+                      }}
+                      data-testid="digest-filter-open"
+                    >
+                      {t('filterOpen', { count: String(summary.open) })}
+                    </Button>
+                  </div>
+                  <span role="status" aria-live="polite" className="sr-only" data-testid="digest-filter-status">
+                    {hasActiveFilter && filtered
+                      ? t('filteredCount', { shown: filtered.visibleFacts, total: filtered.totalFacts })
+                      : ''}
+                  </span>
+                </div>
+              </div>
+            )}
+            {filtered && filtered.meetings.length === 0 ? (
+              <div className="space-y-2 rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground" data-testid="digest-filter-empty">
+                <p>{t('filterEmpty')}</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  onClick={() => {
+                    setKindFilter('all');
+                    setSearchQuery('');
+                    clearCopyFeedback();
+                  }}
+                  data-testid="digest-filter-reset"
+                >
+                  {t('filterReset')}
+                </Button>
+              </div>
+            ) : (
+              <Meetings slug={slug} meetings={filtered?.meetings ?? []} />
+            )}
             {data.cut && (
               <p className="text-xs text-muted-foreground" data-testid="digest-cut">
                 {t('cut')}
@@ -242,12 +426,11 @@ export function MeetingDigest({ slug }: { slug: string }) {
 }
 
 // The numbered facts, meeting by meeting: the number is the one a sentence of Vy cites (decisions, then open items, in the order `digestLines` numbers them).
-function Meetings({ slug, facts }: { slug: string; facts: DigestFacts }) {
+function Meetings({ slug, meetings }: { slug: string; meetings: readonly FilteredDigestMeeting[] }) {
   const t = useTranslations('meetings.digest');
-  let n = 0;
   return (
     <div className="space-y-4 text-sm">
-      {facts.meetings.map((meeting) => (
+      {meetings.map(({ meeting, decisions, items }) => (
         <section key={meeting.meetingId} className="space-y-1" data-testid="digest-meeting">
           <h3 className="flex flex-wrap items-center gap-2 text-sm font-medium">
             <Link to="/$slug/meetings/$id" params={{ slug, id: meeting.meetingId }} className={`text-link underline ${PHONE_TARGET}`} data-testid="digest-open-meeting">
@@ -256,19 +439,19 @@ function Meetings({ slug, facts }: { slug: string; facts: DigestFacts }) {
             <span className="text-xs font-normal text-muted-foreground">{vnDateOf(meeting.startedAt)}</span>
           </h3>
           <ol className="space-y-1">
-            {meeting.decisions.map((decision, index) => (
-              <li key={`d${index}`} className="flex gap-2" data-testid="digest-fact" data-kind="decision">
-                <FactNumber n={(n += 1)} />
+            {decisions.map((decision) => (
+              <li key={`d${decision.n}`} className="flex gap-2" data-testid="digest-fact" data-kind="decision">
+                <FactNumber n={decision.n} />
                 <span>
                   <Badge variant="outline" className="mr-2">
                     {t('decision')}
                   </Badge>
-                  {decision}
+                  {decision.text}
                 </span>
               </li>
             ))}
-            {meeting.items.map((item) => (
-              <OpenItemLine key={item.id} n={(n += 1)} item={item} testId="digest-fact" kind="item" lead={<Badge variant="outline">{t('open')}</Badge>} />
+            {items.map(({ n, item }) => (
+              <OpenItemLine key={item.id} n={n} item={item} testId="digest-fact" kind="item" lead={<Badge variant="outline">{t('open')}</Badge>} />
             ))}
           </ol>
         </section>
@@ -323,7 +506,17 @@ function VyWords({
   return (
     <div className="space-y-2 border-t border-border pt-3" data-testid="digest-vy">
       <div className="flex flex-wrap items-center gap-2">
-        <AiActionButton size="sm" variant="outline" loading={recap.isPending} disabled={recap.isPending} blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => recap.mutate()} data-testid="digest-recap">
+        <AiActionButton
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          loading={recap.isPending}
+          disabled={recap.isPending}
+          blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null}
+          blockedReasonId={blockedId}
+          onClick={() => recap.mutate()}
+          data-testid="digest-recap"
+        >
           {t('submit')}
         </AiActionButton>
         {blocked !== null && (

@@ -3,7 +3,7 @@
 //   - the list built in code ("• title (owner, date)") shows with AI off, and is what an AI answer that fails a check falls back to;
 //   - "Nhờ AI viết lại" has the caller's own coworker word it (the answer is checked line by line in code; nothing is stored);
 //   - "Ngắn hơn" asks for at most three lines.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import type { ChatRecapAnswer, ChatRecapStatus } from '@ludy/kernel-contract';
@@ -15,8 +15,10 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import { countLinesAndChars } from '../lib/meeting-minutes-workbench.ts';
-import { copyPlainText } from '../lib/open-actions-filters.ts';
+import { execCopyFallback } from '../lib/meeting-recap-digest-workbench.ts';
+import { copyText } from '../lib/minutes-link.ts';
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -54,6 +56,7 @@ export interface ChatRecapBodyProps {
   copyFailed: boolean;
   error: string | null;
   editedText?: string | null | undefined;
+  textareaRef?: RefObject<HTMLTextAreaElement | null> | undefined;
   onEdit?: ((text: string) => void) | undefined;
   onReset?: (() => void) | undefined;
   onAsk: () => void;
@@ -71,6 +74,7 @@ export function ChatRecapBody({
   copyFailed,
   error,
   editedText,
+  textareaRef,
   onEdit,
   onReset,
   onAsk,
@@ -79,6 +83,9 @@ export function ChatRecapBody({
 }: ChatRecapBodyProps) {
   const t = useTranslations('meetings.chatRecap');
   const f = useFormat();
+  const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const resolvedTextareaRef = textareaRef ?? internalTextareaRef;
+  const [selectAnnouncement, setSelectAnnouncement] = useState<string | null>(null);
   // The checked AI wording when there is one; otherwise the list built in code (an answer that fell back is that list, for the length asked then).
   const lines = answer?.state === 'written' ? answer.lines : shorter ? status.shortLines : status.lines;
   const generatedText = lines.join('\n');
@@ -89,6 +96,20 @@ export function ChatRecapBody({
   const fellBack = answer?.state === 'fallback';
   const totalEstimateTokens = status.estimate ? status.estimate.inputTokens + status.estimate.outputTokens : null;
   const blockedKey = status.reason === 'forbidden' ? 'blockedForbidden' : status.reason === 'paused' ? 'blockedPaused' : status.reason === 'budget' ? 'blockedBudget' : null;
+
+  useEffect(() => {
+    setSelectAnnouncement(null);
+  }, [previewText, copied, copyFailed, running]);
+
+  useEffect(() => {
+    if (!copyFailed) return;
+    const el = resolvedTextareaRef.current;
+    if (el) {
+      el.focus?.();
+      el.select?.();
+    }
+  }, [copyFailed, resolvedTextareaRef]);
+
   return (
     <div className="space-y-3" data-testid="chat-recap-body">
       <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -104,12 +125,20 @@ export function ChatRecapBody({
           </span>
         </div>
         <Textarea
+          ref={resolvedTextareaRef}
           id="chat-recap-editor"
           data-testid="chat-recap-lines"
           rows={Math.min(12, Math.max(4, stats.lines || 4))}
           value={previewText}
           readOnly={!onEdit || running}
           onChange={(e) => onEdit?.(e.target.value)}
+          onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && previewText.trim() !== '') {
+              e.preventDefault();
+              onCopy();
+            }
+          }}
         />
       </div>
       {status.total > lines.length && !fromAi && (
@@ -120,6 +149,22 @@ export function ChatRecapBody({
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" className="max-md:min-h-11" disabled={previewText.trim() === ''} onClick={onCopy} data-testid="chat-recap-copy">
           {copied ? t('copied') : t('copy')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          disabled={previewText === ''}
+          onClick={() => {
+            const el = resolvedTextareaRef.current;
+            el?.focus?.();
+            el?.select?.();
+            setSelectAnnouncement(t('selectedStatus'));
+          }}
+          data-testid="chat-recap-select-all"
+        >
+          {t('selectAll')}
         </Button>
         <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={running} onClick={onToggleShorter} data-testid="chat-recap-shorter" aria-pressed={shorter}>
           {shorter ? t('fuller') : t('shorter')}
@@ -144,6 +189,7 @@ export function ChatRecapBody({
       </div>
       <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
         {copied && <span className="sr-only" data-testid="chat-recap-copied-status">{t('copied')}</span>}
+        {selectAnnouncement !== null && <span className="sr-only" data-testid="chat-recap-select-status">{selectAnnouncement}</span>}
         {running && <p className="text-xs text-muted-foreground">{t('running')}</p>}
         {copyFailed && <ErrorText>{t('copyError')}</ErrorText>}
         {error !== null && <ErrorText>{error}</ErrorText>}
@@ -169,6 +215,7 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const mountedRef = useRef(true);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copySeqRef = useRef(0);
   const meetingIdRef = useRef(meetingId);
@@ -264,6 +311,7 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
             copyFailed={copyFailed}
             error={runError}
             editedText={editedText}
+            textareaRef={textareaRef}
             onEdit={(nextText) => {
               setEditState(nextText === generatedText ? null : { meetingId, text: nextText });
               clearCopyFeedback();
@@ -284,7 +332,10 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
             onCopy={() => {
               if (previewText.trim() === '') return;
               const seq = ++copySeqRef.current;
-              void copyPlainText(previewText, typeof navigator === 'undefined' ? undefined : navigator.clipboard).then((ok) => {
+              void copyText(previewText, {
+                clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+                execCopy: () => execCopyFallback(previewText, textareaRef.current),
+              }).then((ok) => {
                 if (!mountedRef.current || copySeqRef.current !== seq) return;
                 if (copyTimerRef.current !== null) {
                   clearTimeout(copyTimerRef.current);
@@ -298,6 +349,9 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
                     setCopied(false);
                     copyTimerRef.current = null;
                   }, 2500);
+                } else {
+                  textareaRef.current?.focus?.();
+                  textareaRef.current?.select?.();
                 }
               });
             }}
