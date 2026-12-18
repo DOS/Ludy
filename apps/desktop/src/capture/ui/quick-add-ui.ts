@@ -3,12 +3,13 @@
 
 export interface QuickAddViewState {
   orgSlug: string | null;
+  serverHost?: string | null;
   notesEnabled: boolean;
   acceleratorLabel: string;
 }
 
 interface QuickAddBridge {
-  quickAddInit(): Promise<QuickAddViewState>;
+  quickAddInit(): Promise<QuickAddViewState | null>;
   quickAddSubmit(draft: {
     kind: 'note' | 'todo';
     title: string;
@@ -35,6 +36,19 @@ function isImeComposing(ev: KeyboardEvent): boolean {
   return Boolean(ev.isComposing) || ev.keyCode === 229;
 }
 
+function scopeKeyFor(state: Pick<QuickAddViewState, 'orgSlug' | 'serverHost'>): string | null {
+  if (!state.orgSlug) return null;
+  return `${state.serverHost ?? ''}|${state.orgSlug}`;
+}
+
+function safeInvokeVoid(fn: () => Promise<void>): void {
+  try {
+    void Promise.resolve(fn()).catch(() => undefined);
+  } catch {
+    // Ignore synchronous IPC bridge errors on auxiliary window actions.
+  }
+}
+
 export function bootQuickAddUi(): void {
   const bridge = (window as unknown as { ludyDesktopBridge?: QuickAddBridge }).ludyDesktopBridge;
   if (!bridge) return;
@@ -43,6 +57,12 @@ export function bootQuickAddUi(): void {
   let busy = false;
   let notesEnabledState = false;
   let savedOk = false;
+  let composing = false;
+  let disposed = false;
+  let receivedPushedState = false;
+  let initFailed = false;
+  let lastScopeKey: string | null | undefined = undefined;
+  let stateEpoch = 0;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
 
   const clearPendingClose = () => {
@@ -79,6 +99,20 @@ export function bootQuickAddUi(): void {
     dueTimeInput.removeAttribute?.('aria-invalid');
   };
 
+  const clearStatus = () => {
+    statusBox.textContent = '';
+    statusBox.classList.add('hidden');
+  };
+
+  const clearDraftFields = () => {
+    titleInput.value = '';
+    bodyInput.value = '';
+    tagsInput.value = '';
+    dueOnInput.value = '';
+    dueTimeInput.value = '';
+    dueTimeInput.disabled = true;
+  };
+
   const flagFieldError = (msg: string) => {
     const lower = msg.toLowerCase();
     let target: HTMLElement = titleInput;
@@ -91,6 +125,7 @@ export function bootQuickAddUi(): void {
   };
 
   const setKind = (next: 'note' | 'todo') => {
+    if (disposed || busy || savedOk) return;
     kind = next;
     kindNoteBtn.setAttribute('aria-checked', String(next === 'note'));
     kindTodoBtn.setAttribute('aria-checked', String(next === 'todo'));
@@ -113,29 +148,71 @@ export function bootQuickAddUi(): void {
     if (msg) {
       errorBox.textContent = msg;
       errorBox.classList.remove('hidden');
-      statusBox.classList.add('hidden');
+      clearStatus();
     } else {
       errorBox.textContent = '';
       errorBox.classList.add('hidden');
     }
   };
 
-  const applyState = (state: QuickAddViewState) => {
-    notesEnabledState = state.notesEnabled;
+  const resetFormState = () => {
+    composing = false;
+    clearDraftFields();
+    clearInvalid();
+    setError(null);
+    clearStatus();
+  };
+
+  const applyState = (state: QuickAddViewState, fromPush: boolean): boolean => {
+    const nextScopeKey = scopeKeyFor(state);
+    const scopeChanged = lastScopeKey !== undefined && nextScopeKey !== lastScopeKey;
+    const signedOut = nextScopeKey === null;
+    lastScopeKey = nextScopeKey;
+
+    clearPendingClose();
+    if (initFailed) {
+      initFailed = false;
+      setError(null);
+    }
+
+    if (scopeChanged || signedOut) {
+      stateEpoch += 1;
+      busy = false;
+      savedOk = false;
+      submitBtn.textContent = 'Lưu vào Ludy';
+      resetFormState();
+    } else if (fromPush && (busy || savedOk)) {
+      stateEpoch += 1;
+      busy = false;
+      savedOk = false;
+      submitBtn.textContent = 'Lưu vào Ludy';
+      clearStatus();
+    } else if (!fromPush) {
+      savedOk = false;
+    }
+
+    notesEnabledState = Boolean(state.orgSlug) && state.notesEnabled;
     contextEl.textContent = state.orgSlug
       ? `Tổ chức: ${state.orgSlug} · Phím tắt: ${state.acceleratorLabel} · Chỉ lưu riêng tư khi bạn bấm Lưu`
       : 'Chưa đăng nhập · Mở biểu tượng Ludy trên khay hệ thống để đăng nhập';
-    if (state.notesEnabled) {
+    if (notesEnabledState) {
       reconnectWarning.classList.add('hidden');
-      submitBtn.disabled = busy;
+      submitBtn.disabled = busy || savedOk;
     } else {
       reconnectWarning.classList.remove('hidden');
       submitBtn.disabled = true;
     }
+    return scopeChanged;
+  };
+
+  const closeWindow = () => {
+    if (disposed) return;
+    clearPendingClose();
+    safeInvokeVoid(() => bridge.quickAddClose());
   };
 
   const selectByArrow = (event: KeyboardEvent) => {
-    if (isImeComposing(event)) return;
+    if (disposed || busy || savedOk || event.repeat || composing || isImeComposing(event)) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
       const next = kind === 'note' ? 'todo' : 'note';
@@ -144,43 +221,85 @@ export function bootQuickAddUi(): void {
     }
   };
 
-  kindNoteBtn.addEventListener('click', () => setKind('note'));
-  kindTodoBtn.addEventListener('click', () => setKind('todo'));
-  kindNoteBtn.addEventListener('keydown', selectByArrow);
-  kindTodoBtn.addEventListener('keydown', selectByArrow);
-
-  titleInput.addEventListener('input', () => titleInput.removeAttribute?.('aria-invalid'));
-  bodyInput.addEventListener('input', () => bodyInput.removeAttribute?.('aria-invalid'));
-  tagsInput.addEventListener('input', () => tagsInput.removeAttribute?.('aria-invalid'));
-  dueOnInput.addEventListener('change', () => {
+  const onKindNoteClick = () => setKind('note');
+  const onKindTodoClick = () => setKind('todo');
+  const onTitleInput = () => titleInput.removeAttribute?.('aria-invalid');
+  const onBodyInput = () => bodyInput.removeAttribute?.('aria-invalid');
+  const onTagsInput = () => tagsInput.removeAttribute?.('aria-invalid');
+  const onDueOnSync = () => {
     dueOnInput.removeAttribute?.('aria-invalid');
     dueTimeInput.removeAttribute?.('aria-invalid');
     if (!dueOnInput.value) dueTimeInput.value = '';
     dueTimeInput.disabled = !dueOnInput.value;
-  });
-  dueTimeInput.addEventListener('change', () => dueTimeInput.removeAttribute?.('aria-invalid'));
+  };
+  const onDueTimeSync = () => dueTimeInput.removeAttribute?.('aria-invalid');
+  const onCompositionStart = () => {
+    composing = true;
+  };
+  const onCompositionEnd = () => {
+    composing = false;
+  };
+  const onInputEnterKeydown = (event: KeyboardEvent) => {
+    if (disposed || event.key !== 'Enter' || event.metaKey || event.ctrlKey) return;
+    if (event.repeat || composing || isImeComposing(event)) {
+      event.preventDefault();
+    }
+  };
+  const onCancelClick = () => closeWindow();
+  const onOpenSettingsClick = () => {
+    if (disposed) return;
+    safeInvokeVoid(() => bridge.quickAddOpenSettings());
+  };
+
+  kindNoteBtn.addEventListener('click', onKindNoteClick);
+  kindTodoBtn.addEventListener('click', onKindTodoClick);
+  kindNoteBtn.addEventListener('keydown', selectByArrow);
+  kindTodoBtn.addEventListener('keydown', selectByArrow);
+
+  titleInput.addEventListener('input', onTitleInput);
+  titleInput.addEventListener('keydown', onInputEnterKeydown);
+  titleInput.addEventListener('compositionstart', onCompositionStart);
+  titleInput.addEventListener('compositionend', onCompositionEnd);
+
+  bodyInput.addEventListener('input', onBodyInput);
+  bodyInput.addEventListener('compositionstart', onCompositionStart);
+  bodyInput.addEventListener('compositionend', onCompositionEnd);
+
+  tagsInput.addEventListener('input', onTagsInput);
+  tagsInput.addEventListener('keydown', onInputEnterKeydown);
+  tagsInput.addEventListener('compositionstart', onCompositionStart);
+  tagsInput.addEventListener('compositionend', onCompositionEnd);
+
+  dueOnInput.addEventListener('input', onDueOnSync);
+  dueOnInput.addEventListener('change', onDueOnSync);
+  dueOnInput.addEventListener('keydown', onInputEnterKeydown);
+
+  dueTimeInput.addEventListener('input', onDueTimeSync);
+  dueTimeInput.addEventListener('change', onDueTimeSync);
+  dueTimeInput.addEventListener('keydown', onInputEnterKeydown);
   dueTimeInput.disabled = !dueOnInput.value;
 
-  cancelBtn.addEventListener('click', () => void bridge.quickAddClose());
-  openSettingsBtn.addEventListener('click', () => void bridge.quickAddOpenSettings());
+  cancelBtn.addEventListener('click', onCancelClick);
+  openSettingsBtn.addEventListener('click', onOpenSettingsClick);
 
-  window.addEventListener('keydown', (event) => {
-    if (isImeComposing(event)) return;
+  const onWindowKeydown = (event: KeyboardEvent) => {
+    if (disposed || event.repeat || composing || isImeComposing(event)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      void bridge.quickAddClose();
+      closeWindow();
     } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault();
       if (!submitBtn.disabled) form.requestSubmit();
     }
-  });
+  };
+  window.addEventListener?.('keydown', onWindowKeydown);
 
-  form.addEventListener('submit', async (event) => {
+  const onFormSubmit = async (event: Event) => {
     event.preventDefault();
-    if (busy || !notesEnabledState) return;
+    if (disposed || composing || busy || savedOk || !notesEnabledState) return;
     clearInvalid();
     setError(null);
-    statusBox.classList.add('hidden');
+    clearStatus();
 
     if (titleInput.value.trim().length === 0) {
       const msg = 'Hãy nhập tiêu đề trước khi lưu.';
@@ -197,12 +316,14 @@ export function bootQuickAddUi(): void {
       return;
     }
 
+    const submitEpoch = stateEpoch;
+    const submittedKind = kind;
     busy = true;
     submitBtn.disabled = true;
     submitBtn.textContent = 'Đang lưu...';
     try {
       const result = await bridge.quickAddSubmit({
-        kind,
+        kind: submittedKind,
         title: titleInput.value,
         body: bodyInput.value,
         tags: tagsInput.value,
@@ -210,54 +331,126 @@ export function bootQuickAddUi(): void {
         dueTime: dueTimeInput.value,
         timeZone: browserTimeZone(),
       });
-      if (!result.ok) {
-        const msg = result.error ?? 'Không lưu được, hãy thử lại.';
+      if (disposed || submitEpoch !== stateEpoch) return;
+      if (!result?.ok) {
+        const msg = result?.error ?? 'Không lưu được, hãy thử lại.';
         setError(msg);
         flagFieldError(msg);
         return;
       }
-      titleInput.value = '';
-      bodyInput.value = '';
-      tagsInput.value = '';
-      dueOnInput.value = '';
-      dueTimeInput.value = '';
-      dueTimeInput.disabled = true;
-      statusBox.textContent = kind === 'note' ? 'Đã lưu ghi chú riêng tư vào Ludy.' : 'Đã lưu việc cần làm vào Ludy.';
+      clearDraftFields();
+      statusBox.textContent =
+        submittedKind === 'note' ? 'Đã lưu ghi chú riêng tư vào Ludy.' : 'Đã lưu việc cần làm vào Ludy.';
       statusBox.classList.remove('hidden');
       savedOk = true;
       clearPendingClose();
       closeTimer = setTimeout(() => {
         closeTimer = null;
-        void bridge.quickAddClose();
+        if (disposed || submitEpoch !== stateEpoch) return;
+        safeInvokeVoid(() => bridge.quickAddClose());
       }, 1200);
+    } catch {
+      if (disposed || submitEpoch !== stateEpoch) return;
+      setError('Không lưu được, hãy thử lại.');
     } finally {
-      busy = false;
-      submitBtn.disabled = savedOk || !notesEnabledState;
-      submitBtn.textContent = 'Lưu vào Ludy';
+      if (!disposed && submitEpoch === stateEpoch) {
+        busy = false;
+        submitBtn.disabled = savedOk || !notesEnabledState;
+        submitBtn.textContent = 'Lưu vào Ludy';
+      }
     }
-  });
+  };
+  form.addEventListener('submit', onFormSubmit);
+  form.addEventListener('compositionstart', onCompositionStart);
+  form.addEventListener('compositionend', onCompositionEnd);
 
-  bridge.onQuickAddState((state) => {
-    clearPendingClose();
-    savedOk = false;
-    applyState(state);
-    if (!state.notesEnabled) {
+  const unsubscribeState = bridge.onQuickAddState((state) => {
+    if (disposed) return;
+    receivedPushedState = true;
+    const scopeChanged = applyState(state, true);
+    if (!notesEnabledState) {
       openSettingsBtn.focus();
-    } else if (document.activeElement === document.body) {
+    } else if (scopeChanged || !document.activeElement || document.activeElement === document.body) {
       titleInput.focus();
     }
   });
 
-  void bridge.quickAddInit().then((state) => {
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    stateEpoch += 1;
     clearPendingClose();
-    savedOk = false;
-    applyState(state);
-    if (state.notesEnabled) {
-      titleInput.focus();
-    } else {
-      openSettingsBtn.focus();
+    if (typeof unsubscribeState === 'function') {
+      unsubscribeState();
     }
-  });
+    window.removeEventListener?.('keydown', onWindowKeydown);
+    window.removeEventListener?.('pagehide', dispose);
+    window.removeEventListener?.('beforeunload', dispose);
+
+    kindNoteBtn.removeEventListener?.('click', onKindNoteClick);
+    kindTodoBtn.removeEventListener?.('click', onKindTodoClick);
+    kindNoteBtn.removeEventListener?.('keydown', selectByArrow);
+    kindTodoBtn.removeEventListener?.('keydown', selectByArrow);
+
+    titleInput.removeEventListener?.('input', onTitleInput);
+    titleInput.removeEventListener?.('keydown', onInputEnterKeydown);
+    titleInput.removeEventListener?.('compositionstart', onCompositionStart);
+    titleInput.removeEventListener?.('compositionend', onCompositionEnd);
+
+    bodyInput.removeEventListener?.('input', onBodyInput);
+    bodyInput.removeEventListener?.('compositionstart', onCompositionStart);
+    bodyInput.removeEventListener?.('compositionend', onCompositionEnd);
+
+    tagsInput.removeEventListener?.('input', onTagsInput);
+    tagsInput.removeEventListener?.('keydown', onInputEnterKeydown);
+    tagsInput.removeEventListener?.('compositionstart', onCompositionStart);
+    tagsInput.removeEventListener?.('compositionend', onCompositionEnd);
+
+    dueOnInput.removeEventListener?.('input', onDueOnSync);
+    dueOnInput.removeEventListener?.('change', onDueOnSync);
+    dueOnInput.removeEventListener?.('keydown', onInputEnterKeydown);
+
+    dueTimeInput.removeEventListener?.('input', onDueTimeSync);
+    dueTimeInput.removeEventListener?.('change', onDueTimeSync);
+    dueTimeInput.removeEventListener?.('keydown', onInputEnterKeydown);
+
+    cancelBtn.removeEventListener?.('click', onCancelClick);
+    openSettingsBtn.removeEventListener?.('click', onOpenSettingsClick);
+
+    form.removeEventListener?.('submit', onFormSubmit);
+    form.removeEventListener?.('compositionstart', onCompositionStart);
+    form.removeEventListener?.('compositionend', onCompositionEnd);
+  };
+  window.addEventListener?.('pagehide', dispose);
+  window.addEventListener?.('beforeunload', dispose);
+
+  let initPromise: Promise<QuickAddViewState | null>;
+  try {
+    initPromise = Promise.resolve(bridge.quickAddInit());
+  } catch (err) {
+    initPromise = Promise.reject(err);
+  }
+  void initPromise
+    .then((state) => {
+      if (disposed || receivedPushedState) return;
+      if (!state) {
+        throw new Error('EMPTY_QUICK_ADD_STATE');
+      }
+      applyState(state, false);
+      if (notesEnabledState) {
+        titleInput.focus();
+      } else {
+        openSettingsBtn.focus();
+      }
+    })
+    .catch(() => {
+      if (disposed || receivedPushedState) return;
+      initFailed = true;
+      notesEnabledState = false;
+      submitBtn.disabled = true;
+      setError('Không tải được cửa sổ Lưu nhanh. Hãy đóng và mở lại cửa sổ này.');
+      cancelBtn.focus?.();
+    });
 }
 
 if (typeof document !== 'undefined') {
