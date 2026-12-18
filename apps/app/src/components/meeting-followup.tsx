@@ -184,7 +184,14 @@ export function FollowupForm({
     setCopyState('idle');
   }, [draft.meetingId]);
 
+  // A new version of the mail: a new key, and the refusal of the old one (its repeat ask, a stale reload) no longer stands for the edited mail.
   const touch = () => {
+    key.current = crypto.randomUUID();
+    clearCopyFeedback();
+    send.reset();
+  };
+  // The repeat tick answers the server's ALREADY_SENT: it rotates the key but keeps that refusal on screen, or the tick would hide itself.
+  const rotateKey = () => {
     key.current = crypto.randomUUID();
     clearCopyFeedback();
   };
@@ -277,6 +284,9 @@ export function FollowupForm({
     else if (!extra.includes(address)) {
       setExtra((e) => [...e, address]);
       setChosen((c) => new Set(c).add(address));
+    } else {
+      // An outsider added before and unticked: entering it again ticks it again, within the recipient cap.
+      setChosen((c) => (c.has(address) || c.size >= FOLLOWUP_RECIPIENTS_MAX ? c : new Set(c).add(address)));
     }
   };
   const toggle = (address: string, on: boolean) => {
@@ -316,10 +326,13 @@ export function FollowupForm({
     (effectiveStage === 'draft' && !confirmUnpublished) ||
     activeReviewBlocked ||
     outsiders.some((a) => !confirmed.has(a)) ||
-    (askRepeat && !confirmRepeat && repeats.length > 0) ||
+    (askRepeat && !confirmRepeat) ||
     activeTextEmpty;
 
   const busyAi = wording.isPending || generateNote.isPending;
+  // While a send is in flight its recipients and key must not change, and while Vy writes the text she replaces must not be edited (her answer would drop the edit).
+  const locked = send.isPending || busyAi;
+  const showRepeat = askRepeat || confirmRepeat;
   const emailPlainText = formatFollowupEmailPlainText({
     style,
     lang: draft.lang,
@@ -515,7 +528,7 @@ export function FollowupForm({
         <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm" data-testid="followup-unpublished-notice">
           <p className="text-xs text-foreground">{t('unpublishedNotice')}</p>
           <label className="flex cursor-pointer items-center gap-2 text-xs font-medium max-md:min-h-11" data-testid="followup-confirm-unpublished">
-            <Checkbox checked={confirmUnpublished} onCheckedChange={(on) => { setConfirmUnpublished(on === true); touch(); }} />
+            <Checkbox checked={confirmUnpublished} disabled={locked} onCheckedChange={(on) => { setConfirmUnpublished(on === true); touch(); }} />
             <span>{t('confirmUnpublished')}</span>
           </label>
         </div>
@@ -555,23 +568,23 @@ export function FollowupForm({
         <h3 className="text-xs font-medium text-muted-foreground">{t('wordsTitle')}</h3>
         <div className="space-y-1">
           <Label htmlFor={`${idPrefix}followup-subject`}>{t('subject')}</Label>
-          <Input id={`${idPrefix}followup-subject`} value={subject} maxLength={FOLLOWUP_SUBJECT_MAX} onChange={(e) => { setSubject(e.target.value); touch(); }} />
+          <Input id={`${idPrefix}followup-subject`} value={subject} maxLength={FOLLOWUP_SUBJECT_MAX} disabled={locked} onChange={(e) => { setSubject(e.target.value); touch(); }} />
         </div>
 
         {style === 'structured' ? (
           <>
             <div className="space-y-1">
               <Label htmlFor={`${idPrefix}followup-greeting`}>{t('greeting')}</Label>
-              <Input id={`${idPrefix}followup-greeting`} value={greeting} maxLength={FOLLOWUP_GREETING_MAX} onChange={(e) => { setGreeting(e.target.value); touch(); }} />
+              <Input id={`${idPrefix}followup-greeting`} value={greeting} maxLength={FOLLOWUP_GREETING_MAX} disabled={locked} onChange={(e) => { setGreeting(e.target.value); touch(); }} />
             </div>
             <div className="space-y-1">
               <Label htmlFor={`${idPrefix}followup-lead`}>{t('lead')}</Label>
-              <Textarea id={`${idPrefix}followup-lead`} value={lead} rows={3} maxLength={FOLLOWUP_LEAD_MAX} onChange={(e) => { setLead(e.target.value); touch(); }} />
+              <Textarea id={`${idPrefix}followup-lead`} value={lead} rows={3} maxLength={FOLLOWUP_LEAD_MAX} disabled={locked} onChange={(e) => { setLead(e.target.value); touch(); }} />
             </div>
             {factsPanel(t('factsNote'))}
             <div className="space-y-1">
               <Label htmlFor={`${idPrefix}followup-closing`}>{t('closing')}</Label>
-              <Textarea id={`${idPrefix}followup-closing`} value={closing} rows={2} maxLength={FOLLOWUP_CLOSING_MAX} onChange={(e) => { setClosing(e.target.value); touch(); }} />
+              <Textarea id={`${idPrefix}followup-closing`} value={closing} rows={2} maxLength={FOLLOWUP_CLOSING_MAX} disabled={locked} onChange={(e) => { setClosing(e.target.value); touch(); }} />
             </div>
           </>
         ) : (
@@ -587,6 +600,7 @@ export function FollowupForm({
               value={noteBody}
               rows={9}
               maxLength={FOLLOWUP_NOTE_MAX}
+              disabled={locked}
               onChange={(e) => { setNoteBody(e.target.value); touch(); }}
               data-testid="followup-note-body"
             />
@@ -615,7 +629,17 @@ export function FollowupForm({
               disabled={send.isPending || busyAi}
               onChange={(e) => { setHint(e.target.value); wording.reset(); }}
             />
-            <Button variant="outline" size="sm" loading={wording.isPending} disabled={send.isPending} onClick={() => wording.mutate()} data-testid="followup-wording">
+            <Button
+              variant="outline"
+              size="sm"
+              loading={wording.isPending}
+              disabled={locked}
+              onClick={() => {
+                if (locked) return;
+                wording.mutate();
+              }}
+              data-testid="followup-wording"
+            >
               {t('wordingButton')}
             </Button>
           </div>
@@ -629,6 +653,7 @@ export function FollowupForm({
             <Button
               variant="ghost"
               size="sm"
+              disabled={locked}
               onClick={() => {
                 setLead(before.lead);
                 setClosing(before.closing);
@@ -644,7 +669,7 @@ export function FollowupForm({
           )}
           {fromVy && (
             <label className="flex cursor-pointer items-center gap-2 text-sm max-md:min-h-11" data-testid="followup-review">
-              <Checkbox checked={reviewed} onCheckedChange={(on) => { setReviewed(on === true); touch(); }} />
+              <Checkbox checked={reviewed} disabled={locked} onCheckedChange={(on) => { setReviewed(on === true); touch(); }} />
               <Badge variant="outline">{t('fromVy')}</Badge>
               <span>{t('reviewed')}</span>
             </label>
@@ -673,8 +698,11 @@ export function FollowupForm({
                 variant="outline"
                 size="sm"
                 loading={generateNote.isPending}
-                disabled={send.isPending || noteStatusPending || noteAiDisabledReason !== null}
-                onClick={() => generateNote.mutate()}
+                disabled={locked || noteStatusPending || noteAiDisabledReason !== null}
+                onClick={() => {
+                  if (locked) return;
+                  generateNote.mutate();
+                }}
                 data-testid="followup-note-generate"
               >
                 {t('noteButton')}
@@ -697,6 +725,7 @@ export function FollowupForm({
               type="button"
               variant="ghost"
               size="sm"
+              disabled={locked}
               onClick={() => {
                 setNoteBody(noteBefore);
                 setNoteBefore(null);
@@ -712,7 +741,7 @@ export function FollowupForm({
           )}
           {noteFromVy && (
             <label className="flex cursor-pointer items-center gap-2 text-sm max-md:min-h-11" data-testid="followup-review">
-              <Checkbox checked={noteReviewed} onCheckedChange={(on) => { setNoteReviewed(on === true); touch(); }} />
+              <Checkbox checked={noteReviewed} disabled={locked} onCheckedChange={(on) => { setNoteReviewed(on === true); touch(); }} />
               <Badge variant="outline">{t('fromVy')}</Badge>
               <span>{t('reviewed')}</span>
             </label>
@@ -729,7 +758,7 @@ export function FollowupForm({
           {draft.recipients.map((r) => (
             <li key={r.email}>
               <label className="flex cursor-pointer items-center gap-2 max-md:min-h-11">
-                <Checkbox checked={chosen.has(r.email)} onCheckedChange={(on) => toggle(r.email, on === true)} />
+                <Checkbox checked={chosen.has(r.email)} disabled={locked} onCheckedChange={(on) => toggle(r.email, on === true)} />
                 <span>{r.name}</span>
                 <span className="text-xs text-muted-foreground">{r.email}</span>
                 {r.alreadySent && <Badge variant="outline">{t('alreadySent')}</Badge>}
@@ -739,13 +768,13 @@ export function FollowupForm({
           {extra.map((address) => (
             <li key={address} className="space-y-1" data-testid="followup-outsider">
               <label className="flex cursor-pointer items-center gap-2 max-md:min-h-11">
-                <Checkbox checked={chosen.has(address)} onCheckedChange={(on) => toggle(address, on === true)} />
+                <Checkbox checked={chosen.has(address)} disabled={locked} onCheckedChange={(on) => toggle(address, on === true)} />
                 <span className="text-xs">{address}</span>
                 <Badge variant="outline">{t('outsider')}</Badge>
               </label>
               {chosen.has(address) && (
                 <label className="flex cursor-pointer items-center gap-2 pl-6 text-xs max-md:min-h-11">
-                  <Checkbox checked={confirmed.has(address)} onCheckedChange={(on) => tick(address, on === true)} />
+                  <Checkbox checked={confirmed.has(address)} disabled={locked} onCheckedChange={(on) => tick(address, on === true)} />
                   <span>{t('confirmOutsider')}</span>
                 </label>
               )}
@@ -760,17 +789,18 @@ export function FollowupForm({
             value={extraText}
             placeholder={t('addAddress')}
             maxLength={254}
+            disabled={locked}
             onChange={(e) => { setExtraText(e.target.value); setExtraError(false); }}
-            onKeyDown={(e) => handleExtraAddressKeyDown(e, addExtra)}
+            onKeyDown={(e) => handleExtraAddressKeyDown(e, () => { if (!locked) addExtra(); })}
           />
-          <Button variant="outline" size="sm" onClick={addExtra} disabled={extraText.trim() === ''}>
+          <Button variant="outline" size="sm" onClick={addExtra} disabled={locked || extraText.trim() === ''} data-testid="followup-add">
             {t('add')}
           </Button>
         </div>
         {extraError && <ErrorText>{t('addressInvalid')}</ErrorText>}
-        {askRepeat && (
+        {showRepeat && (
           <label className="flex cursor-pointer items-center gap-2 text-xs max-md:min-h-11" data-testid="followup-repeat">
-            <Checkbox checked={confirmRepeat} onCheckedChange={(on) => { setConfirmRepeat(on === true); touch(); }} />
+            <Checkbox checked={confirmRepeat} disabled={locked} onCheckedChange={(on) => { setConfirmRepeat(on === true); rotateKey(); }} />
             <span>{t('confirmRepeat', { count: String(Math.max(repeats.length, 1)) })}</span>
           </label>
         )}
@@ -785,7 +815,16 @@ export function FollowupForm({
           </Button>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <Button className="max-md:min-h-11" loading={send.isPending} disabled={blocked || busyAi} onClick={() => send.mutate()} data-testid="followup-send">
+          <Button
+            className="max-md:min-h-11"
+            loading={send.isPending}
+            disabled={blocked || locked}
+            onClick={() => {
+              if (blocked || locked) return;
+              send.mutate();
+            }}
+            data-testid="followup-send"
+          >
             {t('send', { count: String(picked.length) })}
           </Button>
           <Button
@@ -812,6 +851,12 @@ export function MeetingFollowup({ meetingId }: { meetingId: string }) {
   const common = useTranslations('common');
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<number | null>(null);
+  // "Queued" belongs to the meeting it was sent for: another meeting on the same screen starts without it.
+  const [doneFor, setDoneFor] = useState(meetingId);
+  if (doneFor !== meetingId) {
+    setDoneFor(meetingId);
+    setDone(null);
+  }
   return (
     <div className="space-y-1" data-testid="meeting-followup">
       <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (next) setDone(null); }}>
@@ -862,15 +907,20 @@ export function bilingualAfterLoadError(choice: boolean, error: unknown): boolea
     : choice;
 }
 
-export function FollowupBody({
-  meetingId,
-  onSent,
-  idPrefix = '',
-}: {
+type FollowupBodyProps = {
   meetingId: string;
   onSent: (queued: number) => void;
   idPrefix?: string | undefined;
-}) {
+};
+
+/** The choices (stage, version, bilingual, style) are one meeting's: another meeting starts from the defaults (#10008). */
+export function FollowupBody(props: FollowupBodyProps) {
+  return <FollowupBodyForMeeting key={props.meetingId} {...props} />;
+}
+
+function FollowupBodyForMeeting({ meetingId, onSent, idPrefix = '' }: FollowupBodyProps) {
+  // Bumped once an asked reload has the fresh draft: the form starts again from it even when the facts key did not change (sends left, who already got it).
+  const [reloadEpoch, setReloadEpoch] = useState(0);
   const [stageChoice, setStageChoice] = useState<FollowupStage | undefined>(undefined);
   const [versionChoice, setVersionChoice] = useState<MeetingLanguage | undefined>(undefined);
   const [bilingualChoice, setBilingualChoice] = useState(false);
@@ -921,7 +971,7 @@ export function FollowupBody({
       {/* The check reads the PUBLISHED minutes, so it is offered only while the mail is made from them (not from the recorder's unpublished draft). */}
       {(draft.data.stage ?? 'published') === 'published' && <MeetingShareCheck meetingId={meetingId} />}
       <FollowupForm
-        key={`${draft.data.stage ?? 'published'}-${draft.data.lang}-${effectiveBilingualChoice ? 'bi' : 'mono'}-${draft.data.factsKey}`}
+        key={`${draft.data.meetingId}-${reloadEpoch}-${draft.data.stage ?? 'published'}-${draft.data.lang}-${effectiveBilingualChoice ? 'bi' : 'mono'}-${draft.data.factsKey}`}
         draft={draft.data}
         noteStatus={noteStatus.data ?? null}
         noteStatusPending={noteStatus.isPending}
@@ -946,7 +996,9 @@ export function FollowupBody({
         }}
         onStyleChange={setStyle}
         onSent={onSent}
-        onReload={() => void draft.refetch()}
+        onReload={() => {
+          void draft.refetch().then(() => setReloadEpoch((n) => n + 1));
+        }}
         idPrefix={idPrefix}
       />
     </>
