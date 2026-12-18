@@ -11,7 +11,7 @@ import {
   PutObjectRetentionCommand,
   PutObjectTaggingCommand,
 } from '@aws-sdk/client-s3';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BlobConflictError,
   BlobIntegrityError,
@@ -1023,6 +1023,135 @@ describe('platform fetch URLs (#2192), signed offline', () => {
     const unversioned = S3BlobStore.connect(r2);
     expect(unversioned.fetchUrls?.canPinVersion?.({ key, generation: 's3:v1', sha256 })).toBe(false);
     expect(unversioned.fetchUrls?.canPinVersion?.({ key, generation: `content:${sha256}`, sha256 })).toBe(false);
+  });
+
+  it('scales total verification deadline for unpinned presignFetch while preserving the 45 s per-chunk idle timeout (#9818)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // Slow but active stream: 4 chunks spaced 20 s apart (60 s total > 45 s default FETCH_VERIFY_TIMEOUT_MS,
+      // each chunk within the 45 s idle timeout) must succeed rather than spuriously timing out at 45 s.
+      const piece = Math.ceil(bytes.byteLength / 4);
+      const parts = [
+        bytes.slice(0, piece),
+        bytes.slice(piece, piece * 2),
+        bytes.slice(piece * 2, piece * 3),
+        bytes.slice(piece * 3),
+      ];
+      const slowActive = {
+        transformToByteArray: async () => bytes,
+        transformToWebStream: () => {
+          let index = 0;
+          return new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (index >= parts.length) {
+                controller.close();
+                return;
+              }
+              const chunk = parts[index]!;
+              index += 1;
+              if (index === 1) {
+                controller.enqueue(chunk);
+                return;
+              }
+              return new Promise<void>((resolve) => {
+                setTimeout(() => {
+                  controller.enqueue(chunk);
+                  resolve();
+                }, 20_000);
+              });
+            },
+          });
+        },
+      };
+      const active = fakeStore(() => ({ Body: slowActive, ContentLength: bytes.byteLength }), {
+        versioning: 'off',
+        fetchSigner: signer(),
+      });
+      const signedPromise = active.store.fetchUrls!.presign({ key, generation: null, sha256 }, file, { orgId });
+      for (let step = 0; step < 3; step += 1) {
+        await vi.advanceTimersByTimeAsync(20_000);
+      }
+      const signedUrl = new URL(await signedPromise);
+      expect(signedUrl.searchParams.has('X-Amz-Signature')).toBe(true);
+
+      // Stalled stream: emits one chunk then stalls forever; must still abort at the 45 s per-chunk idle timeout.
+      let stalledCancelled = 0;
+      const stalled = {
+        transformToByteArray: async () => bytes,
+        transformToWebStream: () => {
+          let sentFirst = false;
+          return new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (!sentFirst) {
+                sentFirst = true;
+                controller.enqueue(bytes.slice(0, 4));
+                return;
+              }
+              return new Promise<void>(() => undefined);
+            },
+            cancel() {
+              stalledCancelled += 1;
+            },
+          });
+        },
+      };
+      const stalledStore = fakeStore(() => ({ Body: stalled, ContentLength: bytes.byteLength }), {
+        versioning: 'off',
+        fetchSigner: signer(),
+      });
+      const stalledErr = stalledStore.store.fetchUrls!.presign({ key, generation: null, sha256 }, file, { orgId }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(await stalledErr).toMatchObject({ name: 'TimeoutError' });
+      expect(stalledCancelled).toBe(1);
+
+      // Trickling stream: keeps sending 1 byte every 20 s (never hits 45 s idle timeout); must still abort at the
+      // scaled 500 s total deadline for FETCH_VERIFY_MAX_BYTES.
+      let trickleCancelled = 0;
+      const trickle = {
+        transformToByteArray: async () => bytes,
+        transformToWebStream: () => {
+          let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+          let resolvePull: (() => void) | undefined;
+          let isCancelled = false;
+          return new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (isCancelled) return;
+              return new Promise<void>((resolve) => {
+                resolvePull = resolve;
+                pendingTimer = setTimeout(() => {
+                  pendingTimer = undefined;
+                  resolvePull = undefined;
+                  if (!isCancelled) controller.enqueue(new Uint8Array([0x41]));
+                  resolve();
+                }, 20_000);
+              });
+            },
+            cancel() {
+              isCancelled = true;
+              trickleCancelled += 1;
+              if (pendingTimer !== undefined) {
+                clearTimeout(pendingTimer);
+                pendingTimer = undefined;
+              }
+              resolvePull?.();
+              resolvePull = undefined;
+            },
+          });
+        },
+      };
+      const trickleStore = fakeStore(() => ({ Body: trickle }), {
+        versioning: 'off',
+        fetchSigner: signer(),
+      });
+      const trickleErr = trickleStore.store.fetchUrls!.presign({ key, generation: null, sha256 }, file, { orgId }).catch((e: unknown) => e);
+      for (let elapsed = 0; elapsed < 500_000; elapsed += 20_000) {
+        await vi.advanceTimersByTimeAsync(20_000);
+      }
+      expect(await trickleErr).toMatchObject({ name: 'TimeoutError' });
+      expect(trickleCancelled).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

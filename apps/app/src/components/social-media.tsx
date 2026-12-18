@@ -404,6 +404,7 @@ export function MediaField({
     },
   });
   const picker = useRef<HTMLInputElement>(null);
+  const uploadButton = useRef<HTMLButtonElement>(null);
   const [browsing, setBrowsing] = useState(false);
   // Free photos from Pexels (#1106), when the server offers them.
   const stockEnabled = useStockPhotosEnabled();
@@ -413,9 +414,11 @@ export function MediaField({
   const croppingItem = cropping === null ? undefined : media.find((m) => m.fileId === cropping);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const restoreFocusOnCancelRef = useRef(false);
   useEffect(() => () => uploadAbortRef.current?.abort(), []);
   const upload = useMutation({
     mutationFn: async (files: File[]) => {
+      restoreFocusOnCancelRef.current = false;
       const room = MAX_POST_MEDIA - media.length;
       const chosen = files.slice(0, Math.max(0, room));
       const controller = new AbortController();
@@ -438,9 +441,18 @@ export function MediaField({
     },
   });
   const cancelUpload = () => {
+    restoreFocusOnCancelRef.current = true;
     uploadAbortRef.current?.abort();
     setUploadProgress(null);
   };
+  // Restore keyboard focus to the upload trigger once the aborted mutation settles and re-enables the button (#9818).
+  useEffect(() => {
+    if (!restoreFocusOnCancelRef.current || upload.isPending) return;
+    restoreFocusOnCancelRef.current = false;
+    if (!disabled && media.length < MAX_POST_MEDIA) {
+      uploadButton.current?.focus();
+    }
+  }, [upload.isPending, uploadProgress, disabled, media.length]);
   const maxVideoMb = resolveSocialVideoMaxMb(getConfig().socialVideoMaxBytes);
   const move = (i: number, by: number) => {
     const next = [...media];
@@ -528,7 +540,7 @@ export function MediaField({
           if (files.length > 0) upload.mutate(files);
         }}
       />
-      <Button variant="outline" size="sm" className="max-md:min-h-11" loading={upload.isPending} disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
+      <Button ref={uploadButton} variant="outline" size="sm" className="max-md:min-h-11" loading={upload.isPending} disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
         {t('addImages')}
       </Button>
       <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={disabled} aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>
