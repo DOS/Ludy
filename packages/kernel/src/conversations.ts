@@ -8625,7 +8625,7 @@ export const conversationAttachmentAiEnqueue: CommandDef<any, any> = defineComma
     if (!message) return { queued: false };
     await ctx.trx
       .updateTable('ludy_kernel.conversation_attachment')
-      .set({ ai_state: 'requested', ai_requested_at: ctx.now, ai_error_code: null })
+      .set({ ai_state: 'requested', ai_requested_at: ctx.now, ai_completed_at: null, ai_error_code: null })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.attachmentId)
       .execute();

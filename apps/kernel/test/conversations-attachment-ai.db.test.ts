@@ -38,20 +38,21 @@ const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingm
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
-// Minimal valid ZIP local header + entry path bytes recognised by sniffConversationAttachment for Office files.
-function zipWithEntry(entryName: string): Buffer {
+// Minimal valid OOXML ZIP local headers ([Content_Types].xml + entry path) recognised by sniffConversationAttachment.
+function zipEntry(entryName: string): Buffer {
   const name = Buffer.from(entryName, 'utf8');
-  const header = Buffer.alloc(30 + name.length + 16);
+  const header = Buffer.alloc(30 + name.length);
   header.writeUInt32LE(0x04034b50, 0);
   header.writeUInt16LE(20, 4);
   header.writeUInt16LE(name.length, 26);
   name.copy(header, 30);
   return header;
 }
+const ooxmlZip = (entryName: string): Buffer => Buffer.concat([zipEntry('[Content_Types].xml'), zipEntry(entryName)]);
 
-const DOCX_BYTES = zipWithEntry('word/document.xml');
-const XLSX_BYTES = zipWithEntry('xl/workbook.xml');
-const PPTX_BYTES = zipWithEntry('ppt/presentation.xml');
+const DOCX_BYTES = ooxmlZip('word/document.xml');
+const XLSX_BYTES = ooxmlZip('xl/workbook.xml');
+const PPTX_BYTES = ooxmlZip('ppt/presentation.xml');
 
 class MemoryStore implements BlobStore {
   readonly blobs = new Map<string, Uint8Array>();
@@ -389,7 +390,7 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
     );
     expect(audioOutcome).toBe('ready');
 
-    const audioDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: audio.conversationId }, { actor: asUser(o.viewer), orgId: o.orgId });
+    const audioDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: audio.conversationId }, { actor: asUser(o.member), orgId: o.orgId });
     expect(audioDetail.messages[0]?.attachments[0]).toMatchObject({
       id: audio.attachmentId,
       mediaKind: 'audio',
@@ -531,7 +532,7 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
         headers: { 'content-type': 'application/json' },
       });
     const noopExtract: ExtractClient = {
-      extract: (async () => ({ ok: false, kind: 'pdf_text', error: 'unused' })) as ExtractClient['extract'],
+      extract: async () => ({ ok: false, code: 'invalid', message: 'unused' }),
     };
     expect(
       await runConversationAttachmentAi(
