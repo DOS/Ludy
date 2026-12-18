@@ -3,10 +3,11 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { ORDER_ZNS_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType } from '@ludy/kernel-contract';
+import { ORDER_ZNS_NOTICE_TYPES, WHATSAPP_TEMPLATE_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType, type WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { canonicalPhoneKey, conversationShowsContact } from './parties.ts';
+import { resolvePartyWhatsAppConsents } from './whatsapp-consent.ts';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
 import { zaloShareInfoSettingOf } from './zalo-share-info.ts';
 
@@ -81,6 +82,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return orderShipmentAbout(trx, orgId, p);
     case 'crm.order.zns_notify_approved':
       return orderZnsNotifyAbout(trx, orgId, p);
+    case 'crm.whatsapp.template_send_approved':
+      return whatsappTemplateSendAbout(trx, orgId, p);
     case 'crm.sales_order.deliver_approved':
     case 'crm.sales_order.cancel_approved':
       return salesOrderAbout(trx, orgId, p);
@@ -483,6 +486,100 @@ async function orderZnsNotifyAbout(trx: Transaction<Database>, orgId: string, p:
       .executeTakeFirst();
     if (tmpl?.unit_cost_vnd) {
       push(out, 'znsCost', `${tmpl.unit_cost_vnd} VND`);
+    }
+  }
+  return out;
+}
+
+// Sending one WhatsApp Business outbound template notice (#9795): reads booking/order, customer name,
+// notice type, proven PDPL consent state (with at most last 3 phone digits), template preview, and VND cost directly from DB.
+async function whatsappTemplateSendAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const bookingId = idOf(p.bookingId);
+  const orderId = idOf(p.orderId);
+  const rawNoticeType =
+    typeof p.noticeType === 'string' && (WHATSAPP_TEMPLATE_NOTICE_TYPES as readonly string[]).includes(p.noticeType)
+      ? (p.noticeType as WhatsAppTemplateNoticeType)
+      : null;
+  const out: About = [];
+  let party: { id: string; phone: string | null; phone_trust: string | null; erased_at: Date | string | null } | null = null;
+  if (bookingId) {
+    const { rows } = await sql<{
+      title: string | null;
+      visitor_name: string | null;
+      starts_at: Date | string | null;
+      party_id: string | null;
+      phone: string | null;
+      phone_trust: string | null;
+      erased_at: Date | string | null;
+    }>`
+      SELECT et.title AS title, b.visitor_name AS visitor_name, b.starts_at AS starts_at,
+             p.id AS party_id, p.phone AS phone, p.phone_trust AS phone_trust, p.erased_at AS erased_at
+      FROM ludy_crm.booking b
+      LEFT JOIN ludy_crm.event_type et ON et.org_id = b.org_id AND et.id = b.event_type_id
+      LEFT JOIN ludy_kernel.party p0 ON p0.org_id = b.org_id AND p0.id = b.party_id
+      LEFT JOIN ludy_kernel.party p ON p.org_id = p0.org_id AND p.id = coalesce(p0.duplicate_of, p0.id)
+      WHERE b.org_id = ${orgId}::uuid AND b.id = ${bookingId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      push(out, 'eventType', row.title);
+      push(out, 'party', row.visitor_name);
+      if (row.starts_at) push(out, 'bookingTime', new Date(row.starts_at).toISOString());
+      if (row.party_id) {
+        party = { id: row.party_id, phone: row.phone, phone_trust: row.phone_trust, erased_at: row.erased_at };
+      }
+    }
+  } else if (orderId) {
+    const { rows } = await sql<{
+      number: string | null;
+      buyer: string | null;
+      party_id: string | null;
+      phone: string | null;
+      phone_trust: string | null;
+      erased_at: Date | string | null;
+    }>`
+      SELECT o.number AS number, o.buyer_name AS buyer,
+             p.id AS party_id, p.phone AS phone, p.phone_trust AS phone_trust, p.erased_at AS erased_at
+      FROM ludy_crm.sales_order o
+      LEFT JOIN ludy_kernel.party p0 ON p0.org_id = o.org_id AND p0.id = o.party_id
+      LEFT JOIN ludy_kernel.party p ON p.org_id = p0.org_id AND p.id = coalesce(p0.duplicate_of, p0.id)
+      WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      push(out, 'order', row.number);
+      push(out, 'party', row.buyer);
+      if (row.party_id) {
+        party = { id: row.party_id, phone: row.phone, phone_trust: row.phone_trust, erased_at: row.erased_at };
+      }
+    }
+  }
+  if (party) {
+    const consents = await resolvePartyWhatsAppConsents({ trx, orgId }, [party]);
+    const consent = consents.get(party.id);
+    if (consent?.proven && consent.phoneLast3) {
+      push(out, 'whatsappConsent', `proven:...${consent.phoneLast3}`);
+    } else if (consent?.revoked) {
+      push(out, 'whatsappConsent', 'revoked');
+    } else if (consent?.validPhone) {
+      push(out, 'whatsappConsent', 'unproven');
+    } else {
+      push(out, 'whatsappConsent', 'invalid_phone');
+    }
+    if (party.phone_trust === 'unverified') push(out, 'contactPhoneTrust', 'unverified');
+  }
+  if (rawNoticeType) {
+    push(out, 'whatsappNoticeType', rawNoticeType);
+    const tmpl = await trx
+      .selectFrom('ludy_crm.whatsapp_template')
+      .select(['display_name', 'template_preview', 'unit_cost_vnd'])
+      .where('org_id', '=', orgId)
+      .where('notice_type', '=', rawNoticeType)
+      .executeTakeFirst();
+    if (tmpl) {
+      push(out, 'whatsappTemplate', tmpl.display_name, 140);
+      push(out, 'whatsappTemplatePreview', tmpl.template_preview, 500);
+      push(out, 'whatsappCost', `${tmpl.unit_cost_vnd} VND`);
     }
   }
   return out;

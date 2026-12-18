@@ -248,6 +248,22 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Org-scoped keyed hash of the normalized Vietnam ZNS mobile number (ludy_kernel.mail_address_hash) binding proven customer Zalo notice consent to the verified phone; never stores the raw phone number',
   },
+  // WhatsApp Business outbound template sends and PDPL consent (#9795): org-scoped keyed hashes only, never raw phone numbers.
+  'ludy_crm.party_whatsapp_consent.phone_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed hash of the normalized WhatsApp phone number (ludy_kernel.mail_address_hash) binding proven PDPL opt-in consent and opt-out suppression; never stores the raw phone number (#9795)',
+  },
+  'ludy_crm.whatsapp_template_send.phone_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed hash of the normalized WhatsApp phone number (ludy_kernel.mail_address_hash) for the per-phone monthly WhatsApp template ceiling; never stores the raw phone number (#9795)',
+  },
+  'ludy_crm.whatsapp_template.display_name': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Admin-configured label for a fixed server-owned WhatsApp Business outbound template (not a person name) (#9795)',
+  },
   // CRM Target Account & Contact Lifecycle Stage free-text notes (#9551 Slice 2): cleared for erased persons and mention-redacted when referencing a person's contact details.
   'ludy_crm.party_profile.target_notes': {
     kind: 'free_text',

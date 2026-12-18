@@ -61,6 +61,7 @@ export interface LudyCrmSchema {
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
   'ludy_crm.party_profile': CrmPartyProfileTable;
+  'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
@@ -76,6 +77,9 @@ export interface LudyCrmSchema {
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
+  'ludy_crm.whatsapp_template': CrmWhatsappTemplateTable;
+  'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
+  'ludy_crm.whatsapp_template_send': CrmWhatsappTemplateSendTable;
 }
 
 export interface LudyEmailSchema {
@@ -1414,6 +1418,21 @@ export interface CrmPartyProfileTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_crm.party_whatsapp_consent */
+export interface CrmPartyWhatsappConsentTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  phone_hash: string;
+  consent_version: string;
+  consent_source: string;
+  consented_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  confirmed_by: string | null;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+}
+
 /** ludy_crm.party_zns_consent */
 export interface CrmPartyZnsConsentTable {
   org_id: string;
@@ -1727,6 +1746,64 @@ export interface CrmShippingCarrierConfigTable {
   from_district_id: number | null;
   from_ward_code: string | null;
   default_service_type_id: Generated<number>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.whatsapp_template_config */
+export interface CrmWhatsappTemplateConfigTable {
+  org_id: string;
+  id: Generated<string>;
+  enabled: Generated<boolean>;
+  channel_connection_id: string | null;
+  monthly_cap_vnd: Generated<string>;
+  default_unit_cost_vnd: Generated<string>;
+  approved_by: string;
+  approved_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.whatsapp_template_send */
+export interface CrmWhatsappTemplateSendTable {
+  org_id: string;
+  id: Generated<string>;
+  notice_type: string;
+  party_id: string;
+  booking_id: string | null;
+  order_id: string | null;
+  channel_connection_id: string | null;
+  template_name: string;
+  language_code: Generated<string>;
+  month_key: string;
+  idempotency_key: string;
+  cost_vnd: string;
+  status: Generated<string>;
+  transport_mode: Generated<string>;
+  provider_msg_id: string | null;
+  error_code: string | null;
+  proposal_id: string | null;
+  requested_by: string | null;
+  phone_hash: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  claimed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_crm.whatsapp_template */
+export interface CrmWhatsappTemplateTable {
+  org_id: string;
+  id: Generated<string>;
+  notice_type: string;
+  enabled: Generated<boolean>;
+  template_name: string;
+  language_code: Generated<string>;
+  display_name: string;
+  template_preview: string;
+  param_map: ColumnType<unknown, string | undefined, string>;
+  unit_cost_vnd: string;
+  approved_by: string;
+  approved_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_by: string;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

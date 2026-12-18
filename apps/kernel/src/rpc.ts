@@ -5306,6 +5306,15 @@ export function createRpcHandler(
         confirmPartyZnsConsent: os.crm.salesOrders.confirmPartyZnsConsent.handler(crmCommand('crm.party.confirm_zns_consent')),
         revokePartyZnsConsent: os.crm.salesOrders.revokePartyZnsConsent.handler(crmCommand('crm.party.revoke_zns_consent')),
       },
+      whatsappTemplates: {
+        config: os.crm.whatsappTemplates.config.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.whatsapp.config', {}, { actor, orgId }))),
+        setConfig: os.crm.whatsappTemplates.setConfig.handler(crmCommand('crm.whatsapp.config_set')),
+        setTemplate: os.crm.whatsappTemplates.setTemplate.handler(crmCommand('crm.whatsapp.template_set')),
+        disableTemplate: os.crm.whatsappTemplates.disableTemplate.handler(crmCommand('crm.whatsapp.template_disable')),
+        confirmConsent: os.crm.whatsappTemplates.confirmConsent.handler(crmCommand('crm.party.confirm_whatsapp_consent')),
+        revokeConsent: os.crm.whatsappTemplates.revokeConsent.handler(crmCommand('crm.party.revoke_whatsapp_consent')),
+        send: os.crm.whatsappTemplates.send.handler(crmCommand('crm.whatsapp.template_send')),
+      },
       eventTypes: {
         list: os.crm.eventTypes.list.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.event_type.list', {}, { actor, orgId }))),
         create: os.crm.eventTypes.create.handler(crmCommand('crm.event_type.create')),

@@ -39,6 +39,7 @@ const KIND_KEYS = [
   'crm_booking_rebook_invite',
   'crm_booking_zns_remind',
   'crm_order_zns_notify',
+  'crm_whatsapp_template_send',
   'crm_order_shipment_create',
   'crm_sales_order_deliver',
   'crm_sales_order_cancel',
@@ -55,7 +56,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'topicId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'email', 'phone', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'topicId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'idempotencyKey', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'email', 'phone', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -102,6 +103,11 @@ const ABOUT_KEYS = [
   'noticeType',
   'znsConsent',
   'znsCost',
+  'whatsappNoticeType',
+  'whatsappTemplate',
+  'whatsappTemplatePreview',
+  'whatsappConsent',
+  'whatsappCost',
   'campaignTopic',
   'campaignAi',
   'citationState',
@@ -173,7 +179,7 @@ const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 // An amount in the about lines is "<decimal> <ISO currency>" (or a bare decimal, in dong).
 // A server-owned quote line may carry the instant it was quoted after the amount: "<decimal> VND (<instant>)"; the instant stays as written.
 const ABOUT_AMOUNT = /^(-?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?(?: (\(.*\)))?$/;
-const ABOUT_MONEY_LABELS = ['quoteTotal', 'quotedFee', 'launchBudget', 'changeTo', 'shipmentCod', 'zaloBroadcastCost', 'zaloBroadcastCap'] as const;
+const ABOUT_MONEY_LABELS = ['quoteTotal', 'quotedFee', 'launchBudget', 'changeTo', 'shipmentCod', 'zaloBroadcastCost', 'zaloBroadcastCap', 'whatsappCost'] as const;
 // Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
 const DONG_FIELDS = ['quotedFeeVnd', 'codAmountVnd'] as const;
 const BOOLEAN_FIELDS = ['hidden', 'queue'] as const;
@@ -295,6 +301,21 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
       if (a.value.startsWith('proven:')) return t('engageAboutValue.zns_consent_proven', { phone: a.value.slice('proven:'.length) });
       if (a.value === 'unproven') return t('engageAboutValue.zns_consent_unproven');
       if (a.value === 'invalid_phone') return t('engageAboutValue.zns_consent_invalid_phone');
+    }
+    if (
+      a.label === 'whatsappNoticeType' &&
+      (a.value === 'booking_confirmation' ||
+        a.value === 'booking_reminder' ||
+        a.value === 'order_confirmation' ||
+        a.value === 'payment_receipt')
+    ) {
+      return t(`engageAboutValue.whatsapp_${a.value}`);
+    }
+    if (a.label === 'whatsappConsent') {
+      if (a.value.startsWith('proven:')) return t('engageAboutValue.whatsapp_consent_proven', { phone: a.value.slice('proven:'.length) });
+      if (a.value === 'revoked') return t('engageAboutValue.whatsapp_consent_revoked');
+      if (a.value === 'unproven') return t('engageAboutValue.whatsapp_consent_unproven');
+      if (a.value === 'invalid_phone') return t('engageAboutValue.whatsapp_consent_invalid_phone');
     }
     if (a.label === 'packPosts') {
       return a.value

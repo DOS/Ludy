@@ -65,6 +65,9 @@ export const QUEUES = {
   crmOrderZnsAuto: 'crm-order-zns-auto',
   // Created by the stale queued ZNS migration (20270522000000): settles Zalo ZNS booking reminders and order notices that stayed queued past their timeout as unknown (#8201, #8428).
   crmZnsStale: 'crm-zns-stale',
+  // Created by the WhatsApp outbound templates migration (20270601100000, #9795): sends one fixed approved WhatsApp Business template message and sweeps stale claimed sends.
+  crmWhatsAppTemplateSend: 'crm-whatsapp-template-send',
+  crmWhatsAppTemplateStale: 'crm-whatsapp-template-stale',
   // Created by the GHN shipping migration (20270509030000), tracking migration (20270516040000), and stale-settlement migration (20270525040000): quotes a GHN shipping fee, creates a GHN shipment, polls open GHN tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
   crmOrderShipmentCreate: 'crm-order-shipment-create',
@@ -271,6 +274,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmBookingRemind]: 'none',
   // Sends a fixed Zalo-approved ZNS booking reminder or order notice through channels.publishers.zalo_oa (#6829, #8178).
   [QUEUES.crmBookingZnsRemind]: CHANNELS,
+  // Sends one fixed approved WhatsApp Business outbound template through channels.conversationAdapters.whatsapp (#9795).
+  [QUEUES.crmWhatsAppTemplateSend]: CHANNELS,
   // Evaluates automatic order notice eligibility via crm.order.zns_auto_queue (no direct network reach; #8178).
   [QUEUES.crmOrderZnsAuto]: 'none',
   // Sends an approved Zalo OA follower broadcast through channels.publishers.zalo_oa (#8182).
@@ -286,6 +291,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmImportExpire]: 'none',
   // The sweep only settles rows in the database (crm.booking.zns_stale_settle, covering booking reminders and order notices); it never calls Zalo.
   [QUEUES.crmZnsStale]: 'none',
+  // The sweep only settles stale claimed WhatsApp template sends in the database (crm.whatsapp.template_stale_settle); it never calls Meta (#9795).
+  [QUEUES.crmWhatsAppTemplateStale]: 'none',
   // The sweep only settles stale quoting/queued GHN shipment rows in the database (crm.order.shipment_stale_settle); it never calls GHN (#8428).
   [QUEUES.crmOrderShipmentStale]: 'none',
   [QUEUES.crmDealStale]: 'none',

@@ -315,6 +315,33 @@ const UNDELIVERABLE = 131026;
 const NOT_ALLOWED_RECIPIENT = 131030;
 const RATE_LIMITED = new Set([130429, 131048, 131056, 133016]);
 const PERMISSION = new Set([131005, 131031, 131037, 133010]);
+// Meta WhatsApp template & billing deterministic refusals (message never sent; safe to release VND cap reservation).
+const TEMPLATE_FAILED = new Set([131042, 132000, 132001, 132005, 132007, 132012, 132015, 132016]);
+const WA_TEMPLATE_NAME = /^[a-z0-9_]{1,128}$/;
+const WA_LANGUAGE_CODE = /^[a-z]{2}(_[A-Z]{2})?$/;
+const WA_TEMPLATE_PHONE = /^\d{8,15}$/;
+const WA_TEMPLATE_MAX_PARAMS = 12;
+const WA_TEMPLATE_PARAM_MAX_LEN = 250;
+
+export interface WhatsAppTemplateSendInput {
+  secret: string;
+  externalAccountId: string;
+  phone: string;
+  templateName: string;
+  languageCode: string;
+  bodyParams: readonly string[];
+}
+
+export type WhatsAppTemplateSendResult =
+  | { kind: 'sent'; msgId: string }
+  | { kind: 'failed'; code: string; message?: string }
+  | { kind: 'unknown'; code: string; message?: string };
+
+function sanitizeTemplateParam(value: string): string {
+  // Meta WhatsApp template parameters forbid newlines, tabs, and 4+ consecutive spaces.
+  const collapsed = clean(value).replace(/[\r\n\t]+/g, ' ').replace(/ {4,}/g, '   ').trim().slice(0, WA_TEMPLATE_PARAM_MAX_LEN);
+  return collapsed === '' ? '-' : collapsed;
+}
 
 function sendError(error: unknown): ConversationCallResult {
   if (error instanceof GraphError) {
@@ -371,6 +398,54 @@ export class WhatsAppConversations implements ConversationAdapter {
       return { kind: 'accepted', externalId: id };
     } catch (error) {
       return sendError(error);
+    }
+  }
+
+  // Sends ONE pre-approved WhatsApp Business template message (#9795) through the allowlisted Meta Graph host.
+  // Never retried blindly: deterministic provider refusals return 'failed' (releasing the reserved monthly VND cap),
+  // while ambiguous/5xx/network outcomes return 'unknown' (still counting against the monthly VND cap).
+  async sendTemplate(input: WhatsAppTemplateSendInput): Promise<WhatsAppTemplateSendResult> {
+    const secret = whatsappSecretOf(input.secret);
+    if (!secret) return { kind: 'failed', code: 'NO_WHATSAPP_TOKEN' };
+    if (!PHONE_NUMBER_ID.test(input.externalAccountId)) return { kind: 'failed', code: 'BAD_PHONE_NUMBER_ID' };
+    if (!WA_TEMPLATE_PHONE.test(input.phone)) return { kind: 'failed', code: 'WA_BAD_RECIPIENT' };
+    if (!WA_TEMPLATE_NAME.test(input.templateName)) return { kind: 'failed', code: 'WA_BAD_TEMPLATE' };
+    if (!WA_LANGUAGE_CODE.test(input.languageCode)) return { kind: 'failed', code: 'WA_BAD_LANGUAGE' };
+    if (input.bodyParams.length > WA_TEMPLATE_MAX_PARAMS) return { kind: 'failed', code: 'WA_TOO_MANY_PARAMS' };
+    const parameters = input.bodyParams.map((p) => ({ type: 'text' as const, text: sanitizeTemplateParam(p) }));
+    const template: Record<string, unknown> = {
+      name: input.templateName,
+      language: { code: input.languageCode },
+      ...(parameters.length > 0 ? { components: [{ type: 'body', parameters }] } : {}),
+    };
+    try {
+      const answer = await this.graph.call<{ messages?: Array<{ id?: unknown }> }>('POST', `${input.externalAccountId}/messages`, {
+        token: secret.accessToken,
+        json: {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: input.phone,
+          type: 'template',
+          template,
+        },
+      });
+      const id = answer.messages?.[0]?.id;
+      if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) {
+        return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };
+      }
+      return { kind: 'sent', msgId: id };
+    } catch (error) {
+      if (error instanceof GraphError && error.code !== undefined && TEMPLATE_FAILED.has(error.code)) {
+        return { kind: 'failed', code: `WA_${error.code}` };
+      }
+      const mapped = sendError(error);
+      if (mapped.kind === 'rejected') {
+        if (mapped.error === 'rate_limited' && !(error instanceof GraphError && error.code !== undefined)) {
+          return { kind: 'unknown', code: mapped.code ?? 'WA_RATE_LIMITED' };
+        }
+        return { kind: 'failed', code: mapped.code ?? `WA_${mapped.error.toUpperCase()}` };
+      }
+      return { kind: 'unknown', code: mapped.kind === 'unknown' && mapped.code ? mapped.code : 'WA_UNKNOWN' };
     }
   }
 
