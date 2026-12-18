@@ -155,6 +155,8 @@ const MACHINERY = new Set([
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
+  // #2474 (Step 0): lightweight PDPL-safe org ad-draft style preference memory for Uy (PRIMARY KEY (org_id, id), UNIQUE (org_id), apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE). Lands before its migration.
+  'ludy_ads.ad_style_profile',
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
@@ -281,6 +283,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
       `NOT EXISTS (SELECT 1 FROM ludy_kernel.agent a WHERE a.org_id OPERATOR(pg_catalog.=) t.org_id AND a.id OPERATOR(pg_catalog.=) t.agent_id AND a.kind OPERATOR(pg_catalog.=) 'member_vy' AND a.member_user_id OPERATOR(pg_catalog.<>) '${m}'::uuid)`,
   ],
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
+  ['ludy_ads.ad_style_profile', () => 'false'], // Org ad-draft style preference profile for Uy (#2474): closed to member_vy via member_vy_sealed_closed; read in user, system, and non-member_vy agent contexts only.
   ['ludy_crm.dy_action_bundle', () => 'false'], // Dy action bundles (#9313): closed to member_vy via member_vy_sealed_closed; read in user, system, and sealed mcp_engage_write contexts only.
   ['ludy_crm.enrichment_connector', () => 'false'], // CRM BYO external enrichment connectors (#9548); read in user and system contexts only, agent contexts read none.
   ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
@@ -1965,6 +1968,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), ad_account_id: account, level: 'account', external_object_id: connection.external_account_id, day: '2026-10-01', currency: 'VND', spend: '1000', impressions: 10, clicks: 1 },
       };
     },
+  },
+  // #2474 (Step 0): lightweight PDPL-safe org ad-draft style preference memory for Uy (PRIMARY KEY (org_id, id), UNIQUE (org_id),
+  // apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields). Lands in PENDING_TABLES before its migration.
+  'ludy_ads.ad_style_profile': {
+    noInsertControl: 'one row per org (PRIMARY KEY (org_id, id), UNIQUE (org_id)); owners/admins manage via ads.style_profile.set and drafters update hints on AI draft edits (ads-style-profile.db.test.ts tests it)',
+    make: (o) => ({
+      setup: [],
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        tone: 'balanced',
+        headline_length: 'balanced',
+        cta_style: 'auto',
+      },
+    }),
+    update: { set: 'tone = tone' },
   },
   // One sync of an ad account: written once, never changed or deleted by a tenant role (the worker's prune deletes it).
   'ludy_ads.ad_sync_run': {

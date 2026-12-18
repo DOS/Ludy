@@ -278,7 +278,10 @@ const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry
 // Two-step pending member_vy_sealed_closed policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (moved into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 1).
 // Graduated ludy_crm.dy_action_bundle (#9313), ludy_crm.enrichment_external_proposal (#9548), and ludy_crm.rep_style_profile (#9314, Step 0 #9697) into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 1.
-const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [];
+const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [
+  // #2474 (Step 0): org ad-draft style preference profile for Uy closed to member_vy via member_vy_sealed_closed; graduates into MEMBER_VY_SEALED_CLOSED_POLICIES in Step 1.
+  { t: "ludy_ads.ad_style_profile", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-01" },
+];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,
   ...PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES,
