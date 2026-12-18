@@ -2280,7 +2280,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
       assertNoStoreHeaders(excludedRes);
     }
 
-    // 6. Valid sign:send transitions draft -> sent, returns signingUrl + embedUrl, queues email, and hashes token.
+    // 6. Valid sign:send transitions draft -> sent for email-delivery signer (queues invite email, returns null URLs so mail worker does not revoke).
     const sendRes = await apiPost(
       `/api/v1/sign/envelopes/${drafted.id}/send`,
       `Bearer ${sendSecret}`,
@@ -2306,16 +2306,12 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
     expect(sendBody.status).toBe('sent');
     expect(sendBody.signers).toHaveLength(1);
     const firstSigner = sendBody.signers[0]!;
-    expect(firstSigner.signingUrl).toMatch(/\/-\/sign#[A-Za-z0-9_-]{32,}$/);
-    expect(firstSigner.embedUrl).toContain(`/-/sign?embed=1&org=${orgA.slug}#`);
-    const rawToken = firstSigner.signingUrl!.split('#')[1]!;
+    expect(firstSigner.deliveryMode).toBe('email');
+    expect(firstSigner.signingUrl).toBeNull();
+    expect(firstSigner.embedUrl).toBeNull();
 
-    // Verify DB stores SHA-256 hash only (never raw token), queued mail_message, and hash-chained envelope_sent event.
-    const dbCheck = await admin(async (c) => {
-      const tok = await c.query<{ token_sha256: string }>(
-        'SELECT token_sha256 FROM ludy_sign.signing_token WHERE org_id = $1 AND envelope_id = $2',
-        [orgA.orgId, drafted.id],
-      );
+    // Verify queued mail_message and hash-chained envelope_sent event.
+    const emailDbCheck = await admin(async (c) => {
       const mail = await c.query<{ count: string }>(
         "SELECT count(*)::text AS count FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2 AND template_key = 'sign.invite'",
         [orgA.orgId, firstSigner.signerId],
@@ -2324,13 +2320,94 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
         "SELECT event_type, payload_json FROM ludy_sign.signing_event WHERE org_id = $1 AND envelope_id = $2 AND event_type = 'envelope_sent'",
         [orgA.orgId, drafted.id],
       );
-      return { tok: tok.rows, mailCount: Number(mail.rows[0]?.count ?? '0'), ev: ev.rows };
+      return { mailCount: Number(mail.rows[0]?.count ?? '0'), ev: ev.rows };
     });
-    expect(dbCheck.tok).toHaveLength(1);
-    expect(dbCheck.tok[0]!.token_sha256).toBe(sha256Hex(rawToken));
-    expect(dbCheck.mailCount).toBe(1);
-    expect(dbCheck.ev).toHaveLength(1);
-    expect(dbCheck.ev[0]!.payload_json.via).toBe('api_v1_send');
+    expect(emailDbCheck.mailCount).toBe(1);
+    expect(emailDbCheck.ev).toHaveLength(1);
+    expect(emailDbCheck.ev[0]!.payload_json.via).toBe('api_v1_send');
+
+    // 6b. Link-delivery draft envelope returns one-time signingUrl + embedUrl and stores only SHA-256 in signing_token.
+    const linkPdf = await ingestPdf(orgA.orgId, owner, 'wave34b-link-send');
+    const linkDraft = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      { title: 'Wave 34B Link Embed Envelope', fileId: linkPdf.fileId, routingMode: 'sequential' },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await workerRuntime.execute(
+      'sign.envelope.inspect_complete',
+      {
+        envelopeId: linkDraft.envelopeId,
+        outcome: 'passed',
+        pageCount: 1,
+        pageDimensions: [{ page: 1, widthPt: 595, heightPt: 842, rotation: 0 }],
+      },
+      { actor: asSystem, orgId: orgA.orgId },
+    );
+    const linkSigner = await runtime.execute<{ signerId: string }>(
+      'sign.signer.add',
+      {
+        envelopeId: linkDraft.envelopeId,
+        name: 'Tran Thi Link',
+        roleLabel: 'Ben B',
+        signerRole: 'signer',
+        routingOrder: 1,
+        deliveryMode: 'link',
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute(
+      'sign.field.set',
+      {
+        envelopeId: linkDraft.envelopeId,
+        fields: [
+          {
+            signerId: linkSigner.signerId,
+            fieldType: 'signature',
+            pageNumber: 1,
+            xNorm: 0.1,
+            yNorm: 0.7,
+            wNorm: 0.25,
+            hNorm: 0.1,
+            required: true,
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    const linkSendRes = await apiPost(
+      `/api/v1/sign/envelopes/${linkDraft.envelopeId}/send`,
+      `Bearer ${sendSecret}`,
+      {},
+      app,
+      '198.51.100.204',
+    );
+    expect(linkSendRes.status).toBe(200);
+    const linkSendBody = (await linkSendRes.json()) as {
+      envelopeId: string;
+      status: string;
+      signers: Array<{
+        signerId: string;
+        deliveryMode: string;
+        signingUrl: string | null;
+        embedUrl: string | null;
+      }>;
+    };
+    expect(linkSendBody.status).toBe('sent');
+    expect(linkSendBody.signers).toHaveLength(1);
+    const linkOut = linkSendBody.signers[0]!;
+    expect(linkOut.deliveryMode).toBe('link');
+    expect(linkOut.signingUrl).toMatch(/\/-\/sign#[A-Za-z0-9_-]{32,}$/);
+    expect(linkOut.embedUrl).toContain(`/-/sign?embed=1&org=${orgA.slug}#`);
+    const rawToken = linkOut.signingUrl!.split('#')[1]!;
+    const linkTokRows = await admin(async (c) =>
+      c.query<{ token_sha256: string }>(
+        'SELECT token_sha256 FROM ludy_sign.signing_token WHERE org_id = $1 AND envelope_id = $2',
+        [orgA.orgId, linkDraft.envelopeId],
+      ),
+    );
+    expect(linkTokRows.rows).toHaveLength(1);
+    expect(linkTokRows.rows[0]!.token_sha256).toBe(sha256Hex(rawToken));
 
     // 7. Tight per-key send rate limit returns 429 RATE_LIMITED + Retry-After.
     const rate1 = await apiPost(

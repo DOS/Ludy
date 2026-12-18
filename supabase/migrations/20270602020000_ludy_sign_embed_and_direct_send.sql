@@ -298,6 +298,10 @@ DECLARE
   v_to_email text;
   v_to_hash text;
   v_suppressed boolean;
+  v_doc_count integer := 0;
+  v_total_pages integer := 0;
+  v_total_bytes bigint := 0;
+  v_threshold_enabled boolean := false;
   v_doc_title text;
   v_domain text := 'mail.ludy.vn';
   v_ip_hash text;
@@ -409,19 +413,58 @@ BEGIN
     );
   END IF;
 
-  IF EXISTS (
-    SELECT 1
-    FROM ludy_sign.envelope_document ed
-    WHERE ed.org_id = v_ak.org_id
-      AND ed.envelope_id = v_env.id
-      AND (ed.inspect_status <> 'passed' OR ed.page_count IS NULL)
-  ) THEN
+  SELECT
+    pg_catalog.count(*)::integer,
+    COALESCE(pg_catalog.sum(ed.page_count), 0)::integer,
+    COALESCE(pg_catalog.sum(f.size_bytes), 0)::bigint
+  INTO v_doc_count, v_total_pages, v_total_bytes
+  FROM ludy_sign.envelope_document ed
+  JOIN ludy_kernel.file f
+    ON f.org_id = ed.org_id
+   AND f.id = ed.file_id
+  WHERE ed.org_id = v_ak.org_id
+    AND ed.envelope_id = v_env.id;
+
+  IF v_doc_count > 5 THEN
     RETURN pg_catalog.jsonb_build_object(
       'status', 'error',
-      'code', 'SIGN_DOCUMENT_NOT_INSPECTED',
-      'httpStatus', 409,
-      'message', 'All packet documents must pass PDF inspection before sending'
+      'code', 'SIGN_PACKET_DOC_LIMIT',
+      'httpStatus', 422,
+      'message', 'A signing packet can contain at most 5 documents'
     );
+  END IF;
+
+  IF v_doc_count > 0 THEN
+    IF EXISTS (
+      SELECT 1
+      FROM ludy_sign.envelope_document ed
+      WHERE ed.org_id = v_ak.org_id
+        AND ed.envelope_id = v_env.id
+        AND (ed.inspect_status <> 'passed' OR ed.page_count IS NULL)
+    ) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_DOCUMENT_NOT_INSPECTED',
+        'httpStatus', 409,
+        'message', 'All packet documents must pass PDF inspection before sending'
+      );
+    END IF;
+    IF v_total_pages > 200 THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_PACKET_PAGE_LIMIT',
+        'httpStatus', 422,
+        'message', 'Total pages across packet documents exceed 200'
+      );
+    END IF;
+    IF v_total_bytes > 26214400 THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'SIGN_PACKET_SIZE_LIMIT',
+        'httpStatus', 422,
+        'message', 'Total PDF size across packet documents exceeds 25 MiB'
+      );
+    END IF;
   END IF;
 
   IF v_env.approval_status IN ('pending', 'changes_requested')
@@ -441,6 +484,48 @@ BEGIN
       'code', 'SIGN_APPROVAL_NOT_APPROVED',
       'httpStatus', 409,
       'message', 'Envelope must finish internal approval before sending'
+    );
+  END IF;
+
+  -- Pre-approved envelopes require canonical UI send to verify live approval_content_hash against post-approval edits.
+  IF v_env.approval_status = 'approved' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_APPROVAL_STALE',
+      'httpStatus', 409,
+      'message', 'Pre-approved envelopes must be sent from the Ludy UI to verify the approved content hash'
+    );
+  END IF;
+
+  -- Fail closed on org approval threshold policy so high-value contracts cannot bypass owner/admin approval via REST API.
+  SELECT COALESCE(rs.approval_threshold_enabled, false) AND rs.approval_threshold_vnd IS NOT NULL
+  INTO v_threshold_enabled
+  FROM ludy_sign.reminder_settings rs
+  WHERE rs.org_id = v_ak.org_id
+  ORDER BY rs.created_at ASC, rs.id ASC
+  LIMIT 1;
+
+  IF COALESCE(v_threshold_enabled, false) THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_APPROVAL_THRESHOLD_REQUIRED',
+      'httpStatus', 409,
+      'message', 'Organization approval threshold policy is enabled; send this envelope from the Ludy UI'
+    );
+  END IF;
+
+  -- Envelopes with deposit / payment collection must freeze their bank snapshot via canonical UI send.
+  IF EXISTS (
+    SELECT 1
+    FROM ludy_sign.envelope_deposit edep
+    WHERE edep.org_id = v_ak.org_id
+      AND edep.envelope_id = v_env.id
+  ) THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SIGN_DEPOSIT_REQUIRES_UI_SEND',
+      'httpStatus', 409,
+      'message', 'Envelopes with deposit or payment collection must be sent from the Ludy UI'
     );
   END IF;
 
@@ -569,43 +654,12 @@ BEGIN
     v_signing_url := NULL;
     v_embed_url := NULL;
 
-    -- Mint a cryptographically strong single-use signing token for external signers (never persist plaintext).
-    IF v_signer.user_id IS NULL THEN
-      v_nonce := pg_catalog.gen_random_uuid()::text || ':' || pg_catalog.gen_random_uuid()::text;
-      v_msg := 'ludy:sign:api-send-token:v1:' || v_ak.org_id::text || ':' || v_env.id::text || ':' || v_signer.id::text || ':' || v_nonce;
-      v_mac := pg_catalog.sha256(v_opad OPERATOR(pg_catalog.||) pg_catalog.sha256(v_ipad OPERATOR(pg_catalog.||) pg_catalog.convert_to(v_msg, 'UTF8')));
-      v_raw_token := pg_catalog.rtrim(pg_catalog.translate(pg_catalog.encode(v_mac, 'base64'), '+/', '-_'), '=');
-      v_token_hash := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_raw_token, 'UTF8')), 'hex');
-
-      INSERT INTO ludy_sign.signing_token (
-        org_id,
-        envelope_id,
-        signer_id,
-        token_sha256,
-        expires_at,
-        created_by,
-        created_at
-      )
-      VALUES (
-        v_ak.org_id,
-        v_env.id,
-        v_signer.id,
-        v_token_hash,
-        v_token_expires_at,
-        v_ak.created_by,
-        v_now
-      );
-
-      IF v_clean_app_url <> '' THEN
-        v_signing_url := v_clean_app_url || '/-/sign#' || v_raw_token;
-        IF v_embed_ready THEN
-          v_embed_url := v_clean_app_url || '/-/sign?embed=1&org=' || v_ak.org_slug || '#' || v_raw_token;
-        END IF;
-      END IF;
-    END IF;
-
-    -- Queue transactional email invite when delivery_mode = 'email' and email is present.
-    IF v_signer.delivery_mode = 'email' AND v_signer.email IS NOT NULL THEN
+    -- Match canonical sendDraftEnvelope:
+    -- 1. Email delivery signers receive a queued transactional invite (mail worker mints the active token on delivery).
+    -- 2. Link delivery external signers receive a one-time HMAC-derived signingUrl (and embedUrl when embed is enabled).
+    IF v_signer.delivery_mode = 'email'
+       AND v_signer.email IS NOT NULL
+       AND ludy_sign.signer_token_writer_allowed(v_ak.org_id, v_signer.user_id) THEN
       v_to_email := pg_catalog.lower(pg_catalog.btrim(v_signer.email));
       v_to_hash := ludy_kernel.mail_address_hash(v_to_email);
       IF v_to_hash IS NOT NULL THEN
@@ -658,6 +712,38 @@ BEGIN
           NULL
         );
       END IF;
+    ELSIF v_signer.user_id IS NULL THEN
+      v_nonce := pg_catalog.gen_random_uuid()::text || ':' || pg_catalog.gen_random_uuid()::text;
+      v_msg := 'ludy:sign:api-send-token:v1:' || v_ak.org_id::text || ':' || v_env.id::text || ':' || v_signer.id::text || ':' || v_nonce;
+      v_mac := pg_catalog.sha256(v_opad OPERATOR(pg_catalog.||) pg_catalog.sha256(v_ipad OPERATOR(pg_catalog.||) pg_catalog.convert_to(v_msg, 'UTF8')));
+      v_raw_token := pg_catalog.rtrim(pg_catalog.translate(pg_catalog.encode(v_mac, 'base64'), '+/', '-_'), '=');
+      v_token_hash := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_raw_token, 'UTF8')), 'hex');
+
+      INSERT INTO ludy_sign.signing_token (
+        org_id,
+        envelope_id,
+        signer_id,
+        token_sha256,
+        expires_at,
+        created_by,
+        created_at
+      )
+      VALUES (
+        v_ak.org_id,
+        v_env.id,
+        v_signer.id,
+        v_token_hash,
+        v_token_expires_at,
+        v_ak.created_by,
+        v_now
+      );
+
+      IF v_clean_app_url <> '' THEN
+        v_signing_url := v_clean_app_url || '/-/sign#' || v_raw_token;
+        IF v_embed_ready THEN
+          v_embed_url := v_clean_app_url || '/-/sign?embed=1&org=' || v_ak.org_slug || '#' || v_raw_token;
+        END IF;
+      END IF;
     END IF;
 
     v_signers_json := v_signers_json || pg_catalog.jsonb_build_array(
@@ -691,6 +777,20 @@ BEGIN
     v_ip_hash,
     v_ua,
     v_now
+  );
+
+  PERFORM ludy_sign.webhook_enqueue_internal(
+    v_ak.org_id,
+    v_env.id,
+    'sign.envelope.sent',
+    'sent',
+    v_now,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL
   );
 
   RETURN pg_catalog.jsonb_build_object(

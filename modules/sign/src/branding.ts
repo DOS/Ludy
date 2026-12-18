@@ -203,7 +203,10 @@ function toBrandingSettings(row: {
 }
 
 function assertSensitiveSignSettingsStepUp(ctx: CommandContext, what: string): void {
-  if (ctx.actor.type === 'user' && ctx.actor.aal === 'aal2' && !hasFreshMfa(ctx.actor)) {
+  if (ctx.actor.type !== 'user' || ctx.actor.mcp || ctx.actor.extension) {
+    throw new DomainError('SIGN_FORBIDDEN', 403, `Only human workspace owners and admins can ${what}`);
+  }
+  if (ctx.actor.aal === 'aal2' && !hasFreshMfa(ctx.actor)) {
     throw new DomainError(
       'STEP_UP_REQUIRED',
       403,

@@ -180,7 +180,7 @@ export function createLudySignEmbed(options: CreateLudySignEmbedOptions): LudySi
 
   const onMessage = (messageEvent: LudySignEmbedMessageEventLike) => {
     if (messageEvent.origin.toLowerCase() !== origin) return;
-    if (iframe.contentWindow !== null && messageEvent.source !== iframe.contentWindow) return;
+    if (!iframe.contentWindow || messageEvent.source !== iframe.contentWindow) return;
     const parsed = parseLudySignEmbedEvent(messageEvent.data);
     if (!parsed) return;
     options.onEvent?.(parsed);

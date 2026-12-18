@@ -148,6 +148,18 @@ function throwActionError(row: RawSqlActionResult): never {
       throw new DomainError('SIGN_ENVELOPE_EXPIRED', status, message);
     case 'SIGN_APPROVAL_NOT_APPROVED':
       throw new DomainError('SIGN_APPROVAL_NOT_APPROVED', status, message);
+    case 'SIGN_APPROVAL_STALE':
+      throw new DomainError('SIGN_APPROVAL_STALE', status, message);
+    case 'SIGN_APPROVAL_THRESHOLD_REQUIRED':
+      throw new DomainError('SIGN_APPROVAL_THRESHOLD_REQUIRED', status, message);
+    case 'SIGN_DEPOSIT_REQUIRES_UI_SEND':
+      throw new DomainError('SIGN_DEPOSIT_REQUIRES_UI_SEND', status, message);
+    case 'SIGN_PACKET_DOC_LIMIT':
+      throw new DomainError('SIGN_PACKET_DOC_LIMIT', status, message);
+    case 'SIGN_PACKET_PAGE_LIMIT':
+      throw new DomainError('SIGN_PACKET_PAGE_LIMIT', status, message);
+    case 'SIGN_PACKET_SIZE_LIMIT':
+      throw new DomainError('SIGN_PACKET_SIZE_LIMIT', status, message);
     case 'SIGN_NO_SIGNERS':
       throw new DomainError('SIGN_NO_SIGNERS', status, message);
     case 'SIGN_SIGNATURE_FIELD_REQUIRED':

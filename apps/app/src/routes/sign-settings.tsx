@@ -1391,6 +1391,7 @@ export interface SignApiKeysViewProps {
   embedEnabled?: boolean;
   embedAllowedOrigins?: readonly string[];
   apiDirectSendEnabled?: boolean;
+  optionsReady?: boolean;
   savingOptions?: boolean;
   optionsError?: unknown;
   onSaveOptions?: (input: {
@@ -1419,6 +1420,7 @@ export function SignApiKeysView({
   embedEnabled = false,
   embedAllowedOrigins = [],
   apiDirectSendEnabled = false,
+  optionsReady = true,
   savingOptions = false,
   optionsError = null,
   onSaveOptions,
@@ -1826,7 +1828,8 @@ export function SignApiKeysView({
                               type="button"
                               variant="ghost"
                               size="sm"
-                              className="min-h-9 shrink-0"
+                              className="min-h-11 shrink-0"
+                              aria-label={`${t('embedOriginRemoveButton')} ${origin}`}
                               onClick={() => setDraftOrigins((prev) => prev.filter((item) => item !== origin))}
                             >
                               {t('embedOriginRemoveButton')}
@@ -1849,6 +1852,7 @@ export function SignApiKeysView({
                   <Button
                     type="button"
                     className="min-h-11"
+                    disabled={!optionsReady}
                     loading={savingOptions}
                     onClick={() =>
                       onSaveOptions({
@@ -1971,7 +1975,10 @@ export function SignApiKeysSection({ slug, role }: { slug: string | null; role: 
       apiDirectSendEnabled: boolean;
     }) => {
       if (!brandingOrpc) throw new Error('sign.branding.save unavailable');
-      const current = brandingQuery.data?.branding;
+      if (!brandingQuery.isSuccess || !brandingQuery.data) {
+        throw new Error('Branding settings have not finished loading yet');
+      }
+      const current = brandingQuery.data.branding;
       const payload: SignBrandingSaveInput = {
         displayName: current?.displayName ?? null,
         logoDataUrl: current?.logoDataUrl ?? null,
@@ -2015,6 +2022,7 @@ export function SignApiKeysSection({ slug, role }: { slug: string | null; role: 
       embedEnabled={brandingQuery.data?.branding?.embedEnabled ?? false}
       embedAllowedOrigins={brandingQuery.data?.branding?.embedAllowedOrigins ?? []}
       apiDirectSendEnabled={brandingQuery.data?.branding?.apiDirectSendEnabled ?? false}
+      optionsReady={brandingQuery.isSuccess}
       savingOptions={saveOptionsMutation.isPending}
       optionsError={saveOptionsMutation.error}
       onSaveOptions={(opts) => saveOptionsMutation.mutate(opts)}
