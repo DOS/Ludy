@@ -54,6 +54,7 @@ import {
   zConversationAssign,
   zConversationBulkAssign,
   zConversationBulkResolve,
+  zConversationAutoAttachmentAiSet,
   zConversationAutoDraftSet,
   zConversationAwayReplyApprove,
   zConversationAwayReplyEnqueue,
@@ -63,6 +64,10 @@ import {
   type ConversationLeadIngested,
   zConversationLeadExists,
   zConversationLeadIngest,
+  zConversationAttachmentAiBegin,
+  zConversationAttachmentAiEnqueue,
+  zConversationAttachmentAiRecord,
+  zConversationAttachmentAiRequest,
   zConversationAttachmentGet,
   zConversationAttachmentRecord,
   zConversationAttachmentRequest,
@@ -159,10 +164,12 @@ import {
   zPersonalDataQuery,
   type ConversationPersonalDataItem,
   type ConversationPersonalDataResult,
+  type ConversationAttachmentAiState,
   type ConversationAttachmentKind,
   type ConversationAttachmentType,
   type ConversationAttachmentView,
   type ConversationEventAttachment,
+  type ConversationAutoAttachmentAi,
   type ConversationAutoDraft,
   type ConversationBulkResult,
   type ConversationBulkSkipReason,
@@ -225,6 +232,7 @@ export const REPLY_QUEUED = 'kernel.conversation.reply_queued';
 export const HIDE_QUEUED = 'kernel.conversation.hide_queued';
 export const SYNC_QUEUED = 'kernel.conversation.sync_queued';
 export const ATTACHMENT_QUEUED = 'kernel.conversation.attachment_queued';
+export const ATTACHMENT_AI_QUEUED = 'kernel.conversation.attachment_ai_queued';
 export const DRAFT_QUEUED = 'kernel.conversation.draft_queued';
 
 const requireUser = (ctx: Pick<CommandContext, 'actor'>): string => {
@@ -3682,7 +3690,23 @@ export const conversationGet = defineQuery({
         if (visibleMessageIds.length > 0) {
           const found = await ctx.trx
             .selectFrom('ludy_kernel.conversation_attachment')
-            .select(['id', 'message_id', 'media_kind', 'state', 'content_type', 'file_name', 'size_bytes', 'width', 'height', 'duration_seconds', 'failure_code'])
+            .select([
+              'id',
+              'message_id',
+              'media_kind',
+              'state',
+              'content_type',
+              'file_name',
+              'size_bytes',
+              'width',
+              'height',
+              'duration_seconds',
+              'failure_code',
+              'ai_state',
+              'ai_note',
+              'ai_tainted',
+              'ai_error_code',
+            ])
             .where('org_id', '=', ctx.orgId)
             .where('state', 'in', ['stored', 'failed'])
             .where('message_id', 'in', visibleMessageIds)
@@ -3702,6 +3726,10 @@ export const conversationGet = defineQuery({
               height: a.height,
               durationSeconds: a.duration_seconds,
               failureCode: a.failure_code,
+              aiState: a.ai_state as ConversationAttachmentAiState,
+              aiNote: a.ai_note,
+              aiTainted: a.ai_tainted,
+              aiErrorCode: a.ai_error_code,
             });
             images.set(a.message_id, list);
           }
@@ -8095,6 +8123,30 @@ export const conversationAttachmentRequest = defineCommand({
   },
 });
 
+async function isAttachmentPartyErased(ctx: Pick<QueryContext, 'trx' | 'orgId'>, messageId: string): Promise<boolean> {
+  const { rows } = await sql<{ erased: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+        FROM ludy_kernel.conversation_message m
+        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+        LEFT JOIN ludy_kernel.party cp ON cp.org_id = c.org_id AND cp.id = c.party_id
+        LEFT JOIN ludy_kernel.conversation_identity ci ON ci.org_id = c.org_id AND ci.id = c.identity_id
+        LEFT JOIN ludy_kernel.party cip ON cip.org_id = ci.org_id AND cip.id = ci.party_id
+        LEFT JOIN ludy_kernel.conversation_identity mi ON mi.org_id = m.org_id AND mi.id = m.author_identity_id
+        LEFT JOIN ludy_kernel.party mip ON mip.org_id = mi.org_id AND mip.id = mi.party_id
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.id = ${messageId}::uuid
+         AND (
+           cp.erased_at IS NOT NULL
+           OR ci.erased_at IS NOT NULL
+           OR cip.erased_at IS NOT NULL
+           OR mi.erased_at IS NOT NULL
+           OR mip.erased_at IS NOT NULL
+         )
+    ) AS erased`.execute(ctx.trx);
+  return rows[0]?.erased === true;
+}
+
 export interface AttachmentSource {
   connectionId: string;
   provider: string;
@@ -8122,27 +8174,7 @@ export const conversationAttachmentSource = defineQuery({
       .where('id', '=', input.attachmentId)
       .executeTakeFirst();
     if (!row || row.state !== 'pending' || (!row.source_url && !row.source_ref)) return null;
-    const { rows: erasedCheck } = await sql<{ erased: boolean }>`
-      SELECT EXISTS (
-        SELECT 1
-          FROM ludy_kernel.conversation_message m
-          JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
-          LEFT JOIN ludy_kernel.party cp ON cp.org_id = c.org_id AND cp.id = c.party_id
-          LEFT JOIN ludy_kernel.conversation_identity ci ON ci.org_id = c.org_id AND ci.id = c.identity_id
-          LEFT JOIN ludy_kernel.party cip ON cip.org_id = ci.org_id AND cip.id = ci.party_id
-          LEFT JOIN ludy_kernel.conversation_identity mi ON mi.org_id = m.org_id AND mi.id = m.author_identity_id
-          LEFT JOIN ludy_kernel.party mip ON mip.org_id = mi.org_id AND mip.id = mi.party_id
-         WHERE m.org_id = ${ctx.orgId}::uuid
-           AND m.id = ${row.message_id}::uuid
-           AND (
-             cp.erased_at IS NOT NULL
-             OR ci.erased_at IS NOT NULL
-             OR cip.erased_at IS NOT NULL
-             OR mi.erased_at IS NOT NULL
-             OR mip.erased_at IS NOT NULL
-           )
-      ) AS erased`.execute(ctx.trx);
-    if (erasedCheck[0]?.erased === true) return null;
+    if (await isAttachmentPartyErased(ctx, row.message_id)) return null;
     const connection = await connectionOf(ctx, row.channel_connection_id);
     if (!connection || connection.status !== 'active') return null;
     return {
@@ -8463,6 +8495,280 @@ export const conversationAutoDraftSet = defineCommand({
       .execute();
     ctx.audit({ auto_draft: input.autoDraft });
     return { autoDraft: input.autoDraft };
+  },
+});
+
+const autoAttachmentAiOf = async (ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<boolean> => {
+  const row = await ctx.trx.selectFrom('ludy_kernel.conversation_setting').select('auto_attachment_ai').where('org_id', '=', ctx.orgId).executeTakeFirst();
+  return row ? row.auto_attachment_ai : true;
+};
+
+export const conversationAutoAttachmentAi = defineQuery({
+  name: 'kernel.conversation.auto_attachment_ai',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (ctx): Promise<ConversationAutoAttachmentAi> => ({ autoAttachmentAi: await autoAttachmentAiOf(ctx) }),
+});
+
+// Whether Dy automatically transcribes voice notes and summarizes customer PDF/Office files on arrival (#9833).
+// On by default; owners and admins can switch it off while keeping on-demand requests available.
+export const conversationAutoAttachmentAiSet = defineCommand({
+  name: 'kernel.conversation.auto_attachment_ai_set',
+  input: zConversationAutoAttachmentAiSet,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  handler: async (ctx, input): Promise<ConversationAutoAttachmentAi> => {
+    const me = requireUser(ctx);
+    await ctx.trx
+      .insertInto('ludy_kernel.conversation_setting')
+      .values({ org_id: ctx.orgId, auto_attachment_ai: input.autoAttachmentAi, set_by: me })
+      .onConflict((oc) => oc.column('org_id').doUpdateSet({ auto_attachment_ai: input.autoAttachmentAi, set_by: me, updated_at: ctx.now }))
+      .execute();
+    ctx.audit({ auto_attachment_ai: input.autoAttachmentAi });
+    return { autoAttachmentAi: input.autoAttachmentAi };
+  },
+});
+
+export interface AttachmentAiSource {
+  attachmentId: string;
+  conversationId: string;
+  mediaKind: 'audio' | 'file';
+  contentType: ConversationAttachmentType;
+  fileName: string | null;
+  durationSeconds: number | null;
+  sizeBytes: number;
+  sha256: string;
+  generation: string;
+  storageKey: string;
+}
+
+const ATTACHMENT_AI_REQUEUE_WINDOW_MS = 5 * 60_000;
+
+// Member asks Dy to transcribe a voice note or summarize a customer PDF/Office file on demand (#9833).
+// Performs zero writes to ludy_kernel.conversation_attachment (RLS is systemWritesOnly); validates scope,
+// erased-party refusal, stored state, and mediaKind, then emits ATTACHMENT_AI_QUEUED (IDs/codes only).
+export const conversationAttachmentAiRequest: CommandDef<any, any> = defineCommand({
+  name: 'kernel.conversation.attachment_ai_request',
+  input: zConversationAttachmentAiRequest,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: WRITERS,
+  target: (input) => ({ type: 'kernel.conversation_attachment', id: input.attachmentId }),
+  handler: async (ctx, input): Promise<{ attachmentId: string; queued: boolean }> => {
+    requireUser(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_attachment as a')
+      .innerJoin('ludy_kernel.conversation_message as m', (join) => join.onRef('m.org_id', '=', 'a.org_id').onRef('m.id', '=', 'a.message_id'))
+      .select(['a.id', 'a.message_id', 'a.channel_connection_id', 'a.kind', 'a.media_kind', 'a.state', 'a.ai_state', 'a.ai_requested_at', 'm.conversation_id'])
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.id', '=', input.attachmentId)
+      .executeTakeFirst();
+    if (!row || row.state !== 'stored') throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    await requireConversationWriteAccess(ctx, row.kind as ConversationKind, row.channel_connection_id);
+    if (await isAttachmentPartyErased(ctx, row.message_id)) {
+      throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    }
+    if (row.media_kind !== 'audio' && row.media_kind !== 'file') {
+      throw new DomainError('ATTACHMENT_AI_UNSUPPORTED', 422, 'Chỉ hỗ trợ chép lời thoại hoặc tóm tắt tệp PDF/Office');
+    }
+    if (row.ai_state === 'ready' && !input.retry) {
+      return { attachmentId: input.attachmentId, queued: false };
+    }
+    if (
+      row.ai_state === 'requested' &&
+      !input.retry &&
+      row.ai_requested_at !== null &&
+      ctx.now.getTime() - row.ai_requested_at.getTime() < ATTACHMENT_AI_REQUEUE_WINDOW_MS
+    ) {
+      return { attachmentId: input.attachmentId, queued: false };
+    }
+    await ctx.emit(ATTACHMENT_AI_QUEUED, {
+      attachmentId: input.attachmentId,
+      conversationId: row.conversation_id,
+      mediaKind: row.media_kind,
+      ...(input.retry ? { retry: true } : {}),
+    });
+    ctx.audit({ attachment_id: input.attachmentId, media_kind: row.media_kind, retry: Boolean(input.retry) });
+    return { attachmentId: input.attachmentId, queued: true };
+  },
+});
+
+// Automatic enqueue by the worker right after storing an audio or document attachment (#9833):
+// runs only when auto_attachment_ai is on, the attachment is stored with ai_state = 'none', and no party is erased.
+export const conversationAttachmentAiEnqueue: CommandDef<any, any> = defineCommand({
+  name: 'kernel.conversation.attachment_ai_enqueue',
+  input: zConversationAttachmentAiEnqueue,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation_attachment', id: input.attachmentId }),
+  handler: async (ctx, input): Promise<{ queued: boolean }> => {
+    requireSystem(ctx);
+    if (!(await autoAttachmentAiOf(ctx))) return { queued: false };
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_attachment')
+      .select(['message_id', 'media_kind', 'state', 'ai_state'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.attachmentId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || row.state !== 'stored' || row.ai_state !== 'none') return { queued: false };
+    if (row.media_kind !== 'audio' && row.media_kind !== 'file') return { queued: false };
+    if (await isAttachmentPartyErased(ctx, row.message_id)) return { queued: false };
+    const message = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('conversation_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.message_id)
+      .executeTakeFirst();
+    if (!message) return { queued: false };
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_attachment')
+      .set({ ai_state: 'requested', ai_requested_at: ctx.now, ai_completed_at: null, ai_error_code: null })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.attachmentId)
+      .execute();
+    await ctx.emit(ATTACHMENT_AI_QUEUED, {
+      attachmentId: input.attachmentId,
+      conversationId: message.conversation_id,
+      mediaKind: row.media_kind,
+      source: 'auto',
+    });
+    ctx.audit({ attachment_id: input.attachmentId, media_kind: row.media_kind, source: 'auto' });
+    return { queued: true };
+  },
+});
+
+// Worker claims the attachment AI run and fetches blob coordinates (#9833). Null when gone, erased, unsupported, or already ready (without retry).
+export const conversationAttachmentAiBegin: CommandDef<any, any> = defineCommand({
+  name: 'kernel.conversation.attachment_ai_begin',
+  input: zConversationAttachmentAiBegin,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation_attachment', id: input.attachmentId }),
+  handler: async (ctx, input): Promise<AttachmentAiSource | null> => {
+    requireSystem(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_attachment')
+      .select(['id', 'message_id', 'media_kind', 'state', 'ai_state', 'content_type', 'file_name', 'duration_seconds', 'size_bytes', 'sha256', 'generation', 'storage_key'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.attachmentId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || row.state !== 'stored') return null;
+    if (row.media_kind !== 'audio' && row.media_kind !== 'file') return null;
+    if (!row.content_type || row.size_bytes === null || !row.sha256 || !row.generation || !row.storage_key) return null;
+    if (row.ai_state === 'ready' && !input.retry) return null;
+    if (await isAttachmentPartyErased(ctx, row.message_id)) return null;
+    const message = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('conversation_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.message_id)
+      .executeTakeFirst();
+    if (!message) return null;
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_attachment')
+      .set({
+        ai_state: 'requested',
+        ai_note: null,
+        ai_tainted: false,
+        ai_error_code: null,
+        ai_requested_at: ctx.now,
+        ai_completed_at: null,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.attachmentId)
+      .execute();
+    ctx.audit({ attachment_id: input.attachmentId, media_kind: row.media_kind, retry: Boolean(input.retry) });
+    return {
+      attachmentId: row.id,
+      conversationId: message.conversation_id,
+      mediaKind: row.media_kind,
+      contentType: row.content_type as ConversationAttachmentType,
+      fileName: row.file_name,
+      durationSeconds: row.duration_seconds,
+      sizeBytes: row.size_bytes,
+      sha256: row.sha256,
+      generation: row.generation,
+      storageKey: row.storage_key,
+    };
+  },
+});
+
+// Worker records the tainted transcript/summary or a short failure code (#9833). Refuses writes if the party was erased in flight.
+export const conversationAttachmentAiRecord: CommandDef<any, any> = defineCommand({
+  name: 'kernel.conversation.attachment_ai_record',
+  input: zConversationAttachmentAiRecord,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation_attachment', id: input.attachmentId }),
+  handler: async (ctx, input): Promise<{ recorded: boolean }> => {
+    requireSystem(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_attachment')
+      .select(['message_id', 'state', 'ai_state'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.attachmentId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || row.state !== 'stored') return { recorded: false };
+    if (await isAttachmentPartyErased(ctx, row.message_id)) return { recorded: false };
+    if (input.outcome === 'ready') {
+      if (row.ai_state !== 'requested') return { recorded: false };
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_attachment')
+        .set({
+          ai_state: 'ready',
+          ai_note: input.note,
+          ai_tainted: true,
+          ai_error_code: null,
+          ai_completed_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.attachmentId)
+        .execute();
+      ctx.audit({ attachment_id: input.attachmentId, outcome: 'ready', length: input.note.length });
+      return { recorded: true };
+    }
+    if (input.outcome === 'reset') {
+      if (row.ai_state !== 'requested') return { recorded: false };
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_attachment')
+        .set({
+          ai_state: 'none',
+          ai_note: null,
+          ai_tainted: false,
+          ai_error_code: null,
+          ai_requested_at: null,
+          ai_completed_at: null,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.attachmentId)
+        .execute();
+      ctx.audit({ attachment_id: input.attachmentId, outcome: 'reset' });
+      return { recorded: true };
+    }
+    if (row.ai_state !== 'requested' && !(input.code === 'AI_OFF' && row.ai_state === 'none')) {
+      return { recorded: false };
+    }
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_attachment')
+      .set({
+        ai_state: 'failed',
+        ai_note: null,
+        ai_tainted: false,
+        ai_error_code: input.code,
+        ai_completed_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.attachmentId)
+      .execute();
+    ctx.audit({ attachment_id: input.attachmentId, outcome: 'failed', code: input.code });
+    return { recorded: true };
   },
 });
 
@@ -9141,10 +9447,15 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationSyncRequest,
     conversationAttachmentRequest,
     conversationAttachmentRecord,
+    conversationAttachmentAiRequest,
+    conversationAttachmentAiEnqueue,
+    conversationAttachmentAiBegin,
+    conversationAttachmentAiRecord,
     conversationSavedReplyCreate,
     conversationSavedReplyUpdate,
     conversationSavedReplyDelete,
     conversationAutoDraftSet,
+    conversationAutoAttachmentAiSet,
     conversationAwayReplySet,
     conversationAwayReplyApprove,
     conversationAwayReplyEnqueue,
@@ -9180,6 +9491,7 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationAttachmentGet,
     conversationSavedReplyList,
     conversationAutoDraft,
+    conversationAutoAttachmentAi,
     conversationAwayReply,
     youtubeComments,
     conversationDraftSource,

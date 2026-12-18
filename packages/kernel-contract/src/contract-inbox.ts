@@ -131,6 +131,9 @@ import {
   zConversationSandboxComment,
   zConversationSandboxQueued,
   zConversationSettle,
+  zConversationAutoAttachmentAi,
+  zConversationAutoAttachmentAiSet,
+  zConversationAttachmentAiRequest,
   zConversationAutoDraft,
   zConversationAutoDraftSet,
   zConversationAwayReply,
@@ -527,6 +530,10 @@ export const inboxContractParts = {
     draftOutcomes: oc.input(zConversationDraftOutcomesInput).output(zConversationDraftOutcomes),
     autoDraft: oc.input(z.strictObject({})).output(zConversationAutoDraft),
     setAutoDraft: oc.input(zConversationAutoDraftSet).output(zConversationAutoDraft),
+    // Dy voice-note transcript and PDF/Office file summary (#9833): member on-demand trigger and owner/admin auto-run switch.
+    attachmentAiRequest: oc.input(zConversationAttachmentAiRequest).output(z.object({ attachmentId: zId, queued: z.boolean() })),
+    autoAttachmentAi: oc.input(z.strictObject({})).output(zConversationAutoAttachmentAi),
+    setAutoAttachmentAi: oc.input(zConversationAutoAttachmentAiSet).output(zConversationAutoAttachmentAi),
     // Fixed away message outside working hours (#6830): Messenger & Zalo OA only; text approved once by owner/admin; any edit resets approval.
     awayReply: oc.input(z.strictObject({})).output(zConversationAwayReply),
     setAwayReply: oc.input(zConversationAwayReplySet).output(zConversationAwayReply),

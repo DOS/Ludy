@@ -7,6 +7,8 @@ import { DocxMergeToPdfInputError, EXTRACT_LIMITS, MarketplaceColumnsInputError,
 import { embedPdfCms } from './cms.ts';
 import { DsnError, readDsn } from './dsn.ts';
 import { DocxError, readDocxText } from './docx-text.ts';
+import { readXlsxText } from './xlsx-text.ts';
+import { XlsxError } from './xlsx.ts';
 import { convertDocxToPdf, mergeDocxToPdf } from './docx-to-pdf.ts';
 import { EInvoiceParseError, parseEInvoiceXml } from './einvoice-xml.ts';
 import { HtmlMetaError, htmlText, readHtmlMeta } from './html-meta.ts';
@@ -203,6 +205,10 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
     }
     case 'docx_text':
       return { ok: true, kind, text: readDocxText(bytes) };
+    case 'xlsx_text': {
+      const sheetText = readXlsxText(bytes);
+      return { ok: true, kind, text: sheetText.text, sheets: sheetText.sheets };
+    }
     case 'pptx_pages_text': {
       // A partner's .pptx deck (#9552): each slide's text and speaker notes, numbered as the deck shows them.
       const deck = readPptxPagesText(bytes);
@@ -262,6 +268,7 @@ const UNREADABLE: Record<ExtractKind, string> = {
   pdf_text: 'Không đọc được tệp PDF',
   pdf_pages_text: 'Không trích xuất được nội dung từng trang PDF',
   docx_text: 'Không đọc được tệp Word (.docx)',
+  xlsx_text: 'Không đọc được tệp Excel (.xlsx)',
   pptx_pages_text: 'Không đọc được tệp PowerPoint (.pptx)',
   docx_to_pdf: 'Không chuyển được tệp Word (.docx) sang PDF',
   docx_merge_to_pdf: 'Không trộn biến và chuyển tệp Word (.docx) sang PDF',
@@ -296,6 +303,7 @@ export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<Extra
       error instanceof EInvoiceParseError ||
       error instanceof ArchiveError ||
       error instanceof PortalListError ||
+      error instanceof XlsxError ||
       error instanceof DsnError ||
       error instanceof HtmlMetaError ||
       error instanceof FeedError ||

@@ -1338,10 +1338,17 @@ function createStubRuntime() {
         usage: zeroUsage,
       }),
     ),
-    conversation: new ConversationWriter(STUB_CONFIG, async () => ({
-      output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },
-      usage: zeroUsage,
-    })),
+    conversation: new ConversationWriter(
+      STUB_CONFIG,
+      async () => ({
+        output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: { summary: 'Tệp đơn đặt hàng mẫu gồm cà phê rang xay và bình pha trà. Mở tệp gốc để kiểm tra chi tiết số lượng và đơn giá.' },
+        usage: zeroUsage,
+      }),
+    ),
     ads: new AdsCampaignWriter(STUB_CONFIG, async () => ({
       output: {
         name: 'Quang ba ca phe rang xay',

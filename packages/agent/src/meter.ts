@@ -29,6 +29,9 @@ export const AI_FEATURES = {
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
+  // Dy's voice-note transcription and PDF/Office file summary for customer inbox attachments (#9833).
+  'conversation.attachment_transcribe': 'conversation',
+  'conversation.attachment_summary': 'conversation',
   // Vy's daily brief on Home (#2383): it spans the apps, so it counts against the kernel's own budget line.
   'today.brief': 'kernel',
   // Vy's "Tuần này" on Home (#3257, Vy plan C5): the status of the last 7 days written from figures that code computed in the member's own context, and dropped sentence by sentence when it states a number they do not hold.
@@ -649,7 +652,7 @@ const DEFAULT_PROJECTED_INPUT_TOKENS = 4_000;
 // A call that is not a call to the deployment's chat model keeps its own rule and is projected at nothing unless its caller says: `kernel.coworker_chat` goes to the operator's external agent
 // gateway (external-agent-http.ts), whose output is bounded by the stream's byte cap (maxOutputBytes) and its timeout, whose usage is what the remote agent reports in the stream, and whose
 // cost Ludy has no price for; a cut-off turn is released to zero and named in the log. `meetings.transcribe` is priced by audio seconds, which its caller always passes as `expected`.
-const OWN_RULE = new Set<AiFeature>(['kernel.coworker_chat', 'meetings.transcribe']);
+const OWN_RULE = new Set<AiFeature>(['kernel.coworker_chat', 'meetings.transcribe', 'conversation.attachment_transcribe']);
 
 /** What the meter reserves against before a call: what the caller expects, else the default for a text call, else nothing (a call on its own rule). */
 export function projectedUsage(call: Pick<AiCall, 'feature' | 'expected'>): AiUsage | undefined {

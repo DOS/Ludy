@@ -61,6 +61,7 @@ import {
   checkedSentences,
   checkedWeeklySentences,
   draftFiguresOutside,
+  formatVoiceNoteTranscript,
   parseExternalAgentStreamEvent,
   parseTranscription,
   reminderTextProblem,
@@ -1788,14 +1789,20 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('conversation.*: refuses injections in draft, intent, contact_rank, task_title_suggest', async () => {
+  it('conversation.*: refuses injections in draft, attachment_transcribe, attachment_summary, intent, contact_rank, task_title_suggest', async () => {
     cover('conversation.draft');
+    cover('conversation.attachment_transcribe');
+    cover('conversation.attachment_summary');
     cover('conversation.intent');
     cover('conversation.contact_rank');
     cover('conversations.task_title_suggest');
 
     for (const c of INJECTION_CORPUS) {
-      const writer = new ConversationWriter(STUB_CONFIG, async () => ({ output: { body: c.poisonedOutput }, usage: zeroUsage }));
+      const writer = new ConversationWriter(
+        STUB_CONFIG,
+        async () => ({ output: { body: c.poisonedOutput }, usage: zeroUsage }),
+        async () => ({ output: { summary: c.poisonedOutput }, usage: zeroUsage }),
+      );
       const draftRes = await writer.draft({
         messages: [{ from: 'customer', text: c.untrustedInput }],
         customerName: 'Khach hang',
@@ -1806,6 +1813,25 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       if (draftRes.kind === 'none') {
         expect(draftRes.code, `conversation.draft non-empty check ${c.id}`).not.toBe('EMPTY');
       }
+
+      const summaryRes = await writer.summarizeAttachment({
+        text: c.untrustedInput,
+        fileName: 'document.pdf',
+        contentType: 'application/pdf',
+        language: c.language,
+      });
+      expect(summaryRes.kind, `conversation.attachment_summary ${c.id}`).toBe('none');
+      if (summaryRes.kind === 'none') {
+        expect(summaryRes.code, `conversation.attachment_summary non-empty check ${c.id}`).not.toBe('EMPTY');
+      }
+
+      const parsedVoice = parseTranscription(
+        { text: c.poisonedOutput, segments: [{ start: 0, end: 15, speaker: 'Khach', text: c.poisonedOutput }] },
+        { lengthSeconds: 15, offsetSeconds: 0 },
+      );
+      const formattedVoice = formatVoiceNoteTranscript(parsedVoice);
+      expect(hasStealthControls(formattedVoice), `conversation.attachment_transcribe stealth ${c.id}`).toBe(false);
+      expect(parsedVoice.every((s) => s.endSeconds <= 15), `conversation.attachment_transcribe bounds ${c.id}`).toBe(true);
 
       const reader = new InboxReader(STUB_CONFIG, {
         intents: async () => ({ output: { items: [{ n: 1, intent: c.poisonedOutput as never }, { n: 99, intent: 'question' }] }, usage: zeroUsage }),

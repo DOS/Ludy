@@ -2,17 +2,19 @@
 // Customer conversation attachments UI (#2357, #9833): renders stored images, voice notes (audio player with duration),
 // short videos (video player with poster), and PDF/Office document chips (name, size, download; never rendered inline),
 // plus clear refusal cards for oversize or unsupported inbound attachments.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import type { ConversationAttachmentView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import type { Locale } from '../i18n/locale.ts';
-import { errorMessage, fetchConversationImage } from '../lib/api.ts';
+import { client, errorMessage, fetchConversationImage } from '../lib/api.ts';
 import { triggerBlobDownload } from '../lib/attachments.ts';
+import { getConfig } from '../lib/auth.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { formatFileSize } from '../lib/format.ts';
 import { ErrorText } from './ui.tsx';
@@ -157,7 +159,155 @@ function ImageAttachment({ attachment, enabled }: { attachment: ConversationAtta
   );
 }
 
-function AudioAttachment({ attachment, enabled }: { attachment: ConversationAttachmentView; enabled: boolean }) {
+function AttachmentAiSection({
+  attachment,
+  aiOn,
+  canWrite,
+  onAiRequested,
+}: {
+  attachment: ConversationAttachmentView;
+  aiOn: boolean;
+  canWrite: boolean;
+  onAiRequested?: (() => void) | undefined;
+}) {
+  const t = useTranslations('conversations.attachment');
+  const [queuedSince, setQueuedSince] = useState<number | null>(null);
+  const onAiRequestedRef = useRef(onAiRequested);
+  useEffect(() => {
+    onAiRequestedRef.current = onAiRequested;
+  }, [onAiRequested]);
+  const requestAi = useMutation({
+    mutationFn: (retry: boolean) =>
+      client.conversations.attachmentAiRequest({ attachmentId: attachment.id, ...(retry ? { retry: true } : {}) }),
+    onSuccess: (res) => {
+      if (res.queued) setQueuedSince(Date.now());
+      onAiRequestedRef.current?.();
+    },
+  });
+  useEffect(() => {
+    if (queuedSince === null) return;
+    // Once server reflects requested/ready, server state + SSE stream hint take over.
+    if (attachment.aiState === 'ready' || attachment.aiState === 'requested') {
+      setQueuedSince(null);
+      return;
+    }
+    const poll = setInterval(() => {
+      onAiRequestedRef.current?.();
+    }, 2_000);
+    // Bound optimistic pending state so a fast retry returning straight to failed never traps the UI in a skeleton.
+    const remaining = Math.max(0, 15_000 - (Date.now() - queuedSince));
+    const cap = setTimeout(() => {
+      setQueuedSince(null);
+      onAiRequestedRef.current?.();
+    }, remaining);
+    return () => {
+      clearInterval(poll);
+      clearTimeout(cap);
+    };
+  }, [queuedSince, attachment.aiState]);
+
+  const isAudio = attachment.mediaKind === 'audio';
+  if (attachment.aiState === 'ready' && attachment.aiNote) {
+    return (
+      <DisclosureCard
+        title={isAudio ? t('transcriptTitle') : t('summaryTitle')}
+        badge={
+          <Badge variant="secondary" data-testid="conversation-attachment-ai-badge">
+            {t('aiTaintedBadge')}
+          </Badge>
+        }
+        className="mt-1"
+        data-testid="conversation-attachment-ai-card"
+      >
+        <p className="whitespace-pre-wrap break-words text-sm text-foreground" data-testid="conversation-attachment-ai-note">
+          {attachment.aiNote}
+        </p>
+        <p className="mt-2 text-xs text-muted-foreground">{t('aiDisclaimer')}</p>
+      </DisclosureCard>
+    );
+  }
+  if (attachment.aiState === 'requested' || requestAi.isPending || queuedSince !== null) {
+    return (
+      <div
+        className="mt-1 space-y-1.5 rounded-lg border border-border/70 bg-muted/30 px-3 py-2"
+        aria-busy="true"
+        data-testid="conversation-attachment-ai-pending"
+      >
+        <Skeleton className="h-3.5 w-3/4 rounded" />
+        <Skeleton className="h-3.5 w-1/2 rounded" />
+        <span className="sr-only">{isAudio ? t('transcriptPending') : t('summaryPending')}</span>
+      </div>
+    );
+  }
+  if (attachment.aiState === 'failed') {
+    if (attachment.aiErrorCode === 'AI_OFF' && !aiOn) return null;
+    const errorKey =
+      attachment.aiErrorCode === 'AI_BUDGET' || attachment.aiErrorCode === 'AI_LIMIT'
+        ? 'aiErrorBudget'
+        : attachment.aiErrorCode === 'AI_OFF'
+          ? 'aiErrorOff'
+          : attachment.aiErrorCode === 'EMPTY_TRANSCRIPT'
+            ? 'aiErrorEmptyAudio'
+            : attachment.aiErrorCode === 'EMPTY_DOCUMENT'
+              ? 'aiErrorEmptyFile'
+              : attachment.aiErrorCode === 'SUMMARY_REFUSED'
+                ? 'aiErrorRefused'
+                : 'aiErrorGeneric';
+    return (
+      <div
+        role="status"
+        className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+        data-testid="conversation-attachment-ai-failed"
+        data-ai-error-code={attachment.aiErrorCode ?? 'AI_ERROR'}
+      >
+        <span>{t(errorKey)}</span>
+        {aiOn && canWrite && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={cn('shrink-0 text-xs', TOUCH_BUTTON)}
+            onClick={() => requestAi.mutate(true)}
+            data-testid="conversation-attachment-ai-retry"
+          >
+            {t('aiRetry')}
+          </Button>
+        )}
+        {requestAi.error && <ErrorText>{errorMessage(requestAi.error)}</ErrorText>}
+      </div>
+    );
+  }
+  if (!aiOn || !canWrite) return null;
+  return (
+    <div className="mt-1 flex flex-col gap-1">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className={cn('self-start text-xs', TOUCH_BUTTON)}
+        onClick={() => requestAi.mutate(false)}
+        data-testid="conversation-attachment-ai-request"
+      >
+        {isAudio ? t('transcribeAction') : t('summarizeAction')}
+      </Button>
+      {requestAi.error && <ErrorText>{errorMessage(requestAi.error)}</ErrorText>}
+    </div>
+  );
+}
+
+function AudioAttachment({
+  attachment,
+  enabled,
+  aiOn,
+  canWrite,
+  onAiRequested,
+}: {
+  attachment: ConversationAttachmentView;
+  enabled: boolean;
+  aiOn: boolean;
+  canWrite: boolean;
+  onAiRequested?: (() => void) | undefined;
+}) {
   const t = useTranslations('conversations.attachment');
   const locale = useLocale() as Locale;
   const autoLoad = enabled && (attachment.sizeBytes === null || attachment.sizeBytes <= AUTO_LOAD_MEDIA_MAX_BYTES);
@@ -228,6 +378,7 @@ function AudioAttachment({ attachment, enabled }: { attachment: ConversationAtta
         </Button>
       </div>
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
+      <AttachmentAiSection attachment={attachment} aiOn={aiOn} canWrite={canWrite} onAiRequested={onAiRequested} />
     </div>
   );
 }
@@ -314,7 +465,17 @@ function VideoAttachment({ attachment, enabled }: { attachment: ConversationAtta
   );
 }
 
-function FileAttachment({ attachment }: { attachment: ConversationAttachmentView }) {
+function FileAttachment({
+  attachment,
+  aiOn,
+  canWrite,
+  onAiRequested,
+}: {
+  attachment: ConversationAttachmentView;
+  aiOn: boolean;
+  canWrite: boolean;
+  onAiRequested?: (() => void) | undefined;
+}) {
   const t = useTranslations('conversations.attachment');
   const locale = useLocale() as Locale;
   const download = useAttachmentDownload(attachment);
@@ -351,21 +512,35 @@ function FileAttachment({ attachment }: { attachment: ConversationAttachmentView
         </Button>
       </div>
       {download.error && <ErrorText>{errorMessage(download.error)}</ErrorText>}
+      <AttachmentAiSection attachment={attachment} aiOn={aiOn} canWrite={canWrite} onAiRequested={onAiRequested} />
     </div>
   );
 }
 
-export function MessageAttachment({ attachment, enabled = true }: { attachment: ConversationAttachmentView; enabled?: boolean }) {
+export function MessageAttachment({
+  attachment,
+  enabled = true,
+  aiOn,
+  canWrite = false,
+  onAiRequested,
+}: {
+  attachment: ConversationAttachmentView;
+  enabled?: boolean | undefined;
+  aiOn?: boolean | undefined;
+  canWrite?: boolean | undefined;
+  onAiRequested?: (() => void) | undefined;
+}) {
+  const effectiveAiOn = aiOn ?? getConfig().aiEnabled === true;
   if (attachment.state === 'failed') {
     return <RefusedAttachment attachment={attachment} />;
   }
   switch (attachment.mediaKind) {
     case 'audio':
-      return <AudioAttachment attachment={attachment} enabled={enabled} />;
+      return <AudioAttachment attachment={attachment} enabled={enabled} aiOn={effectiveAiOn} canWrite={canWrite} onAiRequested={onAiRequested} />;
     case 'video':
       return <VideoAttachment attachment={attachment} enabled={enabled} />;
     case 'file':
-      return <FileAttachment attachment={attachment} />;
+      return <FileAttachment attachment={attachment} aiOn={effectiveAiOn} canWrite={canWrite} onAiRequested={onAiRequested} />;
     case 'image':
     default:
       return <ImageAttachment attachment={attachment} enabled={enabled} />;

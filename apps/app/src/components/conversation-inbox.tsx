@@ -2225,6 +2225,24 @@ export function ConversationThread({
   refetchDetailRef.current = () => detail.refetch({ cancelRefetch: false });
   const data = detail.data;
   const hasDetail = data !== undefined;
+  const hasPendingAttachmentAi = Boolean(data?.messages.some((m) => m.attachments.some((a) => a.aiState === 'requested')));
+  useEffect(() => {
+    if (!active || !pageVisible || !hasPendingAttachmentAi) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      timer = setTimeout(() => {
+        void refetchDetailRef.current?.().finally(() => {
+          if (!cancelled) arm();
+        });
+      }, 2_000);
+    };
+    arm();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [active, pageVisible, hasPendingAttachmentAi]);
   const expiryReplyAllowed = data?.reply.allowed ?? false;
   const expiryReplyWindowUntil = data?.conversation.replyWindowUntil ?? null;
   const expiryHasComposing = (data?.conversation.composing.length ?? 0) > 0;
@@ -2817,7 +2835,19 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               {showQuoted && <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-muted-foreground" data-testid="conversation-quoted">{email.quoted}</p>}
             </>
           )}
-          {!m.removed && m.attachments.map((a) => <MessageAttachment key={a.id} attachment={a} enabled={imageEnabled} />)}
+          {!m.removed &&
+            m.attachments.map((a) => (
+              <MessageAttachment
+                key={a.id}
+                attachment={a}
+                enabled={imageEnabled}
+                canWrite={canWrite}
+                onAiRequested={() => {
+                  markConversationFullRefresh(detail.conversation.id);
+                  refresh();
+                }}
+              />
+            ))}
         </div>
         <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-muted-foreground', mine && 'justify-end')}>
           <span className="tabular-nums">

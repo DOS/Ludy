@@ -234,7 +234,7 @@ import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } 
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
-import { failUndraftable, failUnsendableZaloBroadcast, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationDraft, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, sweepStaleZaloBroadcasts, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
+import { failAttachmentAiUnconfigured, failUndraftable, failUnsendableZaloBroadcast, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, resetAttachmentAiUnconfigured, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationAttachmentAi, runConversationDraft, type ConversationAttachmentAiJob, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, sweepStaleZaloBroadcasts, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
 import { createLiveGuard, runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
@@ -962,8 +962,8 @@ export interface WorkerDeps {
   meetingsImportExtractor?: MediaAudioExtractor | null;
   // crove-media's own MEDIA_MAX_INPUT_BYTES (config.MEDIA_MAX_INPUT_BYTES): bounds the parts of a joined platform recording (#3175).
   meetingsImportMediaInputBytes?: number;
-  // Vy's reply drafts (CV8, #2310): the model that reads a conversation's text and writes a draft; null runs without AI (a draft asked for is settled as none).
-  conversationWriter?: Pick<ConversationWriter, 'draft'> | null;
+  // Vy's reply drafts (CV8, #2310) and Dy's attachment summaries (#9833); null runs without AI.
+  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment'>>) | null;
   // Org provisioning (#7278): makes an org's default Vy at the agent gateway and ends a disabled one; null or the no-op port runs without it (the sweep is not scheduled).
   agentProvisioning?: AgentProvisioningPort | null;
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
@@ -1536,7 +1536,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     const label = job.data.sha256.slice(0, 12);
     try {
       const result = await processInboundEmail(
-        { runtime: deps.runtime, store: deps.store, domain: deps.inboundDomain, extract: deps.extract, limits: deps.usageLimits },
+        { runtime: deps.runtime, store: deps.store, domain: deps.inboundDomain, extract: deps.extract, limits: deps.usageLimits, attachmentAiEnabled: true },
         job.data,
         job.retryCount,
       );
@@ -3752,7 +3752,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (job.data.action === 'attachment') {
         // An image given by a reference (WhatsApp's media id, #3131) is turned into bytes by the provider's adapter with the connection's credential, inside this job.
         const outcome = await runConversationAttachment(
-          { runtime: deps.runtime, store: deps.store, hosts: deps.channels?.conversationMediaHosts, providerHosts: deps.channels?.conversationMediaHostsBy, broker: conversationBroker, adapter: adapterOf },
+          { runtime: deps.runtime, store: deps.store, hosts: deps.channels?.conversationMediaHosts, providerHosts: deps.channels?.conversationMediaHostsBy, broker: conversationBroker, adapter: adapterOf, attachmentAiEnabled: true },
           job.data,
         );
         console.log(`[conversations] attachment ${job.data.attachmentId}: ${outcome}`);
@@ -3780,13 +3780,35 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     });
   }
 
-  // Vy's reply drafts (CV8, #2310): the model reads a thread's text and a system command records the draft. Only where an AI endpoint is configured;
-  // elsewhere a draft asked for is settled as none by the relay below.
+  // Vy's reply drafts (CV8, #2310) and Dy's voice-note transcripts / PDF/Office file summaries (#9833):
+  // both share QUEUES.conversationsDraft (`provider:ai` egress). Where unconfigured, requests settle cleanly in the relay.
   const draftWriter = deps.conversationWriter;
+  const attachmentTranscribe = deps.meetingsTranscribe ?? null;
   const draftBudget = new DraftBudget();
-  if (draftWriter) {
-    await boss.work<ConversationDraftJob>(QUEUES.conversationsDraft, { batchSize: 1 }, async ([job]) => {
+  if (draftWriter || attachmentTranscribe) {
+    await boss.work<ConversationDraftJob | ConversationAttachmentAiJob>(QUEUES.conversationsDraft, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
+      if ('action' in job.data) {
+        const outcome = await runConversationAttachmentAi(
+          {
+            runtime: deps.runtime,
+            store: deps.store,
+            extract: deps.extract,
+            writer: draftWriter ?? null,
+            transcribe: attachmentTranscribe,
+            limits: deps.usageLimits,
+            meter: aiMeter,
+            budget: draftBudget,
+          },
+          job.data,
+        );
+        console.log(`[conversations] attachment_ai ${job.data.attachmentId}: ${outcome}`);
+        return;
+      }
+      if (!draftWriter) {
+        await failUndraftable(deps.runtime, job.data);
+        return;
+      }
       const outcome = await runConversationDraft({ runtime: deps.runtime, writer: draftWriter, limits: deps.usageLimits, meter: aiMeter, budget: draftBudget }, job.data);
       console.log(`[conversations] draft ${job.data.draftId}: ${outcome}`);
     });
@@ -5586,6 +5608,32 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   await boss.send(QUEUES.conversationsDraft, draftJob, { singletonKey: jobKey(row.org_id, QUEUES.conversationsDraft, draftJob.draftId), retryLimit: 2, retryDelay: 30, retryBackoff: true });
                 } else {
                   await failUndraftable(deps.runtime, draftJob);
+                }
+              }
+              // Dy's voice-note transcript or PDF/Office file summary (#9833): ids only in the job; when AI is unconfigured,
+              // auto-enqueued rows reset silently to 'none' while explicit requests settle as AI_OFF.
+              if (row.type === 'kernel.conversation.attachment_ai_queued') {
+                const mediaKind = row.payload.mediaKind === 'audio' ? ('audio' as const) : ('file' as const);
+                const attJob: ConversationAttachmentAiJob = {
+                  orgId: row.org_id,
+                  attachmentId: String(row.payload.attachmentId),
+                  conversationId: String(row.payload.conversationId),
+                  mediaKind,
+                  action: 'attachment_ai',
+                  ...(row.payload.retry === true ? { retry: true } : {}),
+                };
+                const ready = mediaKind === 'audio' ? Boolean(deps.meetingsTranscribe) : Boolean(deps.conversationWriter?.summarizeAttachment);
+                if (ready) {
+                  await boss.send(QUEUES.conversationsDraft, attJob, {
+                    singletonKey: jobKey(row.org_id, QUEUES.conversationsDraft, `att:${attJob.attachmentId}:${row.event_id}`),
+                    retryLimit: 1,
+                    retryDelay: 30,
+                    retryBackoff: true,
+                  });
+                } else if (row.payload.source === 'auto') {
+                  await resetAttachmentAiUnconfigured(deps.runtime, attJob);
+                } else {
+                  await failAttachmentAiUnconfigured(deps.runtime, attJob);
                 }
               }
               // The AI coworker's draft of a campaign (ads W1b): ids only in the job; with no model here the request is settled as none at once.
