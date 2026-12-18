@@ -122,6 +122,7 @@ export const documentRequestCreate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin', 'member'],
+  noIdempotency: true,
   async handler(ctx, payload): Promise<DocumentRequestCreateResult> {
     const uniqueBankLineIds = [...new Set(payload.bankLineIds)];
     if (uniqueBankLineIds.length > 50) {
@@ -186,6 +187,7 @@ export const documentRequestCreate = defineCommand({
           link_token_hash: linkTokenHash,
           link_expires_at: linkExpiresAt,
           link_revoked_at: null,
+          link_issued_by: uploadToken && ctx.actor.type === 'user' ? ctx.actor.userId : null,
           max_uploads: maxUploads,
           created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
         })
@@ -302,10 +304,11 @@ export const documentRequestLinkRotate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin', 'member'],
+  noIdempotency: true,
   async handler(ctx, payload): Promise<DocumentRequestLinkRotateResult> {
     const existing = await ctx.trx
       .selectFrom('ludy_finance.document_request')
-      .select(['id', 'legal_entity_id', 'due_date', 'created_by'])
+      .select(['id', 'legal_entity_id', 'due_date', 'link_issued_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', payload.requestId)
       .where('status', 'in', ['draft', 'sent', 'partially_received'])
@@ -327,7 +330,7 @@ export const documentRequestLinkRotate = defineCommand({
         link_token_hash: linkTokenHash,
         link_revoked_at: null,
         link_expires_at: linkExpiresAt,
-        created_by: ctx.actor.type === 'user' ? ctx.actor.userId : existing.created_by,
+        link_issued_by: ctx.actor.type === 'user' ? ctx.actor.userId : existing.link_issued_by,
         updated_at: now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -404,6 +407,7 @@ export const documentRequestRecordPublicUpload = defineCommand({
         'status',
         'link_expires_at',
         'link_revoked_at',
+        'link_issued_by',
         'upload_count',
         'max_uploads',
         'created_by',
@@ -413,13 +417,14 @@ export const documentRequestRecordPublicUpload = defineCommand({
       .forUpdate()
       .executeTakeFirst();
 
+    const issuerUserId = req?.link_issued_by ?? req?.created_by ?? null;
     if (
       !req ||
       req.link_revoked_at !== null ||
       req.link_expires_at === null ||
       new Date(req.link_expires_at).getTime() <= now.getTime() ||
       (req.status !== 'draft' && req.status !== 'sent' && req.status !== 'partially_received') ||
-      !req.created_by
+      !issuerUserId
     ) {
       throw linkInvalidError();
     }
@@ -429,7 +434,7 @@ export const documentRequestRecordPublicUpload = defineCommand({
       .innerJoin('ludy_kernel.user_account as u', 'u.id', 'tm.user_id')
       .select('tm.user_id')
       .where('tm.org_id', '=', ctx.orgId)
-      .where('tm.user_id', '=', req.created_by)
+      .where('tm.user_id', '=', issuerUserId)
       .where('tm.role', 'in', ['owner', 'admin', 'member'])
       .where('u.disabled_at', 'is', null)
       .executeTakeFirst();
@@ -523,7 +528,6 @@ export const documentRequestRecordPublicUpload = defineCommand({
       itemId,
       uploadCount: updated.upload_count,
       maxUploads: updated.max_uploads,
-      duplicate: filed.duplicate,
     };
   },
 });

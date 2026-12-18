@@ -223,16 +223,21 @@ suite('finance document request public upload link (#9725)', () => {
     expect(created.uploadToken).toMatch(DOCUMENT_REQUEST_TOKEN_PATTERN);
     expect(created.linkExpiresAt).toBeTruthy();
 
-    // DB stores ONLY sha256 hash, never plaintext token
+    // DB stores ONLY sha256 hash, never plaintext token (and no idempotency_key.response row persists it)
     const dbRow = await admin(async (c) => {
       const r = await c.query<{ link_token_hash: string }>(
         `SELECT link_token_hash FROM ludy_finance.document_request WHERE org_id = $1 AND id = $2`,
         [orgId, created.id],
       );
-      return r.rows[0]!;
+      const idem = await c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND response::text LIKE $2`,
+        [orgId, `%${created.uploadToken}%`],
+      );
+      return { link_token_hash: r.rows[0]!.link_token_hash, idemMatches: Number(idem.rows[0]!.cnt) };
     });
     expect(dbRow.link_token_hash).toBe(sha256Hex(created.uploadToken!));
     expect(dbRow.link_token_hash).not.toBe(created.uploadToken);
+    expect(dbRow.idemMatches).toBe(0);
 
     // list and by_bank_lines expose non-secret metadata and never link_token_hash
     const listed = await rt.query<Array<Record<string, unknown>>>(
@@ -427,13 +432,13 @@ suite('finance document request public upload link (#9725)', () => {
     });
     expect(upload1.status).toBe(201);
     const body1 = await upload1.json();
-    expect(body1).toMatchObject({
+    expect(body1).toEqual({
       uploaded: true,
       itemId: firstItemId,
       uploadCount: 1,
       maxUploads: 2,
-      duplicate: false,
     });
+    expect('duplicate' in body1).toBe(false);
 
     // Verify Finance Inbox file row + document_request state
     const fileCheck = await admin(async (c) => {

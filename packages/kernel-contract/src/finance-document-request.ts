@@ -162,6 +162,5 @@ export const zDocumentRequestPublicUploadResult = z.strictObject({
   itemId: zId.nullable(),
   uploadCount: z.number().int().nonnegative(),
   maxUploads: z.number().int().min(1).max(50),
-  duplicate: z.boolean(),
 });
 export type DocumentRequestPublicUploadResult = z.infer<typeof zDocumentRequestPublicUploadResult>;

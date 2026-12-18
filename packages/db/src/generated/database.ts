@@ -2375,6 +2375,7 @@ export interface FinanceDocumentRequestTable {
   link_token_hash: string | null;
   link_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   link_revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  link_issued_by: string | null;
   max_uploads: Generated<number>;
   upload_count: Generated<number>;
   general_file_ids: Generated<string[]>;

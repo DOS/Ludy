@@ -8,6 +8,7 @@ ALTER TABLE ludy_finance.document_request
   ADD COLUMN IF NOT EXISTS link_token_hash text,
   ADD COLUMN IF NOT EXISTS link_expires_at timestamptz,
   ADD COLUMN IF NOT EXISTS link_revoked_at timestamptz,
+  ADD COLUMN IF NOT EXISTS link_issued_by uuid,
   ADD COLUMN IF NOT EXISTS max_uploads integer NOT NULL DEFAULT 20 CHECK (max_uploads BETWEEN 1 AND 50),
   ADD COLUMN IF NOT EXISTS upload_count integer NOT NULL DEFAULT 0 CHECK (upload_count >= 0),
   ADD COLUMN IF NOT EXISTS general_file_ids uuid[] NOT NULL DEFAULT '{}'::uuid[];
@@ -47,7 +48,7 @@ BEGIN
       AND r.link_expires_at IS NOT NULL
       AND r.link_expires_at > pg_catalog.now()
       AND r.status IN ('draft', 'sent', 'partially_received')
-      AND r.created_by IS NOT NULL
+      AND COALESCE(r.link_issued_by, r.created_by) IS NOT NULL
       AND EXISTS (
         SELECT 1
         FROM ludy_kernel.tenant_member tm
@@ -55,7 +56,7 @@ BEGIN
           ON u.id = tm.user_id
          AND u.disabled_at IS NULL
         WHERE tm.org_id = r.org_id
-          AND tm.user_id = r.created_by
+          AND tm.user_id = COALESCE(r.link_issued_by, r.created_by)
           AND tm.role IN ('owner', 'admin', 'member')
       );
     RETURN v_org;
@@ -99,7 +100,7 @@ BEGIN
     AND r.link_expires_at IS NOT NULL
     AND r.link_expires_at > pg_catalog.now()
     AND r.status IN ('draft', 'sent', 'partially_received')
-    AND r.created_by IS NOT NULL
+    AND COALESCE(r.link_issued_by, r.created_by) IS NOT NULL
     AND EXISTS (
       SELECT 1
       FROM ludy_kernel.tenant_member tm
@@ -107,7 +108,7 @@ BEGIN
         ON u.id = tm.user_id
        AND u.disabled_at IS NULL
       WHERE tm.org_id = r.org_id
-        AND tm.user_id = r.created_by
+        AND tm.user_id = COALESCE(r.link_issued_by, r.created_by)
         AND tm.role IN ('owner', 'admin', 'member')
     );
 
@@ -181,7 +182,7 @@ BEGIN
     AND r.link_expires_at IS NOT NULL
     AND r.link_expires_at > pg_catalog.now()
     AND r.status IN ('draft', 'sent', 'partially_received')
-    AND r.created_by IS NOT NULL
+    AND COALESCE(r.link_issued_by, r.created_by) IS NOT NULL
     AND EXISTS (
       SELECT 1
       FROM ludy_kernel.tenant_member tm
@@ -189,7 +190,7 @@ BEGIN
         ON u.id = tm.user_id
        AND u.disabled_at IS NULL
       WHERE tm.org_id = r.org_id
-        AND tm.user_id = r.created_by
+        AND tm.user_id = COALESCE(r.link_issued_by, r.created_by)
         AND tm.role IN ('owner', 'admin', 'member')
     );
 
