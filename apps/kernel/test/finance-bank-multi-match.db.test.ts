@@ -542,7 +542,7 @@ suite('bank lines matched with several invoices, or several lines with one invoi
       const doc = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total)
-           VALUES ($1, $2, $3, 'C26T', 'FX1', '2026-09-01'::date, 2500000, 0, 2500000, 'sale', 'USD', 25000, 'manual', 100, 0, 100) RETURNING id::text AS id`,
+           VALUES ($1, $2, $3, 'C26T', 'FX1', '2026-09-01'::date, 2500000, 0, 2500000, 'sale', 'USD', 25000, 'entered', 100, 0, 100) RETURNING id::text AS id`,
           [o.orgId, entity, partyF],
         )
       ).rows[0]?.id as string;
