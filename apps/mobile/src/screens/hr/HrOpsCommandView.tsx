@@ -11,6 +11,7 @@ import { Banner, Body, ChoiceChip, SectionHeading } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { purgeOpsBranchCostQueries } from './branch-coverage-model.ts';
 import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
 import { HrPayrollCloseSection } from './HrPayrollCloseSection.tsx';
 import { HrRecruitingSection } from './HrRecruitingSection.tsx';
@@ -133,6 +134,9 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   }
 
   function handleSelectPill(next: HrOpsPill) {
+    if (activePill === 'pulse' && next !== 'pulse') {
+      purgeOpsBranchCostQueries(qc);
+    }
     if (activePill === 'payroll-close' && next !== 'payroll-close') {
       purgePayrollCloseQueries(qc);
     }

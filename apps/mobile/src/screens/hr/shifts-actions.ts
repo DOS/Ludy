@@ -59,12 +59,12 @@ export async function loadHrSelfShiftsWeek(
 
 export async function loadHrSelfOpenSlots(
   deps: HrActionDeps,
-  input?: { weekStart?: string | null },
+  input?: { weekStart?: string | null; workLocationId?: string | null },
 ): Promise<HrShiftsActionOutcome<HrSelfShiftOpenSlotListResult>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   try {
     const value = await deps.client.hr.self.shifts.openSlots.list(
-      buildOpenSlotsListInput(input?.weekStart),
+      buildOpenSlotsListInput(input?.weekStart, input?.workLocationId),
     );
     return { ok: true, value };
   } catch (error) {

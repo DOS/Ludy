@@ -32,6 +32,24 @@ import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/
 import type { OrgRole } from '../conversations/model.ts';
 import { canAccessHrSelfService } from './model.ts';
 import {
+  loadHrBranchGapsSummary,
+  loadHrSalaryFreeBranchSummary,
+} from './branch-coverage-actions.ts';
+import {
+  branchCoverageTone,
+  currentBranchCoverageWindow,
+  formatBranchCoveragePct,
+  formatBranchDecimalHours,
+  hrTeamBranchGapsQueryKey,
+  hrTeamBranchGapsScopeKey,
+  hrTeamBranchSummaryQueryKey,
+  hrTeamBranchSummaryScopeKey,
+  type BranchCoverageFailureReason,
+  type HrShiftCoverageBranchGapsResult,
+  type SalaryFreeBranchSummary,
+} from './branch-coverage-model.ts';
+import { formatShiftBranchBadge } from './shifts-model.ts';
+import {
   loadHrTeamAiStatus,
   loadHrTeamManagerConsole,
   requestHrTeamCoverageAdvice,
@@ -309,6 +327,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>('');
+  const [branchWindow, setBranchWindow] = useState(() => currentBranchCoverageWindow());
   const [categoryFilter, setCategoryFilter] = useState<TeamQueueCategoryFilter>('all');
   const [readinessFilter, setReadinessFilter] = useState<TeamQueueReadinessFilter>('all');
   const [selectedCoverageDate, setSelectedCoverageDate] = useState<string | null>(null);
@@ -380,6 +399,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     actionInFlightRef.current = false;
     adviseReqRef.current += 1;
     setSelectedDepartmentId('');
+    setBranchWindow(currentBranchCoverageWindow());
     setCategoryFilter('all');
     setReadinessFilter('all');
     setSelectedCoverageDate(null);
@@ -501,6 +521,114 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     retry: false,
     staleTime: 30_000,
   });
+
+  const teamBranchSummaryQuery = useQuery<
+    SalaryFreeBranchSummary | null,
+    Error & { reason?: BranchCoverageFailureReason }
+  >({
+    queryKey: hrTeamBranchSummaryQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      branchWindow.dateFrom,
+      branchWindow.dateTo,
+    ),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrSalaryFreeBranchSummary(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          dateFrom: branchWindow.dateFrom,
+          dateTo: branchWindow.dateTo,
+        },
+      );
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const stillActive =
+        !signal.aborted &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (!userId || bound === null || bound === userId);
+      if (!stillActive) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        // Department-only managers without branch assignments receive 403 here; hide cleanly.
+        if (outcome.reason === 'forbidden') return null;
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          onScopeRevoked?.(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActiveTab && isStaff && !isAccessDeniedError,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const teamBranchGapsQuery = useQuery<
+    HrShiftCoverageBranchGapsResult | null,
+    Error & { reason?: BranchCoverageFailureReason }
+  >({
+    queryKey: hrTeamBranchGapsQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      branchWindow.dateFrom,
+      branchWindow.dateTo,
+      selectedDepartmentId,
+    ),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrBranchGapsSummary(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          dateFrom: branchWindow.dateFrom,
+          dateTo: branchWindow.dateTo,
+          ...(selectedDepartmentId ? { departmentId: selectedDepartmentId } : {}),
+        },
+      );
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const stillActive =
+        !signal.aborted &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (!userId || bound === null || bound === userId);
+      if (!stillActive) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'forbidden') return null;
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActiveTab && isStaff && !isAccessDeniedError,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const teamBranchSummary = isAccessDeniedError ? null : (teamBranchSummaryQuery.data ?? null);
+  const teamBranchGaps = isAccessDeniedError ? null : (teamBranchGapsQuery.data ?? null);
+  const hasTeamBranchCoverage =
+    (teamBranchSummary !== null && teamBranchSummary.branches.length > 0) ||
+    (teamBranchGaps !== null && teamBranchGaps.totalGaps > 0);
 
   const filteredQueue = useMemo(() => {
     if (!data) return [];
@@ -640,9 +768,20 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setActionSuccess(null);
     setActionError(null);
     setMfaFeedback(null);
+    setBranchWindow(currentBranchCoverageWindow());
     void consoleQuery.refetch();
+    void teamBranchSummaryQuery.refetch();
+    void teamBranchGapsQuery.refetch();
     if (managesTeam) void aiStatusQuery.refetch();
-  }, [isReadOnly, clearTeamDraftPanels, consoleQuery, managesTeam, aiStatusQuery]);
+  }, [
+    isReadOnly,
+    clearTeamDraftPanels,
+    consoleQuery,
+    teamBranchSummaryQuery,
+    teamBranchGapsQuery,
+    managesTeam,
+    aiStatusQuery,
+  ]);
 
   const handleVerifyMfa = useCallback(async () => {
     if (isReadOnly || verifyingMfa) return;
@@ -668,6 +807,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
       setAdviseError(null);
       setMfaFeedback(null);
       await qc.invalidateQueries({ queryKey: ['hr', 'team', serverUrl, orgSlug] });
+      await qc.invalidateQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
+      await qc.invalidateQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
       await consoleQuery.refetch();
     } finally {
       if (mountedRef.current && scopeRef.current === callScope) setVerifyingMfa(false);
@@ -1031,13 +1172,283 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
         </Banner>
       ) : null}
 
-      {data && !data.managesTeam ? (
+      {data && !data.managesTeam && !hasTeamBranchCoverage ? (
         <Banner tone="info">
           <Text style={[styles.cardTitle, { color: palette.text }]}>
             {t('hr.team.nonManager.title')}
           </Text>
           <Body tone="muted">{t('hr.team.nonManager.body')}</Body>
         </Banner>
+      ) : null}
+
+      {hasTeamBranchCoverage ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+          ]}
+        >
+          {(() => {
+            const totals = teamBranchSummary?.totals ?? null;
+            const totalGaps = Math.max(
+              totals?.understaffedCount ?? 0,
+              teamBranchGaps?.totalGaps ?? 0,
+            );
+            const criticalGaps = Math.max(
+              totals?.criticalUnderstaffedCount ?? 0,
+              teamBranchGaps?.criticalCount ?? 0,
+            );
+            const coveragePct = totals?.coveragePercent ?? (totalGaps > 0 ? 0 : 100);
+            const otAlertCount = totals?.otCapAlertCount ?? 0;
+            const tone = branchCoverageTone({
+              coveragePercent: coveragePct,
+              criticalUnderstaffedCount: criticalGaps,
+              understaffedCount: totalGaps,
+            });
+            const statusKey =
+              tone === 'danger'
+                ? 'hr.team.branchCoverage.status.critical'
+                : tone === 'warn'
+                  ? 'hr.team.branchCoverage.status.warn'
+                  : 'hr.team.branchCoverage.status.healthy';
+            const dateFrom = teamBranchSummary?.dateFrom ?? teamBranchGaps?.dateFrom ?? branchWindow.dateFrom;
+            const dateTo = teamBranchSummary?.dateTo ?? teamBranchGaps?.dateTo ?? branchWindow.dateTo;
+            const topGaps = (teamBranchGaps?.gaps ?? []).slice(0, 4);
+
+            return (
+              <>
+                <View style={styles.row}>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <SectionHeading>{t('hr.team.branchCoverage.title')}</SectionHeading>
+                    <Body tone="muted">{t('hr.team.branchCoverage.subtitle')}</Body>
+                  </View>
+                  <Badge tone={tone} label={t(statusKey)} />
+                </View>
+
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('hr.team.branchCoverage.period', {
+                    from: formatDateShort(dateFrom, locale),
+                    to: formatDateShort(dateTo, locale),
+                  })}
+                </Text>
+
+                {totals ? (
+                  <View style={styles.actionsRow}>
+                    <View
+                      style={[
+                        styles.card,
+                        {
+                          flex: 1,
+                          minWidth: 140,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          gap: 4,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.team.branchCoverage.kpi.coverage')}
+                      </Text>
+                      <Text style={[styles.amount, { color: palette.text }]}>
+                        {formatBranchCoveragePct(totals.coveragePercent, locale)}
+                      </Text>
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.team.branchCoverage.kpi.shiftsRatio', {
+                          scheduled: String(totals.scheduledShifts),
+                          target: String(totals.targetHeadcountTotal),
+                        })}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.card,
+                        {
+                          flex: 1,
+                          minWidth: 140,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          gap: 4,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.team.branchCoverage.kpi.gaps')}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.amount,
+                          {
+                            color:
+                              criticalGaps > 0
+                                ? palette.danger
+                                : totalGaps > 0
+                                  ? palette.warning
+                                  : palette.text,
+                          },
+                        ]}
+                      >
+                        {String(totalGaps)}
+                      </Text>
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.team.branchCoverage.kpi.criticalGaps', {
+                          count: String(criticalGaps),
+                        })}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.card,
+                        {
+                          flex: 1,
+                          minWidth: 140,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          gap: 4,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.team.branchCoverage.kpi.otAlerts')}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.amount,
+                          { color: otAlertCount > 0 ? palette.warning : palette.text },
+                        ]}
+                      >
+                        {String(otAlertCount)}
+                      </Text>
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.team.branchCoverage.kpi.otHours', {
+                          hours: formatBranchDecimalHours(totals.overtimeHours, locale),
+                        })}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.card,
+                        {
+                          flex: 1,
+                          minWidth: 140,
+                          borderColor: palette.border,
+                          backgroundColor: palette.background,
+                          gap: 4,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.team.branchCoverage.kpi.floater')}
+                      </Text>
+                      <Text style={[styles.body, { color: palette.text, fontWeight: '700' }]}>
+                        {t('hr.team.branchCoverage.kpi.floaterDetail', {
+                          borrowed: formatBranchDecimalHours(totals.floaterHoursBorrowed, locale),
+                          lent: formatBranchDecimalHours(totals.floaterHoursLent, locale),
+                        })}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+
+                {totalGaps > 0 || otAlertCount > 0 ? (
+                  <Banner tone={criticalGaps > 0 ? 'danger' : 'warn'}>
+                    <Body tone={criticalGaps > 0 ? 'danger' : 'warning'}>
+                      {t('hr.team.branchCoverage.lyAlert', {
+                        gaps: String(totalGaps),
+                        ot: String(otAlertCount),
+                      })}
+                    </Body>
+                  </Banner>
+                ) : null}
+
+                {teamBranchSummary && teamBranchSummary.branches.length > 0 ? (
+                  <View style={{ gap: 8 }}>
+                    {teamBranchSummary.branches.map((branch) => {
+                      const branchTone = branchCoverageTone({
+                        coveragePercent: branch.coveragePercent,
+                        criticalUnderstaffedCount: branch.criticalUnderstaffedCount,
+                        understaffedCount: branch.understaffedCount,
+                      });
+                      const branchTitle =
+                        formatShiftBranchBadge(branch) ?? branch.workLocationName;
+                      return (
+                        <View
+                          key={branch.workLocationId}
+                          style={[
+                            styles.card,
+                            {
+                              borderColor: palette.border,
+                              backgroundColor: palette.background,
+                              gap: 4,
+                            },
+                          ]}
+                        >
+                          <View style={styles.row}>
+                            <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                              {branchTitle}
+                            </Text>
+                            <Badge
+                              tone={branchTone}
+                              label={formatBranchCoveragePct(branch.coveragePercent, locale)}
+                            />
+                          </View>
+                          <Text style={[styles.meta, { color: palette.muted }]}>
+                            {t('hr.team.branchCoverage.branchMeta', {
+                              scheduled: String(branch.scheduledShifts),
+                              target: String(branch.targetHeadcountTotal),
+                              gaps: String(branch.understaffedCount),
+                              critical: String(branch.criticalUnderstaffedCount),
+                              ot: String(branch.otCapAlertCount),
+                            })}
+                          </Text>
+                          <Text style={[styles.meta, { color: palette.muted }]}>
+                            {t('hr.team.branchCoverage.branchFloater', {
+                              borrowed: formatBranchDecimalHours(
+                                branch.floaterHoursBorrowed,
+                                locale,
+                              ),
+                              lent: formatBranchDecimalHours(branch.floaterHoursLent, locale),
+                            })}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+
+                {topGaps.length > 0 ? (
+                  <View style={{ gap: 4 }}>
+                    <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                      {t('hr.team.branchCoverage.gapPreviewHeading', {
+                        count: String(teamBranchGaps?.totalGaps ?? topGaps.length),
+                      })}
+                    </Text>
+                    {topGaps.map((gap) => (
+                      <Text
+                        key={`${gap.targetId}:${gap.workDate}`}
+                        style={[
+                          styles.meta,
+                          { color: gap.severity === 'critical' ? palette.danger : palette.warning },
+                        ]}
+                      >
+                        {`• ${t('hr.team.branchCoverage.gapItem', {
+                          date: formatDateShort(gap.workDate, locale),
+                          shift: `${gap.shiftName} (${gap.shiftCode})`,
+                          branch:
+                            formatShiftBranchBadge(gap) ??
+                            t('hr.team.branchCoverage.branchUnassigned'),
+                          shortfall: String(Math.max(gap.shortfallMin, gap.shortfallTarget)),
+                        })}`}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
+              </>
+            );
+          })()}
+        </View>
       ) : null}
 
       {data && data.managesTeam && switcher ? (

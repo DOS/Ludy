@@ -32,6 +32,27 @@ export type HrShiftOpenIneligibleReason = NonNullable<HrSelfShiftOpenSlotView['i
 export type HrSelfShiftOpenClaimResult = Awaited<
   ReturnType<LudyClient['hr']['self']['shifts']['openClaims']['submit']>
 >;
+export type HrShiftOtCapWarning = NonNullable<HrSelfShiftOpenSlotView['otCapWarnings']>[number];
+export type HrShiftOtCapWarningCode = HrShiftOtCapWarning['code'];
+
+export const HR_OT_CAP_WARNING_CODES: readonly HrShiftOtCapWarningCode[] = [
+  'daily_combined_12h_exceeded',
+  'monthly_ot_near_cap',
+  'monthly_ot_exceeded',
+  'annual_ot_near_cap',
+  'annual_ot_exceeded',
+];
+
+export const OPEN_SLOT_BRANCH_FILTERS = ['all', 'home', 'cross_branch'] as const;
+export type OpenSlotBranchFilter = (typeof OPEN_SLOT_BRANCH_FILTERS)[number];
+
+export interface AdjacentShortRestConflict {
+  gapMinutes: number;
+  gapHours: string;
+  conflictingShiftCode: string;
+  conflictingShiftName: string;
+  conflictingWorkDate: string;
+}
 
 export const HR_SHIFT_OPEN_NOTE_MAX = 500;
 export const HR_SHIFT_SWAP_REASON_MAX = 1000;
@@ -324,6 +345,182 @@ export function swapStatusBadgeTone(
   return 'info';
 }
 
+export function formatShiftBranchBadge(item: {
+  workLocationCode?: string | null;
+  workLocationName?: string | null;
+}): string | null {
+  const code = item.workLocationCode?.trim() ?? '';
+  const name = item.workLocationName?.trim() ?? '';
+  if (!code && !name) return null;
+  if (code && name && code.toLowerCase() !== name.toLowerCase()) {
+    return `${code} · ${name}`;
+  }
+  return name || code;
+}
+
+export function resolveSwapBranchBadge(
+  swap: Pick<HrShiftSwapView, 'requesterAssignmentId' | 'targetAssignmentId'>,
+  assignments: readonly HrShiftAssignmentView[],
+): string | null {
+  const primary = assignments.find((item) => item.id === swap.requesterAssignmentId);
+  if (primary) {
+    const badge = formatShiftBranchBadge(primary);
+    if (badge) return badge;
+  }
+  if (swap.targetAssignmentId) {
+    const fallback = assignments.find((item) => item.id === swap.targetAssignmentId);
+    if (fallback) return formatShiftBranchBadge(fallback);
+  }
+  return null;
+}
+
+export function hasMultiBranchOpenSlots(slots: readonly HrSelfShiftOpenSlotView[]): boolean {
+  return slots.some(
+    (slot) =>
+      slot.isCrossBranch === true ||
+      Boolean(slot.workLocationId?.trim()) ||
+      Boolean(slot.workLocationCode?.trim()) ||
+      Boolean(slot.workLocationName?.trim()),
+  );
+}
+
+export function countOpenSlotsByBranchFilter(
+  slots: readonly HrSelfShiftOpenSlotView[],
+): Record<OpenSlotBranchFilter, number> {
+  let crossBranch = 0;
+  let home = 0;
+  for (const slot of slots) {
+    if (slot.isCrossBranch === true) crossBranch += 1;
+    else home += 1;
+  }
+  return {
+    all: slots.length,
+    home,
+    cross_branch: crossBranch,
+  };
+}
+
+export function filterOpenSlotsByBranch(
+  slots: readonly HrSelfShiftOpenSlotView[],
+  filter: OpenSlotBranchFilter,
+): HrSelfShiftOpenSlotView[] {
+  if (filter === 'all') return [...slots];
+  if (filter === 'cross_branch') {
+    return slots.filter((slot) => slot.isCrossBranch === true);
+  }
+  return slots.filter((slot) => slot.isCrossBranch !== true);
+}
+
+function shiftIntervalMinutes(shift: {
+  workDate: string;
+  startMinute: number;
+  endMinute: number;
+  crossesMidnight: boolean;
+}): { start: number; end: number } | null {
+  if (!isValidShiftDate(shift.workDate)) return null;
+  const dayIndex = Math.trunc(Date.parse(`${shift.workDate.trim()}T00:00:00Z`) / DAY_MS);
+  const start = dayIndex * 1440 + Math.trunc(shift.startMinute);
+  const duration = shift.crossesMidnight
+    ? 1440 - Math.trunc(shift.startMinute) + Math.trunc(shift.endMinute)
+    : Math.trunc(shift.endMinute) - Math.trunc(shift.startMinute);
+  if (duration <= 0) return null;
+  return { start, end: start + duration };
+}
+
+function formatRestGapHours(gapMinutes: number): string {
+  const safeMin = Math.max(0, Math.trunc(gapMinutes));
+  const tenths = Math.round((safeMin * 10) / 60);
+  const whole = Math.floor(tenths / 10);
+  const rem = tenths % 10;
+  return rem === 0 ? String(whole) : `${whole}.${rem}`;
+}
+
+export function detectAdjacentShortRestConflict(
+  candidate: {
+    workDate: string;
+    startMinute: number;
+    endMinute: number;
+    crossesMidnight: boolean;
+    excludeAssignmentId?: string;
+  },
+  assignments: readonly HrShiftAssignmentView[],
+): AdjacentShortRestConflict | null {
+  const targetWindow = shiftIntervalMinutes(candidate);
+  if (!targetWindow) return null;
+
+  const minRestMinutes = HR_SHIFT_MIN_REST_HOURS * 60;
+  let worst: AdjacentShortRestConflict | null = null;
+
+  for (const existing of assignments) {
+    if (existing.publishStatus !== 'published') continue;
+    if (candidate.excludeAssignmentId && existing.id === candidate.excludeAssignmentId) continue;
+
+    const existingWindow = shiftIntervalMinutes(existing);
+    if (!existingWindow) continue;
+
+    let gapMinutes: number | null = null;
+    if (targetWindow.start >= existingWindow.end) {
+      gapMinutes = targetWindow.start - existingWindow.end;
+    } else if (existingWindow.start >= targetWindow.end) {
+      gapMinutes = existingWindow.start - targetWindow.end;
+    } else {
+      // Overlapping shifts also violate Art. 109 rest gap (0 minutes rest).
+      gapMinutes = 0;
+    }
+
+    if (gapMinutes < minRestMinutes) {
+      if (!worst || gapMinutes < worst.gapMinutes) {
+        worst = {
+          gapMinutes,
+          gapHours: formatRestGapHours(gapMinutes),
+          conflictingShiftCode: existing.shiftCode,
+          conflictingShiftName: existing.shiftName,
+          conflictingWorkDate: existing.workDate,
+        };
+      }
+    }
+  }
+
+  return worst;
+}
+
+export function otCapWarningMessageKey(code: HrShiftOtCapWarningCode): MessageKey {
+  switch (code) {
+    case 'daily_combined_12h_exceeded':
+      return 'hr.shifts.warnings.ot.daily_combined_12h_exceeded';
+    case 'monthly_ot_near_cap':
+      return 'hr.shifts.warnings.ot.monthly_ot_near_cap';
+    case 'monthly_ot_exceeded':
+      return 'hr.shifts.warnings.ot.monthly_ot_exceeded';
+    case 'annual_ot_near_cap':
+      return 'hr.shifts.warnings.ot.annual_ot_near_cap';
+    case 'annual_ot_exceeded':
+      return 'hr.shifts.warnings.ot.annual_ot_exceeded';
+  }
+}
+
+export function otCapWarningTone(severity: HrShiftOtCapWarning['severity']): 'danger' | 'warn' {
+  return severity === 'critical' ? 'danger' : 'warn';
+}
+
+export function hasCriticalOtCapWarning(
+  warnings: readonly HrShiftOtCapWarning[] | undefined,
+): boolean {
+  return Boolean(warnings?.some((item) => item.severity === 'critical'));
+}
+
+export function formatOtCapWarning(
+  warning: HrShiftOtCapWarning,
+  translate: (key: MessageKey, vars?: Record<string, string>) => string,
+): string {
+  const pct = String(Math.round(warning.percentOfCap));
+  return translate(otCapWarningMessageKey(warning.code), {
+    actual: warning.actualHours,
+    limit: warning.limitHours,
+    pct,
+  });
+}
+
 export function buildShiftsWeekListInput(
   weekStart?: string | null,
 ): Parameters<LudyClient['hr']['self']['shifts']['list']>[0] {
@@ -336,12 +533,14 @@ export function buildShiftsWeekListInput(
 
 export function buildOpenSlotsListInput(
   weekStart?: string | null,
+  workLocationId?: string | null,
 ): Parameters<LudyClient['hr']['self']['shifts']['openSlots']['list']>[0] {
-  const clean = weekStart?.trim();
-  if (clean && isValidShiftDate(clean)) {
-    return { weekStart: clean };
-  }
-  return {};
+  const cleanWeek = weekStart?.trim();
+  const cleanLoc = workLocationId?.trim();
+  return {
+    ...(cleanWeek && isValidShiftDate(cleanWeek) ? { weekStart: cleanWeek } : {}),
+    ...(cleanLoc ? { workLocationId: cleanLoc } : {}),
+  };
 }
 
 export type BuiltOpenClaimSubmitInput =
