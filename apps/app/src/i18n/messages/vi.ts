@@ -7342,6 +7342,8 @@ export const vi = {
         'unreturned-offboarding-assets': 'Tài sản thu hồi hoặc quá hạn bàn giao',
         'pending-pit-forms': 'Ủy quyền quyết toán thuế 08/UQ-QTT-TNCN đang chờ',
         'pli-01-window': 'Kỳ nộp báo cáo tình hình sử dụng lao động 01/PLI',
+        'shift-understaffed': 'Ca làm việc thiếu nhân sự theo chi nhánh (7 ngày tới)',
+        'overtime-cap-risk': 'Nhân sự sắp đạt hoặc vượt trần làm thêm Điều 107',
       },
       brief: {
         probationOverdue: '{count, plural, other {# nhân sự đã quá hạn kết thúc thử việc (từ {date}).}}',
@@ -7362,6 +7364,8 @@ export const vi = {
         unreturnedOffboardingAssets: '{count, plural, other {# tài sản công ty chưa thu hồi hoặc quá hạn bàn giao (từ {date}).}}',
         pendingPitForms: '{count, plural, other {# hồ sơ ủy quyền quyết toán thuế TNCN 08/UQ-QTT-TNCN chưa hoàn tất (hạn {date}).}}',
         pli01Window: 'Đang trong kỳ nộp báo cáo lao động 01/PLI ({period}), hạn {date}.',
+        shiftUnderstaffed: '{count, plural, other {Có # khung ca chi nhánh bị thiếu nhân sự trong 7 ngày tới (gần nhất {date}).}}',
+        overtimeCapRisk: '{count, plural, other {Có # nhân sự gần hoặc vượt giới hạn làm thêm Điều 107 (12g/ngày, 40g/tháng, 200g/300g/năm).}}',
       },
     },
   },
@@ -8428,6 +8432,7 @@ export const vi = {
         short_rest: 'Nghỉ < 12 giờ',
         already_claimed: 'Đã đăng ký',
         slot_unavailable: 'Đã đủ người / đóng',
+        cross_branch_disallowed: 'Khác chi nhánh (chưa bật điều động)',
       },
     },
     timesheet: {
@@ -40877,6 +40882,7 @@ export const vi = {
         },
         coverage: {
           audit: 'Ghi nhận một lần Ly kiểm tra xung đột lịch ca tuần',
+          branchGaps: 'Phát hiện thiếu hụt định biên ca theo chi nhánh và xếp hạng ứng viên nhân sự lưu động',
           read: 'Kiểm tra xung đột nghỉ phép, công tác, ngày lễ và nghỉ < 12 giờ trên lịch ca',
         },
         open_claim: {
@@ -40907,6 +40913,11 @@ export const vi = {
           list: 'Xem danh sách mẫu ca làm việc',
           seed_defaults: 'Tạo 4 mẫu ca làm việc mặc định cho doanh nghiệp',
           update: 'Cập nhật khung giờ, thời gian nghỉ hoặc ân hạn của mẫu ca',
+        },
+      },
+      branch: {
+        summary: {
+          get: 'Xem tổng hợp độ phủ ca, công, tăng ca, giờ hỗ trợ liên chi nhánh và ước tính chi phí nhân công theo chi nhánh',
         },
       },
       workLocation: {

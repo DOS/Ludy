@@ -13,7 +13,13 @@ const READY_FOR_REVIEW = new Set<HrActionFeedItem['category']>([
   'open_appraisal_cycles',
   'pli_01_window',
 ]);
-const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>(['contract_renewal', 'probation', 'work_permits']);
+const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>([
+  'contract_renewal',
+  'probation',
+  'work_permits',
+  'shift_understaffed',
+  'overtime_cap_risk',
+]);
 
 // Drafts and open cycles wait for a person's review; approvals, and contract, probation or permit deadlines that are overdue or
 // within a week, need someone's input; every other upcoming watch is tracked.

@@ -7321,6 +7321,8 @@ export const en = {
         'unreturned-offboarding-assets': 'Unreturned offboarding or overdue assets',
         'pending-pit-forms': 'Pending PIT 08/UQ-QTT-TNCN forms',
         'pli-01-window': 'Form 01/PLI labor report filing window',
+        'shift-understaffed': 'Understaffed branch shifts (next 7 days)',
+        'overtime-cap-risk': 'Overtime approaching or exceeding Art. 107 caps',
       },
       brief: {
         probationOverdue: '{count, plural, one {# employee is} other {# employees are}} past probation end date (since {date}).',
@@ -7341,6 +7343,8 @@ export const en = {
         unreturnedOffboardingAssets: '{count, plural, one {# assigned asset is} other {# assigned assets are}} unreturned or overdue (since {date}).',
         pendingPitForms: '{count, plural, one {# PIT 08/UQ-QTT-TNCN form is} other {# PIT 08/UQ-QTT-TNCN forms are}} still pending (due {date}).',
         pli01Window: 'Form 01/PLI labor report ({period}) filing window is open, due {date}.',
+        shiftUnderstaffed: '{count, plural, one {# branch shift slot is} other {# branch shift slots are}} understaffed in the next 7 days (earliest {date}).',
+        overtimeCapRisk: '{count, plural, one {# employee is} other {# employees are}} near or exceeding Art. 107 overtime caps (12h/day, 40h/month, 200h/300h year).',
       },
     },
   },
@@ -8407,6 +8411,7 @@ export const en = {
         short_rest: 'Rest < 12h',
         already_claimed: 'Claimed',
         slot_unavailable: 'Filled / closed',
+        cross_branch_disallowed: 'Different branch (floater off)',
       },
     },
     timesheet: {
@@ -40853,6 +40858,7 @@ export const en = {
         },
         coverage: {
           audit: 'Record an audited Ly shift coverage check run',
+          branchGaps: 'Detect understaffed shift gaps by branch and rank eligible cross-branch floater candidates',
           read: 'Detect leave, business trip, holiday, and < 12h short-rest roster conflicts',
         },
         open_claim: {
@@ -40883,6 +40889,11 @@ export const en = {
           list: 'List configurable shift templates',
           seed_defaults: 'Seed the 4 default SME shift templates',
           update: 'Update shift template windows, break minutes, or grace periods',
+        },
+      },
+      branch: {
+        summary: {
+          get: 'View per-branch shift coverage, attendance, overtime, floater hours, and admin-only labor cost summary',
         },
       },
       workLocation: {

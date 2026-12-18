@@ -213,6 +213,7 @@ export * from './hr-leave.ts';
 export * from './hr-attendance.ts';
 export * from './hr-shifts.ts';
 export * from './hr-work-locations.ts';
+export * from './hr-branch-ops.ts';
 export * from './hr-team.ts';
 export * from './hr-onboarding.ts';
 export * from './hr-overtime.ts';

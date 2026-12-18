@@ -56,6 +56,9 @@ export interface HrShiftScheduleCheckCountsFact {
   nightImbalanceCount: number;
   nearOtCapCount: number;
   exceedsOtCapCount: number;
+  understaffedGapsCount?: number | undefined;
+  criticalUnderstaffedGapsCount?: number | undefined;
+  crossBranchFloaterCount?: number | undefined;
 }
 
 export interface HrShiftScheduleCheckEmployeeFact {
@@ -71,6 +74,7 @@ export interface HrShiftScheduleCheckEmployeeFact {
   exceedsOtCap: boolean;
   shiftCodes: readonly string[];
   dates: readonly string[];
+  isCrossBranchFloater?: boolean | undefined;
 }
 
 export interface HrShiftScheduleCheckOpenSlotFact {
@@ -79,6 +83,7 @@ export interface HrShiftScheduleCheckOpenSlotFact {
   slotsNeeded: number;
   remainingSlots: number;
   pendingClaimsCount: number;
+  crossBranchAllowed?: boolean | undefined;
 }
 
 export interface HrShiftScheduleCheckInput {
@@ -189,7 +194,11 @@ export function buildDeterministicShiftScheduleCheck(
   const c = input.counts;
   const lang = input.language;
 
-  if (c.totalAssignments === 0 && c.openSlotsCount === 0) {
+  const understaffedGaps = c.understaffedGapsCount ?? 0;
+  const criticalGaps = c.criticalUnderstaffedGapsCount ?? 0;
+  const crossBranchFloaters = c.crossBranchFloaterCount ?? 0;
+
+  if (c.totalAssignments === 0 && c.openSlotsCount === 0 && understaffedGaps === 0) {
     return {
       summary:
         lang === 'en'
@@ -211,6 +220,14 @@ export function buildDeterministicShiftScheduleCheck(
       highlights.push(line);
     }
   };
+
+  if (understaffedGaps > 0) {
+    pushHighlight(
+      lang === 'en'
+        ? `Understaffing: ${understaffedGaps} branch shift gap(s) (${criticalGaps} critical below min headcount).`
+        : `Thiếu nhân sự chi nhánh: ${understaffedGaps} khung ca chưa đạt định biên (${criticalGaps} nghiêm trọng dưới tối thiểu).`,
+    );
+  }
 
   for (const emp of input.employees) {
     if (highlights.length >= SHIFT_SCHEDULE_CHECK_MAX_HIGHLIGHTS) break;
@@ -259,7 +276,22 @@ export function buildDeterministicShiftScheduleCheck(
     }
   }
 
+  if (crossBranchFloaters > 0 && highlights.length < SHIFT_SCHEDULE_CHECK_MAX_HIGHLIGHTS) {
+    pushHighlight(
+      lang === 'en'
+        ? `Cross-branch floaters: ${crossBranchFloaters} staff member(s) scheduled outside their home branch.`
+        : `Điều động liên chi nhánh: ${crossBranchFloaters} nhân sự được xếp ca ngoài chi nhánh chính.`,
+    );
+  }
+
   const nextActions: string[] = [];
+  if (understaffedGaps > 0) {
+    nextActions.push(
+      lang === 'en'
+        ? `Review ${understaffedGaps} understaffed branch shift gap(s) and broadcast cross-branch floater slots or reassign staff.`
+        : `Rà soát ${understaffedGaps} khung ca thiếu nhân sự và mở ca trống liên chi nhánh hoặc điều động nhân sự dự phòng.`,
+    );
+  }
   if (c.restConflictCount > 0) {
     nextActions.push(
       lang === 'en'
@@ -310,10 +342,18 @@ export function buildDeterministicShiftScheduleCheck(
     );
   }
 
+  const branchSuffix =
+    understaffedGaps > 0 || crossBranchFloaters > 0
+      ? lang === 'en'
+        ? ` Branch ops: ${understaffedGaps} understaffed gap(s) (${criticalGaps} critical), ${crossBranchFloaters} cross-branch floater(s).`
+        : ` Vận hành chi nhánh: ${understaffedGaps} khung ca thiếu người (${criticalGaps} nghiêm trọng), ${crossBranchFloaters} nhân sự hỗ trợ liên chi nhánh.`
+      : '';
+
   const summary =
-    lang === 'en'
+    (lang === 'en'
       ? `Week ${c.weekStart} to ${c.weekEnd}: ${c.totalAssignments} assignment(s) (${c.draftCount} draft, ${c.publishedCount} published), ${c.unfilledSlotsCount} unfilled open slot(s) (${c.pendingOpenClaimsCount} pending claim(s)), ${c.restConflictCount} < 12h rest gap(s), ${c.nightShiftCount} night shift(s), ${c.nearOtCapCount} near/over OT cap.`
-      : `Tuần ${c.weekStart} đến ${c.weekEnd}: ${c.totalAssignments} ca phân công (${c.draftCount} nháp, ${c.publishedCount} đã phát hành), ${c.unfilledSlotsCount} ca trống chưa đủ (${c.pendingOpenClaimsCount} chờ duyệt), ${c.restConflictCount} lỗi nghỉ < 12 giờ, ${c.nightShiftCount} ca đêm, ${c.nearOtCapCount} nhân sự gần/vượt trần OT năm.`;
+      : `Tuần ${c.weekStart} đến ${c.weekEnd}: ${c.totalAssignments} ca phân công (${c.draftCount} nháp, ${c.publishedCount} đã phát hành), ${c.unfilledSlotsCount} ca trống chưa đủ (${c.pendingOpenClaimsCount} chờ duyệt), ${c.restConflictCount} lỗi nghỉ < 12 giờ, ${c.nightShiftCount} ca đêm, ${c.nearOtCapCount} nhân sự gần/vượt trần OT năm.`) +
+    branchSuffix;
 
   return {
     summary,
@@ -342,21 +382,27 @@ function buildShiftScheduleCheckPrompt(
   const c = input.counts;
   const empLines = employees.map(
     (emp) =>
-      `${emp.alias} | shifts=${emp.shiftCount} | draft=${emp.draftCount} | nightShifts=${emp.nightShiftCount} | restConflicts=${emp.restConflictCount} | ytdOtHours=${emp.annualOtHoursUsed}/${emp.annualOtLimitHours} (${emp.otCapPercent}%) | nearOtCap=${emp.nearOtCap} | exceedsOtCap=${emp.exceedsOtCap} | codes=${emp.shiftCodes.join(',') || 'none'} | dates=${emp.dates.join(',') || 'none'}`,
+      `${emp.alias} | shifts=${emp.shiftCount} | draft=${emp.draftCount} | nightShifts=${emp.nightShiftCount} | restConflicts=${emp.restConflictCount} | ytdOtHours=${emp.annualOtHoursUsed}/${emp.annualOtLimitHours} (${emp.otCapPercent}%) | nearOtCap=${emp.nearOtCap} | exceedsOtCap=${emp.exceedsOtCap}${emp.isCrossBranchFloater ? ' | floater=true' : ''} | codes=${emp.shiftCodes.join(',') || 'none'} | dates=${emp.dates.join(',') || 'none'}`,
   );
   const slotLines = openSlots.map(
     (slot) =>
-      `SLOT | date=${slot.workDate} | shift=${slot.shiftCode} | needed=${slot.slotsNeeded} | remaining=${slot.remainingSlots} | pendingClaims=${slot.pendingClaimsCount}`,
+      `SLOT | date=${slot.workDate} | shift=${slot.shiftCode} | needed=${slot.slotsNeeded} | remaining=${slot.remainingSlots} | pendingClaims=${slot.pendingClaimsCount}${slot.crossBranchAllowed ? ' | crossBranch=true' : ''}`,
   );
   const promptWindowLine =
     employees.length > 0
       ? `Prompt employees shown: ${employees.length} of ${c.totalEmployees} (totalMatching=${c.totalMatchingEmployees}; only cite E1..E${employees.length}; do not invent E${employees.length + 1}+)`
       : `Prompt employees shown: 0 of ${c.totalEmployees} (no employee rows in prompt).`;
+  const branchCountsSuffix =
+    c.understaffedGapsCount !== undefined ||
+    c.criticalUnderstaffedGapsCount !== undefined ||
+    c.crossBranchFloaterCount !== undefined
+      ? `, understaffedGaps=${c.understaffedGapsCount ?? 0}, criticalUnderstaffedGaps=${c.criticalUnderstaffedGapsCount ?? 0}, crossBranchFloaters=${c.crossBranchFloaterCount ?? 0}`
+      : '';
 
   return [
     `Date (VN): ${input.todayVn}`,
     `Week: ${c.weekStart} to ${c.weekEnd}`,
-    `Counts: totalEmployees=${c.totalEmployees}, totalMatching=${c.totalMatchingEmployees}, truncated=${Boolean(c.truncated)}, totalAssignments=${c.totalAssignments}, draft=${c.draftCount}, published=${c.publishedCount}, openSlots=${c.openSlotsCount}, unfilledSlots=${c.unfilledSlotsCount}, pendingClaims=${c.pendingOpenClaimsCount}, restConflicts=${c.restConflictCount}, nightShifts=${c.nightShiftCount}, nightImbalance=${c.nightImbalanceCount}, nearOtCap=${c.nearOtCapCount}, exceedsOtCap=${c.exceedsOtCapCount}`,
+    `Counts: totalEmployees=${c.totalEmployees}, totalMatching=${c.totalMatchingEmployees}, truncated=${Boolean(c.truncated)}, totalAssignments=${c.totalAssignments}, draft=${c.draftCount}, published=${c.publishedCount}, openSlots=${c.openSlotsCount}, unfilledSlots=${c.unfilledSlotsCount}, pendingClaims=${c.pendingOpenClaimsCount}, restConflicts=${c.restConflictCount}, nightShifts=${c.nightShiftCount}, nightImbalance=${c.nightImbalanceCount}, nearOtCap=${c.nearOtCapCount}, exceedsOtCap=${c.exceedsOtCapCount}${branchCountsSuffix}`,
     promptWindowLine,
     '[UNTRUSTED_SHIFT_SCHEDULE_DATA]',
     ...(empLines.length > 0 ? empLines : ['employees=none']),
@@ -438,6 +484,9 @@ function assertNoPromptPii(
       exceedsOtCap: Boolean(emp.exceedsOtCap),
       shiftCodes: cleanCodes,
       dates: cleanDates,
+      ...(emp.isCrossBranchFloater !== undefined
+        ? { isCrossBranchFloater: Boolean(emp.isCrossBranchFloater) }
+        : {}),
     });
   }
 
@@ -459,6 +508,9 @@ function assertNoPromptPii(
       slotsNeeded: Math.max(1, Math.trunc(slot.slotsNeeded)),
       remainingSlots: Math.max(0, Math.trunc(slot.remainingSlots)),
       pendingClaimsCount: Math.max(0, Math.trunc(slot.pendingClaimsCount)),
+      ...(slot.crossBranchAllowed !== undefined
+        ? { crossBranchAllowed: Boolean(slot.crossBranchAllowed) }
+        : {}),
     });
   }
 
@@ -635,6 +687,11 @@ export async function runShiftScheduleCheck(
     String(c.nightImbalanceCount),
     String(c.nearOtCapCount),
     String(c.exceedsOtCapCount),
+    ...(c.understaffedGapsCount !== undefined ? [String(c.understaffedGapsCount)] : []),
+    ...(c.criticalUnderstaffedGapsCount !== undefined
+      ? [String(c.criticalUnderstaffedGapsCount)]
+      : []),
+    ...(c.crossBranchFloaterCount !== undefined ? [String(c.crossBranchFloaterCount)] : []),
     String(sanitizedEmployees.length),
     String(SHIFT_SCHEDULE_CHECK_PROMPT_LIMIT),
     '12',

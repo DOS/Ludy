@@ -3034,6 +3034,7 @@ export function createRpcHandler(
         update: os.hr.workLocations.update.handler(hrCommand('hr.workLocation.update')),
         archive: os.hr.workLocations.archive.handler(hrCommand('hr.workLocation.archive')),
         setManager: os.hr.workLocations.setManager.handler(hrCommand('hr.workLocation.setManager')),
+        summary: os.hr.workLocations.summary.handler(hrQuery('hr.branch.summary.get')),
       },
       employee: {
         contractPdf: os.hr.employee.contractPdf.handler(hrQuery('hr.employee.contract_pdf')),
@@ -3359,6 +3360,7 @@ export function createRpcHandler(
               generateShiftCoverageBrief(shiftCoverageAi, shiftCoveragePorts(orgId, actor), orgId, actor.userId, input),
             ),
           ),
+          branchGaps: os.hr.shifts.coverage.branchGaps.handler(hrQuery('hr.shift.coverage.branchGaps')),
         },
         openSlots: {
           list: os.hr.shifts.openSlots.list.handler(hrQuery('hr.shift.open_slot.list')),
