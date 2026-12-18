@@ -20,6 +20,7 @@ import {
   assertLegalEntityAllowed,
   legalEntityScopeSql,
   resolveEntity,
+  resolveWorkLocation,
   userOf,
   vietnamDay,
 } from './employees.ts';
@@ -33,7 +34,6 @@ import {
   mondayOfLocalWeek,
   nightOverlapMinutes,
 } from './shifts.ts';
-import { resolveWorkLocation } from './work-locations.ts';
 
 const SCHEDULE_FETCH_LIMIT = 200;
 const SHIFT_CODE_ASCII_RE = /^[A-Za-z0-9_-]{1,32}$/;
@@ -99,7 +99,7 @@ export const shiftScheduleAiSource = defineQuery({
     await assertLegalEntityAllowed(ctx, legalEntityId);
     const workLocationId =
       parsed.workLocationId !== undefined
-        ? await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId)
+        ? (await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId)).id
         : null;
 
     const now = new Date();

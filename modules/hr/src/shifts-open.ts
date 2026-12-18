@@ -846,19 +846,17 @@ export const shiftOpenSlotCreate = defineCommand({
       .executeTakeFirstOrThrow();
 
     let queuedBroadcastChatCount = 0;
-    if (parsed.crossBranchAllowed && parsed.broadcastToFloaters) {
-      await ctx.emit('hr.shift.published', {
-        legalEntityId,
-        weekStart: mondayOfLocalWeek(parsed.workDate),
-        departmentId: effectiveDeptId,
+    if (parsed.crossBranchAllowed && parsed.broadcastToFloaters && isAdmin) {
+      // Dedicated PDPL content-free chat broadcast for floaters (zero employee names/salaries).
+      // Intentionally does NOT emit `hr.shift.published`, which targets already-assigned weekly
+      // roster recipients and shares the weekly roster-publish notification dedupe key.
+      // Non-admin branch managers cannot insert into ludy_hr.chat_delivery under RLS, so their
+      // broadcastToFloaters intent is captured in the audit trail without failing the slot write.
+      queuedBroadcastChatCount = await enqueueFloaterBroadcastChat(ctx.trx, ctx.orgId, {
+        slotId: inserted.id,
+        workDate: parsed.workDate,
+        slotsNeeded: parsed.slotsNeeded,
       });
-      if (isAdmin) {
-        queuedBroadcastChatCount = await enqueueFloaterBroadcastChat(ctx.trx, ctx.orgId, {
-          slotId: inserted.id,
-          workDate: parsed.workDate,
-          slotsNeeded: parsed.slotsNeeded,
-        });
-      }
     }
 
     const [deptNames, locLabels] = await Promise.all([
@@ -1261,6 +1259,11 @@ export const shiftOpenClaimApprove = defineCommand({
         'Nhân viên không còn thuộc phòng ban của ca trống này',
       );
     }
+    // Admin callers pre-validate both slot.cross_branch_allowed and employee.allow_cross_branch_shifts
+    // against payroll_employee. Non-admin branch managers cannot SELECT payroll_employee under RLS;
+    // their approval still enforces employee.allow_cross_branch_shifts unconditionally via the
+    // SECURITY DEFINER shift_assignment_insert_guard trigger (translated to HR_SHIFT_CROSS_BRANCH_DISALLOWED below),
+    // while slot.cross_branch_allowed is enforced at self-claim submission under is_self_employee RLS.
     if (isAdmin && slot.work_location_id !== null) {
       const empBranch = await ctx.trx
         .selectFrom('ludy_hr.payroll_employee')

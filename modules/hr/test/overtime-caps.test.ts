@@ -188,20 +188,20 @@ describe('Vietnam Labor Code 2019 Art. 107 OT Cap Engine (#9862)', () => {
     // 08:00 - 17:00 with 60 min break = 8.00h
     expect(
       shiftTemplateNetHours({
-        startMinute: 480,
-        endMinute: 1020,
-        breakMinutes: 60,
-        crossesMidnight: false,
+        start_minute: 480,
+        end_minute: 1020,
+        break_minutes: 60,
+        crosses_midnight: false,
       }).toFixed(2),
     ).toBe('8.00');
 
     // Overnight 22:00 - 06:00 with 30 min break = 7.50h
     expect(
       shiftTemplateNetHours({
-        startMinute: 1320,
-        endMinute: 360,
-        breakMinutes: 30,
-        crossesMidnight: true,
+        start_minute: 1320,
+        end_minute: 360,
+        break_minutes: 30,
+        crosses_midnight: true,
       }).toFixed(2),
     ).toBe('7.50');
   });

@@ -2472,12 +2472,7 @@ async function appendOvertimeCapRiskWatch(
       const shiftHoursByEmpDate = new Map<string, ReturnType<typeof money>>();
       for (const s of shiftRows) {
         const key = `${s.employee_id}|${isoDate(s.work_date)}`;
-        const net = shiftTemplateNetHours({
-          startMinute: s.start_minute,
-          endMinute: s.end_minute,
-          breakMinutes: s.break_minutes,
-          crossesMidnight: s.crosses_midnight,
-        });
+        const net = shiftTemplateNetHours(s);
         const prev = shiftHoursByEmpDate.get(key) ?? money(0);
         shiftHoursByEmpDate.set(key, prev.plus(net));
       }

@@ -31,6 +31,7 @@ import {
 } from './overtime-caps.ts';
 import {
   computeShiftAdherence,
+  computeShiftWindowMs,
   forbiddenRosterError,
   isoDateOnly,
   resolveManagerScope,
@@ -40,6 +41,9 @@ import {
 const MAX_BRANCH_SUMMARY_SPAN_DAYS = 93;
 const STANDARD_MONTHLY_WORKDAYS = money(26);
 const DEFAULT_SCHEDULED_HOURS_PER_DAY = money(8);
+// Vietnam Labor Code 2019 Art. 98(2)-(3) commentary premiums (matching packages/l10n-vn/src/payroll/calculator.ts)
+const NIGHT_WORK_PREMIUM = money('0.3');
+const NIGHT_OT_EXTRA_FACTOR = money('0.2');
 const ZERO = money(0);
 
 function lastDayOfMonth(month: string): string {
@@ -56,10 +60,49 @@ function fmtVnd(value: DecimalValue): string {
   return (value.lt(ZERO) ? ZERO : value).toDecimalPlaces(0).toFixed(0);
 }
 
-function calcCoveragePercent(scheduled: number, targetTotal: number): number {
+function calcCoveragePercent(fulfilled: number, targetTotal: number, scheduled: number): number {
   if (targetTotal <= 0) return scheduled > 0 ? 100 : 0;
-  const pct = Number(money(scheduled).mul(100).div(targetTotal).toDecimalPlaces(1).toFixed(1));
+  const pct = Number(money(fulfilled).mul(100).div(targetTotal).toDecimalPlaces(1).toFixed(1));
   return Math.min(100, Math.max(0, pct));
+}
+
+function resolveEffectiveHourlyRate(
+  terms: ReadonlyArray<{ effectiveFrom: string; rate: DecimalValue }> | undefined,
+  workDate: string,
+): DecimalValue | null {
+  if (!terms || terms.length === 0) return null;
+  for (const term of terms) {
+    if (term.effectiveFrom <= workDate) return term.rate;
+  }
+  return null;
+}
+
+function pickMatchingAssignment<T extends { work_location_id: string | null; shift_template_id: string }>(
+  list: readonly T[] | undefined,
+  preferredLocId: string | null,
+  workDate: string,
+  checkedInAt: Date | null,
+  tplById: Map<string, { start_minute: number; end_minute: number; crosses_midnight: boolean }>,
+): T | undefined {
+  if (!list || list.length === 0) return undefined;
+  if (list.length === 1) return list[0];
+  const locMatched = preferredLocId ? list.filter((a) => a.work_location_id === preferredLocId) : list;
+  const pool = locMatched.length > 0 ? locMatched : list;
+  if (pool.length === 1 || !checkedInAt) return pool[0];
+  const checkInMs = checkedInAt.getTime();
+  let best = pool[0]!;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const a of pool) {
+    const tpl = tplById.get(a.shift_template_id);
+    if (!tpl) continue;
+    const { startMs } = computeShiftWindowMs(workDate, tpl);
+    const diff = Math.abs(checkInMs - startMs);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = a;
+    }
+  }
+  return best;
 }
 
 function overtimeCommentaryTags(): HrBranchSummaryOvertimeRuleTag[] {
@@ -263,9 +306,21 @@ export const hrBranchSummaryGet = defineQuery({
     ]);
 
     const tplById = new Map(templates.map((t) => [t.id, t]));
-    const assignByEmpDate = new Map<string, (typeof assignments)[number]>();
+    const assignByEmpDate = new Map<string, Array<(typeof assignments)[number]>>();
+    const assignByDateLocTpl = new Map<string, Array<(typeof assignments)[number]>>();
     for (const a of assignments) {
-      assignByEmpDate.set(`${a.employee_id}:${isoDateOnly(a.work_date)}`, a);
+      const wd = isoDateOnly(a.work_date);
+      const empKey = `${a.employee_id}:${wd}`;
+      const empList = assignByEmpDate.get(empKey);
+      if (empList) empList.push(a);
+      else assignByEmpDate.set(empKey, [a]);
+
+      if (a.work_location_id) {
+        const slotKey = `${wd}|${a.work_location_id}|${a.shift_template_id}`;
+        const slotList = assignByDateLocTpl.get(slotKey);
+        if (slotList) slotList.push(a);
+        else assignByDateLocTpl.set(slotKey, [a]);
+      }
     }
 
     const allEmployeeIds = [
@@ -281,7 +336,7 @@ export const hrBranchSummaryGet = defineQuery({
     // Admin-only queries: home_location_id for floater lending/borrowing + payroll_employment for VND labor cost.
     // Non-admin callers NEVER touch payroll_employee or payroll_employment!
     const empHomeLocById = new Map<string, string | null>();
-    const hourlyRateByEmp = new Map<string, DecimalValue>();
+    const hourlyRatesByEmp = new Map<string, Array<{ effectiveFrom: string; rate: DecimalValue }>>();
     if (isAdmin && allEmployeeIds.length > 0) {
       const [empRows, termRows] = await Promise.all([
         ctx.trx
@@ -307,10 +362,17 @@ export const hrBranchSummaryGet = defineQuery({
         empHomeLocById.set(e.id, e.home_location_id);
       }
       for (const term of termRows) {
-        if (hourlyRateByEmp.has(term.employee_id)) continue;
         const derived = deriveHourlyRateVnd(term);
-        if (derived !== null) {
-          hourlyRateByEmp.set(term.employee_id, derived);
+        if (derived === null) continue;
+        const effectiveFrom = isoDateOnly(term.effective_from);
+        const list = hourlyRatesByEmp.get(term.employee_id);
+        if (list) {
+          // Keep the newest row per effective_from (already ordered by created_at desc)
+          if (list[list.length - 1]?.effectiveFrom !== effectiveFrom) {
+            list.push({ effectiveFrom, rate: derived });
+          }
+        } else {
+          hourlyRatesByEmp.set(term.employee_id, [{ effectiveFrom, rate: derived }]);
         }
       }
     }
@@ -318,6 +380,7 @@ export const hrBranchSummaryGet = defineQuery({
     interface BranchAcc {
       scheduledShifts: number;
       targetHeadcountTotal: number;
+      fulfilledHeadcountTotal: number;
       understaffedCount: number;
       criticalUnderstaffedCount: number;
       workedHours: DecimalValue;
@@ -331,7 +394,13 @@ export const hrBranchSummaryGet = defineQuery({
       branchEmpDates: Map<string, Set<string>>;
       actualWorkedByEmpDate: Map<string, DecimalValue>;
       scheduledHoursByEmpDate: Map<string, DecimalValue>;
-      approvedOtRows: Array<{ employeeId: string; hours: DecimalValue; dayType: HrOvertimeDayType }>;
+      approvedOtRows: Array<{
+        employeeId: string;
+        workDate: string;
+        hours: DecimalValue;
+        dayType: HrOvertimeDayType;
+        isNight: boolean;
+      }>;
     }
 
     const accByBranch = new Map<string, BranchAcc>();
@@ -339,6 +408,7 @@ export const hrBranchSummaryGet = defineQuery({
       accByBranch.set(b.id, {
         scheduledShifts: 0,
         targetHeadcountTotal: 0,
+        fulfilledHeadcountTotal: 0,
         understaffedCount: 0,
         criticalUnderstaffedCount: 0,
         workedHours: ZERO,
@@ -441,14 +511,13 @@ export const hrBranchSummaryGet = defineQuery({
         const acc = accByBranch.get(grp.workLocationId)!;
         acc.targetHeadcountTotal += target.target_headcount;
 
+        const slotAssigns = assignByDateLocTpl.get(`${d}|${grp.workLocationId}|${grp.shiftTemplateId}`) ?? [];
         let assignedCount = 0;
-        for (const a of assignments) {
-          if (isoDateOnly(a.work_date) !== d) continue;
-          if (a.work_location_id !== grp.workLocationId) continue;
-          if (a.shift_template_id !== grp.shiftTemplateId) continue;
+        for (const a of slotAssigns) {
           if (grp.departmentId !== null && a.department_id !== grp.departmentId) continue;
           assignedCount += 1;
         }
+        acc.fulfilledHeadcountTotal += Math.min(assignedCount, target.target_headcount);
         if (assignedCount < target.target_headcount) {
           acc.understaffedCount += 1;
           if (assignedCount < target.min_headcount) {
@@ -461,7 +530,9 @@ export const hrBranchSummaryGet = defineQuery({
     // 3. Attendance logs (worked hours, adherence, missing checkout, out-of-zone)
     for (const log of attendanceLogs) {
       const wd = isoDateOnly(log.work_date);
-      const assign = assignByEmpDate.get(`${log.employee_id}:${wd}`);
+      const checkedInAt = log.checked_in_at ? new Date(log.checked_in_at) : null;
+      const dayAssigns = assignByEmpDate.get(`${log.employee_id}:${wd}`);
+      const assign = pickMatchingAssignment(dayAssigns, log.work_location_id, wd, checkedInAt, tplById);
       const resolvedLocId =
         log.work_location_id ??
         assign?.work_location_id ??
@@ -494,7 +565,7 @@ export const hrBranchSummaryGet = defineQuery({
         if (tpl) {
           const adherence = computeShiftAdherence({
             workDate: wd,
-            checkedInAt: log.checked_in_at ? new Date(log.checked_in_at) : null,
+            checkedInAt,
             checkedOutAt: log.checked_out_at ? new Date(log.checked_out_at) : null,
             status: log.status as HrAttendanceStatus,
             shift: toShiftTemplateWindow(tpl),
@@ -508,9 +579,11 @@ export const hrBranchSummaryGet = defineQuery({
     // 4. Approved overtime hours attributed to branches
     for (const ot of otRowsInRange) {
       const wd = isoDateOnly(ot.work_date);
-      const assign = assignByEmpDate.get(`${ot.employee_id}:${wd}`);
+      const dayAssigns = assignByEmpDate.get(`${ot.employee_id}:${wd}`) ?? [];
+      const matchedAssign =
+        dayAssigns.find((a) => a.work_location_id !== null && branchIdSet.has(a.work_location_id)) ?? dayAssigns[0];
       const resolvedLocId =
-        assign?.work_location_id ?? (isAdmin ? (empHomeLocById.get(ot.employee_id) ?? null) : null);
+        matchedAssign?.work_location_id ?? (isAdmin ? (empHomeLocById.get(ot.employee_id) ?? null) : null);
       if (!resolvedLocId || !branchIdSet.has(resolvedLocId)) continue;
 
       const acc = accByBranch.get(resolvedLocId)!;
@@ -521,8 +594,10 @@ export const hrBranchSummaryGet = defineQuery({
         acc.overtimeHours = acc.overtimeHours.plus(hrs);
         acc.approvedOtRows.push({
           employeeId: ot.employee_id,
+          workDate: wd,
           hours: hrs,
           dayType: ot.day_type as HrOvertimeDayType,
+          isNight: Boolean(ot.is_night),
         });
       }
     }
@@ -530,6 +605,7 @@ export const hrBranchSummaryGet = defineQuery({
     const ruleTags = overtimeCommentaryTags();
     let totalScheduledShifts = 0;
     let totalTargetHeadcount = 0;
+    let totalFulfilledHeadcount = 0;
     let totalUnderstaffed = 0;
     let totalCriticalUnderstaffed = 0;
     let totalWorkedHours = ZERO;
@@ -555,10 +631,14 @@ export const hrBranchSummaryGet = defineQuery({
       const alertEmps = new Set<string>();
       for (const [empId, empDates] of acc.branchEmpDates.entries()) {
         for (const wd of empDates) {
-          const assign = assignByEmpDate.get(`${empId}:${wd}`);
-          const tpl = assign ? tplById.get(assign.shift_template_id) : undefined;
+          const dayAssigns = assignByEmpDate.get(`${empId}:${wd}`) ?? [];
+          let dayNormalHours = ZERO;
+          for (const a of dayAssigns) {
+            const tpl = tplById.get(a.shift_template_id);
+            if (tpl) dayNormalHours = dayNormalHours.plus(shiftTemplateNetHours(tpl));
+          }
           const capEval = evaluateLaborCodeArt107Caps({
-            normalShiftHoursToday: tpl ? shiftTemplateNetHours(tpl) : ZERO,
+            normalShiftHoursToday: dayNormalHours,
             existingDailyOtHours: otAcc.dayHours.get(`${empId}:${wd}`) ?? ZERO,
             existingMonthlyOtHours: otAcc.monthHours.get(`${empId}:${wd.slice(0, 7)}`) ?? ZERO,
             existingAnnualOtHours: otAcc.yearHours.get(`${empId}:${wd.slice(0, 4)}`) ?? ZERO,
@@ -574,6 +654,7 @@ export const hrBranchSummaryGet = defineQuery({
 
       totalScheduledShifts += acc.scheduledShifts;
       totalTargetHeadcount += acc.targetHeadcountTotal;
+      totalFulfilledHeadcount += acc.fulfilledHeadcountTotal;
       totalUnderstaffed += acc.understaffedCount;
       totalCriticalUnderstaffed += acc.criticalUnderstaffedCount;
       totalWorkedHours = totalWorkedHours.plus(acc.workedHours);
@@ -592,7 +673,11 @@ export const hrBranchSummaryGet = defineQuery({
         managerUserId: b.manager_user_id,
         scheduledShifts: acc.scheduledShifts,
         targetHeadcountTotal: acc.targetHeadcountTotal,
-        coveragePercent: calcCoveragePercent(acc.scheduledShifts, acc.targetHeadcountTotal),
+        coveragePercent: calcCoveragePercent(
+          acc.fulfilledHeadcountTotal,
+          acc.targetHeadcountTotal,
+          acc.scheduledShifts,
+        ),
         understaffedCount: acc.understaffedCount,
         criticalUnderstaffedCount: acc.criticalUnderstaffedCount,
         workedHours: fmtHours(acc.workedHours),
@@ -617,15 +702,12 @@ export const hrBranchSummaryGet = defineQuery({
       const missingWage = new Set<string>();
 
       for (const [empId, empDates] of acc.branchEmpDates.entries()) {
-        const rate = hourlyRateByEmp.get(empId);
-        if (!rate) {
-          missingWage.add(empId);
-          totalMissingWageEmps.add(empId);
-          continue;
-        }
-        withWage.add(empId);
-        totalWithWageEmps.add(empId);
+        const terms = hourlyRatesByEmp.get(empId);
+        let empHasAnyRate = false;
         for (const wd of empDates) {
+          const rate = resolveEffectiveHourlyRate(terms, wd);
+          if (!rate) continue;
+          empHasAnyRate = true;
           const empDateKey = `${empId}:${wd}`;
           const actual = acc.actualWorkedByEmpDate.get(empDateKey);
           const normalHours =
@@ -634,10 +716,17 @@ export const hrBranchSummaryGet = defineQuery({
             branchNormalCost = branchNormalCost.plus(normalHours.mul(rate));
           }
         }
+        if (empHasAnyRate) {
+          withWage.add(empId);
+          totalWithWageEmps.add(empId);
+        } else {
+          missingWage.add(empId);
+          totalMissingWageEmps.add(empId);
+        }
       }
 
       for (const ot of acc.approvedOtRows) {
-        const rate = hourlyRateByEmp.get(ot.employeeId);
+        const rate = resolveEffectiveHourlyRate(hourlyRatesByEmp.get(ot.employeeId), ot.workDate);
         if (!rate) {
           missingWage.add(ot.employeeId);
           totalMissingWageEmps.add(ot.employeeId);
@@ -646,7 +735,11 @@ export const hrBranchSummaryGet = defineQuery({
         withWage.add(ot.employeeId);
         totalWithWageEmps.add(ot.employeeId);
         const rule = HR_OVERTIME_COMMENTARY_RULES[ot.dayType];
-        branchOtCost = branchOtCost.plus(ot.hours.mul(rate).mul(rule.multiplierPercent).div(100));
+        const dayMultiple = money(rule.multiplierPercent).div(100);
+        const effectiveMultiple = ot.isNight
+          ? dayMultiple.plus(NIGHT_WORK_PREMIUM).plus(NIGHT_OT_EXTRA_FACTOR.mul(dayMultiple))
+          : dayMultiple;
+        branchOtCost = branchOtCost.plus(ot.hours.mul(rate).mul(effectiveMultiple));
       }
 
       totalNormalCostVnd = totalNormalCostVnd.plus(branchNormalCost);
@@ -670,7 +763,7 @@ export const hrBranchSummaryGet = defineQuery({
     const totalsBase: HrBranchSummaryTotals = {
       scheduledShifts: totalScheduledShifts,
       targetHeadcountTotal: totalTargetHeadcount,
-      coveragePercent: calcCoveragePercent(totalScheduledShifts, totalTargetHeadcount),
+      coveragePercent: calcCoveragePercent(totalFulfilledHeadcount, totalTargetHeadcount, totalScheduledShifts),
       understaffedCount: totalUnderstaffed,
       criticalUnderstaffedCount: totalCriticalUnderstaffed,
       workedHours: fmtHours(totalWorkedHours),

@@ -27,7 +27,6 @@ import {
   isoDateOnly,
   loadShiftDeptNames,
   loadUnavailableSpans,
-  loadVisibleEmployees,
   mondayOfLocalWeek,
   resolveManagerScope,
   type CoverageAnalysisAssignment,
@@ -212,10 +211,15 @@ export async function loadBranchStaffingGaps(
   }
 
   const dates = enumerateDates(dateFrom, dateTo);
-  const assignRowsInRange = assignRows.filter((a) => {
+  const assignByDateTpl = new Map<string, Array<(typeof assignRows)[number]>>();
+  for (const a of assignRows) {
     const d = isoDateOnly(a.work_date);
-    return d >= dateFrom && d <= dateTo;
-  });
+    if (d < dateFrom || d > dateTo) continue;
+    const key = `${d}|${a.shift_template_id}`;
+    const bucket = assignByDateTpl.get(key);
+    if (bucket) bucket.push(a);
+    else assignByDateTpl.set(key, [a]);
+  }
 
   interface RawGap {
     targetId: string;
@@ -241,9 +245,8 @@ export async function loadBranchStaffingGaps(
       if (target.target_headcount <= 0 && target.min_headcount <= 0) continue;
 
       let assignedCount = 0;
-      for (const a of assignRowsInRange) {
-        if (isoDateOnly(a.work_date) !== d) continue;
-        if (a.shift_template_id !== grp.shiftTemplateId) continue;
+      const dayTplAssigns = assignByDateTpl.get(`${d}|${grp.shiftTemplateId}`) ?? [];
+      for (const a of dayTplAssigns) {
         if (grp.workLocationId !== null && a.work_location_id !== grp.workLocationId) continue;
         if (grp.departmentId !== null && a.department_id !== grp.departmentId) continue;
         assignedCount += 1;
@@ -282,37 +285,27 @@ export async function loadBranchStaffingGaps(
     yearHours: new Map(),
   };
 
-  if (includeCandidates) {
-    if (isAdmin) {
-      // NEVER query payroll_employment or payroll_line here (zero salary/wage fields).
-      const empRows = await trx
-        .selectFrom('ludy_hr.payroll_employee')
-        .select(['id', 'display_name', 'department_id', 'home_location_id', 'allow_cross_branch_shifts'])
-        .where('org_id', '=', orgId)
-        .where('legal_entity_id', '=', legalEntityId)
-        .where('status', '=', 'active')
-        .where('erased_at', 'is', null)
-        .execute();
-      candidateProfiles = empRows.map((e) => ({
-        id: e.id,
-        displayName: e.display_name,
-        departmentId: e.department_id,
-        homeLocationId: e.home_location_id,
-        allowCrossBranchShifts: Boolean(e.allow_cross_branch_shifts),
-      }));
-    } else {
-      // Branch managers read via shift_visible_employees (RLS-safe, exposes no wages or non-eligible staff).
-      const visible = await loadVisibleEmployees(trx, orgId, legalEntityId);
-      candidateProfiles = visible
-        .filter((e) => e.status === 'active')
-        .map((e) => ({
-          id: e.id,
-          displayName: e.display_name,
-          departmentId: e.department_id,
-          homeLocationId: null,
-          allowCrossBranchShifts: true,
-        }));
-    }
+  if (includeCandidates && isAdmin) {
+    // NEVER query payroll_employment or payroll_line here (zero salary/wage fields).
+    // Cross-branch candidate eligibility requires payroll_employee.allow_cross_branch_shifts
+    // and cross-branch shift_assignment visibility for Art. 109 rest-gap checks, which are
+    // admin-scoped under S38A-1 RLS; non-admin branch managers receive accurate staffing gaps
+    // with candidates: [] rather than risking recommending non-floater or conflicting staff.
+    const empRows = await trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id', 'display_name', 'department_id', 'home_location_id', 'allow_cross_branch_shifts'])
+      .where('org_id', '=', orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('status', '=', 'active')
+      .where('erased_at', 'is', null)
+      .execute();
+    candidateProfiles = empRows.map((e) => ({
+      id: e.id,
+      displayName: e.display_name,
+      departmentId: e.department_id,
+      homeLocationId: e.home_location_id,
+      allowCrossBranchShifts: Boolean(e.allow_cross_branch_shifts),
+    }));
 
     const years = [...new Set(rawGaps.map((g) => g.workDate.slice(0, 4)))];
     const [unav, ot] = await Promise.all([
