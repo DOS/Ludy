@@ -2,6 +2,7 @@
 // HR Stage 18 S18-1 (#7864): Smart Shifts weekly copy & publish roster workflow,
 // draft/published visibility statuses, and Stage 18 open-shift status enums.
 import { z } from 'zod';
+import { zHrOtCapWarning } from './hr-overtime.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_SHIFT_PUBLISH_STATUSES = ['draft', 'published'] as const;
@@ -21,6 +22,7 @@ export const HR_SHIFT_OPEN_INELIGIBLE_REASONS = [
   'short_rest',
   'already_claimed',
   'slot_unavailable',
+  'cross_branch_disallowed',
 ] as const;
 export type HrShiftOpenIneligibleReason = (typeof HR_SHIFT_OPEN_INELIGIBLE_REASONS)[number];
 
@@ -59,6 +61,7 @@ export const zHrShiftRosterCopyWeekResult = z.object({
   createdCount: z.number().int().min(0),
   skippedCount: z.number().int().min(0),
   skippedReasons: zHrShiftCopySkippedReasons,
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrShiftRosterCopyWeekResult = z.infer<typeof zHrShiftRosterCopyWeekResult>;
 
@@ -92,6 +95,10 @@ export const zHrShiftOpenSlotView = z.object({
   legalEntityId: zId,
   departmentId: zId.nullable(),
   departmentName: z.string().nullable(),
+  workLocationId: zId.nullable().optional(),
+  workLocationCode: z.string().nullable().optional(),
+  workLocationName: z.string().nullable().optional(),
+  crossBranchAllowed: z.boolean().optional(),
   shiftTemplateId: zId,
   shiftCode: z.string(),
   shiftName: z.string(),
@@ -115,6 +122,7 @@ export const zHrShiftOpenSlotList = z.strictObject({
   legalEntityId: zId.optional(),
   weekStart: zLocalDate.optional(),
   departmentId: zId.optional(),
+  workLocationId: zId.optional(),
   status: z.enum(HR_SHIFT_OPEN_SLOT_STATUSES).optional(),
 });
 export type HrShiftOpenSlotList = z.input<typeof zHrShiftOpenSlotList>;
@@ -130,6 +138,9 @@ export const zHrShiftOpenSlotCreate = z.strictObject({
   shiftTemplateId: zId,
   workDate: zLocalDate,
   departmentId: zId.nullable().optional(),
+  workLocationId: zId.nullable().optional(),
+  crossBranchAllowed: z.boolean().default(false),
+  broadcastToFloaters: z.boolean().default(true),
   slotsNeeded: z.number().int().min(1).max(50).default(1),
   note: z.string().trim().max(HR_SHIFT_OPEN_NOTE_MAX).nullable().optional(),
 });
@@ -147,6 +158,10 @@ export const zHrShiftOpenClaimView = z.object({
   workDate: zLocalDate,
   departmentId: zId.nullable(),
   departmentName: z.string().nullable(),
+  workLocationId: zId.nullable().optional(),
+  workLocationCode: z.string().nullable().optional(),
+  workLocationName: z.string().nullable().optional(),
+  crossBranchAllowed: z.boolean().optional(),
   shiftTemplateId: zId,
   shiftCode: z.string(),
   shiftName: z.string(),
@@ -176,6 +191,7 @@ export const zHrShiftOpenClaimList = z.strictObject({
   openSlotId: zId.optional(),
   weekStart: zLocalDate.optional(),
   departmentId: zId.optional(),
+  workLocationId: zId.optional(),
   status: z.enum(HR_SHIFT_OPEN_CLAIM_STATUSES).optional(),
 });
 export type HrShiftOpenClaimList = z.input<typeof zHrShiftOpenClaimList>;
@@ -200,6 +216,7 @@ export const zHrShiftOpenClaimDecisionResult = z.object({
   autoRejectedCount: z.number().int().min(0),
   queuedChatCount: z.number().int().min(0),
   deduplicatedChatCount: z.number().int().min(0),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrShiftOpenClaimDecisionResult = z.infer<typeof zHrShiftOpenClaimDecisionResult>;
 
@@ -208,6 +225,11 @@ export const zHrSelfShiftOpenSlotView = z.object({
   legalEntityId: zId,
   departmentId: zId.nullable(),
   departmentName: z.string().nullable(),
+  workLocationId: zId.nullable().optional(),
+  workLocationCode: z.string().nullable().optional(),
+  workLocationName: z.string().nullable().optional(),
+  crossBranchAllowed: z.boolean().optional(),
+  isCrossBranch: z.boolean().optional(),
   shiftTemplateId: zId,
   shiftCode: z.string(),
   shiftName: z.string(),
@@ -225,11 +247,13 @@ export const zHrSelfShiftOpenSlotView = z.object({
   claimNote: z.string().nullable(),
   eligible: z.boolean(),
   ineligibleReason: z.enum(HR_SHIFT_OPEN_INELIGIBLE_REASONS).nullable(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrSelfShiftOpenSlotView = z.infer<typeof zHrSelfShiftOpenSlotView>;
 
 export const zHrSelfShiftOpenSlotList = z.strictObject({
   weekStart: zLocalDate.optional(),
+  workLocationId: zId.optional(),
 });
 export type HrSelfShiftOpenSlotList = z.input<typeof zHrSelfShiftOpenSlotList>;
 
@@ -266,6 +290,7 @@ export const zHrSelfShiftOpenClaimResult = z.object({
   reviewNote: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrSelfShiftOpenClaimResult = z.infer<typeof zHrSelfShiftOpenClaimResult>;
 
@@ -280,6 +305,7 @@ export const zHrShiftScheduleAiAsk = z.strictObject({
   legalEntityId: zId.optional(),
   weekStart: zLocalDate.optional(),
   departmentId: zId.optional(),
+  workLocationId: zId.optional(),
   language: z.enum(['vi', 'en']).default('vi'),
   withAi: z.boolean().default(true),
 });
@@ -302,6 +328,9 @@ export const zHrShiftScheduleAiCounts = z.strictObject({
   nightImbalanceCount: z.number().int().min(0),
   nearOtCapCount: z.number().int().min(0),
   exceedsOtCapCount: z.number().int().min(0),
+  understaffedGapsCount: z.number().int().min(0).optional(),
+  criticalUnderstaffedGapsCount: z.number().int().min(0).optional(),
+  crossBranchFloaterCount: z.number().int().min(0).optional(),
 });
 export type HrShiftScheduleAiCounts = z.infer<typeof zHrShiftScheduleAiCounts>;
 
@@ -321,6 +350,7 @@ export const zHrShiftScheduleAiEmployeeItem = z.strictObject({
   exceedsOtCap: z.boolean(),
   shiftCodes: z.array(z.string()),
   dates: z.array(zLocalDate),
+  isCrossBranchFloater: z.boolean().optional(),
 });
 export type HrShiftScheduleAiEmployeeItem = z.infer<typeof zHrShiftScheduleAiEmployeeItem>;
 
@@ -330,6 +360,7 @@ export const zHrShiftScheduleAiOpenSlotItem = z.strictObject({
   slotsNeeded: z.number().int().min(1),
   remainingSlots: z.number().int().min(0),
   pendingClaimsCount: z.number().int().min(0),
+  crossBranchAllowed: z.boolean().optional(),
 });
 export type HrShiftScheduleAiOpenSlotItem = z.infer<typeof zHrShiftScheduleAiOpenSlotItem>;
 

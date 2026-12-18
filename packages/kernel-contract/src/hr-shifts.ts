@@ -2,6 +2,7 @@
 // HR Stage 7A (#5216): SME shift templates, weekly roster assignments, 1-step shift swaps,
 // deterministic coverage conflict detection, and Ly shift coverage suggestion contracts.
 import { z } from 'zod';
+import { zHrOtCapWarning } from './hr-overtime.ts';
 import { HR_SHIFT_PUBLISH_STATUSES } from './hr-stage18.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
@@ -233,6 +234,7 @@ export const zHrShiftAssignmentView = z.object({
   publishStatus: z.enum(HR_SHIFT_PUBLISH_STATUSES),
   publishedAt: z.string().nullable(),
   updatedAt: z.string(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrShiftAssignmentView = z.infer<typeof zHrShiftAssignmentView>;
 
@@ -297,6 +299,7 @@ export const zHrShiftSwapView = z.object({
   decisionNote: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  otCapWarnings: z.array(zHrOtCapWarning).optional(),
 });
 export type HrShiftSwapView = z.infer<typeof zHrShiftSwapView>;
 

@@ -45,6 +45,7 @@ export const HR_SHIFT_OPEN_INELIGIBLE_REASONS: readonly HrShiftOpenIneligibleRea
   'short_rest',
   'already_claimed',
   'slot_unavailable',
+  'cross_branch_disallowed',
 ];
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -244,6 +245,8 @@ export function openSlotIneligibleMessageKey(reason: HrShiftOpenIneligibleReason
       return 'hr.shifts.open.ineligible.already_claimed';
     case 'slot_unavailable':
       return 'hr.shifts.open.ineligible.slot_unavailable';
+    case 'cross_branch_disallowed':
+      return 'hr.shifts.open.ineligible.cross_branch_disallowed';
   }
 }
 

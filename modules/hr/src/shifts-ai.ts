@@ -23,6 +23,7 @@ import {
   userOf,
   vietnamDay,
 } from './employees.ts';
+import { loadBranchStaffingGaps } from './branch-gaps.ts';
 import { evaluateAnnualOvertimeCap, readOvertimeSettings } from './overtime.ts';
 import {
   SHORT_REST_MIN_MS,
@@ -32,6 +33,7 @@ import {
   mondayOfLocalWeek,
   nightOverlapMinutes,
 } from './shifts.ts';
+import { resolveWorkLocation } from './work-locations.ts';
 
 const SCHEDULE_FETCH_LIMIT = 200;
 const SHIFT_CODE_ASCII_RE = /^[A-Za-z0-9_-]{1,32}$/;
@@ -95,6 +97,10 @@ export const shiftScheduleAiSource = defineQuery({
     }
     const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
     await assertLegalEntityAllowed(ctx, legalEntityId);
+    const workLocationId =
+      parsed.workLocationId !== undefined
+        ? await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId)
+        : null;
 
     const now = new Date();
     const todayVn = vietnamDay(now);
@@ -120,7 +126,14 @@ export const shiftScheduleAiSource = defineQuery({
 
     let empQ = ctx.trx
       .selectFrom('ludy_hr.payroll_employee as e')
-      .select(['e.id', 'e.display_name', 'e.department_id', 'e.address'])
+      .select([
+        'e.id',
+        'e.display_name',
+        'e.department_id',
+        'e.address',
+        'e.home_location_id',
+        'e.allow_cross_branch_shifts',
+      ])
       .where('e.org_id', '=', ctx.orgId)
       .where('e.legal_entity_id', '=', legalEntityId)
       .where('e.erased_at', 'is', null)
@@ -136,6 +149,7 @@ export const shiftScheduleAiSource = defineQuery({
         'a.id',
         'a.employee_id',
         'a.department_id',
+        'a.work_location_id',
         'a.shift_template_id',
         'a.work_date',
         'a.publish_status',
@@ -149,12 +163,17 @@ export const shiftScheduleAiSource = defineQuery({
     if (parsed.departmentId !== undefined) {
       assignQ = assignQ.where('a.department_id', '=', parsed.departmentId);
     }
+    if (workLocationId !== null) {
+      assignQ = assignQ.where('a.work_location_id', '=', workLocationId);
+    }
 
     let openSlotQ = ctx.trx
       .selectFrom('ludy_hr.shift_open_slot as s')
       .select([
         's.id',
         's.department_id',
+        's.work_location_id',
+        's.cross_branch_allowed',
         's.shift_template_id',
         's.work_date',
         's.slots_needed',
@@ -168,6 +187,9 @@ export const shiftScheduleAiSource = defineQuery({
       .where(legalEntityScopeSql('s.legal_entity_id'));
     if (parsed.departmentId !== undefined) {
       openSlotQ = openSlotQ.where('s.department_id', '=', parsed.departmentId);
+    }
+    if (workLocationId !== null) {
+      openSlotQ = openSlotQ.where('s.work_location_id', '=', workLocationId);
     }
 
     const otAggQ = ctx.trx
@@ -190,8 +212,10 @@ export const shiftScheduleAiSource = defineQuery({
       openSlotRows,
       otAggRows,
       deptRows,
+      locationRows,
       entityRows,
       otSettings,
+      branchGapSummary,
       { rows: aiRows },
     ] = await Promise.all([
       empCountQ.executeTakeFirst(),
@@ -214,11 +238,28 @@ export const shiftScheduleAiSource = defineQuery({
         .where('legal_entity_id', '=', legalEntityId)
         .execute(),
       ctx.trx
+        .selectFrom('ludy_hr.work_location')
+        .select(['id', 'name', 'address'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .execute(),
+      ctx.trx
         .selectFrom('ludy_kernel.legal_entity')
         .select(['id', 'name'])
         .where('org_id', '=', ctx.orgId)
         .execute(),
       readOvertimeSettings(ctx.trx, ctx.orgId),
+      loadBranchStaffingGaps(ctx.trx, ctx.orgId, {
+        legalEntityId,
+        isAdmin: true,
+        managedLocationIds: new Set<string>(),
+        managedDeptIds: new Set<string>(),
+        ...(workLocationId !== null ? { workLocationId } : {}),
+        ...(parsed.departmentId !== undefined ? { departmentId: parsed.departmentId } : {}),
+        dateFrom: weekStart,
+        dateTo: weekEnd,
+        includeCandidates: false,
+      }),
       sql<{ ai_stopped: boolean; budget_spent: boolean }>`
         SELECT
           (
@@ -264,6 +305,10 @@ export const shiftScheduleAiSource = defineQuery({
     };
     for (const ent of entityRows) addForbidden(ent.name, 3);
     for (const dept of deptRows) addForbidden(dept.name, 3);
+    for (const loc of locationRows) {
+      addForbidden(loc.name, 3);
+      addForbidden(loc.address, 3);
+    }
     for (const emp of empRows) {
       addForbidden(emp.display_name, 2);
       addForbidden(emp.address, 3);
@@ -284,6 +329,7 @@ export const shiftScheduleAiSource = defineQuery({
       Array<{
         id: string;
         workDate: string;
+        workLocationId: string | null;
         publishStatus: string;
         shiftCode: string;
         startMs: number;
@@ -307,6 +353,7 @@ export const shiftScheduleAiSource = defineQuery({
       list.push({
         id: a.id,
         workDate,
+        workLocationId: a.work_location_id ?? null,
         publishStatus: a.publish_status,
         shiftCode: sanitizeShiftCode(tpl.code),
         startMs,
@@ -323,6 +370,7 @@ export const shiftScheduleAiSource = defineQuery({
     let nightShiftCount = 0;
     let nearOtCapCount = 0;
     let exceedsOtCapCount = 0;
+    let crossBranchFloaterCount = 0;
 
     const rawEmpEntries: Array<{
       priority: number;
@@ -352,6 +400,13 @@ export const shiftScheduleAiSource = defineQuery({
 
       const empDrafts = weekAssigns.filter((a) => a.publishStatus === 'draft').length;
       const empNights = weekAssigns.filter((a) => a.isNight).length;
+      const isCrossBranchFloater = weekAssigns.some(
+        (a) =>
+          a.workLocationId !== null &&
+          emp.home_location_id !== null &&
+          a.workLocationId !== emp.home_location_id,
+      );
+      if (isCrossBranchFloater) crossBranchFloaterCount += 1;
 
       totalAssignments += weekAssigns.length;
       draftCount += empDrafts;
@@ -394,6 +449,7 @@ export const shiftScheduleAiSource = defineQuery({
           exceedsOtCap: annualEval.exceedsAnnualCap,
           shiftCodes,
           dates,
+          isCrossBranchFloater,
         },
       });
     }
@@ -449,6 +505,7 @@ export const shiftScheduleAiSource = defineQuery({
         slotsNeeded: s.slots_needed,
         remainingSlots: remaining,
         pendingClaimsCount: countsForSlot.pending,
+        crossBranchAllowed: Boolean(s.cross_branch_allowed),
       });
     }
 
@@ -478,6 +535,9 @@ export const shiftScheduleAiSource = defineQuery({
         nightImbalanceCount,
         nearOtCapCount,
         exceedsOtCapCount,
+        understaffedGapsCount: branchGapSummary.totalGaps,
+        criticalUnderstaffedGapsCount: branchGapSummary.criticalCount,
+        crossBranchFloaterCount,
       },
       employees,
       openSlots,

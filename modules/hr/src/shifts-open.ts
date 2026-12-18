@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 import {
   buildHrDeepLinkPath,
   isEffectiveHoliday,
+  isHrChatGroupPayloadSafe,
   tableWrite,
   validateHrChatSummaryMeta,
   vietnamToday,
@@ -17,6 +18,7 @@ import {
   zHrShiftOpenSlotClose,
   zHrShiftOpenSlotCreate,
   zHrShiftOpenSlotList,
+  type HrOtCapWarning,
   type HrSelfShiftOpenClaimCancel,
   type HrSelfShiftOpenClaimResult,
   type HrSelfShiftOpenClaimSubmit,
@@ -38,16 +40,26 @@ import {
   type HrShiftOpenSlotView,
   type OrgHolidayOverrideEntry,
 } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { userOf } from './employees.ts';
+import { resolveWorkLocation, userOf } from './employees.ts';
 import { loadHolidayOverrides } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import {
+  evaluateEmployeeArt107Caps,
+  evaluateLaborCodeArt107Caps,
+  loadActiveOvertimeTotalsByEmployees,
+  loadOrgAnnualOvertimeCap,
+  shiftTemplateNetHours,
+} from './overtime-caps.ts';
+import {
   SHORT_REST_MIN_MS,
   addDaysLocalDate,
+  assertCanManageShiftScope,
   computeShiftWindowMs,
   forbiddenRosterError,
+  isCrossBranchDisallowed,
   isoDateOnly,
   loadUnavailableSpans,
   loadVisibleEmployees,
@@ -61,6 +73,7 @@ import {
   loadManagedDepartmentSet,
   requireStage6bRole,
 } from './stage6b-shared.ts';
+import { loadManagedLocationSet, loadWorkLocationLabels } from './work-locations.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -79,6 +92,8 @@ interface OpenSlotRow {
   id: string;
   legal_entity_id: string;
   department_id: string | null;
+  work_location_id: string | null;
+  cross_branch_allowed: boolean;
   shift_template_id: string;
   work_date: Date | string;
   slots_needed: number;
@@ -212,16 +227,23 @@ function buildOpenSlotView(
   slot: OpenSlotRow,
   tpl: ShiftTemplateRow | undefined,
   deptNames: Map<string, string>,
+  locLabels: Map<string, { code: string; name: string }>,
   approvedCount: number,
   pendingCount: number,
 ): HrShiftOpenSlotView {
   const status = toSlotStatus(slot.status);
   const remainingSlots = status === 'open' ? Math.max(0, slot.slots_needed - approvedCount) : 0;
+  const workLocationId = slot.work_location_id ?? null;
+  const loc = workLocationId ? locLabels.get(workLocationId) : undefined;
   return {
     id: slot.id,
     legalEntityId: slot.legal_entity_id,
     departmentId: slot.department_id,
     departmentName: slot.department_id ? (deptNames.get(slot.department_id) ?? null) : null,
+    workLocationId,
+    workLocationCode: loc?.code ?? null,
+    workLocationName: loc?.name ?? null,
+    crossBranchAllowed: Boolean(slot.cross_branch_allowed),
     shiftTemplateId: slot.shift_template_id,
     shiftCode: tpl?.code ?? '',
     shiftName: tpl?.name ?? '',
@@ -241,7 +263,7 @@ function buildOpenSlotView(
   };
 }
 
-function buildSelfClaimResult(row: OpenClaimRow): HrSelfShiftOpenClaimResult {
+function buildSelfClaimResult(row: OpenClaimRow, otCapWarnings?: HrOtCapWarning[]): HrSelfShiftOpenClaimResult {
   return {
     id: row.id,
     legalEntityId: row.legal_entity_id,
@@ -252,6 +274,7 @@ function buildSelfClaimResult(row: OpenClaimRow): HrSelfShiftOpenClaimResult {
     reviewedBy: row.reviewed_by,
     reviewedAt: isoTsNullable(row.reviewed_at),
     reviewNote: row.review_note,
+    ...(otCapWarnings !== undefined ? { otCapWarnings } : {}),
     createdAt: isoTs(row.created_at),
     updatedAt: isoTs(row.updated_at),
   };
@@ -263,24 +286,6 @@ async function acquireOpenSlotLock(trx: Trx, orgId: string, openSlotId: string):
       pg_catalog.hashtextextended(${`hr.shift.open_slot:${orgId.toLowerCase()}:${openSlotId.toLowerCase()}`}, 0)
     )
   `.execute(trx);
-}
-
-async function assertCanManageOpenSlotDepartment(
-  trx: Trx,
-  orgId: string,
-  isAdmin: boolean,
-  departmentId: string | null,
-): Promise<void> {
-  if (isAdmin) return;
-  if (!departmentId) {
-    throw forbiddenRosterError();
-  }
-  const { rows } = await sql<{ locked: boolean }>`
-    SELECT ludy_hr.lock_active_department_manager(${orgId}::uuid, ${departmentId}::uuid) AS locked
-  `.execute(trx);
-  if (!rows[0]?.locked) {
-    throw forbiddenRosterError();
-  }
 }
 
 async function loadSlotClaimCounts(
@@ -483,6 +488,81 @@ async function enqueueOpenShiftDecisionChat(
   return { queuedChatCount, deduplicatedChatCount };
 }
 
+async function enqueueFloaterBroadcastChat(
+  trx: Trx,
+  orgId: string,
+  args: {
+    slotId: string;
+    workDate: string;
+    slotsNeeded: number;
+  },
+): Promise<number> {
+  const [tenant, standingChannels] = await Promise.all([
+    trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['slug'])
+      .where('org_id', '=', orgId)
+      .executeTakeFirst(),
+    trx
+      .selectFrom('ludy_hr.chat_channel as c')
+      .innerJoin('ludy_kernel.tenant_member as tm', (j) =>
+        j.onRef('tm.org_id', '=', 'c.org_id').onRef('tm.user_id', '=', 'c.saved_by'),
+      )
+      .select(['c.id', 'c.kind'])
+      .where('c.org_id', '=', orgId)
+      .where('c.enabled', '=', true)
+      .where('c.kind', 'in', ['ludy_messenger', 'slack'])
+      .where('tm.role', 'in', ['owner', 'admin'])
+      .orderBy('c.created_at', 'asc')
+      .orderBy('c.id', 'asc')
+      .execute(),
+  ]);
+
+  if (standingChannels.length === 0) return 0;
+
+  const deepLinkPath = buildHrDeepLinkPath(tenant?.slug, '/hr/my');
+  if (!deepLinkPath) return 0;
+
+  // PDPL content-free group broadcast: zero employee names, zero salaries, zero PII.
+  const metaResult = validateHrChatSummaryMeta({
+    event: 'open_shift_floater_broadcast',
+    kind: 'open_shift_floater_broadcast',
+    date: args.workDate,
+    count: Math.min(args.slotsNeeded, 10_000),
+    title: 'Ludy HR: Co ca trong moi mo nhan ho tro lien chi nhanh',
+  });
+  if (!metaResult.ok) return 0;
+  if (
+    !isHrChatGroupPayloadSafe({
+      kind: 'open_shift_floater_broadcast',
+      summaryMeta: metaResult.value,
+      deepLinkPath,
+    })
+  ) {
+    return 0;
+  }
+
+  const serializedMeta = JSON.stringify(metaResult.value);
+  const deliveries = standingChannels.map((ch) => ({
+    org_id: orgId,
+    channel_id: ch.id,
+    recipient_user_id: null as string | null,
+    kind: 'open_shift_floater_broadcast',
+    dedupe_key: `open_shift_floater:${args.slotId}:${ch.id}`,
+    deep_link_path: deepLinkPath,
+    summary_meta: serializedMeta,
+    status: 'queued' as const,
+  }));
+
+  const inserted = await trx
+    .insertInto('ludy_hr.chat_delivery')
+    .values(deliveries)
+    .onConflict((oc) => oc.constraint('chat_delivery_dedupe_uq').doNothing())
+    .returning(['id'])
+    .execute();
+  return inserted.length;
+}
+
 function evaluateSelfSlotEligibility(args: {
   slotStatus: HrShiftOpenSlotStatus;
   remainingSlots: number;
@@ -492,14 +572,32 @@ function evaluateSelfSlotEligibility(args: {
   empAssignments: readonly ShiftWindowAssignment[];
   empUnavailDates: ReadonlyArray<{ source: 'leave' | 'trip'; startOn: string; endOn: string }>;
   holidayOverrides: readonly OrgHolidayOverrideEntry[];
+  isCrossBranch: boolean;
+  crossBranchAllowed: boolean;
+  empAllowCrossBranchShifts: boolean;
 }): { eligible: boolean; ineligibleReason: HrShiftOpenIneligibleReason | null } {
-  const { slotStatus, remainingSlots, workDate, tpl, claim, empAssignments, empUnavailDates, holidayOverrides } = args;
+  const {
+    slotStatus,
+    remainingSlots,
+    workDate,
+    tpl,
+    claim,
+    empAssignments,
+    empUnavailDates,
+    holidayOverrides,
+    isCrossBranch,
+    crossBranchAllowed,
+    empAllowCrossBranchShifts,
+  } = args;
 
   if (claim && (claim.status === 'pending' || claim.status === 'approved')) {
     return { eligible: false, ineligibleReason: 'already_claimed' };
   }
   if (slotStatus !== 'open' || remainingSlots <= 0 || !tpl || tpl.archived_at !== null) {
     return { eligible: false, ineligibleReason: 'slot_unavailable' };
+  }
+  if (isCrossBranch && (!crossBranchAllowed || !empAllowCrossBranchShifts)) {
+    return { eligible: false, ineligibleReason: 'cross_branch_disallowed' };
   }
   if (empAssignments.some((a) => a.workDate === workDate)) {
     return { eligible: false, ineligibleReason: 'already_assigned' };
@@ -531,11 +629,14 @@ export const shiftOpenSlotList = defineQuery({
   sensitive: true,
   handler: async (ctx, input: HrShiftOpenSlotList): Promise<HrShiftOpenSlotListResult> => {
     const parsed = zHrShiftOpenSlotList.parse(input);
-    const { isAdmin, legalEntityId, managedDeptIds } = await resolveManagerScope(
+    const { isAdmin, legalEntityId, managedDeptIds, managedLocationIds } = await resolveManagerScope(
       ctx,
       parsed.legalEntityId,
       parsed.departmentId,
+      { allowLocationManagers: true, requestedWorkLocationId: parsed.workLocationId },
     );
+    const deptList = [...managedDeptIds];
+    const locList = [...managedLocationIds];
 
     let q = ctx.trx
       .selectFrom('ludy_hr.shift_open_slot')
@@ -552,8 +653,20 @@ export const shiftOpenSlotList = defineQuery({
     }
     if (parsed.departmentId) {
       q = q.where('department_id', '=', parsed.departmentId);
-    } else if (!isAdmin) {
-      q = q.where('department_id', 'in', [...managedDeptIds]);
+    }
+    if (parsed.workLocationId) {
+      q = q.where('work_location_id', '=', parsed.workLocationId);
+    }
+    if (!isAdmin && !parsed.departmentId && !parsed.workLocationId) {
+      if (deptList.length > 0 && locList.length > 0) {
+        q = q.where((eb) =>
+          eb.or([eb('department_id', 'in', deptList), eb('work_location_id', 'in', locList)]),
+        );
+      } else if (deptList.length > 0) {
+        q = q.where('department_id', 'in', deptList);
+      } else {
+        q = q.where('work_location_id', 'in', locList);
+      }
     }
 
     const slots = await q.orderBy('work_date', 'asc').orderBy('created_at', 'desc').limit(200).execute();
@@ -561,7 +674,7 @@ export const shiftOpenSlotList = defineQuery({
       return { legalEntityId, slots: [] };
     }
 
-    const [tplMap, deptNames, countsBySlot] = await Promise.all([
+    const [tplMap, deptNames, locLabels, countsBySlot] = await Promise.all([
       loadTemplatesMap(
         ctx.trx,
         ctx.orgId,
@@ -572,6 +685,11 @@ export const shiftOpenSlotList = defineQuery({
         ctx.trx,
         ctx.orgId,
         slots.map((s) => s.department_id),
+      ),
+      loadWorkLocationLabels(
+        ctx.trx,
+        ctx.orgId,
+        slots.map((s) => s.work_location_id),
       ),
       loadSlotClaimCounts(
         ctx.trx,
@@ -585,7 +703,7 @@ export const shiftOpenSlotList = defineQuery({
       legalEntityId,
       slots: slots.map((s) => {
         const c = countsBySlot.get(s.id) ?? { approved: 0, pending: 0 };
-        return buildOpenSlotView(s, tplMap.get(s.shift_template_id), deptNames, c.approved, c.pending);
+        return buildOpenSlotView(s, tplMap.get(s.shift_template_id), deptNames, locLabels, c.approved, c.pending);
       }),
     };
   },
@@ -599,13 +717,15 @@ export const shiftOpenSlotCreate = defineCommand({
   access: STAFF_ROLES,
   target: (input: HrShiftOpenSlotCreate) => ({
     type: 'hr.shift_open_slot',
-    id: input.departmentId ?? input.shiftTemplateId,
+    id: input.workLocationId ?? input.departmentId ?? input.shiftTemplateId,
   }),
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_open_slot', [
       'org_id',
       'legal_entity_id',
       'department_id',
+      'work_location_id',
+      'cross_branch_allowed',
       'shift_template_id',
       'work_date',
       'slots_needed',
@@ -615,14 +735,41 @@ export const shiftOpenSlotCreate = defineCommand({
       'created_at',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'chat_delivery', [
+      'org_id',
+      'channel_id',
+      'recipient_user_id',
+      'kind',
+      'dedupe_key',
+      'deep_link_path',
+      'summary_meta',
+      'status',
+    ]),
   ],
   handler: async (ctx, input: HrShiftOpenSlotCreate): Promise<HrShiftOpenSlotView> => {
     const parsed = zHrShiftOpenSlotCreate.parse(input);
-    const { callerUserId, isAdmin, legalEntityId, managedDeptIds } = await resolveManagerScope(
+    const { callerUserId, isAdmin, legalEntityId, managedDeptIds, managedLocationIds } = await resolveManagerScope(
       ctx,
       parsed.legalEntityId,
       parsed.departmentId ?? undefined,
+      { allowLocationManagers: true, requestedWorkLocationId: parsed.workLocationId ?? undefined },
     );
+
+    let effectiveWorkLocationId: string | null = null;
+    if (parsed.workLocationId) {
+      await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId);
+      effectiveWorkLocationId = parsed.workLocationId;
+    } else if (
+      !isAdmin &&
+      parsed.workLocationId === undefined &&
+      !parsed.departmentId &&
+      managedDeptIds.size === 0 &&
+      managedLocationIds.size === 1
+    ) {
+      const singleLocId = [...managedLocationIds][0]!;
+      await resolveWorkLocation(ctx.trx, ctx.orgId, singleLocId, legalEntityId);
+      effectiveWorkLocationId = singleLocId;
+    }
 
     let effectiveDeptId: string | null = null;
     if (parsed.departmentId) {
@@ -635,26 +782,27 @@ export const shiftOpenSlotCreate = defineCommand({
       if (!dept || dept.legal_entity_id !== legalEntityId || dept.archived_at !== null) {
         throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy phòng ban hợp lệ trong pháp nhân');
       }
-      await assertCanManageOpenSlotDepartment(ctx.trx, ctx.orgId, isAdmin, dept.id);
       effectiveDeptId = dept.id;
-    } else if (!isAdmin) {
-      if (parsed.departmentId === undefined && managedDeptIds.size === 1) {
-        const singleDeptId = [...managedDeptIds][0]!;
-        const dept = await ctx.trx
-          .selectFrom('ludy_hr.department')
-          .select(['id', 'legal_entity_id', 'archived_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', singleDeptId)
-          .executeTakeFirst();
-        if (!dept || dept.legal_entity_id !== legalEntityId || dept.archived_at !== null) {
-          throw forbiddenRosterError();
-        }
-        await assertCanManageOpenSlotDepartment(ctx.trx, ctx.orgId, false, dept.id);
-        effectiveDeptId = dept.id;
-      } else {
+    } else if (
+      !isAdmin &&
+      effectiveWorkLocationId === null &&
+      parsed.departmentId === undefined &&
+      managedDeptIds.size === 1
+    ) {
+      const singleDeptId = [...managedDeptIds][0]!;
+      const dept = await ctx.trx
+        .selectFrom('ludy_hr.department')
+        .select(['id', 'legal_entity_id', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', singleDeptId)
+        .executeTakeFirst();
+      if (!dept || dept.legal_entity_id !== legalEntityId || dept.archived_at !== null) {
         throw forbiddenRosterError();
       }
+      effectiveDeptId = dept.id;
     }
+
+    await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, effectiveDeptId, effectiveWorkLocationId);
 
     const tpl = await ctx.trx
       .selectFrom('ludy_hr.shift_template')
@@ -683,6 +831,8 @@ export const shiftOpenSlotCreate = defineCommand({
         org_id: ctx.orgId,
         legal_entity_id: legalEntityId,
         department_id: effectiveDeptId,
+        work_location_id: effectiveWorkLocationId,
+        cross_branch_allowed: parsed.crossBranchAllowed,
         shift_template_id: tpl.id,
         work_date: parsed.workDate,
         slots_needed: parsed.slotsNeeded,
@@ -695,18 +845,41 @@ export const shiftOpenSlotCreate = defineCommand({
       .returningAll()
       .executeTakeFirstOrThrow();
 
-    const deptNames = await loadDeptNameLookup(ctx.trx, ctx.orgId, [effectiveDeptId]);
+    let queuedBroadcastChatCount = 0;
+    if (parsed.crossBranchAllowed && parsed.broadcastToFloaters) {
+      await ctx.emit('hr.shift.published', {
+        legalEntityId,
+        weekStart: mondayOfLocalWeek(parsed.workDate),
+        departmentId: effectiveDeptId,
+      });
+      if (isAdmin) {
+        queuedBroadcastChatCount = await enqueueFloaterBroadcastChat(ctx.trx, ctx.orgId, {
+          slotId: inserted.id,
+          workDate: parsed.workDate,
+          slotsNeeded: parsed.slotsNeeded,
+        });
+      }
+    }
+
+    const [deptNames, locLabels] = await Promise.all([
+      loadDeptNameLookup(ctx.trx, ctx.orgId, [effectiveDeptId]),
+      loadWorkLocationLabels(ctx.trx, ctx.orgId, [effectiveWorkLocationId]),
+    ]);
 
     ctx.audit({
       slotId: inserted.id,
       legalEntityId,
       departmentId: effectiveDeptId,
+      workLocationId: effectiveWorkLocationId,
+      crossBranchAllowed: parsed.crossBranchAllowed,
+      broadcastToFloaters: parsed.broadcastToFloaters,
+      queuedBroadcastChatCount,
       shiftTemplateId: tpl.id,
       workDate: parsed.workDate,
       slotsNeeded: parsed.slotsNeeded,
     });
 
-    return buildOpenSlotView(inserted, tpl, deptNames, 0, 0);
+    return buildOpenSlotView(inserted, tpl, deptNames, locLabels, 0, 0);
   },
 });
 
@@ -734,8 +907,11 @@ export const shiftOpenSlotClose = defineCommand({
     const parsed = zHrShiftOpenSlotClose.parse(input);
 
     if (!isAdmin) {
-      const managed = await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
-      if (managed.length === 0) {
+      const [managedDepts, managedLocs] = await Promise.all([
+        loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId),
+        loadManagedLocationSet(ctx.trx, ctx.orgId, callerUserId),
+      ]);
+      if (managedDepts.length === 0 && managedLocs.length === 0) {
         throw forbiddenRosterError();
       }
     }
@@ -751,7 +927,7 @@ export const shiftOpenSlotClose = defineCommand({
       .executeTakeFirst();
     if (!slot) throw openSlotNotFound();
 
-    await assertCanManageOpenSlotDepartment(ctx.trx, ctx.orgId, isAdmin, slot.department_id);
+    await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, slot.department_id, slot.work_location_id);
 
     if (slot.status !== 'open') {
       throw new DomainError('HR_SHIFT_OPEN_SLOT_NOT_OPEN', 409, 'Ca trống này không còn ở trạng thái đang mở');
@@ -781,9 +957,10 @@ export const shiftOpenSlotClose = defineCommand({
       .returning(['id'])
       .execute();
 
-    const [tplMap, deptNames, countsBySlot] = await Promise.all([
+    const [tplMap, deptNames, locLabels, countsBySlot] = await Promise.all([
       loadTemplatesMap(ctx.trx, ctx.orgId, slot.legal_entity_id, [slot.shift_template_id]),
       loadDeptNameLookup(ctx.trx, ctx.orgId, [slot.department_id]),
+      loadWorkLocationLabels(ctx.trx, ctx.orgId, [slot.work_location_id]),
       loadSlotClaimCounts(ctx.trx, ctx.orgId, slot.legal_entity_id, [slot.id]),
     ]);
     const counts = countsBySlot.get(slot.id) ?? { approved: 0, pending: 0 };
@@ -795,7 +972,14 @@ export const shiftOpenSlotClose = defineCommand({
       autoRejectedCount: autoRejected.length,
     });
 
-    return buildOpenSlotView(updatedSlot, tplMap.get(slot.shift_template_id), deptNames, counts.approved, counts.pending);
+    return buildOpenSlotView(
+      updatedSlot,
+      tplMap.get(slot.shift_template_id),
+      deptNames,
+      locLabels,
+      counts.approved,
+      counts.pending,
+    );
   },
 });
 
@@ -806,11 +990,14 @@ export const shiftOpenClaimList = defineQuery({
   sensitive: true,
   handler: async (ctx, input: HrShiftOpenClaimList): Promise<HrShiftOpenClaimListResult> => {
     const parsed = zHrShiftOpenClaimList.parse(input);
-    const { isAdmin, legalEntityId, managedDeptIds } = await resolveManagerScope(
+    const { isAdmin, legalEntityId, managedDeptIds, managedLocationIds } = await resolveManagerScope(
       ctx,
       parsed.legalEntityId,
       parsed.departmentId,
+      { allowLocationManagers: true, requestedWorkLocationId: parsed.workLocationId },
     );
+    const deptList = [...managedDeptIds];
+    const locList = [...managedLocationIds];
 
     let q = ctx.trx
       .selectFrom('ludy_hr.shift_open_claim as c')
@@ -834,6 +1021,8 @@ export const shiftOpenClaimList = defineQuery({
         'c.updated_at as updated_at',
         's.work_date as work_date',
         's.department_id as slot_department_id',
+        's.work_location_id as slot_work_location_id',
+        's.cross_branch_allowed as slot_cross_branch_allowed',
         's.shift_template_id as shift_template_id',
         's.status as slot_status',
         's.slots_needed as slots_needed',
@@ -854,8 +1043,20 @@ export const shiftOpenClaimList = defineQuery({
     }
     if (parsed.departmentId) {
       q = q.where('s.department_id', '=', parsed.departmentId);
-    } else if (!isAdmin) {
-      q = q.where('s.department_id', 'in', [...managedDeptIds]);
+    }
+    if (parsed.workLocationId) {
+      q = q.where('s.work_location_id', '=', parsed.workLocationId);
+    }
+    if (!isAdmin && !parsed.departmentId && !parsed.workLocationId) {
+      if (deptList.length > 0 && locList.length > 0) {
+        q = q.where((eb) =>
+          eb.or([eb('s.department_id', 'in', deptList), eb('s.work_location_id', 'in', locList)]),
+        );
+      } else if (deptList.length > 0) {
+        q = q.where('s.department_id', 'in', deptList);
+      } else {
+        q = q.where('s.work_location_id', 'in', locList);
+      }
     }
 
     const rows = await q.orderBy('c.created_at', 'desc').limit(200).execute();
@@ -870,7 +1071,7 @@ export const shiftOpenClaimList = defineQuery({
     const extEnd = addDaysLocalDate(maxDate, 1);
     const claimEmpIds = [...new Set(rows.map((r) => r.employee_id))];
 
-    const [visibleEmps, tplMap, assignWindowsByEmp, unavailRows, holidayOverrides] = await Promise.all([
+    const [visibleEmps, tplMap, assignWindowsByEmp, unavailRows, holidayOverrides, locLabels] = await Promise.all([
       loadVisibleEmployees(ctx.trx, ctx.orgId, legalEntityId),
       loadTemplatesMap(
         ctx.trx,
@@ -881,6 +1082,11 @@ export const shiftOpenClaimList = defineQuery({
       computeEmployeeAssignmentWindows(ctx.trx, ctx.orgId, legalEntityId, claimEmpIds, extStart, extEnd, false),
       loadUnavailableSpans(ctx.trx, ctx.orgId, legalEntityId, minDate, maxDate),
       loadHolidayOverrides(ctx.trx, ctx.orgId, legalEntityId, minDate, maxDate),
+      loadWorkLocationLabels(
+        ctx.trx,
+        ctx.orgId,
+        rows.map((r) => r.slot_work_location_id),
+      ),
     ]);
 
     const empMap = new Map(visibleEmps.map((e) => [e.id, e]));
@@ -906,6 +1112,7 @@ export const shiftOpenClaimList = defineQuery({
         isEffectiveHoliday(workDate, holidayOverrides);
       const empWindows = assignWindowsByEmp.get(r.employee_id) ?? [];
       const hasRestConflict = tpl ? hasShortRestConflict(empWindows, workDate, tpl) : false;
+      const loc = r.slot_work_location_id ? locLabels.get(r.slot_work_location_id) : undefined;
 
       return {
         id: r.id,
@@ -914,6 +1121,10 @@ export const shiftOpenClaimList = defineQuery({
         workDate,
         departmentId: r.slot_department_id,
         departmentName: r.slot_department_id ? (deptNames.get(r.slot_department_id) ?? null) : null,
+        workLocationId: r.slot_work_location_id,
+        workLocationCode: loc?.code ?? null,
+        workLocationName: loc?.name ?? null,
+        crossBranchAllowed: Boolean(r.slot_cross_branch_allowed),
         shiftTemplateId: r.shift_template_id,
         shiftCode: tpl?.code ?? '',
         shiftName: tpl?.name ?? '',
@@ -963,6 +1174,7 @@ export const shiftOpenClaimApprove = defineCommand({
       'legal_entity_id',
       'employee_id',
       'department_id',
+      'work_location_id',
       'shift_template_id',
       'work_date',
       'note',
@@ -1027,7 +1239,7 @@ export const shiftOpenClaimApprove = defineCommand({
       .executeTakeFirst();
     if (!claim) throw openClaimNotFound();
 
-    await assertCanManageOpenSlotDepartment(ctx.trx, ctx.orgId, isAdmin, slot.department_id);
+    await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, slot.department_id, slot.work_location_id);
 
     if (callerUserId === emp.user_id) {
       const soleOwner = await isSoleOwnerOrg(ctx.trx, ctx.orgId, callerUserId, role);
@@ -1048,6 +1260,24 @@ export const shiftOpenClaimApprove = defineCommand({
         409,
         'Nhân viên không còn thuộc phòng ban của ca trống này',
       );
+    }
+    if (isAdmin && slot.work_location_id !== null) {
+      const empBranch = await ctx.trx
+        .selectFrom('ludy_hr.payroll_employee')
+        .select(['home_location_id', 'allow_cross_branch_shifts'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', emp.id)
+        .executeTakeFirst();
+      const isCrossBranch = Boolean(
+        empBranch?.home_location_id && empBranch.home_location_id !== slot.work_location_id,
+      );
+      if (isCrossBranch && (!slot.cross_branch_allowed || !empBranch?.allow_cross_branch_shifts)) {
+        throw new DomainError(
+          'HR_SHIFT_CROSS_BRANCH_DISALLOWED',
+          409,
+          'Nhân viên không được phép nhận ca liên chi nhánh này',
+        );
+      }
     }
 
     const existingApproved = await ctx.trx
@@ -1133,6 +1363,7 @@ export const shiftOpenClaimApprove = defineCommand({
           legal_entity_id: slot.legal_entity_id,
           employee_id: emp.id,
           department_id: slot.department_id ?? emp.department_id,
+          work_location_id: slot.work_location_id ?? null,
           shift_template_id: slot.shift_template_id,
           work_date: workDate,
           note: claim.note ?? slot.note ?? null,
@@ -1150,6 +1381,13 @@ export const shiftOpenClaimApprove = defineCommand({
           'HR_SHIFT_OPEN_CLAIM_INELIGIBLE',
           409,
           'Nhân viên đã có ca làm việc khác trong ngày này',
+        );
+      }
+      if (isCrossBranchDisallowed(error)) {
+        throw new DomainError(
+          'HR_SHIFT_CROSS_BRANCH_DISALLOWED',
+          409,
+          'Nhân viên không được phép nhận ca liên chi nhánh này',
         );
       }
       throw error;
@@ -1215,9 +1453,18 @@ export const shiftOpenClaimApprove = defineCommand({
       deduplicatedChatCount = chatRes.deduplicatedChatCount;
     }
 
-    const countsBySlot = await loadSlotClaimCounts(ctx.trx, ctx.orgId, slot.legal_entity_id, [slot.id]);
+    const [countsBySlot, deptNames, locLabels, capEval] = await Promise.all([
+      loadSlotClaimCounts(ctx.trx, ctx.orgId, slot.legal_entity_id, [slot.id]),
+      loadDeptNameLookup(ctx.trx, ctx.orgId, [slot.department_id, emp.department_id]),
+      loadWorkLocationLabels(ctx.trx, ctx.orgId, [slot.work_location_id]),
+      evaluateEmployeeArt107Caps(ctx.trx, ctx.orgId, {
+        employeeId: emp.id,
+        workDate,
+        overrideNormalShiftHours: shiftTemplateNetHours(tpl),
+      }),
+    ]);
     const counts = countsBySlot.get(slot.id) ?? { approved: nextApprovedCount, pending: 0 };
-    const deptNames = await loadDeptNameLookup(ctx.trx, ctx.orgId, [slot.department_id, emp.department_id]);
+    const slotLoc = slot.work_location_id ? locLabels.get(slot.work_location_id) : undefined;
 
     ctx.audit({
       claimId: claim.id,
@@ -1225,13 +1472,14 @@ export const shiftOpenClaimApprove = defineCommand({
       employeeId: emp.id,
       assignmentId: createdAssignment.id,
       workDate,
+      workLocationId: slot.work_location_id ?? null,
       slotStatus: updatedSlot.status,
       autoRejectedCount,
       notifyChat: parsed.notifyChat,
       queuedChatCount,
     });
 
-    const slotView = buildOpenSlotView(updatedSlot, tpl, deptNames, counts.approved, counts.pending);
+    const slotView = buildOpenSlotView(updatedSlot, tpl, deptNames, locLabels, counts.approved, counts.pending);
     const claimView: HrShiftOpenClaimView = {
       id: updatedClaim.id,
       legalEntityId: updatedClaim.legal_entity_id,
@@ -1239,6 +1487,10 @@ export const shiftOpenClaimApprove = defineCommand({
       workDate,
       departmentId: slot.department_id,
       departmentName: slot.department_id ? (deptNames.get(slot.department_id) ?? null) : null,
+      workLocationId: slot.work_location_id ?? null,
+      workLocationCode: slotLoc?.code ?? null,
+      workLocationName: slotLoc?.name ?? null,
+      crossBranchAllowed: Boolean(slot.cross_branch_allowed),
       shiftTemplateId: slot.shift_template_id,
       shiftCode: tpl.code,
       shiftName: tpl.name,
@@ -1269,6 +1521,7 @@ export const shiftOpenClaimApprove = defineCommand({
       autoRejectedCount,
       queuedChatCount,
       deduplicatedChatCount,
+      otCapWarnings: capEval.warnings,
     };
   },
 });
@@ -1343,7 +1596,7 @@ export const shiftOpenClaimReject = defineCommand({
       .executeTakeFirst();
     if (!claim) throw openClaimNotFound();
 
-    await assertCanManageOpenSlotDepartment(ctx.trx, ctx.orgId, isAdmin, slot.department_id);
+    await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, slot.department_id, slot.work_location_id);
 
     if (callerUserId === emp.user_id) {
       const soleOwner = await isSoleOwnerOrg(ctx.trx, ctx.orgId, callerUserId, role);
@@ -1385,13 +1638,15 @@ export const shiftOpenClaimReject = defineCommand({
       deduplicatedChatCount = chatRes.deduplicatedChatCount;
     }
 
-    const [tplMap, deptNames, countsBySlot] = await Promise.all([
+    const [tplMap, deptNames, locLabels, countsBySlot] = await Promise.all([
       loadTemplatesMap(ctx.trx, ctx.orgId, slot.legal_entity_id, [slot.shift_template_id]),
       loadDeptNameLookup(ctx.trx, ctx.orgId, [slot.department_id, emp.department_id]),
+      loadWorkLocationLabels(ctx.trx, ctx.orgId, [slot.work_location_id]),
       loadSlotClaimCounts(ctx.trx, ctx.orgId, slot.legal_entity_id, [slot.id]),
     ]);
     const tpl = tplMap.get(slot.shift_template_id);
     const counts = countsBySlot.get(slot.id) ?? { approved: 0, pending: 0 };
+    const slotLoc = slot.work_location_id ? locLabels.get(slot.work_location_id) : undefined;
 
     ctx.audit({
       claimId: claim.id,
@@ -1402,7 +1657,7 @@ export const shiftOpenClaimReject = defineCommand({
       queuedChatCount,
     });
 
-    const slotView = buildOpenSlotView(slot, tpl, deptNames, counts.approved, counts.pending);
+    const slotView = buildOpenSlotView(slot, tpl, deptNames, locLabels, counts.approved, counts.pending);
     const claimView: HrShiftOpenClaimView = {
       id: updatedClaim.id,
       legalEntityId: updatedClaim.legal_entity_id,
@@ -1410,6 +1665,10 @@ export const shiftOpenClaimReject = defineCommand({
       workDate,
       departmentId: slot.department_id,
       departmentName: slot.department_id ? (deptNames.get(slot.department_id) ?? null) : null,
+      workLocationId: slot.work_location_id ?? null,
+      workLocationCode: slotLoc?.code ?? null,
+      workLocationName: slotLoc?.name ?? null,
+      crossBranchAllowed: Boolean(slot.cross_branch_allowed),
       shiftTemplateId: slot.shift_template_id,
       shiftCode: tpl?.code ?? '',
       shiftName: tpl?.name ?? '',
@@ -1480,48 +1739,58 @@ export const selfShiftOpenSlotList = defineQuery({
     slotQ = emp.department_id
       ? slotQ.where((eb) => eb.or([eb('department_id', 'is', null), eb('department_id', '=', emp.department_id)]))
       : slotQ.where('department_id', 'is', null);
+    if (parsed.workLocationId) {
+      slotQ = slotQ.where('work_location_id', '=', parsed.workLocationId);
+    }
 
-    const [rawSlots, myClaims, assignWindowsByEmp, leaveRows, tripRows, holidayOverrides] = await Promise.all([
-      slotQ.orderBy('work_date', 'asc').orderBy('created_at', 'desc').limit(200).execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.shift_open_claim as c')
-        .innerJoin('ludy_hr.shift_open_slot as s', (join) =>
-          join
-            .onRef('s.org_id', '=', 'c.org_id')
-            .onRef('s.legal_entity_id', '=', 'c.legal_entity_id')
-            .onRef('s.id', '=', 'c.open_slot_id'),
-        )
-        .selectAll('c')
-        .where('c.org_id', '=', ctx.orgId)
-        .where('c.legal_entity_id', '=', emp.legal_entity_id)
-        .where('c.employee_id', '=', emp.id)
-        .where('s.work_date', '>=', weekStart)
-        .where('s.work_date', '<=', weekEnd)
-        .orderBy('c.created_at', 'desc')
-        .execute(),
-      computeEmployeeAssignmentWindows(ctx.trx, ctx.orgId, emp.legal_entity_id, [emp.id], extStart, extEnd, true),
-      ctx.trx
-        .selectFrom('ludy_hr.leave_request')
-        .select(['start_on', 'end_on'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', emp.legal_entity_id)
-        .where('employee_id', '=', emp.id)
-        .where('status', '=', 'approved')
-        .where('start_on', '<=', weekEnd)
-        .where('end_on', '>=', weekStart)
-        .execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.business_trip_request')
-        .select(['start_on', 'end_on'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', emp.legal_entity_id)
-        .where('employee_id', '=', emp.id)
-        .where('status', '=', 'approved')
-        .where('start_on', '<=', weekEnd)
-        .where('end_on', '>=', weekStart)
-        .execute(),
-      loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, weekStart, weekEnd),
-    ]);
+    const [selfBranchProfile, rawSlots, myClaims, assignWindowsByEmp, leaveRows, tripRows, holidayOverrides] =
+      await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_hr.payroll_employee')
+          .select(['home_location_id', 'allow_cross_branch_shifts'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', emp.id)
+          .executeTakeFirst(),
+        slotQ.orderBy('work_date', 'asc').orderBy('created_at', 'desc').limit(200).execute(),
+        ctx.trx
+          .selectFrom('ludy_hr.shift_open_claim as c')
+          .innerJoin('ludy_hr.shift_open_slot as s', (join) =>
+            join
+              .onRef('s.org_id', '=', 'c.org_id')
+              .onRef('s.legal_entity_id', '=', 'c.legal_entity_id')
+              .onRef('s.id', '=', 'c.open_slot_id'),
+          )
+          .selectAll('c')
+          .where('c.org_id', '=', ctx.orgId)
+          .where('c.legal_entity_id', '=', emp.legal_entity_id)
+          .where('c.employee_id', '=', emp.id)
+          .where('s.work_date', '>=', weekStart)
+          .where('s.work_date', '<=', weekEnd)
+          .orderBy('c.created_at', 'desc')
+          .execute(),
+        computeEmployeeAssignmentWindows(ctx.trx, ctx.orgId, emp.legal_entity_id, [emp.id], extStart, extEnd, true),
+        ctx.trx
+          .selectFrom('ludy_hr.leave_request')
+          .select(['start_on', 'end_on'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', emp.legal_entity_id)
+          .where('employee_id', '=', emp.id)
+          .where('status', '=', 'approved')
+          .where('start_on', '<=', weekEnd)
+          .where('end_on', '>=', weekStart)
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_hr.business_trip_request')
+          .select(['start_on', 'end_on'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', emp.legal_entity_id)
+          .where('employee_id', '=', emp.id)
+          .where('status', '=', 'approved')
+          .where('start_on', '<=', weekEnd)
+          .where('end_on', '>=', weekStart)
+          .execute(),
+        loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, weekStart, weekEnd),
+      ]);
 
     const claimBySlot = new Map<string, OpenClaimRow>();
     for (const c of myClaims) {
@@ -1543,7 +1812,8 @@ export const selfShiftOpenSlotList = defineQuery({
       };
     }
 
-    const [tplMap, deptNames, approvedCountBySlot] = await Promise.all([
+    const slotYears = [...new Set(visibleSlots.map((s) => isoDateOnly(s.work_date).slice(0, 4)))];
+    const [tplMap, deptNames, locLabels, approvedCountBySlot, annualCapHours, otAcc] = await Promise.all([
       loadTemplatesMap(
         ctx.trx,
         ctx.orgId,
@@ -1555,12 +1825,19 @@ export const selfShiftOpenSlotList = defineQuery({
         ctx.orgId,
         visibleSlots.map((s) => s.department_id),
       ),
+      loadWorkLocationLabels(
+        ctx.trx,
+        ctx.orgId,
+        visibleSlots.map((s) => s.work_location_id),
+      ),
       loadApprovedOpenClaimCounts(
         ctx.trx,
         ctx.orgId,
         emp.legal_entity_id,
         visibleSlots.map((s) => s.id),
       ),
+      loadOrgAnnualOvertimeCap(ctx.trx, ctx.orgId),
+      loadActiveOvertimeTotalsByEmployees(ctx.trx, ctx.orgId, [emp.id], slotYears),
     ]);
 
     const empAssignments = assignWindowsByEmp.get(emp.id) ?? [];
@@ -1577,6 +1854,9 @@ export const selfShiftOpenSlotList = defineQuery({
       })),
     ];
 
+    const empHomeLocId = selfBranchProfile?.home_location_id ?? null;
+    const empAllowCrossBranch = Boolean(selfBranchProfile?.allow_cross_branch_shifts);
+
     const slots: HrSelfShiftOpenSlotView[] = visibleSlots.map((s) => {
       const tpl = tplMap.get(s.shift_template_id);
       const claim = claimBySlot.get(s.id);
@@ -1584,6 +1864,10 @@ export const selfShiftOpenSlotList = defineQuery({
       const approvedCount = approvedCountBySlot.get(s.id) ?? 0;
       const remainingSlots = slotStatus === 'open' ? Math.max(0, s.slots_needed - approvedCount) : 0;
       const workDate = isoDateOnly(s.work_date);
+      const workLocationId = s.work_location_id ?? null;
+      const loc = workLocationId ? locLabels.get(workLocationId) : undefined;
+      const crossBranchAllowed = Boolean(s.cross_branch_allowed);
+      const isCrossBranch = Boolean(workLocationId && empHomeLocId && workLocationId !== empHomeLocId);
       const { eligible, ineligibleReason } = evaluateSelfSlotEligibility({
         slotStatus,
         remainingSlots,
@@ -1593,13 +1877,31 @@ export const selfShiftOpenSlotList = defineQuery({
         empAssignments,
         empUnavailDates,
         holidayOverrides,
+        isCrossBranch,
+        crossBranchAllowed,
+        empAllowCrossBranchShifts: empAllowCrossBranch,
       });
+
+      const capEval = tpl
+        ? evaluateLaborCodeArt107Caps({
+            normalShiftHoursToday: shiftTemplateNetHours(tpl),
+            existingDailyOtHours: otAcc.dayHours.get(`${emp.id}:${workDate}`) ?? money(0),
+            existingMonthlyOtHours: otAcc.monthHours.get(`${emp.id}:${workDate.slice(0, 7)}`) ?? money(0),
+            existingAnnualOtHours: otAcc.yearHours.get(`${emp.id}:${workDate.slice(0, 4)}`) ?? money(0),
+            annualCapHours,
+          })
+        : null;
 
       return {
         id: s.id,
         legalEntityId: s.legal_entity_id,
         departmentId: s.department_id,
         departmentName: s.department_id ? (deptNames.get(s.department_id) ?? null) : null,
+        workLocationId,
+        workLocationCode: loc?.code ?? null,
+        workLocationName: loc?.name ?? null,
+        crossBranchAllowed,
+        isCrossBranch,
         shiftTemplateId: s.shift_template_id,
         shiftCode: tpl?.code ?? '',
         shiftName: tpl?.name ?? '',
@@ -1617,6 +1919,7 @@ export const selfShiftOpenSlotList = defineQuery({
         claimNote: claim?.note ?? null,
         eligible,
         ineligibleReason,
+        otCapWarnings: capEval ? capEval.warnings : [],
       };
     });
 
@@ -1717,31 +2020,38 @@ export const selfShiftOpenClaimSubmit = defineCommand({
     const extStart = addDaysLocalDate(workDate, -1);
     const extEnd = addDaysLocalDate(workDate, 1);
 
-    const [assignWindowsByEmp, leaveRows, tripRows, holidayOverrides, approvedCountBySlot] = await Promise.all([
-      computeEmployeeAssignmentWindows(ctx.trx, ctx.orgId, emp.legal_entity_id, [emp.id], extStart, extEnd, true),
-      ctx.trx
-        .selectFrom('ludy_hr.leave_request')
-        .select(['start_on', 'end_on'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', emp.legal_entity_id)
-        .where('employee_id', '=', emp.id)
-        .where('status', '=', 'approved')
-        .where('start_on', '<=', workDate)
-        .where('end_on', '>=', workDate)
-        .execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.business_trip_request')
-        .select(['start_on', 'end_on'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', emp.legal_entity_id)
-        .where('employee_id', '=', emp.id)
-        .where('status', '=', 'approved')
-        .where('start_on', '<=', workDate)
-        .where('end_on', '>=', workDate)
-        .execute(),
-      loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, workDate, workDate),
-      loadApprovedOpenClaimCounts(ctx.trx, ctx.orgId, emp.legal_entity_id, [slot.id]),
-    ]);
+    const [selfBranchProfile, assignWindowsByEmp, leaveRows, tripRows, holidayOverrides, approvedCountBySlot] =
+      await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_hr.payroll_employee')
+          .select(['home_location_id', 'allow_cross_branch_shifts'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', emp.id)
+          .executeTakeFirst(),
+        computeEmployeeAssignmentWindows(ctx.trx, ctx.orgId, emp.legal_entity_id, [emp.id], extStart, extEnd, true),
+        ctx.trx
+          .selectFrom('ludy_hr.leave_request')
+          .select(['start_on', 'end_on'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', emp.legal_entity_id)
+          .where('employee_id', '=', emp.id)
+          .where('status', '=', 'approved')
+          .where('start_on', '<=', workDate)
+          .where('end_on', '>=', workDate)
+          .execute(),
+        ctx.trx
+          .selectFrom('ludy_hr.business_trip_request')
+          .select(['start_on', 'end_on'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', emp.legal_entity_id)
+          .where('employee_id', '=', emp.id)
+          .where('status', '=', 'approved')
+          .where('start_on', '<=', workDate)
+          .where('end_on', '>=', workDate)
+          .execute(),
+        loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, workDate, workDate),
+        loadApprovedOpenClaimCounts(ctx.trx, ctx.orgId, emp.legal_entity_id, [slot.id]),
+      ]);
 
     const approvedCount = approvedCountBySlot.get(slot.id) ?? 0;
     const remainingSlots = Math.max(0, slot.slots_needed - approvedCount);
@@ -1763,6 +2073,10 @@ export const selfShiftOpenClaimSubmit = defineCommand({
       })),
     ];
 
+    const empHomeLocId = selfBranchProfile?.home_location_id ?? null;
+    const empAllowCrossBranch = Boolean(selfBranchProfile?.allow_cross_branch_shifts);
+    const isCrossBranch = Boolean(slot.work_location_id && empHomeLocId && slot.work_location_id !== empHomeLocId);
+
     const eligibility = evaluateSelfSlotEligibility({
       slotStatus: toSlotStatus(slot.status),
       remainingSlots,
@@ -1772,13 +2086,16 @@ export const selfShiftOpenClaimSubmit = defineCommand({
       empAssignments,
       empUnavailDates,
       holidayOverrides,
+      isCrossBranch,
+      crossBranchAllowed: Boolean(slot.cross_branch_allowed),
+      empAllowCrossBranchShifts: empAllowCrossBranch,
     });
     if (!eligibility.eligible) {
-      throw new DomainError(
-        'HR_SHIFT_OPEN_CLAIM_INELIGIBLE',
-        409,
-        'Bạn không đủ điều kiện nhận ca trống này (trùng ca, nghỉ phép, ngày lễ hoặc nghỉ < 12 giờ)',
-      );
+      const msg =
+        eligibility.ineligibleReason === 'cross_branch_disallowed'
+          ? 'Ca trống này không cho phép nhận liên chi nhánh hoặc hồ sơ của bạn chưa bật hỗ trợ liên chi nhánh'
+          : 'Bạn không đủ điều kiện nhận ca trống này (trùng ca, nghỉ phép, ngày lễ hoặc nghỉ < 12 giờ)';
+      throw new DomainError('HR_SHIFT_OPEN_CLAIM_INELIGIBLE', 409, msg);
     }
 
     let inserted: OpenClaimRow;
@@ -1805,14 +2122,21 @@ export const selfShiftOpenClaimSubmit = defineCommand({
       throw error;
     }
 
+    const capEval = await evaluateEmployeeArt107Caps(ctx.trx, ctx.orgId, {
+      employeeId: emp.id,
+      workDate,
+      overrideNormalShiftHours: shiftTemplateNetHours(tpl),
+    });
+
     ctx.audit({
       claimId: inserted.id,
       openSlotId: slot.id,
       employeeId: emp.id,
       workDate,
+      isCrossBranch,
     });
 
-    return buildSelfClaimResult(inserted);
+    return buildSelfClaimResult(inserted, capEval.warnings);
   },
 });
 

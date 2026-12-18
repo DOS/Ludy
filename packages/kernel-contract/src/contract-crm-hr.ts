@@ -383,6 +383,12 @@ import {
   zDyBundleListOutput,
 } from './crm-dy-bundles.ts';
 import {
+  zHrBranchSummaryGet,
+  zHrBranchSummaryResult,
+  zHrShiftCoverageBranchGapsAsk,
+  zHrShiftCoverageBranchGapsResult,
+} from './hr-branch-ops.ts';
+import {
   zHrShiftStaffingTargetArchive,
   zHrShiftStaffingTargetList,
   zHrShiftStaffingTargetListResult,
@@ -1486,6 +1492,7 @@ export const hrContract = {
     update: oc.input(zHrWorkLocationUpdate).output(zHrWorkLocationView),
     archive: oc.input(zHrWorkLocationArchive).output(zHrWorkLocationView),
     setManager: oc.input(zHrWorkLocationSetManager).output(zHrWorkLocationView),
+    summary: oc.input(zHrBranchSummaryGet).output(zHrBranchSummaryResult),
   },
   employee: {
     contractPdf: oc.input(zHrEmployeeContractPdfAsk).output(zHrEmployeeContractPdf),
@@ -1687,6 +1694,7 @@ export const hrContract = {
     },
     coverage: {
       suggest: oc.input(zHrShiftCoverageAsk).output(zHrShiftCoverageBrief),
+      branchGaps: oc.input(zHrShiftCoverageBranchGapsAsk).output(zHrShiftCoverageBranchGapsResult),
     },
     openSlots: {
       list: oc.input(zHrShiftOpenSlotList).output(zHrShiftOpenSlotListResult),
