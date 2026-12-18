@@ -87,7 +87,11 @@ interface PendingNoIdempotency {
   expires: string;
 }
 // #9409 (Wave 23 Slice 2): projects.calendar_feed.rotate and projects.calendar_feed.upsert graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
+// Batch 77 Step 0 (#9725): finance.document_request.create and link_rotate return one-time plaintext link token that cannot be cached in idempotency_key.
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'finance.document_request.create': { reason: 'returns one-time public document-request upload link token (#9725)', expires: '2027-06-30' },
+  'finance.document_request.link_rotate': { reason: 'rotates and returns one-time public document-request upload link token (#9725)', expires: '2027-06-30' },
+};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(

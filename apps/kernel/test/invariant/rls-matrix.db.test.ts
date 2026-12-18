@@ -155,6 +155,8 @@ const MACHINERY = new Set([
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
+  // #2474 (Batch 77 Step 0): org ad-draft style preference profile for Uy.
+  'ludy_ads.ad_style_profile',
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
@@ -165,6 +167,16 @@ const PENDING_TABLES = new Set<string>([
   // #9548 Step 0 (#9557) -> Step 1: ludy_crm.enrichment_connector, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_external_proposal graduated to active RLS checks.
   // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
   // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
+  // #9795 (Batch 77 Step 0): explicit proven PDPL consent for customer WhatsApp template notices.
+  'ludy_crm.party_whatsapp_consent',
+  // #9751 (Batch 77 Step 0): wake-driven Dy pre-meeting brief drafts.
+  'ludy_crm.pre_meeting_brief',
+  // #9314 (Batch 77 Step 0): per-rep Dy writing style profile.
+  'ludy_crm.rep_style_profile',
+  // #9795 (Batch 77 Step 0): WhatsApp Business outbound templates, org config, and monthly cap send ledger.
+  'ludy_crm.whatsapp_template',
+  'ludy_crm.whatsapp_template_config',
+  'ludy_crm.whatsapp_template_send',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -281,10 +293,13 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
       `NOT EXISTS (SELECT 1 FROM ludy_kernel.agent a WHERE a.org_id OPERATOR(pg_catalog.=) t.org_id AND a.id OPERATOR(pg_catalog.=) t.agent_id AND a.kind OPERATOR(pg_catalog.=) 'member_vy' AND a.member_user_id OPERATOR(pg_catalog.<>) '${m}'::uuid)`,
   ],
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
+  ['ludy_ads.ad_style_profile', () => 'false'], // Org ad-draft style preference profile for Uy (#2474): closed to member_vy via member_vy_sealed_closed; read in user, system, and non-member_vy agent contexts only.
   ['ludy_crm.dy_action_bundle', () => 'false'], // Dy action bundles (#9313): closed to member_vy via member_vy_sealed_closed; read in user, system, and sealed mcp_engage_write contexts only.
   ['ludy_crm.enrichment_connector', () => 'false'], // CRM BYO external enrichment connectors (#9548); read in user and system contexts only, agent contexts read none.
   ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
+  ['ludy_crm.pre_meeting_brief', () => 'false'], // Wake-driven Dy pre-meeting brief drafts (#9751): closed to member_vy via member_vy_sealed_closed; read in user and system contexts only.
+  ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
   ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
@@ -1965,6 +1980,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #2474 (Batch 77 Step 0): lightweight PDPL-safe org ad-draft style preference memory for Uy (PRIMARY KEY (org_id, id), UNIQUE (org_id),
+  // apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields).
+  'ludy_ads.ad_style_profile': {
+    noInsertControl: 'one row per org (PRIMARY KEY (org_id, id), UNIQUE (org_id)); owners/admins manage via ads.style_profile.set and drafters update hints on AI draft edits (ads-style-profile.db.test.ts tests it)',
+    make: (o) => ({
+      setup: [],
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        tone: 'balanced',
+        headline_length: 'balanced',
+        cta_style: 'auto',
+      },
+    }),
+    update: { set: 'tone = tone' },
+  },
   // One sync of an ad account: written once, never changed or deleted by a tenant role (the worker's prune deletes it).
   'ludy_ads.ad_sync_run': {
     make: (o) => {
@@ -2292,7 +2323,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           origin: 'builtin',
           coworker: 'sales',
           status: 'pending',
-          items: JSON.stringify([{ key: 'deal_note', kind: 'deal_note', title: 'RLS test note', payload: { text: 'test' }, status: 'pending' }]),
+          items: JSON.stringify({
+            dealNote: { summary: 'RLS test note', nextStep: null, dueOn: null },
+            replyDraft: null,
+            proposedTask: null,
+          }),
           expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
         },
       };
@@ -2434,6 +2469,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'lifecycle_stage = lifecycle_stage' },
   },
+  // #9795 (Batch 77 Step 0): explicit proven PDPL consent for customer WhatsApp template notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.party_whatsapp_consent': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS WhatsApp consent party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          phone_hash: hex64(),
+          consent_version: '2026-12-whatsapp-template-v1',
+          consent_source: 'manual',
+          confirmed_by: o.owner,
+          confirmed_at: '2026-12-18T00:00:00Z',
+        },
+      };
+    },
+  },
   // #8178 (Zalo ZNS order notices, step 0): explicit proven PDPL consent for customer Zalo ZNS notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
   'ludy_crm.party_zns_consent': {
     make: (o) => {
@@ -2455,6 +2509,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A stage of the CRM pipeline (#2225): open stages only here, since an org has one won and one lost stage at most.
   'ludy_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },
+  // #9751 (Batch 77 Step 0): wake-driven Dy pre-meeting brief drafts (PRIMARY KEY (org_id, id), UNIQUE (org_id, target_kind, target_id, target_starts_at),
+  // apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, INSERT by system worker only, UPDATE by owner/admin/member or system, DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.pre_meeting_brief': {
+    noInsertControl: 'only the system worker stages wake-driven pre-meeting briefs; a user context is refused (crm-pre-meeting-brief.db.test.ts tests it)',
+    make: (o) => {
+      const startsAt = new Date(Date.now() + 4 * 3_600_000).toISOString();
+      const expiresAt = new Date(Date.now() + 28 * 3_600_000).toISOString();
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          target_kind: 'booking',
+          target_id: randomUUID(),
+          target_starts_at: startsAt,
+          party_id: o.party,
+          status: 'pending',
+          origin: 'fallback',
+          tainted: 'false',
+          summary: 'RLS matrix pre-meeting brief summary',
+          points: JSON.stringify(['Review deal history and open next steps']),
+          facts: JSON.stringify({ openDealsCount: 0, openNextStepsCount: 0 }),
+          quiet_threshold_days: 60,
+          expires_at: expiresAt,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
+  },
   // A quote of a deal (Q1 of docs/plan/crm-quotes.md, #2693): a draft of the org's, for a deal and its party, with the money columns at their zero defaults.
   // Tenant roles update the mutable columns only (a column grant), so the update probes assign the remarks to themselves. Who may write is the command's access
   // (owners, admins and members); a viewer never reaches the table.
@@ -2533,6 +2615,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'valid_days = valid_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-quotes.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // #9314 (Batch 77 Step 0): lightweight PDPL-safe per-rep writing style memory (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id), apply_tenant_rls,
+  // RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields).
+  'ludy_crm.rep_style_profile': {
+    noInsertControl: 'one row per member (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id)); a rep writes their own via crm.rep_style.set (crm-rep-style.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        user_id: o.owner,
+        salutation: 'auto',
+        length_pref: 'balanced',
+      },
+    }),
+    update: { set: 'salutation = salutation' },
   },
   // The sales order of an accepted quote (Q4 of docs/plan/crm-quotes.md, ADR-0050, #2696): one per quote, in the quote's issuing entity (named by issuer_entity_id, so it
   // stays out of the legal-entity scope machinery, as the quote's own column does), with a frozen copy of the buyer. The quote it names is sent and carries the same deal, customer and issuing entity
@@ -2730,6 +2827,105 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           shop_id: 'rls-ghn-shop-1',
           enabled: 'true',
           updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #9795 (Batch 77 Step 0): per-notice-type owner/admin-approved fixed WhatsApp template and switch (UNIQUE (org_id, notice_type), default off). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.whatsapp_template': {
+    noInsertControl: 'at most four rows per org (UNIQUE (org_id, notice_type)); only owner/admin with fresh MFA writes it through crm.whatsapp.template_set (crm-whatsapp-templates.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        notice_type: 'order_confirmation',
+        enabled: 'false',
+        template_name: 'ludy_order_confirm_v1',
+        language_code: 'vi',
+        display_name: 'RLS order confirmation',
+        template_preview: 'Order {{1}} confirmed for {{2}}',
+        param_map: '{}',
+        unit_cost_vnd: '350.00',
+        approved_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
+  // #9795 (Batch 77 Step 0): one row per org (UNIQUE (org_id)) holding master enable switch, monthly VND cap, default unit cost, and optional WhatsApp channel connection. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.whatsapp_template_config': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only owner/admin with fresh MFA writes it through crm.whatsapp.config_set (crm-whatsapp-templates.db.test.ts tests it)',
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'whatsapp', external_account_id: `rls-wa-${tag()}`, display_name: 'RLS WhatsApp', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          enabled: 'false',
+          channel_connection_id: conn,
+          monthly_cap_vnd: '100000.00',
+          default_unit_cost_vnd: '350.00',
+          approved_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #9795 (Batch 77 Step 0): monthly VND cap ledger and delivery state per WhatsApp template send (stores org-keyed phone_hash only, never raw phone). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.whatsapp_template_send': {
+    make: (o) => {
+      const eventType = randomUUID();
+      const event = randomUUID();
+      const booking = randomUUID();
+      const conn = randomUUID();
+      const start = new Date(Date.UTC(2031, 0, 1) + 3_600_000 * calendarHour++);
+      return {
+        setup: [
+          { table: 'ludy_crm.event_type', values: { org_id: o.id, id: eventType, slug: `rls-${tag()}`, title: 'RLS WA event type', duration_min: 30, host_user_id: o.owner, created_by: o.owner } },
+          {
+            table: 'ludy_kernel.calendar_event',
+            values: { org_id: o.id, id: event, user_id: o.owner, starts_at: start.toISOString(), ends_at: new Date(start.getTime() + 1_800_000).toISOString(), time_zone: 'Asia/Ho_Chi_Minh', kind: 'booking', created_by: o.owner },
+          },
+          {
+            table: 'ludy_crm.booking',
+            values: {
+              org_id: o.id,
+              id: booking,
+              event_type_id: eventType,
+              calendar_event_id: event,
+              starts_at: start.toISOString(),
+              ends_at: new Date(start.getTime() + 1_800_000).toISOString(),
+              status: 'confirmed',
+              visitor_name: 'RLS WA visitor',
+              email: 'wa@rls.example',
+              time_zone: 'Asia/Ho_Chi_Minh',
+            },
+          },
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'whatsapp', external_account_id: `rls-wa-${tag()}`, display_name: 'RLS WhatsApp', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          notice_type: 'booking_reminder',
+          party_id: o.party,
+          booking_id: booking,
+          channel_connection_id: conn,
+          template_name: 'ludy_booking_remind_v1',
+          language_code: 'vi',
+          month_key: '2026-12',
+          idempotency_key: `rls-wa-send-${tag()}`,
+          cost_vnd: '350.00',
+          status: 'queued',
+          transport_mode: 'live',
+          phone_hash: hex64(),
         },
       };
     },
