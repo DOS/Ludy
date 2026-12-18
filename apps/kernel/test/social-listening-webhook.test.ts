@@ -325,24 +325,27 @@ describe('runSocialListeningAiTriage orchestrator (#9894)', () => {
 
   it('renders urgent listening notification emails (single and spike) for /social?tab=attention', async () => {
     const single = await renderNotificationMail({
-      template: 'social.notification',
+      messageId: 'm-listening-1',
       brand: 'Ludy',
       publicUrl: 'https://app.ludy.example',
+      inboundAddress: null,
       subject: 'Có phản hồi khẩn cấp cần kiểm tra',
       payload: {
         kind: 'listening_urgent',
         org: 'Tiệm Bánh A',
         path: '/tiem-banh-a/social?tab=attention',
       },
+      execute: () => Promise.reject(new Error('not used')),
     });
     expect(single).not.toBeNull();
     expect(single?.text).toContain('Xem phản hồi cần xử lý: https://app.ludy.example/tiem-banh-a/social?tab=attention');
     expect(single?.html).toContain('Xem phản hồi cần xử lý');
 
     const spike = await renderNotificationMail({
-      template: 'social.notification',
+      messageId: 'm-listening-2',
       brand: 'Ludy',
       publicUrl: 'https://app.ludy.example',
+      inboundAddress: null,
       subject: 'Phát hiện 3 phản hồi tiêu cực cần kiểm tra',
       payload: {
         kind: 'listening_urgent',
@@ -351,6 +354,7 @@ describe('runSocialListeningAiTriage orchestrator (#9894)', () => {
         spiked: '1',
         count: '3',
       },
+      execute: () => Promise.reject(new Error('not used')),
     });
     expect(spike).not.toBeNull();
     expect(spike?.text).toContain('Phát hiện 3 phản hồi tiêu cực trong 24 giờ qua');
