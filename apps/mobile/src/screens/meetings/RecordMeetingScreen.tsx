@@ -382,6 +382,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   scopeKeyRef.current = scopeKey;
   const uploadedIdsRef = useRef<Set<string>>(new Set());
   const consentRejectedIdsRef = useRef<Set<string>>(new Set());
+  const loadedItemsScopeKeyRef = useRef<string>('');
   const titleRef = useRef(title);
   titleRef.current = title;
   const titleDirtyRef = useRef(false);
@@ -634,6 +635,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   const refreshQueue = useCallback(async () => {
     if (!scope) {
+      loadedItemsScopeKeyRef.current = '';
       setItems([]);
       setLoadingQueue(false);
       return;
@@ -641,15 +643,15 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     const targetKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
     const loaded = await ctrl.load(scope);
     if (scopeKeyRef.current !== targetKey) return;
+    loadedItemsScopeKeyRef.current = targetKey;
     setItems(loaded);
     setLoadingQueue(false);
-    invalidateConsentPolicyIfRejected(loaded);
     for (const item of loaded) {
       if (item.status === 'uploaded' && !uploadedIdsRef.current.has(item.id)) {
         uploadedIdsRef.current.add(item.id);
       }
     }
-  }, [ctrl, scope, invalidateConsentPolicyIfRejected]);
+  }, [ctrl, scope]);
 
   useEffect(() => {
     let cancelled = false;
@@ -662,8 +664,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       const targetKey = `${scope.serverUrl}|${scope.orgId}|${scope.userId}`;
       void ctrl.load(scope).then((next) => {
         if (cancelled || scopeKeyRef.current !== targetKey) return;
+        loadedItemsScopeKeyRef.current = targetKey;
         setItems(next);
-        invalidateConsentPolicyIfRejected(next);
         let sawNewUpload = false;
         for (const item of next) {
           if (item.status === 'uploaded' && !uploadedIdsRef.current.has(item.id)) {
@@ -678,7 +680,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       cancelled = true;
       unsub();
     };
-  }, [ctrl, scope, refreshQueue, invalidateConsentPolicyIfRejected, onRecordingUploaded]);
+  }, [ctrl, scope, refreshQueue, onRecordingUploaded]);
 
   useEffect(() => {
     if (!scope || isReadOnly || !isAppActive) return;
@@ -686,9 +688,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }, [ctrl, scope, isReadOnly, isAppActive]);
 
   useEffect(() => {
-    if (isReadOnly || items.length === 0) return;
+    if (isReadOnly || !scopeKey || loadedItemsScopeKeyRef.current !== scopeKey || items.length === 0) return;
     invalidateConsentPolicyIfRejected(items);
-  }, [isReadOnly, items, invalidateConsentPolicyIfRejected]);
+  }, [isReadOnly, scopeKey, items, invalidateConsentPolicyIfRejected]);
 
   useEffect(() => {
     if (recorderStatus.state !== 'recording' && recorderStatus.state !== 'paused') return;
