@@ -47,7 +47,10 @@ import {
   buildLoadWeekInput,
   buildMeetingBriefLines,
   buildMeetingBriefTargetInput,
+  buildMeetingSetPlacePayload,
   buildMinutesShareUrl,
+  buildMinutesVersionPublishPayload,
+  buildMinutesVersionUnpublishPayload,
   buildMorningSetPayload,
   buildNextMeetingConfirmPayload,
   buildRecordPrefillFromAgendaEvent,
@@ -58,6 +61,32 @@ import {
   buildSeriesSetPayload,
   buildTrackerAddInput,
   buildTrackerAlertSetInput,
+  buildTranslationRefInput,
+  buildVoiceCueDraftInput,
+  CATCH_UP_LINE_MAX,
+  CATCH_UP_LINE_MIN,
+  CATCH_UP_LINES_MAX,
+  CATCH_UP_YOUR_ITEMS_MAX,
+  MEETING_PLACE_MAX,
+  sanitizeCatchUpAnswer,
+  sanitizeCatchUpStatus,
+  sanitizeMeetingPlaceSet,
+  sanitizeMinutesVersionPublished,
+  sanitizeMinutesVersions,
+  sanitizeMinutesVersionUnpublished,
+  sanitizeTranslatedResult,
+  sanitizeTranslations,
+  sanitizeTranslationSource,
+  sanitizeTranslationStatus,
+  sanitizeVoiceCueDrafted,
+  TRANSLATION_CODES,
+  TRANSLATION_FLAGGED_TARGETS,
+  TRANSLATION_SEGMENT_TEXT_MAX,
+  TRANSLATION_SEGMENTS_MAX,
+  TRANSLATION_STAGES,
+  TRANSLATION_STATES,
+  TRANSLATION_TARGETS,
+  VOICE_CUES_MAX,
   buildTrackerHitsInput,
   buildTrackerRemoveInput,
   buildTrackerWeekInput,
@@ -463,6 +492,35 @@ interface ContractExports {
   zWeeklyEmpty: ContractSchema;
   zWeeklySet: ContractSchema;
   zWeeklyState: ContractSchema;
+  MEETING_PLACE_MAX: number;
+  VOICE_CUES_MAX: number;
+  CATCH_UP_LINES_MAX: number;
+  CATCH_UP_LINE_MIN: number;
+  CATCH_UP_LINE_MAX: number;
+  CATCH_UP_YOUR_ITEMS_MAX: number;
+  TRANSLATION_STAGES: readonly string[];
+  TRANSLATION_TARGETS: readonly string[];
+  TRANSLATION_FLAGGED_TARGETS: readonly string[];
+  TRANSLATION_STATES: readonly string[];
+  TRANSLATION_CODES: readonly string[];
+  TRANSLATION_SEGMENTS_MAX: number;
+  TRANSLATION_SEGMENT_TEXT_MAX: number;
+  zMeetingSetPlace: ContractSchema;
+  zMeetingPlaceSet: ContractSchema;
+  zVoiceCueDraft: ContractSchema;
+  zVoiceCueDrafted: ContractSchema;
+  zCatchUpStatus: ContractSchema;
+  zCatchUpAnswer: ContractSchema;
+  zTranslationRef: ContractSchema;
+  zTranslationStatus: ContractSchema;
+  zTranslated: ContractSchema;
+  zTranslations: ContractSchema;
+  zTranslationSource: ContractSchema;
+  zMinutesVersions: ContractSchema;
+  zMinutesVersionPublish: ContractSchema;
+  zMinutesVersionPublished: ContractSchema;
+  zMinutesVersionUnpublish: ContractSchema;
+  zMinutesVersionUnpublished: ContractSchema;
 }
 
 interface RecorderExports {
@@ -2717,5 +2775,267 @@ describe('Slice 3w: Today Hub, Morning/Weekly Digest Schedules & Calendar Read-E
     expect(meetingsContractSource).toContain('set: oc.input(zWeeklySet).output(zWeeklyState)');
     expect(meetingsContractSource).toContain('setReadEvents: oc.input(zAgendaSetReadEvents).output(zAgendaReadEventsSet)');
     expect(coreContractSource).toContain('connections: oc.output(z.array(zCalendarConnectionView))');
+  });
+});
+
+describe('Slice 3x: Bilingual Minutes, Reader Catch-Up & Recorder Polish contract sync (#9775)', () => {
+  it('locks all 11 RPC schemas, constants, payload builders, sanitizers, and contract bindings', async () => {
+    const contract = await loadContract();
+
+    // Constants parity
+    expect(MEETING_PLACE_MAX).toBe(contract.MEETING_PLACE_MAX);
+    expect(VOICE_CUES_MAX).toBe(contract.VOICE_CUES_MAX);
+    expect(CATCH_UP_LINES_MAX).toBe(contract.CATCH_UP_LINES_MAX);
+    expect(CATCH_UP_LINE_MIN).toBe(contract.CATCH_UP_LINE_MIN);
+    expect(CATCH_UP_LINE_MAX).toBe(contract.CATCH_UP_LINE_MAX);
+    expect(CATCH_UP_YOUR_ITEMS_MAX).toBe(contract.CATCH_UP_YOUR_ITEMS_MAX);
+    expect([...TRANSLATION_STAGES]).toEqual([...contract.TRANSLATION_STAGES]);
+    expect([...TRANSLATION_TARGETS]).toEqual([...contract.TRANSLATION_TARGETS]);
+    expect([...TRANSLATION_FLAGGED_TARGETS]).toEqual([...contract.TRANSLATION_FLAGGED_TARGETS]);
+    expect([...TRANSLATION_STATES]).toEqual([...contract.TRANSLATION_STATES]);
+    expect([...TRANSLATION_CODES]).toEqual([...contract.TRANSLATION_CODES]);
+    expect(TRANSLATION_SEGMENTS_MAX).toBe(contract.TRANSLATION_SEGMENTS_MAX);
+    expect(TRANSLATION_SEGMENT_TEXT_MAX).toBe(contract.TRANSLATION_SEGMENT_TEXT_MAX);
+
+    const ITEM_ID = '00000000-0000-4000-8000-000000000991';
+    const TASK_ID = '00000000-0000-4000-8000-000000000992';
+    const RUN_ID = '00000000-0000-4000-8000-000000000993';
+    const HASH_64 = 'a'.repeat(64);
+
+    // 1. meetings.setPlace
+    const setPlaceBuilt = buildMeetingSetPlacePayload({
+      meetingId: MEETING_ID,
+      place: 'Phòng họp A, tầng 3',
+      basedOn: '2026-12-18T05:00:00.123456Z',
+    });
+    expect(setPlaceBuilt.ok).toBe(true);
+    if (setPlaceBuilt.ok) {
+      expect(contract.zMeetingSetPlace.safeParse(setPlaceBuilt.payload).success).toBe(true);
+    }
+    const clearPlaceBuilt = buildMeetingSetPlacePayload({
+      meetingId: MEETING_ID,
+      place: '   ',
+    });
+    expect(clearPlaceBuilt.ok).toBe(true);
+    if (clearPlaceBuilt.ok) {
+      expect(clearPlaceBuilt.payload.place).toBeNull();
+      expect(contract.zMeetingSetPlace.safeParse(clearPlaceBuilt.payload).success).toBe(true);
+    }
+    expect(
+      contract.zMeetingPlaceSet.safeParse(
+        sanitizeMeetingPlaceSet({ meetingId: MEETING_ID, place: 'Phòng họp A' }),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zMeetingPlaceSet.safeParse(
+        sanitizeMeetingPlaceSet({ meetingId: MEETING_ID, place: null }),
+      ).success,
+    ).toBe(true);
+
+    // 2. meetings.voiceCue.draft
+    const voiceCueBuilt = buildVoiceCueDraftInput(MEETING_ID);
+    expect(voiceCueBuilt.ok).toBe(true);
+    if (voiceCueBuilt.ok) {
+      expect(contract.zVoiceCueDraft.safeParse(voiceCueBuilt.payload).success).toBe(true);
+    }
+    expect(
+      contract.zVoiceCueDrafted.safeParse(
+        sanitizeVoiceCueDrafted(
+          { meetingId: MEETING_ID, found: 3, created: 2, duplicate: 1, empty: 0, full: 0 },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+
+    // 3. meetings.catchUp.status & meetings.catchUp.write
+    expect(
+      contract.zCatchUpStatus.safeParse(
+        sanitizeCatchUpStatus(
+          {
+            meetingId: MEETING_ID,
+            available: true,
+            reason: null,
+            yourItems: [
+              {
+                itemId: ITEM_ID,
+                title: 'Gửi báo giá cuối',
+                who: 'Minh An',
+                when: 'thứ Sáu',
+                whenDate: '2026-12-20',
+                status: 'suggested',
+                taskId: TASK_ID,
+                matchedBy: 'user_id',
+              },
+            ],
+            estimate: { inputTokens: 1800, outputTokens: 350, cost: '0.0042' },
+          },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zCatchUpAnswer.safeParse(
+        sanitizeCatchUpAnswer({
+          state: 'written',
+          errorCode: null,
+          lines: [
+            { text: 'Nhóm đã chốt giá gói tiêu chuẩn.', cite: { kind: 'decision', index: 1 } },
+            { text: 'Bạn cần gửi báo giá cuối trước thứ Sáu.', cite: { kind: 'item', itemId: ITEM_ID } },
+          ],
+          dropped: 1,
+        }),
+      ).success,
+    ).toBe(true);
+
+    // 4. meetings.translation.{status,translate,get,source}
+    const transRefBuilt = buildTranslationRefInput({
+      meetingId: MEETING_ID,
+      stage: 'published',
+      to: 'en',
+    });
+    expect(transRefBuilt.ok).toBe(true);
+    if (transRefBuilt.ok) {
+      expect(contract.zTranslationRef.safeParse(transRefBuilt.payload).success).toBe(true);
+    }
+    expect(
+      contract.zTranslationStatus.safeParse(
+        sanitizeTranslationStatus(
+          {
+            meetingId: MEETING_ID,
+            stage: 'published',
+            enabled: true,
+            reason: null,
+            from: 'vi',
+            to: 'en',
+            targets: ['en', 'ja'],
+            estimate: { inputTokens: 1200, outputTokens: 900, cost: '0.0031' },
+          },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zTranslated.safeParse(
+        sanitizeTranslatedResult(
+          { meetingId: MEETING_ID, stage: 'published', runId: RUN_ID, state: 'ready', errorCode: null },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zTranslations.safeParse(
+        sanitizeTranslations(
+          {
+            meetingId: MEETING_ID,
+            translations: [
+              {
+                stage: 'published',
+                from: 'vi',
+                to: 'en',
+                stale: false,
+                createdAt: '2026-12-18T05:00:00.000Z',
+                segments: [
+                  { key: 'summary', text: 'Quarterly planning recap.', state: 'ok', codes: [] },
+                  { key: 'decision:0', text: 'Approve standard plan.', state: 'warn', codes: ['NUMBER_DROPPED'] },
+                  { key: `item:${ITEM_ID}`, text: '', state: 'refused', codes: ['INVENTED_NUMBER'] },
+                ],
+              },
+            ],
+          },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+    const sourceSample = sanitizeTranslationSource({
+      meetingId: MEETING_ID,
+      stage: 'published',
+      from: 'vi',
+      to: 'en',
+      hash: HASH_64,
+      segments: [
+        { key: 'summary', text: 'Tóm tắt kế hoạch quý.' },
+        { key: 'decision:0', text: 'Chốt gói tiêu chuẩn.' },
+        { key: `item:${ITEM_ID}`, text: 'Gửi báo giá cuối.' },
+      ],
+    });
+    expect(sourceSample).not.toBeNull();
+    expect(contract.zTranslationSource.safeParse(sourceSample).success).toBe(true);
+
+    // 5. meetings.minutesVersion.{get,publish,unpublish}
+    expect(
+      contract.zMinutesVersions.safeParse(
+        sanitizeMinutesVersions(
+          {
+            meetingId: MEETING_ID,
+            from: 'vi',
+            versions: [
+              {
+                language: 'en',
+                publishedAt: '2026-12-18T05:10:00.000Z',
+                segments: [
+                  { key: 'summary', text: 'Quarterly planning recap.' },
+                  { key: 'decision:0', text: 'Approve standard plan.' },
+                  { key: `item:${ITEM_ID}`, text: 'Send final quote.' },
+                ],
+              },
+            ],
+          },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+
+    const publishBuilt = buildMinutesVersionPublishPayload({
+      meetingId: MEETING_ID,
+      language: 'en',
+      hash: HASH_64,
+      runId: RUN_ID,
+      sourceSegments: sourceSample!.segments,
+      draft: {
+        summary: 'Quarterly planning recap.',
+        'decision:0': 'Approve standard plan.',
+        [`item:${ITEM_ID}`]: 'Send final quote.',
+      },
+    });
+    expect(publishBuilt.ok).toBe(true);
+    if (publishBuilt.ok) {
+      expect(contract.zMinutesVersionPublish.safeParse(publishBuilt.payload).success).toBe(true);
+    }
+    expect(
+      contract.zMinutesVersionPublished.safeParse(
+        sanitizeMinutesVersionPublished({ meetingId: MEETING_ID, language: 'en', segments: 3 }),
+      ).success,
+    ).toBe(true);
+
+    const unpublishBuilt = buildMinutesVersionUnpublishPayload({
+      meetingId: MEETING_ID,
+      language: 'en',
+    });
+    expect(unpublishBuilt.ok).toBe(true);
+    if (unpublishBuilt.ok) {
+      expect(contract.zMinutesVersionUnpublish.safeParse(unpublishBuilt.payload).success).toBe(true);
+    }
+    expect(
+      contract.zMinutesVersionUnpublished.safeParse(
+        sanitizeMinutesVersionUnpublished({ meetingId: MEETING_ID, language: 'en', removed: true }),
+      ).success,
+    ).toBe(true);
+
+    // Lock contract source to confirm all 11 Slice 3x RPC bindings
+    const meetingsContractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
+      'utf8',
+    );
+    expect(meetingsContractSource).toContain('setPlace: oc.input(zMeetingSetPlace).output(zMeetingPlaceSet)');
+    expect(meetingsContractSource).toContain('draft: oc.input(zVoiceCueDraft).output(zVoiceCueDrafted)');
+    expect(meetingsContractSource).toContain('status: oc.input(zMeetingRef).output(zCatchUpStatus)');
+    expect(meetingsContractSource).toContain('write: oc.input(zMeetingRef).output(zCatchUpAnswer)');
+    expect(meetingsContractSource).toContain('status: oc.input(zTranslationRef).output(zTranslationStatus)');
+    expect(meetingsContractSource).toContain('translate: oc.input(zTranslationRef).output(zTranslated)');
+    expect(meetingsContractSource).toContain('get: oc.input(zMeetingRef).output(zTranslations)');
+    expect(meetingsContractSource).toContain('source: oc.input(zTranslationRef).output(zTranslationSource)');
+    expect(meetingsContractSource).toContain('get: oc.input(zMeetingRef).output(zMinutesVersions)');
+    expect(meetingsContractSource).toContain('publish: oc.input(zMinutesVersionPublish).output(zMinutesVersionPublished)');
+    expect(meetingsContractSource).toContain('unpublish: oc.input(zMinutesVersionUnpublish).output(zMinutesVersionUnpublished)');
   });
 });

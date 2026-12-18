@@ -1688,6 +1688,21 @@ export type MeetingFailureReasonKey =
   | 'calendar-not-found'
   | 'calendar-not-active'
   | 'calendar-read-scope-missing'
+  | 'place-stale'
+  | 'meeting-place-too-long'
+  | 'catch-up-off'
+  | 'catch-up-busy'
+  | 'catch-up-redacted'
+  | 'catch-up-not-published'
+  | 'translate-off'
+  | 'translation-nothing'
+  | 'translation-language-off'
+  | 'translate-running'
+  | 'translation-stale'
+  | 'minutes-version-stale'
+  | 'minutes-version-text-rejected'
+  | 'minutes-version-too-large'
+  | 'minutes-version-segments-invalid'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1838,6 +1853,21 @@ export function safeMeetingErrorKey(
   | 'meetings.settings.error.calendarNotFound'
   | 'meetings.settings.error.calendarNotActive'
   | 'meetings.settings.error.calendarReadScopeMissing'
+  | 'meetings.detail.place.error.stale'
+  | 'meetings.detail.place.error.tooLong'
+  | 'meetings.detail.catchUp.error.off'
+  | 'meetings.detail.catchUp.error.busy'
+  | 'meetings.detail.catchUp.error.redacted'
+  | 'meetings.detail.catchUp.error.notPublished'
+  | 'meetings.detail.translation.error.off'
+  | 'meetings.detail.translation.error.nothing'
+  | 'meetings.detail.translation.error.languageOff'
+  | 'meetings.detail.translation.error.running'
+  | 'meetings.detail.translation.error.stale'
+  | 'meetings.detail.minutesVersion.modal.error.stale'
+  | 'meetings.detail.minutesVersion.modal.error.textRejected'
+  | 'meetings.detail.minutesVersion.modal.error.tooLarge'
+  | 'meetings.detail.minutesVersion.modal.error.segmentsInvalid'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -2118,6 +2148,36 @@ export function safeMeetingErrorKey(
       return 'meetings.settings.error.calendarNotActive';
     case 'calendar-read-scope-missing':
       return 'meetings.settings.error.calendarReadScopeMissing';
+    case 'place-stale':
+      return 'meetings.detail.place.error.stale';
+    case 'meeting-place-too-long':
+      return 'meetings.detail.place.error.tooLong';
+    case 'catch-up-off':
+      return 'meetings.detail.catchUp.error.off';
+    case 'catch-up-busy':
+      return 'meetings.detail.catchUp.error.busy';
+    case 'catch-up-redacted':
+      return 'meetings.detail.catchUp.error.redacted';
+    case 'catch-up-not-published':
+      return 'meetings.detail.catchUp.error.notPublished';
+    case 'translate-off':
+      return 'meetings.detail.translation.error.off';
+    case 'translation-nothing':
+      return 'meetings.detail.translation.error.nothing';
+    case 'translation-language-off':
+      return 'meetings.detail.translation.error.languageOff';
+    case 'translate-running':
+      return 'meetings.detail.translation.error.running';
+    case 'translation-stale':
+      return 'meetings.detail.translation.error.stale';
+    case 'minutes-version-stale':
+      return 'meetings.detail.minutesVersion.modal.error.stale';
+    case 'minutes-version-text-rejected':
+      return 'meetings.detail.minutesVersion.modal.error.textRejected';
+    case 'minutes-version-too-large':
+      return 'meetings.detail.minutesVersion.modal.error.tooLarge';
+    case 'minutes-version-segments-invalid':
+      return 'meetings.detail.minutesVersion.modal.error.segmentsInvalid';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -2259,6 +2319,10 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'brief-status',
   'tracker-hits',
   'redact-candidates',
+  'catch-up',
+  'translations',
+  'translation-status',
+  'minutes-versions',
 ]);
 
 /**
@@ -6497,6 +6561,21 @@ export async function invalidateMeetingQueriesAfterRedaction(
   });
   qc.removeQueries({
     queryKey: ['meetings', 'notes-enhance-preview', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'catch-up', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'translations', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'translation-status', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'minutes-versions', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
   });
   if (scope.removeCachedMeetingData) {
     qc.removeQueries({
@@ -12396,4 +12475,1310 @@ export function sanitizeAgendaReadEventsSet(raw: unknown): CalendarReadEventsSet
     connectionId: obj['connectionId'].toLowerCase(),
     readEvents: obj['readEvents'],
   };
+}
+
+// --- Slice 3x: Bilingual Minutes, Reader Catch-Up & Recorder Polish (#9775, Refs #4889) ---
+
+export const MEETING_PLACE_MAX = 200;
+export const VOICE_CUES_MAX = 50;
+export const CATCH_UP_LINES_MAX = 5;
+export const CATCH_UP_LINE_MIN = 3;
+export const CATCH_UP_LINE_MAX = 240;
+export const CATCH_UP_YOUR_ITEMS_MAX = 25;
+export const TRANSLATION_STAGES = ['draft', 'published'] as const;
+export type TranslationStage = (typeof TRANSLATION_STAGES)[number];
+export const TRANSLATION_TARGETS = ['vi', 'en', 'zh', 'ja', 'ko'] as const;
+export type TranslationTarget = (typeof TRANSLATION_TARGETS)[number];
+export const TRANSLATION_FLAGGED_TARGETS = ['zh', 'ja', 'ko'] as const;
+export const TRANSLATION_STATES = ['ok', 'warn', 'refused'] as const;
+export type TranslationState = (typeof TRANSLATION_STATES)[number];
+export const TRANSLATION_CODES = [
+  'MISSING',
+  'EMPTY',
+  'TOO_LONG',
+  'UNCHANGED',
+  'INVENTED_NUMBER',
+  'CONTACT_ADDED',
+  'NUMBER_DROPPED',
+  'NAME_ADDED',
+  'NEGATION_CHANGED',
+  'DATE_CHANGED',
+] as const;
+export type TranslationCode = (typeof TRANSLATION_CODES)[number];
+export const TRANSLATION_SEGMENTS_MAX = 1 + RESULT_DECISIONS_MAX + ITEMS_PER_MEETING_MAX;
+export const TRANSLATION_SEGMENT_TEXT_MAX = 12_000;
+export const MINUTES_VERSION_BYTES_MAX = 300_000;
+
+const TRANSLATION_KEY_RE =
+  /^(?:summary|decision:\d{1,3}|item:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const TRANSLATION_HASH_RE = /^[0-9a-f]{64}$/;
+const ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const COST_STR_RE = /^\d+(?:\.\d+)?$/;
+const MINUTES_VERSION_HIDDEN_RE = new RegExp(
+  SPEAKER_INVISIBLE_PATTERN.replace('\\u0000-\\u001f', '\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f'),
+  'u',
+);
+
+export interface MeetingPlaceSetResult {
+  meetingId: string;
+  place: string | null;
+}
+
+export interface VoiceCueDraftedResult {
+  meetingId: string;
+  found: number;
+  created: number;
+  duplicate: number;
+  empty: number;
+  full: number;
+}
+
+export type CatchUpCitation =
+  | { kind: 'decision'; index: number }
+  | { kind: 'item'; itemId: string };
+
+export interface CatchUpLine {
+  text: string;
+  cite: CatchUpCitation;
+}
+
+export interface CatchUpYourItem {
+  itemId: string;
+  title: string;
+  who: string;
+  when: string;
+  whenDate: string | null;
+  status: 'suggested' | 'accepted';
+  taskId: string | null;
+  matchedBy: 'user_id' | 'name';
+}
+
+export type CatchUpBlockedReason =
+  | 'off'
+  | 'is_recorder'
+  | 'not_published'
+  | 'redacted'
+  | 'forbidden'
+  | 'paused'
+  | 'budget';
+
+export interface CatchUpAiEstimate {
+  inputTokens: number;
+  outputTokens: number;
+  cost: string | null;
+}
+
+export interface CatchUpStatus {
+  meetingId: string;
+  available: boolean;
+  reason: CatchUpBlockedReason | null;
+  yourItems: CatchUpYourItem[];
+  estimate: CatchUpAiEstimate | null;
+}
+
+export interface CatchUpAnswer {
+  state: 'written' | 'none' | 'failed';
+  errorCode: string | null;
+  lines: CatchUpLine[];
+  dropped: number;
+}
+
+export interface TranslationSegment {
+  key: string;
+  text: string;
+  state: TranslationState;
+  codes: TranslationCode[];
+}
+
+export interface TranslationView {
+  stage: TranslationStage;
+  from: 'vi' | 'en';
+  to: TranslationTarget;
+  stale: boolean;
+  createdAt: string;
+  segments: TranslationSegment[];
+}
+
+export interface MeetingTranslations {
+  meetingId: string;
+  translations: TranslationView[];
+}
+
+export interface TranslationStatus {
+  meetingId: string;
+  stage: TranslationStage;
+  enabled: boolean;
+  reason: 'off' | 'nothing' | null;
+  from: 'vi' | 'en';
+  to: TranslationTarget;
+  targets: TranslationTarget[];
+  estimate: CatchUpAiEstimate | null;
+}
+
+export interface TranslatedResult {
+  meetingId: string;
+  stage: TranslationStage;
+  runId: string | null;
+  state: 'ready' | 'failed';
+  errorCode: string | null;
+}
+
+export interface TranslationSourceSegment {
+  key: string;
+  text: string;
+}
+
+export interface TranslationSource {
+  meetingId: string;
+  stage: TranslationStage;
+  from: 'vi' | 'en';
+  to: TranslationTarget;
+  hash: string;
+  segments: TranslationSourceSegment[];
+}
+
+export interface MinutesVersionSegment {
+  key: string;
+  text: string;
+}
+
+export interface MinutesVersion {
+  language: TranslationTarget;
+  publishedAt: string;
+  segments: MinutesVersionSegment[];
+}
+
+export interface MeetingMinutesVersions {
+  meetingId: string;
+  from: 'vi' | 'en';
+  versions: MinutesVersion[];
+}
+
+export interface MinutesVersionPublishedResult {
+  meetingId: string;
+  language: TranslationTarget;
+  segments: number;
+}
+
+export interface MinutesVersionUnpublishedResult {
+  meetingId: string;
+  language: TranslationTarget;
+  removed: boolean;
+}
+
+/** Cleans a meeting place identically to server cleanTemplateText (one line, no invisible/control chars). */
+export function cleanMeetingPlaceText(raw: string | null | undefined): string {
+  return (raw ?? '')
+    .replace(SPEAKER_LONE_SURROGATE_RE, ' ')
+    .replace(SPEAKER_INVISIBLE_RE, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+/** Validates a meeting place string by Unicode code points (null / whitespace clears the place). */
+export function validateMeetingPlace(
+  rawPlace: string | null,
+  currentPlace?: string | null,
+):
+  | { ok: true; place: string | null; unchanged: boolean }
+  | { ok: false; reason: 'too-long' } {
+  const cleaned = rawPlace === null ? '' : cleanMeetingPlaceText(rawPlace);
+  if ([...cleaned].length > MEETING_PLACE_MAX) {
+    return { ok: false, reason: 'too-long' };
+  }
+  const place = cleaned === '' ? null : cleaned;
+  const currentCleaned = currentPlace ? cleanMeetingPlaceText(currentPlace) || null : null;
+  return {
+    ok: true,
+    place,
+    unchanged: currentPlace !== undefined ? place === currentCleaned : false,
+  };
+}
+
+/** Builds a validated payload for `meetings.setPlace`. */
+export function buildMeetingSetPlacePayload(input: {
+  meetingId: string;
+  place: string | null;
+  basedOn?: string | null;
+}):
+  | { ok: true; payload: { meetingId: string; place: string | null; basedOn?: string } }
+  | { ok: false; reason: 'invalid-input' | 'meeting-place-too-long' } {
+  const meetingId = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (!isValidUuid(meetingId)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  const validated = validateMeetingPlace(input.place);
+  if (!validated.ok) {
+    return { ok: false, reason: 'meeting-place-too-long' };
+  }
+  const basedOn =
+    typeof input.basedOn === 'string' && input.basedOn.trim().length > 0 && input.basedOn.trim().length <= 64
+      ? input.basedOn.trim()
+      : undefined;
+  return {
+    ok: true,
+    payload: {
+      meetingId,
+      place: validated.place,
+      ...(basedOn !== undefined ? { basedOn } : {}),
+    },
+  };
+}
+
+/** Sanitizes `meetings.setPlace` response, returning null if shape is invalid. */
+export function sanitizeMeetingPlaceSet(raw: unknown): MeetingPlaceSetResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['meetingId'] !== 'string' || !isValidUuid(obj['meetingId'])) return null;
+  const rawPlace = obj['place'];
+  if (rawPlace !== null && typeof rawPlace !== 'string') return null;
+  const place = rawPlace === null ? null : cleanMeetingPlaceText(rawPlace) || null;
+  if (place !== null && [...place].length > MEETING_PLACE_MAX) return null;
+  return {
+    meetingId: obj['meetingId'].toLowerCase(),
+    place,
+  };
+}
+
+/** Recorder-only inline place edit gate (100% AI-off). */
+export function canEditMeetingPlace(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  isReadOnly?: boolean;
+}): boolean {
+  return Boolean(!options.isReadOnly && options.isRecorder && options.role !== 'viewer');
+}
+
+/** Updates cached meeting detail and list entries when the recorder changes or clears the place. */
+export function updateMeetingPlaceInCaches(
+  qc: Pick<QueryClient, 'setQueryData' | 'setQueriesData'>,
+  input: {
+    serverUrl: string;
+    orgSlug: string;
+    userId: string | null;
+    meetingId: string;
+    place: string | null;
+  },
+): void {
+  const userKey = input.userId ?? '';
+
+  qc.setQueryData<{ meeting: MeetingDetail } & Record<string, unknown>>(
+    ['meetings', 'detail', input.serverUrl, input.orgSlug, userKey, input.meetingId],
+    (prev) => {
+      if (!prev || !prev.meeting || prev.meeting.id !== input.meetingId) return prev;
+      return {
+        ...prev,
+        meeting: {
+          ...prev.meeting,
+          place: input.place,
+        },
+      };
+    },
+  );
+
+  qc.setQueriesData<InfiniteData<MeetingListItem[]>>(
+    { queryKey: ['meetings', 'list', input.serverUrl, input.orgSlug, userKey] },
+    (prev) => {
+      if (!prev || !Array.isArray(prev.pages)) return prev;
+      let changed = false;
+      const pages = prev.pages.map((page) => {
+        if (!Array.isArray(page)) return page;
+        let pageChanged = false;
+        const nextPage = page.map((item) => {
+          if (item.id === input.meetingId && item.place !== input.place) {
+            pageChanged = true;
+            changed = true;
+            return { ...item, place: input.place };
+          }
+          return item;
+        });
+        return pageChanged ? nextPage : page;
+      });
+      return changed ? { ...prev, pages } : prev;
+    },
+  );
+}
+
+/** Recorder-only deterministic spoken voice-cue scan gate (100% AI-off). */
+export function canDraftVoiceCues(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  hasTranscript: boolean;
+  isReadOnly?: boolean;
+}): boolean {
+  return Boolean(
+    !options.isReadOnly && options.isRecorder && options.role !== 'viewer' && options.hasTranscript,
+  );
+}
+
+/** Builds a validated input payload for `meetings.voiceCue.draft`. */
+export function buildVoiceCueDraftInput(meetingId: string):
+  | { ok: true; payload: { meetingId: string } }
+  | { ok: false; reason: 'invalid-input' } {
+  const trimmed = typeof meetingId === 'string' ? meetingId.trim() : '';
+  if (!isValidUuid(trimmed)) return { ok: false, reason: 'invalid-input' };
+  return { ok: true, payload: { meetingId: trimmed } };
+}
+
+function clampNonNegInt(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+/** Sanitizes `meetings.voiceCue.draft` responses into safe non-negative counts. */
+export function sanitizeVoiceCueDrafted(
+  raw: unknown,
+  fallbackMeetingId: string,
+): VoiceCueDraftedResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const id =
+    typeof obj['meetingId'] === 'string' && isValidUuid(obj['meetingId'])
+      ? obj['meetingId'].toLowerCase()
+      : isValidUuid(fallbackMeetingId)
+        ? fallbackMeetingId.toLowerCase()
+        : null;
+  if (!id) return null;
+  return {
+    meetingId: id,
+    found: clampNonNegInt(obj['found']),
+    created: clampNonNegInt(obj['created']),
+    duplicate: clampNonNegInt(obj['duplicate']),
+    empty: clampNonNegInt(obj['empty']),
+    full: clampNonNegInt(obj['full']),
+  };
+}
+
+/** Non-recorder, non-viewer reader gate for Catch-Up card on published minutes. */
+export function canViewCatchUpCard(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  hasPublishedMinutes: boolean;
+  resultsRestricted?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    !options.isRecorder &&
+      options.role !== 'viewer' &&
+      options.hasPublishedMinutes &&
+      !options.resultsRestricted &&
+      !options.accessRevoked,
+  );
+}
+
+function sanitizeAiEstimate(raw: unknown): CatchUpAiEstimate | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj['inputTokens'] !== 'number' ||
+    !Number.isInteger(obj['inputTokens']) ||
+    obj['inputTokens'] < 0 ||
+    typeof obj['outputTokens'] !== 'number' ||
+    !Number.isInteger(obj['outputTokens']) ||
+    obj['outputTokens'] < 0
+  ) {
+    return null;
+  }
+  const rawCost = obj['cost'];
+  const cost = typeof rawCost === 'string' && COST_STR_RE.test(rawCost) ? rawCost : null;
+  return {
+    inputTokens: obj['inputTokens'],
+    outputTokens: obj['outputTokens'],
+    cost,
+  };
+}
+
+const CATCH_UP_REASONS: ReadonlySet<CatchUpBlockedReason> = new Set([
+  'off',
+  'is_recorder',
+  'not_published',
+  'redacted',
+  'forbidden',
+  'paused',
+  'budget',
+]);
+
+/** Sanitizes `meetings.catchUp.status` responses strictly, capping `yourItems` at 25. */
+export function sanitizeCatchUpStatus(
+  raw: unknown,
+  fallbackMeetingId: string,
+): CatchUpStatus | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const id =
+    typeof obj['meetingId'] === 'string' && isValidUuid(obj['meetingId'])
+      ? obj['meetingId'].toLowerCase()
+      : isValidUuid(fallbackMeetingId)
+        ? fallbackMeetingId.toLowerCase()
+        : null;
+  if (!id || typeof obj['available'] !== 'boolean') return null;
+
+  const rawReason = obj['reason'];
+  const reason: CatchUpBlockedReason | null =
+    typeof rawReason === 'string' && CATCH_UP_REASONS.has(rawReason as CatchUpBlockedReason)
+      ? (rawReason as CatchUpBlockedReason)
+      : null;
+
+  const yourItems: CatchUpYourItem[] = [];
+  const seenItemIds = new Set<string>();
+  if (Array.isArray(obj['yourItems'])) {
+    for (const entry of obj['yourItems']) {
+      if (yourItems.length >= CATCH_UP_YOUR_ITEMS_MAX) break;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec['itemId'] !== 'string' || !isValidUuid(rec['itemId'])) continue;
+      const itemId = rec['itemId'].toLowerCase();
+      if (seenItemIds.has(itemId)) continue;
+      const status = rec['status'] === 'accepted' ? 'accepted' : rec['status'] === 'suggested' ? 'suggested' : null;
+      const matchedBy =
+        rec['matchedBy'] === 'user_id' ? 'user_id' : rec['matchedBy'] === 'name' ? 'name' : null;
+      if (!status || !matchedBy) continue;
+      const taskId =
+        typeof rec['taskId'] === 'string' && isValidUuid(rec['taskId'])
+          ? rec['taskId'].toLowerCase()
+          : null;
+      const rawWhenDate = rec['whenDate'];
+      const whenDate =
+        typeof rawWhenDate === 'string' && ISO_DATE_RE.test(rawWhenDate.trim())
+          ? rawWhenDate.trim()
+          : null;
+      seenItemIds.add(itemId);
+      yourItems.push({
+        itemId,
+        title: cleanPrepText(rec['title'], 240),
+        who: cleanPrepText(rec['who'], 120),
+        when: cleanPrepText(rec['when'], 120),
+        whenDate,
+        status,
+        taskId,
+        matchedBy,
+      });
+    }
+  }
+
+  return {
+    meetingId: id,
+    available: obj['available'],
+    reason,
+    yourItems,
+    estimate: sanitizeAiEstimate(obj['estimate']),
+  };
+}
+
+/** Sanitizes `meetings.catchUp.write` answers strictly, capping lines at 5 and validating citations. */
+export function sanitizeCatchUpAnswer(raw: unknown): CatchUpAnswer | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const state =
+    obj['state'] === 'written' || obj['state'] === 'none' || obj['state'] === 'failed'
+      ? obj['state']
+      : null;
+  if (!state) return null;
+
+  const rawCode = obj['errorCode'];
+  const errorCode =
+    typeof rawCode === 'string' && ERROR_CODE_RE.test(rawCode) ? rawCode : null;
+
+  const lines: CatchUpLine[] = [];
+  if (Array.isArray(obj['lines'])) {
+    for (const entry of obj['lines']) {
+      if (lines.length >= CATCH_UP_LINES_MAX) break;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const rec = entry as Record<string, unknown>;
+      const text = cleanPrepText(rec['text'], CATCH_UP_LINE_MAX);
+      if (text.length < CATCH_UP_LINE_MIN) continue;
+      const rawCite = rec['cite'];
+      if (!rawCite || typeof rawCite !== 'object' || Array.isArray(rawCite)) continue;
+      const citeObj = rawCite as Record<string, unknown>;
+      if (
+        citeObj['kind'] === 'decision' &&
+        typeof citeObj['index'] === 'number' &&
+        Number.isInteger(citeObj['index']) &&
+        citeObj['index'] >= 1 &&
+        citeObj['index'] <= 200
+      ) {
+        lines.push({ text, cite: { kind: 'decision', index: citeObj['index'] } });
+      } else if (
+        citeObj['kind'] === 'item' &&
+        typeof citeObj['itemId'] === 'string' &&
+        isValidUuid(citeObj['itemId'])
+      ) {
+        lines.push({ text, cite: { kind: 'item', itemId: citeObj['itemId'].toLowerCase() } });
+      }
+    }
+  }
+
+  const dropped = Math.min(1000, clampNonNegInt(obj['dropped']));
+  return {
+    state: state === 'written' && lines.length === 0 ? 'none' : state,
+    errorCode,
+    lines,
+    dropped,
+  };
+}
+
+/** Maps a Catch-Up run failure errorCode to a safe localized i18n key. */
+export function catchUpRunErrorCodeKey(
+  errorCode: string | null | undefined,
+):
+  | 'meetings.detail.catchUp.codes.CATCH_UP_UNPARSABLE'
+  | 'meetings.detail.catchUp.codes.CATCH_UP_TIMEOUT'
+  | 'meetings.detail.catchUp.codes.CATCH_UP_FAILED'
+  | 'meetings.detail.catchUp.codes.CATCH_UP_OFF'
+  | 'meetings.detail.catchUp.codes.CATCH_UP_BUSY'
+  | 'meetings.detail.catchUp.codes.CATCH_UP_NOT_PUBLISHED'
+  | 'meetings.detail.catchUp.codes.CATCH_UP_REDACTED'
+  | 'meetings.detail.catchUp.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.catchUp.codes.AI_STOPPED'
+  | 'meetings.detail.catchUp.codes.VY_NOT_ALLOWED'
+  | 'meetings.detail.catchUp.codes.VY_RUN_BUSY'
+  | 'meetings.detail.catchUp.codes.default' {
+  switch (errorCode) {
+    case 'CATCH_UP_UNPARSABLE':
+      return 'meetings.detail.catchUp.codes.CATCH_UP_UNPARSABLE';
+    case 'CATCH_UP_TIMEOUT':
+      return 'meetings.detail.catchUp.codes.CATCH_UP_TIMEOUT';
+    case 'CATCH_UP_FAILED':
+      return 'meetings.detail.catchUp.codes.CATCH_UP_FAILED';
+    case 'CATCH_UP_OFF':
+      return 'meetings.detail.catchUp.codes.CATCH_UP_OFF';
+    case 'CATCH_UP_BUSY':
+      return 'meetings.detail.catchUp.codes.CATCH_UP_BUSY';
+    case 'CATCH_UP_NOT_PUBLISHED':
+      return 'meetings.detail.catchUp.codes.CATCH_UP_NOT_PUBLISHED';
+    case 'CATCH_UP_REDACTED':
+      return 'meetings.detail.catchUp.codes.CATCH_UP_REDACTED';
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.catchUp.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.catchUp.codes.AI_STOPPED';
+    case 'VY_NOT_ALLOWED':
+      return 'meetings.detail.catchUp.codes.VY_NOT_ALLOWED';
+    case 'VY_RUN_BUSY':
+      return 'meetings.detail.catchUp.codes.VY_RUN_BUSY';
+    default:
+      return 'meetings.detail.catchUp.codes.default';
+  }
+}
+
+/** Classifies a Catch-Up item's due date against a YYYY-MM-DD today ISO string. */
+export function classifyCatchUpItemUrgency(
+  item: Pick<CatchUpYourItem, 'whenDate'>,
+  todayIso: string,
+): 'overdue' | 'today' | 'normal' {
+  if (!item.whenDate || !ISO_DATE_RE.test(item.whenDate) || !ISO_DATE_RE.test(todayIso)) {
+    return 'normal';
+  }
+  if (item.whenDate < todayIso) return 'overdue';
+  if (item.whenDate === todayIso) return 'today';
+  return 'normal';
+}
+
+/** Sanitizes single-line share text by removing invisible chars, raw UUIDs, and em dashes. */
+function sanitizeShareSingleLine(raw: string | null | undefined): string {
+  return stripRecapUuids(cleanMeetingPlaceText(raw).replace(/\u2014/gu, '-'));
+}
+
+/** Formats Catch-Up items (plus optional Vy lines) as sanitized plain text with zero raw UUIDs. */
+export function formatCatchUpPlainText(input: {
+  meetingTitle: string;
+  yourItems: readonly CatchUpYourItem[];
+  vyAnswer?: CatchUpAnswer | null;
+  locale: Locale;
+}): string | null {
+  const hasItems = input.yourItems.length > 0;
+  const vyLines = input.vyAnswer?.state === 'written' ? input.vyAnswer.lines : [];
+  if (!hasItems && vyLines.length === 0) return null;
+
+  const sections: string[] = [];
+  const title = sanitizeShareSingleLine(input.meetingTitle);
+  const heading = input.locale === 'vi' ? 'Cập nhật nhanh cuộc họp' : 'Meeting catch-up';
+  sections.push(title ? `${heading}: ${title}` : heading);
+
+  if (hasItems) {
+    const label = input.locale === 'vi' ? 'Việc của bạn' : 'Your items';
+    const lines = input.yourItems.map((item) => {
+      const meta: string[] = [];
+      const due = item.whenDate ?? sanitizeShareSingleLine(item.when);
+      if (due) meta.push(due);
+      meta.push(
+        item.status === 'accepted'
+          ? input.locale === 'vi'
+            ? 'Đã tạo việc'
+            : 'Task created'
+          : input.locale === 'vi'
+            ? 'Chờ xác nhận'
+            : 'Pending confirmation',
+      );
+      return `- ${sanitizeShareSingleLine(item.title)} (${meta.join(', ')})`;
+    });
+    sections.push(`${label}:\n${lines.join('\n')}`);
+  }
+
+  if (vyLines.length > 0) {
+    const label = input.locale === 'vi' ? 'Tóm tắt nhanh (Do Vy viết)' : 'Quick catch-up (Written by Vy)';
+    const lines = vyLines.map((line) => {
+      const citeLabel =
+        line.cite.kind === 'decision'
+          ? input.locale === 'vi'
+            ? `[Quyết định #${line.cite.index}]`
+            : `[Decision #${line.cite.index}]`
+          : input.locale === 'vi'
+            ? '[Việc cần làm]'
+            : '[Action item]';
+      return `- ${sanitizeShareSingleLine(line.text)} ${citeLabel}`;
+    });
+    sections.push(`${label}:\n${lines.join('\n')}`);
+  }
+
+  return sections.join('\n\n');
+}
+
+const TRANSLATION_TARGET_SET: ReadonlySet<string> = new Set(TRANSLATION_TARGETS);
+const TRANSLATION_STATE_SET: ReadonlySet<string> = new Set(TRANSLATION_STATES);
+const TRANSLATION_CODE_SET: ReadonlySet<string> = new Set(TRANSLATION_CODES);
+
+export function isTranslationTarget(value: unknown): value is TranslationTarget {
+  return typeof value === 'string' && TRANSLATION_TARGET_SET.has(value);
+}
+
+export function isTranslationKey(value: unknown): value is string {
+  return typeof value === 'string' && TRANSLATION_KEY_RE.test(value);
+}
+
+export function isTranslationHash(value: unknown): value is string {
+  return typeof value === 'string' && TRANSLATION_HASH_RE.test(value);
+}
+
+/** Matches server zMinutesVersionSegment hidden character check (allows tab/CR/LF). */
+export function hasMinutesVersionHiddenChars(text: string): boolean {
+  return MINUTES_VERSION_HIDDEN_RE.test(text);
+}
+
+export function defaultTranslationTargetFor(from: 'vi' | 'en'): TranslationTarget {
+  return from === 'vi' ? 'en' : 'vi';
+}
+
+export function canViewMinutesVersions(options: {
+  role: OrgRole;
+  hasPublishedMinutes: boolean;
+  resultsRestricted?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    options.role !== 'viewer' &&
+      options.hasPublishedMinutes &&
+      !options.resultsRestricted &&
+      !options.accessRevoked,
+  );
+}
+
+export function canManageMinutesVersions(options: {
+  isRecorder: boolean;
+  role: OrgRole;
+  hasPublishedMinutes: boolean;
+  resultsRestricted?: boolean;
+  isReadOnly?: boolean;
+  accessRevoked?: boolean;
+}): boolean {
+  return Boolean(
+    !options.isReadOnly &&
+      options.isRecorder &&
+      options.role !== 'viewer' &&
+      options.hasPublishedMinutes &&
+      !options.resultsRestricted &&
+      !options.accessRevoked,
+  );
+}
+
+export function canTranslateStage(options: {
+  stage: TranslationStage;
+  isRecorder: boolean;
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  if (options.accessRevoked || options.role === 'viewer') return false;
+  if (options.stage === 'draft' && !options.isRecorder) return false;
+  return true;
+}
+
+/** Builds a validated payload for translation status, translate, and source RPCs. */
+export function buildTranslationRefInput(input: {
+  meetingId: string;
+  stage: TranslationStage;
+  to?: TranslationTarget;
+}):
+  | { ok: true; payload: { meetingId: string; stage: TranslationStage; to?: TranslationTarget } }
+  | { ok: false; reason: 'invalid-input' } {
+  const meetingId = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (!isValidUuid(meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (input.stage !== 'draft' && input.stage !== 'published') {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  if (input.to !== undefined && !isTranslationTarget(input.to)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      meetingId,
+      stage: input.stage,
+      ...(input.to !== undefined ? { to: input.to } : {}),
+    },
+  };
+}
+
+/** Sanitizes translation status RPC responses strictly. */
+export function sanitizeTranslationStatus(
+  raw: unknown,
+  fallbackMeetingId: string,
+): TranslationStatus | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const id =
+    typeof obj['meetingId'] === 'string' && isValidUuid(obj['meetingId'])
+      ? obj['meetingId'].toLowerCase()
+      : isValidUuid(fallbackMeetingId)
+        ? fallbackMeetingId.toLowerCase()
+        : null;
+  if (!id || typeof obj['enabled'] !== 'boolean') return null;
+  const stage: TranslationStage | null =
+    obj['stage'] === 'draft' ? 'draft' : obj['stage'] === 'published' ? 'published' : null;
+  const from: 'vi' | 'en' | null =
+    obj['from'] === 'vi' ? 'vi' : obj['from'] === 'en' ? 'en' : null;
+  if (!stage || !from || !isTranslationTarget(obj['to'])) return null;
+  const reason: 'off' | 'nothing' | null =
+    obj['reason'] === 'off' ? 'off' : obj['reason'] === 'nothing' ? 'nothing' : null;
+  const targets: TranslationTarget[] = [];
+  if (Array.isArray(obj['targets'])) {
+    for (const item of obj['targets']) {
+      if (isTranslationTarget(item) && !targets.includes(item) && targets.length < TRANSLATION_TARGETS.length) {
+        targets.push(item);
+      }
+    }
+  }
+  if (targets.length === 0) {
+    targets.push(obj['to']);
+  }
+  return {
+    meetingId: id,
+    stage,
+    enabled: obj['enabled'],
+    reason,
+    from,
+    to: obj['to'],
+    targets,
+    estimate: sanitizeAiEstimate(obj['estimate']),
+  };
+}
+
+function sanitizeMultilineSegmentText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(SPEAKER_LONE_SURROGATE_RE, '')
+    .replace(new RegExp(MINUTES_VERSION_HIDDEN_RE.source, 'gu'), '')
+    .slice(0, TRANSLATION_SEGMENT_TEXT_MAX);
+}
+
+/** Sanitizes private translation list RPC responses strictly. */
+export function sanitizeTranslations(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingTranslations | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const id =
+    typeof obj['meetingId'] === 'string' && isValidUuid(obj['meetingId'])
+      ? obj['meetingId'].toLowerCase()
+      : isValidUuid(fallbackMeetingId)
+        ? fallbackMeetingId.toLowerCase()
+        : null;
+  if (!id || !Array.isArray(obj['translations'])) return null;
+
+  const maxTranslations = TRANSLATION_STAGES.length * TRANSLATION_TARGETS.length;
+  const translations: TranslationView[] = [];
+  for (const entry of obj['translations']) {
+    if (translations.length >= maxTranslations) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const stage: TranslationStage | null =
+      rec['stage'] === 'draft' ? 'draft' : rec['stage'] === 'published' ? 'published' : null;
+    const from: 'vi' | 'en' | null =
+      rec['from'] === 'vi' ? 'vi' : rec['from'] === 'en' ? 'en' : null;
+    if (!stage || !from || !isTranslationTarget(rec['to'])) continue;
+    if (typeof rec['stale'] !== 'boolean' || typeof rec['createdAt'] !== 'string') continue;
+
+    const segments: TranslationSegment[] = [];
+    if (Array.isArray(rec['segments'])) {
+      for (const seg of rec['segments']) {
+        if (segments.length >= TRANSLATION_SEGMENTS_MAX) break;
+        if (!seg || typeof seg !== 'object' || Array.isArray(seg)) continue;
+        const s = seg as Record<string, unknown>;
+        if (!isTranslationKey(s['key']) || typeof s['text'] !== 'string') continue;
+        if (typeof s['state'] !== 'string' || !TRANSLATION_STATE_SET.has(s['state'])) continue;
+        const codes: TranslationCode[] = [];
+        if (Array.isArray(s['codes'])) {
+          for (const c of s['codes']) {
+            if (
+              typeof c === 'string' &&
+              TRANSLATION_CODE_SET.has(c) &&
+              !codes.includes(c as TranslationCode)
+            ) {
+              codes.push(c as TranslationCode);
+            }
+          }
+        }
+        segments.push({
+          key: s['key'],
+          text: sanitizeMultilineSegmentText(s['text']),
+          state: s['state'] as TranslationState,
+          codes,
+        });
+      }
+    }
+
+    translations.push({
+      stage,
+      from,
+      to: rec['to'],
+      stale: rec['stale'],
+      createdAt: rec['createdAt'],
+      segments,
+    });
+  }
+
+  return { meetingId: id, translations };
+}
+
+/** Sanitizes translation run RPC responses strictly. */
+export function sanitizeTranslatedResult(
+  raw: unknown,
+  fallbackMeetingId: string,
+): TranslatedResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const id =
+    typeof obj['meetingId'] === 'string' && isValidUuid(obj['meetingId'])
+      ? obj['meetingId'].toLowerCase()
+      : isValidUuid(fallbackMeetingId)
+        ? fallbackMeetingId.toLowerCase()
+        : null;
+  const stage: TranslationStage | null =
+    obj['stage'] === 'draft' ? 'draft' : obj['stage'] === 'published' ? 'published' : null;
+  const state = obj['state'] === 'ready' ? 'ready' : obj['state'] === 'failed' ? 'failed' : null;
+  if (!id || !stage || !state) return null;
+  const runId =
+    typeof obj['runId'] === 'string' && isValidUuid(obj['runId'])
+      ? obj['runId'].toLowerCase()
+      : null;
+  const errorCode =
+    typeof obj['errorCode'] === 'string' && ERROR_CODE_RE.test(obj['errorCode'])
+      ? obj['errorCode']
+      : null;
+  return { meetingId: id, stage, runId, state, errorCode };
+}
+
+/** Sanitizes translation source RPC responses strictly. */
+export function sanitizeTranslationSource(raw: unknown): TranslationSource | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['meetingId'] !== 'string' || !isValidUuid(obj['meetingId'])) return null;
+  const stage: TranslationStage | null =
+    obj['stage'] === 'draft' ? 'draft' : obj['stage'] === 'published' ? 'published' : null;
+  const from: 'vi' | 'en' | null =
+    obj['from'] === 'vi' ? 'vi' : obj['from'] === 'en' ? 'en' : null;
+  if (!stage || !from || !isTranslationTarget(obj['to']) || !isTranslationHash(obj['hash'])) {
+    return null;
+  }
+  if (!Array.isArray(obj['segments'])) return null;
+  const segments: TranslationSourceSegment[] = [];
+  const seenKeys = new Set<string>();
+  for (const entry of obj['segments']) {
+    if (segments.length >= TRANSLATION_SEGMENTS_MAX) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    if (!isTranslationKey(rec['key']) || typeof rec['text'] !== 'string') continue;
+    if (seenKeys.has(rec['key'])) continue;
+    seenKeys.add(rec['key']);
+    segments.push({ key: rec['key'], text: rec['text'] });
+  }
+  if (segments.length === 0) return null;
+  return {
+    meetingId: obj['meetingId'].toLowerCase(),
+    stage,
+    from,
+    to: obj['to'],
+    hash: obj['hash'],
+    segments,
+  };
+}
+
+/** Sanitizes `meetings.minutesVersion.get` responses strictly. */
+export function sanitizeMinutesVersions(
+  raw: unknown,
+  fallbackMeetingId: string,
+): MeetingMinutesVersions | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const id =
+    typeof obj['meetingId'] === 'string' && isValidUuid(obj['meetingId'])
+      ? obj['meetingId'].toLowerCase()
+      : isValidUuid(fallbackMeetingId)
+        ? fallbackMeetingId.toLowerCase()
+        : null;
+  const from: 'vi' | 'en' | null =
+    obj['from'] === 'vi' ? 'vi' : obj['from'] === 'en' ? 'en' : null;
+  if (!id || !from || !Array.isArray(obj['versions'])) return null;
+
+  const versions: MinutesVersion[] = [];
+  const seenLangs = new Set<TranslationTarget>();
+  for (const entry of obj['versions']) {
+    if (versions.length >= TRANSLATION_TARGETS.length) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    if (!isTranslationTarget(rec['language']) || seenLangs.has(rec['language'])) continue;
+    if (typeof rec['publishedAt'] !== 'string' || !Array.isArray(rec['segments'])) continue;
+    const segments: MinutesVersionSegment[] = [];
+    const seenKeys = new Set<string>();
+    for (const seg of rec['segments']) {
+      if (segments.length >= TRANSLATION_SEGMENTS_MAX) break;
+      if (!seg || typeof seg !== 'object' || Array.isArray(seg)) continue;
+      const s = seg as Record<string, unknown>;
+      if (!isTranslationKey(s['key']) || typeof s['text'] !== 'string') continue;
+      const text = sanitizeMultilineSegmentText(s['text']).trim();
+      if (text === '' || seenKeys.has(s['key'])) continue;
+      seenKeys.add(s['key']);
+      segments.push({ key: s['key'], text });
+    }
+    if (segments.length === 0) continue;
+    seenLangs.add(rec['language']);
+    versions.push({
+      language: rec['language'],
+      publishedAt: rec['publishedAt'],
+      segments,
+    });
+  }
+
+  return { meetingId: id, from, versions };
+}
+
+/** Prefills recorder editable bilingual draft from fresh private translation, existing published version, or blank. */
+export function prefillMinutesVersionDraft(input: {
+  sourceSegments: readonly TranslationSourceSegment[];
+  freshTranslation?: TranslationView | null;
+  existingVersion?: MinutesVersion | null;
+}): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (input.freshTranslation && !input.freshTranslation.stale) {
+    const byKey = new Map(input.freshTranslation.segments.map((s) => [s.key, s]));
+    for (const seg of input.sourceSegments) {
+      const hit = byKey.get(seg.key);
+      out[seg.key] = hit && hit.state !== 'refused' ? hit.text : '';
+    }
+    return out;
+  }
+  if (input.existingVersion) {
+    const byKey = new Map(input.existingVersion.segments.map((s) => [s.key, s.text]));
+    for (const seg of input.sourceSegments) {
+      out[seg.key] = byKey.get(seg.key) ?? '';
+    }
+    return out;
+  }
+  for (const seg of input.sourceSegments) {
+    out[seg.key] = '';
+  }
+  return out;
+}
+
+export type MinutesVersionPublishBuildFailure =
+  | 'invalid-input'
+  | 'incomplete'
+  | 'hidden-chars'
+  | 'segment-too-long'
+  | 'too-large';
+
+/** Validates and builds `meetings.minutesVersion.publish` payload strictly in source segment order. */
+export function buildMinutesVersionPublishPayload(input: {
+  meetingId: string;
+  language: TranslationTarget;
+  hash: string;
+  runId?: string | null;
+  sourceSegments: readonly TranslationSourceSegment[];
+  draft: Readonly<Record<string, string>>;
+}):
+  | {
+      ok: true;
+      payload: {
+        meetingId: string;
+        language: TranslationTarget;
+        hash: string;
+        runId?: string;
+        segments: MinutesVersionSegment[];
+      };
+    }
+  | { ok: false; reason: MinutesVersionPublishBuildFailure; missingCount?: number } {
+  const meetingId = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (
+    !isValidUuid(meetingId) ||
+    !isTranslationTarget(input.language) ||
+    !isTranslationHash(input.hash) ||
+    input.sourceSegments.length === 0 ||
+    input.sourceSegments.length > TRANSLATION_SEGMENTS_MAX
+  ) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  let missingCount = 0;
+  const segments: MinutesVersionSegment[] = [];
+  for (const seg of input.sourceSegments) {
+    if (!isTranslationKey(seg.key)) return { ok: false, reason: 'invalid-input' };
+    const raw = input.draft[seg.key] ?? '';
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      missingCount += 1;
+      continue;
+    }
+    if (trimmed.length > TRANSLATION_SEGMENT_TEXT_MAX) {
+      return { ok: false, reason: 'segment-too-long' };
+    }
+    if (hasMinutesVersionHiddenChars(trimmed)) {
+      return { ok: false, reason: 'hidden-chars' };
+    }
+    segments.push({ key: seg.key, text: trimmed });
+  }
+
+  if (missingCount > 0) {
+    return { ok: false, reason: 'incomplete', missingCount };
+  }
+
+  const encodedBytes = new TextEncoder().encode(JSON.stringify(segments)).length;
+  if (encodedBytes > MINUTES_VERSION_BYTES_MAX) {
+    return { ok: false, reason: 'too-large' };
+  }
+
+  const runId =
+    typeof input.runId === 'string' && isValidUuid(input.runId.trim())
+      ? input.runId.trim().toLowerCase()
+      : undefined;
+
+  return {
+    ok: true,
+    payload: {
+      meetingId,
+      language: input.language,
+      hash: input.hash,
+      ...(runId !== undefined ? { runId } : {}),
+      segments,
+    },
+  };
+}
+
+/** Sanitizes `meetings.minutesVersion.publish` response. */
+export function sanitizeMinutesVersionPublished(raw: unknown): MinutesVersionPublishedResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['meetingId'] !== 'string' || !isValidUuid(obj['meetingId'])) return null;
+  if (!isTranslationTarget(obj['language'])) return null;
+  if (typeof obj['segments'] !== 'number' || !Number.isInteger(obj['segments']) || obj['segments'] < 1) {
+    return null;
+  }
+  return {
+    meetingId: obj['meetingId'].toLowerCase(),
+    language: obj['language'],
+    segments: obj['segments'],
+  };
+}
+
+/** Builds a validated payload for `meetings.minutesVersion.unpublish`. */
+export function buildMinutesVersionUnpublishPayload(input: {
+  meetingId: string;
+  language: TranslationTarget;
+}):
+  | { ok: true; payload: { meetingId: string; language: TranslationTarget } }
+  | { ok: false; reason: 'invalid-input' } {
+  const meetingId = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (!isValidUuid(meetingId) || !isTranslationTarget(input.language)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return { ok: true, payload: { meetingId, language: input.language } };
+}
+
+/** Sanitizes `meetings.minutesVersion.unpublish` response. */
+export function sanitizeMinutesVersionUnpublished(
+  raw: unknown,
+): MinutesVersionUnpublishedResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['meetingId'] !== 'string' || !isValidUuid(obj['meetingId'])) return null;
+  if (!isTranslationTarget(obj['language']) || typeof obj['removed'] !== 'boolean') return null;
+  return {
+    meetingId: obj['meetingId'].toLowerCase(),
+    language: obj['language'],
+    removed: obj['removed'],
+  };
+}
+
+/** Maps a translation run failure errorCode to a safe localized i18n key. */
+export function translationRunErrorCodeKey(
+  errorCode: string | null | undefined,
+):
+  | 'meetings.detail.translation.codes.AI_BUDGET_EXHAUSTED'
+  | 'meetings.detail.translation.codes.AI_STOPPED'
+  | 'meetings.detail.translation.codes.TRANSLATE_TIMEOUT'
+  | 'meetings.detail.translation.codes.TRANSLATE_FAILED'
+  | 'meetings.detail.translation.codes.TRANSLATE_UNPARSABLE'
+  | 'meetings.detail.translation.codes.TRANSLATE_EMPTY'
+  | 'meetings.detail.translation.codes.TRANSLATE_TOO_LONG'
+  | 'meetings.detail.translation.codes.TRANSLATE_NOTHING'
+  | 'meetings.detail.translation.codes.TRANSLATION_STALE'
+  | 'meetings.detail.translation.codes.default' {
+  switch (errorCode) {
+    case 'AI_BUDGET_EXHAUSTED':
+      return 'meetings.detail.translation.codes.AI_BUDGET_EXHAUSTED';
+    case 'AI_STOPPED':
+      return 'meetings.detail.translation.codes.AI_STOPPED';
+    case 'TRANSLATE_TIMEOUT':
+      return 'meetings.detail.translation.codes.TRANSLATE_TIMEOUT';
+    case 'TRANSLATE_FAILED':
+      return 'meetings.detail.translation.codes.TRANSLATE_FAILED';
+    case 'TRANSLATE_UNPARSABLE':
+      return 'meetings.detail.translation.codes.TRANSLATE_UNPARSABLE';
+    case 'TRANSLATE_EMPTY':
+      return 'meetings.detail.translation.codes.TRANSLATE_EMPTY';
+    case 'TRANSLATE_TOO_LONG':
+      return 'meetings.detail.translation.codes.TRANSLATE_TOO_LONG';
+    case 'TRANSLATE_NOTHING':
+      return 'meetings.detail.translation.codes.TRANSLATE_NOTHING';
+    case 'TRANSLATION_STALE':
+      return 'meetings.detail.translation.codes.TRANSLATION_STALE';
+    default:
+      return 'meetings.detail.translation.codes.default';
+  }
+}
+
+/** Maps a segment translation warning/refusal code to a localized badge key. */
+export function translationCodeLabelKey(
+  code: TranslationCode,
+):
+  | 'meetings.detail.translation.marks.NUMBER_DROPPED'
+  | 'meetings.detail.translation.marks.NAME_ADDED'
+  | 'meetings.detail.translation.marks.DATE_CHANGED'
+  | 'meetings.detail.translation.marks.MISSING'
+  | 'meetings.detail.translation.marks.EMPTY'
+  | 'meetings.detail.translation.marks.TOO_LONG'
+  | 'meetings.detail.translation.marks.UNCHANGED'
+  | 'meetings.detail.translation.marks.INVENTED_NUMBER'
+  | 'meetings.detail.translation.marks.CONTACT_ADDED'
+  | 'meetings.detail.translation.marks.NEGATION_CHANGED' {
+  switch (code) {
+    case 'NUMBER_DROPPED':
+      return 'meetings.detail.translation.marks.NUMBER_DROPPED';
+    case 'NAME_ADDED':
+      return 'meetings.detail.translation.marks.NAME_ADDED';
+    case 'DATE_CHANGED':
+      return 'meetings.detail.translation.marks.DATE_CHANGED';
+    case 'MISSING':
+      return 'meetings.detail.translation.marks.MISSING';
+    case 'EMPTY':
+      return 'meetings.detail.translation.marks.EMPTY';
+    case 'TOO_LONG':
+      return 'meetings.detail.translation.marks.TOO_LONG';
+    case 'UNCHANGED':
+      return 'meetings.detail.translation.marks.UNCHANGED';
+    case 'INVENTED_NUMBER':
+      return 'meetings.detail.translation.marks.INVENTED_NUMBER';
+    case 'CONTACT_ADDED':
+      return 'meetings.detail.translation.marks.CONTACT_ADDED';
+    case 'NEGATION_CHANGED':
+      return 'meetings.detail.translation.marks.NEGATION_CHANGED';
+  }
+}
+
+/** Returns the localized display name key for a translation target language. */
+export function translationLanguageNameKey(
+  lang: TranslationTarget,
+):
+  | 'meetings.detail.translation.lang.vi'
+  | 'meetings.detail.translation.lang.en'
+  | 'meetings.detail.translation.lang.zh'
+  | 'meetings.detail.translation.lang.ja'
+  | 'meetings.detail.translation.lang.ko' {
+  switch (lang) {
+    case 'vi':
+      return 'meetings.detail.translation.lang.vi';
+    case 'en':
+      return 'meetings.detail.translation.lang.en';
+    case 'zh':
+      return 'meetings.detail.translation.lang.zh';
+    case 'ja':
+      return 'meetings.detail.translation.lang.ja';
+    case 'ko':
+      return 'meetings.detail.translation.lang.ko';
+  }
+}
+
+/**
+ * Formats an active published bilingual minutes version into sanitized plain text for 1-tap
+ * Copy / Share with zero raw UUIDs and zero unreviewed private machine translation text.
+ */
+export function formatPublishedMinutesVersionForShare(input: {
+  title: string;
+  heldAtLabel?: string | null;
+  place?: string | null;
+  version: MinutesVersion;
+  publishedItems?: readonly Pick<MeetingActionItem, 'id' | 'who' | 'when' | 'whenDate'>[];
+  locale: Locale;
+}): string | null {
+  const byKey = new Map(input.version.segments.map((s) => [s.key, s.text]));
+  const summary = sanitizeEmailBlockText(byKey.get('summary') ?? '');
+  const decisions: string[] = [];
+  const items: Array<{ id: string; text: string }> = [];
+
+  for (const seg of input.version.segments) {
+    if (seg.key.startsWith('decision:')) {
+      const cleaned = sanitizeEmailBlockText(seg.text);
+      if (cleaned) decisions.push(cleaned);
+    } else if (seg.key.startsWith('item:')) {
+      const cleaned = sanitizeEmailBlockText(seg.text);
+      if (cleaned) items.push({ id: seg.key.slice('item:'.length), text: cleaned });
+    }
+  }
+
+  if (!summary && decisions.length === 0 && items.length === 0) return null;
+
+  const isVi = input.version.language === 'vi' || (input.version.language !== 'en' && input.locale === 'vi');
+  const sections: string[] = [];
+  const headerLines: string[] = [];
+  const cleanTitle = sanitizeShareSingleLine(input.title);
+  if (cleanTitle) headerLines.push(cleanTitle);
+  const heldAt = sanitizeShareSingleLine(input.heldAtLabel);
+  if (heldAt) headerLines.push(heldAt);
+  const cleanPlace = sanitizeShareSingleLine(input.place);
+  if (cleanPlace) headerLines.push(isVi ? `Địa điểm: ${cleanPlace}` : `Place: ${cleanPlace}`);
+  if (headerLines.length > 0) sections.push(headerLines.join('\n'));
+
+  if (summary) {
+    sections.push(`${isVi ? 'Tóm tắt' : 'Summary'}:\n${summary}`);
+  }
+  if (decisions.length > 0) {
+    sections.push(
+      `${isVi ? 'Quyết định' : 'Decisions'}:\n${decisions.map((d) => `- ${d}`).join('\n')}`,
+    );
+  }
+  if (items.length > 0) {
+    const itemMetaById = new Map((input.publishedItems ?? []).map((it) => [it.id.toLowerCase(), it]));
+    const formattedItems = items.map((entry) => {
+      const metaRow = itemMetaById.get(entry.id.toLowerCase());
+      const meta: string[] = [];
+      if (metaRow) {
+        const owner = sanitizeShareSingleLine(cleanShareOwner(metaRow.who));
+        if (owner) meta.push(owner);
+        const due = metaRow.whenDate ?? sanitizeShareSingleLine(metaRow.when);
+        if (due) meta.push(due);
+      }
+      return meta.length > 0 ? `- ${entry.text} (${meta.join(', ')})` : `- ${entry.text}`;
+    });
+    sections.push(`${isVi ? 'Việc cần làm' : 'Action items'}:\n${formattedItems.join('\n')}`);
+  }
+
+  return sections.join('\n\n');
 }

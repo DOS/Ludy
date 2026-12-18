@@ -33,6 +33,9 @@ import {
   buildMeetingLinkAddPayload,
   buildMeetingLinkRemovePayload,
   buildMeetingListInput,
+  buildMeetingSetPlacePayload,
+  buildMinutesVersionPublishPayload,
+  buildMinutesVersionUnpublishPayload,
   buildMorningSetPayload,
   buildNextMeetingConfirmPayload,
   buildNotesSavePayload,
@@ -53,20 +56,29 @@ import {
   buildTranscriptSearchInput,
   buildTranscriptWordLookalikesInput,
   buildTranscriptWordMatchesInput,
+  buildTranslationRefInput,
   buildUpcomingPrepCards,
+  buildVoiceCueDraftInput,
   buildWeeklySetPayload,
   canBulkReplaceDraftTranscript,
   canCorrectDraftTranscriptSegment,
+  canDraftVoiceCues,
   canEditActionItem,
+  canEditMeetingPlace,
   canManageMeetingMinutesLinks,
   canManageMeetingSeries,
   canManageMeetingTrackers,
+  canManageMinutesVersions,
+  canTranslateStage,
   canUsePersonalMeetingSettings,
+  canViewCatchUpCard,
   canViewMeetingLoad,
   canViewMeetingSeries,
+  canViewMinutesVersions,
   cleanMeetingLabelText,
   cleanSpeakerDisplayName,
   decodeTranscriptExportPayload,
+  defaultTranslationTargetFor,
   extractOptionalFollowupEstimate,
   filterActiveOrgTemplates,
   filterEligibleSeriesPreviousMeetings,
@@ -95,6 +107,8 @@ import {
   sanitizeAgendaPrep,
   sanitizeAgendaReadEventsSet,
   sanitizeCalendarConnections,
+  sanitizeCatchUpAnswer,
+  sanitizeCatchUpStatus,
   sanitizeChatRecapAnswer,
   sanitizeChatRecapStatus,
   sanitizeFollowupDraft,
@@ -109,12 +123,16 @@ import {
   sanitizeMeetingBriefFacts,
   sanitizeMeetingBriefStatus,
   sanitizeMeetingLoadWeek,
+  sanitizeMeetingPlaceSet,
   sanitizeMeetingsTodayFacts,
   sanitizeMeetingTrackerAlertState,
   sanitizeMeetingTrackerDone,
   sanitizeMeetingTrackerHits,
   sanitizeMeetingTrackerTerms,
   sanitizeMeetingTrackerWeek,
+  sanitizeMinutesVersionPublished,
+  sanitizeMinutesVersions,
+  sanitizeMinutesVersionUnpublished,
   sanitizeMorningNoticeState,
   sanitizeNextMeetingConfirmed,
   sanitizeNextMeetingStatus,
@@ -124,7 +142,12 @@ import {
   sanitizeTranscriptWordLookalikesAnswer,
   sanitizeTranscriptWordLookalikesStatus,
   sanitizeTranscriptWordMatches,
+  sanitizeTranslatedResult,
+  sanitizeTranslations,
+  sanitizeTranslationSource,
+  sanitizeTranslationStatus,
   sanitizeUpcomingAgendaList,
+  sanitizeVoiceCueDrafted,
   sanitizeWeeklyNoticeState,
   selectCleanActionItems,
   SERIES_PICKER_LIST_LIMIT,
@@ -139,6 +162,8 @@ import {
   type ActionItemEdited,
   type CalendarConnectionItem,
   type CalendarReadEventsSetResult,
+  type CatchUpAnswer,
+  type CatchUpStatus,
   type ChapterDraftRow,
   type ChartPosition,
   type DecisionRegister,
@@ -199,6 +224,7 @@ import {
   type MeetingNotesPreview,
   type MeetingNotesSaved,
   type MeetingPartyChoice,
+  type MeetingPlaceSetResult,
   type MeetingProjectPickerItem,
   type MeetingReaderResult,
   type MeetingRedactionCandidate,
@@ -231,12 +257,16 @@ import {
   type MeetingTranscriptWordMatch,
   type MeetingTranscriptWordMatches,
   type MeetingTranscriptWordReplaced,
+  type MeetingMinutesVersions,
+  type MeetingTranslations,
   type MinutesLinkCreated,
   type MinutesLinkItems,
   type MinutesLinkRevoked,
   type MinutesLinkSwitch,
   type MinutesTemplateCopy,
   type MinutesTemplateView,
+  type MinutesVersionPublishedResult,
+  type MinutesVersionUnpublishedResult,
   type MobileTranscriptExportFormat,
   type MorningContentMode,
   type MorningNoticeState,
@@ -249,8 +279,15 @@ import {
   type OpenFocusAnswer,
   type OrgMemberSummary,
   type ResolvedMeetingLink,
+  type TranslatedResult,
+  type TranslationSource,
+  type TranslationSourceSegment,
+  type TranslationStage,
+  type TranslationStatus,
+  type TranslationTarget,
   type UpcomingAgendaEvent,
   type UpcomingPrepCard,
+  type VoiceCueDraftedResult,
   type WeeklyNoticeState,
 } from './model.ts';
 
@@ -716,6 +753,57 @@ function mapMeetingError<T>(
   }
   if (code === 'CALENDAR_READ_SCOPE_MISSING') {
     return { ok: false, reason: 'calendar-read-scope-missing', code };
+  }
+  if (code === 'PLACE_STALE') {
+    return { ok: false, reason: 'place-stale', code };
+  }
+  if (code === 'MEETING_PLACE_TOO_LONG') {
+    return { ok: false, reason: 'meeting-place-too-long', code };
+  }
+  if (code === 'CATCH_UP_OFF') {
+    return { ok: false, reason: 'catch-up-off', code };
+  }
+  if (code === 'CATCH_UP_BUSY') {
+    const rate = isRateLimitedError(error);
+    return {
+      ok: false,
+      reason: 'catch-up-busy',
+      code,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (code === 'CATCH_UP_REDACTED') {
+    return { ok: false, reason: 'catch-up-redacted', code };
+  }
+  if (code === 'CATCH_UP_NOT_PUBLISHED') {
+    return { ok: false, reason: 'catch-up-not-published', code };
+  }
+  if (code === 'TRANSLATE_OFF') {
+    return { ok: false, reason: 'translate-off', code };
+  }
+  if (code === 'TRANSLATION_NOTHING' || code === 'TRANSLATION_NOT_FOUND') {
+    return { ok: false, reason: 'translation-nothing', code };
+  }
+  if (code === 'TRANSLATION_LANGUAGE_OFF') {
+    return { ok: false, reason: 'translation-language-off', code };
+  }
+  if (code === 'TRANSLATE_RUNNING') {
+    return { ok: false, reason: 'translate-running', code };
+  }
+  if (code === 'TRANSLATION_STALE') {
+    return { ok: false, reason: 'translation-stale', code };
+  }
+  if (code === 'MINUTES_VERSION_STALE') {
+    return { ok: false, reason: 'minutes-version-stale', code };
+  }
+  if (code === 'MINUTES_VERSION_TEXT_REJECTED') {
+    return { ok: false, reason: 'minutes-version-text-rejected', code };
+  }
+  if (code === 'MINUTES_VERSION_TOO_LARGE') {
+    return { ok: false, reason: 'minutes-version-too-large', code };
+  }
+  if (code === 'MINUTES_VERSION_SEGMENTS_INVALID') {
+    return { ok: false, reason: 'minutes-version-segments-invalid', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -5045,6 +5133,494 @@ export async function setCalendarReadEvents(
   try {
     const raw = await deps.client.meetings.agenda.setReadEvents(built.payload);
     const parsed = sanitizeAgendaReadEventsSet(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3x: Bilingual Minutes, Reader Catch-Up & Recorder Polish (#9775, Refs #4889) ---
+
+/**
+ * Sets or clears a meeting's place (`meetings.setPlace`) with optional `basedOn` optimistic
+ * concurrency stamp (`meeting.updatedAt`). Recorder-only, 100% AI-off.
+ */
+export async function setMeetingPlace(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    place: string | null;
+    basedOn?: string | null;
+    role: OrgRole;
+    isRecorder: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingPlaceSetResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canEditMeetingPlace({ isRecorder: input.isRecorder, role: input.role })) {
+    return { ok: false, reason: 'auth' };
+  }
+
+  const built = buildMeetingSetPlacePayload({
+    meetingId: input.meetingId,
+    place: input.place,
+    basedOn: input.basedOn,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.setPlace(built.payload);
+    const parsed = sanitizeMeetingPlaceSet(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Deterministically scans the meeting transcript for spoken cues to Vy ("Vy ơi, ghi lại..." /
+ * "Vy, note...") and creates draft `asked_aloud` action items (`meetings.voiceCue.draft`).
+ * Recorder-only, 100% AI-off.
+ */
+export async function draftVoiceCues(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    hasTranscript: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<VoiceCueDraftedResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canDraftVoiceCues({
+      isRecorder: input.isRecorder,
+      role: input.role,
+      hasTranscript: input.hasTranscript,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-empty' };
+  }
+
+  const built = buildVoiceCueDraftInput(input.meetingId);
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.voiceCue.draft(built.payload);
+    const parsed = sanitizeVoiceCueDrafted(raw, built.payload.meetingId);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads reader Catch-Up status and deterministic "Việc của bạn" (`meetings.catchUp.status`).
+ * Always fires for eligible non-recorder readers even when AI is off so `yourItems` renders.
+ */
+export async function loadMeetingCatchUpStatus(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    hasPublishedMinutes: boolean;
+    resultsRestricted?: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<CatchUpStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (
+    !canViewCatchUpCard({
+      isRecorder: input.isRecorder,
+      role: input.role,
+      hasPublishedMinutes: input.hasPublishedMinutes,
+      resultsRestricted: input.resultsRestricted,
+      accessRevoked: input.accessRevoked,
+    })
+  ) {
+    return { ok: false, reason: input.isRecorder ? 'auth' : 'catch-up-not-published' };
+  }
+  const trimmed = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (!isValidUuid(trimmed)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.catchUp.status({ meetingId: trimmed });
+    const parsed = sanitizeCatchUpStatus(raw, trimmed);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Opt-in reader Vy Catch-Up writer (`meetings.catchUp.write`). Skips the RPC when AI is off.
+ */
+export async function writeMeetingCatchUp(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    hasPublishedMinutes: boolean;
+    aiEnabled: boolean;
+    resultsRestricted?: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<CatchUpAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (
+    !canViewCatchUpCard({
+      isRecorder: input.isRecorder,
+      role: input.role,
+      hasPublishedMinutes: input.hasPublishedMinutes,
+      resultsRestricted: input.resultsRestricted,
+      accessRevoked: input.accessRevoked,
+    })
+  ) {
+    return { ok: false, reason: input.isRecorder ? 'auth' : 'catch-up-not-published' };
+  }
+  if (!input.aiEnabled) return { ok: false, reason: 'catch-up-off' };
+  const trimmed = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (!isValidUuid(trimmed)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.catchUp.write({ meetingId: trimmed });
+    const parsed = sanitizeCatchUpAnswer(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads published bilingual minutes versions (`meetings.minutesVersion.get`). Works 100% with AI off.
+ */
+export async function loadMeetingMinutesVersions(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    hasPublishedMinutes: boolean;
+    resultsRestricted?: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingMinutesVersions>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (
+    !canViewMinutesVersions({
+      role: input.role,
+      hasPublishedMinutes: input.hasPublishedMinutes,
+      resultsRestricted: input.resultsRestricted,
+      accessRevoked: input.accessRevoked,
+    })
+  ) {
+    return { ok: false, reason: 'minutes-not-published' };
+  }
+  const trimmed = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (!isValidUuid(trimmed)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.minutesVersion.get({ meetingId: trimmed });
+    const parsed = sanitizeMinutesVersions(raw, trimmed);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the caller's previously saved private machine translations (translation.get RPC).
+ * Read-only and works even when AI is turned off.
+ */
+export async function loadMeetingTranslations(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingTranslations>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  const trimmed = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (!isValidUuid(trimmed)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.translation.get({ meetingId: trimmed });
+    const parsed = sanitizeTranslations(raw, trimmed);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads machine translation status, offered targets, and cost estimate (translation.status RPC).
+ * Skips the RPC when `aiEnabled === false` and returns a safe local disabled status.
+ */
+export async function loadMeetingTranslationStatus(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    stage: TranslationStage;
+    to?: TranslationTarget;
+    meetingLanguage?: 'vi' | 'en';
+    role: OrgRole;
+    isRecorder: boolean;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<TranslationStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (
+    !canTranslateStage({
+      stage: input.stage,
+      isRecorder: input.isRecorder,
+      role: input.role,
+      accessRevoked: input.accessRevoked,
+    })
+  ) {
+    return { ok: false, reason: 'auth' };
+  }
+
+  const built = buildTranslationRefInput({
+    meetingId: input.meetingId,
+    stage: input.stage,
+    to: input.to,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  if (!input.aiEnabled) {
+    const from: 'vi' | 'en' = input.meetingLanguage === 'en' ? 'en' : 'vi';
+    const other = defaultTranslationTargetFor(from);
+    const to = built.payload.to && built.payload.to !== from ? built.payload.to : other;
+    return {
+      ok: true,
+      value: {
+        meetingId: built.payload.meetingId.toLowerCase(),
+        stage: built.payload.stage,
+        enabled: false,
+        reason: 'off',
+        from,
+        to,
+        targets: to === other ? [other] : [other, to],
+        estimate: null,
+      },
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.translation.status(built.payload);
+    const parsed = sanitizeTranslationStatus(raw, built.payload.meetingId);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Triggers a private machine translation run (translation.translate RPC).
+ * Skips the RPC completely when `aiEnabled === false`.
+ */
+export async function runMeetingTranslation(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    stage: TranslationStage;
+    to?: TranslationTarget;
+    role: OrgRole;
+    isRecorder: boolean;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<TranslatedResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (
+    !canTranslateStage({
+      stage: input.stage,
+      isRecorder: input.isRecorder,
+      role: input.role,
+      accessRevoked: input.accessRevoked,
+    })
+  ) {
+    return { ok: false, reason: 'auth' };
+  }
+  if (!input.aiEnabled) return { ok: false, reason: 'translate-off' };
+
+  const built = buildTranslationRefInput({
+    meetingId: input.meetingId,
+    stage: input.stage,
+    to: input.to,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.translation.translate(built.payload);
+    const parsed = sanitizeTranslatedResult(raw, built.payload.meetingId);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the published original segments and hash (translation.source RPC) for recorder
+ * bilingual review & publishing. Works 100% with AI off.
+ */
+export async function loadMeetingTranslationSource(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    stage: TranslationStage;
+    to?: TranslationTarget;
+    role: OrgRole;
+    isRecorder: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<TranslationSource>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildTranslationRefInput({
+    meetingId: input.meetingId,
+    stage: input.stage,
+    to: input.to,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.translation.source(built.payload);
+    const parsed = sanitizeTranslationSource(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Publishes a human-reviewed bilingual minutes version (`meetings.minutesVersion.publish`).
+ * Recorder-only, works 100% with AI off.
+ */
+export async function publishMeetingMinutesVersion(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    language: TranslationTarget;
+    hash: string;
+    runId?: string | null;
+    sourceSegments: readonly TranslationSourceSegment[];
+    draft: Readonly<Record<string, string>>;
+    role: OrgRole;
+    isRecorder: boolean;
+    hasPublishedMinutes: boolean;
+    resultsRestricted?: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MinutesVersionPublishedResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (
+    !canManageMinutesVersions({
+      isRecorder: input.isRecorder,
+      role: input.role,
+      hasPublishedMinutes: input.hasPublishedMinutes,
+      resultsRestricted: input.resultsRestricted,
+      accessRevoked: input.accessRevoked,
+    })
+  ) {
+    return { ok: false, reason: 'minutes-not-published' };
+  }
+
+  const built = buildMinutesVersionPublishPayload({
+    meetingId: input.meetingId,
+    language: input.language,
+    hash: input.hash,
+    runId: input.runId,
+    sourceSegments: input.sourceSegments,
+    draft: input.draft,
+  });
+  if (!built.ok) {
+    if (built.reason === 'incomplete') {
+      return { ok: false, reason: 'followup-version-incomplete', code: 'MINUTES_VERSION_INCOMPLETE' };
+    }
+    if (built.reason === 'too-large') {
+      return { ok: false, reason: 'minutes-version-too-large', code: 'MINUTES_VERSION_TOO_LARGE' };
+    }
+    return { ok: false, reason: 'invalid-input' };
+  }
+
+  try {
+    const raw = await deps.client.meetings.minutesVersion.publish(built.payload);
+    const parsed = sanitizeMinutesVersionPublished(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Unpublishes a previously published bilingual minutes version (`meetings.minutesVersion.unpublish`).
+ * Recorder-only, requires explicit `confirmed: true`, works 100% with AI off.
+ */
+export async function unpublishMeetingMinutesVersion(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    language: TranslationTarget;
+    confirmed: boolean;
+    role: OrgRole;
+    isRecorder: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MinutesVersionUnpublishedResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (input.confirmed !== true) return { ok: false, reason: 'invalid-input' };
+
+  const built = buildMinutesVersionUnpublishPayload({
+    meetingId: input.meetingId,
+    language: input.language,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.minutesVersion.unpublish(built.payload);
+    const parsed = sanitizeMinutesVersionUnpublished(raw);
     if (!parsed) return { ok: false, reason: 'refused' };
     return { ok: true, value: parsed };
   } catch (error) {
