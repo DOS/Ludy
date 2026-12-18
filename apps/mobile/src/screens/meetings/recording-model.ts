@@ -2,7 +2,7 @@
 // Pure pre-audio consent gate validation, strict-org consent rules, and recorded audio asset validation for mobile Meetings (issue #4889, Slice 3b).
 
 import type { MessageKey } from '../../i18n.ts';
-import type { RecordedMeetingAudio } from '../../platform/audio-recorder.ts';
+import type { AudioRecorderStatus, RecordedMeetingAudio } from '../../platform/audio-recorder.ts';
 import { isSafeLocalReceiptUri } from '../../platform/media.ts';
 import { isValidUuid, type OrgRole } from '../conversations/model.ts';
 import {
@@ -576,4 +576,42 @@ export function collectNewConsentRejectionIds(
     }
   }
   return newlyRejected;
+}
+
+/**
+ * Returns true only when the native recorder has reconciled to `'idle'`,
+ * `activeRecordingStore` still holds an entry, and no start/stop/pause/discard lock is held.
+ */
+export function shouldClearOrphanedActiveRecording(input: {
+  recorderState: AudioRecorderStatus['state'];
+  hasActiveRecording: boolean;
+  startLockActive: boolean;
+  actionLockActive: boolean;
+}): boolean {
+  return (
+    input.recorderState === 'idle' &&
+    input.hasActiveRecording &&
+    !input.startLockActive &&
+    !input.actionLockActive
+  );
+}
+
+/**
+ * Flushes an unsaved `noteDraft` into `pendingNotes` at the recorded `durationMs` on Stop & Save.
+ * Ignores whitespace-only drafts and preserves existing notes untouched if appending would exceed `NOTES_BODY_MAX`.
+ */
+export function flushDraftIntoPendingNotes(
+  pendingNotes: readonly PendingRecordingNote[] | null | undefined,
+  noteDraft: string,
+  durationMs: number,
+): PendingRecordingNote[] {
+  const existing = pendingNotes ? [...pendingNotes] : [];
+  if (noteDraft.trim().length === 0) {
+    return existing;
+  }
+  const appended = appendPendingRecordingNote(existing, {
+    durationMs,
+    text: noteDraft,
+  });
+  return appended.ok ? appended.notes : existing;
 }
