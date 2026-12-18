@@ -177,7 +177,7 @@ export { meetingBriefQueries, meetingBriefSourceQuery, type MeetingBriefSource }
 export { BOOKING_PREP_LEAD_HOURS, BOOKING_PREP_MIN_MINUTES, BOOKING_PREP_PER_ORG, bookingPrepCommands, bookingPrepDue, bookingPrepGet, bookingPrepQueries, bookingPrepSetEnabled, bookingPrepSettings, bookingPrepSource, bookingPrepStore, type BookingPrepDue, type BookingPrepSource } from './booking-prep.ts';
 export { quoteReport } from './quote-report.ts';
 
-export { dealSalesOrders, quoteAccept, quoteDecline, salesOrderCancel, salesOrderCommands, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver } from './sales-orders.ts';
+export { dealSalesOrders, quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, salesOrderCancel, salesOrderCommands, salesOrderDeliver, salesOrderGet, salesOrderHandoff, salesOrderList, salesOrderQueries, salesOrderUndeliver, type CrmQuoteSelfAcceptFinalizeResult } from './sales-orders.ts';
 export { crmSegmentBehaviourParties, crmSegmentDealParties, segmentBehaviourQueries } from './segment-behaviour.ts';
 
 export { crmToday } from './today.ts';

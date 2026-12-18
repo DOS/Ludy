@@ -554,6 +554,8 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.quote.buyer_tax_code': { kind: 'tax_code', handling: 'keep_record', reason: 'The buyer on a sent quote, a frozen document the customer holds; it cannot be changed after it was sent' },
   'ludy_crm.quote.buyer_address': { kind: 'address', handling: 'keep_record', reason: 'The buyer on a sent quote, a frozen document the customer holds; it cannot be changed after it was sent' },
   'ludy_crm.quote.buyer_email': { kind: 'email', handling: 'keep_record', reason: 'Where the buyer was written to on a sent quote, a frozen document the customer holds; it cannot be changed after it was sent' },
+  'ludy_crm.quote.accepted_by_name': { kind: 'name', handling: 'keep_record', reason: 'The name a customer submitted when self-accepting a sent quote (#9750); part of the frozen acceptance record kept with the org' },
+  'ludy_crm.quote.accepted_note': { kind: 'free_text', handling: 'keep_record', reason: 'Optional free-text note a customer submitted when self-accepting a sent quote (#9750); part of the frozen acceptance record kept with the org' },
   'ludy_crm.quote.seller_name': { kind: 'name', handling: 'keep_org', reason: "The seller on a sent quote, the business's own letterhead frozen when it was sent; it cannot be changed after it was sent" },
   'ludy_crm.quote.seller_tax_code': { kind: 'tax_code', handling: 'keep_org', reason: "The seller on a sent quote, the business's own letterhead frozen when it was sent; it cannot be changed after it was sent" },
   'ludy_crm.quote.seller_address': { kind: 'address', handling: 'keep_org', reason: "The seller on a sent quote, the business's own letterhead frozen when it was sent; it cannot be changed after it was sent" },
