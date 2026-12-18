@@ -200,6 +200,9 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
+  // Stage 38A HR (#9861, Step 0): multi-branch work locations and shift staffing headcount targets. Lands before their tables.
+  'ludy_hr.shift_staffing_target',
+  'ludy_hr.work_location',
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
@@ -357,10 +360,12 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
   ['ludy_hr.shift_open_claim', () => 'false'], // HR Stage 18 (#7863, #7864): closed to agent and sealed contexts; owner/admin/L1 and linked self-employee open-shift claims run only in a user context.
   ['ludy_hr.shift_open_slot', () => 'false'], // HR Stage 18 (#7863, #7864): closed to agent and sealed contexts; owner/admin/L1 and linked active employee open-slot reads run only in a user context.
+  ['ludy_hr.shift_staffing_target', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch-manager shift staffing targets run only in a user context.
   ['ludy_hr.shift_swap_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_template', () => 'false'], // HR, as above.
   ['ludy_hr.timesheet_confirmation', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked self-employee monthly timesheet confirmations run only in a user context.
   ['ludy_hr.timesheet_period', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked active employee period reads run only in a user context.
+  ['ludy_hr.work_location', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch/employee work location reads run only in a user context.
   ['ludy_hr.workplace_geofence', () => 'false'], // HR, as above.
   ['ludy_kernel.calendar_connection', () => 'false'], // A member's own connection.
   ['ludy_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
@@ -626,10 +631,12 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.shift_assignment', 'false'],
   ['ludy_hr.shift_open_claim', 'false'],
   ['ludy_hr.shift_open_slot', 'false'],
+  ['ludy_hr.shift_staffing_target', 'false'],
   ['ludy_hr.shift_swap_request', 'false'],
   ['ludy_hr.shift_template', 'false'],
   ['ludy_hr.timesheet_confirmation', 'false'],
   ['ludy_hr.timesheet_period', 'false'],
+  ['ludy_hr.work_location', 'false'],
   ['ludy_hr.workplace_geofence', 'false'],
   // What Vy keeps about one member (ADR-0049 decision 3, stage A): the member's alone. The system context, an owner, an admin, another member and an org-chart agent read and write none; the cases are in member-vy-private.db.test.ts.
   // A member's own recordings a meeting platform offered (meetings integrations C1, #3173): the member's alone; the worker's system context reads and writes nothing (its writers are definers).
@@ -1030,6 +1037,9 @@ let hrAssetSeq = 0;
 // Stage 7A shift templates and roster dates (#5216): unique template codes and work dates across seeded and probed rows.
 let hrShiftTemplateSeq = 0;
 const hrShiftTemplateCode = () => `SHIFT_${String(++hrShiftTemplateSeq).padStart(4, '0')}`;
+// Stage 38A multi-branch work locations (#9861): unique branch codes per entity across seeded and probed rows.
+let hrWorkLocationSeq = 0;
+const hrWorkLocationCode = () => `LOC_${String(++hrWorkLocationSeq).padStart(4, '0')}`;
 let hrShiftDateSeq = 0;
 const hrShiftDate = () => new Date(Date.UTC(2026, 0, 1 + hrShiftDateSeq++)).toISOString().slice(0, 10);
 // A pay run (#2531) is unique per entity and month: each seeded one takes the next month from January 2000.
@@ -6190,6 +6200,35 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #9861 (Stage 38A, Step 0): shift staffing headcount target per legal entity, optional work location/department, shift template, and optional day of week (owner/admin and branch-manager scope in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.shift_staffing_target': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const template = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_hr.shift_template',
+            values: {
+              org_id: o.id,
+              id: template,
+              code: hrShiftTemplateCode(),
+              name: 'RLS matrix staffing shift',
+              start_minute: 480,
+              end_minute: 1020,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          shift_template_id: template,
+          min_headcount: 1,
+          target_headcount: 2,
+        },
+      };
+    },
+  },
   // #5216 (Stage 7A): 1-step employee shift swap request (owner/admin, L1 department manager scope, and linked requester/target employee in a user context; system and agent contexts read and write none).
   'ludy_hr.shift_swap_request': {
     update: { set: 'updated_at = updated_at' },
@@ -6282,6 +6321,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         month: payrollMonth(),
       },
     }),
+  },
+  // #9861 (Stage 38A, Step 0): multi-branch work location per legal entity (owner/admin management and branch/employee reads in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.work_location': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const code = hrWorkLocationCode();
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          code,
+          name: `RLS matrix ${code}`,
+        },
+      };
+    },
   },
   // #5423 (Stage 8B): opt-in GPS and WiFi geofence of a workplace (owners and admins in a user context; system and agent contexts read and write none). enabled=false avoids unique collisions across matrix rows.
   'ludy_hr.workplace_geofence': {
