@@ -15,6 +15,8 @@ import {
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStandaloneBillingStatus,
   type ProjectMilestoneStatus,
+  type ProjectStatus,
+  type ProjectVisibility,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
@@ -45,7 +47,9 @@ import { MILESTONE_BILLING_STATUS_VARIANT, MILESTONE_STATUS_VARIANT } from '../l
 import { formatDecimalMoney } from '../lib/projects-time.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
+import type { ProjectAcceptanceCompletedTask } from './project-acceptance-sign-handoff.tsx';
 import { MilestoneGoalAlignment } from './project-goals-panel.tsx';
+import { MilestoneBillingDrawer } from './projects/milestone-billing-drawer.tsx';
 import { ErrorText } from './ui.tsx';
 
 const MILESTONE_MONEY_PATTERN = /^\d{1,14}(\.\d{1,4})?$/;
@@ -421,6 +425,11 @@ export function ProjectMilestonesDialog({
   open,
   onOpenChange,
   projectId,
+  projectName = '',
+  projectStatus = 'active',
+  projectVisibility = 'org',
+  clientPartyId = null,
+  completedTasks = [],
   slug,
   projectCurrency = 'VND',
   activeMilestones,
@@ -433,6 +442,11 @@ export function ProjectMilestonesDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
+  projectName?: string | undefined;
+  projectStatus?: ProjectStatus | undefined;
+  projectVisibility?: ProjectVisibility | undefined;
+  clientPartyId?: string | null | undefined;
+  completedTasks?: readonly ProjectAcceptanceCompletedTask[] | undefined;
   slug?: string | undefined;
   projectCurrency?: ProjectBudgetCurrency | undefined;
   activeMilestones: readonly ProjectMilestone[];
@@ -479,11 +493,13 @@ export function ProjectMilestonesDialog({
 
   const [confirmDelete, setConfirmDelete] = useState<ProjectMilestone | null>(null);
   const [billingTarget, setBillingTarget] = useState<ProjectMilestone | null>(null);
+  const [drawerMilestoneId, setDrawerMilestoneId] = useState<string | null>(null);
 
   useEffect(() => {
     setEditingId(null);
     setConfirmDelete(null);
     setBillingTarget(null);
+    setDrawerMilestoneId(null);
     setBillableAmount('');
     setBillingDueOn('');
     setCreateBillableError(false);
@@ -497,6 +513,9 @@ export function ProjectMilestonesDialog({
   });
 
   const milestones = includeArchived && listQuery.data ? listQuery.data.milestones : activeMilestones;
+  const drawerMilestone = drawerMilestoneId
+    ? (milestones.find((m) => m.id === drawerMilestoneId) ?? null)
+    : null;
   const activeCount = activeMilestones.filter((m) => m.status !== 'archived').length;
   const atCap = activeCount >= PROJECT_MILESTONES_ACTIVE_MAX;
 
@@ -845,16 +864,28 @@ export function ProjectMilestonesDialog({
                             </div>
                             <div className="flex shrink-0 flex-wrap items-center gap-1">
                               {canUpdateBilling && (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => setBillingTarget(ms)}
-                                  data-testid={`milestone-billing-update-btn-${ms.id}`}
-                                  className="min-h-11 text-xs md:min-h-8"
-                                >
-                                  {t('softwareMeta.milestoneBillingUpdateBtn')}
-                                </Button>
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setDrawerMilestoneId(ms.id)}
+                                    data-testid={`milestone-billing-drawer-btn-${ms.id}`}
+                                    className="min-h-11 text-xs md:min-h-8"
+                                  >
+                                    {t('softwareMeta.milestoneBillingDrawerBtn')}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setBillingTarget(ms)}
+                                    data-testid={`milestone-billing-update-btn-${ms.id}`}
+                                    className="min-h-11 text-xs md:min-h-8"
+                                  >
+                                    {t('softwareMeta.milestoneBillingUpdateBtn')}
+                                  </Button>
+                                </>
                               )}
                               <Button
                                 type="button"
@@ -1068,6 +1099,29 @@ export function ProjectMilestonesDialog({
           onSaved={invalidate}
         />
       )}
+
+      <MilestoneBillingDrawer
+        open={drawerMilestone !== null}
+        onOpenChange={(next) => {
+          if (!next) setDrawerMilestoneId(null);
+        }}
+        project={{
+          id: projectId,
+          name: projectName,
+          status: projectStatus,
+          visibility: projectVisibility,
+          clientPartyId,
+        }}
+        slug={slug ?? ''}
+        milestone={drawerMilestone}
+        completedTasks={completedTasks}
+        canManage={canManage}
+        onUpdated={invalidate}
+        onOpenManualBilling={(ms) => {
+          setDrawerMilestoneId(null);
+          setBillingTarget(ms);
+        }}
+      />
 
       {confirmDelete !== null && (
         <ConfirmDialog

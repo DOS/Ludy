@@ -11525,6 +11525,15 @@ export function createRpcHandler(
         create: os.projects.milestones.create.handler(projectsCommand('projects.milestone.create')),
         update: os.projects.milestones.update.handler(projectsCommand('projects.milestone.update')),
         updateBilling: os.projects.milestones.updateBilling.handler(projectsCommand('projects.milestone.update_billing')),
+        linkAcceptanceEnvelope: os.projects.milestones.linkAcceptanceEnvelope.handler(
+          projectsCommand('projects.milestone.link_acceptance_envelope'),
+        ),
+        requestBillingProposal: os.projects.milestones.requestBillingProposal.handler(
+          projectsCommand('projects.milestone.request_billing_proposal'),
+        ),
+        liveBillingStatus: os.projects.milestones.liveBillingStatus.handler(
+          projectsQuery('projects.milestone.live_billing_status'),
+        ),
         delete: os.projects.milestones.delete.handler(projectsCommand('projects.milestone.delete')),
       },
       roadmap: {

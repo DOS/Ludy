@@ -65,12 +65,20 @@ export interface ProjectAcceptanceCompletedTask {
   title: string;
   // The title is an AI coworker's text (#4421): the handover copy shows its invisible characters instead of carrying them into editable text.
   tainted?: boolean;
+  milestoneId?: string | null;
 }
 
 export interface ProjectAcceptanceProjectSource {
   id: string;
   name: string;
   status: ProjectStatus;
+}
+
+export interface ProjectAcceptanceMilestoneSource {
+  id: string;
+  name: string;
+  billableAmount?: string | null;
+  billingCurrency?: string | null;
 }
 
 export interface EditableAcceptanceDeliverable {
@@ -81,6 +89,7 @@ export interface EditableAcceptanceDeliverable {
 
 export interface ProjectAcceptanceSignHandoffProps {
   project: ProjectAcceptanceProjectSource;
+  milestone?: ProjectAcceptanceMilestoneSource | null;
   completedTasks: readonly ProjectAcceptanceCompletedTask[];
   boardFiltered?: boolean;
   canEdit: boolean;
@@ -96,6 +105,7 @@ export interface ProjectAcceptanceSignHandoffProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   hideOpenButton?: boolean;
+  skipNavigate?: boolean;
 }
 
 export function projectAcceptanceModuleDeployed(moduleId: 'sign' | 'finance'): boolean {
@@ -179,8 +189,17 @@ export function canCreateInvoiceFromAcceptance(
 }
 
 // The done tasks of a board read as the handover's completed tasks, each with the taint of its title (#4421): a filtered or truncated board is read again for them, and the copy then marks the title the same way.
-export function completedTasksOfBoard(tasks: readonly { id: string; title: string; status: string; tainted: boolean }[]): ProjectAcceptanceCompletedTask[] {
-  return tasks.filter((task) => task.status === 'done').map((task) => ({ id: task.id, title: task.title, tainted: task.tainted }));
+export function completedTasksOfBoard(
+  tasks: readonly { id: string; title: string; status: string; tainted: boolean; milestoneId?: string | null }[],
+): ProjectAcceptanceCompletedTask[] {
+  return tasks
+    .filter((task) => task.status === 'done')
+    .map((task) => ({
+      id: task.id,
+      title: task.title,
+      tainted: task.tainted,
+      ...(task.milestoneId !== undefined ? { milestoneId: task.milestoneId } : {}),
+    }));
 }
 
 export function buildDeterministicDeliverables(
@@ -205,6 +224,8 @@ export interface ProjectAcceptanceHandoffAttempt {
   envelopeId?: string;
   signerAddKey: string;
   signerAdded?: boolean;
+  milestoneLinkKey: string;
+  milestoneLinked?: boolean;
 }
 
 export function createProjectAcceptanceHandoffAttempt(
@@ -213,6 +234,7 @@ export function createProjectAcceptanceHandoffAttempt(
   return {
     envelopeCreateKey: crypto.randomUUID(),
     signerAddKey: crypto.randomUUID(),
+    milestoneLinkKey: crypto.randomUUID(),
     priorEnvelopeId,
   };
 }
@@ -264,6 +286,7 @@ async function defaultDownloadSignFile(fileId: string): Promise<Blob> {
 
 export interface PerformProjectAcceptanceSignHandoffDeps {
   project: ProjectAcceptanceProjectSource;
+  milestone?: ProjectAcceptanceMilestoneSource | null;
   slug: string;
   acceptanceDate: string;
   providerName: string;
@@ -277,12 +300,14 @@ export interface PerformProjectAcceptanceSignHandoffDeps {
   navigate: (opts: { to: '/$slug/sign/envelopes/$id'; params: { slug: string; id: string } }) => unknown;
   attempt?: ProjectAcceptanceHandoffAttempt;
   uploadPdf?: (file: File, orgSlug?: string | null) => Promise<{ fileId: string }>;
-  rpcClient?: Pick<typeof apiModule.client, 'sign'>;
+  rpcClient?: Pick<typeof apiModule.client, 'sign'> & Partial<Pick<typeof apiModule.client, 'projects'>>;
   onCreated?: (envelopeId: string) => void;
+  skipNavigate?: boolean;
 }
 
 export async function performProjectAcceptanceSignHandoff({
   project,
+  milestone = null,
   slug,
   acceptanceDate,
   providerName,
@@ -298,6 +323,7 @@ export async function performProjectAcceptanceSignHandoff({
   uploadPdf = defaultUploadSignPdf,
   rpcClient,
   onCreated,
+  skipNavigate = false,
 }: PerformProjectAcceptanceSignHandoffDeps): Promise<string> {
   const pinnedOrg = slug || currentActiveOrg() || null;
   assertSameOrgActive(pinnedOrg);
@@ -336,6 +362,13 @@ export async function performProjectAcceptanceSignHandoff({
       acceptanceDate,
       deliverables: cleanDeliverables,
       note: note?.trim() || null,
+      ...(milestone
+        ? {
+            milestoneName: milestone.name,
+            billableAmount: milestone.billableAmount ?? null,
+            billingCurrency: milestone.billingCurrency ?? null,
+          }
+        : {}),
     });
     const filename = buildProjectAcceptanceFilename(acceptanceDate, project.id);
     const pdfBuffer = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer;
@@ -380,10 +413,25 @@ export async function performProjectAcceptanceSignHandoff({
       }
       attempt.signerAdded = true;
     }
+
+    if (milestone && !attempt.milestoneLinked && attempt.envelopeId) {
+      assertSameOrgActive(pinnedOrg);
+      attemptedCreateOrSigner = true;
+      await orgClient.projects?.milestones.linkAcceptanceEnvelope({
+        projectId: project.id,
+        milestoneId: milestone.id,
+        envelopeId: attempt.envelopeId,
+        idempotencyKey: attempt.milestoneLinkKey,
+      });
+      attempt.milestoneLinked = true;
+    }
   } finally {
     if (attemptedCreateOrSigner && isSameOrgActive(pinnedOrg)) {
       await apiModule.queryClient.invalidateQueries({ queryKey: apiModule.orpc.sign.envelope.by_source.key() });
       await apiModule.queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+      if (milestone) {
+        await apiModule.queryClient.invalidateQueries({ queryKey: apiModule.orpc.projects.key() });
+      }
       if (attempt.envelopeId) {
         onCreated?.(attempt.envelopeId);
       }
@@ -392,7 +440,7 @@ export async function performProjectAcceptanceSignHandoff({
 
   assertSameOrgActive(pinnedOrg);
   const envelopeId = attempt.envelopeId;
-  if (slug) {
+  if (slug && !skipNavigate) {
     await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
   }
   return envelopeId;
@@ -417,6 +465,7 @@ function triggerBrowserBlobDownload(blob: Blob, filename: string): void {
 
 export interface ProjectAcceptanceDialogBodyProps {
   project: ProjectAcceptanceProjectSource;
+  milestone?: ProjectAcceptanceMilestoneSource | null;
   slug: string;
   completedTasks: readonly ProjectAcceptanceCompletedTask[];
   boardFiltered?: boolean;
@@ -426,10 +475,12 @@ export interface ProjectAcceptanceDialogBodyProps {
   draftSummaryFn?: (input: { projectId: string; language: 'vi' | 'en' }) => Promise<SignAcceptanceDraftResult>;
   onCancel: () => void;
   onCreated?: (envelopeId: string) => void;
+  skipNavigate?: boolean;
 }
 
 export function ProjectAcceptanceDialogBody({
   project,
+  milestone = null,
   slug,
   completedTasks,
   boardFiltered = false,
@@ -439,6 +490,7 @@ export function ProjectAcceptanceDialogBody({
   draftSummaryFn,
   onCancel,
   onCreated,
+  skipNavigate = false,
 }: ProjectAcceptanceDialogBodyProps) {
   const t = useTranslations('projects.acceptance');
   const tc = useTranslations('common');
@@ -456,11 +508,13 @@ export function ProjectAcceptanceDialogBody({
   });
 
   const effectiveCompletedTasks = useMemo<readonly ProjectAcceptanceCompletedTask[]>(() => {
-    if (shouldFetchDoneTasks && doneTasksQuery.data?.tasks) {
-      return completedTasksOfBoard(doneTasksQuery.data.tasks);
-    }
-    return completedTasks;
-  }, [shouldFetchDoneTasks, doneTasksQuery.data, completedTasks]);
+    const base =
+      shouldFetchDoneTasks && doneTasksQuery.data?.tasks
+        ? completedTasksOfBoard(doneTasksQuery.data.tasks)
+        : completedTasks;
+    if (!milestone) return base;
+    return base.filter((task) => task.milestoneId === milestone.id);
+  }, [shouldFetchDoneTasks, doneTasksQuery.data, completedTasks, milestone]);
 
   const tasksLoading = shouldFetchDoneTasks && doneTasksQuery.isPending;
   const tasksError = shouldFetchDoneTasks && doneTasksQuery.isError ? doneTasksQuery.error : null;
@@ -473,7 +527,9 @@ export function ProjectAcceptanceDialogBody({
   const [recipientEmail, setRecipientEmail] = useState('');
   const [deliverablesTouched, setDeliverablesTouched] = useState(false);
   const [deliverables, setDeliverables] = useState<EditableAcceptanceDeliverable[]>(() =>
-    buildDeterministicDeliverables(completedTasks),
+    buildDeterministicDeliverables(
+      milestone ? completedTasks.filter((task) => task.milestoneId === milestone.id) : completedTasks,
+    ),
   );
   const [note, setNote] = useState('');
   const [vyStatus, setVyStatus] = useState<SignAcceptanceDraftStatus | null>(null);
@@ -540,6 +596,7 @@ export function ProjectAcceptanceDialogBody({
     () =>
       JSON.stringify({
         projectId: project.id,
+        milestoneId: milestone?.id ?? null,
         acceptanceDate,
         providerName: providerName.trim(),
         recipientName: recipientName.trim(),
@@ -548,7 +605,7 @@ export function ProjectAcceptanceDialogBody({
         deliverables: deliverables.map((d) => d.text.trim()),
         note: note.trim(),
       }),
-    [project.id, acceptanceDate, providerName, recipientName, deliveryMode, recipientEmail, deliverables, note],
+    [project.id, milestone?.id, acceptanceDate, providerName, recipientName, deliveryMode, recipientEmail, deliverables, note],
   );
 
   const attemptRef = useRef<{ fingerprint: string; attempt: ProjectAcceptanceHandoffAttempt } | null>(null);
@@ -568,9 +625,11 @@ export function ProjectAcceptanceDialogBody({
         throw new Error(t('validationDeliverableRequired'));
       }
 
-      // If an earlier attempt in this dialog already created a draft envelope and only signer.add failed,
+      // If an earlier attempt in this dialog already created a draft envelope and only signer.add or link failed,
       // keep reusing that envelopeId instead of creating a duplicate envelope on retry.
-      const existingCreated = attemptRef.current?.attempt.envelopeId && !attemptRef.current.attempt.signerAdded;
+      const existingCreated =
+        attemptRef.current?.attempt.envelopeId &&
+        (!attemptRef.current.attempt.signerAdded || (milestone !== null && !attemptRef.current.attempt.milestoneLinked));
       if (!existingCreated && (!attemptRef.current || attemptRef.current.fingerprint !== pdfFingerprint)) {
         attemptRef.current = {
           fingerprint: pdfFingerprint,
@@ -580,6 +639,7 @@ export function ProjectAcceptanceDialogBody({
 
       return performProjectAcceptanceSignHandoff({
         project,
+        milestone,
         slug,
         acceptanceDate,
         providerName,
@@ -588,10 +648,13 @@ export function ProjectAcceptanceDialogBody({
         recipientEmail: deliveryMode === 'email' ? trimmedEmail || null : null,
         deliverables: nonEmptyDeliverables,
         note,
-        envelopeTitle: t('envelopeTitle', { project: project.name, date: acceptanceDate }),
+        envelopeTitle: milestone
+          ? t('milestoneEnvelopeTitle', { milestone: milestone.name, project: project.name, date: acceptanceDate })
+          : t('envelopeTitle', { project: project.name, date: acceptanceDate }),
         signerRoleLabel: t('partyBSignerRole'),
         navigate: (opts) => navigate(opts),
         attempt: attemptRef.current!.attempt,
+        skipNavigate,
         ...(onCreated ? { onCreated } : {}),
       });
     },
@@ -603,7 +666,7 @@ export function ProjectAcceptanceDialogBody({
     },
     onError: (err) => {
       const cur = attemptRef.current?.attempt;
-      if (cur?.envelopeId && !cur.signerAdded) {
+      if (cur?.envelopeId && (!cur.signerAdded || (milestone !== null && !cur.milestoneLinked))) {
         setLockedEnvelopeId(cur.envelopeId);
       }
       setValidationError(apiModule.errorMessage(err));
@@ -785,6 +848,7 @@ export function ProjectAcceptanceDialogBody({
         </div>
 
         <p className="text-xs text-muted-foreground">
+          {milestone ? `${t('milestoneScopeHint', { milestone: milestone.name })} ` : ''}
           {tasksLoading
             ? t('loadingCompletedTasks')
             : effectiveCompletedTasks.length === 0
@@ -938,6 +1002,7 @@ export function ProjectAcceptanceDialogBody({
 
 function ProjectAcceptanceSignHandoffView({
   project,
+  milestone = null,
   completedTasks,
   boardFiltered = false,
   loadAllDoneTasks = false,
@@ -953,8 +1018,10 @@ function ProjectAcceptanceSignHandoffView({
   open: controlledOpen,
   onOpenChange,
   hideOpenButton = false,
+  skipNavigate = false,
 }: {
   project: ProjectAcceptanceProjectSource;
+  milestone?: ProjectAcceptanceMilestoneSource | null;
   completedTasks: readonly ProjectAcceptanceCompletedTask[];
   boardFiltered?: boolean;
   loadAllDoneTasks?: boolean;
@@ -970,6 +1037,7 @@ function ProjectAcceptanceSignHandoffView({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   hideOpenButton?: boolean;
+  skipNavigate?: boolean;
 }) {
   const t = useTranslations('projects.acceptance');
   const tc = useTranslations('common');
@@ -1104,6 +1172,7 @@ function ProjectAcceptanceSignHandoffView({
           {dialogOpen && (
             <ProjectAcceptanceDialogBody
               project={project}
+              milestone={milestone}
               slug={slug}
               completedTasks={completedTasks}
               boardFiltered={boardFiltered}
@@ -1111,6 +1180,7 @@ function ProjectAcceptanceSignHandoffView({
               providerDefaultName={providerDefaultName ?? null}
               priorEnvelopeId={envelope?.envelopeId ?? null}
               onCancel={() => setDialogOpen(false)}
+              skipNavigate={skipNavigate}
               {...(onCreated ? { onCreated } : {})}
             />
           )}
@@ -1122,6 +1192,7 @@ function ProjectAcceptanceSignHandoffView({
 
 function ProjectAcceptanceSignHandoffConnected({
   project,
+  milestone = null,
   completedTasks,
   boardFiltered = false,
   canEdit,
@@ -1132,8 +1203,10 @@ function ProjectAcceptanceSignHandoffConnected({
   open,
   onOpenChange,
   hideOpenButton = false,
+  skipNavigate = false,
 }: {
   project: ProjectAcceptanceProjectSource;
+  milestone?: ProjectAcceptanceMilestoneSource | null;
   completedTasks: readonly ProjectAcceptanceCompletedTask[];
   boardFiltered?: boolean;
   canEdit: boolean;
@@ -1144,6 +1217,7 @@ function ProjectAcceptanceSignHandoffConnected({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   hideOpenButton?: boolean;
+  skipNavigate?: boolean;
 }) {
   const bySource = useQuery({
     ...apiModule.orpc.sign.envelope.by_source.queryOptions({
@@ -1163,6 +1237,7 @@ function ProjectAcceptanceSignHandoffConnected({
   return (
     <ProjectAcceptanceSignHandoffView
       project={project}
+      milestone={milestone}
       completedTasks={completedTasks}
       boardFiltered={boardFiltered}
       loadAllDoneTasks={true}
@@ -1178,12 +1253,14 @@ function ProjectAcceptanceSignHandoffConnected({
       {...(open !== undefined ? { open } : {})}
       {...(onOpenChange ? { onOpenChange } : {})}
       hideOpenButton={hideOpenButton}
+      skipNavigate={skipNavigate}
     />
   );
 }
 
 export function ProjectAcceptanceSignHandoff({
   project,
+  milestone = null,
   completedTasks,
   boardFiltered = false,
   canEdit,
@@ -1199,6 +1276,7 @@ export function ProjectAcceptanceSignHandoff({
   open,
   onOpenChange,
   hideOpenButton = false,
+  skipNavigate = false,
 }: ProjectAcceptanceSignHandoffProps) {
   const liveSignEnabled = useSignAppEnabled(signEnabled === undefined);
   const effectiveSignEnabled = signEnabled ?? liveSignEnabled;
@@ -1211,6 +1289,7 @@ export function ProjectAcceptanceSignHandoff({
     return (
       <ProjectAcceptanceSignHandoffView
         project={project}
+        milestone={milestone}
         completedTasks={completedTasks}
         boardFiltered={boardFiltered}
         canEdit={canEdit}
@@ -1225,6 +1304,7 @@ export function ProjectAcceptanceSignHandoff({
         {...(open !== undefined ? { open } : {})}
         {...(onOpenChange ? { onOpenChange } : {})}
         hideOpenButton={hideOpenButton}
+        skipNavigate={skipNavigate}
       />
     );
   }
@@ -1232,6 +1312,7 @@ export function ProjectAcceptanceSignHandoff({
   return (
     <ProjectAcceptanceSignHandoffConnected
       project={project}
+      milestone={milestone}
       completedTasks={completedTasks}
       boardFiltered={boardFiltered}
       canEdit={canEdit}
@@ -1242,6 +1323,7 @@ export function ProjectAcceptanceSignHandoff({
       {...(open !== undefined ? { open } : {})}
       {...(onOpenChange ? { onOpenChange } : {})}
       hideOpenButton={hideOpenButton}
+      skipNavigate={skipNavigate}
     />
   );
 }
