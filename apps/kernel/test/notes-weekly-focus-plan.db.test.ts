@@ -240,7 +240,8 @@ suite('Wave 29A Slice 3 notes.weeklyFocusPlan PG17 integration (#9784)', () => {
     expect(offRes.days).toHaveLength(5);
     expect(offRes.blocks.some((b) => b.kind === 'todo' && b.id === t1.todoId)).toBe(true);
     expect(offRes.blocks.some((b) => b.kind === 'task' && b.id === taskRes.taskId && b.projectName === 'Trien khai ERP')).toBe(true);
-    expect(offRes.reschedules.some((r) => r.todoId === t1.todoId)).toBe(true);
+    // t1 is placed in blocks so it is not duplicated in reschedules.
+    expect(offRes.reschedules.some((r) => r.todoId === t1.todoId)).toBe(false);
     expect(JSON.stringify(offRes)).not.toContain('Carol');
 
     // Carol and Owner never see Alice's SECRET_TITLE.
@@ -299,12 +300,13 @@ suite('Wave 29A Slice 3 notes.weeklyFocusPlan PG17 integration (#9784)', () => {
         // Simulate concurrent mid-run mutations BEFORE model finishes:
         // (a) Alice deletes tToDeleteMidRun
         await exec(alice.userId, 'notes.todo.delete', { todoId: tToDeleteMidRun.todoId });
-        // (b) A calendar meeting is added on mon 10:00..11:00, invalidating a proposed 10:00..11:00 block for t2!
+        // (b) A calendar event is added on mon 10:00..11:00, invalidating a proposed 10:00..11:00 block for t2!
         await exec(alice.userId, 'kernel.calendar.event.add', {
           title: 'Hop dot xuat',
-          kind: 'meeting',
+          kind: 'manual',
           startsAt: new Date(zonedInstant(VN, mon, 10 * 60)).toISOString(),
           endsAt: new Date(zonedInstant(VN, mon, 11 * 60)).toISOString(),
+          timeZone: VN,
         });
         return {
           text: JSON.stringify({
@@ -357,7 +359,7 @@ suite('Wave 29A Slice 3 notes.weeklyFocusPlan PG17 integration (#9784)', () => {
       days: 5,
       blocks: 2,
       taskBlocks: 1,
-      reschedules: 1,
+      reschedules: 0,
       dropped: 2,
     });
 

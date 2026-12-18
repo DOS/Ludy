@@ -90,7 +90,7 @@ import {
   ASK_ESTIMATE, ASK_HITS_MAX, DIGEST_ESTIMATE, digestLines, factsKeyOf, type DigestAnswer, type DigestAsk,
   type DigestFacts, type DigestStatus, type AssigneeAnswer, type AssigneeAsk, type AssigneeFacts,
   type AssigneeStatus, BRIEF_ESTIMATE, briefLines, type BriefAnswer, type BriefFacts, type BriefStatus,
-  type BriefTarget, DEFAULT_TIME_ZONE, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate,
+  type BriefTarget, DEFAULT_TIME_ZONE, todoLocalTime, zNoteTodoSuggestion, zTranscriptTranslationResult, zonedDate,
   templateSections, type AskAnswer, type AskInput, type AskLines, type AskTarget, type AskStatus, type AskWindow,
   type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus,
   type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus,
@@ -6118,17 +6118,39 @@ function parseSlotMinute(hhmm: string): number | null {
   return Number(m[1]) * 60 + Number(m[2]);
 }
 
+function currentLocalMinuteInTz(timeZone: string, now: Date = new Date()): number {
+  return parseSlotMinute(todoLocalTime(now, timeZone)) ?? 0;
+}
+
+function isTodoBlockedInWindow(
+  todo: WeeklyFocusPlanTodoInput,
+  firstPlanDay: string,
+  lastPlanDay: string,
+): boolean {
+  return (
+    todo.calendarEventId !== null &&
+    todo.calendarEventId !== undefined &&
+    todo.dueOn !== null &&
+    todo.dueOn >= firstPlanDay &&
+    todo.dueOn <= lastPlanDay
+  );
+}
+
 function hydrateWeeklyFocusPlan(
   snapshot: WeekPlanQuerySnapshot,
   checked: CheckedWeeklyFocusPlan,
   meta: { ai: WeeklyFocusPlanAiState; tainted: boolean; runId: string | null },
+  nowMinute: number,
 ): WeeklyFocusPlanResult {
   const todoById = new Map(snapshot.todos.map((t) => [t.id, t]));
   const taskById = new Map(snapshot.tasks.filter((t) => !t.hasFocusBlock).map((t) => [t.id, t]));
   const dayByIso = new Map(snapshot.capacity.days.map((d) => [d.day, d]));
+  const firstPlanDay = snapshot.fromDay;
+  const lastPlanDay = snapshot.toDay;
 
   const blocks: WeeklyFocusPlanBlock[] = [];
   const seenKeys = new Set<string>();
+  const scheduledTodoIds = new Set<string>();
   const occupiedByDay = new Map<string, Array<readonly [number, number]>>();
   const addedMinutesByDay = new Map<string, number>();
   let extraDropped = 0;
@@ -6141,7 +6163,14 @@ function hydrateWeeklyFocusPlan(
     }
     const dayInfo = dayByIso.get(item.day);
     const startMin = parseSlotMinute(item.startTime);
-    if (!dayInfo || dayInfo.workingMinutes <= 0 || dayInfo.status === 'off_day' || startMin === null) {
+    if (
+      !dayInfo ||
+      item.day < snapshot.today ||
+      dayInfo.workingMinutes <= 0 ||
+      dayInfo.status === 'off_day' ||
+      startMin === null ||
+      (item.day === snapshot.today && startMin < nowMinute)
+    ) {
       extraDropped += 1;
       continue;
     }
@@ -6168,7 +6197,7 @@ function hydrateWeeklyFocusPlan(
 
     if (item.kind === 'todo') {
       const liveTodo = todoById.get(item.id);
-      if (!liveTodo) {
+      if (!liveTodo || isTodoBlockedInWindow(liveTodo, firstPlanDay, lastPlanDay)) {
         extraDropped += 1;
         continue;
       }
@@ -6176,6 +6205,7 @@ function hydrateWeeklyFocusPlan(
       occupiedByDay.set(item.day, occupied);
       addedMinutesByDay.set(item.day, currentAdded + item.durationMinutes);
       seenKeys.add(key);
+      scheduledTodoIds.add(liveTodo.id);
       blocks.push({
         kind: 'todo',
         id: liveTodo.id,
@@ -6222,6 +6252,7 @@ function hydrateWeeklyFocusPlan(
   const reschedules: WeeklyFocusPlanReschedule[] = [];
   const seenRescheduleIds = new Set<string>();
   for (const item of checked.reschedules) {
+    if (scheduledTodoIds.has(item.todoId)) continue;
     const liveTodo = todoById.get(item.todoId);
     if (
       !liveTodo ||
@@ -6282,9 +6313,10 @@ export async function runNotesWeeklyFocusPlan(
 
   const initial = await deps.runtime.query<WeekPlanQuerySnapshot>('notes.vy.week_plan_inputs', weekQuery, as);
 
-  const toAiInput = (snapshot: WeekPlanQuerySnapshot): WeeklyFocusPlanAgentInput => ({
+  const toAiInput = (snapshot: WeekPlanQuerySnapshot, nowMinute: number): WeeklyFocusPlanAgentInput => ({
     today: snapshot.today,
     startDay: snapshot.fromDay,
+    nowMinute,
     language,
     days: snapshot.capacity.days,
     todos: snapshot.todos,
@@ -6295,8 +6327,9 @@ export async function runNotesWeeklyFocusPlan(
     snapshot: WeekPlanQuerySnapshot,
     ai: 'off' | 'budget' | 'unavailable',
   ): WeeklyFocusPlanResult => {
-    const det = buildDeterministicWeeklyFocusPlan(toAiInput(snapshot));
-    return hydrateWeeklyFocusPlan(snapshot, det, { ai, tainted: false, runId: null });
+    const nowMinute = currentLocalMinuteInTz(snapshot.timeZone);
+    const det = buildDeterministicWeeklyFocusPlan(toAiInput(snapshot, nowMinute));
+    return hydrateWeeklyFocusPlan(snapshot, det, { ai, tainted: false, runId: null }, nowMinute);
   };
 
   const status = await notesVyStatusOf(deps, orgId, actor);
@@ -6307,8 +6340,16 @@ export async function runNotesWeeklyFocusPlan(
     return fallback(initial, 'off');
   }
 
-  const hasCandidates = initial.todos.length > 0 || initial.tasks.some((t) => !t.hasFocusBlock);
-  const hasOpenWindows = initial.capacity.days.some((d) => d.workingMinutes > 0 && d.freeWindows.length > 0);
+  const initialNowMinute = currentLocalMinuteInTz(initial.timeZone);
+  const hasCandidates =
+    initial.todos.some((t) => !isTodoBlockedInWindow(t, initial.fromDay, initial.toDay)) ||
+    initial.tasks.some((t) => !t.hasFocusBlock);
+  const hasOpenWindows = initial.capacity.days.some(
+    (d) =>
+      d.day >= initial.today &&
+      d.workingMinutes > 0 &&
+      d.freeWindows.some((w) => (d.day === initial.today ? w.endMinute - Math.max(w.startMinute, initialNowMinute) >= 15 : true)),
+  );
   if (!hasCandidates || !hasOpenWindows) {
     return fallback(initial, 'off');
   }
@@ -6328,8 +6369,11 @@ export async function runNotesWeeklyFocusPlan(
       );
       runId = started.runId;
     } catch (error: unknown) {
-      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+      if (error instanceof DomainError && error.code === 'AI_BUDGET_EXHAUSTED') {
         return fallback(initial, 'budget');
+      }
+      if (error instanceof DomainError && error.code === 'VY_RUN_BUSY') {
+        return fallback(initial, 'unavailable');
       }
       throw error;
     }
@@ -6341,7 +6385,9 @@ export async function runNotesWeeklyFocusPlan(
     let result: Awaited<ReturnType<typeof planWeeklyFocusWithVy>>;
     try {
       result = await withDeadline(
-        withAiScope({ orgId, memberRunId: runId, meter }, () => planWeeklyFocusWithVy(toAiInput(initial), ports)),
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          planWeeklyFocusWithVy(toAiInput(initial, initialNowMinute), ports),
+        ),
         timeoutMs,
       );
     } catch (error: unknown) {
@@ -6389,7 +6435,8 @@ export async function runNotesWeeklyFocusPlan(
       throw error;
     }
 
-    const hydrated = hydrateWeeklyFocusPlan(latest, result.parsed, { ai: 'vy', tainted: true, runId });
+    const latestNowMinute = currentLocalMinuteInTz(latest.timeZone);
+    const hydrated = hydrateWeeklyFocusPlan(latest, result.parsed, { ai: 'vy', tainted: true, runId }, latestNowMinute);
 
     // Store counts only in member_vy_result (ADR-0049: zero private todo/task titles or reasons persisted).
     const countsJson = JSON.stringify({

@@ -538,6 +538,100 @@ describe('Wave 29A Slice 3: MyWorkVyPlannerPanel weekly focus planner (#9784)', 
     expect(afterHtml).toContain(`my-work-weekly-block-applied-task:${TASK_ID}`);
   });
 
+  it('applies weekly blocks then separate overdue reschedules cleanly without revision conflict', async () => {
+    const overdueOnlyId = '30000000-0000-4000-8000-000000000099';
+    const planWithReschedule: WeeklyFocusPlanResult = {
+      ...SAMPLE_WEEKLY_OFF,
+      reschedules: [
+        {
+          todoId: overdueOnlyId,
+          title: 'Việc quá hạn chưa đủ khung giờ',
+          currentDueOn: '2026-05-01',
+          dueOn: '2026-05-06',
+          reason: 'Dời sang ngày làm việc trống gần nhất.',
+          revision: 2,
+        },
+      ],
+    };
+
+    const ref = createRef<HTMLButtonElement>();
+    let capturedTree: ReactNode = null;
+    function Probe(props: Parameters<typeof MyWorkVyPlannerPanel>[0]) {
+      hookDriver.inTargetComponent = true;
+      hookDriver.stateCursor = 0;
+      hookDriver.refCursor = 0;
+      hookDriver.mutationCursor = 0;
+      try {
+        const rendered = MyWorkVyPlannerPanel(props);
+        capturedTree = rendered;
+        return rendered;
+      } finally {
+        hookDriver.inTargetComponent = false;
+      }
+    }
+    const renderProbe = () =>
+      renderToStaticMarkup(
+        wrap(
+          'vi',
+          <Probe
+            slug="demo-org"
+            open
+            viewerTz="Asia/Ho_Chi_Minh"
+            triggerRef={ref}
+            onClose={() => {}}
+            defaultMode="weekly"
+            initialWeeklyResult={planWithReschedule}
+          />,
+        ),
+      );
+
+    renderProbe();
+
+    apiMocks.todosTimeblockBatch.mockResolvedValueOnce({
+      applied: [
+        {
+          todoId: TODO_ID,
+          revision: 4,
+          calendarEventId: '60000000-0000-4000-8000-000000000010',
+          dueOn: '2026-05-04',
+          dueTime: '09:00',
+          durationMinutes: 60,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+      ],
+      createdFocusTodos: [
+        {
+          todoId: '70000000-0000-4000-8000-000000000010',
+          taskId: TASK_ID,
+          revision: 1,
+          calendarEventId: '60000000-0000-4000-8000-000000000011',
+          dueOn: '2026-05-05',
+          dueTime: '14:00',
+          durationMinutes: 60,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+      ],
+      skipped: [],
+    });
+
+    (requireByTestId(capturedTree, 'my-work-weekly-apply-batch').props.onClick as () => void)();
+    await hookDriver.mutations[5]!.inFlight;
+    renderProbe();
+
+    apiMocks.todosReschedule.mockResolvedValueOnce({
+      updated: 1,
+      todoIds: [overdueOnlyId],
+    });
+    (requireByTestId(capturedTree, 'my-work-weekly-reschedule-apply-all').props.onClick as () => void)();
+    await hookDriver.mutations[6]!.inFlight;
+
+    expect(apiMocks.todosReschedule).toHaveBeenCalledWith({
+      todoIds: [overdueOnlyId],
+      dueOn: '2026-05-06',
+      expectedRevision: 2,
+    });
+  });
+
   it('discards stale in-flight weekly plan response if org context or cache epoch changed (#9331/#9364)', async () => {
     const ref = createRef<HTMLButtonElement>();
     let capturedTree: ReactNode = null;

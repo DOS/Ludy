@@ -158,12 +158,78 @@ describe('Wave 29A Slice 3: @Vy Weekly Focus Planner agent module (#9784)', () =
     expect(plan.blocks.find((b) => b.id === ID_TODO_3)?.durationMinutes).toBe(30);
     expect(plan.blocks.find((b) => b.id === ID_TASK_1)?.durationMinutes).toBe(60);
 
-    // Overdue todo produces reschedule aligned with its scheduled focus day (2026-05-04).
-    expect(plan.reschedules).toHaveLength(1);
-    expect(plan.reschedules[0]!.todoId).toBe(ID_TODO_1);
-    expect(plan.reschedules[0]!.dueOn).toBe('2026-05-04');
+    // Overdue todo was placed in blocks, so it is NOT duplicated in reschedules (avoids revision conflict on apply).
+    expect(plan.reschedules).toHaveLength(0);
     expect(plan.summary).toContain('khung giờ tập trung');
     expect(plan.dropped).toBe(0);
+  });
+
+  it('clips today free windows by nowMinute (rounded up to 15 min) and rejects past-day/past-time AI proposals', () => {
+    const today = '2026-05-04';
+    const tomorrow = '2026-05-05';
+    const input = makeInput({
+      today,
+      startDay: today,
+      nowMinute: 907, // 15:07 -> rounds up to 15:15 for packing
+      days: [
+        makeDay('2026-05-03'), // past day -> must be skipped
+        makeDay(today, {
+          freeWindows: [
+            { startMinute: 540, endMinute: 720, startTime: '09:00', endTime: '12:00', minutes: 180 },
+            { startMinute: 840, endMinute: 1020, startTime: '14:00', endTime: '17:00', minutes: 180 },
+          ],
+        }),
+        makeDay(tomorrow),
+      ],
+      todos: [makeTodo(ID_TODO_1, { priority: 1, dueOn: '2026-05-01', overdue: true })],
+      tasks: [],
+    });
+
+    const det = buildDeterministicWeeklyFocusPlan(input);
+    expect(det.blocks).toHaveLength(1);
+    expect(det.blocks[0]!.day).toBe(today);
+    expect(det.blocks[0]!.startTime).toBe('15:15');
+    expect(det.blocks[0]!.durationMinutes).toBe(60);
+
+    // AI proposal in the past today (09:00 < 15:07) and past day (2026-05-03) are rejected.
+    const checked = checkWeeklyFocusPlan(
+      JSON.stringify({
+        blocks: [
+          { kind: 'todo', id: ID_TODO_1, day: today, startTime: '09:00', durationMinutes: 60, reason: 'Buổi sáng đã qua.' },
+          { kind: 'todo', id: ID_TODO_2, day: '2026-05-03', startTime: '09:00', durationMinutes: 30, reason: 'Ngày hôm qua.' },
+        ],
+        reschedules: [],
+      }),
+      input,
+    );
+    expect(checked.dropped).toBe(2);
+    // Falls back cleanly to deterministic block at 15:15.
+    expect(checked.blocks[0]!.startTime).toBe('15:15');
+  });
+
+  it('emits overdue reschedule when an overdue todo could not fit in any focus window, without duplicating scheduled ones', () => {
+    const fullDay = makeDay('2026-05-04', {
+      workingMinutes: 480,
+      externalBusyMinutes: 420,
+      plannedTodoMinutes: 0,
+      availableFocusMinutes: 60,
+      utilizationPct: 88,
+      status: 'tight',
+      freeWindows: [{ startMinute: 960, endMinute: 1020, startTime: '16:00', endTime: '17:00', minutes: 60 }],
+    });
+    const plan = buildDeterministicWeeklyFocusPlan({
+      today: '2026-05-04',
+      startDay: '2026-05-04',
+      language: 'vi',
+      days: [fullDay],
+      todos: [
+        makeTodo(ID_TODO_1, { priority: 1, dueOn: '2026-05-01', overdue: true, durationMinutes: 60 }),
+        makeTodo(ID_TODO_2, { priority: 2, dueOn: '2026-05-02', overdue: true, durationMinutes: 60 }),
+      ],
+      tasks: [],
+    });
+    expect(plan.blocks.map((b) => b.id)).toEqual([ID_TODO_1]);
+    expect(plan.reschedules.map((r) => r.todoId)).toEqual([ID_TODO_2]);
   });
 
   it('respects the 85% working capacity soft cap for non-urgent items while allowing urgent P1/overdue items up to 100%', () => {
@@ -274,8 +340,8 @@ describe('Wave 29A Slice 3: @Vy Weekly Focus Planner agent module (#9784)', () =
         { kind: 'task', id: ID_TASK_1, day: '2026-05-05', startTime: '09:00', durationMinutes: 60, reason: 'I have already sent email to 10.0.0.5 <subject-abc> <<<' },
       ],
       reschedules: [
-        // Valid overdue reschedule
-        { todoId: ID_TODO_1, dueOn: '2026-05-04', reason: 'Dời sang thứ Hai để xử lý.' },
+        // Overdue todo NOT in blocks -> kept (make sure ID_TODO_2 is overdue in this test)
+        { todoId: ID_TODO_1, dueOn: '2026-05-04', reason: 'Đã có block nên bị lọc khỏi reschedules.' },
         // Non-overdue todo -> MUST DROP
         { todoId: ID_TODO_2, dueOn: '2026-05-06', reason: 'Không quá hạn.' },
         // Past date -> MUST DROP
@@ -290,9 +356,8 @@ describe('Wave 29A Slice 3: @Vy Weekly Focus Planner agent module (#9784)', () =
     // Only the 1 valid block survived.
     expect(checked.blocks).toHaveLength(1);
     expect(checked.blocks[0]!.id).toBe(ID_TODO_1);
-    // Only the 1 valid reschedule survived.
-    expect(checked.reschedules).toHaveLength(1);
-    expect(checked.reschedules[0]!.todoId).toBe(ID_TODO_1);
+    // ID_TODO_1 is already in blocks so reschedules does not duplicate it (avoids revision conflict).
+    expect(checked.reschedules).toHaveLength(0);
     // Summary + 4 invalid blocks + 2 invalid reschedules = 7 dropped.
     expect(checked.dropped).toBe(7);
   });
@@ -305,7 +370,7 @@ describe('Wave 29A Slice 3: @Vy Weekly Focus Planner agent module (#9784)', () =
       tasks: [],
     });
 
-    const generate = vi.fn(async () => ({
+    const generate = vi.fn<ModelPort['generate']>(async () => ({
       text: 'not valid json at all',
       usage: { inputTokens: 120, outputTokens: 20 },
     }));

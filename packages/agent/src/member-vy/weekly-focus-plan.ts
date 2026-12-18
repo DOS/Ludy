@@ -107,6 +107,7 @@ export interface WeeklyFocusPlanTaskInput {
 export interface WeeklyFocusPlanAgentInput {
   readonly today: string;
   readonly startDay: string;
+  readonly nowMinute?: number | undefined;
   readonly language: NoteAiLanguage;
   readonly days: readonly WeeklyFocusPlanDayInput[];
   readonly todos: readonly WeeklyFocusPlanTodoInput[];
@@ -246,6 +247,46 @@ function isSafeGeneratedText(
 
 function isOverdueTodo(todo: WeeklyFocusPlanTodoInput, today: string): boolean {
   return todo.overdue || (todo.dueOn !== null && todo.dueOn < today);
+}
+
+function isAlreadyTimeblockedInWindow(
+  todo: WeeklyFocusPlanTodoInput,
+  firstPlanDay: string,
+  lastPlanDay: string,
+): boolean {
+  return (
+    todo.calendarEventId !== null &&
+    todo.calendarEventId !== undefined &&
+    todo.dueOn !== null &&
+    todo.dueOn >= firstPlanDay &&
+    todo.dueOn <= lastPlanDay
+  );
+}
+
+function minStartMinuteForDay(day: string, today: string, nowMinute: number | undefined, roundUpTo15: boolean): number {
+  if (day !== today || nowMinute === undefined || !Number.isFinite(nowMinute) || nowMinute <= 0) return 0;
+  const clamped = Math.min(1440, Math.max(0, Math.floor(nowMinute)));
+  return roundUpTo15 ? Math.min(1440, Math.ceil(clamped / 15) * 15) : clamped;
+}
+
+function clipFreeWindowsForDay(
+  day: string,
+  today: string,
+  nowMinute: number | undefined,
+  freeWindows: readonly WeeklyFocusPlanFreeWindow[],
+  roundUpTo15: boolean,
+): Array<{ startMinute: number; endMinute: number }> {
+  const minStart = minStartMinuteForDay(day, today, nowMinute, roundUpTo15);
+  const segments: Array<{ startMinute: number; endMinute: number }> = [];
+  for (const w of freeWindows) {
+    const startMinute = Math.max(w.startMinute, minStart);
+    const endMinute = w.endMinute;
+    if (endMinute > startMinute && endMinute - startMinute >= WEEKLY_FOCUS_PLAN_LIMITS.minDurationMinutes) {
+      segments.push({ startMinute, endMinute });
+    }
+  }
+  segments.sort((a, b) => a.startMinute - b.startMinute);
+  return segments;
 }
 
 function effectiveDueOf(todo: WeeklyFocusPlanTodoInput): string | null {
@@ -391,11 +432,8 @@ export function buildDeterministicWeeklyFocusPlan(input: WeeklyFocusPlanAgentInp
 
   const bins: DayBinState[] = [];
   for (const d of sortedDays) {
-    if (d.workingMinutes <= 0 || d.status === 'off_day' || d.freeWindows.length === 0) continue;
-    const segments = d.freeWindows
-      .filter((w) => w.endMinute > w.startMinute && w.endMinute - w.startMinute >= WEEKLY_FOCUS_PLAN_LIMITS.minDurationMinutes)
-      .map((w) => ({ startMinute: w.startMinute, endMinute: w.endMinute }))
-      .sort((a, b) => a.startMinute - b.startMinute);
+    if (d.day < input.today || d.workingMinutes <= 0 || d.status === 'off_day' || d.freeWindows.length === 0) continue;
+    const segments = clipFreeWindowsForDay(d.day, input.today, input.nowMinute, d.freeWindows, true);
     if (segments.length === 0) continue;
     bins.push({
       day: d.day,
@@ -410,13 +448,7 @@ export function buildDeterministicWeeklyFocusPlan(input: WeeklyFocusPlanAgentInp
   const candidates: PackCandidate[] = [];
   for (const todo of input.todos.slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxInputTodos)) {
     const overdue = isOverdueTodo(todo, input.today);
-    const alreadyBlockedInWindow =
-      todo.calendarEventId !== null &&
-      todo.calendarEventId !== undefined &&
-      todo.dueOn !== null &&
-      todo.dueOn >= firstPlanDay &&
-      todo.dueOn <= lastPlanDay;
-    if (alreadyBlockedInWindow) continue;
+    if (isAlreadyTimeblockedInWindow(todo, firstPlanDay, lastPlanDay)) continue;
     const effectiveDue = effectiveDueOf(todo);
     const urgent = overdue || todo.priority === 1 || (effectiveDue !== null && effectiveDue <= lastPlanDay);
     candidates.push({
@@ -544,16 +576,18 @@ export function buildDeterministicWeeklyFocusPlan(input: WeeklyFocusPlanAgentInp
       return a.id.localeCompare(b.id);
     });
 
+  // Only propose separate reschedules for overdue to-dos that were NOT placed in blocks (applying a focus block
+  // already updates due_on and bumps revision, avoiding redundant writes and revision conflicts).
   const reschedules: CheckedWeeklyFocusReschedule[] = [];
   for (const todo of overdueTodos) {
     if (reschedules.length >= WEEKLY_FOCUS_PLAN_LIMITS.maxReschedules) break;
-    const scheduledDay = scheduledDayByTodoId.get(todo.id) ?? null;
-    const targetDay = scheduledDay !== null && scheduledDay >= input.today ? scheduledDay : fallbackWorkday;
+    if (scheduledDayByTodoId.has(todo.id)) continue;
+    const targetDay = fallbackWorkday;
     if (!isValidCalendarDate(targetDay) || targetDay < input.today || targetDay === todo.dueOn) continue;
     reschedules.push({
       todoId: todo.id,
       dueOn: targetDay,
-      reason: deterministicRescheduleReason(scheduledDay !== null && scheduledDay >= input.today ? scheduledDay : null, input.language),
+      reason: deterministicRescheduleReason(null, input.language),
     });
   }
 
@@ -637,9 +671,15 @@ export function checkWeeklyFocusPlan(rawText: string, input: WeeklyFocusPlanAgen
   ].join('\n');
   const sourceHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(sourceText);
 
+  const sortedDays = [...input.days]
+    .slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxDays)
+    .sort((a, b) => a.day.localeCompare(b.day));
+  const firstPlanDay = sortedDays[0]?.day ?? input.startDay;
+  const lastPlanDay = sortedDays[sortedDays.length - 1]?.day ?? input.startDay;
+
   const todoById = new Map(input.todos.map((t) => [t.id, t]));
   const taskById = new Map(input.tasks.filter((t) => !t.hasFocusBlock).map((t) => [t.id, t]));
-  const dayByIso = new Map(input.days.slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxDays).map((d) => [d.day, d]));
+  const dayByIso = new Map(sortedDays.map((d) => [d.day, d]));
 
   let dropped = 0;
 
@@ -678,7 +718,8 @@ export function checkWeeklyFocusPlan(rawText: string, input: WeeklyFocusPlanAgen
       row.kind === 'todo'
         ? (() => {
             const todo = todoById.get(row.id);
-            return todo ? `${todo.title}\n${todo.details ?? ''}\n${todo.listName ?? ''}\n${todo.dueOn ?? ''}` : null;
+            if (!todo || isAlreadyTimeblockedInWindow(todo, firstPlanDay, lastPlanDay)) return null;
+            return `${todo.title}\n${todo.details ?? ''}\n${todo.listName ?? ''}\n${todo.dueOn ?? ''}`;
           })()
         : (() => {
             const task = taskById.get(row.id);
@@ -690,14 +731,16 @@ export function checkWeeklyFocusPlan(rawText: string, input: WeeklyFocusPlanAgen
     }
 
     const dayInfo = dayByIso.get(row.day);
-    if (!dayInfo || dayInfo.workingMinutes <= 0 || dayInfo.status === 'off_day' || dayInfo.freeWindows.length === 0) {
+    if (!dayInfo || dayInfo.day < input.today || dayInfo.workingMinutes <= 0 || dayInfo.status === 'off_day' || dayInfo.freeWindows.length === 0) {
       dropped += 1;
       continue;
     }
 
     const startMin = parseTimeMinute(row.startTime);
+    const minTodayStart = minStartMinuteForDay(row.day, input.today, input.nowMinute, false);
     if (
       startMin === null ||
+      startMin < minTodayStart ||
       !Number.isInteger(row.durationMinutes) ||
       row.durationMinutes < WEEKLY_FOCUS_PLAN_LIMITS.minDurationMinutes ||
       row.durationMinutes > WEEKLY_FOCUS_PLAN_LIMITS.maxDurationMinutes
@@ -800,12 +843,14 @@ export function checkWeeklyFocusPlan(rawText: string, input: WeeklyFocusPlanAgen
 
   // If every model block was rejected while deterministic capacity exists, fall back cleanly to deterministic blocks.
   const finalBlocks = acceptedBlocks.length > 0 ? acceptedBlocks : det.blocks;
-  const finalReschedules =
+  const scheduledTodoIds = new Set(finalBlocks.filter((b) => b.kind === 'todo').map((b) => b.id));
+  const rawReschedules =
     acceptedReschedules.length > 0
       ? acceptedReschedules
       : parsed.data.reschedules.length > 0 || det.reschedules.length > 0
         ? det.reschedules
         : [];
+  const finalReschedules = rawReschedules.filter((r) => !scheduledTodoIds.has(r.todoId));
 
   return {
     summary,
@@ -816,22 +861,39 @@ export function checkWeeklyFocusPlan(rawText: string, input: WeeklyFocusPlanAgen
 }
 
 export function buildWeeklyFocusSubjectJson(input: WeeklyFocusPlanAgentInput): string {
-  const packedDays = input.days.slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxDays).map((d) => ({
-    day: d.day,
-    holidayName: d.holidayName,
-    workingMinutes: d.workingMinutes,
-    externalBusyMinutes: d.externalBusyMinutes,
-    plannedTodoMinutes: d.plannedTodoMinutes,
-    availableFocusMinutes: d.availableFocusMinutes,
-    status: d.status,
-    freeWindows: d.freeWindows.slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxFreeWindowsPerDay).map((w) => ({
-      startTime: w.startTime,
-      endTime: w.endTime,
-      minutes: w.minutes,
-    })),
-  }));
+  const sortedDays = [...input.days]
+    .slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxDays)
+    .sort((a, b) => a.day.localeCompare(b.day));
+  const firstPlanDay = sortedDays[0]?.day ?? input.startDay;
+  const lastPlanDay = sortedDays[sortedDays.length - 1]?.day ?? input.startDay;
 
-  const packedTodos = input.todos.slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxInputTodos).map((t) => ({
+  const packedDays = sortedDays.map((d) => {
+    const clippedWindows =
+      d.day < input.today || d.workingMinutes <= 0 || d.status === 'off_day'
+        ? []
+        : clipFreeWindowsForDay(d.day, input.today, input.nowMinute, d.freeWindows, true)
+            .slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxFreeWindowsPerDay)
+            .map((w) => ({
+              startTime: formatMinuteOfDay(w.startMinute),
+              endTime: formatMinuteOfDay(w.endMinute),
+              minutes: w.endMinute - w.startMinute,
+            }));
+    return {
+      day: d.day,
+      holidayName: d.holidayName,
+      workingMinutes: d.day < input.today ? 0 : d.workingMinutes,
+      externalBusyMinutes: d.externalBusyMinutes,
+      plannedTodoMinutes: d.plannedTodoMinutes,
+      availableFocusMinutes: d.day < input.today ? 0 : d.availableFocusMinutes,
+      status: d.day < input.today ? 'off_day' : d.status,
+      freeWindows: clippedWindows,
+    };
+  });
+
+  const packedTodos = input.todos
+    .slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxInputTodos)
+    .filter((t) => !isAlreadyTimeblockedInWindow(t, firstPlanDay, lastPlanDay))
+    .map((t) => ({
     id: t.id,
     title: t.title.trim().slice(0, WEEKLY_FOCUS_PLAN_LIMITS.maxTitleChars),
     priority: t.priority,

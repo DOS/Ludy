@@ -5,6 +5,8 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   TODO_DURATION_PRESETS,
+  todoLocalTime,
+  zonedDate,
   type MyWorkDayCapacity,
   type TodoPlanResult,
   type TodoPriority,
@@ -280,6 +282,7 @@ export function MyWorkVyPlannerPanel({
   );
   const lastTriggerRef = useRef(initialResult !== null);
   const lastWeeklyTriggerRef = useRef(initialWeeklyResult !== null);
+  const batchOriginRef = useRef<{ originSlug: string; originOrg: string | null; originEpoch: number } | null>(null);
 
   const syncDrafts = (plan: TodoPlanResult) => {
     setFocusDrafts(buildFocusDrafts(plan));
@@ -554,9 +557,11 @@ export function MyWorkVyPlannerPanel({
       const originSlug = slug;
       const originOrg = captureCurrentOrg();
       const originEpoch = getCacheEpoch(queryClient);
+      batchOriginRef.current = { originSlug, originOrg, originEpoch };
       if (!weeklyResult) {
         return {
           appliedKeys: [] as string[],
+          appliedTodoIds: [] as string[],
           skippedByKey: new Map<string, string>(),
           originSlug,
           originOrg,
@@ -567,12 +572,16 @@ export function MyWorkVyPlannerPanel({
       const items: TodoTimeblockBatchItemInput[] = [];
       const taskFocusBlocks: TodoTimeblockBatchTaskFocusBlockInput[] = [];
       const idToKey = new Map<string, string>();
+      const now = new Date();
+      const liveToday = zonedDate(viewerTz, now.getTime());
+      const liveTime = todoLocalTime(now, viewerTz);
 
       for (const block of weeklyResult.blocks) {
         const key = weeklyBlockKey(block);
         const draft = weeklyDrafts[key];
         if (!draft || !draft.selected || draft.applied) continue;
         if (!draft.day || !draft.startTime || draft.day < weeklyResult.today) continue;
+        if (draft.day === liveToday && draft.startTime < liveTime) continue;
         if (block.kind === 'todo') {
           idToKey.set(block.id, key);
           items.push({
@@ -599,6 +608,7 @@ export function MyWorkVyPlannerPanel({
       if (items.length === 0 && taskFocusBlocks.length === 0) {
         return {
           appliedKeys: [] as string[],
+          appliedTodoIds: [] as string[],
           skippedByKey: new Map<string, string>(),
           originSlug,
           originOrg,
@@ -608,7 +618,9 @@ export function MyWorkVyPlannerPanel({
 
       const batchRes = await api.notes.todos.timeblockBatch({ items, taskFocusBlocks });
       const appliedKeys: string[] = [];
+      const appliedTodoIds: string[] = [];
       for (const a of batchRes.applied) {
+        appliedTodoIds.push(a.todoId);
         const key = idToKey.get(a.todoId);
         if (key) appliedKeys.push(key);
       }
@@ -621,9 +633,9 @@ export function MyWorkVyPlannerPanel({
         const key = idToKey.get(sk.id);
         if (key) skippedByKey.set(key, sk.code);
       }
-      return { appliedKeys, skippedByKey, originSlug, originOrg, originEpoch };
+      return { appliedKeys, appliedTodoIds, skippedByKey, originSlug, originOrg, originEpoch };
     },
-    onSuccess: ({ appliedKeys, skippedByKey, originSlug, originOrg, originEpoch }) => {
+    onSuccess: ({ appliedKeys, appliedTodoIds, skippedByKey, originSlug, originOrg, originEpoch }) => {
       if (!guardStillCurrent(originSlug, originOrg, originEpoch)) return;
       const appliedSet = new Set(appliedKeys);
       setWeeklyDrafts((prev) => {
@@ -648,6 +660,21 @@ export function MyWorkVyPlannerPanel({
         }
         return next;
       });
+      if (appliedTodoIds.length > 0) {
+        const appliedTodoSet = new Set(appliedTodoIds);
+        setWeeklyRescheduleDrafts((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of appliedTodoSet) {
+            const cur = next[id];
+            if (cur && !cur.applied) {
+              changed = true;
+              next[id] = { ...cur, applied: true, error: null };
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
       if (appliedKeys.length > 0) {
         void refreshNotes();
         void queryClient.invalidateQueries({ queryKey: orpc.calendar.get.key() });
@@ -666,6 +693,8 @@ export function MyWorkVyPlannerPanel({
       }
     },
     onError: (err) => {
+      const origin = batchOriginRef.current;
+      if (origin && !guardStillCurrent(origin.originSlug, origin.originOrg, origin.originEpoch)) return;
       const key = noteVyErrorKey(errorCodeOf(err));
       toast(tv(`errors.${key}`), 'error');
     },
@@ -790,10 +819,17 @@ export function MyWorkVyPlannerPanel({
   const isWeeklyDeterministic = mode === 'weekly' && weeklyResult !== null && weeklyResult.ai !== 'vy';
   const showWeeklyAiOffBadge = isWeeklyDeterministic || (mode === 'weekly' && blocked !== null);
 
+  const liveNow = new Date();
+  const liveTodayIso = zonedDate(viewerTz, liveNow.getTime());
+  const liveNowTime = todoLocalTime(liveNow, viewerTz);
+
   const selectedWeeklyCount = weeklyResult
     ? weeklyResult.blocks.filter((b) => {
         const draft = weeklyDrafts[weeklyBlockKey(b)];
-        return Boolean(draft && draft.selected && !draft.applied && draft.day >= weeklyResult.today && draft.startTime);
+        if (!draft || !draft.selected || draft.applied || !draft.day || !draft.startTime) return false;
+        if (draft.day < weeklyResult.today) return false;
+        if (draft.day === liveTodayIso && draft.startTime < liveNowTime) return false;
+        return true;
       }).length
     : 0;
 
@@ -1343,7 +1379,7 @@ export function MyWorkVyPlannerPanel({
                                                 onCheckedChange={(checked) =>
                                                   setWeeklyDrafts((prev) => ({
                                                     ...prev,
-                                                    [key]: { ...draft, selected: Boolean(checked) },
+                                                    [key]: { ...(prev[key] ?? draft), selected: Boolean(checked) },
                                                   }))
                                                 }
                                               />
@@ -1386,7 +1422,7 @@ export function MyWorkVyPlannerPanel({
                                                   onChange={(nextDay) =>
                                                     setWeeklyDrafts((prev) => ({
                                                       ...prev,
-                                                      [key]: { ...draft, day: nextDay, edited: true, error: null },
+                                                      [key]: { ...(prev[key] ?? draft), day: nextDay, edited: true, error: null },
                                                     }))
                                                   }
                                                 />
@@ -1399,7 +1435,7 @@ export function MyWorkVyPlannerPanel({
                                                   onChange={(nextTime) =>
                                                     setWeeklyDrafts((prev) => ({
                                                       ...prev,
-                                                      [key]: { ...draft, startTime: nextTime, edited: true, error: null },
+                                                      [key]: { ...(prev[key] ?? draft), startTime: nextTime, edited: true, error: null },
                                                     }))
                                                   }
                                                 />
@@ -1415,7 +1451,7 @@ export function MyWorkVyPlannerPanel({
                                                     if (!Number.isFinite(mins)) return;
                                                     setWeeklyDrafts((prev) => ({
                                                       ...prev,
-                                                      [key]: { ...draft, durationMinutes: mins, edited: true, error: null },
+                                                      [key]: { ...(prev[key] ?? draft), durationMinutes: mins, edited: true, error: null },
                                                     }));
                                                   }}
                                                 >
@@ -1521,7 +1557,7 @@ export function MyWorkVyPlannerPanel({
                                       onChange={(nextDueOn) =>
                                         setWeeklyRescheduleDrafts((prev) => ({
                                           ...prev,
-                                          [item.todoId]: { ...draft, dueOn: nextDueOn, edited: true },
+                                          [item.todoId]: { ...(prev[item.todoId] ?? draft), dueOn: nextDueOn, edited: true },
                                         }))
                                       }
                                     />
