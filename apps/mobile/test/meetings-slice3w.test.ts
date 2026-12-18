@@ -174,7 +174,7 @@ describe('Slice 3w: Today Hub helpers, safe join URLs & sanitization (#9769)', (
             previous: {
               meetingId: MEETING_1,
               title: 'Hop tuan truoc',
-              heldAt: '2026-12-11T02:00:00.000Z',
+              startedAt: '2026-12-11T02:00:00.000Z',
             },
             decisions: ['Chot bao gia'],
             items: [],
@@ -224,6 +224,7 @@ describe('Slice 3w: Today Hub helpers, safe join URLs & sanitization (#9769)', (
     expect(sanitized?.briefsFor).toBe(20);
     expect(sanitized?.items.map((entry) => entry.event.id)).toEqual([EVENT_1, EVENT_2]);
     expect(sanitized?.items[0]?.brief.empty).toBe(false);
+    expect(sanitized?.items[0]?.brief.previous?.meetingId).toBe(MEETING_1);
     expect(sanitized?.items[1]?.event.title).toBe('Hop chieu');
     expect(sanitized?.items[1]?.event.meetingId).toBe(MEETING_1);
   });
@@ -788,6 +789,7 @@ describe('Slice 3w: React Query cache eviction, source hygiene & i18n parity (#9
     expect(modalSource).toContain('calendarActionSeqRef');
     expect(modalSource).toContain('morningActionSeqRef');
     expect(modalSource).toContain('weeklyActionSeqRef');
+    expect(modalSource).toContain('meetingsCache.clearScope');
     expect(modalSource).toContain('refetchOnWindowFocus: false');
 
     // Today Hub wired above UpcomingMeetingsCard without adding a 6th sub-tab

@@ -2566,7 +2566,7 @@ describe('Slice 3w: Today Hub, Morning/Weekly Digest Schedules & Calendar Read-E
             previous: {
               meetingId: PREV_MEETING_ID,
               title: 'Hop tuan truoc',
-              heldAt: '2026-12-11T02:00:00.000Z',
+              startedAt: '2026-12-11T02:00:00.000Z',
             },
             decisions: ['Chot ke hoach quy 1'],
             items: [],

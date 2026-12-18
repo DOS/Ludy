@@ -125,6 +125,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   const [savingWeekly, setSavingWeekly] = useState(false);
   const [weeklyFeedback, setWeeklyFeedback] = useState<FeedbackNotice | null>(null);
   const [weeklyTzRetry, setWeeklyTzRetry] = useState<WeeklyPendingRetry | null>(null);
+  const [useFallbackTimeZone, setUseFallbackTimeZone] = useState(false);
 
   const mountedRef = useRef(true);
   const calendarActionSeqRef = useRef(0);
@@ -164,6 +165,10 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   }, [visible, serverUrl, orgSlug, userId, isReadOnly]);
 
   useEffect(() => {
+    setUseFallbackTimeZone(false);
+  }, [serverUrl, orgSlug, userId]);
+
+  useEffect(() => {
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
@@ -193,7 +198,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   }
 
   function handleScopeRevoked(reason: 'module-disabled' | 'auth') {
+    void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
     clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+    if (!mountedRef.current) return;
     resetTransientState();
     onScopeRevokedRef.current(reason);
     onCloseRef.current();
@@ -403,7 +410,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   const morningState: MorningNoticeState = morningQuery.data ?? {
     enabled: false,
     minute: MORNING_DEFAULT_MINUTE,
-    timeZone: deviceTimeZone,
+    timeZone: useFallbackTimeZone ? DEFAULT_NOTICE_TIME_ZONE : deviceTimeZone,
     language: locale,
     content: 'count',
     vyLines: false,
@@ -421,7 +428,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
       nextEnabled && nextContent === 'full'
         ? (patch.vyLines ?? morningState.vyLines)
         : false;
-    const targetZone = overrideTimeZone ?? deviceTimeZone;
+    const preferredZone = useFallbackTimeZone ? DEFAULT_NOTICE_TIME_ZONE : deviceTimeZone;
+    const savedZone = morningQuery.data?.enabled ? morningQuery.data.timeZone : null;
+    const targetZone = overrideTimeZone ?? savedZone ?? preferredZone;
 
     const seq = ++morningActionSeqRef.current;
     const activeScope = scopeRef.current;
@@ -476,6 +485,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
         return;
       }
 
+      if (overrideTimeZone === DEFAULT_NOTICE_TIME_ZONE) {
+        setUseFallbackTimeZone(true);
+      }
       qc.setQueryData<MorningNoticeState>(morningQueryKey, outcome.value);
       setMorningFeedback({
         tone: 'info',
@@ -497,7 +509,7 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
   const weeklyState: WeeklyNoticeState = weeklyQuery.data ?? {
     enabled: false,
     minute: WEEKLY_DEFAULT_MINUTE,
-    timeZone: deviceTimeZone,
+    timeZone: useFallbackTimeZone ? DEFAULT_NOTICE_TIME_ZONE : deviceTimeZone,
     language: locale,
   };
 
@@ -508,7 +520,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
     if (!canUseSettings || isReadOnly || savingWeekly) return;
     const nextEnabled = patch.enabled ?? weeklyState.enabled;
     const nextMinute = patch.minute ?? weeklyState.minute;
-    const targetZone = overrideTimeZone ?? deviceTimeZone;
+    const preferredZone = useFallbackTimeZone ? DEFAULT_NOTICE_TIME_ZONE : deviceTimeZone;
+    const savedZone = weeklyQuery.data?.enabled ? weeklyQuery.data.timeZone : null;
+    const targetZone = overrideTimeZone ?? savedZone ?? preferredZone;
 
     const seq = ++weeklyActionSeqRef.current;
     const activeScope = scopeRef.current;
@@ -559,6 +573,9 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
         return;
       }
 
+      if (overrideTimeZone === DEFAULT_NOTICE_TIME_ZONE) {
+        setUseFallbackTimeZone(true);
+      }
       qc.setQueryData<WeeklyNoticeState>(weeklyQueryKey, outcome.value);
       setWeeklyFeedback({
         tone: 'info',
@@ -660,6 +677,8 @@ export function MeetingsPersonalSettingsModal(props: MeetingsPersonalSettingsMod
                       onPress={() => void calendarQuery.refetch()}
                     />
                   </View>
+                ) : isReadOnly && calendarQuery.data === undefined ? (
+                  <Body tone="muted">{t('meetings.settings.offlineReadOnly')}</Body>
                 ) : connections.length === 0 ? (
                   <View style={{ gap: 10 }}>
                     <Body tone="muted">{t('meetings.settings.calendar.empty')}</Body>

@@ -1323,6 +1323,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
 
             {!isReadOnly && !isBlocked && canUsePersonalSettings && debouncedQuery === '' ? (
               <TodayMeetingsHubCard
+                key={`today-hub:${serverUrl}:${orgSlug}:${userId ?? ''}`}
                 today={todayQuery.data ?? null}
                 isLoading={todayQuery.isPending && !isReadOnly}
                 isError={todayQuery.isError}

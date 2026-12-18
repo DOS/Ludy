@@ -12244,18 +12244,12 @@ export function sanitizeMeetingsTodayFacts(raw: unknown): MeetingsTodayFacts | n
 
   const items: MeetingsTodayItem[] = [];
   const seenIds = new Set<string>();
-  let truncated = false;
 
   for (const entry of obj['items']) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const rec = entry as Record<string, unknown>;
     const event = sanitizeAgendaEventEntry(rec['event']);
     if (!event || seenIds.has(event.id)) continue;
-
-    if (items.length >= AGENDA_LIST_MAX) {
-      truncated = true;
-      break;
-    }
 
     seenIds.add(event.id);
     items.push({
@@ -12268,6 +12262,9 @@ export function sanitizeMeetingsTodayFacts(raw: unknown): MeetingsTodayFacts | n
     const diff = Date.parse(a.event.startsAt) - Date.parse(b.event.startsAt);
     return diff !== 0 ? diff : a.event.id.localeCompare(b.event.id);
   });
+
+  const truncated = items.length > AGENDA_LIST_MAX;
+  const boundedItems = truncated ? items.slice(0, AGENDA_LIST_MAX) : items;
 
   const totalMinutes =
     typeof obj['totalMinutes'] === 'number' &&
@@ -12285,7 +12282,7 @@ export function sanitizeMeetingsTodayFacts(raw: unknown): MeetingsTodayFacts | n
   return {
     enabled: true,
     totalMinutes,
-    items,
+    items: boundedItems,
     moreEvents: obj['moreEvents'] === true || truncated,
     briefsFor,
   };
