@@ -227,6 +227,8 @@ suite('HR Stage 5C attendance & monthly rollup on PostgreSQL (#4447)', () => {
 
     const names = cols.map((r) => `${r.table_name}.${r.column_name}`);
     for (const col of names) {
+      // Stage 38A (#9861): work_location_id is an organizational branch UUID FK, not GPS coordinates or tracking data.
+      if (col === 'attendance_log.work_location_id') continue;
       expect(col).not.toMatch(/biometric|face|photo|selfie|image|gps|lat|lng|location/i);
     }
     expect(names).toContain('attendance_log.work_date');

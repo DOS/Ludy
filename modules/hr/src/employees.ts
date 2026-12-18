@@ -84,6 +84,8 @@ export const EMPLOYEE_COLUMNS = [
   'id',
   'legal_entity_id',
   'department_id',
+  'home_location_id',
+  'allow_cross_branch_shifts',
   'job_title',
   'display_name',
   'address',
@@ -343,7 +345,7 @@ export function requireKnownBank(code: string | null | undefined): void {
 export async function loadEmployee(ctx: Ctx, employeeId: string, options: { allowErased?: boolean } = {}) {
   const row = await ctx.trx
     .selectFrom('ludy_hr.payroll_employee')
-    .select(['id', 'legal_entity_id', 'department_id', 'status', 'ended_on', 'erased_at'])
+    .select(['id', 'legal_entity_id', 'department_id', 'home_location_id', 'status', 'ended_on', 'erased_at'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', employeeId)
     .forUpdate()
@@ -351,6 +353,35 @@ export async function loadEmployee(ctx: Ctx, employeeId: string, options: { allo
   if (!row) throw notFound();
   if (row.erased_at !== null && !options.allowErased) throw erasedError();
   return row;
+}
+
+export async function resolveWorkLocation(
+  trx: Pick<Ctx, 'trx'>['trx'],
+  orgId: string,
+  locationId: string,
+  legalEntityId: string,
+  opts: { allowArchivedIfSameAs?: string | null } = {},
+): Promise<{ id: string; code: string; name: string; legalEntityId: string; archivedAt: Date | null }> {
+  const loc = await trx
+    .selectFrom('ludy_hr.work_location')
+    .select(['id', 'legal_entity_id', 'code', 'name', 'archived_at'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', locationId)
+    .executeTakeFirst();
+  if (!loc) throw new DomainError('HR_WORK_LOCATION_NOT_FOUND', 404, 'Không tìm thấy chi nhánh / địa điểm làm việc này');
+  if (loc.legal_entity_id !== legalEntityId) {
+    throw new DomainError('HR_WORK_LOCATION_WRONG_ENTITY', 422, 'Chi nhánh không thuộc pháp nhân đã chọn');
+  }
+  if (loc.archived_at !== null && opts.allowArchivedIfSameAs !== loc.id) {
+    throw new DomainError('HR_WORK_LOCATION_ARCHIVED', 409, 'Chi nhánh này đã ngừng hoạt động, không thể gán mới');
+  }
+  return {
+    id: loc.id,
+    code: loc.code,
+    name: loc.name,
+    legalEntityId: loc.legal_entity_id,
+    archivedAt: loc.archived_at,
+  };
 }
 
 export async function resolveDepartment(
@@ -404,6 +435,11 @@ export const employeeAdd = defineCommand({
     requireKnownBank(input.bankCode);
     const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
     const dept = input.departmentId === undefined ? null : await resolveDepartment(ctx, input.departmentId, legalEntityId);
+    const homeLocation =
+      input.homeLocationId === undefined
+        ? null
+        : await resolveWorkLocation(ctx.trx, ctx.orgId, input.homeLocationId, legalEntityId);
+    const allowCrossBranchShifts = input.allowCrossBranchShifts ?? true;
     const prepared = prepareEmploymentTerms(input.employment, dept?.payFunction ?? 'admin');
     // The id first: the subject of the sealed values names it.
     const { rows } = await sql<{ id: string }>`SELECT ludy_kernel.uuid_v7() AS id`.execute(ctx.trx);
@@ -422,6 +458,8 @@ export const employeeAdd = defineCommand({
         id: employeeId,
         legal_entity_id: legalEntityId,
         department_id: dept?.id ?? null,
+        home_location_id: homeLocation?.id ?? null,
+        allow_cross_branch_shifts: allowCrossBranchShifts,
         job_title: input.jobTitle ?? null,
         display_name: input.displayName,
         address: input.address ?? null,
@@ -459,6 +497,8 @@ export const employeeAdd = defineCommand({
       employmentId: employment.id,
       legalEntityId,
       departmentId: dept?.id ?? null,
+      homeLocationId: homeLocation?.id ?? null,
+      allowCrossBranchShifts,
       hasJobTitle: input.jobTitle !== undefined,
       name: auditValue(EMPLOYEE, 'display_name', input.displayName),
       address: auditValue(EMPLOYEE, 'address', input.address ?? null),
@@ -505,7 +545,7 @@ export const employeeEdit = defineCommand({
   access: MANAGERS,
   permission: 'hr.payroll.run',
   target: targetOf,
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'phone', 'emergency_contact', 'national_id_sealed', 'bank_account_sealed', 'bank_code', 'birth_date', 'tax_code_sealed', 'insurance_number_sealed', 'is_foreign', 'work_permit_exempt', 'work_permit_number_sealed', 'work_permit_expires_on', 'department_id', 'job_title', 'updated_at'])],
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'phone', 'emergency_contact', 'national_id_sealed', 'bank_account_sealed', 'bank_code', 'birth_date', 'tax_code_sealed', 'insurance_number_sealed', 'is_foreign', 'work_permit_exempt', 'work_permit_number_sealed', 'work_permit_expires_on', 'department_id', 'home_location_id', 'allow_cross_branch_shifts', 'job_title', 'updated_at'])],
   handler: async (ctx, input): Promise<HrWritten> => {
     // A former employee's record is kept as it is for the retention: no change, and no clearing of the numbers, the name or the address; the owner's erasure is the way out. The one
     // exceptions are what a leaver still needs: for the declarations (#2533) the birth date, the tax code and the insurance number, and for paying what is still owed (a final month, a
@@ -522,6 +562,8 @@ export const employeeEdit = defineCommand({
         input.workPermitNumber !== undefined ||
         input.workPermitExpiresOn !== undefined ||
         input.departmentId !== undefined ||
+        input.homeLocationId !== undefined ||
+        input.allowCrossBranchShifts !== undefined ||
         input.jobTitle !== undefined)
     ) {
       requireActive(employee);
@@ -544,6 +586,8 @@ export const employeeEdit = defineCommand({
       work_permit_number_sealed?: string | null;
       work_permit_expires_on?: string | null;
       department_id?: string | null;
+      home_location_id?: string | null;
+      allow_cross_branch_shifts?: boolean;
       job_title?: string | null;
       updated_at: Date;
     } = { updated_at: ctx.now };
@@ -611,6 +655,21 @@ export const employeeEdit = defineCommand({
         set.department_id = dept.id;
       }
       changed.push('departmentId');
+    }
+    if (input.homeLocationId !== undefined) {
+      if (input.homeLocationId === null) {
+        set.home_location_id = null;
+      } else {
+        const loc = await resolveWorkLocation(ctx.trx, ctx.orgId, input.homeLocationId, employee.legal_entity_id, {
+          allowArchivedIfSameAs: employee.home_location_id,
+        });
+        set.home_location_id = loc.id;
+      }
+      changed.push('homeLocationId');
+    }
+    if (input.allowCrossBranchShifts !== undefined) {
+      set.allow_cross_branch_shifts = input.allowCrossBranchShifts;
+      changed.push('allowCrossBranchShifts');
     }
     if (input.jobTitle !== undefined) {
       set.job_title = input.jobTitle;
@@ -928,7 +987,7 @@ export const employeeErase = defineCommand({
   access: OWNERS,
   target: targetOf,
   writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'phone', 'emergency_contact', 'birth_date', 'bank_code', 'work_permit_expires_on', 'department_id', 'job_title', 'user_id', 'erased_at', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', ['display_name', 'address', 'phone', 'emergency_contact', 'birth_date', 'bank_code', 'work_permit_expires_on', 'department_id', 'home_location_id', 'job_title', 'user_id', 'erased_at', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', ['display_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'dependent_request', ['status', 'full_name', 'birth_date', 'national_id_sealed', 'tax_code_sealed', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'leave_request', ['status', 'reason', 'decision_note', 'hospital_discharge_on', 'bhxh_certificate_no', 'updated_at']),
@@ -1209,7 +1268,7 @@ export const employeeErase = defineCommand({
       .execute();
     await ctx.trx
       .updateTable('ludy_hr.payroll_employee')
-      .set({ display_name: HR_ERASED_NAME, address: null, phone: null, emergency_contact: null, birth_date: null, bank_code: null, work_permit_expires_on: null, department_id: null, job_title: null, user_id: null, erased_at: ctx.now, updated_at: ctx.now })
+      .set({ display_name: HR_ERASED_NAME, address: null, phone: null, emergency_contact: null, birth_date: null, bank_code: null, work_permit_expires_on: null, department_id: null, home_location_id: null, job_title: null, user_id: null, erased_at: ctx.now, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.employeeId)
       .execute();
@@ -2253,12 +2312,17 @@ export const employeeList = defineQuery({
     let q = ctx.trx
       .selectFrom('ludy_hr.payroll_employee as e')
       .leftJoin('ludy_hr.department as d', (join) => join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'))
+      .leftJoin('ludy_hr.work_location as wl', (join) => join.onRef('wl.org_id', '=', 'e.org_id').onRef('wl.id', '=', 'e.home_location_id'))
       .select([
         'e.id',
         'e.legal_entity_id',
         'e.display_name',
         'e.department_id',
         'd.name as department_name',
+        'e.home_location_id',
+        'wl.code as home_location_code',
+        'wl.name as home_location_name',
+        'e.allow_cross_branch_shifts',
         'e.job_title',
         'e.user_id',
         'e.status',
@@ -2316,6 +2380,10 @@ export const employeeList = defineQuery({
         displayName: e.display_name,
         departmentId: erased ? null : e.department_id,
         departmentName: erased ? null : (e.department_name ?? null),
+        homeLocationId: erased ? null : e.home_location_id,
+        homeLocationCode: erased ? null : (e.home_location_code ?? null),
+        homeLocationName: erased ? null : (e.home_location_name ?? null),
+        allowCrossBranchShifts: e.allow_cross_branch_shifts,
         jobTitle: erased ? null : e.job_title,
         linkedUserId: erased ? null : e.user_id,
         linkedMemberName,
@@ -2354,12 +2422,17 @@ export const employeeGet = defineQuery({
     const e = await ctx.trx
       .selectFrom('ludy_hr.payroll_employee as e')
       .leftJoin('ludy_hr.department as d', (join) => join.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'))
+      .leftJoin('ludy_hr.work_location as wl', (join) => join.onRef('wl.org_id', '=', 'e.org_id').onRef('wl.id', '=', 'e.home_location_id'))
       .select([
         'e.id',
         'e.legal_entity_id',
         'e.display_name',
         'e.department_id',
         'd.name as department_name',
+        'e.home_location_id',
+        'wl.code as home_location_code',
+        'wl.name as home_location_name',
+        'e.allow_cross_branch_shifts',
         'e.job_title',
         'e.user_id',
         'e.address',
@@ -2456,6 +2529,10 @@ export const employeeGet = defineQuery({
       displayName: e.display_name,
       departmentId: erased ? null : e.department_id,
       departmentName: erased ? null : (e.department_name ?? null),
+      homeLocationId: erased ? null : e.home_location_id,
+      homeLocationCode: erased ? null : (e.home_location_code ?? null),
+      homeLocationName: erased ? null : (e.home_location_name ?? null),
+      allowCrossBranchShifts: e.allow_cross_branch_shifts,
       jobTitle: erased ? null : e.job_title,
       linkedUserId: erased ? null : e.user_id,
       linkedMemberName,

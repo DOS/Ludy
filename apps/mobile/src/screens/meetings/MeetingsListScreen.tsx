@@ -970,6 +970,15 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setRecordPrefill(null);
         }}
         onRecordingUploaded={handleRecordingUploaded}
+        onOpenMeeting={(meetingId) => {
+          if (!isValidUuid(meetingId)) return;
+          setRecordingOpen(false);
+          setRecordPrefill(null);
+          setSelectedMeetingSummary(null);
+          setSelectedSegmentId(null);
+          setSelectedSearchQuery(null);
+          setSelectedMeetingId(meetingId.toLowerCase());
+        }}
       />
     );
   }

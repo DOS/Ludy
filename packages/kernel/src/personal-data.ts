@@ -440,6 +440,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_org',
     reason: "The street address of the org's own warehouse or stock location, kept with the org and removed on offboarding (#7040)",
   },
+  // HR multi-branch work locations (#9861, Stage 38A S38A-1): street address of the org's own branch or store.
+  'ludy_hr.work_location.address': {
+    kind: 'address',
+    handling: 'keep_org',
+    reason: "The street address of the org's own branch or work location, kept with the org and removed on offboarding (#9861)",
+  },
   // Transaction-linked document requests on bank lines (#9415): counterparty contact details for missing voucher follow-ups, removed with the org on offboarding.
   'ludy_finance.document_request.recipient_name': {
     kind: 'name',

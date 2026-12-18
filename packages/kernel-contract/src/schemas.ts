@@ -2734,8 +2734,11 @@ export const zSocialSnippetUpdate = z.strictObject({ snippetId: zId, ...zSnippet
 export const zSocialMemberFilter = z.union([z.literal('me'), zId]);
 // The Social home's tabs a saved view may open (#1300): the post lists, the calendar and the board.
 export const SOCIAL_VIEW_TABS = ['upcoming', 'calendar', 'board', 'review', 'attention', 'drafts', 'done', 'archived'] as const;
+// The Social calendar's view modes (#580, #9891): month grid, full week, and condensed 7-column week.
+export const SOCIAL_CALENDAR_VIEWS = ['month', 'week', 'week-condensed'] as const;
+export type SocialCalendarView = (typeof SOCIAL_CALENDAR_VIEWS)[number];
 // A saved view's filters (#1300), as the Social home's link carries them: the tab, the channel, the label, the text,
-// the list's days, whose posts (assignee, author) and the calendar's month or week. Never the calendar's date: a view
+// the list's days, whose posts (assignee, author) and the calendar's view mode. Never the calendar's date: a view
 // opens on today.
 export const zSocialViewFilters = z.strictObject({
   tab: z.enum(SOCIAL_VIEW_TABS).optional(),
@@ -2746,7 +2749,7 @@ export const zSocialViewFilters = z.strictObject({
   to: zLocalDate.optional(),
   assignee: zSocialMemberFilter.optional(),
   author: zSocialMemberFilter.optional(),
-  view: z.enum(['month', 'week']).optional(),
+  view: z.enum(SOCIAL_CALENDAR_VIEWS).optional(),
 });
 // A saved view of the posts (#1300): the viewer's own (mine) or one shared with the org by another member (ownerId);
 // canChange: the viewer may rename, change or delete it (their own, or a shared one for an owner or admin).

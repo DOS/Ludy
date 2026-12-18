@@ -58,7 +58,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import type { OrgHolidayOverrideEntry } from '@ludy/kernel-contract';
-import { MANAGERS, resolveEntity, userOf } from './employees.ts';
+import { MANAGERS, resolveEntity, resolveWorkLocation, userOf } from './employees.ts';
 import { loadHolidayOverrides } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
@@ -68,6 +68,11 @@ import {
   loadManagedDepartmentSet,
   requireStage6bRole,
 } from './stage6b-shared.ts';
+import {
+  isActiveLocationManager,
+  loadManagedLocationSet,
+  loadWorkLocationLabels,
+} from './work-locations.ts';
 
 export const VN_OFFSET_MS = 7 * 3_600_000;
 export const HOUR_MS = 3_600_000;
@@ -281,6 +286,12 @@ function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
 
+function isCrossBranchDisallowed(error: unknown): boolean {
+  if (!isPgCode(error, '42501')) return false;
+  const msg = typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message : '';
+  return msg.includes('HR_SHIFT_CROSS_BRANCH_DISALLOWED');
+}
+
 export function forbiddenRosterError(): DomainError {
   return new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban hoặc quản trị viên nhân sự mới được thao tác lịch phân ca');
 }
@@ -389,24 +400,41 @@ export async function resolveManagerScope(
   ctx: Parameters<Parameters<typeof defineQuery>[0]['handler']>[0],
   requestedEntityId: string | undefined,
   requestedDepartmentId?: string | undefined,
+  options?: { allowLocationManagers?: boolean; requestedWorkLocationId?: string | undefined },
 ): Promise<{
   callerUserId: string;
   isAdmin: boolean;
   legalEntityId: string;
   managedDeptIds: Set<string>;
+  managedLocationIds: Set<string>;
 }> {
   const callerUserId = userOf(ctx.actor);
   const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
-  const managedDepts = isAdmin ? [] : await loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId);
-  const managedDeptIds = new Set(managedDepts.map((d) => d.id));
+  const allowLocationManagers = options?.allowLocationManagers ?? false;
+  const requestedWorkLocationId = options?.requestedWorkLocationId;
 
-  if (!isAdmin && managedDeptIds.size === 0) {
+  const [managedDepts, managedLocs] = isAdmin
+    ? [[], []]
+    : await Promise.all([
+        loadManagedDepartmentSet(ctx.trx, ctx.orgId, callerUserId),
+        allowLocationManagers ? loadManagedLocationSet(ctx.trx, ctx.orgId, callerUserId) : Promise.resolve([]),
+      ]);
+  const managedDeptIds = new Set(managedDepts.map((d) => d.id));
+  const managedLocationIds = new Set(managedLocs.map((l) => l.id));
+
+  if (!isAdmin && managedDeptIds.size === 0 && managedLocationIds.size === 0) {
     throw forbiddenRosterError();
   }
+
+  const requestedManagedLoc = requestedWorkLocationId
+    ? managedLocs.find((l) => l.id === requestedWorkLocationId)
+    : undefined;
 
   let legalEntityId: string;
   if (requestedEntityId) {
     legalEntityId = await resolveEntity(ctx, requestedEntityId);
+  } else if (!isAdmin && requestedManagedLoc) {
+    legalEntityId = requestedManagedLoc.legal_entity_id;
   } else if (!isAdmin && managedDeptIds.size > 0) {
     const firstManaged = await ctx.trx
       .selectFrom('ludy_hr.department')
@@ -418,6 +446,8 @@ export async function resolveManagerScope(
       .limit(1)
       .executeTakeFirst();
     legalEntityId = firstManaged?.legal_entity_id ?? (await resolveEntity(ctx, undefined));
+  } else if (!isAdmin && managedLocs.length > 0) {
+    legalEntityId = managedLocs[0]!.legal_entity_id;
   } else {
     legalEntityId = await resolveEntity(ctx, undefined);
   }
@@ -438,25 +468,47 @@ export async function resolveManagerScope(
     }
   }
 
-  return { callerUserId, isAdmin, legalEntityId, managedDeptIds };
+  if (requestedWorkLocationId && !isAdmin) {
+    if (!requestedManagedLoc) throw forbiddenRosterError();
+    if (requestedManagedLoc.legal_entity_id !== legalEntityId) {
+      throw new DomainError('HR_WORK_LOCATION_WRONG_ENTITY', 422, 'Chi nhánh không thuộc pháp nhân đã chọn');
+    }
+  }
+  if (requestedWorkLocationId && isAdmin) {
+    const locRow = await ctx.trx
+      .selectFrom('ludy_hr.work_location')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('id', '=', requestedWorkLocationId)
+      .executeTakeFirst();
+    if (!locRow) {
+      throw new DomainError('HR_WORK_LOCATION_NOT_FOUND', 404, 'Không tìm thấy chi nhánh / địa điểm làm việc này');
+    }
+  }
+
+  return { callerUserId, isAdmin, legalEntityId, managedDeptIds, managedLocationIds };
 }
 
-async function assertCanManageDepartment(
+async function canManageDepartment(trx: Trx, orgId: string, departmentId: string | null): Promise<boolean> {
+  if (!departmentId) return false;
+  const { rows } = await sql<{ locked: boolean }>`
+    SELECT ludy_hr.lock_active_department_manager(${orgId}::uuid, ${departmentId}::uuid) AS locked
+  `.execute(trx);
+  return Boolean(rows[0]?.locked);
+}
+
+async function assertCanManageShiftScope(
   trx: Trx,
   orgId: string,
   isAdmin: boolean,
   departmentId: string | null,
+  workLocationId: string | null,
 ): Promise<void> {
   if (isAdmin) return;
-  if (!departmentId) {
-    throw forbiddenRosterError();
-  }
-  const { rows } = await sql<{ locked: boolean }>`
-    SELECT ludy_hr.lock_active_department_manager(${orgId}::uuid, ${departmentId}::uuid) AS locked
-  `.execute(trx);
-  if (!rows[0]?.locked) {
-    throw forbiddenRosterError();
-  }
+  if (await canManageDepartment(trx, orgId, departmentId)) return;
+  if (workLocationId !== null && (await isActiveLocationManager(trx, orgId, workLocationId))) return;
+  throw forbiddenRosterError();
 }
 
 async function assertCanDecideShiftSwapDepartment(
@@ -486,6 +538,7 @@ async function mapAssignmentViews(
     legal_entity_id: string;
     employee_id: string;
     department_id: string | null;
+    work_location_id?: string | null;
     shift_template_id: string;
     work_date: Date | string;
     note: string | null;
@@ -500,11 +553,12 @@ async function mapAssignmentViews(
 ): Promise<HrShiftAssignmentView[]> {
   if (rows.length === 0) return [];
   const tplIds = [...new Set(rows.map((r) => r.shift_template_id))];
-  const [visibleEmps, deptNames, tplRows] = await Promise.all([
+  const [visibleEmps, deptNames, locLabels, tplRows] = await Promise.all([
     preloaded?.visibleEmps ? Promise.resolve(preloaded.visibleEmps) : loadVisibleEmployees(trx, orgId, legalEntityId),
     preloaded?.deptNames
       ? Promise.resolve(preloaded.deptNames)
       : loadShiftDeptNames(trx, orgId, rows.map((r) => r.department_id)),
+    loadWorkLocationLabels(trx, orgId, rows.map((r) => r.work_location_id)),
     trx
       .selectFrom('ludy_hr.shift_template')
       .select([
@@ -529,6 +583,8 @@ async function mapAssignmentViews(
 
   return rows.map((row) => {
     const tpl = tplById.get(row.shift_template_id);
+    const workLocationId = row.work_location_id ?? null;
+    const loc = workLocationId ? locLabels.get(workLocationId) : undefined;
     return {
       id: row.id,
       legalEntityId: row.legal_entity_id,
@@ -536,6 +592,9 @@ async function mapAssignmentViews(
       employeeName: empNameById.get(row.employee_id) ?? 'Nhân viên',
       departmentId: row.department_id,
       departmentName: row.department_id ? (deptNames.get(row.department_id) ?? null) : null,
+      workLocationId,
+      workLocationCode: loc?.code ?? null,
+      workLocationName: loc?.name ?? null,
       shiftTemplateId: row.shift_template_id,
       shiftCode: tpl?.code ?? '',
       shiftName: tpl?.name ?? '',
@@ -1197,15 +1256,18 @@ export const shiftRosterGet = defineQuery({
   sensitive: true,
   handler: async (ctx, input: HrShiftRosterGet): Promise<HrShiftRosterResult> => {
     const parsed = zHrShiftRosterGet.parse(input);
-    const { isAdmin, legalEntityId, managedDeptIds } = await resolveManagerScope(
+    const { isAdmin, legalEntityId, managedDeptIds, managedLocationIds } = await resolveManagerScope(
       ctx,
       parsed.legalEntityId,
       parsed.departmentId,
+      { allowLocationManagers: true, requestedWorkLocationId: parsed.workLocationId },
     );
 
     const today = vietnamToday(new Date());
     const weekStart = parsed.weekStart ?? mondayOfLocalWeek(today);
     const weekEnd = addDaysLocalDate(weekStart, 6);
+    const deptList = [...managedDeptIds];
+    const locList = [...managedLocationIds];
 
     const [tplRows, visibleEmps, assignRows, pendingSwaps] = await Promise.all([
       ctx.trx
@@ -1228,8 +1290,20 @@ export const shiftRosterGet = defineQuery({
           .where('work_date', '<=', weekEnd);
         if (parsed.departmentId) {
           q = q.where('department_id', '=', parsed.departmentId);
-        } else if (!isAdmin) {
-          q = q.where('department_id', 'in', [...managedDeptIds]);
+        }
+        if (parsed.workLocationId) {
+          q = q.where('work_location_id', '=', parsed.workLocationId);
+        }
+        if (!isAdmin && !parsed.departmentId && !parsed.workLocationId) {
+          if (deptList.length > 0 && locList.length > 0) {
+            q = q.where((eb) =>
+              eb.or([eb('department_id', 'in', deptList), eb('work_location_id', 'in', locList)]),
+            );
+          } else if (deptList.length > 0) {
+            q = q.where('department_id', 'in', deptList);
+          } else {
+            q = q.where('work_location_id', 'in', locList);
+          }
         }
         return q.orderBy('work_date', 'asc').execute();
       })(),
@@ -1242,8 +1316,16 @@ export const shiftRosterGet = defineQuery({
           .where('status', '=', 'pending');
         if (parsed.departmentId) {
           q = q.where('department_id', '=', parsed.departmentId);
-        } else if (!isAdmin) {
-          q = q.where('department_id', 'in', [...managedDeptIds]);
+        }
+        if (parsed.workLocationId) {
+          q = q.where(sql<boolean>`EXISTS (
+            SELECT 1 FROM ludy_hr.shift_assignment sa
+             WHERE sa.org_id = shift_swap_request.org_id
+               AND sa.id IN (shift_swap_request.requester_assignment_id, shift_swap_request.target_assignment_id)
+               AND sa.work_location_id = ${parsed.workLocationId}::uuid
+          )`);
+        } else if (!isAdmin && !parsed.departmentId && locList.length === 0) {
+          q = q.where('department_id', 'in', deptList);
         }
         return q.execute();
       })(),
@@ -1256,7 +1338,7 @@ export const shiftRosterGet = defineQuery({
 
     const scopedEmps = visibleEmps.filter((e) => {
       if (parsed.departmentId) return e.department_id === parsed.departmentId;
-      if (isAdmin) return true;
+      if (isAdmin || managedLocationIds.size > 0) return true;
       return e.department_id !== null && managedDeptIds.has(e.department_id);
     });
 
@@ -1273,7 +1355,8 @@ export const shiftRosterGet = defineQuery({
       weekStart,
       weekEnd,
       canManageOrgRoster: isAdmin,
-      manageableDepartmentIds: [...managedDeptIds],
+      manageableDepartmentIds: deptList,
+      manageableLocationIds: locList,
       templates: tplRows.map(toTemplateView),
       employees: scopedEmps.map((e) => ({
         id: e.id,
@@ -1302,6 +1385,7 @@ export const shiftAssignmentUpsert = defineCommand({
       'legal_entity_id',
       'employee_id',
       'department_id',
+      'work_location_id',
       'shift_template_id',
       'work_date',
       'note',
@@ -1321,7 +1405,30 @@ export const shiftAssignmentUpsert = defineCommand({
     if (parsed.legalEntityId && parsed.legalEntityId !== emp.legal_entity_id) {
       throw new DomainError('FORBIDDEN', 403, 'Nhân viên không thuộc pháp nhân đã chọn');
     }
-    await assertCanManageDepartment(ctx.trx, ctx.orgId, isAdmin, emp.department_id);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.shift_assignment')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', emp.legal_entity_id)
+      .where('employee_id', '=', emp.id)
+      .where('work_date', '=', parsed.workDate)
+      .forUpdate()
+      .executeTakeFirst();
+
+    const nextWorkLocationId =
+      parsed.workLocationId !== undefined ? parsed.workLocationId : (existing?.work_location_id ?? null);
+
+    if (existing) {
+      await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, existing.department_id, existing.work_location_id);
+    }
+    await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, emp.department_id, nextWorkLocationId);
+
+    if (nextWorkLocationId !== null) {
+      await resolveWorkLocation(ctx.trx, ctx.orgId, nextWorkLocationId, emp.legal_entity_id, {
+        allowArchivedIfSameAs: existing?.work_location_id ?? null,
+      });
+    }
 
     const tpl = await ctx.trx
       .selectFrom('ludy_hr.shift_template')
@@ -1335,62 +1442,84 @@ export const shiftAssignmentUpsert = defineCommand({
       throw new DomainError('HR_SHIFT_TEMPLATE_ARCHIVED', 409, 'Không thể phân ca bằng mẫu ca đã lưu trữ');
     }
 
-    const existing = await ctx.trx
-      .selectFrom('ludy_hr.shift_assignment')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', emp.legal_entity_id)
-      .where('employee_id', '=', emp.id)
-      .where('work_date', '=', parsed.workDate)
-      .forUpdate()
-      .executeTakeFirst();
-
     let saved;
     if (existing) {
       const nextPublishStatus: HrShiftPublishStatus =
         parsed.publishStatus ?? (existing.publish_status === 'draft' ? 'draft' : 'published');
       const nextPublishedAt =
         nextPublishStatus === 'published' ? (existing.published_at ?? ctx.now) : null;
-      saved = await ctx.trx
-        .updateTable('ludy_hr.shift_assignment')
-        .set({
-          shift_template_id: tpl.id,
-          department_id: emp.department_id,
-          note: parsed.note !== undefined ? (parsed.note ?? null) : existing.note,
-          publish_status: nextPublishStatus,
-          published_at: nextPublishedAt,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .returningAll()
-        .executeTakeFirstOrThrow();
+      try {
+        saved = await ctx.trx
+          .updateTable('ludy_hr.shift_assignment')
+          .set({
+            shift_template_id: tpl.id,
+            department_id: emp.department_id,
+            work_location_id: nextWorkLocationId,
+            note: parsed.note !== undefined ? (parsed.note ?? null) : existing.note,
+            publish_status: nextPublishStatus,
+            published_at: nextPublishedAt,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      } catch (error) {
+        if (isCrossBranchDisallowed(error)) {
+          throw new DomainError(
+            'HR_SHIFT_CROSS_BRANCH_DISALLOWED',
+            403,
+            'Nhân viên không được phép phân ca sang chi nhánh khác',
+          );
+        }
+        throw error;
+      }
     } else {
       const nextPublishStatus: HrShiftPublishStatus = parsed.publishStatus ?? 'published';
-      saved = await ctx.trx
-        .insertInto('ludy_hr.shift_assignment')
-        .values({
-          org_id: ctx.orgId,
-          legal_entity_id: emp.legal_entity_id,
-          employee_id: emp.id,
-          department_id: emp.department_id,
-          shift_template_id: tpl.id,
-          work_date: parsed.workDate,
-          note: parsed.note ?? null,
-          publish_status: nextPublishStatus,
-          published_at: nextPublishStatus === 'published' ? ctx.now : null,
-          created_by: callerUserId,
-          created_at: ctx.now,
-          updated_at: ctx.now,
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow();
+      try {
+        saved = await ctx.trx
+          .insertInto('ludy_hr.shift_assignment')
+          .values({
+            org_id: ctx.orgId,
+            legal_entity_id: emp.legal_entity_id,
+            employee_id: emp.id,
+            department_id: emp.department_id,
+            work_location_id: nextWorkLocationId,
+            shift_template_id: tpl.id,
+            work_date: parsed.workDate,
+            note: parsed.note ?? null,
+            publish_status: nextPublishStatus,
+            published_at: nextPublishStatus === 'published' ? ctx.now : null,
+            created_by: callerUserId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      } catch (error) {
+        if (isPgCode(error, '23505')) {
+          throw new DomainError(
+            'HR_SHIFT_ASSIGNMENT_CONFLICT',
+            409,
+            'Nhân viên đã có lịch ca trong ngày này ở đơn vị hoặc chi nhánh khác',
+          );
+        }
+        if (isCrossBranchDisallowed(error)) {
+          throw new DomainError(
+            'HR_SHIFT_CROSS_BRANCH_DISALLOWED',
+            403,
+            'Nhân viên không được phép phân ca sang chi nhánh khác',
+          );
+        }
+        throw error;
+      }
     }
 
     ctx.audit({
       assignmentId: saved.id,
       employeeId: emp.id,
       workDate: parsed.workDate,
+      workLocationId: saved.work_location_id,
       shiftCode: tpl.code,
       action: existing ? 'updated' : 'created',
     });
@@ -1436,7 +1565,7 @@ export const shiftAssignmentDelete = defineCommand({
       .executeTakeFirst();
     if (!existing) throw assignmentNotFound();
 
-    await assertCanManageDepartment(ctx.trx, ctx.orgId, isAdmin, existing.department_id);
+    await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, existing.department_id, existing.work_location_id);
 
     const swapRef = await ctx.trx
       .selectFrom('ludy_hr.shift_swap_request')

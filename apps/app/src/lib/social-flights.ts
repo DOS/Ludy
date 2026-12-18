@@ -3,7 +3,7 @@
 // waiting for approval and the launches going or running; the calendar draws each on every day it covers, beside the date notes. Nothing here changes anything: a flight
 // links to the Campaigns screen, where it is edited, approved and launched. Money is a decimal string, never a number.
 import { ADS_FLIGHTS_RANGE_DAYS, type AdsFlightState, type AdsFlightView } from '@ludy/kernel-contract';
-import { dayId, type View } from './social-calendar.ts';
+import { dayId, isWeekView, type View } from './social-calendar.ts';
 
 export type Flight = AdsFlightView;
 
@@ -40,4 +40,4 @@ export const dayIsPast = (day: string, now: number = Date.now()): boolean => {
 };
 
 // Whether the ads read applies to this view at all: both apps installed and a role that may read it (members and above).
-export const flightsWanted = (installed: readonly string[], canWrite: boolean, view: View): boolean => canWrite && installed.includes('ads') && installed.includes('social') && (view === 'month' || view === 'week');
+export const flightsWanted = (installed: readonly string[], canWrite: boolean, view: View): boolean => canWrite && installed.includes('ads') && installed.includes('social') && (view === 'month' || isWeekView(view));

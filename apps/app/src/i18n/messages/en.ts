@@ -12526,6 +12526,33 @@ export const en = {
         noneHits: 'Matching published decisions:',
         dropped: 'Left out {count} sentence(s) that no cited decision backs.',
         chip: '{title}, {date}',
+        workbench: {
+          startersLabel: 'Quick questions',
+          starters: {
+            commitments: {
+              label: 'Commitments & deadlines',
+              question: 'Which decisions set commitments or delivery deadlines?',
+            },
+            pricing: {
+              label: 'Pricing & payment',
+              question: 'Which decisions finalized pricing, discounts, or payment terms?',
+            },
+            blockers: {
+              label: 'Blockers & risks',
+              question: 'Which decisions addressed blockers or project risks?',
+            },
+            decisions: {
+              label: 'Recent decisions',
+              question: 'What are the most recent published decisions in this scope?',
+            },
+          },
+          shortcutHint: 'Press Ctrl+Enter (or Cmd+Enter) to submit, Esc to clear.',
+          charCount: '{count}/{max} characters',
+          copyAnswer: 'Copy with citations',
+          copiedAnswer: 'Copied',
+          copiedAnswerStatus: 'Copied decision answer with citations to clipboard.',
+          copyAnswerFailed: 'Could not copy decision answer. Please copy manually.',
+        },
       },
     },
     contentSearch: {
@@ -12828,6 +12855,33 @@ export const en = {
       window: 'Ask within',
       windows: { days30: 'The last 30 days', days90: 'The last 90 days', quarter: 'This quarter', all: 'All time' },
       cutNote: 'Only the 200 newest matching lines were searched, so older lines in this period may be left out. Pick a shorter period to be sure.',
+      workbench: {
+        startersLabel: 'Quick questions',
+        starters: {
+          commitments: {
+            label: 'Commitments & deadlines',
+            question: 'What commitments and deadlines were agreed in recent meetings?',
+          },
+          pricing: {
+            label: 'Pricing & payment',
+            question: 'What pricing, discounts, or payment terms were discussed?',
+          },
+          blockers: {
+            label: 'Blockers & risks',
+            question: 'What blockers or delivery risks were raised in meetings?',
+          },
+          decisions: {
+            label: 'Recent decisions',
+            question: 'What key decisions were finalized across recent meetings?',
+          },
+        },
+        shortcutHint: 'Press Ctrl+Enter (or Cmd+Enter) to submit, Esc to clear.',
+        charCount: '{count}/{max} characters',
+        copyAnswer: 'Copy with citations',
+        copiedAnswer: 'Copied',
+        copiedAnswerStatus: 'Copied answer with citations to clipboard.',
+        copyAnswerFailed: 'Could not copy answer. Please copy manually.',
+      },
     },
     // The box on a contact's and a deal's page (#5980): the same Vy as "ask about your meetings", limited to the meetings linked to this customer that the member reads.
     askCustomer: {
@@ -12839,6 +12893,29 @@ export const en = {
       window: 'Ask within',
       windows: { days30: 'The last 30 days', days90: 'The last 90 days', quarter: 'This quarter', all: 'All time' },
       cutNote: 'Only the {count} newest meetings were read; older ones were left out.',
+      workbench: {
+        startersLabel: 'Quick questions',
+        starters: {
+          commitments: {
+            label: 'Commitments & deadlines',
+            question: 'What commitments and deadlines were agreed with this customer?',
+          },
+          pricing: {
+            label: 'Pricing & payment',
+            question: 'What pricing, discounts, or payment terms did this customer discuss?',
+          },
+          blockers: {
+            label: 'Blockers & risks',
+            question: 'What blockers or objections did this customer raise?',
+          },
+          decisions: {
+            label: 'Recent decisions',
+            question: 'What key decisions were agreed with this customer?',
+          },
+        },
+        shortcutHint: 'Press Ctrl+Enter (or Cmd+Enter) to submit, Esc to clear.',
+        charCount: '{count}/{max} characters',
+      },
     },
     askThis: {
       label: 'Ask about this meeting',
@@ -12849,6 +12926,33 @@ export const en = {
       none: 'Nothing found in the transcript of this meeting',
       private: 'Only you see this answer and it is not saved. Press the time under each sentence to open the transcript line and check it, especially figures and names.',
       open: 'Open the transcript at {time}',
+      workbench: {
+        startersLabel: 'Quick questions',
+        starters: {
+          commitments: {
+            label: 'Commitments & deadlines',
+            question: 'What commitments and deadlines were agreed in this meeting?',
+          },
+          pricing: {
+            label: 'Pricing & payment',
+            question: 'What pricing, discounts, or payment terms came up in this meeting?',
+          },
+          blockers: {
+            label: 'Blockers & risks',
+            question: 'What blockers or risks were raised in this meeting?',
+          },
+          decisions: {
+            label: 'Key decisions',
+            question: 'What decisions were finalized in this meeting?',
+          },
+        },
+        shortcutHint: 'Press Ctrl+Enter (or Cmd+Enter) to submit, Esc to clear.',
+        charCount: '{count}/{max} characters',
+        copyAnswer: 'Copy with citations',
+        copiedAnswer: 'Copied',
+        copiedAnswerStatus: 'Copied answer with citations to clipboard.',
+        copyAnswerFailed: 'Could not copy answer. Please copy manually.',
+      },
     },
     // "This week" on the meetings page (#3949): the decisions and open items of the meetings the member reads, and Vy's few sentences on a click.
     // The week's meeting load (#4770): worked out in code from the meetings the viewer reads, no AI.
@@ -14078,6 +14182,10 @@ export const en = {
           TRANSLATION_STALE: 'The transcript was edited while it was being translated. Press continue.',
           default: 'Something went wrong. Try again.',
         },
+        workbench: {
+          progressLabel: 'Transcript translation progress',
+          counts: '{percent}% complete · {remaining} remaining · {stale} out of date',
+        },
       },
       speaker: 'Speaker',
       text: 'What was said',
@@ -14360,6 +14468,19 @@ export const en = {
           POST_EXPIRED: 'Waited too long to be posted and was cancelled; nothing reached the channel.',
           CHANNEL_MESSAGE_TOO_LARGE: 'The minutes are too long to post to Teams (the card passes its size limit). Shorten the summary and share it again.',
         },
+      },
+      workbench: {
+        copy: 'Copy message',
+        copied: 'Copied minutes message.',
+        copyFailed: 'Could not copy. Select the message above and copy it by hand.',
+        searchLabel: 'Search channels',
+        searchPlaceholder: 'Search by channel name or host',
+        filterLabel: 'Filter channels by platform',
+        filterAll: 'All ({count})',
+        filterSlack: 'Slack ({count})',
+        filterTeams: 'Microsoft Teams ({count})',
+        filterEmpty: 'No channels match your filter.',
+        resetFilters: 'Clear filters',
       },
     },
     // The next meeting proposed from the published minutes (#6186).
@@ -14710,6 +14831,18 @@ export const en = {
         budget: 'Vy has used this month\'s AI budget or is paused. The fixed words stay.',
         failed: 'Vy could not word it well enough. The fixed words stay.',
       },
+      workbench: {
+        daysOverdue: '{count}d overdue',
+        dueToday: 'Due today',
+        sortOverdue: 'Most overdue first',
+        searchLabel: 'Search overdue items',
+        searchPlaceholder: 'Search by item title or due date',
+        filterEmpty: 'No overdue items match your search.',
+        resetSearch: 'Clear search',
+        copy: 'Copy reminder',
+        copied: 'Copied reminder draft.',
+        copyFailed: 'Could not copy. Select the reminder text above and copy it by hand.',
+      },
     },
     // Promise-to-pay reminder pause proposal (#6098 step 1): deterministic pause suggestion from published decisions or items, applied only on click.
     payPromise: {
@@ -15024,6 +15157,16 @@ export const en = {
         AI_BUDGET_EXHAUSTED: 'AI is paused or this month\'s budget is spent.',
         AI_STOPPED: 'The run stopped midway, so its result was not used.',
         VY_RUN_BUSY: 'A run is already going. Wait a moment.',
+      },
+      workbench: {
+        filterLabel: 'Filter flagged lines by category',
+        filterAll: 'All ({count})',
+        filterCategory: '{label} ({count})',
+        filterEmpty: 'No flagged lines match this category.',
+        copy: 'Copy review checklist',
+        copied: 'Copied flagged lines checklist.',
+        copyFailed: 'Could not copy. Select the flagged lines above and copy them by hand.',
+        copyHeader: 'Pre-share review checklist',
       },
     },
     notesMinutes: {
@@ -15806,6 +15949,18 @@ export const en = {
           TRANSLATE_NOTHING: 'There is nothing to translate yet.',
           TRANSLATION_STALE: 'The summary changed while it was being translated. Translate again.',
           default: 'Something went wrong. Try again.',
+        },
+        workbench: {
+          copy: 'Copy translation',
+          copied: 'Copied translated summary.',
+          copyFailed: 'Could not copy. Select the translated text above and copy it by hand.',
+          copyHeader: 'Machine translation ({language})',
+          decisionsHeading: 'Decisions',
+          itemsHeading: 'Action items',
+          filterLabel: 'Filter translated lines',
+          filterAll: 'All ({count})',
+          filterNeedsReview: 'Needs review ({count})',
+          filterEmpty: 'No translated lines need review.',
         },
       },
       minutesVersion: {
@@ -34261,6 +34416,10 @@ export const en = {
       view: 'View',
       month: 'Month',
       week: 'Week',
+      weekCondensed: 'Week condensed',
+      weekCondensedHint: 'Posts stacked chronologically by day',
+      timezone: 'Timezone {zone}',
+      dayColumn: '{weekday}, {day}',
       dragHint: 'Drag a scheduled post or a draft to another day to move it with all its channels at that time (same time of day; in Week view, drop it on an hour to change the time too); press + on a day to write a post for it.',
       dragHintMember: 'Drag a draft (dashed outline) to another day to move its planned date (same time of day; in Week view, drop it on an hour to change the time too); press + on a day to write a post for it.',
       undated: 'No date yet',
@@ -36245,6 +36404,15 @@ export const en = {
       HR_SHIFT_TEMPLATE_ARCHIVED: 'This shift template has been archived',
       HR_SHIFT_TEMPLATE_CODE_EXISTS: 'This shift template code already exists in this legal entity',
       HR_SHIFT_WINDOW_INVALID: 'Shift time window or break duration is invalid',
+      HR_SHIFT_ASSIGNMENT_CONFLICT: 'This employee already has a shift assigned on this date at another unit or branch',
+      HR_SHIFT_CROSS_BRANCH_DISALLOWED: 'This employee is not allowed to be scheduled at another branch',
+      HR_STAFFING_TARGET_ARCHIVED: 'This shift staffing target has been archived',
+      HR_STAFFING_TARGET_DUPLICATE: 'A staffing target for this branch, shift, and day already exists',
+      HR_STAFFING_TARGET_NOT_FOUND: 'This shift staffing target was not found',
+      HR_WORK_LOCATION_ARCHIVED: 'This branch or work location has been archived',
+      HR_WORK_LOCATION_CODE_TAKEN: 'This branch code already exists in this legal entity',
+      HR_WORK_LOCATION_NOT_FOUND: 'This branch or work location was not found',
+      HR_WORK_LOCATION_WRONG_ENTITY: 'This branch does not belong to the selected legal entity',
       HR_ABSENCE_RANGE_TOO_LONG: 'Absence calendar range cannot exceed 93 days',
       HR_BULK_EMPTY: 'The employee import file contains no valid data rows',
       HR_BULK_TOO_MANY_ROWS: 'The employee import file exceeds the maximum of 500 rows per upload',
@@ -40562,6 +40730,11 @@ export const en = {
         },
         schedule_ai: 'Record an audited Ly weekly shift schedule health check run',
         schedule_ai_source: 'Read pseudonymized E1..En weekly shift metrics for Ly schedule check',
+        staffingTarget: {
+          archive: 'Archive a shift staffing headcount target',
+          list: 'List shift staffing targets by branch, department, and shift',
+          upsert: 'Create or update minimum and target headcounts for a shift',
+        },
         template: {
           archive: 'Archive a shift template',
           create: 'Create a new shift template',
@@ -40569,6 +40742,13 @@ export const en = {
           seed_defaults: 'Seed the 4 default SME shift templates',
           update: 'Update shift template windows, break minutes, or grace periods',
         },
+      },
+      workLocation: {
+        archive: 'Archive a branch or work location',
+        create: 'Create a new branch or work location',
+        list: 'List branches and work locations',
+        setManager: 'Assign or clear a branch manager',
+        update: 'Update a branch code, name, or address',
       },
       shift_swap: {
         approve: 'Approve a shift swap request in 1 step and update shift assignments atomically',

@@ -74,7 +74,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { loadPendingCorrectionAnomalies } from './attendance-corrections.ts';
-import { MANAGERS, resolveEntity, userOf } from './employees.ts';
+import { MANAGERS, resolveEntity, resolveWorkLocation, userOf } from './employees.ts';
 import { loadHolidayOverrides } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
@@ -665,6 +665,7 @@ async function loadShiftWindowsMap(
 function toWorkplaceGeofenceView(row: {
   id: string;
   legal_entity_id: string;
+  work_location_id?: string | null;
   name: string;
   latitude: string | null;
   longitude: string | null;
@@ -679,6 +680,7 @@ function toWorkplaceGeofenceView(row: {
   return {
     id: row.id,
     legalEntityId: row.legal_entity_id,
+    workLocationId: row.work_location_id ?? null,
     name: row.name,
     latitude: row.latitude,
     longitude: row.longitude,
@@ -1564,6 +1566,7 @@ export const attendanceGeofenceCreate = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'workplace_geofence', [
       'org_id',
       'legal_entity_id',
+      'work_location_id',
       'name',
       'latitude',
       'longitude',
@@ -1582,6 +1585,10 @@ export const attendanceGeofenceCreate = defineCommand({
     const uid = userOf(ctx.actor);
     const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
     const validated = validateGeofenceWritePayload(parsed);
+    const workLocationId = parsed.workLocationId ?? null;
+    if (workLocationId !== null) {
+      await resolveWorkLocation(ctx.trx, ctx.orgId, workLocationId, legalEntityId);
+    }
 
     if (parsed.enabled) {
       await ensureUniqueEnabledGeofenceName(ctx.trx, ctx.orgId, legalEntityId, parsed.name);
@@ -1592,6 +1599,7 @@ export const attendanceGeofenceCreate = defineCommand({
       .values({
         org_id: ctx.orgId,
         legal_entity_id: legalEntityId,
+        work_location_id: workLocationId,
         name: parsed.name.trim(),
         latitude: validated.latitude,
         longitude: validated.longitude,
@@ -1610,6 +1618,7 @@ export const attendanceGeofenceCreate = defineCommand({
     ctx.audit({
       geofenceId: inserted!.id,
       legalEntityId,
+      workLocationId: inserted!.work_location_id,
       enabled: inserted!.enabled,
       radiusMeters: inserted!.radius_meters,
       enforcementMode: inserted!.enforcement_mode,
@@ -1630,6 +1639,7 @@ export const attendanceGeofenceUpdate = defineCommand({
   target: (input) => ({ type: 'hr.workplace_geofence', id: input.geofenceId }),
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'workplace_geofence', [
+      'work_location_id',
       'name',
       'latitude',
       'longitude',
@@ -1658,6 +1668,14 @@ export const attendanceGeofenceUpdate = defineCommand({
       throw new DomainError('HR_GEOFENCE_NOT_FOUND', 404, 'Không tìm thấy cấu hình vùng chấm công');
     }
 
+    const nextWorkLocationId =
+      parsed.workLocationId !== undefined ? parsed.workLocationId : existing.work_location_id;
+    if (nextWorkLocationId !== null) {
+      await resolveWorkLocation(ctx.trx, ctx.orgId, nextWorkLocationId, existing.legal_entity_id, {
+        allowArchivedIfSameAs: existing.work_location_id,
+      });
+    }
+
     if (parsed.enabled) {
       await ensureUniqueEnabledGeofenceName(ctx.trx, ctx.orgId, existing.legal_entity_id, parsed.name, existing.id);
     }
@@ -1665,6 +1683,7 @@ export const attendanceGeofenceUpdate = defineCommand({
     const [updated] = await ctx.trx
       .updateTable('ludy_hr.workplace_geofence')
       .set({
+        work_location_id: nextWorkLocationId,
         name: parsed.name.trim(),
         latitude: validated.latitude,
         longitude: validated.longitude,
@@ -1684,6 +1703,7 @@ export const attendanceGeofenceUpdate = defineCommand({
     ctx.audit({
       geofenceId: updated!.id,
       legalEntityId: existing.legal_entity_id,
+      workLocationId: updated!.work_location_id,
       enabled: updated!.enabled,
       radiusMeters: updated!.radius_meters,
       enforcementMode: updated!.enforcement_mode,

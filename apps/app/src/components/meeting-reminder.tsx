@@ -8,15 +8,24 @@
 // its due day stay the builder's; with AI off, busy, spent or failing the fixed words stay. The person reads the whole message in the preview and again in the reply box before pressing Send.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { MEETING_REMINDER_DRAFT_MAX, buildMeetingReminderDraft, reminderLateOf, type ConversationDetail, type ReminderWording } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { zaloThreadsOf } from './meeting-zalo.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import {
+  computeDaysOverdue,
+  copyDeliveryText,
+  filterReminderItems,
+  formatReminderDraftCopy,
+  sortReminderItemsByOverdue,
+} from '../lib/meeting-delivery-workbench.ts';
 import { putReplyHandoff } from '../lib/reply-handoff.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
@@ -40,10 +49,7 @@ const installed = (): boolean => {
 const dayText = (day: string): string => day.split('-').reverse().join('/');
 
 // Whole days since the due day began in Vietnam (UTC+7); never negative. Only its bucket (a few days, about a week, several weeks) ever leaves the browser.
-export const daysOverdue = (dueOn: string, now: Date = new Date()): number => {
-  const due = Date.parse(`${dueOn}T00:00:00+07:00`);
-  return Number.isNaN(due) ? 0 : Math.max(0, Math.floor((now.getTime() - due) / 86_400_000));
-};
+export const daysOverdue = computeDaysOverdue;
 
 export const WORDING = { used: 'wording.used', off: 'wording.off', busy: 'wording.busy', budget: 'wording.budget', failed: 'wording.failed' } as const;
 type Words = NonNullable<ReminderWording['words']>;
@@ -58,16 +64,30 @@ export function MeetingReminder({ meetingId }: { meetingId: string }) {
   const threads = zaloThreadsOf(lists.map((q) => q.data));
   // Not for a viewer: the read refuses them, and a refusal is not shown on a panel that is only an offer.
   const overdue = useQuery({ ...orpc.meetings.reminder.overdueItems.queryOptions({ input: { meetingId } }), enabled: on && threads.length > 0, ...READ_ONCE, retry: false });
-  const items = overdue.data?.items ?? [];
+  const items = overdue.data && overdue.data.meetingId === meetingId ? overdue.data.items : [];
   if (!on || items.length === 0 || threads.length === 0) return null;
-  return <ReminderPanel items={items} threads={threads} />;
+  return <ReminderPanel key={meetingId} meetingId={meetingId} items={items} threads={threads} />;
 }
 
-function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: string; title: string; dueOn: string }>; threads: ReadonlyArray<{ id: string; lastMessageAt: string | null }> }) {
+function ReminderPanel({
+  meetingId,
+  items,
+  threads,
+}: {
+  meetingId: string;
+  items: ReadonlyArray<{ itemId: string; title: string; dueOn: string }>;
+  threads: ReadonlyArray<{ id: string; lastMessageAt: string | null }>;
+}) {
   const t = useTranslations('meetings.reminder');
   const tc = useTranslations('conversations');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
+  const threadSelectId = useId();
+  const previewId = useId();
+  const searchInputId = useId();
+  const scopeRef = useRef(meetingId);
+  const mountedRef = useRef(true);
+  const copySeqRef = useRef(0);
   const details = useQueries({ queries: threads.map((th) => ({ ...orpc.conversations.get.queryOptions({ input: { conversationId: th.id } }), ...FRESH, refetchInterval: WINDOW_POLL_MS, retry: false })) });
   // The picked item is kept by its id: when the list changes under an open panel (an item done in the meantime), the pick follows its item or goes.
   const [pickedItem, setPickedItem] = useState<string | null>(null);
@@ -76,10 +96,54 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
   // The two lines Vy worded for the picked item, or none (the fixed words); they belong to that item and go when another is picked.
   const [words, setWords] = useState<Words | null>(null);
   const [opening, setOpening] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortByOverdue, setSortByOverdue] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
 
-  const item = items.find((i) => i.itemId === pickedItem) ?? null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+    };
+  }, []);
+
+  const clearCopyFeedback = () => {
+    copySeqRef.current += 1;
+    setCopyState('idle');
+  };
+
+  useEffect(() => {
+    if (scopeRef.current === meetingId) return;
+    scopeRef.current = meetingId;
+    setPickedItem(null);
+    setPickedThread(null);
+    setWords(null);
+    setStorageFailed(false);
+    setOpening(false);
+    setSearchQuery('');
+    setSortByOverdue(false);
+    copySeqRef.current += 1;
+    setCopyState('idle');
+  }, [meetingId]);
+
+  const sameMeeting = scopeRef.current === meetingId;
+  const activePickedItem = sameMeeting ? pickedItem : null;
+  const activePickedThread = sameMeeting ? pickedThread : null;
+  const activeWords = sameMeeting ? words : null;
+  const activeStorageFailed = sameMeeting && storageFailed;
+  const activeOpening = sameMeeting && opening;
+  const activeSearchQuery = sameMeeting ? searchQuery : '';
+  const activeSortByOverdue = sameMeeting && sortByOverdue;
+  const activeCopyState = sameMeeting ? copyState : 'idle';
+
+  const orderedItems = activeSortByOverdue ? sortReminderItemsByOverdue(items) : items;
+  const showSearch = items.length > 4;
+  const visibleItems = showSearch ? filterReminderItems(orderedItems, activeSearchQuery) : orderedItems;
+
+  const item = items.find((i) => i.itemId === activePickedItem) ?? null;
   // One thread is the thread; with several the person picks, and nothing is offered before they do (the newest is not guessed).
-  const index = threads.length === 1 ? 0 : threads.findIndex((th) => th.id === pickedThread);
+  const index = threads.length === 1 ? 0 : threads.findIndex((th) => th.id === activePickedThread);
   const thread = index >= 0 ? threads[index] : undefined;
   const detail = (index >= 0 ? details[index]?.data : undefined) as ConversationDetail | undefined;
   const failed = index >= 0 ? details[index]?.error : undefined;
@@ -88,7 +152,7 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
     ? buildMeetingReminderDraft({
         title: item.title,
         dueOn: item.dueOn,
-        labels: { greeting: words?.greeting ?? t('greeting'), line: (title, date) => t('line', { title, date }), closing: words?.closing ?? t('closing') },
+        labels: { greeting: activeWords?.greeting ?? t('greeting'), line: (title, date) => t('line', { title, date }), closing: activeWords?.closing ?? t('closing') },
       })
     : null;
   // Open only while the last read says so, the read did not fail, and the window's own end has not passed on the clock (a page left open); the send command checks again.
@@ -96,7 +160,7 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
   const expired = windowEnd !== null && new Date(windowEnd).getTime() <= Date.now();
   const allowed = detail?.reply.allowed === true && !failed && !expired;
   const reason = failed ? 'not_supported' : detail ? (!detail.reply.allowed ? (detail.reply.reason ?? 'not_supported') : expired ? 'window_closed' : null) : null;
-  const canOpen = allowed && draft !== null && draft.ok && draft.fits && !opening && thread !== undefined;
+  const canOpen = allowed && draft !== null && draft.ok && draft.fits && !activeOpening && thread !== undefined;
   const name = (i: number): string => {
     const d = details[i]?.data as ConversationDetail | undefined;
     return t('threadOption', { name: d?.conversation.contact.partyName ?? d?.conversation.contact.displayName ?? t('noName'), channel: d?.conversation.channel.displayName ?? 'Zalo' });
@@ -116,37 +180,108 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
     void navigate({ to: '/$slug/social/inbox', params: { slug }, search: { c: thread.id } });
   };
 
+  const handleCopyDraft = () => {
+    if (!draft || !draft.ok) return;
+    const text = formatReminderDraftCopy(draft.text);
+    const seq = ++copySeqRef.current;
+    const reqMeetingId = meetingId;
+    const settle = (ok: boolean) => {
+      if (!mountedRef.current || copySeqRef.current !== seq || scopeRef.current !== reqMeetingId) return;
+      setCopyState(ok ? 'copied' : 'failed');
+    };
+    void copyDeliveryText(text).then(settle, () => settle(false));
+  };
+
   return (
     <section className="space-y-3 rounded-lg border border-border p-3" data-testid="meeting-reminder">
-      <div className="space-y-1">
-        <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
-        <p className="text-xs text-muted-foreground">{t('desc')}</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
+          <p className="text-xs text-muted-foreground">{t('desc')}</p>
+        </div>
+        {items.length > 1 && (
+          <Button
+            type="button"
+            size="sm"
+            variant={activeSortByOverdue ? 'default' : 'outline'}
+            aria-pressed={activeSortByOverdue}
+            className="max-md:min-h-11"
+            onClick={() => setSortByOverdue((prev) => !prev)}
+            data-testid="meeting-reminder-sort"
+          >
+            {t('workbench.sortOverdue')}
+          </Button>
+        )}
       </div>
-      <ul className="space-y-1">
-        {items.map((it) => (
-          <li key={it.itemId} className="flex flex-wrap items-center justify-between gap-2 text-sm" data-testid="meeting-reminder-item">
-            <span className="min-w-0 break-words">
-              {it.title}
-              <span className="text-muted-foreground">{` (${t('due', { date: dayText(it.dueOn) })})`}</span>
-            </span>
-            <Button type="button" size="sm" variant={pickedItem === it.itemId ? 'default' : 'outline'} aria-pressed={pickedItem === it.itemId} aria-label={`${t('write')}: ${it.title}`} onClick={() => {
-                setWords(null);
-                setPickedItem(pickedItem === it.itemId ? null : it.itemId);
-              }} data-testid="meeting-reminder-write">
-              {t('write')}
-            </Button>
-          </li>
-        ))}
-      </ul>
+      {showSearch && (
+        <Input
+          id={searchInputId}
+          type="search"
+          value={activeSearchQuery}
+          aria-label={t('workbench.searchLabel')}
+          placeholder={t('workbench.searchPlaceholder')}
+          className="max-md:min-h-11"
+          onChange={(e) => setSearchQuery(e.target.value)}
+          data-testid="meeting-reminder-search"
+        />
+      )}
+      {visibleItems.length === 0 ? (
+        <div className="space-y-2 rounded-md border border-dashed p-3 text-xs text-muted-foreground" data-testid="meeting-reminder-filter-empty">
+          <p>{t('workbench.filterEmpty')}</p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            onClick={() => setSearchQuery('')}
+            data-testid="meeting-reminder-reset-search"
+          >
+            {t('workbench.resetSearch')}
+          </Button>
+        </div>
+      ) : (
+        <ul className="space-y-1">
+          {visibleItems.map((it) => {
+            const lateDays = daysOverdue(it.dueOn);
+            return (
+              <li key={it.itemId} className="flex flex-wrap items-center justify-between gap-2 text-sm" data-testid="meeting-reminder-item">
+                <span className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
+                  <span>{it.title}</span>
+                  <span className="text-muted-foreground">{`(${t('due', { date: dayText(it.dueOn) })})`}</span>
+                  <Badge variant="outline" data-testid="meeting-reminder-overdue-badge">
+                    {lateDays > 0 ? t('workbench.daysOverdue', { count: String(lateDays) }) : t('workbench.dueToday')}
+                  </Badge>
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={activePickedItem === it.itemId ? 'default' : 'outline'}
+                  className="max-md:min-h-11"
+                  aria-pressed={activePickedItem === it.itemId}
+                  aria-label={`${t('write')}: ${it.title}`}
+                  onClick={() => {
+                    setWords(null);
+                    clearCopyFeedback();
+                    setPickedItem(activePickedItem === it.itemId ? null : it.itemId);
+                  }}
+                  data-testid="meeting-reminder-write"
+                >
+                  {t('write')}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {item && draft && (
         <div className="space-y-3" aria-live="polite" data-testid="meeting-reminder-draft">
           <p className="text-xs text-muted-foreground">{t('forWhom')}</p>
           {threads.length > 1 && (
             <div className="space-y-1">
-              <label htmlFor="reminder-thread" className="text-xs font-medium text-muted-foreground">
+              <label htmlFor={threadSelectId} className="text-xs font-medium text-muted-foreground">
                 {t('thread')}
               </label>
-              <NativeSelect id="reminder-thread" value={thread?.id ?? ''} onChange={(e) => setPickedThread(e.target.value)}>
+              <NativeSelect id={threadSelectId} className="max-md:min-h-11" value={thread?.id ?? ''} onChange={(e) => setPickedThread(e.target.value)}>
                 <NativeSelectOption value="" disabled>
                   {t('pickThread')}
                 </NativeSelectOption>
@@ -158,12 +293,20 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
               </NativeSelect>
             </div>
           )}
-          <ReminderVy key={item.itemId} dueOn={item.dueOn} words={words} onWords={setWords} />
+          <ReminderVy
+            key={item.itemId}
+            dueOn={item.dueOn}
+            words={activeWords}
+            onWords={(next) => {
+              clearCopyFeedback();
+              setWords(next);
+            }}
+          />
           <div className="space-y-1">
-            <label htmlFor="reminder-preview" className="text-xs font-medium text-muted-foreground">
+            <label htmlFor={previewId} className="text-xs font-medium text-muted-foreground">
               {t('preview')}
             </label>
-            <Textarea id="reminder-preview" readOnly rows={Math.min(10, Math.max(4, draft.text.split('\n').length))} value={draft.text} />
+            <Textarea id={previewId} readOnly rows={Math.min(10, Math.max(4, draft.text.split('\n').length))} value={draft.text} />
             <p className={draft.fits ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>{t('count', { count: String(draft.length), max: String(MEETING_REMINDER_DRAFT_MAX) })}</p>
             {!draft.ok && <ErrorText>{t('cannotWrite')}</ErrorText>}
             {!draft.fits && <ErrorText>{t('tooLong')}</ErrorText>}
@@ -174,18 +317,40 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
               {t('closed', { reason: tc(`replyBlocked.${reason}` as never) })}
             </p>
           )}
-          {storageFailed && <ErrorText>{t('storageFailed')}</ErrorText>}
+          {activeStorageFailed && <ErrorText>{t('storageFailed')}</ErrorText>}
           <p className="text-xs text-muted-foreground">{t('sendNote')}</p>
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" disabled={!canOpen} loading={opening} onClick={open} data-testid="meeting-reminder-open">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" className="max-md:min-h-11" disabled={!canOpen} loading={activeOpening} onClick={open} data-testid="meeting-reminder-open">
               {t('open')}
             </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => {
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              disabled={!draft.ok || draft.text.trim() === ''}
+              onClick={handleCopyDraft}
+              data-testid="meeting-reminder-copy"
+            >
+              {t('workbench.copy')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="max-md:min-h-11"
+              onClick={() => {
                 setWords(null);
+                clearCopyFeedback();
                 setPickedItem(null);
-              }}>
+              }}
+            >
               {t('cancel')}
             </Button>
+          </div>
+          <div role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="meeting-reminder-copy-status">
+            {activeCopyState === 'copied' && t('workbench.copied')}
+            {activeCopyState === 'failed' && t('workbench.copyFailed')}
           </div>
         </div>
       )}
@@ -198,13 +363,40 @@ function ReminderPanel({ items, threads }: { items: ReadonlyArray<{ itemId: stri
 export function ReminderVy({ dueOn, words, onWords }: { dueOn: string; words: Words | null; onWords: (words: Words | null) => void }) {
   const t = useTranslations('meetings.reminder');
   const locale = useLocale();
+  const mountedRef = useRef(true);
+  const epochRef = useRef(0);
   const wording = useMutation({
     mutationFn: () => orpc.meetings.reminder.words.call({ late: reminderLateOf(daysOverdue(dueOn)), language: locale === 'en' ? 'en' : 'vi' }),
   });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+    };
+  }, []);
+
   return (
     <div className="space-y-1" data-testid="meeting-reminder-vy-box">
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="outline" loading={wording.isPending} onClick={() => wording.mutate(undefined, { onSuccess: (answer: ReminderWording) => onWords(answer.ai === 'used' ? answer.words : null) })} data-testid="meeting-reminder-vy">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          loading={wording.isPending}
+          onClick={() => {
+            const reqEpoch = ++epochRef.current;
+            wording.mutate(undefined, {
+              onSuccess: (answer: ReminderWording) => {
+                if (!mountedRef.current || epochRef.current !== reqEpoch) return;
+                onWords(answer.ai === 'used' ? answer.words : null);
+              },
+            });
+          }}
+          data-testid="meeting-reminder-vy"
+        >
           {t('vy')}
         </Button>
         {words && (
@@ -212,7 +404,9 @@ export function ReminderVy({ dueOn, words, onWords }: { dueOn: string; words: Wo
             type="button"
             size="sm"
             variant="ghost"
+            className="max-md:min-h-11"
             onClick={() => {
+              epochRef.current += 1;
               onWords(null);
               wording.reset();
             }}

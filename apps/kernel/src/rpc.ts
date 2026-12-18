@@ -2883,6 +2883,13 @@ export function createRpcHandler(
         setManager: os.hr.departments.setManager.handler(hrCommand('hr.department.set_manager')),
         archive: os.hr.departments.archive.handler(hrCommand('hr.department.archive')),
       },
+      workLocations: {
+        list: os.hr.workLocations.list.handler(hrQuery('hr.workLocation.list')),
+        create: os.hr.workLocations.create.handler(hrCommand('hr.workLocation.create')),
+        update: os.hr.workLocations.update.handler(hrCommand('hr.workLocation.update')),
+        archive: os.hr.workLocations.archive.handler(hrCommand('hr.workLocation.archive')),
+        setManager: os.hr.workLocations.setManager.handler(hrCommand('hr.workLocation.setManager')),
+      },
       employee: {
         contractPdf: os.hr.employee.contractPdf.handler(hrQuery('hr.employee.contract_pdf')),
       },
@@ -3217,6 +3224,11 @@ export function createRpcHandler(
           list: os.hr.shifts.openClaims.list.handler(hrQuery('hr.shift.open_claim.list')),
           approve: os.hr.shifts.openClaims.approve.handler(hrCommand('hr.shift.open_claim.approve')),
           reject: os.hr.shifts.openClaims.reject.handler(hrCommand('hr.shift.open_claim.reject')),
+        },
+        staffingTargets: {
+          list: os.hr.shifts.staffingTargets.list.handler(hrQuery('hr.shift.staffingTarget.list')),
+          upsert: os.hr.shifts.staffingTargets.upsert.handler(hrCommand('hr.shift.staffingTarget.upsert')),
+          archive: os.hr.shifts.staffingTargets.archive.handler(hrCommand('hr.shift.staffingTarget.archive')),
         },
         aiScheduleCheck: os.hr.shifts.aiScheduleCheck.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>

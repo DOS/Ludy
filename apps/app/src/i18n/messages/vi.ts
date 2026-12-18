@@ -12546,6 +12546,33 @@ export const vi = {
         noneHits: 'Các quyết định đã công bố khớp câu hỏi:',
         dropped: 'Đã bỏ {count} câu vì không có quyết định nào được dẫn xác nhận.',
         chip: '{title}, {date}',
+        workbench: {
+          startersLabel: 'Câu hỏi gợi ý',
+          starters: {
+            commitments: {
+              label: 'Cam kết & hạn chót',
+              question: 'Quyết định nào đã chốt cam kết hoặc hạn giao hàng?',
+            },
+            pricing: {
+              label: 'Giá & thanh toán',
+              question: 'Quyết định nào đã chốt giá, chiết khấu hoặc điều khoản thanh toán?',
+            },
+            blockers: {
+              label: 'Vướng mắc & rủi ro',
+              question: 'Quyết định nào xử lý các vướng mắc hoặc rủi ro dự án?',
+            },
+            decisions: {
+              label: 'Quyết định gần đây',
+              question: 'Các quyết định đã công bố gần nhất trong phạm vi này là gì?',
+            },
+          },
+          shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+          charCount: '{count}/{max} ký tự',
+          copyAnswer: 'Sao chép kèm nguồn',
+          copiedAnswer: 'Đã sao chép',
+          copiedAnswerStatus: 'Đã sao chép câu trả lời quyết định kèm nguồn vào bộ nhớ tạm.',
+          copyAnswerFailed: 'Không thể sao chép câu trả lời. Hãy sao chép thủ công.',
+        },
       },
     },
     contentSearch: {
@@ -12848,6 +12875,33 @@ export const vi = {
       window: 'Hỏi trong',
       windows: { days30: '30 ngày qua', days90: '90 ngày qua', quarter: 'Quý này', all: 'Tất cả' },
       cutNote: 'Chỉ tìm trong 200 dòng khớp mới nhất, nên các dòng cũ hơn trong khoảng này có thể bị bỏ sót. Chọn khoảng ngắn hơn để chắc chắn.',
+      workbench: {
+        startersLabel: 'Câu hỏi gợi ý',
+        starters: {
+          commitments: {
+            label: 'Cam kết & hạn chót',
+            question: 'Các cam kết và hạn chót nào đã chốt trong các cuộc họp gần đây?',
+          },
+          pricing: {
+            label: 'Giá & thanh toán',
+            question: 'Các mức giá, chiết khấu hoặc điều khoản thanh toán nào đã trao đổi?',
+          },
+          blockers: {
+            label: 'Vướng mắc & rủi ro',
+            question: 'Những vướng mắc hoặc rủi ro tiến độ nào đã được nêu trong cuộc họp?',
+          },
+          decisions: {
+            label: 'Quyết định gần đây',
+            question: 'Các quyết định quan trọng nào đã được chốt trong các cuộc họp gần đây?',
+          },
+        },
+        shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+        charCount: '{count}/{max} ký tự',
+        copyAnswer: 'Sao chép kèm nguồn',
+        copiedAnswer: 'Đã sao chép',
+        copiedAnswerStatus: 'Đã sao chép câu trả lời kèm nguồn vào bộ nhớ tạm.',
+        copyAnswerFailed: 'Không thể sao chép câu trả lời. Hãy sao chép thủ công.',
+      },
     },
     // Ô trên trang liên hệ và trang thương vụ (#5980): cùng Vy với "hỏi về các cuộc họp", chỉ trong các cuộc họp gắn với khách này mà bạn được đọc.
     askCustomer: {
@@ -12859,6 +12913,29 @@ export const vi = {
       window: 'Hỏi trong',
       windows: { days30: '30 ngày qua', days90: '90 ngày qua', quarter: 'Quý này', all: 'Tất cả' },
       cutNote: 'Chỉ đọc {count} cuộc họp mới nhất; các cuộc họp cũ hơn không được đọc.',
+      workbench: {
+        startersLabel: 'Câu hỏi gợi ý',
+        starters: {
+          commitments: {
+            label: 'Cam kết & hạn chót',
+            question: 'Những cam kết và hạn chót nào đã chốt với khách hàng này?',
+          },
+          pricing: {
+            label: 'Giá & thanh toán',
+            question: 'Khách hàng này đã trao đổi gì về giá, chiết khấu hoặc thanh toán?',
+          },
+          blockers: {
+            label: 'Vướng mắc & rủi ro',
+            question: 'Khách hàng này đã nêu vướng mắc hoặc rủi ro nào?',
+          },
+          decisions: {
+            label: 'Quyết định gần đây',
+            question: 'Những quyết định quan trọng nào đã thống nhất với khách hàng này?',
+          },
+        },
+        shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+        charCount: '{count}/{max} ký tự',
+      },
     },
     askThis: {
       label: 'Hỏi về cuộc họp này',
@@ -12869,6 +12946,33 @@ export const vi = {
       none: 'Không thấy gì trong bản ghi của cuộc họp này',
       private: 'Chỉ mình bạn thấy câu trả lời này và nó không được lưu. Bấm vào thời điểm dưới mỗi câu để mở đúng dòng bản ghi và kiểm tra, nhất là số liệu và tên riêng.',
       open: 'Mở bản ghi ở {time}',
+      workbench: {
+        startersLabel: 'Câu hỏi gợi ý',
+        starters: {
+          commitments: {
+            label: 'Cam kết & hạn chót',
+            question: 'Những cam kết và hạn chót nào đã thống nhất trong cuộc họp này?',
+          },
+          pricing: {
+            label: 'Giá & thanh toán',
+            question: 'Giá, chiết khấu hoặc điều khoản thanh toán nào đã bàn trong cuộc họp này?',
+          },
+          blockers: {
+            label: 'Vướng mắc & rủi ro',
+            question: 'Những vướng mắc hoặc rủi ro nào được nêu trong cuộc họp này?',
+          },
+          decisions: {
+            label: 'Quyết định chính',
+            question: 'Những quyết định nào đã được chốt trong cuộc họp này?',
+          },
+        },
+        shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+        charCount: '{count}/{max} ký tự',
+        copyAnswer: 'Sao chép kèm nguồn',
+        copiedAnswer: 'Đã sao chép',
+        copiedAnswerStatus: 'Đã sao chép câu trả lời kèm nguồn vào bộ nhớ tạm.',
+        copyAnswerFailed: 'Không thể sao chép câu trả lời. Hãy sao chép thủ công.',
+      },
     },
     // "Tuần này" trên trang Cuộc họp (#3949): những việc đã chốt và việc còn dở của các cuộc họp người dùng được đọc, và vài câu của Vy khi bấm.
     // Thời gian họp trong tuần (#4770): tính bằng code từ các cuộc họp người xem đọc được, không dùng AI.
@@ -14099,6 +14203,10 @@ export const vi = {
           TRANSLATION_STALE: 'Bản ghi lời vừa được sửa trong lúc dịch. Hãy bấm Dịch tiếp.',
           default: 'Có lỗi xảy ra. Hãy thử lại.',
         },
+        workbench: {
+          progressLabel: 'Tiến độ dịch bản ghi lời',
+          counts: 'Hoàn thành {percent}% · còn {remaining} dòng · {stale} dòng đã cũ',
+        },
       },
       speaker: 'Người nói',
       text: 'Nội dung nói',
@@ -14381,6 +14489,19 @@ export const vi = {
           POST_EXPIRED: 'Chờ quá lâu mà chưa gửi được nên đã hủy; chưa có gì vào kênh.',
           CHANNEL_MESSAGE_TOO_LARGE: 'Biên bản quá dài để gửi vào Teams (thẻ vượt giới hạn dung lượng). Hãy rút gọn bản tóm tắt rồi chia sẻ lại.',
         },
+      },
+      workbench: {
+        copy: 'Sao chép nội dung',
+        copied: 'Đã sao chép nội dung biên bản.',
+        copyFailed: 'Không sao chép được. Hãy chọn nội dung ở trên rồi tự sao chép.',
+        searchLabel: 'Tìm kênh nhận biên bản',
+        searchPlaceholder: 'Tìm theo tên kênh hoặc máy chủ',
+        filterLabel: 'Lọc kênh theo nền tảng',
+        filterAll: 'Tất cả ({count})',
+        filterSlack: 'Slack ({count})',
+        filterTeams: 'Microsoft Teams ({count})',
+        filterEmpty: 'Không có kênh nào khớp bộ lọc.',
+        resetFilters: 'Xóa bộ lọc',
       },
     },
     // The next meeting proposed from the published minutes (#6186).
@@ -14731,6 +14852,18 @@ export const vi = {
         budget: 'Vy đã dùng hết ngân sách AI tháng này hoặc đang tạm dừng. Giữ lời có sẵn.',
         failed: 'Vy chưa viết được lời đủ tốt. Giữ lời có sẵn.',
       },
+      workbench: {
+        daysOverdue: 'Quá hạn {count} ngày',
+        dueToday: 'Đến hạn hôm nay',
+        sortOverdue: 'Quá hạn lâu nhất trước',
+        searchLabel: 'Tìm việc quá hạn',
+        searchPlaceholder: 'Tìm theo tên việc hoặc ngày hạn',
+        filterEmpty: 'Không có việc quá hạn nào khớp tìm kiếm.',
+        resetSearch: 'Xóa tìm kiếm',
+        copy: 'Sao chép lời nhắc',
+        copied: 'Đã sao chép nội dung nhắc việc.',
+        copyFailed: 'Không sao chép được. Hãy chọn nội dung ở trên rồi tự sao chép.',
+      },
     },
     // Promise-to-pay reminder pause proposal (#6098 step 1): deterministic pause suggestion from published decisions or items, applied only on click.
     payPromise: {
@@ -15045,6 +15178,16 @@ export const vi = {
         AI_BUDGET_EXHAUSTED: 'AI đang tạm dừng hoặc đã hết ngân sách tháng này.',
         AI_STOPPED: 'Lần chạy đã dừng giữa chừng nên không dùng kết quả.',
         VY_RUN_BUSY: 'Đang có một lần chạy. Hãy đợi một lát.',
+      },
+      workbench: {
+        filterLabel: 'Lọc dòng cần xem lại theo nhóm',
+        filterAll: 'Tất cả ({count})',
+        filterCategory: '{label} ({count})',
+        filterEmpty: 'Không có dòng nào thuộc nhóm này.',
+        copy: 'Sao chép danh sách kiểm tra',
+        copied: 'Đã sao chép danh sách dòng cần xem lại.',
+        copyFailed: 'Không sao chép được. Hãy chọn các dòng ở trên rồi tự sao chép.',
+        copyHeader: 'Danh sách kiểm tra trước khi chia sẻ',
       },
     },
     notesMinutes: {
@@ -15827,6 +15970,18 @@ export const vi = {
           TRANSLATE_NOTHING: 'Chưa có gì để dịch.',
           TRANSLATION_STALE: 'Bản tóm tắt vừa được sửa trong lúc dịch. Hãy dịch lại.',
           default: 'Có lỗi xảy ra. Hãy thử lại.',
+        },
+        workbench: {
+          copy: 'Sao chép bản dịch',
+          copied: 'Đã sao chép bản dịch tóm tắt.',
+          copyFailed: 'Không sao chép được. Hãy chọn nội dung bản dịch ở trên rồi tự sao chép.',
+          copyHeader: 'Bản dịch máy ({language})',
+          decisionsHeading: 'Quyết định',
+          itemsHeading: 'Việc cần làm',
+          filterLabel: 'Lọc các dòng đã dịch',
+          filterAll: 'Tất cả ({count})',
+          filterNeedsReview: 'Cần xem lại ({count})',
+          filterEmpty: 'Không có dòng dịch nào cần xem lại.',
         },
       },
       minutesVersion: {
@@ -34285,6 +34440,10 @@ export const vi = {
       view: 'Kiểu xem',
       month: 'Tháng',
       week: 'Tuần',
+      weekCondensed: 'Tuần gọn',
+      weekCondensedHint: 'Xếp gọn bài theo thứ tự giờ từng ngày',
+      timezone: 'Múi giờ {zone}',
+      dayColumn: '{weekday}, {day}',
       dragHint: 'Kéo một bài đã lên lịch hoặc một bản nháp sang ngày khác để đổi ngày, mọi kênh của bài cùng giờ đó dời theo (giữ nguyên giờ; ở chế độ Tuần, thả vào một giờ để đổi cả giờ); bấm dấu + trên một ngày để soạn bài cho ngày đó.',
       dragHintMember: 'Kéo một bản nháp (viền nét đứt) sang ngày khác để đổi ngày dự kiến (giữ nguyên giờ; ở chế độ Tuần, thả vào một giờ để đổi cả giờ); bấm dấu + trên một ngày để soạn bài cho ngày đó.',
       undated: 'Chưa có ngày',
@@ -36269,6 +36428,15 @@ export const vi = {
       HR_SHIFT_TEMPLATE_ARCHIVED: 'Mẫu ca này đã được lưu trữ',
       HR_SHIFT_TEMPLATE_CODE_EXISTS: 'Mã mẫu ca này đã tồn tại trong pháp nhân',
       HR_SHIFT_WINDOW_INVALID: 'Khung giờ ca làm việc hoặc thời gian nghỉ không hợp lệ',
+      HR_SHIFT_ASSIGNMENT_CONFLICT: 'Nhân viên đã có lịch ca trong ngày này ở đơn vị hoặc chi nhánh khác',
+      HR_SHIFT_CROSS_BRANCH_DISALLOWED: 'Nhân viên này không được phép phân ca sang chi nhánh khác',
+      HR_STAFFING_TARGET_ARCHIVED: 'Định biên nhân sự ca này đã được lưu trữ',
+      HR_STAFFING_TARGET_DUPLICATE: 'Định biên nhân sự cho cấu hình chi nhánh, ca và thứ này đã tồn tại',
+      HR_STAFFING_TARGET_NOT_FOUND: 'Không tìm thấy định biên nhân sự ca này',
+      HR_WORK_LOCATION_ARCHIVED: 'Chi nhánh hoặc địa điểm làm việc này đã được lưu trữ',
+      HR_WORK_LOCATION_CODE_TAKEN: 'Mã chi nhánh này đã tồn tại trong pháp nhân',
+      HR_WORK_LOCATION_NOT_FOUND: 'Không tìm thấy chi nhánh hoặc địa điểm làm việc này',
+      HR_WORK_LOCATION_WRONG_ENTITY: 'Chi nhánh không thuộc pháp nhân đã chọn',
       HR_ABSENCE_RANGE_TOO_LONG: 'Khoảng thời gian xem lịch vắng mặt tối đa 93 ngày',
       HR_BULK_EMPTY: 'Tệp nhập nhân viên không có dòng dữ liệu hợp lệ',
       HR_BULK_TOO_MANY_ROWS: 'Tệp nhập nhân viên vượt quá giới hạn tối đa 500 dòng mỗi lần',
@@ -40586,6 +40754,11 @@ export const vi = {
         },
         schedule_ai: 'Ghi nhận một lần Ly kiểm tra sức khỏe lịch phân ca tuần',
         schedule_ai_source: 'Đọc dữ kiện lịch ca tuần ẩn danh E1..En để Ly kiểm tra sức khỏe lịch',
+        staffingTarget: {
+          archive: 'Lưu trữ một cấu hình định biên nhân sự theo ca',
+          list: 'Xem danh sách định biên nhân sự theo chi nhánh, phòng ban và ca',
+          upsert: 'Tạo hoặc cập nhật định biên nhân sự tối thiểu và mục tiêu theo ca',
+        },
         template: {
           archive: 'Lưu trữ một mẫu ca làm việc',
           create: 'Tạo mẫu ca làm việc mới',
@@ -40593,6 +40766,13 @@ export const vi = {
           seed_defaults: 'Tạo 4 mẫu ca làm việc mặc định cho doanh nghiệp',
           update: 'Cập nhật khung giờ, thời gian nghỉ hoặc ân hạn của mẫu ca',
         },
+      },
+      workLocation: {
+        archive: 'Lưu trữ một chi nhánh hoặc địa điểm làm việc',
+        create: 'Tạo chi nhánh hoặc địa điểm làm việc mới',
+        list: 'Xem danh sách chi nhánh và địa điểm làm việc',
+        setManager: 'Chỉ định hoặc gỡ quản lý chi nhánh',
+        update: 'Cập nhật mã, tên hoặc địa chỉ của chi nhánh',
       },
       shift_swap: {
         approve: 'Duyệt 1 bước yêu cầu đổi ca và cập nhật lịch phân ca tương ứng',
