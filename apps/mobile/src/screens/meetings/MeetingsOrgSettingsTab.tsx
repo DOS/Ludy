@@ -4,6 +4,7 @@ import { ActivityIndicator, Text, View } from 'react-native';
 import { t } from '../../runtime.ts';
 import { Banner, Body, ChoiceChip, PrimaryButton, SectionHeading } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
+import type { MeetingSettings, MeetingConsentPolicyState, MeetingMinutesEsignState } from './slice3z-model.ts';
 import {
   MEETING_AUDIO_RETENTION_CHOICES,
   MEETING_TEXT_RETENTION_CHOICES,
@@ -21,7 +22,7 @@ export function MeetingsOrgSettingsTab({
   onSaveEsign,
   feedback,
 }: {
-  query: UseQueryResult<any, any>;
+  query: UseQueryResult<{ settings: MeetingSettings; consentPolicy: MeetingConsentPolicyState; minutesEsign: MeetingMinutesEsignState }, any>;
   isReadOnly: boolean;
   feedback?: { tone: 'info' | 'danger'; text: string } | null;
   onSaveSettings: (settings: { audioRetentionDays: number; videoRetentionDays: number; textRetentionDays: number }) => Promise<boolean>;

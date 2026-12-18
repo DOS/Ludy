@@ -304,8 +304,8 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
         qc.removeQueries({ queryKey: orgLinksQueryKey, exact: true });
         qc.removeQueries({ queryKey: orgSettingsQueryKey, exact: true });
         qc.removeQueries({ queryKey: adminTemplatesQueryKey, exact: true });
-        qc.removeQueries({ queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug], exact: true });
-        qc.removeQueries({ queryKey: ['meetings', 'minutes-esign', serverUrl, orgSlug], exact: true });
+        qc.removeQueries({ queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug] });
+        qc.removeQueries({ queryKey: ['meetings', 'minutes-esign', serverUrl, orgSlug] });
         if (mountedRef.current) {
           setAdminForbidden(true);
         }
@@ -1470,7 +1470,6 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     setTemplatesFeedback(null);
                     void qc.invalidateQueries({ queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug] });
                     void qc.invalidateQueries({ queryKey: ['meetings', 'org-templates', serverUrl, orgSlug] });
-                    void adminTemplatesQuery.refetch();
                     return true;
                   }}
 
@@ -1485,7 +1484,6 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     setTemplatesFeedback(null);
                     void qc.invalidateQueries({ queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug] });
                     void qc.invalidateQueries({ queryKey: ['meetings', 'org-templates', serverUrl, orgSlug] });
-                    void adminTemplatesQuery.refetch();
                     return true;
                   }}
 
@@ -1500,7 +1498,6 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     setTemplatesFeedback(null);
                     void qc.invalidateQueries({ queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug] });
                     void qc.invalidateQueries({ queryKey: ['meetings', 'org-templates', serverUrl, orgSlug] });
-                    void adminTemplatesQuery.refetch();
                     return true;
                   }}
                 />

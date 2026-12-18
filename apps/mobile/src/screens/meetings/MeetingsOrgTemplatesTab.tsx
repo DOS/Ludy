@@ -60,17 +60,17 @@ const filtered = useMemo(() => {
     setIsArchivedView(false);
     setEditingId('new');
     setDraftName('');
-    setDraftSections([{ title: '', hint: '' }]);
+    setDraftSections([{ title: '', hint: '', clientId: 'new-0' }]);
   }
 
-  function handleEdit(tpl: any) {
+  function handleEdit(tpl: MinutesTemplateView) {
     setIsArchivedView(tpl.archived || false);
     setEditingId(tpl.id);
     setDraftName(tpl.name);
     setDraftSections(tpl.sections.map((s: any) => ({ ...s })));
   }
 
-  function handleDuplicate(tpl: any) {
+  function handleDuplicate(tpl: MinutesTemplateView) {
     setIsArchivedView(false);
     setEditingId('new');
     setDraftName((tpl.name + t('meetings.admin.templates.copySuffix')).substring(0, TEMPLATE_NAME_MAX));
@@ -79,7 +79,7 @@ const filtered = useMemo(() => {
 
   function handleAddSection() {
     if (draftSections.length >= SECTIONS_MAX) return;
-    setDraftSections([...draftSections, { title: '', hint: '' }]);
+    setDraftSections([...draftSections, { title: '', hint: '', clientId: `new-${Date.now()}` }]);
   }
 
   function handleRemoveSection(index: number) {
@@ -169,7 +169,7 @@ const filtered = useMemo(() => {
         </View>
 
         {draftSections.map((section, idx) => (
-          <View key={section.key || `new-${idx}`} style={{ padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 8, gap: 8 }}>
+          <View key={section.clientId} style={{ padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 8, gap: 8 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{t('meetings.admin.templates.section', { index: String(idx + 1) })}</Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>

@@ -139,3 +139,38 @@ describe('Happy paths for all Slice 3z actions', () => {
   });
 });
 
+
+describe('Slice 3z actions tests', () => {
+  it('loadOrgSettingsGovernance returns expected data', async () => {
+    const { loadOrgSettingsGovernance } = await import('../src/screens/meetings/actions.ts');
+    const mockClient = {
+      meetings: {
+        settings: { get: async () => ({ audioRetentionDays: 0, videoRetentionDays: 7, textRetentionDays: 0 }) },
+        consentPolicy: { get: async () => ({ policy: 'standard' }) },
+        minutesEsign: { get: async () => ({ enabled: false }) }
+      }
+    };
+    const res = await loadOrgSettingsGovernance({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin' });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.settings.audioRetentionDays).toBe(0);
+      expect(res.value.consentPolicy.policy).toBe('standard');
+      expect(res.value.minutesEsign.enabled).toBe(false);
+    }
+  });
+
+  it('loadOrgAdminTemplates returns expected templates', async () => {
+    const { loadOrgAdminTemplates } = await import('../src/screens/meetings/actions.ts');
+    const mockClient = {
+      meetings: {
+        template: { list: async () => ({ templates: [{ id: '1', name: 'Tpl', sections: [], archived: false }] }) }
+      }
+    };
+    const res = await loadOrgAdminTemplates({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin' });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.templates.length).toBe(1);
+      expect(res.value.templates[0].id).toBe('1');
+    }
+  });
+});
