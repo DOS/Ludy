@@ -880,10 +880,8 @@ export const projectsToday = defineQuery({
     const currentWeekEnd = addLocalDays(currentWeekStart, 6);
     const leaveHorizonEnd = addLocalDays(todayVn, WORKLOAD_LEAVE_CONFLICT_HORIZON_DAYS);
     const workloadWindowEnd = leaveHorizonEnd >= currentWeekEnd ? leaveHorizonEnd : currentWeekEnd;
-    const workloadWindowStartInstant = new Date(Date.parse(`${currentWeekStart}T00:00:00.000+07:00`));
-    const workloadWindowEndExclusiveInstant = new Date(
-      Date.parse(`${addLocalDays(workloadWindowEnd, 1)}T00:00:00.000+07:00`),
-    );
+    const workloadWindowStartInstant = `${currentWeekStart}T00:00:00.000+07:00`;
+    const workloadWindowEndExclusiveInstant = `${addLocalDays(workloadWindowEnd, 1)}T00:00:00.000+07:00`;
     const acceptedStaleCutoff = new Date(now.getTime() - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS);
 
     const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes, workloadTaskRes, workloadCapacityRes] = await Promise.all([
@@ -1207,8 +1205,8 @@ export const projectsToday = defineQuery({
           AND p.status = 'active'
           AND t.status NOT IN ('done', 'cancelled')
           AND t.due IS NOT NULL
-          AND t.due >= ${workloadWindowStartInstant}
-          AND t.due < ${workloadWindowEndExclusiveInstant}
+          AND t.due >= ${workloadWindowStartInstant}::timestamptz
+          AND t.due < ${workloadWindowEndExclusiveInstant}::timestamptz
           AND pos.holder_user_id IS NOT NULL
           AND pos.status IS DISTINCT FROM 'archived'
           AND ${isWorkloadAssigneeScopeExpr}
