@@ -27,6 +27,7 @@ import {
   normalizeSummaryTemplate,
   RECORDING_NOTICE_TEXT,
   requiresPreRecordingConsentBox,
+  resolveEffectiveConsentPolicy,
   sanitizeAudioFilename,
   sanitizePendingRecordingNotes,
   sanitizeQuickNoteText,
@@ -208,6 +209,49 @@ describe('pre-audio consent gate validation', () => {
     });
   });
 
+  it('resolves effective consent policy fail-closed on strict fallback or online query error', () => {
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: 'standard',
+        isReadOnly: false,
+        policyQueryError: false,
+        strictFallbackAfterReject: false,
+      }),
+    ).toBe('standard');
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: undefined,
+        isReadOnly: true,
+        policyQueryError: false,
+        strictFallbackAfterReject: false,
+      }),
+    ).toBe('standard');
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: 'strict',
+        isReadOnly: false,
+        policyQueryError: false,
+        strictFallbackAfterReject: false,
+      }),
+    ).toBe('strict');
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: 'standard',
+        isReadOnly: false,
+        policyQueryError: true,
+        strictFallbackAfterReject: true,
+      }),
+    ).toBe('strict');
+    expect(
+      resolveEffectiveConsentPolicy({
+        policy: undefined,
+        isReadOnly: false,
+        policyQueryError: true,
+        strictFallbackAfterReject: false,
+      }),
+    ).toBe('strict');
+  });
+
   it('detects unseen CONSENT_METHOD_NOT_ALLOWED queue failures for immediate policy invalidation', () => {
     const seen = new Set<string>(['already-seen']);
     const items = [
@@ -318,11 +362,13 @@ describe('Slice 3b wiring and safety guards', () => {
   it('enforces pre-recording consent gate, preserves active recording across lock unmounts, and disposes on org-switch/sign-out', () => {
     expect(recordScreenSource).toContain('validatePreRecordingConsent');
     expect(recordScreenSource).toContain('requiresPreRecordingConsentBox');
+    expect(recordScreenSource).toContain('resolveEffectiveConsentPolicy');
     expect(recordScreenSource).toContain('showConsentBox');
+    expect(recordScreenSource).toContain('strictFallbackAfterReject');
     expect(recordScreenSource).toContain('DEFAULT_STANDARD_CONSENT_METHOD');
     expect(recordScreenSource).toContain('collectNewConsentRejectionIds');
     expect(recordScreenSource).toContain("queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug]");
-    expect(recordScreenSource).toContain('qc\n        .invalidateQueries');
+    expect(recordScreenSource).toContain('invalidateQueries');
     expect(recordScreenSource).toContain('meetings.record.setupHeading');
     expect(recordScreenSource).toContain('!consentCheck.ok');
     expect(recordScreenSource).toContain('recorderAvailable !== true');

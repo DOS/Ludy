@@ -112,6 +112,25 @@ export function requiresPreRecordingConsentBox(policy: MeetingConsentPolicy): bo
   return policy === 'strict';
 }
 
+/**
+ * Resolves the effective recording consent policy fail-closed:
+ * - Always `'strict'` when server policy is `'strict'`.
+ * - Fails closed to `'strict'` after observing `CONSENT_METHOD_NOT_ALLOWED` until a newer server response succeeds.
+ * - Fails closed to `'strict'` when online and `consentPolicy.get` failed with no cached policy.
+ * - Defaults to `'standard'` otherwise (online standard org or offline recording).
+ */
+export function resolveEffectiveConsentPolicy(input: {
+  policy: MeetingConsentPolicy | null | undefined;
+  isReadOnly: boolean;
+  policyQueryError: boolean;
+  strictFallbackAfterReject: boolean;
+}): MeetingConsentPolicy {
+  if (input.policy === 'strict') return 'strict';
+  if (input.strictFallbackAfterReject) return 'strict';
+  if (!input.isReadOnly && input.policyQueryError && !input.policy) return 'strict';
+  return 'standard';
+}
+
 export function consentMethodAllowedForPolicy(policy: MeetingConsentPolicy, method: unknown): method is LiveConsentMethod {
   if (!isLiveConsentMethod(method)) return false;
   return policy === 'standard' || WRITTEN_CONSENT_METHODS.includes(method);

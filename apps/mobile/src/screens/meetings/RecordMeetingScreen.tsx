@@ -81,6 +81,7 @@ import {
   RECORDING_NOTICE_TEXT,
   releaseQueueItemLock,
   requiresPreRecordingConsentBox,
+  resolveEffectiveConsentPolicy,
   resolveOpenableUploadedMeetingId,
   resolveRecordPrefillDraft,
   selectRetryableFailedIds,
@@ -325,7 +326,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [retryingAllFailed, setRetryingAllFailed] = useState(false);
   const retryingAllRef = useRef(false);
   const [policyRefetchingAfterReject, setPolicyRefetchingAfterReject] = useState(false);
+  const [strictFallbackAfterReject, setStrictFallbackAfterReject] = useState(false);
   const policyRefetchSeqRef = useRef(0);
+  const rejectPolicyUpdatedAtRef = useRef(0);
   const mountedRef = useRef(true);
   const startLockRef = useRef(false);
   const actionLockRef = useRef(false);
@@ -395,7 +398,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const resetScopedUiState = useCallback(() => {
     uiResetGenRef.current += 1;
     policyRefetchSeqRef.current += 1;
+    rejectPolicyUpdatedAtRef.current = 0;
     setPolicyRefetchingAfterReject(false);
+    setStrictFallbackAfterReject(false);
     setConsentConfirmed(false);
     setConsentMethod(null);
     setFeedback(null);
@@ -520,7 +525,38 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     retry: false,
   });
 
-  const consentPolicy: MeetingConsentPolicy = policyQuery.data?.policy === 'strict' ? 'strict' : 'standard';
+  const policyQueryStateRef = useRef<{
+    isPending: boolean;
+    policy: MeetingConsentPolicy | null;
+    dataUpdatedAt: number;
+  }>({
+    isPending: policyQuery.isPending,
+    policy: policyQuery.data?.policy ?? null,
+    dataUpdatedAt: policyQuery.dataUpdatedAt,
+  });
+  policyQueryStateRef.current = {
+    isPending: policyQuery.isPending,
+    policy: policyQuery.data?.policy ?? null,
+    dataUpdatedAt: policyQuery.dataUpdatedAt,
+  };
+
+  useEffect(() => {
+    if (
+      strictFallbackAfterReject &&
+      !policyQuery.isError &&
+      policyQuery.data !== undefined &&
+      policyQuery.dataUpdatedAt > rejectPolicyUpdatedAtRef.current
+    ) {
+      setStrictFallbackAfterReject(false);
+    }
+  }, [strictFallbackAfterReject, policyQuery.isError, policyQuery.data, policyQuery.dataUpdatedAt]);
+
+  const consentPolicy: MeetingConsentPolicy = resolveEffectiveConsentPolicy({
+    policy: policyQuery.data?.policy,
+    isReadOnly,
+    policyQueryError: policyQuery.isError,
+    strictFallbackAfterReject,
+  });
   const showConsentBox = requiresPreRecordingConsentBox(consentPolicy);
   const isPolicyPending = !isReadOnly && (policyQuery.isPending || policyRefetchingAfterReject);
   const allowedMethods = useMemo(() => allowedConsentMethodsForPolicy(consentPolicy), [consentPolicy]);
@@ -571,6 +607,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       for (const id of newlyRejected) {
         consentRejectedIdsRef.current.add(id);
       }
+      const queryState = policyQueryStateRef.current;
+      if (queryState.policy === 'strict' || queryState.isPending) {
+        return;
+      }
+      rejectPolicyUpdatedAtRef.current = queryState.dataUpdatedAt;
+      setStrictFallbackAfterReject(true);
       const seq = ++policyRefetchSeqRef.current;
       const genBefore = uiResetGenRef.current;
       setPolicyRefetchingAfterReject(true);
@@ -642,6 +684,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (!scope || isReadOnly || !isAppActive) return;
     void ctrl.drain(scope, { isOffline: isReadOnly, isReadOnly });
   }, [ctrl, scope, isReadOnly, isAppActive]);
+
+  useEffect(() => {
+    if (isReadOnly || items.length === 0) return;
+    invalidateConsentPolicyIfRejected(items);
+  }, [isReadOnly, items, invalidateConsentPolicyIfRejected]);
 
   useEffect(() => {
     if (recorderStatus.state !== 'recording' && recorderStatus.state !== 'paused') return;
@@ -1193,7 +1240,6 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       return;
     }
     if (box.outcome?.ok) {
-      setConsentConfirmed(false);
       setNoteDraft('');
       setNoteError(null);
     }
