@@ -144,7 +144,7 @@ suite('finance.voucher.print_payload', () => {
       lines: [{ account: '6422', amount: '1000' }],
     }, orgId, owner);
     await approve(proposalId, orgId, owner);
-    const { rows: [{ id: voucherId, entry_id: rev1EntryId, legal_entity_id: legalEntityId }] } = await admin(async (c) =>
+    const { rows: rev1Rows } = await admin(async (c) =>
       c.query<{ id: string; entry_id: string; legal_entity_id: string }>(
         `SELECT v.id, e.id AS entry_id, v.legal_entity_id
            FROM ludy_finance.cash_voucher v
@@ -155,6 +155,7 @@ suite('finance.voucher.print_payload', () => {
         [orgId, proposalId],
       ),
     );
+    const { id: voucherId, entry_id: rev1EntryId, legal_entity_id: legalEntityId } = rev1Rows[0]!;
 
     const { proposalId: revProposalId } = await request('finance.journal.reverse', {
       entryId: rev1EntryId,
@@ -259,13 +260,13 @@ suite('finance.voucher.print_payload', () => {
           [orgId, revJeId, legalEntityId, je1Id],
         );
         await c.query(
-          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-           VALUES ($1, $2, 1, '6422', 0, 2000, $3)`,
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', 0, 2000, 'Purchase revision 1', $3)`,
           [orgId, revJeId, legalEntityId],
         );
         await c.query(
-          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-           VALUES ($1, $2, 2, '331', 2000, 0, $3)`,
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1, $2, 2, '331', 2000, 0, 'Purchase revision 1', $3)`,
           [orgId, revJeId, legalEntityId],
         );
         await c.query(
@@ -301,6 +302,9 @@ suite('finance.voucher.print_payload', () => {
     const voidedRes = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
     expect(voidedRes.draftWatermark).toBe(true);
     expect(voidedRes.watermarkKind).toBe('voided');
+    expect(voidedRes.lines).toEqual([
+      { debitAccount: '6422', creditAccount: '331', amount: '2000', currency: 'VND', memo: 'Purchase revision 1' },
+    ]);
   });
 
   it('prints a voided purchase document', async () => {
