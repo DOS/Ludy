@@ -186,6 +186,10 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/finance/document-request/view':
+    'pending PR #9739 (#9725, Wave 4B Step 2-1): public Finance document-request upload link view (POST JSON body with 43-char 256-bit capability token, publicPageAllowed -> uniform opaque 404)',
+  '/api/finance/document-request/upload':
+    'pending PR #9739 (#9725, Wave 4B Step 2-1): public Finance document-request upload link file upload (POST multipart/form-data with 43-char 256-bit capability token, publicPageAllowed -> uniform opaque 404)',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
