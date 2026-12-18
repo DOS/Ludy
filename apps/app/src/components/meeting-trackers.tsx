@@ -239,7 +239,7 @@ export function TrackersWeek({ slug }: { slug: string }) {
   const copy = useCopyFeedback(copyInsightsText);
   useEffect(() => {
     setTermFilter('');
-  }, [meetingId]);
+  }, [weeksBack]);
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const canEdit = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
   const week = useQuery({ ...orpc.meetings.tracker.week.queryOptions({ input: { weeksBack } }), ...READ_ONCE, placeholderData: keepPreviousData });

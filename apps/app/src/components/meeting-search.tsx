@@ -118,6 +118,13 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
     return ok;
   }, []);
   const copy = useCopyFeedback(copyQuoteText);
+  const activeCopiedId = copy.state === 'copied' ? copiedId : null;
+  const copyStatus =
+    activeCopiedId !== null
+      ? t('copiedQuoteStatus')
+      : copy.state === 'failed'
+        ? t('copyQuoteFailed')
+        : null;
 
   useEffect(() => {
     setStageFilter('all');
@@ -157,7 +164,7 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
                 : t('summaryFiltered', { shown: visibleHits.length, total: summary.counts.all, meetings: visibleMeetingCount })}
             </p>
             <span role="status" aria-live="polite" data-testid="meeting-search-copy-status">
-              {copy.state === 'copied' ? t('copiedQuoteStatus') : copy.state === 'failed' ? t('copyQuoteFailed') : null}
+              {copyStatus}
             </span>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -222,7 +229,7 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
                         hit={hit}
                         typed={typed}
                         hideMeetingTitle
-                        isCopied={copy.state === 'copied' && copiedId === hit.segmentId}
+                        isCopied={activeCopiedId === hit.segmentId}
                         onCopyQuote={handleCopyQuote}
                       />
                     ))}
@@ -238,7 +245,7 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
                   slug={slug}
                   hit={hit}
                   typed={typed}
-                  isCopied={copy.state === 'copied' && copiedId === hit.segmentId}
+                  isCopied={activeCopiedId === hit.segmentId}
                   onCopyQuote={handleCopyQuote}
                 />
               ))}

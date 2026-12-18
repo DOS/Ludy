@@ -486,6 +486,7 @@ describe('Meeting Insights Workbench mounted DOM & a11y flows (#9757)', () => {
   it('supports SearchResults stage filtering, flat vs group-by-meeting toggle, per-hit quote copy with stale-async guard, and unmount timer cleanup', async () => {
     vi.useFakeTimers();
     let resolveFirst!: () => void;
+    let resolveThird!: () => void;
     let callIdx = 0;
     const writeText = vi.fn((_text: string) => {
       callIdx += 1;
@@ -494,7 +495,15 @@ describe('Meeting Insights Workbench mounted DOM & a11y flows (#9757)', () => {
           resolveFirst = res;
         });
       }
-      return Promise.reject(new Error('denied'));
+      if (callIdx === 2) {
+        return Promise.reject(new Error('denied'));
+      }
+      if (callIdx === 3) {
+        return new Promise<void>((res) => {
+          resolveThird = res;
+        });
+      }
+      return Promise.resolve();
     });
     stubClipboard(writeText);
 
@@ -561,6 +570,22 @@ describe('Meeting Insights Workbench mounted DOM & a11y flows (#9757)', () => {
       await flushMicrotasks();
     });
     expect(status?.textContent).toBe(viMessages.meetings.contentSearch.copyQuoteFailed);
+
+    // Success-then-success race across two different hits: newer click resolves first, older resolves last -> newer stays copied.
+    await act(async () => {
+      clickNode(copyButtons[0]);
+      clickNode(copyButtons[1]);
+      await flushMicrotasks();
+    });
+    expect(copyButtons[1]?.textContent).toContain(viMessages.meetings.contentSearch.copiedQuote);
+    expect(copyButtons[0]?.textContent).toContain(viMessages.meetings.contentSearch.copyQuote);
+    expect(status?.textContent).toBe(viMessages.meetings.contentSearch.copiedQuoteStatus);
+    await act(async () => {
+      resolveThird();
+      await flushMicrotasks();
+    });
+    expect(copyButtons[1]?.textContent).toContain(viMessages.meetings.contentSearch.copiedQuote);
+    expect(copyButtons[0]?.textContent).toContain(viMessages.meetings.contentSearch.copyQuote);
 
     // Empty-filter reset path on a published-only page.
     await render(
