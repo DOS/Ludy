@@ -24,6 +24,7 @@ import {
   CRM_ACTIVITY_NEXT_STEP_MAX,
   CRM_ACTIVITY_SUMMARY_MAX,
   CRM_ACTIVITY_TITLE_MAX,
+  DY_BUNDLE_ERASED_SOURCE_ID,
   DY_BUNDLE_SENTINEL_ITEMS_JSON,
   dyBundlePartyEraseAdvisoryKey,
   isScrubbedDyBundleItems,
@@ -3195,7 +3196,7 @@ function buildDyBundleErasePredicate(
       : sql<boolean>`false`;
   const pass1Cond =
     prepPartyIds.length > 0
-      ? sql<boolean>`(${partyScopeCond} AND (dab.status = 'pending' OR dab.conversation_id IS NOT NULL OR dab.items <> ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb))`
+      ? sql<boolean>`(${partyScopeCond} AND (dab.status = 'pending' OR dab.conversation_id IS NOT NULL OR dab.source_id <> ${DY_BUNDLE_ERASED_SOURCE_ID}::uuid OR dab.source_version IS NOT NULL OR pg_catalog.cardinality(dab.context_message_ids) > 0 OR dab.idempotency_key IS NOT NULL OR dab.items <> ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb))`
       : sql<boolean>`false`;
   const bundleItemsMatch = !shortNumber ? dyBundleItemsMatch(probe, sql.ref('dab.items')) : null;
   const pass2Cond = bundleItemsMatch
@@ -8056,18 +8057,6 @@ export const personalDataErase = defineCommand({
          RETURNING pp.id`.execute(ctx.trx);
       add('ludy_crm.party_profile.target_notes', redactedProfileNotes.length);
 
-      // Per-rep Dy writing style optional default sign-off (#9314): clear when mentioning an erased person's name/contact (guarded against short numbers).
-      const repSignOffPred = freeTextMatch(probe, sql.ref('rsp.default_sign_off'));
-      const { rows: clearedRepSignOffs } = await sql<{ id: string }>`
-        UPDATE ludy_crm.rep_style_profile rsp
-           SET default_sign_off = NULL,
-               updated_at = ${ctx.now}
-         WHERE rsp.org_id = ${ctx.orgId}::uuid
-           AND rsp.default_sign_off IS NOT NULL
-           AND ${repSignOffPred}
-         RETURNING rsp.id`.execute(ctx.trx);
-      add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
-
       // Org Uy ad-draft style optional brand-voice tagline (#2474): clear when mentioning an erased person's name/contact (guarded against short numbers).
       const adTaglinePred = freeTextMatch(probe, sql.ref('asp.brand_tagline'));
       const { rows: clearedAdTaglines } = await sql<{ id: string }>`
@@ -8253,6 +8242,10 @@ export const personalDataErase = defineCommand({
           UPDATE ludy_crm.dy_action_bundle
              SET items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb,
                  conversation_id = NULL,
+                 source_id = ${DY_BUNDLE_ERASED_SOURCE_ID}::uuid,
+                 source_version = NULL,
+                 context_message_ids = '{}'::uuid[],
+                 idempotency_key = NULL,
                  status = CASE WHEN status = 'pending' THEN 'dismissed' ELSE status END,
                  decided_at = CASE WHEN status = 'pending' THEN ${ctx.now} ELSE decided_at END,
                  updated_at = ${ctx.now}
@@ -8317,6 +8310,21 @@ export const personalDataErase = defineCommand({
              AND dab.id = ANY(${redactIds}::uuid[])`.execute(ctx.trx);
       }
       add('ludy_crm.dy_action_bundle.items', bundleLocks.length);
+    }
+
+    // Per-rep Dy writing style optional default sign-off (#9314, #9714): clear AFTER locking ludy_crm.dy_action_bundle
+    // so lock order matches crm.dy_bundle.approve (dy_action_bundle -> rep_style_profile) and avoids AB-BA deadlocks.
+    if (!shortNumber) {
+      const repSignOffPred = freeTextMatch(probe, sql.ref('rsp.default_sign_off'));
+      const { rows: clearedRepSignOffs } = await sql<{ id: string }>`
+        UPDATE ludy_crm.rep_style_profile rsp
+           SET default_sign_off = NULL,
+               updated_at = ${ctx.now}
+         WHERE rsp.org_id = ${ctx.orgId}::uuid
+           AND rsp.default_sign_off IS NOT NULL
+           AND ${repSignOffPred}
+         RETURNING rsp.id`.execute(ctx.trx);
+      add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
     }
 
     // What stays, with its reason: the finder's answer after the erasure (the cleared values no longer match);

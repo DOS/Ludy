@@ -14,7 +14,10 @@ import {
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
 } from '../src/screens/meetings/recording-queue.ts';
-import { createMeetingRecordingController } from '../src/screens/meetings/recording-uploader.ts';
+import {
+  createMeetingRecordingController,
+  uploadMeetingRecordingToServer,
+} from '../src/screens/meetings/recording-uploader.ts';
 import { SERVER, jsonResponse, memoryStore, nodeCrypto, scriptedFetch } from './helpers.ts';
 
 const SCOPE: MeetingRecordingScope = {
@@ -1559,5 +1562,365 @@ describe('retryAllFailed batch queue recovery (#9900)', () => {
     expect(okRes.retriedCount).toBe(2);
     expect(createCalls).toBe(0);
     expect(okRes.items.every((i) => i.status === 'queued')).toBe(true);
+  });
+});
+
+describe('offline uploader permanent errors, stale-session guards, and safe retryItem (#9970)', () => {
+  it('classifies LOCAL_FILE_MISSING from appendAudioFormFile() as permanent in both direct and staged upload paths without transient retries', async () => {
+    clearCaptureConfigCache();
+    let mediaFetchCalls = 0;
+
+    // Direct upload path: streamLocalFileInFormData is enabled, then item.uri becomes missing before appendAudioFormFile().
+    const directItem: QueuedMeetingRecording = {
+      ...storedItem(1, 'queued'),
+      serverMeetingId: MEETING_ID,
+      sizeBytes: AUDIO_BYTES.byteLength,
+      uri: 'file:///var/mobile/direct-missing.m4a',
+    };
+    const directOutcome = await uploadMeetingRecordingToServer(
+      {
+        createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+        fetchFn: async () => {
+          mediaFetchCalls += 1;
+          return jsonResponse(200, { fileId: FILE_ID });
+        },
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort(),
+        streamLocalFileInFormData: true,
+        now: () => 1_764_700_000_000,
+        getServerConfig: async () => {
+          directItem.uri = null;
+          return { uploads: 'direct', aiEnabled: false };
+        },
+      },
+      {
+        scope: SCOPE,
+        item: directItem,
+        memoryBytes: null,
+      },
+    );
+    expect(directOutcome).toEqual({
+      ok: false,
+      kind: 'permanent',
+      code: 'LOCAL_FILE_MISSING',
+      retryAfterSeconds: null,
+    });
+    expect(mediaFetchCalls).toBe(0);
+
+    // Staged upload path: grant succeeds, then item.uri becomes missing before bucket FormData appendAudioFormFile().
+    const stagedItem: QueuedMeetingRecording = {
+      ...storedItem(2, 'queued'),
+      serverMeetingId: MEETING_ID,
+      sizeBytes: DIRECT_MEETING_UPLOAD_MAX_BYTES + 64,
+      uri: 'file:///var/mobile/staged-missing.m4a',
+    };
+    const stagedUrls: string[] = [];
+    const stagedOutcome = await uploadMeetingRecordingToServer(
+      {
+        createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+        fetchFn: async (input) => {
+          const url = String(input);
+          stagedUrls.push(url);
+          if (url === `${SERVER}/api/files/uploads`) {
+            stagedItem.uri = null;
+            return jsonResponse(200, {
+              uploadId: 'upload-missing-1',
+              url: 'https://s3.example.test/bucket',
+              fields: { key: 'staging/missing-1' },
+            });
+          }
+          return new Response(null, { status: 204 });
+        },
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort(),
+        streamLocalFileInFormData: true,
+        now: () => 1_764_700_000_000,
+        getServerConfig: async () => ({ uploads: 'presigned', aiEnabled: false }),
+      },
+      {
+        scope: SCOPE,
+        item: stagedItem,
+        memoryBytes: null,
+      },
+    );
+    expect(stagedOutcome).toEqual({
+      ok: false,
+      kind: 'permanent',
+      code: 'LOCAL_FILE_MISSING',
+      retryAfterSeconds: null,
+    });
+    expect(stagedUrls).toEqual([`${SERVER}/api/files/uploads`]);
+
+    // Controller drain stops permanently on LOCAL_FILE_MISSING (no transient UNEXPECTED_ERROR retry loop).
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    await store.save(SCOPE, [
+      {
+        ...storedItem(3, 'queued'),
+        serverMeetingId: MEETING_ID,
+        uri: null,
+      },
+    ]);
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      createClient: () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient,
+      blobPort: fakeBlobPort(),
+      fetchFn: scriptedFetch({}).fn,
+      getAccessToken: async () => 'token-valid',
+      now: () => 1_764_700_000_000,
+    });
+    const drained = await controller.drain(SCOPE);
+    expect(drained.failedCount).toBe(1);
+    expect(drained.items[0]).toMatchObject({
+      status: 'failed',
+      retryable: false,
+      attempts: 1,
+      lastErrorCode: 'LOCAL_FILE_MISSING',
+    });
+  });
+
+  it('re-checks isActive after getServerConfig, before retryWithStaged, before completeRes, and before onMediaUploaded', async () => {
+    clearCaptureConfigCache();
+    const baseClient = () => ({ meetings: { create: async () => ({ meetingId: MEETING_ID }) } }) as unknown as LudyClient;
+
+    // 1) Stale right after getServerConfig(): zero media or grant calls.
+    let active1 = true;
+    const urls1: string[] = [];
+    let onMediaUploaded1 = 0;
+    const res1 = await uploadMeetingRecordingToServer(
+      {
+        createClient: baseClient,
+        fetchFn: async (input) => {
+          urls1.push(String(input));
+          return jsonResponse(200, { fileId: FILE_ID });
+        },
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+        now: () => 1_764_700_000_000,
+        getServerConfig: async () => {
+          active1 = false;
+          return { uploads: 'direct', aiEnabled: false };
+        },
+      },
+      {
+        scope: SCOPE,
+        item: { ...storedItem(1, 'queued'), serverMeetingId: MEETING_ID },
+        memoryBytes: null,
+        isActive: () => active1,
+        onMediaUploaded: async () => {
+          onMediaUploaded1 += 1;
+        },
+      },
+    );
+    expect(res1).toEqual({ ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null });
+    expect(urls1).toEqual([]);
+    expect(onMediaUploaded1).toBe(0);
+
+    // 2) Stale after 413 STAGED_UPLOAD_REQUIRED before retryWithStaged -> uploadStagedAudio.
+    let active2 = true;
+    const urls2: string[] = [];
+    let onMediaUploaded2 = 0;
+    const res2 = await uploadMeetingRecordingToServer(
+      {
+        createClient: baseClient,
+        fetchFn: async (input) => {
+          const url = String(input);
+          urls2.push(url);
+          if (url === `${SERVER}/api/meetings/${MEETING_ID}/media`) {
+            active2 = false;
+            return jsonResponse(413, { code: 'STAGED_UPLOAD_REQUIRED', detail: 'Use staged upload' });
+          }
+          return jsonResponse(200, { fileId: FILE_ID });
+        },
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort({ 'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES }),
+        now: () => 1_764_700_000_000,
+        getServerConfig: async () => ({ uploads: 'direct', aiEnabled: false }),
+      },
+      {
+        scope: SCOPE,
+        item: { ...storedItem(1, 'queued'), serverMeetingId: MEETING_ID },
+        memoryBytes: null,
+        isActive: () => active2,
+        onMediaUploaded: async () => {
+          onMediaUploaded2 += 1;
+        },
+      },
+    );
+    expect(res2).toEqual({ ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null });
+    expect(urls2).toEqual([`${SERVER}/api/meetings/${MEETING_ID}/media`]);
+    expect(onMediaUploaded2).toBe(0);
+
+    // 3) Stale mid-staged-upload after S3 bucket upload, before completeRes.
+    let active3 = true;
+    const urls3: string[] = [];
+    let onMediaUploaded3 = 0;
+    const bigBytes = new Uint8Array(DIRECT_MEETING_UPLOAD_MAX_BYTES + 16);
+    const res3 = await uploadMeetingRecordingToServer(
+      {
+        createClient: baseClient,
+        fetchFn: async (input) => {
+          const url = String(input);
+          urls3.push(url);
+          if (url === `${SERVER}/api/files/uploads`) {
+            return jsonResponse(200, {
+              uploadId: 'upload-stale-3',
+              url: 'https://s3.example.test/bucket',
+              fields: { key: 'staging/stale-3' },
+            });
+          }
+          if (url === 'https://s3.example.test/bucket') {
+            active3 = false;
+            return new Response(null, { status: 204 });
+          }
+          return jsonResponse(200, { fileId: FILE_ID });
+        },
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort({ 'file:///var/mobile/big.m4a': bigBytes }),
+        now: () => 1_764_700_000_000,
+        getServerConfig: async () => ({ uploads: 'presigned', aiEnabled: false }),
+      },
+      {
+        scope: SCOPE,
+        item: {
+          ...storedItem(3, 'queued'),
+          serverMeetingId: MEETING_ID,
+          uri: 'file:///var/mobile/big.m4a',
+          sizeBytes: bigBytes.byteLength,
+        },
+        memoryBytes: null,
+        isActive: () => active3,
+        onMediaUploaded: async () => {
+          onMediaUploaded3 += 1;
+        },
+      },
+    );
+    expect(res3).toEqual({ ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null });
+    expect(urls3).toEqual([`${SERVER}/api/files/uploads`, 'https://s3.example.test/bucket']);
+    expect(onMediaUploaded3).toBe(0);
+
+    // 4) Stale right after completeRes succeeds, before onMediaUploaded callback runs.
+    let active4 = true;
+    let onMediaUploaded4 = 0;
+    const res4 = await uploadMeetingRecordingToServer(
+      {
+        createClient: baseClient,
+        fetchFn: async (input) => {
+          const url = String(input);
+          if (url === `${SERVER}/api/files/uploads`) {
+            return jsonResponse(200, {
+              uploadId: 'upload-stale-4',
+              url: 'https://s3.example.test/bucket',
+              fields: { key: 'staging/stale-4' },
+            });
+          }
+          if (url === 'https://s3.example.test/bucket') {
+            return new Response(null, { status: 204 });
+          }
+          active4 = false;
+          return jsonResponse(200, { fileId: FILE_ID });
+        },
+        getAccessToken: async () => 'token-valid',
+        blobPort: fakeBlobPort({ 'file:///var/mobile/big.m4a': bigBytes }),
+        now: () => 1_764_700_000_000,
+        getServerConfig: async () => ({ uploads: 'presigned', aiEnabled: false }),
+      },
+      {
+        scope: SCOPE,
+        item: {
+          ...storedItem(4, 'queued'),
+          serverMeetingId: MEETING_ID,
+          uri: 'file:///var/mobile/big.m4a',
+          sizeBytes: bigBytes.byteLength,
+        },
+        memoryBytes: null,
+        isActive: () => active4,
+        onMediaUploaded: async () => {
+          onMediaUploaded4 += 1;
+        },
+      },
+    );
+    expect(res4).toEqual({ ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null });
+    expect(onMediaUploaded4).toBe(0);
+  });
+
+  it('does not trigger drain() in retryItem() when res.saved is false (inactive session, missing item, or already uploaded)', async () => {
+    clearCaptureConfigCache();
+    const store = createMeetingRecordingQueueStore(memoryStore());
+    let active = false;
+    let tokenCalls = 0;
+    let createCalls = 0;
+    let notifications = 0;
+
+    await store.save(SCOPE, [
+      { ...storedItem(1, 'failed'), retryable: true, lastErrorCode: 'NETWORK_ERROR' },
+      { ...storedItem(2, 'uploaded'), serverMeetingId: MEETING_ID, serverFileId: FILE_ID },
+      { ...storedItem(3, 'queued'), nextRetryAt: 1_764_800_000_000 },
+    ]);
+
+    const controller = createMeetingRecordingController({
+      store,
+      crypto: nodeCrypto,
+      isScopeActive: () => active,
+      createClient: () =>
+        ({
+          meetings: {
+            create: async () => {
+              createCalls += 1;
+              return { meetingId: MEETING_ID };
+            },
+          },
+        }) as unknown as LudyClient,
+      blobPort: fakeBlobPort({
+        'file:///var/mobile/meeting-1.m4a': AUDIO_BYTES,
+        'file:///var/mobile/meeting-3.m4a': AUDIO_BYTES,
+      }),
+      fetchFn: scriptedFetch({
+        [`${SERVER}/api/config`]: [jsonResponse(200, { uploads: 'direct', aiEnabled: true })],
+        [`${SERVER}/api/meetings/${MEETING_ID}/media`]: [
+          jsonResponse(200, { fileId: FILE_ID }),
+          jsonResponse(200, { fileId: FILE_ID }),
+        ],
+      }).fn,
+      getAccessToken: async () => {
+        tokenCalls += 1;
+        return 'token-valid';
+      },
+      now: () => 1_764_700_000_000,
+    });
+    const unsub = controller.subscribe(() => {
+      notifications += 1;
+    });
+
+    // Case 1: inactive session -> res.saved is false, drain() must NOT run.
+    await controller.retryItem(SCOPE, 'rec-1');
+    expect(controller.isBusy()).toBe(false);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(notifications).toBe(0);
+    expect(tokenCalls).toBe(0);
+    expect(createCalls).toBe(0);
+    expect(controller.isBusy()).toBe(false);
+
+    // Case 2: active session, but item is missing or already uploaded -> res.saved is false, drain() must NOT force-drain rec-3.
+    active = true;
+    await controller.retryItem(SCOPE, 'rec-does-not-exist');
+    expect(controller.isBusy()).toBe(false);
+    await controller.retryItem(SCOPE, 'rec-2');
+    expect(controller.isBusy()).toBe(false);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(notifications).toBe(0);
+    expect(tokenCalls).toBe(0);
+    expect(createCalls).toBe(0);
+    expect(controller.isBusy()).toBe(false);
+
+    // Case 3: active session on a failed item -> res.saved is true, emit() fires and drain() starts.
+    await controller.retryItem(SCOPE, 'rec-1');
+    expect(notifications).toBeGreaterThanOrEqual(1);
+    expect(controller.isBusy()).toBe(true);
+    await controller.drain(SCOPE);
+    expect(tokenCalls).toBeGreaterThanOrEqual(1);
+    expect(createCalls).toBeGreaterThanOrEqual(1);
+
+    unsub();
   });
 });

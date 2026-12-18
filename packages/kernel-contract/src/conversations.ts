@@ -218,6 +218,27 @@ export const REFERRAL_AD_ID = /^[A-Za-z0-9_-]{1,64}$/;
 // Read-only marketplace order reference linked to a TikTok Shop buyer chat thread (#8186): 1..64 safe identifier chars, zero buyer PII.
 export const MARKETPLACE_ORDER_NO = /^[A-Za-z0-9._-]{1,64}$/;
 
+const AUTO_REPLY_PRECEDENCE_VALUES = new Set(['bulk', 'junk', 'list', 'auto_reply']);
+
+export const zConversationAutoReplyHeader = z.strictObject({
+  key: z.string().regex(/^(?:auto-submitted|precedence|x-auto-response-suppress)$/i),
+  value: z.string().max(120).refine(noNul, 'NUL character'),
+});
+export type ConversationAutoReplyHeader = z.infer<typeof zConversationAutoReplyHeader>;
+
+// Deterministic auto-reply header matcher shared across email intake, conversation ingest, and Dy bundle gate (#9691).
+export function hasAutoReplyHeaders(headers: ReadonlyArray<{ key: string; value: string }> | undefined): boolean {
+  if (!headers || headers.length === 0) return false;
+  for (const h of headers) {
+    const key = h.key.trim().toLowerCase();
+    const value = h.value.trim().toLowerCase();
+    if (key === 'auto-submitted' && value !== '' && value !== 'no') return true;
+    if (key === 'precedence' && AUTO_REPLY_PRECEDENCE_VALUES.has(value.replace(/\([^()]*\)/g, '').trim())) return true;
+    if (key === 'x-auto-response-suppress' && value !== '' && value !== 'none') return true;
+  }
+  return false;
+}
+
 // One thing a notice told us, in the core's own words. `contact` is the customer of the thread (the commenter, or the
 // person writing to the page, also when the event is the page's own message seen as an echo); `direction` out is the
 // org's own message, written from the platform's own inbox.
@@ -264,6 +285,10 @@ export const zConversationEvent = z.strictObject({
   referralAdId: z.string().regex(REFERRAL_AD_ID).optional(),
   // Whether the platform marked this inbound sender/message as a bot or app (#6830): prevents away auto-reply loops.
   fromBot: z.boolean().optional(),
+  // Whether inbound email headers or upstream intake marked this message as an auto-reply / auto-response suppressed (#9691).
+  isAutoReply: z.boolean().optional(),
+  // Bounded auto-reply headers (Auto-Submitted, Precedence, X-Auto-Response-Suppress) carried from email intake (#9691).
+  autoReplyHeaders: z.array(zConversationAutoReplyHeader).max(12).optional(),
   // Read-only marketplace order reference when a buyer chat thread concerns a TikTok Shop order (#8186): validated order id only, zero buyer PII.
   marketplaceOrderNo: z.string().regex(MARKETPLACE_ORDER_NO).optional(),
 });

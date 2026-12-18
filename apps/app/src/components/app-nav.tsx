@@ -667,6 +667,7 @@ export function ShellNav({
           | '/$slug/payment-reminders'
           | '/$slug/vat'
           | '/$slug/accounting/fct'
+          | '/$slug/accounting/tax-calendar'
           | '/$slug/portal-invoices'
           | '/$slug/household'
           | '/$slug/stock'
@@ -778,6 +779,7 @@ export function ShellNav({
           onExpandedChange: handleTreeExpandedChange('finance:tax', setFinanceTaxExpanded),
           toggleLabel: t('financeSidebar.toggleTax'),
           entries: [
+            { key: 'taxCalendar', to: '/$slug/accounting/tax-calendar', label: t('financeSidebar.taxCalendar'), icon: 'bookings', testId: 'sidebar-finance-tax-calendar', active: activeFinanceTax === 'taxCalendar' },
             { key: 'vat', to: '/$slug/vat', label: t('financeSidebar.taxVat'), icon: 'vat', testId: 'sidebar-finance-tax-vat', active: activeFinanceTax === 'vat' },
             { key: 'fct', to: '/$slug/accounting/fct', label: t('financeSidebar.taxFct'), icon: 'vat', testId: 'sidebar-finance-tax-fct', active: activeFinanceTax === 'fct' },
             { key: 'portalInvoices', to: '/$slug/portal-invoices', label: t('financeSidebar.taxPortal'), icon: 'portalList', testId: 'sidebar-finance-tax-portal', active: activeFinanceTax === 'portalInvoices' },

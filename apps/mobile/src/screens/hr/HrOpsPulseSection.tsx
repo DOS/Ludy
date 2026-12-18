@@ -3,15 +3,27 @@
 // and Executive HR Pulse (6m/12m KPIs, department breakdown, zero-PII Ly executive digest) (issue #9663).
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   RefreshControl,
   ScrollView,
   Text,
   View,
 } from 'react-native';
+import type { LocalAuthPort } from '../../auth/session.ts';
+import { deviceLocalAuth } from '../../platform/local-auth.ts';
 import { clientFor, session, t } from '../../runtime.ts';
 import {
   Badge,
@@ -26,10 +38,35 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import {
+  loadHrBranchGapsSummary,
+  loadHrOwnerBranchLaborCost,
+  loadHrSalaryFreeBranchSummary,
+} from './branch-coverage-actions.ts';
+import {
+  branchCoverageTone,
+  canViewOwnerBranchLaborCost,
+  createBranchCostGate,
+  currentBranchCoverageWindow,
+  formatBranchCoveragePct,
+  formatBranchDecimalHours,
+  formatBranchLaborVnd,
+  hrOpsBranchCostQueryKey,
+  hrOpsBranchGapsQueryKey,
+  hrOpsBranchGapsScopeKey,
+  hrOpsBranchSummaryQueryKey,
+  hrOpsBranchSummaryScopeKey,
+  purgeOpsBranchCostQueries,
+  type BranchCoverageFailureReason,
+  type HrShiftCoverageBranchGapsResult,
+  type OwnerBranchLaborCostSummary,
+  type SalaryFreeBranchSummary,
+} from './branch-coverage-model.ts';
+import {
   loadHrOpsActionFeed,
   loadHrOpsExecutiveDashboard,
   requestHrOpsExecutiveDigest,
 } from './ops-pulse-actions.ts';
+import { formatShiftBranchBadge } from './shifts-model.ts';
 import {
   actionFeedBucketBadgeMessageKey,
   actionFeedBucketFilterMessageKey,
@@ -81,6 +118,7 @@ export interface HrOpsPulseSectionProps {
   headerContent?: ReactNode;
   onNavigateHrTab?: (tab: 'team') => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
+  localAuth?: LocalAuthPort;
 }
 
 function RowSeparator() {
@@ -230,17 +268,29 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     headerContent,
     onNavigateHrTab,
     onScopeRevoked,
+    localAuth = deviceLocalAuth,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const canAccessOps = canOpenHrOpsSubTab(role);
+  const canRevealBranchCost = canViewOwnerBranchLaborCost(role);
 
   const [windowDays, setWindowDays] = useState<number>(HR_ACTION_FEED_WINDOW_DEFAULT);
   const [bucketFilter, setBucketFilter] = useState<HrActionFeedFilterBucket>('total');
   const [months, setMonths] = useState<HrExecutiveWindowMonths>(6);
   const [opsForbidden, setOpsForbidden] = useState(false);
+  const [branchWindow, setBranchWindow] = useState(() => currentBranchCoverageWindow());
+  const [appPhase, setAppPhase] = useState<'active' | 'inactive' | 'background'>(() =>
+    AppState.currentState === 'active'
+      ? 'active'
+      : AppState.currentState === 'background'
+        ? 'background'
+        : 'inactive',
+  );
+  const isAppActive = appPhase === 'active';
+  const isBackgrounded = appPhase === 'background';
 
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
@@ -257,7 +307,20 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const mountedRef = useRef(true);
   const digestReqRef = useRef(0);
   const revokedNotifiedRef = useRef<string | null>(null);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const isAppActiveRef = useRef(isAppActive);
+  isAppActiveRef.current = isAppActive;
+  const isBackgroundedRef = useRef(isBackgrounded);
+  isBackgroundedRef.current = isBackgrounded;
+  const isReadOnlyRef = useRef(isReadOnly);
+  isReadOnlyRef.current = isReadOnly;
+  const canRevealCostRef = useRef(canRevealBranchCost && !opsForbidden);
+  canRevealCostRef.current = canRevealBranchCost && !opsForbidden;
+  const localAuthRef = useRef(localAuth);
+  localAuthRef.current = localAuth;
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const costScopeKey = `${currentScope}:${role}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
 
@@ -294,12 +357,93 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     [isTenantScopeCurrent],
   );
 
+  const branchCostGate = useMemo(
+    () =>
+      createBranchCostGate({
+        authenticate: (prompt) => localAuthRef.current.authenticate(prompt),
+        level: () => localAuthRef.current.level(),
+        purgeQueries: () => purgeOpsBranchCostQueries(qc),
+        isScopeActive: () =>
+          mountedRef.current &&
+          canRevealCostRef.current &&
+          !isReadOnlyRef.current &&
+          isActiveRef.current &&
+          !isBackgroundedRef.current &&
+          isTenantScopeCurrent(),
+      }),
+    [qc, isTenantScopeCurrent],
+  );
+
+  const branchCostGateState = useSyncExternalStore(
+    branchCostGate.subscribe,
+    branchCostGate.snapshot,
+    branchCostGate.snapshot,
+  );
+
+  const isBranchCostUnlocked =
+    canRevealBranchCost &&
+    !opsForbidden &&
+    !isReadOnly &&
+    isActive &&
+    isAppActive &&
+    branchCostGateState.status === 'unlocked' &&
+    branchCostGateState.scopeKey === costScopeKey;
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      branchCostGate.lock('tab-leave');
     };
-  }, []);
+  }, [branchCostGate]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      const nextPhase =
+        nextState === 'active'
+          ? 'active'
+          : nextState === 'background'
+            ? 'background'
+            : 'inactive';
+      isAppActiveRef.current = nextPhase === 'active';
+      isBackgroundedRef.current = nextPhase === 'background';
+      setAppPhase(nextPhase);
+      if (nextPhase === 'background') {
+        branchCostGate.lock('app-background');
+      } else if (nextPhase === 'inactive' && branchCostGate.snapshot().status === 'unlocked') {
+        branchCostGate.lock('app-background');
+      }
+    });
+    return () => subscription.remove();
+  }, [branchCostGate]);
+
+  useEffect(() => {
+    return session.subscribe(() => {
+      if (!isTenantScopeCurrent()) {
+        branchCostGate.lock('session-inactive');
+      }
+    });
+  }, [branchCostGate, isTenantScopeCurrent]);
+
+  useEffect(() => {
+    branchCostGate.syncContext({
+      scopeKey: costScopeKey,
+      isActiveTab: isActive && canRevealBranchCost && !opsForbidden,
+      isAppActive,
+      isBackgrounded,
+      isSessionActive: !isReadOnly && isTenantScopeCurrent(),
+    });
+  }, [
+    branchCostGate,
+    costScopeKey,
+    isActive,
+    canRevealBranchCost,
+    opsForbidden,
+    isAppActive,
+    isBackgrounded,
+    isReadOnly,
+    isTenantScopeCurrent,
+  ]);
 
   useEffect(() => {
     digestReqRef.current += 1;
@@ -308,13 +452,15 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setBucketFilter('total');
     setMonths(6);
     setOpsForbidden(false);
+    setBranchWindow(currentBranchCoverageWindow());
     setVerifyingMfa(false);
     setMfaFeedback(null);
     setDigestBusy(false);
     setDigestError(null);
     setDigestNeedsMfa(false);
     setDigestState(null);
-  }, [serverUrl, orgSlug, userId]);
+    branchCostGate.lock('org-switch');
+  }, [serverUrl, orgSlug, userId, branchCostGate]);
 
   useEffect(() => {
     if (!opsForbidden) return;
@@ -322,11 +468,17 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setDigestBusy(false);
     setDigestState(null);
     setDigestNeedsMfa(false);
+    branchCostGate.lock('session-inactive');
     void qc.cancelQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
+    void qc.cancelQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
+    void qc.cancelQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
-  }, [opsForbidden, qc, serverUrl, orgSlug]);
+    qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
+    purgeOpsBranchCostQueries(qc);
+  }, [opsForbidden, qc, serverUrl, orgSlug, branchCostGate]);
 
   useEffect(() => {
     digestReqRef.current += 1;
@@ -427,6 +579,146 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     staleTime: 30_000,
   });
 
+  const opsBranchSummaryQuery = useQuery<
+    SalaryFreeBranchSummary | null,
+    Error & { reason?: BranchCoverageFailureReason }
+  >({
+    queryKey: hrOpsBranchSummaryQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      branchWindow.dateFrom,
+      branchWindow.dateTo,
+    ),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrSalaryFreeBranchSummary(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          dateFrom: branchWindow.dateFrom,
+          dateTo: branchWindow.dateTo,
+        },
+      );
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'forbidden') return null;
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          notifyScopeRevokedOnce(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const opsBranchGapsQuery = useQuery<
+    HrShiftCoverageBranchGapsResult | null,
+    Error & { reason?: BranchCoverageFailureReason }
+  >({
+    queryKey: hrOpsBranchGapsQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      branchWindow.dateFrom,
+      branchWindow.dateTo,
+    ),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrBranchGapsSummary(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          dateFrom: branchWindow.dateFrom,
+          dateTo: branchWindow.dateTo,
+        },
+      );
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'forbidden') return null;
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          notifyScopeRevokedOnce(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const opsBranchCostQuery = useQuery<
+    OwnerBranchLaborCostSummary | null,
+    Error & { reason?: BranchCoverageFailureReason }
+  >({
+    queryKey: hrOpsBranchCostQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      branchWindow.dateFrom,
+      branchWindow.dateTo,
+    ),
+    queryFn: async ({ signal }) => {
+      const callScope = scopeRef.current;
+      const outcome = await loadHrOwnerBranchLaborCost(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          dateFrom: branchWindow.dateFrom,
+          dateTo: branchWindow.dateTo,
+        },
+        role,
+      );
+      const snap = branchCostGate.snapshot();
+      if (
+        signal.aborted ||
+        !isTenantScopeCurrent() ||
+        snap.status !== 'unlocked' ||
+        snap.scopeKey !== costScopeKey
+      ) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          branchCostGate.lock('session-inactive');
+          notifyScopeRevokedOnce(outcome.reason);
+        } else if (outcome.reason === 'forbidden') {
+          branchCostGate.lock('session-inactive');
+          if (isScopeActive(callScope)) {
+            setOpsForbidden(true);
+          }
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: isBranchCostUnlocked,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+
   const isStaleFeedError =
     actionFeedQuery.isError && actionFeedQuery.error.message === 'stale-session';
   const feedErrorReason =
@@ -448,10 +740,26 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
   const feedData = isAccessDenied ? null : (actionFeedQuery.data ?? null);
   const execData = isAccessDenied ? null : (executiveQuery.data ?? null);
+  const branchSummaryData = isAccessDenied ? null : (opsBranchSummaryQuery.data ?? null);
+  const branchGapsData = isAccessDenied ? null : (opsBranchGapsQuery.data ?? null);
+  const branchCostData =
+    isAccessDenied || !isBranchCostUnlocked ? null : (opsBranchCostQuery.data ?? null);
+  const hasOpsBranchCoverage =
+    (branchSummaryData !== null && branchSummaryData.branches.length > 0) ||
+    (branchGapsData !== null && branchGapsData.totalGaps > 0);
+
+  const isStaleBranchCostError =
+    opsBranchCostQuery.isError && opsBranchCostQuery.error.message === 'stale-session';
+  const branchCostErrorReason =
+    isBranchCostUnlocked && opsBranchCostQuery.isError && !isStaleBranchCostError
+      ? (opsBranchCostQuery.error.reason ?? 'refused')
+      : null;
 
   const needsMfa =
     !isAccessDenied &&
-    (feedErrorReason === 'kernel-step-up' || execErrorReason === 'kernel-step-up');
+    (feedErrorReason === 'kernel-step-up' ||
+      execErrorReason === 'kernel-step-up' ||
+      branchCostErrorReason === 'kernel-step-up');
 
   const filteredFeedItems = useMemo(() => {
     if (!feedData) return [];
@@ -471,9 +779,34 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setMfaFeedback(null);
     setDigestError(null);
     setDigestNeedsMfa(false);
+    setBranchWindow(currentBranchCoverageWindow());
     void actionFeedQuery.refetch();
     void executiveQuery.refetch();
-  }, [isReadOnly, canAccessOps, opsForbidden, actionFeedQuery.refetch, executiveQuery.refetch]);
+    void opsBranchSummaryQuery.refetch();
+    void opsBranchGapsQuery.refetch();
+    if (isBranchCostUnlocked) {
+      void opsBranchCostQuery.refetch();
+    }
+  }, [
+    isReadOnly,
+    canAccessOps,
+    opsForbidden,
+    actionFeedQuery.refetch,
+    executiveQuery.refetch,
+    opsBranchSummaryQuery.refetch,
+    opsBranchGapsQuery.refetch,
+    isBranchCostUnlocked,
+    opsBranchCostQuery.refetch,
+  ]);
+
+  const handleUnlockBranchCost = useCallback(() => {
+    if (!canRevealBranchCost || opsForbidden || isReadOnly) return;
+    void branchCostGate.unlock(costScopeKey, t('hr.ops.branchCoverage.cost.unlockPrompt'));
+  }, [canRevealBranchCost, opsForbidden, isReadOnly, branchCostGate, costScopeKey]);
+
+  const handleHideBranchCost = useCallback(() => {
+    branchCostGate.lock('user-hide');
+  }, [branchCostGate]);
 
   const handleVerifyMfa = useCallback(async () => {
     if (isReadOnly || verifyingMfa || !canAccessOps || opsForbidden) return;
@@ -496,12 +829,28 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       setDigestNeedsMfa(false);
       await qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
       await qc.invalidateQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
+      await qc.invalidateQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
+      await qc.invalidateQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
+      if (isBranchCostUnlocked) {
+        void opsBranchCostQuery.refetch();
+      }
     } finally {
       if (mountedRef.current && scopeRef.current === callScope) {
         setVerifyingMfa(false);
       }
     }
-  }, [isReadOnly, verifyingMfa, canAccessOps, opsForbidden, isScopeActive, qc, serverUrl, orgSlug]);
+  }, [
+    isReadOnly,
+    verifyingMfa,
+    canAccessOps,
+    opsForbidden,
+    isScopeActive,
+    qc,
+    serverUrl,
+    orgSlug,
+    isBranchCostUnlocked,
+    opsBranchCostQuery.refetch,
+  ]);
 
   const handleRequestDigest = useCallback(async () => {
     if (!canAccessOps || opsForbidden || isReadOnly || digestBusy || !execData) return;
@@ -625,7 +974,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
 
   const isRefreshing =
     (actionFeedQuery.isFetching && !actionFeedQuery.isPending) ||
-    (executiveQuery.isFetching && !executiveQuery.isPending);
+    (executiveQuery.isFetching && !executiveQuery.isPending) ||
+    (opsBranchSummaryQuery.isFetching && !opsBranchSummaryQuery.isPending) ||
+    (opsBranchGapsQuery.isFetching && !opsBranchGapsQuery.isPending);
 
   const listHeader = (
     <View style={{ gap: 12, marginBottom: 12 }}>
@@ -782,6 +1133,402 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const listFooter =
     !isAccessDenied && !isReadOnly ? (
       <View style={{ gap: 12, marginTop: 18 }}>
+        {hasOpsBranchCoverage ? (
+          <View
+            style={[
+              styles.card,
+              { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+            ]}
+          >
+            {(() => {
+              const totals = branchSummaryData?.totals ?? null;
+              const totalGaps = Math.max(
+                totals?.understaffedCount ?? 0,
+                branchGapsData?.totalGaps ?? 0,
+              );
+              const criticalGaps = Math.max(
+                totals?.criticalUnderstaffedCount ?? 0,
+                branchGapsData?.criticalCount ?? 0,
+              );
+              const coveragePct = totals?.coveragePercent ?? null;
+              const otAlertCount = totals?.otCapAlertCount ?? 0;
+              const tone = branchCoverageTone({
+                coveragePercent: coveragePct,
+                criticalUnderstaffedCount: criticalGaps,
+                understaffedCount: totalGaps,
+              });
+              const statusKey =
+                tone === 'danger'
+                  ? 'hr.ops.branchCoverage.status.critical'
+                  : tone === 'warn'
+                    ? 'hr.ops.branchCoverage.status.warn'
+                    : 'hr.ops.branchCoverage.status.healthy';
+              const dateFrom =
+                branchSummaryData?.dateFrom ?? branchGapsData?.dateFrom ?? branchWindow.dateFrom;
+              const dateTo =
+                branchSummaryData?.dateTo ?? branchGapsData?.dateTo ?? branchWindow.dateTo;
+
+              return (
+                <>
+                  <View style={styles.row}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <SectionHeading>{t('hr.ops.branchCoverage.title')}</SectionHeading>
+                      <Body tone="muted">{t('hr.ops.branchCoverage.subtitle')}</Body>
+                    </View>
+                    <Badge tone={tone} label={t(statusKey)} />
+                  </View>
+
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.ops.branchCoverage.period', {
+                      from: formatDateShort(dateFrom, locale),
+                      to: formatDateShort(dateTo, locale),
+                    })}
+                  </Text>
+
+                  {totals ? (
+                    <View style={styles.actionsRow}>
+                      <View
+                        style={[
+                          styles.card,
+                          {
+                            flex: 1,
+                            minWidth: 140,
+                            borderColor: palette.border,
+                            backgroundColor: palette.background,
+                            gap: 4,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.ops.branchCoverage.kpi.coverage')}
+                        </Text>
+                        <Text style={[styles.amount, { color: palette.text }]}>
+                          {formatBranchCoveragePct(totals.coveragePercent, locale)}
+                        </Text>
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.ops.branchCoverage.kpi.shiftsRatio', {
+                            scheduled: String(totals.scheduledShifts),
+                            target: String(totals.targetHeadcountTotal),
+                          })}
+                        </Text>
+                      </View>
+
+                      <View
+                        style={[
+                          styles.card,
+                          {
+                            flex: 1,
+                            minWidth: 140,
+                            borderColor: palette.border,
+                            backgroundColor: palette.background,
+                            gap: 4,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.ops.branchCoverage.kpi.gaps')}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.amount,
+                            {
+                              color:
+                                criticalGaps > 0
+                                  ? palette.danger
+                                  : totalGaps > 0
+                                    ? palette.warning
+                                    : palette.text,
+                            },
+                          ]}
+                        >
+                          {String(totalGaps)}
+                        </Text>
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.ops.branchCoverage.kpi.criticalGaps', {
+                            count: String(criticalGaps),
+                          })}
+                        </Text>
+                      </View>
+
+                      <View
+                        style={[
+                          styles.card,
+                          {
+                            flex: 1,
+                            minWidth: 140,
+                            borderColor: palette.border,
+                            backgroundColor: palette.background,
+                            gap: 4,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.ops.branchCoverage.kpi.otAlerts')}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.amount,
+                            { color: otAlertCount > 0 ? palette.warning : palette.text },
+                          ]}
+                        >
+                          {String(otAlertCount)}
+                        </Text>
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.ops.branchCoverage.kpi.otHours', {
+                            hours: formatBranchDecimalHours(totals.overtimeHours, locale),
+                          })}
+                        </Text>
+                      </View>
+
+                      <View
+                        style={[
+                          styles.card,
+                          {
+                            flex: 1,
+                            minWidth: 140,
+                            borderColor: palette.border,
+                            backgroundColor: palette.background,
+                            gap: 4,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.meta, { color: palette.muted }]}>
+                          {t('hr.ops.branchCoverage.kpi.floater')}
+                        </Text>
+                        <Text style={[styles.body, { color: palette.text, fontWeight: '700' }]}>
+                          {t('hr.ops.branchCoverage.kpi.floaterDetail', {
+                            borrowed: formatBranchDecimalHours(totals.floaterHoursBorrowed, locale),
+                            lent: formatBranchDecimalHours(totals.floaterHoursLent, locale),
+                          })}
+                        </Text>
+                      </View>
+                    </View>
+                  ) : null}
+
+                  {totalGaps > 0 || otAlertCount > 0 ? (
+                    <Banner tone={criticalGaps > 0 ? 'danger' : 'warn'}>
+                      <Body tone={criticalGaps > 0 ? 'danger' : 'warning'}>
+                        {t('hr.ops.branchCoverage.lyAlert', {
+                          gaps: String(totalGaps),
+                          ot: String(otAlertCount),
+                        })}
+                      </Body>
+                    </Banner>
+                  ) : null}
+
+                  {branchSummaryData && branchSummaryData.branches.length > 0 ? (
+                    <View style={{ gap: 8 }}>
+                      {branchSummaryData.branches.map((branch) => {
+                        const branchTone = branchCoverageTone({
+                          coveragePercent: branch.coveragePercent,
+                          criticalUnderstaffedCount: branch.criticalUnderstaffedCount,
+                          understaffedCount: branch.understaffedCount,
+                        });
+                        const branchTitle =
+                          formatShiftBranchBadge(branch) ?? branch.workLocationName;
+                        return (
+                          <View
+                            key={branch.workLocationId}
+                            style={[
+                              styles.card,
+                              {
+                                borderColor: palette.border,
+                                backgroundColor: palette.background,
+                                gap: 4,
+                              },
+                            ]}
+                          >
+                            <View style={styles.row}>
+                              <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                                {branchTitle}
+                              </Text>
+                              <Badge
+                                tone={branchTone}
+                                label={formatBranchCoveragePct(branch.coveragePercent, locale)}
+                              />
+                            </View>
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {t('hr.ops.branchCoverage.branchMeta', {
+                                scheduled: String(branch.scheduledShifts),
+                                target: String(branch.targetHeadcountTotal),
+                                gaps: String(branch.understaffedCount),
+                                critical: String(branch.criticalUnderstaffedCount),
+                                ot: String(branch.otCapAlertCount),
+                              })}
+                            </Text>
+                            <Text style={[styles.meta, { color: palette.muted }]}>
+                              {t('hr.ops.branchCoverage.branchFloater', {
+                                borrowed: formatBranchDecimalHours(
+                                  branch.floaterHoursBorrowed,
+                                  locale,
+                                ),
+                                lent: formatBranchDecimalHours(branch.floaterHoursLent, locale),
+                                otHours: formatBranchDecimalHours(branch.overtimeHours, locale),
+                              })}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+
+                  {canRevealBranchCost && branchSummaryData && branchSummaryData.branches.length > 0 ? (
+                    <View
+                      style={[
+                        styles.card,
+                        {
+                          borderColor: palette.primary,
+                          backgroundColor: palette.background,
+                          gap: 8,
+                        },
+                      ]}
+                    >
+                      <View style={styles.row}>
+                        <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                          {t('hr.ops.branchCoverage.cost.title')}
+                        </Text>
+                        <Badge
+                          tone="info"
+                          label={t('hr.ops.branchCoverage.cost.ownerOnlyBadge')}
+                        />
+                      </View>
+
+                      {!isBranchCostUnlocked ? (
+                        <View style={{ gap: 8 }}>
+                          <Body tone="muted">
+                            {t('hr.ops.branchCoverage.cost.lockedNotice')}
+                          </Body>
+                          {branchCostGateState.lastError ? (
+                            <Banner tone="warn">
+                              <Body tone="warning">
+                                {branchCostGateState.lastError === 'no-device-lock'
+                                  ? t('hr.ops.branchCoverage.cost.error.noDeviceLock')
+                                  : branchCostGateState.lastError === 'biometric-cancelled'
+                                    ? t('hr.ops.branchCoverage.cost.error.cancelled')
+                                    : t('hr.ops.branchCoverage.cost.error.failed')}
+                              </Body>
+                            </Banner>
+                          ) : null}
+                          <PrimaryButton
+                            label={
+                              branchCostGateState.status === 'unlocking'
+                                ? t('hr.ops.branchCoverage.cost.unlocking')
+                                : t('hr.ops.branchCoverage.cost.unlockButton')
+                            }
+                            busy={branchCostGateState.status === 'unlocking'}
+                            disabled={isReadOnly || branchCostGateState.status === 'unlocking'}
+                            onPress={handleUnlockBranchCost}
+                          />
+                        </View>
+                      ) : (
+                        <View style={{ gap: 8 }}>
+                          <View style={styles.actionsRow}>
+                            <SecondaryButton
+                              label={t('hr.ops.branchCoverage.cost.hideButton')}
+                              onPress={handleHideBranchCost}
+                            />
+                          </View>
+
+                          {opsBranchCostQuery.isPending ? (
+                            <View style={{ paddingVertical: 8, alignItems: 'center', gap: 6 }}>
+                              <ActivityIndicator
+                                accessibilityLabel={t('hr.ops.branchCoverage.cost.loading')}
+                              />
+                              <Body tone="muted">
+                                {t('hr.ops.branchCoverage.cost.loading')}
+                              </Body>
+                            </View>
+                          ) : branchCostErrorReason ? (
+                            <Banner tone={branchCostErrorReason === 'kernel-step-up' ? 'warn' : 'danger'}>
+                              <Body
+                                tone={branchCostErrorReason === 'kernel-step-up' ? 'warning' : 'danger'}
+                              >
+                                {t(opsPulseFailureMessageKey(branchCostErrorReason))}
+                              </Body>
+                            </Banner>
+                          ) : !branchCostData ? (
+                            <Body tone="muted">
+                              {t('hr.ops.branchCoverage.cost.unavailable')}
+                            </Body>
+                          ) : (
+                            <View style={{ gap: 6 }}>
+                              <Text style={[styles.meta, { color: palette.muted }]}>
+                                {t('hr.ops.branchCoverage.cost.totalLabel')}
+                              </Text>
+                              <Text style={[styles.amount, { color: palette.text }]}>
+                                {formatBranchLaborVnd(
+                                  branchCostData.totals.estimatedTotalLaborCostVnd,
+                                  locale,
+                                )}
+                              </Text>
+                              <Text style={[styles.meta, { color: palette.muted }]}>
+                                {t('hr.ops.branchCoverage.cost.breakdown', {
+                                  normal: formatBranchLaborVnd(
+                                    branchCostData.totals.estimatedNormalCostVnd,
+                                    locale,
+                                  ),
+                                  ot: formatBranchLaborVnd(
+                                    branchCostData.totals.estimatedOvertimeCostVnd,
+                                    locale,
+                                  ),
+                                })}
+                              </Text>
+
+                              {branchCostData.totals.employeesMissingWageRateCount > 0 ? (
+                                <Banner tone="warn">
+                                  <Body tone="warning">
+                                    {t('hr.ops.branchCoverage.cost.missingRateWarning', {
+                                      missing: String(
+                                        branchCostData.totals.employeesMissingWageRateCount,
+                                      ),
+                                      priced: String(
+                                        branchCostData.totals.employeesWithWageRateCount,
+                                      ),
+                                    })}
+                                  </Body>
+                                </Banner>
+                              ) : null}
+
+                              {branchCostData.branches.map((branchCost) => (
+                                <Text
+                                  key={`cost:${branchCost.workLocationId}`}
+                                  style={[styles.meta, { color: palette.text }]}
+                                >
+                                  {`• ${t('hr.ops.branchCoverage.cost.branchLine', {
+                                    branch:
+                                      formatShiftBranchBadge(branchCost) ??
+                                      branchCost.workLocationName,
+                                    total: formatBranchLaborVnd(
+                                      branchCost.laborCost.estimatedTotalLaborCostVnd,
+                                      locale,
+                                    ),
+                                    normal: formatBranchLaborVnd(
+                                      branchCost.laborCost.estimatedNormalCostVnd,
+                                      locale,
+                                    ),
+                                    ot: formatBranchLaborVnd(
+                                      branchCost.laborCost.estimatedOvertimeCostVnd,
+                                      locale,
+                                    ),
+                                  })}`}
+                                </Text>
+                              ))}
+
+                              <Text style={[styles.meta, { color: palette.muted }]}>
+                                {t('hr.ops.branchCoverage.cost.commentaryNote')}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                      )}
+                    </View>
+                  ) : null}
+                </>
+              );
+            })()}
+          </View>
+        ) : null}
+
         <View style={[styles.divider, { backgroundColor: palette.border }]} />
 
         <View style={styles.row}>

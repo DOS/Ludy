@@ -362,11 +362,13 @@ export function recentMeetingsToCheck(
 export type RecentServerAnswer =
   | { state: 'found'; status: MeetingServerStatus; hasAudio: boolean; hasVideo: boolean; lengthSeconds: number | null }
   | { state: 'not_found' }
+  | { state: 'unauthorized' }
   | { state: 'unknown' };
 
 /**
- * Applies what the server said about one entry (#8861): a meeting that is found takes its current status and length, a 404 (deleted, or past its text retention) removes the entry and with it the title
- * (a finished entry included), and an answer that is neither (the network, the server, a bad reply: `unknown`) changes nothing, so an offline popup never empties the list. True when the stored list changed.
+ * Applies what the server said about one entry (#8861, #9971): a meeting that is found takes its current status and length, a 404 (deleted, or past its text retention) removes the entry and with it
+ * the title (a finished entry included), and an answer that is neither (`unauthorized` on 401, or `unknown` on 403/network/server/bad reply) changes nothing, so transient auth or network failures
+ * never empty the list. True when the stored list changed.
  */
 export async function applyRecentMeetingServerStatus(
   area: StorageArea,

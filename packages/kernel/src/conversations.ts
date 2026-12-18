@@ -46,6 +46,7 @@ import {
   REVIEW_ASK_ACTIVITY_KIND,
   REVIEW_ASK_COOLDOWN_DAYS,
   containsGoogleReviewLink,
+  hasAutoReplyHeaders,
   hasGoogleReviewLinkMarker,
   extractLeadContact,
   formatLeadBody,
@@ -3218,7 +3219,8 @@ async function ingestEvent(
     (event.kind === 'email' || event.kind === 'direct')
   ) {
     const verifiedInbound = event.kind === 'email' ? event.verified === true : !unverifiedSender && event.verified !== false;
-    if (bundleScrubQueue && !event.hidden && !event.fromBot && verifiedInbound) {
+    const isAutoReply = event.isAutoReply === true || hasAutoReplyHeaders(event.autoReplyHeaders);
+    if (bundleScrubQueue && !event.hidden && !event.fromBot && !isAutoReply && verifiedInbound) {
       bundleScrubQueue.supersededMessageIds.push(stored.id);
       const prevCutoff = bundleScrubQueue.supersededCutoffByConv.get(conversation.id);
       if (observedTs === null) {
@@ -3235,7 +3237,7 @@ async function ingestEvent(
       provider,
       partyId: resolvedPartyId,
       occurredAt: activityAt.toISOString(),
-      isAutoReply: false,
+      isAutoReply,
       fromBot: event.fromBot === true,
       senderVerified: event.kind === 'email' ? event.verified === true : !unverifiedSender && resolvedPartyId !== null,
       isHistorySync: observedTs !== null,

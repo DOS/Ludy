@@ -10,6 +10,7 @@ class FakeVideo implements VideoElementLike {
   paused = true;
   ended = false;
   plays = 0;
+  removedListeners = 0;
   private loaded: Array<() => void> = [];
   play() {
     this.plays += 1;
@@ -17,6 +18,13 @@ class FakeVideo implements VideoElementLike {
   }
   addEventListener(_type: 'loadedmetadata', listener: () => void) {
     this.loaded.push(listener);
+  }
+  removeEventListener(_type: 'loadedmetadata', listener: () => void) {
+    const idx = this.loaded.indexOf(listener);
+    if (idx >= 0) {
+      this.loaded.splice(idx, 1);
+      this.removedListeners += 1;
+    }
   }
   // The browser loading the new source.
   load() {
@@ -155,5 +163,155 @@ describe('createVideoTicketPlayer', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(failures).toHaveLength(1);
     refused.stop();
+  });
+
+  it('schedules zero timers if stop() is called while start() is awaiting fetchTicket()', async () => {
+    const video = new FakeVideo();
+    let resolveTicket: ((ticket: { ticket: string; expiresInSeconds: number }) => void) | null = null;
+    const fetchTicket = vi.fn(
+      () =>
+        new Promise<{ ticket: string; expiresInSeconds: number }>((resolve) => {
+          resolveTicket = resolve;
+        }),
+    );
+    const setTimer = vi.fn((fn: () => void, ms: number) => setTimeout(fn, ms));
+    const clearTimer = vi.fn((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+    const player = createVideoTicketPlayer({
+      fetchTicket,
+      urlFor: (t) => `/s?ticket=${t}`,
+      element: () => video,
+      onFailure: () => undefined,
+      setTimer,
+      clearTimer,
+    });
+
+    const pending = player.start();
+    player.stop();
+    resolveTicket!({ ticket: 'late-start', expiresInSeconds: 600 });
+    expect(await pending).toBe('');
+    expect(setTimer).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_000_000);
+    expect(fetchTicket).toHaveBeenCalledTimes(1);
+
+    // Starting after stop() is a no-op and does not fetch again.
+    expect(await player.start()).toBe('');
+    expect(fetchTicket).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers loadedmetadata before mutating el.src so synchronous cached loads still restore position and playback', async () => {
+    const events: string[] = [];
+    let currentSrc = '';
+    let listener: (() => void) | null = null;
+    let plays = 0;
+    const syncVideo: VideoElementLike = {
+      get src() {
+        return currentSrc;
+      },
+      set src(value: string) {
+        events.push('set-src');
+        currentSrc = value;
+        syncVideo.currentTime = 0;
+        syncVideo.paused = true;
+        // Simulate an already-cached source firing loadedmetadata synchronously on src assignment.
+        const fn = listener;
+        listener = null;
+        fn?.();
+      },
+      currentTime: 0,
+      paused: true,
+      ended: false,
+      play() {
+        plays += 1;
+        syncVideo.paused = false;
+      },
+      addEventListener(_type, fn) {
+        events.push('add-listener');
+        listener = fn;
+      },
+      removeEventListener(_type, fn) {
+        if (listener === fn) listener = null;
+      },
+    };
+
+    let n = 0;
+    const player = createVideoTicketPlayer({
+      fetchTicket: async () => ({ ticket: `t${++n}`, expiresInSeconds: 600 }),
+      urlFor: (t) => `/s?ticket=${t}`,
+      element: () => syncVideo,
+      onFailure: () => undefined,
+    });
+
+    await player.start();
+    syncVideo.currentTime = 91.25;
+    syncVideo.paused = false;
+    player.mediaError();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(events).toEqual(['add-listener', 'set-src']);
+    expect(syncVideo.src).toBe('/s?ticket=t2');
+    expect(syncVideo.currentTime).toBe(91.25);
+    expect(plays).toBe(1);
+    player.stop();
+  });
+
+  it('removes and ignores superseded loadedmetadata listeners on stop() or a newer refresh', async () => {
+    const captured: Array<() => void> = [];
+    const video = new FakeVideo();
+    const origAdd = video.addEventListener.bind(video);
+    video.addEventListener = (type, fn) => {
+      captured.push(fn);
+      origAdd(type, fn);
+    };
+
+    let n = 0;
+    const player = createVideoTicketPlayer({
+      fetchTicket: async () => ({ ticket: `t${++n}`, expiresInSeconds: 600 }),
+      urlFor: (t) => `/s?ticket=${t}`,
+      element: () => video,
+      onFailure: () => undefined,
+    });
+
+    video.src = await player.start();
+    video.currentTime = 42;
+    video.paused = false;
+    player.mediaError();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(video.src).toBe('/s?ticket=t2');
+    expect(captured).toHaveLength(1);
+
+    // A newer refresh supersedes listener #1 before loadedmetadata fires.
+    video.currentTime = 88;
+    video.paused = true;
+    player.mediaError();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(video.src).toBe('/s?ticket=t3');
+    expect(video.removedListeners).toBe(1);
+    expect(captured).toHaveLength(2);
+
+    // Even if listener #1 is invoked directly (e.g. an element without removeEventListener), swapSeq ignores it.
+    video.currentTime = 0;
+    captured[0]!();
+    expect(video.currentTime).toBe(0);
+    expect(video.plays).toBe(0);
+
+    // Listener #2 still applies refresh #2's snapshot.
+    video.load();
+    expect(video.currentTime).toBe(88);
+    expect(video.plays).toBe(0);
+
+    // Stopping after a third refresh removes listener #3 and ignores direct invocation.
+    video.currentTime = 120;
+    video.paused = false;
+    player.mediaError();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(captured).toHaveLength(3);
+    player.stop();
+    expect(video.removedListeners).toBe(2);
+
+    video.currentTime = 0;
+    captured[2]!();
+    expect(video.currentTime).toBe(0);
+    expect(video.plays).toBe(0);
   });
 });
