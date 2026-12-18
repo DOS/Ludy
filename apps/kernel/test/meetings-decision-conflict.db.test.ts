@@ -57,8 +57,8 @@ suite('the decision conflict warning (#6097)', () => {
   });
 
   const SERIES = randomUUID();
-  async function meeting(opts: { title: string; recorder?: string; visibility?: 'attendees' | 'org'; readers?: string[]; startedAt: string; series?: string | null; retention?: string }): Promise<string> {
-    const id = randomUUID();
+  async function meeting(opts: { id?: string; title: string; recorder?: string; visibility?: 'attendees' | 'org'; readers?: string[]; startedAt: string; series?: string | null; retention?: string }): Promise<string> {
+    const id = opts.id ?? randomUUID();
     const rec = users[opts.recorder ?? 'recorder'] as string;
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, series_id)
@@ -333,6 +333,99 @@ suite('the decision conflict warning (#6097)', () => {
       sql: (text, params) => sqlAdmin(text, params),
       modelCalls: () => modelCalls,
     });
+  });
+
+  it('excludes later meetings in the same series and uses id as chronological tie-breaker (#10041)', async () => {
+    const series = randomUUID();
+    const older = await meeting({ title: 'Họp trước', startedAt: '2026-11-10T03:00:00Z', series });
+    await result(older, 'published', ['Quyết định từ buổi cũ hơn.']);
+    const tieBefore = await meeting({
+      id: '00000000-0000-4000-8000-000000000001',
+      title: 'Họp cùng giờ trước',
+      startedAt: '2026-11-20T03:00:00Z',
+      series,
+    });
+    await result(tieBefore, 'published', ['Quyết định cùng giờ nhưng id nhỏ hơn.']);
+    const target = await meeting({
+      id: '00000000-0000-4000-8000-000000000002',
+      title: 'Họp đang sửa nháp',
+      startedAt: '2026-11-20T03:00:00Z',
+      series,
+    });
+    await result(target, 'draft', ['Quyết định bản nháp đang kiểm tra.']);
+    await result(target, 'published', ['KHONG-DOC-CHINH-NO']);
+    const tieAfter = await meeting({
+      id: '00000000-0000-4000-8000-000000000003',
+      title: 'Họp cùng giờ sau',
+      startedAt: '2026-11-20T03:00:00Z',
+      series,
+    });
+    await result(tieAfter, 'published', ['KHONG-DOC-CUNG-GIO-SAU']);
+    const later = await meeting({ title: 'Họp tương lai', startedAt: '2026-12-01T03:00:00Z', series });
+    await result(later, 'published', ['KHONG-DOC-HOP-SAU']);
+
+    const got = await facts('recorder', target);
+    expect(got.draft).toEqual(['Quyết định bản nháp đang kiểm tra.']);
+    expect(got.earlier).toEqual([
+      { meetingId: tieBefore, heldOn: '2026-11-20', text: 'Quyết định cùng giờ nhưng id nhỏ hơn.' },
+      { meetingId: older, heldOn: '2026-11-10', text: 'Quyết định từ buổi cũ hơn.' },
+    ]);
+    expect(JSON.stringify(got)).not.toContain('KHONG-DOC');
+  });
+
+  it('does not starve older published decisions behind 8+ newer draft-only, empty-decision, blank-decision, or unreadable meetings (#10041)', async () => {
+    const series = randomUUID();
+    const oldest = await meeting({ title: 'Họp cũ có quyết định', startedAt: '2026-11-01T03:00:00Z', series });
+    await result(oldest, 'published', ['Quyết định cũ vẫn phải tìm thấy.']);
+
+    for (let day = 2; day <= 5; day += 1) {
+      const m = await meeting({ title: `Họp chỉ có nháp ${day}`, startedAt: `2026-11-0${day}T03:00:00Z`, series });
+      await result(m, 'draft', [`KHONG-DOC-NHAP-${day}`]);
+    }
+    for (let day = 6; day <= 8; day += 1) {
+      const m = await meeting({ title: `Họp không quyết định ${day}`, startedAt: `2026-11-0${day}T03:00:00Z`, series });
+      await result(m, 'published', []);
+    }
+    for (let day = 9; day <= 11; day += 1) {
+      const dayStr = String(day).padStart(2, '0');
+      const m = await meeting({ title: `Họp quyết định trắng ${day}`, startedAt: `2026-11-${dayStr}T03:00:00Z`, series });
+      await result(m, 'published', ['   ', '\t\n']);
+    }
+    const hidden = await meeting({
+      title: 'Họp riêng không đọc được',
+      recorder: 'attendee',
+      visibility: 'attendees',
+      startedAt: '2026-11-12T03:00:00Z',
+      series,
+    });
+    await result(hidden, 'published', ['KHONG-DOC-KHONG-QUYEN']);
+
+    const target = await meeting({ title: 'Họp mới cần kiểm tra', startedAt: '2026-11-20T03:00:00Z', series });
+    await result(target, 'draft', ['Quyết định mới.']);
+
+    const got = await facts('recorder', target);
+    expect(got.earlier).toEqual([{ meetingId: oldest, heldOn: '2026-11-01', text: 'Quyết định cũ vẫn phải tìm thấy.' }]);
+    expect(JSON.stringify(got)).not.toContain('KHONG-DOC');
+  });
+
+  it('truncates 500+ character emoji and control/bidi decisions by UTF-16 code units without throwing ZodError (#10041)', async () => {
+    const series = randomUUID();
+    const earlierMeeting = await meeting({ title: 'Họp cũ nhiều emoji', startedAt: '2026-11-10T03:00:00Z', series });
+    await result(earlierMeeting, 'published', ['🚀'.repeat(300), '  \u200B\u202E  ', `${'x'.repeat(498)} 😀`]);
+    const target = await meeting({ title: 'Họp mới nhiều emoji', startedAt: '2026-11-20T03:00:00Z', series });
+    await result(target, 'draft', [`${'a'.repeat(499)}😀`, `${'b'.repeat(498)}😀z`, 'Giá\u202Esỉ\n\t100 cái']);
+
+    const got = await facts('recorder', target);
+    expect(got.draft).toEqual(['a'.repeat(499), `${'b'.repeat(498)}😀`, 'Giá sỉ 100 cái']);
+    expect(got.earlier).toEqual([
+      { meetingId: earlierMeeting, heldOn: '2026-11-10', text: '🚀'.repeat(250) },
+      { meetingId: earlierMeeting, heldOn: '2026-11-10', text: 'x'.repeat(498) },
+    ]);
+    for (const text of [...got.draft, ...got.earlier.map((e) => e.text)]) {
+      expect(text.length).toBeLessThanOrEqual(500);
+      expect(text.isWellFormed()).toBe(true);
+      expect(text).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+    }
   });
 
 });
