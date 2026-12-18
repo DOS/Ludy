@@ -24,7 +24,7 @@ export function MeetingsOrgSettingsTab({
   query: UseQueryResult<any, any>;
   isReadOnly: boolean;
   feedback?: { tone: 'info' | 'danger'; text: string } | null;
-  onSaveSettings: (input: { audioRetentionDays: number; videoRetentionDays: number; textRetentionDays: number }) => Promise<void>;
+  onSaveSettings: (settings: { audioRetentionDays: number; videoRetentionDays: number; textRetentionDays: number }) => Promise<boolean>;
   onSaveConsent: (policy: MeetingConsentPolicyValue) => Promise<boolean>;
   onSaveEsign: (enabled: boolean) => Promise<boolean>;
 }) {
@@ -68,9 +68,9 @@ export function MeetingsOrgSettingsTab({
     try {
       const ok = await onSaveSettings({ audioRetentionDays: audio, videoRetentionDays: video, textRetentionDays: text });
       if (ok) {
-        setAudio(null);
-        setVideo(null);
-        setText(null);
+        setAudio(audio);
+        setVideo(video);
+        setText(text);
       }
     } finally {
       setSavingSettings(false);
