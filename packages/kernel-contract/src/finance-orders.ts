@@ -57,6 +57,8 @@ export type OrderLineInvoiceStates = z.infer<typeof zOrderLineInvoiceStates>;
 // - issuedTotal: the total, in the book currency, of the sale documents in the books whose lines carry this order (an issued invoice not yet recorded in the books is not counted).
 // - openAmount: what is still owed on those documents; state: `not_invoiced` (no such document), `paid` (nothing owed), `overdue` (some amount past due), `partly_paid`, `unpaid`.
 // - dueDate: the earliest due date of what is still owed, else null.
+// - estimated / undatedAmount (#9257): omitted when the customer's 131 balance is fully covered by sales invoices; when the customer also carries an undated 131 balance (`receivable.other > 0`,
+//   such as an unallocated opening balance or manual journal), `estimated` is `true` and `undatedAmount` is that undated balance in the book currency.
 export const SALES_ORDER_SETTLEMENT_ORDERS_MAX = 100;
 export const SALES_ORDER_INVOICED = ['none', 'draft', 'issued', 'partly'] as const;
 export const SALES_ORDER_SETTLEMENT_STATES = ['not_invoiced', 'unpaid', 'partly_paid', 'paid', 'overdue'] as const;
@@ -70,6 +72,8 @@ export const zSalesOrderSettlementItem = z.strictObject({
   openAmount: zSettlementMoney,
   state: z.enum(SALES_ORDER_SETTLEMENT_STATES),
   dueDate: zLocalDate.nullable(),
+  estimated: z.boolean().optional(),
+  undatedAmount: zSettlementMoney.nullable().optional(),
 });
 export type SalesOrderSettlementItem = z.infer<typeof zSalesOrderSettlementItem>;
 export const zSalesOrderSettlement = z.strictObject({ items: z.array(zSalesOrderSettlementItem) });

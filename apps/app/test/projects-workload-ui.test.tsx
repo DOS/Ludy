@@ -218,13 +218,17 @@ function makeSummary(): ProjectWorkloadSummary {
             loggedMinutes: 120,
             storyPoints: 8,
             effectiveWeeklyMinutes: 2400,
+            utilizationPct: 113,
+            heatBand: 'overloaded',
             holidayDays: 0,
             leaveDays: 0,
             leaveDates: [],
             holidayDates: [],
             hasLeaveConflict: false,
+            hasHolidayConflict: false,
             overloaded: true,
             overloadReasons: ['minutes'],
+            projectBreakdown: [{ projectId: projA, projectName: 'Triển khai Pilot', openTasks: 1, estimatedMinutes: 2700 }],
             tasks: [
               {
                 id: taskOverload,
@@ -263,13 +267,17 @@ function makeSummary(): ProjectWorkloadSummary {
             loggedMinutes: 0,
             storyPoints: 0,
             effectiveWeeklyMinutes: 2400,
+            utilizationPct: 0,
+            heatBand: 'idle',
             holidayDays: 0,
             leaveDays: 0,
             leaveDates: [],
             holidayDates: [],
             hasLeaveConflict: false,
+            hasHolidayConflict: false,
             overloaded: false,
             overloadReasons: [],
+            projectBreakdown: [],
             tasks: [],
           },
         ],
@@ -299,13 +307,17 @@ function makeSummary(): ProjectWorkloadSummary {
             loggedMinutes: 0,
             storyPoints: 0,
             effectiveWeeklyMinutes: 1800,
+            utilizationPct: 0,
+            heatBand: 'idle',
             holidayDays: 0,
             leaveDays: 0,
             leaveDates: [],
             holidayDates: [],
             hasLeaveConflict: false,
+            hasHolidayConflict: false,
             overloaded: false,
             overloadReasons: [],
+            projectBreakdown: [],
             tasks: [],
           },
           {
@@ -321,13 +333,17 @@ function makeSummary(): ProjectWorkloadSummary {
             loggedMinutes: 0,
             storyPoints: 0,
             effectiveWeeklyMinutes: 1800,
+            utilizationPct: 0,
+            heatBand: 'idle',
             holidayDays: 0,
             leaveDays: 0,
             leaveDates: [],
             holidayDates: [],
             hasLeaveConflict: false,
+            hasHolidayConflict: false,
             overloaded: false,
             overloadReasons: [],
+            projectBreakdown: [],
             tasks: [],
           },
         ],
@@ -449,6 +465,8 @@ function makeSummary(): ProjectWorkloadSummary {
       estimatedMinutesInWindow: 2700,
       loggedMinutesInWindow: 120,
       hiddenByEntityCount: 0,
+      leaveConflictTasks: 0,
+      holidayConflictTasks: 0,
     },
     truncated: false,
   };
@@ -463,6 +481,7 @@ describe('projects workload UI & helpers (#5461)', () => {
     expect(workloadUsagePct(3000, 2400)).toBe(100);
     expect(shiftWorkloadAnchor('2026-11-30', '1w', 1)).toBe('2026-12-07');
     expect(shiftWorkloadAnchor('2026-11-30', '2w', -1)).toBe('2026-11-16');
+    expect(shiftWorkloadAnchor('2026-11-30', '6w', 1)).toBe('2027-01-11');
     expect(formatShortDayMonth('2026-12-04')).toBe('04/12');
 
     expect(parseWeeklyHoursToMinutes('40')).toBe(2400);

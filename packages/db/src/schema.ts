@@ -3119,6 +3119,10 @@ export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retain
 export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
 export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
 export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const PROJECT_RETAINER_CADENCES = ['monthly', 'quarterly'] as const;
+export type ProjectRetainerCadence = (typeof PROJECT_RETAINER_CADENCES)[number];
+export const PROJECT_RETAINER_ROLLOVER_MODES = ['none', 'carry_unused'] as const;
+export type ProjectRetainerRolloverMode = (typeof PROJECT_RETAINER_ROLLOVER_MODES)[number];
 export const PROJECT_COST_ALERT_TIERS = ['none', 'warning_80', 'over_100'] as const;
 export type ProjectCostAlertTier = (typeof PROJECT_COST_ALERT_TIERS)[number];
 export const PROJECT_EXPENSE_CATEGORIES = ['contractor', 'software', 'travel', 'ads', 'equipment', 'other'] as const;
@@ -3148,6 +3152,9 @@ export type ProjectsProjectTable = Refine<
     budget_currency: Generated<ProjectBudgetCurrency>;
     health_status: ProjectHealthStatus | null;
     cost_alert_tier: Generated<ProjectCostAlertTier>;
+    retainer_cadence: ProjectRetainerCadence | null;
+    retainer_fee_currency: Generated<ProjectBudgetCurrency>;
+    retainer_rollover_mode: Generated<ProjectRetainerRolloverMode>;
   }
 >;
 

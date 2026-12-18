@@ -1063,6 +1063,7 @@ export function MeetingDetailPage() {
               <RedactionNudge
                 count={!hasTranscriptDraft && !hasResultsDraft ? (redactCandidatesQuery.data?.candidates.length ?? 0) : 0}
                 truncated={redactCandidatesQuery.data?.truncated ?? false}
+                candidates={!hasTranscriptDraft && !hasResultsDraft ? redactCandidatesQuery.data?.candidates : undefined}
                 onOpen={() => {
                   setNudgeOrigin('detail');
                   setRedactionOpen(true);

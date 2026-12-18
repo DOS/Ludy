@@ -321,6 +321,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.set_status',
       'projects.project.update',
       'projects.recurring.advance',
+      'projects.retainer.update_config',
       'projects.roadmap.announcement.create',
       'projects.roadmap.announcement.delete',
       'projects.roadmap.announcement.publish',
@@ -381,6 +382,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.weekly_status.send_mail',
       'projects.weekly_status.share_note',
       'projects.workload.rebalance',
+      'projects.workload.rebalance_batch',
     ]);
     expect(projectsQueries.map((q) => q.name).sort()).toEqual([
       'projects.ai_meta',
@@ -459,6 +461,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.get',
       'projects.project.list',
       'projects.project.titles',
+      'projects.retainer.status',
       'projects.roadmap.ai_changelog_source',
       'projects.roadmap.ai_dedupe_source',
       'projects.roadmap.ai_signal_match_source',
@@ -542,6 +545,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.apply_inbound_event' ||
         command.name === 'projects.github.create_issue' ||
         command.name === 'projects.workload.rebalance' ||
+        command.name === 'projects.workload.rebalance_batch' ||
         command.name.startsWith('projects.tasks_from_note.') ||
         command.name.startsWith('projects.tasks_from_source.') ||
         command.name.startsWith('projects.kickoff_from_note.') ||

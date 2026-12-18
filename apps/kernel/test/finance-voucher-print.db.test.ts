@@ -133,6 +133,180 @@ suite('finance.voucher.print_payload', () => {
     expect(res.watermarkKind).toBe('reversed');
   });
 
+  it('prints latest active revision (source_revision = 2) of a reversed and re-posted cash voucher without reversed watermark', async () => {
+    const { orgId, owner } = await setupOrg();
+
+    const { proposalId } = await request('finance.voucher.record', {
+      type: 'cash_payment',
+      date: '2023-01-01',
+      cashAccount: '1111',
+      description: 're-posted cash voucher test',
+      lines: [{ account: '6422', amount: '1000' }],
+    }, orgId, owner);
+    await approve(proposalId, orgId, owner);
+    const { rows: rev1Rows } = await admin(async (c) =>
+      c.query<{ id: string; entry_id: string; legal_entity_id: string }>(
+        `SELECT v.id, e.id AS entry_id, v.legal_entity_id
+           FROM ludy_finance.cash_voucher v
+           JOIN ludy_finance.journal_entry e
+             ON e.org_id = v.org_id AND e.source_id = v.id
+            AND e.source_type = 'finance.cash_voucher' AND e.reverses_entry_id IS NULL
+          WHERE v.org_id = $1 AND v.proposal_id = $2`,
+        [orgId, proposalId],
+      ),
+    );
+    const { id: voucherId, entry_id: rev1EntryId, legal_entity_id: legalEntityId } = rev1Rows[0]!;
+
+    const { proposalId: revProposalId } = await request('finance.journal.reverse', {
+      entryId: rev1EntryId,
+      entryDate: '2023-01-02',
+      reason: 'reverse before repost',
+    }, orgId, owner);
+    await approve(revProposalId, orgId, owner);
+
+    const rev2EntryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, source_revision, entry_date, description)
+           VALUES ($1, $2, $3, 'finance.cash_voucher', $4, 2, '2023-01-03', 'Re-posted revision 2')`,
+          [orgId, rev2EntryId, legalEntityId, voucherId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1, $2, 1, '6421', 1000, 0, 'Re-posted revision 2', $3)`,
+          [orgId, rev2EntryId, legalEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1, $2, 2, '1111', 0, 1000, 'Re-posted revision 2', $3)`,
+          [orgId, rev2EntryId, legalEntityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const res = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: voucherId }, { actor: asUser(owner), orgId });
+    expect(res.template).toBe('02-TT');
+    expect(res.draftWatermark).toBe(false);
+    expect(res.watermarkKind).toBeUndefined();
+    expect(res.lines).toEqual([
+      { debitAccount: '6421', creditAccount: '1111', amount: '1000', currency: 'VND', memo: 'Re-posted revision 2' },
+    ]);
+  });
+
+  it('keeps purchase_document at single revision (journal_entry_document_one_revision) and reflects active vs voided watermark', async () => {
+    const { orgId, owner } = await setupOrg();
+    const pd1 = randomUUID();
+    const je1Id = randomUUID();
+
+    let legalEntityId = '';
+    await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgId]);
+      legalEntityId = rows[0]!.id;
+      const partyId = randomUUID();
+      await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Single Revision Vendor')`, [orgId, partyId]);
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, total, subtotal, vat_amount, currency, invoice_date, invoice_number, party_id)
+           VALUES ($1, $2, $3, 'purchase', 2000, 2000, 0, 'VND', '2023-01-01', 'INV-REV1', $4)`,
+          [orgId, pd1, legalEntityId, partyId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, source_revision, entry_date, description)
+           VALUES ($1, $2, $3, 'finance.purchase_document', $4, 1, '2023-01-01', 'Purchase revision 1')`,
+          [orgId, je1Id, legalEntityId, pd1],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', 2000, 0, 'Purchase revision 1', $3)`,
+          [orgId, je1Id, legalEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1, $2, 2, '331', 0, 2000, 'Purchase revision 1', $3)`,
+          [orgId, je1Id, legalEntityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    // Active revision 1 prints cleanly without draft/reversed watermark.
+    const activeRes = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
+    expect(activeRes.template).toBe('01-VT');
+    expect(activeRes.draftWatermark).toBe(false);
+    expect(activeRes.watermarkKind).toBeUndefined();
+    expect(activeRes.lines).toEqual([
+      { debitAccount: '6422', creditAccount: '331', amount: '2000', currency: 'VND', memo: 'Purchase revision 1' },
+    ]);
+
+    // Reverse and void revision 1 (journal_entry_reversal_voids requires purchase_document_void in the same tx),
+    // then verify DB invariant #1928 refuses source_revision = 2 for purchase_document.
+    const revJeId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, reverses_entry_id, entry_date, description)
+           VALUES ($1, $2, $3, 'finance.reversal', $4, $4, '2023-01-02', 'Reversal of purchase revision 1')`,
+          [orgId, revJeId, legalEntityId, je1Id],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', 0, 2000, 'Purchase revision 1', $3)`,
+          [orgId, revJeId, legalEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1, $2, 2, '331', 2000, 0, 'Purchase revision 1', $3)`,
+          [orgId, revJeId, legalEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, created_at, voided_by, reversal_entry_id, reason, legal_entity_id)
+           VALUES ($1, $2, '2023-01-02', $3, $4, 'void before attempted repost', $5)`,
+          [orgId, pd1, owner, revJeId, legalEntityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const rev2Error = await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const rev2JeId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, source_type, source_id, source_revision, entry_date, description)
+           VALUES ($1, $2, $3, 'finance.purchase_document', $4, 2, '2023-01-03', 'Attempted revision 2')`,
+          [orgId, rev2JeId, legalEntityId, pd1],
+        );
+        await c.query('COMMIT');
+        return null;
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => {});
+        return err as { code?: string; constraint?: string };
+      }
+    });
+    expect(rev2Error).toMatchObject({ code: '23514', constraint: 'journal_entry_document_one_revision' });
+
+    const voidedRes = await _runtime.query<FinanceVoucherPrintPayloadResult>('finance.voucher.print_payload', { id: pd1 }, { actor: asUser(owner), orgId });
+    expect(voidedRes.draftWatermark).toBe(true);
+    expect(voidedRes.watermarkKind).toBe('voided');
+    expect(voidedRes.lines).toEqual([
+      { debitAccount: '6422', creditAccount: '331', amount: '2000', currency: 'VND', memo: 'Purchase revision 1' },
+    ]);
+  });
+
   it('prints a voided purchase document', async () => {
     const { orgId, owner } = await setupOrg();
     const pd1 = randomUUID();

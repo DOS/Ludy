@@ -4339,7 +4339,9 @@ export function createRpcHandler(
         reorder: os.notes.todos.reorder.handler(notesCommand('notes.todo.reorder')),
         reschedule: os.notes.todos.reschedule.handler(notesCommand('notes.todo.reschedule')),
         timeblock: os.notes.todos.timeblock.handler(notesCommand('notes.todo.timeblock')),
+        timeblockBatch: os.notes.todos.timeblockBatch.handler(notesCommand('notes.todo.timeblock_batch')),
         untimeblock: os.notes.todos.untimeblock.handler(notesCommand('notes.todo.untimeblock')),
+        weekCapacity: os.notes.todos.weekCapacity.handler(notesQuery('notes.todo.week_capacity')),
         delete: os.notes.todos.delete.handler(notesCommand('notes.todo.delete')),
         restore: os.notes.todos.restore.handler(notesCommand('notes.todo.restore')),
         linkAdd: os.notes.todos.linkAdd.handler(notesCommand('notes.todo.link_add')),
@@ -11271,6 +11273,7 @@ export function createRpcHandler(
       workloadSummary: os.projects.workloadSummary.handler(projectsQuery('projects.workload.summary')),
       upsertCapacity: os.projects.upsertCapacity.handler(projectsCommand('projects.capacity.upsert')),
       rebalanceTask: os.projects.rebalanceTask.handler(projectsCommand('projects.workload.rebalance')),
+      rebalanceBatch: os.projects.rebalanceBatch.handler(projectsCommand('projects.workload.rebalance_batch')),
       workloadRebalanceAssist: os.projects.workloadRebalanceAssist.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const source = await runtime.query<ProjectWorkloadRebalanceAssistSource>(
@@ -11713,6 +11716,10 @@ export function createRpcHandler(
       markTimeBilled: os.projects.markTimeBilled.handler(projectsCommand('projects.time.mark_billed')),
       unmarkTimeBilled: os.projects.unmarkTimeBilled.handler(projectsCommand('projects.time.unmark_billed')),
       retainerRollover: os.projects.retainerRollover.handler(projectsQuery('projects.budget.retainer_rollover')),
+      retainer: {
+        getStatus: os.projects.retainer.getStatus.handler(projectsQuery('projects.retainer.status')),
+        updateConfig: os.projects.retainer.updateConfig.handler(projectsCommand('projects.retainer.update_config')),
+      },
       expenses: {
         list: os.projects.expenses.list.handler(projectsQuery('projects.expense.list')),
         create: os.projects.expenses.create.handler(projectsCommand('projects.expense.create')),

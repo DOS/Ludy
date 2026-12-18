@@ -156,6 +156,8 @@ import {
   zProjectWorkloadExportCsvResult,
   zProjectWorkloadRebalanceAssistInput,
   zProjectWorkloadRebalanceAssistResult,
+  zProjectWorkloadRebalanceBatchInput,
+  zProjectWorkloadRebalanceBatchResult,
   zProjectWorkloadRebalanceFields,
   zProjectWorkloadRebalanceResult,
   zProjectWorkloadSummary,
@@ -216,6 +218,9 @@ import {
   PROJECT_EXPENSE_UPDATE_ISSUE,
   zProjectRetainerRolloverInput,
   zProjectRetainerRolloverResult,
+  zProjectRetainerStatusInput,
+  zProjectRetainerStatusResult,
+  zProjectRetainerUpdateConfigInput,
   zProjectBudgetHealthBriefInput,
   zProjectBudgetHealthBriefResult,
   zProjectTimeUpdateFields,
@@ -984,6 +989,9 @@ export const projectsContract = {
   rebalanceTask: oc
     .input(zProjectWorkloadRebalanceFields.extend({ idempotencyKey: zId }).refine(validWorkloadRebalanceInput, PROJECT_WORKLOAD_REBALANCE_ISSUE))
     .output(zProjectWorkloadRebalanceResult),
+  rebalanceBatch: oc
+    .input(zProjectWorkloadRebalanceBatchInput.extend({ idempotencyKey: zId }))
+    .output(zProjectWorkloadRebalanceBatchResult),
   workloadRebalanceAssist: oc.input(zProjectWorkloadRebalanceAssistInput).output(zProjectWorkloadRebalanceAssistResult),
   exportWorkloadCsv: oc.input(zProjectWorkloadExportCsvInput).output(zProjectWorkloadExportCsvResult),
   task: {
@@ -1346,6 +1354,12 @@ export const projectsContract = {
     .input(zProjectTimeUnmarkBilledInput.extend({ idempotencyKey: zId }))
     .output(zProjectTimeUnmarkBilledResult),
   retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
+  retainer: {
+    getStatus: oc.input(zProjectRetainerStatusInput).output(zProjectRetainerStatusResult),
+    updateConfig: oc
+      .input(zProjectRetainerUpdateConfigInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerStatusResult),
+  },
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
   expenses: {
     list: oc.input(zProjectExpenseListInput).output(zProjectExpenseListResult),

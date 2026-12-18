@@ -37,6 +37,7 @@ import {
   canManageProject,
   descriptionOf,
   formatMilestoneMoneyOutput,
+  formatRetainerHoursOutput,
   loadProject,
   loadProjectMilestoneBillingSummary,
   normalizeMilestoneBillableAmountInput,
@@ -77,6 +78,11 @@ export const MILESTONE_SELECT_COLUMNS = [
   'billed_at',
   'collected_amount',
   'collected_at',
+  'retainer_period_key',
+  'retainer_period_start_on',
+  'retainer_period_end_on',
+  'retainer_hours_cap_snapshot',
+  'retainer_carry_in_hours',
 ] as const;
 
 export interface MilestoneRow {
@@ -104,6 +110,11 @@ export interface MilestoneRow {
   billed_at: Date | string | null;
   collected_amount: string | null;
   collected_at: Date | string | null;
+  retainer_period_key: string | null;
+  retainer_period_start_on: string | null;
+  retainer_period_end_on: string | null;
+  retainer_hours_cap_snapshot: string | null;
+  retainer_carry_in_hours: string | null;
 }
 
 interface MilestoneCountRow {
@@ -129,6 +140,11 @@ export function toMilestoneView(row: MilestoneRow, counts?: MilestoneCountRow, i
     updatedAt: new Date(row.updated_at).toISOString(),
     taskCount: counts?.task_count ?? 0,
     doneTaskCount: counts?.done_task_count ?? 0,
+    retainerPeriodKey: row.retainer_period_key,
+    retainerPeriodStartOn: row.retainer_period_start_on,
+    retainerPeriodEndOn: row.retainer_period_end_on,
+    retainerHoursCapSnapshot: formatRetainerHoursOutput(row.retainer_hours_cap_snapshot),
+    retainerCarryInHours: formatRetainerHoursOutput(row.retainer_carry_in_hours),
   };
 
   if (!includeBilling) {

@@ -8185,6 +8185,11 @@ export interface ProjectsProjectMilestoneTable {
   billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   collected_amount: string | null;
   collected_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  retainer_period_key: string | null;
+  retainer_period_start_on: string | null;
+  retainer_period_end_on: string | null;
+  retainer_hours_cap_snapshot: string | null;
+  retainer_carry_in_hours: string | null;
 }
 
 /** ludy_projects.project_saved_view */
@@ -8232,6 +8237,16 @@ export interface ProjectsProjectTable {
   margin_negative_alerted: Generated<boolean>;
   hr_okr_objective_id: string | null;
   hr_okr_key_result_id: string | null;
+  retainer_cadence: string | null;
+  retainer_hours_cap: string | null;
+  retainer_fee_amount: string | null;
+  retainer_fee_currency: Generated<string>;
+  retainer_rollover_mode: Generated<string>;
+  retainer_rollover_cap_hours: string | null;
+  retainer_auto_rollover: Generated<boolean>;
+  retainer_next_cycle_on: string | null;
+  retainer_renewal_on: string | null;
+  retainer_template_ids: string[] | null;
 }
 
 /** ludy_projects.project_task_field_value */

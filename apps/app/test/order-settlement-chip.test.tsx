@@ -370,6 +370,10 @@ describe('order-settlement-chip pure helpers', () => {
     const withUndated = aggregateOrderSettlements([makeSettlement()], { undatedAmount: '500000' });
     expect(withUndated?.estimated).toBe(true);
     expect(withUndated?.undatedAmount).toBe('500000');
+
+    const fromItem = aggregateOrderSettlements([makeSettlement({ estimated: true, undatedAmount: '750000' })]);
+    expect(fromItem?.estimated).toBe(true);
+    expect(fromItem?.undatedAmount).toBe('750000');
   });
 
   it('detects SIGNAL_PARTIAL_VIEW_CODE and positive decimal amounts safely', () => {
@@ -429,6 +433,10 @@ describe('OrderSettlementChip SSR states & bilingual copy', () => {
     const enHtml = renderSsr(<OrderSettlementChip settlement={makeSettlement()} undatedAmount="1500000" />, 'en');
     expect(enHtml).toContain('data-testid="order-settlement-estimate"');
     expect(enHtml).toContain('Estimate');
+
+    const itemHtml = renderSsr(<OrderSettlementChip settlement={makeSettlement({ estimated: true, undatedAmount: '1500000' })} />, 'vi');
+    expect(itemHtml).toContain('data-testid="order-settlement-estimate"');
+    expect(itemHtml).toContain('Ước tính');
   });
 
   it('requires verified recipient and non-grant contact link before enabling CS settlement UI', () => {

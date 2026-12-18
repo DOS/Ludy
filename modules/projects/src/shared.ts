@@ -13,6 +13,8 @@ import {
   type ProjectMarginSummary,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneBillingSummary,
+  type ProjectRetainerCadence,
+  type ProjectRetainerRolloverMode,
   type ProjectSeat,
   type ProjectSeatHolder,
   type ProjectStatus,
@@ -69,6 +71,16 @@ export interface ProjectRow {
   health_status: ProjectHealthStatus | null;
   hr_okr_objective_id: string | null;
   hr_okr_key_result_id: string | null;
+  retainer_cadence: ProjectRetainerCadence | null;
+  retainer_hours_cap: string | null;
+  retainer_fee_amount: string | null;
+  retainer_fee_currency: ProjectBudgetCurrency;
+  retainer_rollover_mode: ProjectRetainerRolloverMode;
+  retainer_rollover_cap_hours: string | null;
+  retainer_auto_rollover: boolean;
+  retainer_next_cycle_on: string | null;
+  retainer_renewal_on: string | null;
+  retainer_template_ids: string[] | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -173,6 +185,61 @@ export function normalizeMilestoneNonNegativeAmountInput(value: string | null | 
 }
 
 export function formatMilestoneMoneyOutput(value: string | null): string | null {
+  if (value === null) return null;
+  return money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function normalizeRetainerHoursCapInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Hạn mức giờ gói định kỳ không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.lessThanOrEqualTo(0)) {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Hạn mức giờ gói định kỳ phải lớn hơn 0');
+  }
+  return parsed.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export function normalizeRetainerRolloverCapInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Trần giờ chuyển tiếp gói định kỳ không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.isNegative()) {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Trần giờ chuyển tiếp gói định kỳ không được âm');
+  }
+  return parsed.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export function normalizeRetainerFeeAmountInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Phí gói định kỳ không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.lessThanOrEqualTo(0)) {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Phí gói định kỳ phải lớn hơn 0');
+  }
+  return parsed.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function formatRetainerHoursOutput(value: string | null): string | null {
+  if (value === null) return null;
+  return money(value).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export function formatRetainerFeeOutput(value: string | null): string | null {
   if (value === null) return null;
   return money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
 }
@@ -916,6 +983,16 @@ export async function loadProject(
       'health_status',
       'hr_okr_objective_id',
       'hr_okr_key_result_id',
+      'retainer_cadence',
+      'retainer_hours_cap',
+      'retainer_fee_amount',
+      'retainer_fee_currency',
+      'retainer_rollover_mode',
+      'retainer_rollover_cap_hours',
+      'retainer_auto_rollover',
+      'retainer_next_cycle_on',
+      'retainer_renewal_on',
+      'retainer_template_ids',
       'created_by',
       'created_at',
       'updated_at',
@@ -935,6 +1012,9 @@ export async function loadProject(
     budget_currency: row.budget_currency as ProjectBudgetCurrency,
     cost_alert_tier: row.cost_alert_tier as ProjectCostAlertTier,
     health_status: row.health_status as ProjectHealthStatus | null,
+    retainer_cadence: row.retainer_cadence as ProjectRetainerCadence | null,
+    retainer_fee_currency: row.retainer_fee_currency as ProjectBudgetCurrency,
+    retainer_rollover_mode: row.retainer_rollover_mode as ProjectRetainerRolloverMode,
   };
 }
 

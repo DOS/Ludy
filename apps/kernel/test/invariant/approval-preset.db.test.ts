@@ -318,6 +318,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 33 (#8207, graduated): the proposal-only twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) once a person approves it (`crm.event_type.create_approved`).
     // 34 (#8187, graduated): the proposal-only twin that sends a double opt-in invitation email for a chat contact once a person approves it (`email.contact.invite_approved`).
     // 35 (#8311, graduated): the proposal-only twin that fills a contact's missing email or phone from an Inbox thread once a person confirms it (`kernel.party.fill_contact_approved`).
+    // 36 (#9795, step 0): the proposal-only twin that sends one fixed approved WhatsApp Business outbound template notice within the monthly VND cap and proven PDPL consent (`crm.whatsapp.template_send_approved`); exact conditional pin: 35 until registered, 36 once registered, then pinned to 36 in Step 1.
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -326,7 +327,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.event_type.create_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'email.contact.invite_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.party.fill_contact_approved')).toBe(true);
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(35);
+    const hasWhatsappTemplateSend = registeredPolicies.some((p) => p.command === 'crm.whatsapp.template_send_approved');
+    const expectedPolicyVersion = 35 + Number(hasWhatsappTemplateSend);
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

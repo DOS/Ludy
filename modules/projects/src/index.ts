@@ -60,6 +60,7 @@ import {
   projectExpenseQueries,
   projectExpenseUpdate,
 } from './expenses.ts';
+import { projectRetainerCommands, projectRetainerQueries } from './retainer.ts';
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
@@ -238,11 +239,15 @@ import {
 } from './time.ts';
 import {
   PROJECT_WORKLOAD_CSV_HEADERS,
+  PROJECT_WORKLOAD_NEAR_LIMIT_PCT,
   buildWorkloadCsv,
   buildWorkloadWeekBuckets,
+  classifyWorkloadHeatBand,
+  computeCellProjectBreakdown,
   computeMemberWeekAvailability,
   computeOverloadState,
   computeWeekWorkingCalendar,
+  computeWorkloadUtilizationPct,
   isoWeekInfo,
   isoWeekStart,
   listVietnamHolidaysInWindow,
@@ -251,6 +256,7 @@ import {
   projectWorkloadExportCsv,
   projectWorkloadRebalance,
   projectWorkloadRebalanceAssistSource,
+  projectWorkloadRebalanceBatch,
   projectWorkloadSummary,
   projectsWorkloadCommands,
   projectsWorkloadQueries,
@@ -261,11 +267,15 @@ import {
 
 export {
   PROJECT_WORKLOAD_CSV_HEADERS,
+  PROJECT_WORKLOAD_NEAR_LIMIT_PCT,
   buildWorkloadCsv,
   buildWorkloadWeekBuckets,
+  classifyWorkloadHeatBand,
+  computeCellProjectBreakdown,
   computeMemberWeekAvailability,
   computeOverloadState,
   computeWeekWorkingCalendar,
+  computeWorkloadUtilizationPct,
   isoWeekInfo,
   isoWeekStart,
   listVietnamHolidaysInWindow,
@@ -274,6 +284,7 @@ export {
   projectWorkloadExportCsv,
   projectWorkloadRebalance,
   projectWorkloadRebalanceAssistSource,
+  projectWorkloadRebalanceBatch,
   projectWorkloadSummary,
   type MemberWeekAvailability,
   type ProjectWorkloadRebalanceAssistSource,
@@ -797,6 +808,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectAutomationCommands,
   ...projectCalendarFeedCommands,
   ...projectExpenseCommands,
+  ...projectRetainerCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -856,4 +868,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectAutomationQueries,
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
+  ...projectRetainerQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

@@ -2219,6 +2219,7 @@ export function MeetingResults({
             <RedactionNudge
               count={redactCandidatesQuery.data?.candidates.length ?? 0}
               truncated={redactCandidatesQuery.data?.truncated ?? false}
+              candidates={redactCandidatesQuery.data?.candidates}
               onOpen={() => {
                 if (redaction) redaction.onOpen();
                 else setLocalRedactOpen(true);
