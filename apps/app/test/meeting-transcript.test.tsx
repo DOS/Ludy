@@ -806,7 +806,7 @@ function createDeferred<T>() {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
 }
 
 function setFieldValue(node: FakeDomNode, value: string): void {
@@ -1014,6 +1014,15 @@ describe('Cross-meeting isolation and background refetch preservation (#9993)', 
     await renderLine(segment('s2', 10, 'Brand new line', { speakerLabel: 'Hùng' }));
     expect(container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`)?.value).toBe('Brand new line');
     expect(container.querySelector(`input[aria-label="${en.meetings.transcript.speaker}"]`)?.value).toBe('Hùng');
+
+    // Symmetric check: editing speaker only while background poll updates text preserves speaker and syncs clean text.
+    await act(async () => {
+      const spk = container.querySelector(`input[aria-label="${en.meetings.transcript.speaker}"]`);
+      if (spk) setFieldValue(spk, 'Chú Hùng');
+    });
+    await renderLine(segment('s2', 10, 'Brand new line v2', { speakerLabel: 'Hùng' }));
+    expect(container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`)?.value).toBe('Brand new line v2');
+    expect(container.querySelector(`input[aria-label="${en.meetings.transcript.speaker}"]`)?.value).toBe('Chú Hùng');
 
     // While saving is in flight, Cancel is disabled and cannot close the editor.
     await act(async () => {
@@ -1282,6 +1291,10 @@ describe('Cross-meeting isolation and background refetch preservation (#9993)', 
     const saveBtn = container.querySelectorAll('button').find((b) => b.textContent === en.meetings.transcript.save);
     await act(async () => {
       saveBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    // Flush WordFixOffer's mount-time staleTime: 0 wordMatches refetch cleanly.
+    await act(async () => {
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="word-fix"]')).not.toBeNull();

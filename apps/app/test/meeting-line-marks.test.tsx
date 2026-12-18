@@ -78,7 +78,7 @@ function createDeferred<T>() {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
 }
 
 function LineMarksHarness({

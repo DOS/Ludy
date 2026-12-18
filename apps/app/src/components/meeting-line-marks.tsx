@@ -41,12 +41,6 @@ export function useLineMarks(meetingId: string) {
     };
   }, []);
 
-  useEffect(() => {
-    scopeEpochRef.current += 1;
-    last.current = null;
-    setErrorState(null);
-  }, [meetingId]);
-
   const add = useMutation({
     mutationFn: (vars: { targetMeetingId: string; epoch: number; startSeconds: number; endSeconds: number; anchorSecond: number }) =>
       orpc.meetings.highlight.add.call({
@@ -81,10 +75,22 @@ export function useLineMarks(meetingId: string) {
       setErrorState({ meetingId: vars.targetMeetingId, error: err });
     },
   });
+  const addResetRef = useRef(add.reset);
+  addResetRef.current = add.reset;
+  const removeResetRef = useRef(remove.reset);
+  removeResetRef.current = remove.reset;
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    last.current = null;
+    setErrorState(null);
+    addResetRef.current();
+    removeResetRef.current();
+  }, [meetingId]);
+
   const highlights = list.data?.highlights ?? [];
   const busy =
-    (add.isPending && add.variables?.targetMeetingId === meetingId && add.variables?.epoch === scopeEpochRef.current) ||
-    (remove.isPending && remove.variables?.targetMeetingId === meetingId && remove.variables?.epoch === scopeEpochRef.current);
+    (add.isPending && add.variables?.targetMeetingId === meetingId) ||
+    (remove.isPending && remove.variables?.targetMeetingId === meetingId);
   const error = errorState?.meetingId === meetingId ? errorState.error : null;
   const click = (startSeconds: number, shift: boolean) => {
     if (busy) return;

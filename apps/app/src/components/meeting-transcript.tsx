@@ -854,8 +854,8 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
         ...(input.confirmMerge ? { confirmMerge: true } : {}),
       }),
     onSuccess: (res, vars) => {
-      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
+      // Narrow to transcript.get for the mutated meeting: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId: vars.targetMeetingId } }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current || vars.epoch !== scopeEpochRef.current) return;
@@ -907,12 +907,8 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
 
   if (speakers.length === 0) return null;
 
-  const renameMatchesMeeting =
-    renameMutation.variables?.targetMeetingId === meetingId &&
-    renameMutation.variables?.epoch === scopeEpochRef.current;
-  const guessMatchesMeeting =
-    guessMutation.variables?.targetMeetingId === meetingId &&
-    guessMutation.variables?.epoch === scopeEpochRef.current;
+  const renameMatchesMeeting = renameMutation.variables?.targetMeetingId === meetingId;
+  const guessMatchesMeeting = guessMutation.variables?.targetMeetingId === meetingId;
   const renamePending = renameMatchesMeeting && renameMutation.isPending;
   const guessPending = guessMatchesMeeting && guessMutation.isPending;
 
@@ -1356,10 +1352,15 @@ export function MeetingTranscript({
   const searchTerms = useMemo(() => parseSearchTerms(searchQuery), [searchQuery]);
   const hasSearch = searchTerms.length > 0;
   const saveLineMutation = useMutation({
-    mutationFn: (input: { segmentId: string; text?: string; speakerLabel?: string }) => orpc.meetings.transcript.correct.call(input),
-    onSuccess: () => {
-      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
+    mutationFn: (input: { meetingId: string; segmentId: string; text?: string; speakerLabel?: string }) =>
+      orpc.meetings.transcript.correct.call({
+        segmentId: input.segmentId,
+        ...(input.text !== undefined ? { text: input.text } : {}),
+        ...(input.speakerLabel !== undefined ? { speakerLabel: input.speakerLabel } : {}),
+      }),
+    onSuccess: (_res, vars) => {
+      // Narrow to transcript.get for the edited meeting: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId: vars.meetingId } }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
       // The tracked words are counted from the lines (#4818).
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
@@ -1373,6 +1374,7 @@ export function MeetingTranscript({
     const targetMeetingId = activeMeetingIdRef.current;
     const targetEpoch = meetingEpochRef.current;
     await saveMutateRef.current({
+      meetingId: targetMeetingId,
       segmentId,
       ...(nextText !== undefined ? { text: nextText } : {}),
       ...(speakerLabel !== undefined ? { speakerLabel } : {}),
@@ -1449,8 +1451,8 @@ export function MeetingTranscript({
         ...(input.confirmDifferentSpeaker ? { confirmDifferentSpeaker: true } : {}),
       }),
     onSuccess: (_res, vars) => {
-      // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
+      // Narrow to transcript.get for the merged meeting: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId: vars.meetingId } }) });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
       if (!mountedRef.current || vars.meetingId !== activeMeetingIdRef.current || vars.epoch !== meetingEpochRef.current) {
@@ -1558,7 +1560,7 @@ export function MeetingTranscript({
   return (
     <div className="meetings-transcript-root space-y-3">
       {transcript.isRecorder && <VyTranscribe key={`vy-transcribe-${meetingId}-${redactedEpoch}`} meetingId={meetingId} hasDraft={draft} />}
-      <TranscriptTranslationPanel key={`tt-${redactedEpoch}`} meetingId={meetingId} target={target} onTarget={handleTargetChange} />
+      <TranscriptTranslationPanel key={`tt-${meetingId}-${redactedEpoch}`} meetingId={meetingId} target={target} onTarget={handleTargetChange} />
       <Card>
       <CardHeader>
         <CardTitle role="heading" aria-level={2} className="text-base font-medium">{draft ? t('draftTitle') : t('title')}</CardTitle>
