@@ -72,7 +72,16 @@ export function isReservedSingleModifierShortcut(accelerator: string): boolean {
   return isPrimaryMod && RESERVED_SINGLE_MOD_KEYS.has(key);
 }
 
+function isImeComposing(event: KeyboardEvent): boolean {
+  return Boolean(event.isComposing) || event.keyCode === 229;
+}
+
+function scopeKeyFor(state: Pick<SettingsViewState, 'serverHost' | 'orgSlug'>): string {
+  return `${state.serverHost ?? ''}|${state.orgSlug ?? ''}`;
+}
+
 export function keyFromKeyboardEvent(event: KeyboardEvent): string | null {
+  if (isImeComposing(event)) return null;
   const mods: string[] = [];
   if (event.ctrlKey || event.metaKey) mods.push('CommandOrControl');
   if (event.altKey) mods.push('Alt');
@@ -239,9 +248,14 @@ function createShortcutFieldController(options: {
   };
 
   inputEl?.addEventListener('keydown', (event) => {
+    if (isImeComposing(event)) return;
     if (event.key === 'Tab' || event.key === 'Escape' || event.key === 'Enter') return;
     if (event.key === 'Backspace' || event.key === 'Delete') return;
     const captured = keyFromKeyboardEvent(event);
+    if (event.repeat) {
+      if (captured) event.preventDefault();
+      return;
+    }
     if (captured) {
       event.preventDefault();
       lastCanonicalAcc = captured;
@@ -310,6 +324,11 @@ export function bootSettingsUi(): void {
   let busy = false;
   let signedIn = false;
   let dirty = false;
+  let activeScopeKey: string | null = null;
+  let saveSeq = 0;
+  let receivedPushedState = false;
+  let initialFocusApplied = false;
+  let disposed = false;
   const markDirty = () => {
     dirty = true;
   };
@@ -431,9 +450,25 @@ export function bootSettingsUi(): void {
   };
 
   const renderState = (state: SettingsViewState, options: { preserveEdits?: boolean } = {}) => {
-    const preserveEdits = options.preserveEdits === true && Boolean(state.orgSlug);
+    const nextScopeKey = scopeKeyFor(state);
+    const scopeChanged = activeScopeKey !== nextScopeKey;
+    const isSignedIn = Boolean(state.orgSlug);
+    const resetTransientState = scopeChanged || !isSignedIn;
+    activeScopeKey = nextScopeKey;
+
+    if (resetTransientState) {
+      dirty = false;
+      busy = false;
+      saveSeq += 1;
+      setError(null);
+      statusBox.textContent = '';
+      statusBox.classList.add('hidden');
+      for (const field of allFields) field.clearInvalid();
+    }
+
+    const preserveEdits = options.preserveEdits === true && isSignedIn && !scopeChanged;
     currentPlatform = state.platform;
-    signedIn = Boolean(state.orgSlug);
+    signedIn = isSignedIn;
     const osName = state.platform === 'darwin' ? 'macOS' : 'Windows';
     if (state.orgSlug) {
       const parts = [`Tổ chức: ${state.orgSlug}`, `Hệ điều hành: ${osName}`];
@@ -443,7 +478,6 @@ export function bootSettingsUi(): void {
       if (state.reconnectNeeded) reconnectBox.classList.remove('hidden');
       else reconnectBox.classList.add('hidden');
     } else {
-      dirty = false;
       accountEl.textContent = state.serverHost ? `Chưa đăng nhập vào Ludy · Máy chủ: ${state.serverHost}` : 'Chưa đăng nhập vào Ludy';
       signedOutBox?.classList.remove('hidden');
       reconnectBox.classList.add('hidden');
@@ -546,16 +580,18 @@ export function bootSettingsUi(): void {
     statusBox.classList.remove('hidden');
   });
 
-  openWebNotifyBtn.addEventListener('click', () => void bridge.settingsOpenWebNotifications());
-  reconnectBtn.addEventListener('click', () => void bridge.settingsReconnect());
-  closeBtn.addEventListener('click', () => void bridge.settingsClose());
+  openWebNotifyBtn.addEventListener('click', () => void Promise.resolve(bridge.settingsOpenWebNotifications()).catch(() => undefined));
+  reconnectBtn.addEventListener('click', () => void Promise.resolve(bridge.settingsReconnect()).catch(() => undefined));
+  closeBtn.addEventListener('click', () => void Promise.resolve(bridge.settingsClose()).catch(() => undefined));
 
-  window.addEventListener('keydown', (event) => {
+  const onWindowKeydown = (event: KeyboardEvent) => {
+    if (isImeComposing(event) || busy) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      void bridge.settingsClose();
+      void Promise.resolve(bridge.settingsClose()).catch(() => undefined);
     }
-  });
+  };
+  window.addEventListener('keydown', onWindowKeydown);
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -581,6 +617,8 @@ export function bootSettingsUi(): void {
       return;
     }
 
+    const reqScope = activeScopeKey;
+    const reqSeq = ++saveSeq;
     busy = true;
     saveBtn.disabled = true;
     if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = true;
@@ -598,8 +636,16 @@ export function bootSettingsUi(): void {
             }
           : {}),
       });
+      if (disposed || reqScope !== activeScopeKey || reqSeq !== saveSeq) return;
       if (!res.ok) {
-        if (res.state) renderState(res.state, { preserveEdits: dirty });
+        if (res.state) {
+          const resScope = scopeKeyFor(res.state);
+          renderState(res.state, { preserveEdits: dirty });
+          if (resScope !== reqScope || !res.state.orgSlug) {
+            setError(res.error ?? 'Không lưu được cài đặt.');
+            return;
+          }
+        }
         const msg = res.error ?? 'Không lưu được cài đặt.';
         if (/^Phím tắt Đánh dấu\b/i.test(msg) && hasRecordingSection) {
           recordingBookmarkField.markInvalid();
@@ -613,24 +659,29 @@ export function bootSettingsUi(): void {
         setError(msg);
         return;
       }
+      if (res.state) {
+        const resScope = scopeKeyFor(res.state);
+        renderState(res.state, { preserveEdits: false });
+        if (resScope !== reqScope || !res.state.orgSlug) return;
+      }
       dirty = false;
-      if (res.state) renderState(res.state, { preserveEdits: false });
       statusBox.textContent = 'Đã lưu cài đặt.';
       statusBox.classList.remove('hidden');
+    } catch {
+      if (disposed || reqScope !== activeScopeKey || reqSeq !== saveSeq) return;
+      setError('Không lưu được cài đặt. Hãy thử lại.');
     } finally {
-      busy = false;
-      saveBtn.disabled = !signedIn;
-      if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = !signedIn;
+      if (!disposed && reqScope === activeScopeKey && reqSeq === saveSeq) {
+        busy = false;
+        saveBtn.disabled = !signedIn;
+        if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = !signedIn;
+      }
     }
   });
 
-  bridge.onSettingsState((state) => {
-    renderState(state, { preserveEdits: dirty });
-  });
-
-  void bridge.settingsInit().then((state) => {
-    dirty = false;
-    renderState(state, { preserveEdits: false });
+  const applyInitialFocus = () => {
+    if (initialFocusApplied) return;
+    initialFocusApplied = true;
     if (!notifyToggle.disabled) {
       notifyToggle.focus();
     } else if (!reconnectBox.classList.contains('hidden') && !reconnectBtn.disabled) {
@@ -640,7 +691,50 @@ export function bootSettingsUi(): void {
     } else {
       headingEl.focus();
     }
+  };
+
+  const unsubscribeState = bridge.onSettingsState((state) => {
+    if (disposed) return;
+    receivedPushedState = true;
+    renderState(state, { preserveEdits: dirty });
+    applyInitialFocus();
   });
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    if (typeof unsubscribeState === 'function') {
+      unsubscribeState();
+    }
+    window.removeEventListener?.('keydown', onWindowKeydown);
+    window.removeEventListener?.('pagehide', dispose);
+    window.removeEventListener?.('beforeunload', dispose);
+  };
+  window.addEventListener?.('pagehide', dispose);
+  window.addEventListener?.('beforeunload', dispose);
+
+  void bridge
+    .settingsInit()
+    .then((state) => {
+      if (disposed) return;
+      if (receivedPushedState) {
+        applyInitialFocus();
+        return;
+      }
+      dirty = false;
+      renderState(state, { preserveEdits: false });
+      applyInitialFocus();
+    })
+    .catch(() => {
+      if (disposed || receivedPushedState) return;
+      saveBtn.disabled = true;
+      if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = true;
+      setError('Không tải được cài đặt. Hãy đóng và mở lại cửa sổ Cài đặt.');
+      if (!initialFocusApplied) {
+        initialFocusApplied = true;
+        closeBtn.focus();
+      }
+    });
 }
 
 if (typeof document !== 'undefined') {
