@@ -4,7 +4,7 @@
 // published; until then it says "Bản nháp". The facts come from the meeting row and code (see lib/minutes.ts); Ludy signs nothing, so the signature block is blank.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { MEETING_PLACE_MAX, type MeetingLanguage, type MeetingSummaryTemplate, type MinutesVersion, type TranslationTarget } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -12,12 +12,18 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { MinutesDocxButton } from '../components/meeting-minutes-docx.tsx';
-import { MeetingQuickShareTrigger } from '../components/meeting-quick-share.tsx';
+import { MeetingQuickShareTrigger, minutesCopyItems } from '../components/meeting-quick-share.tsx';
 import { canCreateMeetingMinutesEnvelope, MeetingMinutesSignHandoff } from '../components/meeting-minutes-sign-handoff.tsx';
 import { memberLabel } from '../components/meeting-results.tsx';
 import { ErrorText, FieldError, ListSkeleton, fieldControl, fieldHintId } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { applyMinutesVersion, buildMinutes, type MinutesModel } from '../lib/minutes.ts';
+import {
+  canCopyFormalMinutes,
+  formatFormalMinutesPlainText,
+  type FormalMinutesDisplayMode,
+} from '../lib/meeting-minutes-workbench.ts';
+import { copyPlainText } from '../lib/open-actions-filters.ts';
 import { usePrintInLight } from '../lib/print.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -27,7 +33,7 @@ import { langTag } from '../lib/translation-targets.ts';
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const DOTS = '………………………………';
 
-export type MinutesDisplayMode = 'original' | 'translated' | 'bilingual';
+export type MinutesDisplayMode = FormalMinutesDisplayMode;
 
 export function MinutesSheet({
   model,
@@ -237,7 +243,44 @@ export function MeetingMinutesPage() {
   const [reloadingPlace, setReloadingPlace] = useState(false);
   const [viewMode, setViewMode] = useState<MinutesDisplayMode>('original');
   const [viewLang, setViewLang] = useState<TranslationTarget | null>(null);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const placeRef = useRef<HTMLInputElement>(null);
+  const copyMountedRef = useRef(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copySeqRef = useRef(0);
+
+  const resetCopyState = () => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState('idle');
+  };
+
+  useEffect(() => {
+    copyMountedRef.current = true;
+    return () => {
+      copyMountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setTyped(null);
+    setViewMode('original');
+    setViewLang(null);
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState('idle');
+  }, [id]);
   // Paper gets the light theme while printing, whatever the screen uses.
   usePrintInLight();
   // Outside the shell nothing else names the tab (WCAG 2.4.2, DESIGN.md section 7).
@@ -301,6 +344,53 @@ export function MeetingMinutesPage() {
   const versionNames: Record<TranslationTarget, string> = { en: tt('names.en'), vi: tt('names.vi'), zh: tt('names.zh'), ja: tt('names.ja'), ko: tt('names.ko') };
   const activeVersion = (viewLang ? publishedVersions.find((v) => v.language === viewLang) : null) ?? publishedVersions[0] ?? null;
   const effectiveViewMode: MinutesDisplayMode = activeVersion ? viewMode : 'original';
+  const canCopy = canCopyFormalMinutes({
+    isRecorder: meeting.data.isRecorder,
+    published: results.data.published,
+    draft: results.data.draft,
+    items: results.data.items,
+    transcriptUnread: results.data.transcriptUnread,
+  });
+  const draftItems = results.data.items.filter((i) => i.stage === 'draft');
+  const minutesCopyText = canCopy
+    ? formatFormalMinutesPlainText({
+        company: org.data.name,
+        title: meeting.data.title,
+        place,
+        model,
+        translatedVersion: activeVersion,
+        displayMode: effectiveViewMode,
+        locale: originalLanguage,
+        sectionTitleOf: (key) => t(`templates.sections.${meeting.data.summaryTemplate}.${key}` as never),
+        draftFallback: !model.published
+          ? {
+              summary: results.data.draft?.summary ?? null,
+              decisions: results.data.draft?.decisions ?? [],
+              items: minutesCopyItems(draftItems, members),
+              tainted: Boolean(results.data.draft?.tainted) || draftItems.some((i) => i.tainted),
+            }
+          : undefined,
+      })
+    : '';
+  const handleCopyMinutes = () => {
+    if (minutesCopyText === '') return;
+    const seq = ++copySeqRef.current;
+    void copyPlainText(minutesCopyText, typeof navigator === 'undefined' ? undefined : navigator.clipboard).then((ok) => {
+      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopyState(ok ? 'copied' : 'failed');
+      if (ok) {
+        copyTimerRef.current = setTimeout(() => {
+          if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+          setCopyState('idle');
+          copyTimerRef.current = null;
+        }, 2500);
+      }
+    });
+  };
   return frame(
     <div className="space-y-4">
       <div className="space-y-3 print:hidden">
@@ -317,7 +407,10 @@ export function MeetingMinutesPage() {
               value={place}
               maxLength={MEETING_PLACE_MAX * 2}
               disabled={reloadingPlace}
-              onChange={(e) => setTyped((cur) => editPlace(cur, e.target.value, meeting.data.updatedAt))}
+              onChange={(e) => {
+                setTyped((cur) => editPlace(cur, e.target.value, meeting.data.updatedAt));
+                resetCopyState();
+              }}
               className="w-72"
             />
             <p id={fieldHintId('minutes-place')} className="text-xs text-muted-foreground">
@@ -356,7 +449,19 @@ export function MeetingMinutesPage() {
               {t('minutes.placeSave')}
             </Button>
           )}
-          <Button type="button" onClick={() => window.print()}>{t('minutes.print')}</Button>
+          <Button type="button" className={PHONE_TARGET} onClick={() => window.print()}>{t('minutes.print')}</Button>
+          {canCopy && (
+            <Button
+              type="button"
+              variant="outline"
+              className={PHONE_TARGET}
+              disabled={minutesCopyText === ''}
+              onClick={handleCopyMinutes}
+              data-testid="minutes-copy-btn"
+            >
+              {copyState === 'copied' ? t('minutes.copied') : t('minutes.copy')}
+            </Button>
+          )}
           <MeetingQuickShareTrigger
             meetingId={id}
             slug={slug}
@@ -409,7 +514,10 @@ export function MeetingMinutesPage() {
               variant={effectiveViewMode === 'original' ? 'secondary' : 'outline'}
               aria-pressed={effectiveViewMode === 'original'}
               data-testid="minutes-view-original"
-              onClick={() => setViewMode('original')}
+              onClick={() => {
+                setViewMode('original');
+                resetCopyState();
+              }}
             >
               {t('minutes.viewOriginal')}
             </Button>
@@ -426,6 +534,7 @@ export function MeetingMinutesPage() {
                 onClick={() => {
                   setViewLang(v.language);
                   setViewMode('translated');
+                  resetCopyState();
                 }}
               >
                 {versionNames[v.language]}
@@ -441,12 +550,16 @@ export function MeetingMinutesPage() {
               onClick={() => {
                 if (activeVersion) setViewLang(activeVersion.language);
                 setViewMode('bilingual');
+                resetCopyState();
               }}
             >
               {t('minutes.viewBilingual')}
             </Button>
           </div>
         )}
+        <p className="text-xs text-muted-foreground empty:hidden" role="status" aria-live="polite" data-testid="minutes-copy-status">
+          {copyState === 'copied' ? t('minutes.copied') : copyState === 'failed' ? t('minutes.copyFailed') : ''}
+        </p>
         <p className="text-xs text-muted-foreground">{t('minutes.printHint')}</p>
       </div>
       <MinutesSheet
