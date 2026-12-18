@@ -416,8 +416,11 @@ export async function performProjectAcceptanceSignHandoff({
 
     if (milestone && !attempt.milestoneLinked && attempt.envelopeId) {
       assertSameOrgActive(pinnedOrg);
+      if (!orgClient.projects) {
+        throw new Error('API_CLIENT_UNAVAILABLE');
+      }
       attemptedCreateOrSigner = true;
-      await orgClient.projects?.milestones.linkAcceptanceEnvelope({
+      await orgClient.projects.milestones.linkAcceptanceEnvelope({
         projectId: project.id,
         milestoneId: milestone.id,
         envelopeId: attempt.envelopeId,
@@ -1090,13 +1093,15 @@ function ProjectAcceptanceSignHandoffView({
     [envelope, project.name],
   );
 
-  if (!envelope && !showOpenButton && !hasLookupError) {
+  const dialogOnlyMode = milestone !== null;
+
+  if (!dialogOnlyMode && !envelope && !showOpenButton && !hasLookupError) {
     return null;
   }
 
   return (
     <>
-      {envelope && statusText && (
+      {!dialogOnlyMode && envelope && statusText && (
         <Link
           to="/$slug/sign/envelopes/$id"
           params={{ slug, id: envelope.envelopeId }}
@@ -1108,7 +1113,7 @@ function ProjectAcceptanceSignHandoffView({
           <Badge variant={SIGN_STATUS_BADGE_VARIANT[envelope.status]}>{statusText}</Badge>
         </Link>
       )}
-      {showSealedDownload && (
+      {!dialogOnlyMode && showSealedDownload && (
         <Button
           type="button"
           size="sm"
@@ -1122,7 +1127,7 @@ function ProjectAcceptanceSignHandoffView({
           {t('downloadSealed')}
         </Button>
       )}
-      {showInvoiceLink && invoiceSearch && (
+      {!dialogOnlyMode && showInvoiceLink && invoiceSearch && (
         <Link
           to="/$slug/sales-invoices"
           params={{ slug }}
@@ -1135,7 +1140,7 @@ function ProjectAcceptanceSignHandoffView({
           {t('createInvoice')}
         </Link>
       )}
-      {showOpenButton && !hideOpenButton && (
+      {!dialogOnlyMode && showOpenButton && !hideOpenButton && (
         <Button
           type="button"
           variant="outline"
@@ -1145,7 +1150,7 @@ function ProjectAcceptanceSignHandoffView({
           {openButtonLabel}
         </Button>
       )}
-      {hasLookupError && (
+      {!dialogOnlyMode && hasLookupError && (
         <div className="inline-flex flex-wrap items-center gap-2" data-testid="project-acceptance-lookup-error">
           <ErrorText>{apiModule.errorMessage(envelopeError)}</ErrorText>
           {onRetryEnvelope && (
@@ -1161,7 +1166,7 @@ function ProjectAcceptanceSignHandoffView({
           )}
         </div>
       )}
-      {downloadSealed.error && <ErrorText>{apiModule.errorMessage(downloadSealed.error)}</ErrorText>}
+      {!dialogOnlyMode && downloadSealed.error && <ErrorText>{apiModule.errorMessage(downloadSealed.error)}</ErrorText>}
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="sm:max-w-xl" closeLabel={tc('close')} data-testid="project-acceptance-dialog">
@@ -1178,7 +1183,7 @@ function ProjectAcceptanceSignHandoffView({
               boardFiltered={boardFiltered}
               loadAllDoneTasks={loadAllDoneTasks}
               providerDefaultName={providerDefaultName ?? null}
-              priorEnvelopeId={envelope?.envelopeId ?? null}
+              priorEnvelopeId={dialogOnlyMode ? null : (envelope?.envelopeId ?? null)}
               onCancel={() => setDialogOpen(false)}
               skipNavigate={skipNavigate}
               {...(onCreated ? { onCreated } : {})}

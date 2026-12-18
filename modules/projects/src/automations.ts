@@ -5073,24 +5073,53 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
         nextBillingStatus === 'collected';
 
       if (isBillable && !alreadyInvoiced) {
-        const existingProposal = await ctx.trx
+        const priorProposals = await ctx.trx
           .selectFrom('ludy_projects.project_automation_proposal')
-          .select(['id', 'status', 'expires_at'])
+          .select(['id', 'status', 'expires_at', 'payload'])
           .where('org_id', '=', ctx.orgId)
           .where('project_id', '=', projectRow.id)
           .where('milestone_id', '=', matchedMilestone.id)
           .where('action_type', '=', 'create_milestone_invoice_draft')
-          .where('status', 'in', ['pending', 'approved'])
           .orderBy('created_at', 'desc')
-          .limit(1)
-          .executeTakeFirst();
+          .limit(20)
+          .execute();
 
-        if (existingProposal) {
-          proposalId = existingProposal.id;
-          if (existingProposal.status === 'pending') {
-            nextBillingStatus = 'invoice_proposed';
-            nextBillingProposalId = existingProposal.id;
+        const activeProposal = priorProposals.find(
+          (p) => p.status === 'pending' || p.status === 'approved',
+        );
+        const alreadyHandledForEnvelope = priorProposals.find(
+          (p) => asRecord(p.payload).acceptanceEnvelopeId === input.envelopeId,
+        );
+
+        if (activeProposal) {
+          const isExpired =
+            activeProposal.status === 'pending' &&
+            activeProposal.expires_at !== null &&
+            new Date(activeProposal.expires_at).getTime() <= ctx.now.getTime();
+          if (isExpired) {
+            await ctx.trx
+              .updateTable('ludy_projects.project_automation_proposal')
+              .set({ status: 'expired', updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', activeProposal.id)
+              .execute();
+            if (nextBillingProposalId === activeProposal.id) {
+              nextBillingProposalId = null;
+              if (nextBillingStatus === 'invoice_proposed') {
+                nextBillingStatus = 'accepted';
+              }
+            }
+          } else {
+            proposalId = activeProposal.id;
+            if (activeProposal.status === 'pending') {
+              nextBillingStatus = 'invoice_proposed';
+              nextBillingProposalId = activeProposal.id;
+            }
           }
+        } else if (alreadyHandledForEnvelope) {
+          // A manager already rejected or let expire a proposal for this acceptance envelope;
+          // recovery sweeps must never resurrect it or re-notify.
+          proposalId = alreadyHandledForEnvelope.id;
         } else {
           const proposalPayload = {
             milestoneId: matchedMilestone.id,

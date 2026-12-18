@@ -184,7 +184,7 @@ function MilestoneBillingDrawerContent({
   );
 
   const approveProposal = useMutation(
-    orpc.projects.automation.proposalApprove.mutationOptions({
+    orpc.projects.automations.proposalApprove.mutationOptions({
       onMutate: () => ({
         originOrg: captureCurrentOrg(),
         originContext: contextRef.current,
@@ -204,7 +204,7 @@ function MilestoneBillingDrawerContent({
   );
 
   const rejectProposal = useMutation(
-    orpc.projects.automation.proposalReject.mutationOptions({
+    orpc.projects.automations.proposalReject.mutationOptions({
       onMutate: () => ({
         originOrg: captureCurrentOrg(),
         originContext: contextRef.current,
@@ -232,8 +232,11 @@ function MilestoneBillingDrawerContent({
   const financeDraftId = liveItem?.financeDraftId ?? milestone.financeDraftId ?? null;
   const paymentIntentId = liveItem?.paymentIntentId ?? milestone.paymentIntentId ?? null;
   const pendingProposalId =
-    liveItem?.pendingProposalId ??
-    (msBillingStatus === 'invoice_proposed' ? (milestone.billingProposalId ?? null) : null);
+    liveItem !== null
+      ? liveItem.pendingProposalId
+      : msBillingStatus === 'invoice_proposed'
+        ? (milestone.billingProposalId ?? null)
+        : null;
   const pendingPayload = liveItem?.pendingProposalPayload ?? null;
   const certCode = liveItem?.signCertificateCode ?? milestone.acceptanceCertificateCode ?? null;
 
@@ -685,7 +688,9 @@ function MilestoneBillingDrawerContent({
           milestone={{
             id: milestone.id,
             name: milestone.name,
-            billableAmount: milestone.billableAmount,
+            billableAmount: milestone.billableAmount
+              ? formatDecimalMoney(milestone.billableAmount, locale)
+              : null,
             billingCurrency: milestone.billingCurrency,
           }}
           completedTasks={completedTasks}

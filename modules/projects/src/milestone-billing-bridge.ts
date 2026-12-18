@@ -2,6 +2,7 @@
 // Wave 28A Slice 2 (#9733, Refs #9731): Milestone Acceptance & Finance Cash-Loop Bridge.
 // Strict module boundaries: NEVER imports modules/sign or modules/finance. All cross-module calls
 // route through ctx.query / ctx.run gated by ctx.installed(mod) && await ctx.appEnabled(mod).
+import { sql } from 'kysely';
 import { kernelManifest, notifyMembers } from '@ludy/kernel';
 import {
   PROJECT_AUTOMATION_COMMS_THREAD_TITLE,
@@ -77,9 +78,10 @@ interface FinanceDraftLookupResult {
   id: string;
   state: string;
   total: string;
-  invoiceNumber?: string | null;
-  number?: string | null;
+  issuedNumber?: string | null;
 }
+
+const TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES = new Set(['declined', 'voided', 'expired']);
 
 function asRecord(raw: unknown): Record<string, unknown> {
   return typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
@@ -131,6 +133,20 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
         'Hồ sơ eSign không thuộc biên bản nghiệm thu của dự án này',
       );
     }
+    if (TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status)) {
+      throw new DomainError(
+        'MILESTONE_ACCEPTANCE_ENVELOPE_MISMATCH',
+        422,
+        'Không thể gắn hồ sơ eSign đã bị từ chối, hủy hoặc hết hạn vào cột mốc',
+      );
+    }
+
+    // Serialize linking of the same envelope across milestones in this org so two concurrent
+    // calls can never bind one envelope to two distinct milestones.
+    const envLockKey = `projects.milestone.envelope:${ctx.orgId}:${envelope.id}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${envLockKey}, 0))`.execute(
+      ctx.trx,
+    );
 
     const current = (await ctx.trx
       .selectFrom('ludy_projects.project_milestone')
@@ -146,9 +162,15 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
       throw new DomainError('MILESTONE_ARCHIVED', 409, 'Không thể gắn biên bản nghiệm thu cho cột mốc đã lưu trữ');
     }
 
+    const isReplacement =
+      current.acceptance_envelope_id !== null && current.acceptance_envelope_id !== envelope.id;
+
     if (
       current.acceptance_envelope_id !== envelope.id &&
       (current.finance_draft_id !== null ||
+        current.accepted_at !== null ||
+        current.billing_status === 'accepted' ||
+        current.billing_status === 'invoice_proposed' ||
         current.billing_status === 'invoiced' ||
         current.billing_status === 'partially_collected' ||
         current.billing_status === 'collected')
@@ -156,8 +178,45 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
       throw new DomainError(
         'MILESTONE_BILLING_LOCKED',
         409,
-        'Không thể thay đổi biên bản nghiệm thu khi cột mốc đã lập hóa đơn hoặc đã ghi nhận thu tiền',
+        'Không thể thay đổi biên bản nghiệm thu khi cột mốc đã nghiệm thu, đang đề xuất hóa đơn hoặc đã lập hóa đơn / thu tiền',
       );
+    }
+
+    if (isReplacement && current.acceptance_envelope_id) {
+      const activeProposal = await ctx.trx
+        .selectFrom('ludy_projects.project_automation_proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('milestone_id', '=', current.id)
+        .where('action_type', '=', 'create_milestone_invoice_draft')
+        .where('status', 'in', ['pending', 'approved'])
+        .limit(1)
+        .executeTakeFirst();
+      if (activeProposal) {
+        throw new DomainError(
+          'MILESTONE_BILLING_LOCKED',
+          409,
+          'Không thể thay đổi biên bản nghiệm thu khi cột mốc đang có đề xuất hóa đơn chờ duyệt hoặc đã duyệt',
+        );
+      }
+      let priorStillActive = false;
+      try {
+        const prior = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+          envelopeId: current.acceptance_envelope_id,
+        });
+        priorStillActive = !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(prior.envelope.status);
+      } catch {
+        // Prior envelope was deleted or is no longer accessible: allow replacement.
+        priorStillActive = false;
+      }
+      if (priorStillActive) {
+        throw new DomainError(
+          'MILESTONE_BILLING_LOCKED',
+          409,
+          'Cột mốc đã gắn một biên bản nghiệm thu eSign đang hoạt động; chỉ được thay thế khi hồ sơ cũ bị từ chối, hủy hoặc hết hạn',
+        );
+      }
     }
 
     const duplicateLink = await ctx.trx
@@ -183,6 +242,7 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
 
     let nextBillingStatus: ProjectMilestoneBillingStatus = current.billing_status;
     if (
+      isReplacement ||
       nextBillingStatus === 'none' ||
       nextBillingStatus === 'ready_for_acceptance' ||
       nextBillingStatus === 'acceptance_sent'
@@ -191,15 +251,21 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
     }
 
     const nextAcceptedAt: Date | null = isCompleted
-      ? current.accepted_at
-        ? new Date(current.accepted_at)
-        : envelope.completedAt
+      ? isReplacement || !current.accepted_at
+        ? envelope.completedAt
           ? new Date(envelope.completedAt)
           : ctx.now
-      : current.accepted_at
-        ? new Date(current.accepted_at)
-        : null;
-    const nextCertCode = isCompleted ? (safeCert ?? current.acceptance_certificate_code) : current.acceptance_certificate_code;
+        : new Date(current.accepted_at)
+      : isReplacement
+        ? null
+        : current.accepted_at
+          ? new Date(current.accepted_at)
+          : null;
+    const nextCertCode = isCompleted
+      ? (safeCert ?? (isReplacement ? null : current.acceptance_certificate_code))
+      : isReplacement
+        ? null
+        : current.acceptance_certificate_code;
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_milestone')
@@ -313,6 +379,8 @@ export const projectMilestoneRequestBillingProposal = defineCommand({
       await assertClientPartyExists(ctx.trx, ctx.orgId, resolvedClientPartyId);
     }
 
+    // Read without FOR UPDATE to avoid AB-BA lock inversion with proposal.approve/proposal.reject;
+    // the milestone FOR UPDATE lock plus project_automation_proposal_milestone_invoice_uq enforce uniqueness.
     const existingProposal = await ctx.trx
       .selectFrom('ludy_projects.project_automation_proposal')
       .select(['id', 'status', 'expires_at'])
@@ -323,7 +391,6 @@ export const projectMilestoneRequestBillingProposal = defineCommand({
       .where('status', 'in', ['pending', 'approved'])
       .orderBy('created_at', 'desc')
       .limit(1)
-      .forUpdate()
       .executeTakeFirst();
 
     if (existingProposal) {
@@ -420,7 +487,18 @@ export const projectMilestoneRequestBillingProposal = defineCommand({
         updated_at: ctx.now,
       })
       .returning('id')
-      .executeTakeFirstOrThrow();
+      .executeTakeFirstOrThrow()
+      .catch((error: unknown) => {
+        const pg = error as { code?: string; constraint?: string } | null | undefined;
+        if (pg?.code === '23505' && pg.constraint === 'project_automation_proposal_milestone_invoice_uq') {
+          throw new DomainError(
+            'MILESTONE_BILLING_LOCKED',
+            409,
+            'Cột mốc này đã có đề xuất tạo hóa đơn nháp đang chờ duyệt hoặc đã duyệt',
+          );
+        }
+        throw error;
+      });
 
     const updatedRow = (await ctx.trx
       .updateTable('ludy_projects.project_milestone')
@@ -577,7 +655,7 @@ export const projectMilestoneLiveBillingStatus = defineQuery({
           draftById.set(draftId, {
             state: draft.state,
             total: draft.total,
-            invoiceNumber: draft.invoiceNumber ?? draft.number ?? null,
+            invoiceNumber: draft.issuedNumber ?? null,
           });
         } catch {
           // Draft deleted or outside legal-entity scope: degrade gracefully.

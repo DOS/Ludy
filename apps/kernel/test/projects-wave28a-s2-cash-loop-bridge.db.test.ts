@@ -474,12 +474,36 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Reject auto proposal, then request fresh proposal with VAT 8% + createPaymentIntent: true.
+    // Reject auto proposal, verify recovery sweep does NOT resurrect it, and verify accepted milestone cannot swap envelopes.
     await rtFull.execute(
       'projects.automation.proposal.reject',
       { projectId, proposalId: autoProposalId, decisionNote: 'Đổi cấu hình sang có yêu cầu thu tiền' },
       { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
     );
+
+    const sweepAfterReject = zProjectAutomationRecordEsignCompletedResult.parse(
+      await rtWorker.execute<ProjectAutomationRecordEsignCompletedResult>(
+        'projects.automation.record_esign_completed',
+        {
+          projectId,
+          envelopeId,
+          eventId: randomUUID(),
+          certificateCode: 'CERT-2026-W28A',
+        },
+        { actor: asSystem, orgId, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(sweepAfterReject.deduplicated).toBe(true);
+    expect(sweepAfterReject.proposalId).toBe(autoProposalId);
+
+    const replacementEnvelopeId = await seedAcceptanceEnvelope(orgId, owner.userId, projectId, 'ms1-swap');
+    await expect(
+      rtFull.execute(
+        'projects.milestone.link_acceptance_envelope',
+        { projectId, milestoneId: milestone.id, envelopeId: replacementEnvelopeId },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_LOCKED', status: 409 });
 
     const freshProp = zProjectMilestoneRequestBillingProposalResult.parse(
       await rtFull.execute<ProjectMilestoneRequestBillingProposalResult>(
