@@ -4619,7 +4619,7 @@ external_org_sync_settings_load() {
   # Never traced: keep parity with all settings loaders.
   { set +x; } 2>/dev/null
   local LC_ALL=C file="$1" line key value name known bad=0 seen_count=0
-  declare -gA EXTERNAL_ORG_SYNC_SET=()
+  local -A EXTERNAL_ORG_SYNC_SET=()
   EXTERNAL_ORG_SYNC_LINES=()
   if [ -L "$file" ] || ! [ -f "$file" ] || ! [ -r "$file" ]; then
     err "the External Org Sync settings file is not a readable regular file: $file"

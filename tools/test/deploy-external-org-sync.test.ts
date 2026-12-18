@@ -57,13 +57,18 @@ describe.runIf(runHere)('deploy.sh check-external-org-sync (#9821)', () => {
   });
 
   it('rejects invalid mode values without leaking them', () => {
-    const badValues = ['on', 'true', '1', 'JWT', 'OFF', 'jwt ', ' off', 'jwt#comment', '${POSTGRES_PASSWORD}'];
+    const badValues = ['on', 'true', '1', 'JWT', 'OFF', 'jwt#secret-marker', '${POSTGRES_PASSWORD}', 'secret-invalid-mode-999'];
     for (const bad of badValues) {
       const res = check(`EXTERNAL_ORG_SYNC_MODE=${bad}\n`);
       expect(res.status, bad).toBe(2);
       expect(res.stderr, bad).toContain('EXTERNAL_ORG_SYNC_MODE must be off or jwt');
       expect(res.stderr, bad).not.toContain(bad);
       expect(res.stdout, bad).not.toContain(bad);
+    }
+    for (const padded of ['jwt ', ' off']) {
+      const res = check(`EXTERNAL_ORG_SYNC_MODE=${padded}\n`);
+      expect(res.status, padded).toBe(2);
+      expect(res.stderr, padded).toContain('EXTERNAL_ORG_SYNC_MODE must be off or jwt');
     }
   });
 
