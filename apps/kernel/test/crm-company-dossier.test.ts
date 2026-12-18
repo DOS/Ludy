@@ -25,7 +25,7 @@ import {
   type CrmCompanyDossier,
 } from '@ludy/kernel-contract';
 import { enterpriseCheckDigit } from '@ludy/l10n-vn';
-import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import {
   analyzeCompanyDossier,
@@ -541,6 +541,84 @@ describe('analyzeCompanyDossier (#9552)', () => {
 
     expect(result.deckClaims.source).toBe('deterministic');
     expect(result.deckClaims.claims.length).toBeGreaterThan(0);
+  });
+
+  it('replays the winning dossier via crm.dossier.access when concurrent idempotencyKey retry hits IDEMPOTENCY_MISMATCH', async () => {
+    const orgId = randomUUID();
+    const partyId = randomUUID();
+    const winningDossierId = randomUUID();
+    const winningDossier: CrmCompanyDossier = {
+      id: winningDossierId,
+      partyId,
+      dealId: null,
+      sourceFileId: null,
+      sourceFilename: 'minhphat-deck.pptx',
+      status: 'ready',
+      deckClaims: {
+        source: 'deterministic',
+        pagesRead: 2,
+        totalPages: 2,
+        truncated: false,
+        detectedCompanyName: 'Cong ty Co phan Minh Phat',
+        claims: [],
+        identifiers: { taxCodes: [], websites: [] },
+      },
+      publicVerified: { mst: null, website: null, mcpResearch: [] },
+      unverifiedAndQuestions: {
+        gaps: [],
+        questions: [],
+        smeDisclosure: 'Unlisted Vietnam SME notice',
+      },
+      createdByUserId: ACTOR.userId,
+      createdAt: '2026-12-17T00:00:00.000Z',
+      updatedAt: '2026-12-17T00:00:00.000Z',
+    };
+    const { extract, websiteProbe } = makeDossierHarness({ partyId });
+    let accessCount = 0;
+    const runtime = {
+      query: async (name: string) => {
+        if (name === 'crm.dossier.access') {
+          accessCount += 1;
+          return {
+            partyId,
+            dealId: null,
+            partyName: 'Cong ty Co phan Minh Phat',
+            partyTaxCode: null,
+            partyWebsite: null,
+            taxLookupEnabled: false,
+            aiStopped: false,
+            aiBudgetSpent: false,
+            existingDossier: accessCount >= 2 ? winningDossier : null,
+          };
+        }
+        throw new Error(`unexpected query ${name}`);
+      },
+      execute: async (name: string) => {
+        if (name === 'crm.dossier.create') {
+          throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Payload hash differs from winning concurrent retry');
+        }
+        throw new Error(`unexpected execute ${name}`);
+      },
+    } as unknown as Runtime;
+
+    const result = await analyzeCompanyDossier({
+      runtime,
+      orgId,
+      actor: ACTOR,
+      partyId,
+      filename: 'minhphat-deck.pptx',
+      mimeType: CRM_DOSSIER_PPTX_MIME,
+      bytes: ZIP_BYTES(),
+      locale: 'vi',
+      requestExternalResearch: false,
+      idempotencyKey: 'dossier-idem-concurrent-001',
+      extract,
+      websiteProbe,
+      now: () => new Date('2026-12-17T00:00:00.000Z'),
+    });
+
+    expect(accessCount).toBe(2);
+    expect(result.id).toBe(winningDossierId);
   });
 });
 

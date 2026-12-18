@@ -536,7 +536,7 @@ function applyAiCompanyDossierDraft(
   const candidateDeck: CrmDossierDeckClaims = {
     source: 'model',
     pagesRead: aiDraft.pagesRead,
-    totalPages: Math.max(totalPages, aiDraft.pagesRead),
+    totalPages: Math.max(totalPages, deterministicDeck.totalPages, aiDraft.pagesRead),
     truncated: aiDraft.truncated || deterministicDeck.truncated,
     detectedCompanyName: deterministicDeck.detectedCompanyName,
     claims:
@@ -709,25 +709,48 @@ export async function analyzeCompanyDossier(params: AnalyzeCompanyDossierParams)
 
   // Phase 3: short write tx through Runtime.execute() returning only { id } (zero PII in idempotency_key.response),
   // followed by live read via crm.dossier.get.
-  const created = await params.runtime.execute<{ id: string }>(
-    'crm.dossier.create',
-    {
-      partyId: access.partyId,
-      dealId: access.dealId,
-      sourceFileId: params.sourceFileId ?? null,
-      sourceFilename: params.filename,
-      status: 'ready',
-      deckClaims,
-      publicVerified: createPublicVerified,
-      unverifiedAndQuestions,
-      requestExternalResearch: params.requestExternalResearch,
-    },
-    {
-      actor: params.actor,
-      orgId: params.orgId,
-      ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
-    },
-  );
+  // When idempotencyKey is supplied, a concurrent duplicate request may race and commit first with a different
+  // deterministic vs AI-drafted payload; on IDEMPOTENCY_MISMATCH, re-verify via crm.dossier.access (which enforces
+  // command, target party/deal, and filename match) and replay the winning dossier cleanly.
+  let created: { id: string };
+  try {
+    created = await params.runtime.execute<{ id: string }>(
+      'crm.dossier.create',
+      {
+        partyId: access.partyId,
+        dealId: access.dealId,
+        sourceFileId: params.sourceFileId ?? null,
+        sourceFilename: params.filename,
+        status: 'ready',
+        deckClaims,
+        publicVerified: createPublicVerified,
+        unverifiedAndQuestions,
+        requestExternalResearch: params.requestExternalResearch,
+      },
+      {
+        actor: params.actor,
+        orgId: params.orgId,
+        ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+      },
+    );
+  } catch (error: unknown) {
+    if (params.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
+      const replay = await params.runtime.query<CompanyDossierAccessResult>(
+        'crm.dossier.access',
+        {
+          ...(params.partyId ? { partyId: params.partyId } : {}),
+          ...(params.dealId ? { dealId: params.dealId } : {}),
+          idempotencyKey: params.idempotencyKey,
+          sourceFilename: params.filename,
+        },
+        { actor: params.actor, orgId: params.orgId },
+      );
+      if (replay.existingDossier) {
+        return replay.existingDossier;
+      }
+    }
+    throw error;
+  }
   return params.runtime.query<CrmCompanyDossier>(
     'crm.dossier.get',
     { dossierId: created.id },

@@ -712,6 +712,20 @@ export const companyDossierAccess = defineQuery({
       }
     }
 
+    if (existingDossier) {
+      return {
+        partyId: resolvedPartyId,
+        dealId: resolvedDealId,
+        partyName,
+        partyTaxCode,
+        partyWebsite,
+        taxLookupEnabled: false,
+        aiStopped: false,
+        aiBudgetSpent: false,
+        existingDossier,
+      };
+    }
+
     const [taxLookupEnabled, aiGateRes] = await Promise.all([
       readTaxLookupSwitch(ctx.trx, ctx.orgId),
       sql<{ ai_stopped: boolean; budget_spent: boolean }>`
