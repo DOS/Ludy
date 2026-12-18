@@ -18,11 +18,14 @@ import { ErrorText, Logo, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import {
   addNoindexMeta,
+  applyClaimedBalanceSide,
   balanceConfirmTokenOfHash,
+  defaultClaimedBalanceSide,
   isValidClaimedDecimal,
   loadBalanceConfirmPublicView,
   submitBalanceConfirmResponse,
   subscribeToHash,
+  type BalanceClaimSide,
 } from '../lib/balance-confirm-link.ts';
 import { readDecimal } from '../lib/decimal-input.ts';
 import { ApiError } from '../lib/errors.ts';
@@ -69,13 +72,19 @@ export interface BalanceConfirmFormValues {
   responderName: string;
   disputeNote: string;
   claimedAmountInput: string;
+  claimedSide: BalanceClaimSide;
 }
+
+export type BalanceConfirmInvalidField = 'responderName' | 'claimedAmount' | 'disputeNote';
 
 export function BalanceConfirmView({
   state,
   submitting,
   submitError,
   submitSuccess,
+  invalidField,
+  initialDecision = 'confirmed',
+  onClearInvalidField,
   onRetry,
   onSubmitResponse,
 }: {
@@ -83,6 +92,9 @@ export function BalanceConfirmView({
   submitting?: boolean | undefined;
   submitError?: string | null | undefined;
   submitSuccess?: string | null | undefined;
+  invalidField?: BalanceConfirmInvalidField | null | undefined;
+  initialDecision?: 'confirmed' | 'disputed' | undefined;
+  onClearInvalidField?: (() => void) | undefined;
   onRetry?: (() => void) | undefined;
   onSubmitResponse?: ((values: BalanceConfirmFormValues) => void) | undefined;
 }) {
@@ -91,11 +103,13 @@ export function BalanceConfirmView({
   const f = useFormat();
   const responderNameId = useId();
   const claimedAmountId = useId();
+  const claimedAmountHintId = useId();
   const disputeNoteId = useId();
 
-  const [decision, setDecision] = useState<'confirmed' | 'disputed'>('confirmed');
+  const [decision, setDecision] = useState<'confirmed' | 'disputed'>(initialDecision);
   const [responderName, setResponderName] = useState('');
   const [claimedAmountInput, setClaimedAmountInput] = useState('');
+  const [claimedSideOverride, setClaimedSideOverride] = useState<BalanceClaimSide | null>(null);
   const [disputeNote, setDisputeNote] = useState('');
 
   const errorBannerRef = useRef<HTMLDivElement | null>(null);
@@ -116,6 +130,8 @@ export function BalanceConfirmView({
   }, [submitSuccess]);
 
   const data = state.kind === 'ok' ? state.view : null;
+  const claimedSide: BalanceClaimSide =
+    claimedSideOverride ?? (data ? defaultClaimedBalanceSide(data.direction) : 'debit');
   const alreadyResponded = Boolean(
     data && (data.status === 'confirmed' || data.status === 'disputed' || data.respondedAt !== null),
   );
@@ -128,6 +144,7 @@ export function BalanceConfirmView({
       responderName,
       disputeNote,
       claimedAmountInput,
+      claimedSide,
     });
   };
 
@@ -277,7 +294,7 @@ export function BalanceConfirmView({
           )}
 
           <article
-            className="balance-confirmation-sheet space-y-5 rounded-lg border border-border bg-card p-4 text-sm text-foreground sm:p-6 print:rounded-none print:border-0 print:bg-background print:p-0"
+            className="balance-confirmation-sheet space-y-5 rounded-lg border border-border bg-card p-4 text-sm text-foreground sm:p-6 print:rounded-none print:border-0 print:p-0"
             aria-labelledby="balance-confirm-title"
             data-testid="balance-confirm-statement"
           >
@@ -410,18 +427,27 @@ export function BalanceConfirmView({
                         data-testid="balance-confirm-invoice-row"
                       >
                         <TableCell className="py-1.5 pr-3 pl-0 font-mono">
-                          {[inv.series, inv.number].filter(Boolean).join(' / ') || '-'}
+                          <span>{[inv.series, inv.number].filter(Boolean).join(' / ') || '-'}</span>
+                          {inv.currency && inv.currency !== data.currency && (
+                            <Badge
+                              variant="outline"
+                              className="ml-1.5 px-1.5 py-0 font-sans text-[10px] font-normal"
+                              data-testid="balance-confirm-invoice-currency-badge"
+                            >
+                              {inv.currency}
+                            </Badge>
+                          )}
                         </TableCell>
                         <TableCell className="py-1.5 pr-3 pl-0 tabular-nums">{f.date(inv.date)}</TableCell>
                         <TableCell className="py-1.5 pr-3 pl-0 tabular-nums">{f.date(inv.dueDate)}</TableCell>
                         <TableCell className="py-1.5 pr-3 pl-0 text-right tabular-nums">
-                          {f.money(inv.total, inv.currency || data.currency)}
+                          {f.money(inv.total, data.currency)}
                         </TableCell>
                         <TableCell className="py-1.5 pr-3 pl-0 text-right tabular-nums">
-                          {f.money(inv.settled, inv.currency || data.currency)}
+                          {f.money(inv.settled, data.currency)}
                         </TableCell>
                         <TableCell className="py-1.5 px-0 text-right font-medium tabular-nums">
-                          {f.money(inv.remaining, inv.currency || data.currency)}
+                          {f.money(inv.remaining, data.currency)}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -477,10 +503,14 @@ export function BalanceConfirmView({
                   <Input
                     id={responderNameId}
                     value={responderName}
-                    onChange={(e) => setResponderName(e.target.value)}
+                    onChange={(e) => {
+                      setResponderName(e.target.value);
+                      if (invalidField === 'responderName') onClearInvalidField?.();
+                    }}
                     placeholder={t('responderNamePlaceholder')}
                     maxLength={160}
                     required
+                    aria-invalid={invalidField === 'responderName'}
                     disabled={submitting}
                     className="min-h-11"
                     data-testid="balance-confirm-responder-name"
@@ -489,6 +519,34 @@ export function BalanceConfirmView({
 
                 {decision === 'disputed' && (
                   <div className="space-y-4 rounded-md border border-border bg-muted/20 p-3 sm:p-4">
+                    <fieldset className="space-y-1.5">
+                      <legend className="text-xs font-medium text-foreground">{t('claimedSideLabel')}</legend>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <Button
+                          type="button"
+                          variant={claimedSide === 'debit' ? 'default' : 'outline'}
+                          className="min-h-11 w-full justify-center"
+                          aria-pressed={claimedSide === 'debit'}
+                          disabled={submitting}
+                          onClick={() => setClaimedSideOverride('debit')}
+                          data-testid="balance-confirm-claimed-side-debit"
+                        >
+                          {t('claimedSideDebit')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant={claimedSide === 'credit' ? 'default' : 'outline'}
+                          className="min-h-11 w-full justify-center"
+                          aria-pressed={claimedSide === 'credit'}
+                          disabled={submitting}
+                          onClick={() => setClaimedSideOverride('credit')}
+                          data-testid="balance-confirm-claimed-side-credit"
+                        >
+                          {t('claimedSideCredit')}
+                        </Button>
+                      </div>
+                    </fieldset>
+
                     <div className="space-y-1.5">
                       <Label htmlFor={claimedAmountId}>
                         {t('claimedAmountLabel', { currency: data.currency })}
@@ -498,13 +556,20 @@ export function BalanceConfirmView({
                         type="text"
                         inputMode="decimal"
                         value={claimedAmountInput}
-                        onChange={(e) => setClaimedAmountInput(e.target.value)}
+                        onChange={(e) => {
+                          setClaimedAmountInput(e.target.value);
+                          if (invalidField === 'claimedAmount') onClearInvalidField?.();
+                        }}
                         placeholder={t('claimedAmountPlaceholder')}
+                        aria-describedby={claimedAmountHintId}
+                        aria-invalid={invalidField === 'claimedAmount'}
                         disabled={submitting}
                         className="min-h-11 tabular-nums"
                         data-testid="balance-confirm-claimed-amount"
                       />
-                      <p className="text-xs text-muted-foreground">{t('claimedAmountHint')}</p>
+                      <p id={claimedAmountHintId} className="text-xs text-muted-foreground">
+                        {t('claimedAmountHint')}
+                      </p>
                     </div>
 
                     <div className="space-y-1.5">
@@ -512,11 +577,15 @@ export function BalanceConfirmView({
                       <Textarea
                         id={disputeNoteId}
                         value={disputeNote}
-                        onChange={(e) => setDisputeNote(e.target.value)}
+                        onChange={(e) => {
+                          setDisputeNote(e.target.value);
+                          if (invalidField === 'disputeNote') onClearInvalidField?.();
+                        }}
                         placeholder={t('disputeNotePlaceholder')}
                         rows={4}
                         maxLength={2000}
                         required
+                        aria-invalid={invalidField === 'disputeNote'}
                         disabled={submitting}
                         data-testid="balance-confirm-dispute-note"
                       />
@@ -559,6 +628,7 @@ export function BalanceConfirmPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<BalanceConfirmInvalidField | null>(null);
 
   const query = useQuery({
     queryKey: ['balance-confirm-public-view', token],
@@ -575,21 +645,25 @@ export function BalanceConfirmPage() {
   useEffect(() => {
     setSubmitError(null);
     setSubmitSuccess(null);
+    setInvalidField(null);
   }, [token]);
 
   const handleSubmitResponse = async (values: BalanceConfirmFormValues) => {
     if (!token || submitting) return;
     setSubmitError(null);
     setSubmitSuccess(null);
+    setInvalidField(null);
 
     const cleanName = values.responderName.trim();
     if (!cleanName) {
+      setInvalidField('responderName');
       setSubmitError(t('errorResponderNameRequired'));
       return;
     }
 
     const cleanNote = values.disputeNote.trim();
     if (values.decision === 'disputed' && !cleanNote) {
+      setInvalidField('disputeNote');
       setSubmitError(t('errorDisputeNoteRequired'));
       return;
     }
@@ -598,10 +672,11 @@ export function BalanceConfirmPage() {
     if (values.decision === 'disputed' && values.claimedAmountInput.trim() !== '') {
       const parsed = readDecimal(values.claimedAmountInput, locale, { signed: true });
       if (parsed.kind !== 'ok' || !isValidClaimedDecimal(parsed.value)) {
+        setInvalidField('claimedAmount');
         setSubmitError(t('errorInvalidClaimedAmount'));
         return;
       }
-      claimedDecimal = parsed.value;
+      claimedDecimal = applyClaimedBalanceSide(parsed.value, values.claimedSide);
     }
 
     const body: BalanceConfirmationPublicRespondBody = {
@@ -636,6 +711,7 @@ export function BalanceConfirmPage() {
         if (err.status === 429) {
           setSubmitError(t('rateLimited'));
         } else if (err.code === 'BALANCE_CONFIRMATION_DISPUTE_NOTE_REQUIRED') {
+          setInvalidField('disputeNote');
           setSubmitError(t('errorDisputeNoteRequired'));
         } else if (err.status === 422) {
           setSubmitError(t('errorValidation'));
@@ -660,6 +736,8 @@ export function BalanceConfirmPage() {
       submitting={submitting}
       submitError={submitError}
       submitSuccess={submitSuccess}
+      invalidField={invalidField}
+      onClearInvalidField={() => setInvalidField(null)}
       onRetry={query.isFetching ? undefined : () => void query.refetch()}
       onSubmitResponse={(values) => void handleSubmitResponse(values)}
     />
