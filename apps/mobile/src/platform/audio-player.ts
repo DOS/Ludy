@@ -449,6 +449,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
           } catch {
             if (loadEpoch === myEpoch && activePlayer === player) {
               loadEpoch += 1;
+              inFlightLoad = null;
               clearPendingCommands();
               const tempUri = releaseNativePlayerSync();
               updateState({
@@ -472,6 +473,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
           } catch {
             if (loadEpoch === myEpoch && activePlayer === player) {
               loadEpoch += 1;
+              inFlightLoad = null;
               clearPendingCommands();
               const tempUri = releaseNativePlayerSync();
               updateState({
@@ -490,7 +492,9 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
       }
       return true;
     } finally {
-      flushingPending = false;
+      if (loadEpoch === myEpoch) {
+        flushingPending = false;
+      }
     }
   }
 
@@ -517,6 +521,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         return;
       }
       loadEpoch += 1;
+      inFlightLoad = null;
       clearPendingCommands();
       const tempUri = releaseNativePlayerSync();
       updateState({
@@ -550,7 +555,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
 
     const isLoaded = Boolean(status.isLoaded ?? player.isLoaded);
     playerLoaded = isLoaded;
-    if (isLoaded) {
+    if (isLoaded && pendingSeekSeconds === null && seekingTargetSeconds === null && !pendingAutoPlay) {
       tokenRecoveryAttempted = false;
     }
     const didJustFinish = status.didJustFinish === true;
@@ -684,7 +689,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     ) {
       return { ok: true };
     }
-    if (!options?.forceReload && inFlightLoad && inFlightLoad.scopeKey === scopeKey) {
+    if (!options?.forceReload && inFlightLoad && inFlightLoad.epoch === loadEpoch && inFlightLoad.scopeKey === scopeKey) {
       return inFlightLoad.promise;
     }
 
@@ -700,8 +705,8 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     );
 
     let settled = false;
-    let abortController: AbortController | null = null;
     const loadPromise = (async (): Promise<MeetingAudioActionResult> => {
+      let abortController: AbortController | null = null;
       const failMidLoad = async (
         reason: MeetingAudioErrorReason,
         retryAfterSeconds: number | null,
@@ -767,8 +772,9 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
           return { ok: false, reason: 'unavailable' };
         }
 
-        abortController = new AbortController();
-        activeAbort = abortController;
+        const currentAbort = new AbortController();
+        abortController = currentAbort;
+        activeAbort = currentAbort;
         updateState({
           status: 'loading',
           meetingId: target.meetingId,
@@ -814,7 +820,6 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         }
 
         const headers = requestHeaders(token, target.orgSlug);
-        const currentAbort = abortController;
         const prepared = await preflightAudio(
           url,
           headers,
@@ -947,7 +952,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     const sameLoadedScope = Boolean(
       activePlayer && activeScopeKey === scopeKey && state.status !== 'error' && state.status !== 'idle',
     );
-    const sameInFlightScope = inFlightLoad?.scopeKey === scopeKey;
+    const sameInFlightScope = inFlightLoad?.epoch === loadEpoch && inFlightLoad.scopeKey === scopeKey;
     const sameScope = sameLoadedScope || sameInFlightScope;
     const clampDuration = sameScope ? state.durationSeconds || target.durationHintSeconds : target.durationHintSeconds;
     return { scopeKey, sameLoadedScope, sameInFlightScope, sameScope, clampDuration };
@@ -979,6 +984,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     }
     if (deps.isOffline?.()) {
       loadEpoch += 1;
+      inFlightLoad = null;
       clearPendingCommands();
       const tempUri = releaseNativePlayerSync();
       updateState({
@@ -992,6 +998,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     }
     if (!latestToken) {
       loadEpoch += 1;
+      inFlightLoad = null;
       clearPendingCommands();
       const tempUri = releaseNativePlayerSync();
       updateState({ status: 'error', isBuffering: false, errorReason: 'auth', retryAfterSeconds: null });
@@ -1112,6 +1119,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         updateState({ status: 'paused', isBuffering: false });
       } catch {
         loadEpoch += 1;
+        inFlightLoad = null;
         clearPendingCommands();
         const tempUri = releaseNativePlayerSync({ skipPause: true });
         updateState({
@@ -1137,6 +1145,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
           return { ok: true };
         } catch {
           loadEpoch += 1;
+          inFlightLoad = null;
           clearPendingCommands();
           const tempUri = releaseNativePlayerSync({ skipPause: true });
           updateState({

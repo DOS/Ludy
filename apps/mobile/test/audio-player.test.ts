@@ -768,6 +768,7 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     const port1 = createMeetingAudioPlayerPort({
       loadModule: async () => fake1.mod,
       getAccessToken: async () => 'tok-1',
+      isActive: (scope) => scope.serverUrl === SERVER && scope.orgSlug === ORG_A && scope.meetingId === MEETING_1,
       isOffline: () => offline1,
       prepareSource: async ({ signal }) => {
         prepareCount += 1;
@@ -921,6 +922,7 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
         }
         return 'tok-3';
       },
+      isActive: (scope) => scope.serverUrl === SERVER && scope.orgSlug === ORG_A && scope.meetingId === MEETING_1,
       isOffline: () => offline3,
       fetchFn: (async () => new Response(null, { status: 206 })) as typeof fetch,
     });
@@ -1026,6 +1028,40 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(port.snapshot().meetingId).toBe(MEETING_2);
     expect(port.snapshot().status).toBe('ready');
     expect(port.snapshot().errorReason).toBeNull();
+
+    // Unmount (isActive turning false) combined with offline mid-load also exits quietly without setting an error state.
+    const unmountFake = createFakeExpoPlayback({ initiallyLoaded: true, duration: 120 });
+    let unmountActive = true;
+    let unmountOffline = false;
+    let markUnmountEntered!: () => void;
+    const unmountEntered = new Promise<void>((resolve) => {
+      markUnmountEntered = resolve;
+    });
+    let releaseUnmount!: () => void;
+    const unmountGate = new Promise<void>((resolve) => {
+      releaseUnmount = resolve;
+    });
+    const unmountPort = createMeetingAudioPlayerPort({
+      loadModule: async () => unmountFake.mod,
+      getAccessToken: async () => 'tok',
+      isActive: () => unmountActive,
+      isOffline: () => unmountOffline,
+      fetchFn: (async () => {
+        markUnmountEntered();
+        await unmountGate;
+        return new Response(null, { status: 206 });
+      }) as typeof fetch,
+    });
+
+    const unmountLoad = unmountPort.load(target1);
+    await unmountEntered;
+    unmountActive = false;
+    unmountOffline = true;
+    releaseUnmount();
+    expect(await unmountLoad).toEqual({ ok: false, reason: 'unavailable' });
+    expect(unmountPort.snapshot().status).toBe('loading');
+    expect(unmountPort.snapshot().errorReason).toBeNull();
+    expect(unmountFake.players).toHaveLength(0);
   });
 
   it('recovers across multiple access-token expiries on long recordings while stopping immediate consecutive 401 loops after one retry', async () => {
@@ -1081,6 +1117,54 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(fake.players[2]?.removed).toBe(true);
     expect(fake.players[2]?.released).toBe(true);
     expect(port.snapshot()).toMatchObject({
+      status: 'error',
+      isBuffering: false,
+      errorReason: 'playback-error',
+      retryAfterSeconds: null,
+    });
+
+    // If a reloaded player reports isLoaded: true while its recovery seek is still pending and then hits 401, do not loop.
+    const deferredFake = createFakeExpoPlayback({ initiallyLoaded: false, duration: 5400 });
+    let deferredToken = 'tok-a';
+    const deferredHeaders: string[] = [];
+    const deferredPort = createMeetingAudioPlayerPort({
+      loadModule: async () => deferredFake.mod,
+      getAccessToken: async () => deferredToken,
+      fetchFn: (async (_url, init) => {
+        const hdrs = (init?.headers ?? {}) as Record<string, string>;
+        deferredHeaders.push(hdrs['authorization'] ?? '');
+        return new Response(null, { status: 206 });
+      }) as typeof fetch,
+    });
+
+    expect(await deferredPort.play({ target })).toEqual({ ok: true });
+    deferredFake.players[0]!.emitStatus({ isLoaded: true, playing: true, currentTime: 900, duration: 5400 });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    deferredToken = 'tok-b';
+    deferredFake.players[0]!.emitStatus({ error: 'Response code: 401 Unauthorized' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(deferredFake.players).toHaveLength(2);
+    expect(deferredHeaders).toEqual(['Bearer tok-a', 'Bearer tok-b']);
+
+    // Emit isLoaded: true while pendingSeekSeconds is still queued, then fail immediately with 401 during/after seek.
+    deferredToken = 'tok-c';
+    let releaseDeferredSeek!: () => void;
+    deferredFake.players[1]!.setSeekGate(
+      new Promise<void>((resolve) => {
+        releaseDeferredSeek = resolve;
+      }),
+    );
+    deferredFake.players[1]!.emitStatus({ isLoaded: true, playing: false, currentTime: 0, duration: 5400 });
+    deferredFake.players[1]!.emitStatus({ error: 'Response code: 401 Unauthorized' });
+    releaseDeferredSeek();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(deferredHeaders).toEqual(['Bearer tok-a', 'Bearer tok-b']);
+    expect(deferredFake.players).toHaveLength(2);
+    expect(deferredFake.players[1]?.removed).toBe(true);
+    expect(deferredPort.snapshot()).toMatchObject({
       status: 'error',
       isBuffering: false,
       errorReason: 'playback-error',
@@ -1281,6 +1365,7 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     const miniPlayerSrc = readFileSync(join(mobileRoot, 'src', 'screens', 'meetings', 'AudioMiniPlayerCard.tsx'), 'utf8');
     const detailSrc = readFileSync(join(mobileRoot, 'src', 'screens', 'meetings', 'MeetingDetailScreen.tsx'), 'utf8');
     const appSrc = readFileSync(join(mobileRoot, 'src', 'App.tsx'), 'utf8');
+    const runtimeSrc = readFileSync(join(mobileRoot, 'src', 'runtime.ts'), 'utf8');
     const cacheSrc = readFileSync(join(mobileRoot, 'src', 'screens', 'meetings', 'cache.ts'), 'utf8');
 
     for (const src of [audioPlayerSrc, miniPlayerSrc]) {
@@ -1292,6 +1377,14 @@ describe('createMeetingAudioPlayerPort behavior, streaming auth, errors, and cle
     expect(detailSrc).toContain('activeAudioPort.dispose(');
     expect(detailSrc).not.toContain('activeAudioPort.dispose()');
     expect(appSrc).toContain('deviceAudioPlayer.dispose()');
+    const audioPlayerWiring = runtimeSrc.match(/export const deviceAudioPlayer[\s\S]*?\n\}\);/)?.[0] ?? '';
+    expect(audioPlayerWiring).toContain('isOffline:');
+    expect(audioPlayerWiring).toContain('cur.readOnly');
+    const isActiveBlock = audioPlayerWiring.match(/isActive:\s*\(scope\)\s*=>\s*\{[\s\S]*?\n\s*\},/)?.[0] ?? '';
+    expect(isActiveBlock).toContain("cur.status === 'active'");
+    expect(isActiveBlock).toContain('cur.serverUrl === scope.serverUrl');
+    expect(isActiveBlock).toContain('cur.orgSlug === scope.orgSlug');
+    expect(isActiveBlock).not.toContain('readOnly');
     expect(cacheSrc).not.toContain('audio-player');
     expect(cacheSrc).not.toContain('playbackRate');
   });

@@ -58,7 +58,6 @@ export const deviceAudioPlayer: MeetingAudioPlayerPort = createMeetingAudioPlaye
     const cur = session.state();
     return (
       cur.status === 'active' &&
-      !cur.readOnly &&
       cur.serverUrl === scope.serverUrl &&
       cur.orgSlug === scope.orgSlug
     );
