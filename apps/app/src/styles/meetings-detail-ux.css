@@ -1,5 +1,25 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* AI Meeting Notes Web UI/UX Overhaul M2b: 2-column workspace, sticky synced mini-player slider, smooth disclosures, and Vietnamese typography. */
+/* AI Meeting Notes Web UI/UX Overhaul M2b/#9854: 2-column workspace, sticky synced mini-player slider, smooth disclosures, @starting-style reveals, gentle shimmer, and Vietnamese typography. */
+
+@keyframes meetings-shimmer {
+  0%,
+  100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.meetings-shimmer [data-slot="skeleton"] {
+  animation: meetings-shimmer 2s infinite ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .meetings-shimmer [data-slot="skeleton"] {
+    animation: none;
+  }
+}
 
 .meetings-detail-root,
 .meetings-agenda-root {
@@ -59,6 +79,30 @@
     transition: transform 150ms ease-out;
   }
 
+  .meetings-detail-loaded {
+    transition: opacity 180ms ease-out;
+  }
+
+  .meetings-mini-player-surface {
+    transition:
+      opacity 180ms ease-out,
+      border-color 160ms ease-out,
+      box-shadow 160ms ease-out;
+  }
+
+  .meetings-detail-root [data-testid^="meeting-detail-panel-"]:not([hidden]) {
+    transition:
+      opacity 170ms ease-out,
+      transform 170ms ease-out;
+  }
+
+  .meetings-detail-root [data-testid="mini-player-shortcuts-legend"],
+  .meetings-detail-root [data-testid="mini-player-active-chapter"] {
+    transition:
+      opacity 160ms ease-out,
+      transform 160ms ease-out;
+  }
+
   .meetings-detail-root [data-testid="template-suggest"],
   .meetings-detail-root [data-testid="title-candidates"],
   .meetings-detail-root [data-testid="label-suggest-chips"],
@@ -74,6 +118,14 @@
   }
 
   @starting-style {
+    .meetings-detail-loaded,
+    .meetings-mini-player-surface {
+      opacity: 0;
+    }
+
+    .meetings-detail-root [data-testid^="meeting-detail-panel-"]:not([hidden]),
+    .meetings-detail-root [data-testid="mini-player-shortcuts-legend"],
+    .meetings-detail-root [data-testid="mini-player-active-chapter"],
     .meetings-detail-root [data-testid="template-suggest"],
     .meetings-detail-root [data-testid="title-candidates"],
     .meetings-detail-root [data-testid="label-suggest-chips"],
@@ -87,6 +139,10 @@
       transform: translateY(4px);
     }
   }
+}
+
+.meetings-mini-player-surface[data-playing="true"] {
+  border-color: color-mix(in oklab, var(--primary) 40%, var(--border));
 }
 
 .meetings-mini-player-slider {
@@ -170,6 +226,58 @@
   border: 2px solid var(--card);
   border-radius: var(--slider-thumb-radius);
   background: var(--primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .meetings-mini-player-slider:not(:disabled):hover::-webkit-slider-thumb {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 20%, transparent);
+  }
+
+  .meetings-mini-player-slider:not(:disabled):hover::-moz-range-thumb {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 20%, transparent);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .meetings-mini-player-slider:not(:disabled):hover::-webkit-slider-thumb {
+      transform: scale(1.15);
+    }
+
+    .meetings-mini-player-slider:not(:disabled):hover::-moz-range-thumb {
+      transform: scale(1.15);
+    }
+  }
+}
+
+.meetings-mini-player-slider:not(:disabled):active::-webkit-slider-thumb {
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--primary) 28%, transparent);
+}
+
+.meetings-mini-player-slider:not(:disabled):active::-moz-range-thumb {
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--primary) 28%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meetings-mini-player-slider::-webkit-slider-thumb {
+    transition:
+      transform 140ms ease-out,
+      box-shadow 140ms ease-out,
+      background-color 140ms ease-out;
+  }
+
+  .meetings-mini-player-slider::-moz-range-thumb {
+    transition:
+      transform 140ms ease-out,
+      box-shadow 140ms ease-out,
+      background-color 140ms ease-out;
+  }
+
+  .meetings-mini-player-slider:not(:disabled):active::-webkit-slider-thumb {
+    transform: scale(1.22);
+  }
+
+  .meetings-mini-player-slider:not(:disabled):active::-moz-range-thumb {
+    transform: scale(1.22);
+  }
 }
 
 .meetings-mini-player-scrub {
