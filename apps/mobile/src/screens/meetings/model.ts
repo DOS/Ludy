@@ -981,11 +981,10 @@ export function agendaJoinHostLabel(joinHost: string | null | undefined): string
   return null;
 }
 
-/**
- * Extracts a safe display platform label from a calendar event's `https:` join URL
- * without exposing raw URLs, credentials, or ports.
- */
-export function agendaJoinUrlPlatformLabel(joinUrl: string | null | undefined): string | null {
+function parseSafeAgendaJoinUrl(joinUrl: string | null | undefined): {
+  platformLabel: string;
+  href: string;
+} | null {
   if (typeof joinUrl !== 'string') return null;
   const trimmed = joinUrl.trim();
   if (!trimmed) return null;
@@ -995,10 +994,82 @@ export function agendaJoinUrlPlatformLabel(joinUrl: string | null | undefined): 
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') {
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.port !== ''
+  ) {
     return null;
   }
-  return agendaJoinHostLabel(parsed.hostname);
+  const host = parsed.hostname.toLowerCase();
+  if (host === '' || host.split('.').some((label) => label.length === 0)) {
+    return null;
+  }
+  const platformLabel = agendaJoinHostLabel(host);
+  if (!platformLabel) return null;
+  return { platformLabel, href: parsed.href };
+}
+
+/**
+ * Extracts a safe display platform label from a calendar event's `https:` join URL
+ * without exposing raw URLs, credentials, or ports.
+ */
+export function agendaJoinUrlPlatformLabel(joinUrl: string | null | undefined): string | null {
+  return parseSafeAgendaJoinUrl(joinUrl)?.platformLabel ?? null;
+}
+
+/**
+ * Returns the canonical `https:` Meet, Zoom, or Teams join URL when strictly valid,
+ * refusing non-https schemes, ports, embedded credentials, empty DNS labels, or unknown hosts.
+ */
+export function safeAgendaJoinUrl(joinUrl: string | null | undefined): string | null {
+  return parseSafeAgendaJoinUrl(joinUrl)?.href ?? null;
+}
+
+function sanitizeAgendaEventEntry(entry: unknown): UpcomingAgendaEvent | null {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+  const rec = entry as Record<string, unknown>;
+  if (typeof rec['id'] !== 'string' || !isValidUuid(rec['id'])) return null;
+  if (typeof rec['title'] !== 'string') return null;
+  if (typeof rec['startsAt'] !== 'string' || typeof rec['endsAt'] !== 'string') return null;
+  const startMs = Date.parse(rec['startsAt']);
+  const endMs = Date.parse(rec['endsAt']);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return null;
+
+  const id = rec['id'].toLowerCase();
+  const title = sliceUtf16Safe(cleanMeetingTitleText(rec['title']), MEETING_TITLE_MAX).trim();
+  const rawTz =
+    typeof rec['timeZone'] === 'string'
+      ? rec['timeZone'].replace(PREP_CONTROL_CHAR_RE, '').trim()
+      : '';
+  const timeZone = rawTz ? rawTz.slice(0, 64) : 'Asia/Ho_Chi_Minh';
+  const rawJoinUrl =
+    typeof rec['joinUrl'] === 'string'
+      ? rec['joinUrl'].replace(PREP_CONTROL_CHAR_RE, '').trim()
+      : '';
+  const joinUrl = rawJoinUrl ? rawJoinUrl.slice(0, 500) : null;
+  const invitees =
+    typeof rec['invitees'] === 'number' &&
+    Number.isInteger(rec['invitees']) &&
+    rec['invitees'] >= 0
+      ? Math.min(rec['invitees'], 1000)
+      : 0;
+  const meetingId =
+    typeof rec['meetingId'] === 'string' && isValidUuid(rec['meetingId'])
+      ? rec['meetingId'].toLowerCase()
+      : null;
+
+  return {
+    id,
+    title,
+    startsAt: rec['startsAt'],
+    endsAt: rec['endsAt'],
+    timeZone,
+    joinUrl,
+    invitees,
+    meetingId,
+  };
 }
 
 export interface SanitizedUpcomingAgendaList {
@@ -1024,48 +1095,17 @@ export function sanitizeUpcomingAgendaList(raw: unknown): SanitizedUpcomingAgend
   let truncated = false;
 
   for (const entry of obj['events']) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const rec = entry as Record<string, unknown>;
-    if (typeof rec['id'] !== 'string' || !isValidUuid(rec['id'])) continue;
-    const id = rec['id'].toLowerCase();
-    if (seenIds.has(id)) continue;
-
-    if (typeof rec['title'] !== 'string') continue;
-    if (typeof rec['startsAt'] !== 'string' || typeof rec['endsAt'] !== 'string') continue;
-    const startMs = Date.parse(rec['startsAt']);
-    const endMs = Date.parse(rec['endsAt']);
-    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) continue;
+    const parsed = sanitizeAgendaEventEntry(entry);
+    if (!parsed) continue;
+    if (seenIds.has(parsed.id)) continue;
 
     if (events.length >= AGENDA_LIST_MAX) {
       truncated = true;
       break;
     }
 
-    const title = sliceUtf16Safe(cleanMeetingTitleText(rec['title']), MEETING_TITLE_MAX).trim();
-    const rawTz = typeof rec['timeZone'] === 'string' ? rec['timeZone'].replace(PREP_CONTROL_CHAR_RE, '').trim() : '';
-    const timeZone = rawTz ? rawTz.slice(0, 64) : 'Asia/Ho_Chi_Minh';
-    const rawJoinUrl = typeof rec['joinUrl'] === 'string' ? rec['joinUrl'].replace(PREP_CONTROL_CHAR_RE, '').trim() : '';
-    const joinUrl = rawJoinUrl ? rawJoinUrl.slice(0, 500) : null;
-    const invitees =
-      typeof rec['invitees'] === 'number' && Number.isInteger(rec['invitees']) && rec['invitees'] >= 0
-        ? Math.min(rec['invitees'], 1000)
-        : 0;
-    const meetingId =
-      typeof rec['meetingId'] === 'string' && isValidUuid(rec['meetingId'])
-        ? rec['meetingId'].toLowerCase()
-        : null;
-
-    seenIds.add(id);
-    events.push({
-      id,
-      title,
-      startsAt: rec['startsAt'],
-      endsAt: rec['endsAt'],
-      timeZone,
-      joinUrl,
-      invitees,
-      meetingId,
-    });
+    seenIds.add(parsed.id);
+    events.push(parsed);
   }
 
   events.sort((a, b) => {
@@ -1644,6 +1684,10 @@ export type MeetingFailureReasonKey =
   | 'tracker-term-taken'
   | 'tracker-max'
   | 'tracker-term-not-found'
+  | 'time-zone-not-served'
+  | 'calendar-not-found'
+  | 'calendar-not-active'
+  | 'calendar-read-scope-missing'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1790,6 +1834,10 @@ export function safeMeetingErrorKey(
   | 'meetings.insights.trackers.error.taken'
   | 'meetings.insights.trackers.error.max'
   | 'meetings.insights.trackers.error.notFound'
+  | 'meetings.settings.error.timeZoneNotServed'
+  | 'meetings.settings.error.calendarNotFound'
+  | 'meetings.settings.error.calendarNotActive'
+  | 'meetings.settings.error.calendarReadScopeMissing'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -2062,6 +2110,14 @@ export function safeMeetingErrorKey(
       return 'meetings.insights.trackers.error.max';
     case 'tracker-term-not-found':
       return 'meetings.insights.trackers.error.notFound';
+    case 'time-zone-not-served':
+      return 'meetings.settings.error.timeZoneNotServed';
+    case 'calendar-not-found':
+      return 'meetings.settings.error.calendarNotFound';
+    case 'calendar-not-active':
+      return 'meetings.settings.error.calendarNotActive';
+    case 'calendar-read-scope-missing':
+      return 'meetings.settings.error.calendarReadScopeMissing';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -2161,6 +2217,10 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'open-actions',
   'prep',
   'agenda',
+  'today',
+  'morning-notice',
+  'weekly-notice',
+  'calendar-connections',
   'decisions',
   'digest',
   'digest-status',
@@ -11925,4 +11985,418 @@ export function formatSearchHitQuotePlainText(
   if (line === '') return '';
   const body = speaker !== '' ? `[${time}] ${speaker}: ${line}` : `[${time}] ${line}`;
   return title !== '' ? `${title} ${body}` : body;
+}
+
+// --- Slice 3w: Today Hub, Personal Morning/Weekly Digest Schedules & Calendar Read-Events Toggle (#9769) ---
+
+export const MORNING_DEFAULT_MINUTE = 7 * 60;
+export const WEEKLY_DEFAULT_MINUTE = 8 * 60;
+export const MORNING_CONTENT_MODES = ['count', 'full'] as const;
+export type MorningContentMode = (typeof MORNING_CONTENT_MODES)[number];
+export const DEFAULT_NOTICE_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+export const DIGEST_MINUTE_MIN = 0;
+export const DIGEST_MINUTE_MAX = 1439;
+export const DIGEST_MINUTE_STEP = 15;
+export const DIGEST_TIME_PRESETS = [390, 420, 450, 480, 510, 540] as const;
+
+export interface MeetingsTodayItem {
+  event: UpcomingAgendaEvent;
+  brief: MeetingBriefFacts;
+}
+
+export interface MeetingsTodayFacts {
+  enabled: boolean;
+  totalMinutes: number;
+  items: MeetingsTodayItem[];
+  moreEvents: boolean;
+  briefsFor: number | null;
+}
+
+export interface MorningNoticeState {
+  enabled: boolean;
+  minute: number;
+  timeZone: string;
+  language: Locale;
+  content: MorningContentMode;
+  vyLines: boolean;
+}
+
+export interface MorningNoticeSetInput {
+  enabled: boolean;
+  minute: number;
+  timeZone: string;
+  language: Locale;
+  content: MorningContentMode;
+  vyLines: boolean;
+}
+
+export interface WeeklyNoticeState {
+  enabled: boolean;
+  minute: number;
+  timeZone: string;
+  language: Locale;
+}
+
+export interface WeeklyNoticeSetInput {
+  enabled: boolean;
+  minute: number;
+  timeZone: string;
+  language: Locale;
+}
+
+export type CalendarConnectionProvider = 'google' | 'microsoft' | 'caldav';
+
+export interface CalendarConnectionItem {
+  id: string;
+  provider: CalendarConnectionProvider;
+  displayName: string;
+  status: 'active' | 'expired';
+  statusReason: string | null;
+  lastSyncedAt: string | null;
+  writeBack: boolean;
+  canWriteBack: boolean;
+  writeBackTodos: boolean;
+  todoWriteBackTitles: boolean;
+  readEvents: boolean;
+  canReadEvents: boolean;
+  connectedAt: string;
+}
+
+export interface CalendarReadEventsSetResult {
+  connectionId: string;
+  readEvents: boolean;
+}
+
+/** Returns true when the member role is allowed to access Today Hub and personal digest/calendar settings. */
+export function canUsePersonalMeetingSettings(options: { role: OrgRole }): boolean {
+  return options.role !== 'viewer';
+}
+
+/** Returns true when a calendar connection supports toggling read-events on mobile. */
+export function canToggleCalendarReadEvents(
+  connection: Pick<CalendarConnectionItem, 'provider' | 'status' | 'canReadEvents'>,
+): boolean {
+  return (
+    (connection.provider === 'google' || connection.provider === 'microsoft') &&
+    connection.status === 'active' &&
+    connection.canReadEvents === true
+  );
+}
+
+/** Relative web path for connecting or re-granting calendar read-events scope. */
+export function buildCalendarSettingsWebPath(): string {
+  return '/settings/sales#booking-settings';
+}
+
+function isValidIanaTimeZone(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: trimmed });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Resolves the device's IANA time zone with safe fallback to Asia/Ho_Chi_Minh. */
+export function resolveDeviceTimeZone(fallback: string = DEFAULT_NOTICE_TIME_ZONE): string {
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (isValidIanaTimeZone(resolved)) {
+      return resolved.trim();
+    }
+  } catch {
+    // Fall through to default zone when Intl runtime has no zone metadata.
+  }
+  return isValidIanaTimeZone(fallback) ? fallback.trim() : DEFAULT_NOTICE_TIME_ZONE;
+}
+
+function clampDigestMinute(minute: unknown, fallback: number): number {
+  if (typeof minute !== 'number' || !Number.isFinite(minute)) return fallback;
+  const rounded = Math.round(minute);
+  if (rounded < DIGEST_MINUTE_MIN) return DIGEST_MINUTE_MIN;
+  if (rounded > DIGEST_MINUTE_MAX) return DIGEST_MINUTE_MAX;
+  return rounded;
+}
+
+/** Steps a minute-of-day value by delta minutes, strictly clamped to 0..1439. */
+export function stepDigestMinute(minute: number, delta: number): number {
+  return clampDigestMinute(clampDigestMinute(minute, 0) + delta, 0);
+}
+
+/** Formats a minute-of-day integer (0..1439) as HH:MM (e.g. 420 -> "07:00"). */
+export function formatMinuteOfDay(minute: number): string {
+  const safe = clampDigestMinute(minute, 0);
+  const hh = String(Math.floor(safe / 60)).padStart(2, '0');
+  const mm = String(safe % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+/** Formats Today Hub total duration concisely: "1g 30p" / "2g" / "45p" (vi) or "1h 30m" / "2h" / "45m" (en). */
+export function formatTodayDuration(totalMinutes: number, locale: Locale): string {
+  const safe = Number.isFinite(totalMinutes) && totalMinutes >= 0 ? Math.floor(totalMinutes) : 0;
+  const hours = Math.floor(safe / 60);
+  const rest = safe % 60;
+  if (locale === 'en') {
+    if (hours === 0) return `${rest}m`;
+    return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
+  }
+  if (hours === 0) return `${rest}p`;
+  return rest === 0 ? `${hours}g` : `${hours}g ${rest}p`;
+}
+
+/** Formats an event's start-end time range in local device time as "HH:MM - HH:MM". */
+export function formatTodayEventTimeRange(startsAt: string, endsAt: string): string {
+  const start = new Date(startsAt);
+  const end = new Date(endsAt);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return '';
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  return `${pad2(start.getHours())}:${pad2(start.getMinutes())} - ${pad2(end.getHours())}:${pad2(end.getMinutes())}`;
+}
+
+/**
+ * Builds a validated `meetings.morning.set` payload.
+ * Enforces the server invariant `!enabled || !vyLines || content === 'full'`
+ * by forcing `vyLines: false` whenever `!enabled` or `content === 'count'`.
+ */
+export function buildMorningSetPayload(input: {
+  enabled: boolean;
+  minute?: number;
+  timeZone?: string;
+  language?: Locale;
+  content?: MorningContentMode;
+  vyLines?: boolean;
+}): MorningNoticeSetInput {
+  const enabled = input.enabled === true;
+  const minute = clampDigestMinute(input.minute, MORNING_DEFAULT_MINUTE);
+  const timeZone = isValidIanaTimeZone(input.timeZone)
+    ? input.timeZone.trim()
+    : DEFAULT_NOTICE_TIME_ZONE;
+  const language: Locale = input.language === 'en' ? 'en' : 'vi';
+  const content: MorningContentMode = input.content === 'full' ? 'full' : 'count';
+  const vyLines = enabled && content === 'full' && input.vyLines === true;
+  return {
+    enabled,
+    minute,
+    timeZone,
+    language,
+    content,
+    vyLines,
+  };
+}
+
+/** Builds a validated `meetings.weekly.set` payload with minute clamped to 0..1439. */
+export function buildWeeklySetPayload(input: {
+  enabled: boolean;
+  minute?: number;
+  timeZone?: string;
+  language?: Locale;
+}): WeeklyNoticeSetInput {
+  return {
+    enabled: input.enabled === true,
+    minute: clampDigestMinute(input.minute, WEEKLY_DEFAULT_MINUTE),
+    timeZone: isValidIanaTimeZone(input.timeZone)
+      ? input.timeZone.trim()
+      : DEFAULT_NOTICE_TIME_ZONE,
+    language: input.language === 'en' ? 'en' : 'vi',
+  };
+}
+
+/** Validates and builds a `meetings.agenda.setReadEvents` payload. */
+export function buildAgendaSetReadEventsPayload(input: {
+  connectionId: string;
+  enabled: boolean;
+}):
+  | { ok: true; payload: { connectionId: string; enabled: boolean } }
+  | { ok: false; reason: 'invalid-input' } {
+  const id = typeof input.connectionId === 'string' ? input.connectionId.trim() : '';
+  if (!isValidUuid(id)) {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  return {
+    ok: true,
+    payload: {
+      connectionId: id,
+      enabled: input.enabled === true,
+    },
+  };
+}
+
+/**
+ * Strictly parses and sanitizes `meetings.today.facts` responses.
+ * Returns null only when the root payload shape is invalid.
+ */
+export function sanitizeMeetingsTodayFacts(raw: unknown): MeetingsTodayFacts | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['enabled'] !== 'boolean' || !Array.isArray(obj['items'])) return null;
+  if (!obj['enabled']) {
+    return {
+      enabled: false,
+      totalMinutes: 0,
+      items: [],
+      moreEvents: false,
+      briefsFor: null,
+    };
+  }
+
+  const items: MeetingsTodayItem[] = [];
+  const seenIds = new Set<string>();
+  let truncated = false;
+
+  for (const entry of obj['items']) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const event = sanitizeAgendaEventEntry(rec['event']);
+    if (!event || seenIds.has(event.id)) continue;
+
+    if (items.length >= AGENDA_LIST_MAX) {
+      truncated = true;
+      break;
+    }
+
+    seenIds.add(event.id);
+    items.push({
+      event,
+      brief: sanitizeMeetingBriefFacts(rec['brief']),
+    });
+  }
+
+  items.sort((a, b) => {
+    const diff = Date.parse(a.event.startsAt) - Date.parse(b.event.startsAt);
+    return diff !== 0 ? diff : a.event.id.localeCompare(b.event.id);
+  });
+
+  const totalMinutes =
+    typeof obj['totalMinutes'] === 'number' &&
+    Number.isInteger(obj['totalMinutes']) &&
+    obj['totalMinutes'] >= 0
+      ? obj['totalMinutes']
+      : 0;
+  const briefsFor =
+    typeof obj['briefsFor'] === 'number' &&
+    Number.isInteger(obj['briefsFor']) &&
+    obj['briefsFor'] >= 1
+      ? obj['briefsFor']
+      : null;
+
+  return {
+    enabled: true,
+    totalMinutes,
+    items,
+    moreEvents: obj['moreEvents'] === true || truncated,
+    briefsFor,
+  };
+}
+
+/** Sanitizes `meetings.morning.get` / `meetings.morning.set` responses into safe defaults. */
+export function sanitizeMorningNoticeState(raw: unknown): MorningNoticeState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      enabled: false,
+      minute: MORNING_DEFAULT_MINUTE,
+      timeZone: DEFAULT_NOTICE_TIME_ZONE,
+      language: 'vi',
+      content: 'count',
+      vyLines: false,
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  const enabled = obj['enabled'] === true;
+  const content: MorningContentMode = obj['content'] === 'full' ? 'full' : 'count';
+  return {
+    enabled,
+    minute: clampDigestMinute(obj['minute'], MORNING_DEFAULT_MINUTE),
+    timeZone: isValidIanaTimeZone(obj['timeZone'])
+      ? obj['timeZone'].trim()
+      : DEFAULT_NOTICE_TIME_ZONE,
+    language: obj['language'] === 'en' ? 'en' : 'vi',
+    content,
+    vyLines: enabled && content === 'full' && obj['vyLines'] === true,
+  };
+}
+
+/** Sanitizes `meetings.weekly.get` / `meetings.weekly.set` responses into safe defaults. */
+export function sanitizeWeeklyNoticeState(raw: unknown): WeeklyNoticeState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      enabled: false,
+      minute: WEEKLY_DEFAULT_MINUTE,
+      timeZone: DEFAULT_NOTICE_TIME_ZONE,
+      language: 'vi',
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    enabled: obj['enabled'] === true,
+    minute: clampDigestMinute(obj['minute'], WEEKLY_DEFAULT_MINUTE),
+    timeZone: isValidIanaTimeZone(obj['timeZone'])
+      ? obj['timeZone'].trim()
+      : DEFAULT_NOTICE_TIME_ZONE,
+    language: obj['language'] === 'en' ? 'en' : 'vi',
+  };
+}
+
+/** Sanitizes `calendar.connections` responses strictly, dropping malformed entries. */
+export function sanitizeCalendarConnections(raw: unknown): CalendarConnectionItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: CalendarConnectionItem[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec['id'] !== 'string' || !isValidUuid(rec['id'])) continue;
+    const id = rec['id'].toLowerCase();
+    if (seenIds.has(id)) continue;
+
+    const rawProvider = rec['provider'];
+    if (rawProvider !== 'google' && rawProvider !== 'microsoft' && rawProvider !== 'caldav') {
+      continue;
+    }
+
+    const displayName = cleanPrepText(rec['displayName'], 160);
+    const status = rec['status'] === 'expired' ? 'expired' : 'active';
+    const rawReason = cleanPrepText(rec['statusReason'], 200);
+    const statusReason = rawReason !== '' ? rawReason : null;
+    const lastSyncedAt =
+      typeof rec['lastSyncedAt'] === 'string' && !Number.isNaN(Date.parse(rec['lastSyncedAt']))
+        ? rec['lastSyncedAt']
+        : null;
+    const connectedAt =
+      typeof rec['connectedAt'] === 'string' && !Number.isNaN(Date.parse(rec['connectedAt']))
+        ? rec['connectedAt']
+        : '';
+
+    seenIds.add(id);
+    items.push({
+      id,
+      provider: rawProvider,
+      displayName,
+      status,
+      statusReason,
+      lastSyncedAt,
+      writeBack: rec['writeBack'] === true,
+      canWriteBack: rec['canWriteBack'] === true,
+      writeBackTodos: rec['writeBackTodos'] === true,
+      todoWriteBackTitles: rec['todoWriteBackTitles'] === true,
+      readEvents: rec['readEvents'] === true,
+      canReadEvents: rec['canReadEvents'] === true,
+      connectedAt,
+    });
+  }
+  return items;
+}
+
+/** Sanitizes `meetings.agenda.setReadEvents` responses, returning null on invalid shape. */
+export function sanitizeAgendaReadEventsSet(raw: unknown): CalendarReadEventsSetResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj['connectionId'] !== 'string' || !isValidUuid(obj['connectionId'])) return null;
+  if (typeof obj['readEvents'] !== 'boolean') return null;
+  return {
+    connectionId: obj['connectionId'].toLowerCase(),
+    readEvents: obj['readEvents'],
+  };
 }
