@@ -26013,6 +26013,7 @@ export const vi = {
       crm_enrichment_prioritize: 'Nhờ {sales} gợi ý ưu tiên bổ sung trường dữ liệu liên hệ còn thiếu',
       crm_enrichment_signature: 'Nhờ {sales} trích xuất bổ sung thông tin liên hệ từ chữ ký email, báo giá và lịch hẹn',
       crm_pipeline_insights: 'Nhờ {sales} phân tích phễu cơ hội và nhóm lý do thua tổng hợp',
+      crm_company_dossier: 'Nhờ {sales} soạn hồ sơ đối tác và câu hỏi chuẩn bị họp từ tài liệu giới thiệu',
       crm_dy_bundle: 'Nhờ {sales} chuẩn bị gợi ý ghi chú, việc cần làm và thư trả lời sau họp hoặc tin nhắn khách',
       finance_payment_reminder: 'Soạn lời mở đầu và kết thư nhắc thu nợ',
       finance_reminder_draft: 'Ly soạn lời nhắc thanh toán lịch sự theo 3 giai đoạn',

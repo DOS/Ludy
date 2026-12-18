@@ -395,6 +395,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    companyDossier: async () => ({
+      output: {
+        claims: [{ page: 1, topic: 'product' as const, quote: 'Giai phap phan mem quan ly ban hang cho cua hang nho' }],
+        questions: [{ topic: 'customers' as const, text: 'Hien cong ty dang phuc vu nhom khach hang nao?' }],
+      },
+      usage: zeroUsage,
+    }),
     enrichmentSignature: async () => ({
       output: {
         items: [
