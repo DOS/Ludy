@@ -65,7 +65,7 @@ export interface ProjectAcceptanceCompletedTask {
   title: string;
   // The title is an AI coworker's text (#4421): the handover copy shows its invisible characters instead of carrying them into editable text.
   tainted?: boolean;
-  milestoneId?: string | null;
+  milestoneId?: string | null | undefined;
 }
 
 export interface ProjectAcceptanceProjectSource {
@@ -77,8 +77,8 @@ export interface ProjectAcceptanceProjectSource {
 export interface ProjectAcceptanceMilestoneSource {
   id: string;
   name: string;
-  billableAmount?: string | null;
-  billingCurrency?: string | null;
+  billableAmount?: string | null | undefined;
+  billingCurrency?: string | null | undefined;
 }
 
 export interface EditableAcceptanceDeliverable {
@@ -190,7 +190,7 @@ export function canCreateInvoiceFromAcceptance(
 
 // The done tasks of a board read as the handover's completed tasks, each with the taint of its title (#4421): a filtered or truncated board is read again for them, and the copy then marks the title the same way.
 export function completedTasksOfBoard(
-  tasks: readonly { id: string; title: string; status: string; tainted: boolean; milestoneId?: string | null }[],
+  tasks: readonly { id: string; title: string; status: string; tainted: boolean; milestoneId?: string | null | undefined }[],
 ): ProjectAcceptanceCompletedTask[] {
   return tasks
     .filter((task) => task.status === 'done')

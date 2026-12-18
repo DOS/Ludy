@@ -691,7 +691,7 @@ function MilestoneBillingDrawerContent({
             billableAmount: milestone.billableAmount
               ? formatDecimalMoney(milestone.billableAmount, locale)
               : null,
-            billingCurrency: milestone.billingCurrency,
+            billingCurrency: milestone.billingCurrency ?? null,
           }}
           completedTasks={completedTasks}
           canEdit={canManage}

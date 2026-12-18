@@ -6115,7 +6115,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 } else if (
                   row.type === PAYMENT_COLLECTION_RECEIVED_EVENT &&
                   typeof row.payload.intentId === 'string' &&
-                  typeof row.payload.amount === 'string'
+                  typeof row.payload.amount === 'string' &&
+                  (row.payload.currency === undefined ||
+                    row.payload.currency === 'VND' ||
+                    row.payload.currency === 'USD' ||
+                    row.payload.currency === 'EUR')
                 ) {
                   // Cross-app Finance payment collection webhook -> Projects milestone collection sync (#9733).
                   // Guarded by runtime.appOn(orgId, 'projects', { fresh: true }) inside runProjectsAutomationDispatchJob.
@@ -6125,11 +6129,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     eventId: row.event_id,
                     intentId: row.payload.intentId,
                     amount: row.payload.amount,
-                    ...(row.payload.currency === 'VND' ||
-                    row.payload.currency === 'USD' ||
-                    row.payload.currency === 'EUR'
-                      ? { currency: row.payload.currency }
-                      : {}),
+                    ...(row.payload.currency !== undefined ? { currency: row.payload.currency } : {}),
                     ...(typeof row.payload.paidAt === 'string' ? { paidAt: row.payload.paidAt } : {}),
                     ...(typeof row.payload.provider === 'string' && row.payload.provider.trim().length > 0
                       ? { provider: row.payload.provider.trim().slice(0, 32) }

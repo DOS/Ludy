@@ -123,9 +123,15 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
       });
     }
 
-    const { envelope } = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+    const envelopeLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
       envelopeId: input.envelopeId,
     });
+    if (envelopeLookup.status !== 'ok') {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
+        module: 'sign',
+      });
+    }
+    const { envelope } = envelopeLookup.value;
     if (envelope.sourceKind !== 'project_acceptance' || envelope.sourceId !== project.id) {
       throw new DomainError(
         'MILESTONE_ACCEPTANCE_ENVELOPE_MISMATCH',
@@ -202,10 +208,12 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
       }
       let priorStillActive = false;
       try {
-        const prior = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+        const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
           envelopeId: current.acceptance_envelope_id,
         });
-        priorStillActive = !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(prior.envelope.status);
+        priorStillActive =
+          priorLookup.status === 'ok' &&
+          !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
       } catch {
         // Prior envelope was deleted or is no longer accessible: allow replacement.
         priorStillActive = false;
@@ -622,11 +630,15 @@ export const projectMilestoneLiveBillingStatus = defineQuery({
       for (const envelopeId of envelopeIds) {
         try {
           const res = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', { envelopeId });
-          if (res.envelope.sourceKind === 'project_acceptance' && res.envelope.sourceId === project.id) {
+          if (
+            res.status === 'ok' &&
+            res.value.envelope.sourceKind === 'project_acceptance' &&
+            res.value.envelope.sourceId === project.id
+          ) {
             signByEnvelopeId.set(envelopeId, {
-              status: res.envelope.status,
-              sealStatus: res.envelope.sealStatus ?? null,
-              certificateCode: res.envelope.certificateCode ?? null,
+              status: res.value.envelope.status,
+              sealStatus: res.value.envelope.sealStatus ?? null,
+              certificateCode: res.value.envelope.certificateCode ?? null,
             });
           }
         } catch {
@@ -651,12 +663,15 @@ export const projectMilestoneLiveBillingStatus = defineQuery({
       ];
       for (const draftId of draftIds) {
         try {
-          const draft = await ctx.query<FinanceDraftLookupResult>('finance.einvoice_draft.get', { draftId });
-          draftById.set(draftId, {
-            state: draft.state,
-            total: draft.total,
-            invoiceNumber: draft.issuedNumber ?? null,
-          });
+          const draftLookup = await ctx.query<FinanceDraftLookupResult>('finance.einvoice_draft.get', { draftId });
+          if (draftLookup.status === 'ok') {
+            const draft = draftLookup.value;
+            draftById.set(draftId, {
+              state: draft.state,
+              total: draft.total,
+              invoiceNumber: draft.issuedNumber ?? null,
+            });
+          }
         } catch {
           // Draft deleted or outside legal-entity scope: degrade gracefully.
         }
@@ -680,24 +695,28 @@ export const projectMilestoneLiveBillingStatus = defineQuery({
 
         try {
           if (refCandidates.length > 0) {
-            const intents = await ctx.query<PaymentCollectionIntentView[]>(
+            const intentsLookup = await ctx.query<PaymentCollectionIntentView[]>(
               'finance.payment_collection.list_intents',
               { referenceIds: refCandidates, limit: 100 },
             );
-            for (const intent of intents) {
-              if (wantedIntentIds.has(intent.id)) {
-                intentById.set(intent.id, intent);
+            if (intentsLookup.status === 'ok') {
+              for (const intent of intentsLookup.value) {
+                if (wantedIntentIds.has(intent.id)) {
+                  intentById.set(intent.id, intent);
+                }
               }
             }
           }
           if (intentById.size < wantedIntentIds.size) {
-            const fallbackIntents = await ctx.query<PaymentCollectionIntentView[]>(
+            const fallbackLookup = await ctx.query<PaymentCollectionIntentView[]>(
               'finance.payment_collection.list_intents',
               { limit: 100 },
             );
-            for (const intent of fallbackIntents) {
-              if (wantedIntentIds.has(intent.id)) {
-                intentById.set(intent.id, intent);
+            if (fallbackLookup.status === 'ok') {
+              for (const intent of fallbackLookup.value) {
+                if (wantedIntentIds.has(intent.id)) {
+                  intentById.set(intent.id, intent);
+                }
               }
             }
           }
@@ -810,7 +829,7 @@ export const projectMilestoneSyncCollectionFromEvent = defineCommand({
       'created_at',
     ]),
   ],
-  target: (input) => ({ type: 'projects.payment_intent', id: input.intentId }),
+  target: () => null,
   handler: async (ctx, input): Promise<ProjectMilestoneSyncCollectionResult> => {
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới đồng bộ khoản thu cho cột mốc');

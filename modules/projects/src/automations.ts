@@ -5014,8 +5014,6 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
         channelId: null,
         threadId: null,
         messageId: null,
-        milestoneId: null,
-        proposalId: null,
       };
     }
 
@@ -5219,8 +5217,8 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
         channelId: posted.channelId,
         threadId: posted.threadId,
         messageId: posted.messageId,
-        milestoneId,
-        proposalId,
+        ...(milestoneId !== null ? { milestoneId } : {}),
+        ...(proposalId !== null ? { proposalId } : {}),
       };
     }
 
@@ -5278,8 +5276,8 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
       channelId: posted.channelId,
       threadId: posted.threadId,
       messageId: posted.messageId,
-      milestoneId,
-      proposalId,
+      ...(milestoneId !== null ? { milestoneId } : {}),
+      ...(proposalId !== null ? { proposalId } : {}),
     };
   },
 });

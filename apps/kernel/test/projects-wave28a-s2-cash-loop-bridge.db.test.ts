@@ -280,7 +280,7 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
         name: 'Công ty Khách hàng Minh Anh',
         taxCode: '0312345678',
         address: '123 Nguyễn Huệ, TP.HCM',
-        email: 'ketoan@minhanh.vn',
+        email: 'ketoan@example.com',
       },
       { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
     );
