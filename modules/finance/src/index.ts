@@ -86,6 +86,7 @@ import { taxRiskExplanationCommands, taxRiskExplanationQueries } from './tax-ris
 import { ownerTaxBriefCommands, ownerTaxBriefQueries } from './owner-tax-brief.ts';
 import { carryForwardCommands, carryForwardQueries } from './carry-forward.ts';
 import { fctCommands, fctQueries } from './fct.ts';
+import { financeTaxCalendarHubQuery } from './tax-calendar-hub.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
@@ -793,6 +794,7 @@ export const financeQueries: FinanceQueryList = [
   financeLyOpsKillSwitchQuery,
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
+  financeTaxCalendarHubQuery,
   printPayload,
 ];
 export {
@@ -847,6 +849,7 @@ export * from './domain/fixed-assets-summary.ts';
 export * from './domain/form-01-tndn.ts';
 export * from './domain/fct.ts';
 export * from './domain/fct-01ntnn-xml.ts';
+export * from './domain/tax-calendar-hub.ts';
 export * from './domain/tt58-profile.ts';
 export { buildFct01NtnnXml, fctCommands, fctQueries, toFctExportInput, type FctDeclaration } from './fct.ts';
 export { buildFctWorkbook, type FctExportInput, type FctExportRow } from './fct-export.ts';

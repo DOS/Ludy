@@ -47,6 +47,8 @@ import { databaseToday } from './period-lock.ts';
 import { partylessPayables, payableParties, purchaseDocuments } from './open-payables.ts';
 import { bookCurrency, loadCustomers } from './payment-reminders.ts';
 import { balances } from './statements.ts';
+import { deriveFctCashForecastEstimates } from './domain/tax-calendar-hub.ts';
+import { loadActiveFctAssessments, loadLatestTaxReceipts } from './tax-calendar-hub.ts';
 import { loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -96,14 +98,23 @@ async function enteredItems(ctx: QueryContext, entity: string): Promise<EnteredF
   return rows.map((r) => ({ category: r.category, direction: r.direction, amount: new Decimal(r.amount).toFixed(), firstDate: r.first_date, recurrence: r.recurrence, endDate: r.end_date }));
 }
 
-// The tax due dates of the horizon as markers with no amount: the tax calendar's own window (the next 30 days, so fewer than the 90 days), of this entity; none when the org has not set its VAT filing period.
-async function taxMarkers(ctx: QueryContext, entity: string, today: string, kind: VatFilingPeriod | null): Promise<CashForecastTaxMarker[]> {
-  if (kind === null) return [];
+// The tax due dates of the horizon as markers with no amount: the tax calendar's own window (the next 30 days, so fewer than the 90 days), of this entity, plus any open FCT 10-day deadlines within 90 days (#9886).
+async function taxMarkers(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  kind: VatFilingPeriod | null,
+  fctMarkers: readonly CashForecastTaxMarker[],
+): Promise<CashForecastTaxMarker[]> {
   const last = addDays(today, CASH_FORECAST_DAYS);
-  return (await taxDuesOf(ctx, kind, today))
-    // Of this entity (an obligation every other entity has marked done is not its marker), within the horizon.
-    .filter((d) => d.dueDate >= today && d.dueDate <= last && d.openEntities.some((e) => e.id === entity))
-    .map((d) => ({ obligation: d.obligation, period: String(d.period), dueDate: d.dueDate }));
+  const statutory =
+    kind === null
+      ? []
+      : (await taxDuesOf(ctx, kind, today))
+          // Of this entity (an obligation every other entity has marked done is not its marker), within the horizon.
+          .filter((d) => d.dueDate >= today && d.dueDate <= last && d.openEntities.some((e) => e.id === entity))
+          .map((d) => ({ obligation: d.obligation, period: String(d.period), dueDate: d.dueDate }));
+  return [...statutory, ...fctMarkers];
 }
 
 async function obligationDone(ctx: QueryContext, entity: string, obligation: 'vat_return' | 'cit_provisional', period: string): Promise<boolean> {
@@ -119,14 +130,16 @@ async function obligationDone(ctx: QueryContext, entity: string, obligation: 'va
   return row !== undefined;
 }
 
-// Up to two derived read-only tax estimate rows from the books (#6773):
+// Up to six derived read-only tax estimate rows from the books (#6773, #9886):
 // 1. Net VAT payable (> 0) of the last ended VAT period on its statutory due date, when not marked filed/done.
 // 2. Provisional CIT estimate (> 0) of the last ended quarter on its statutory due date, for non-household calendar-year entities when not marked done.
+// 3. Unpaid/unfiled active FCT assessments (no fct_01_ntnn receipt, 10-day conservative due date within 90d).
 async function derivedTaxEstimates(
   ctx: QueryContext,
   entity: string,
   today: string,
   vatKind: VatFilingPeriod | null,
+  fctEstimates: readonly CashForecastTaxEstimate[],
 ): Promise<{ estimates: CashForecastTaxEstimate[]; truncated: boolean }> {
   const last = addDays(today, CASH_FORECAST_DAYS);
   const estimates: CashForecastTaxEstimate[] = [];
@@ -196,6 +209,10 @@ async function derivedTaxEstimates(
     }
   }
 
+  for (const fct of fctEstimates) {
+    estimates.push(fct);
+  }
+
   return { estimates, truncated };
 }
 
@@ -247,7 +264,15 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
   const includeTaxEstimates = input.includeTaxEstimates ?? true;
   const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirst();
   const vatKind = (org?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
-  const derivedTax = includeTaxEstimates ? await derivedTaxEstimates(ctx, entity, today, vatKind) : { estimates: [], truncated: false };
+  const [fctData, fctReceipts] = await Promise.all([
+    loadActiveFctAssessments(ctx, entity),
+    loadLatestTaxReceipts(ctx, entity, 'fct_01_ntnn'),
+  ]);
+  if (fctData.truncated || fctReceipts.truncated) truncated = true;
+  const fctDerived = deriveFctCashForecastEstimates(fctData.assessments, fctReceipts.periods, today, CASH_FORECAST_DAYS);
+  const derivedTax = includeTaxEstimates
+    ? await derivedTaxEstimates(ctx, entity, today, vatKind, fctDerived.estimates)
+    : { estimates: [], truncated: false };
   if (derivedTax.truncated) truncated = true;
 
   return buildCashForecast({
@@ -260,7 +285,7 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     payables,
     unlinkedPayables: unlinkedPayables.toFixed(),
     approvedPayments: counted,
-    taxMarkers: await taxMarkers(ctx, entity, today, vatKind),
+    taxMarkers: await taxMarkers(ctx, entity, today, vatKind, fctDerived.markers),
     taxEstimates: derivedTax.estimates,
     includeTaxEstimates,
     entered: await enteredItems(ctx, entity),

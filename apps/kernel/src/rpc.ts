@@ -475,7 +475,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -485,6 +485,7 @@ import { MonthEndReportCache } from './finance-month-end-cache.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
+import { explainTaxCalendarBrief, taxCalendarBriefAi } from './finance-tax-calendar-ai.ts';
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
 import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
@@ -499,7 +500,7 @@ import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -1290,6 +1291,10 @@ export function createRpcHandler(
   // The finance coworker's note on the month-close checklist: the same reader and model, a budget of its own; told which items are open and no count or date.
   const financeMonthCloseAi = monthCloseAi(conversationReader?.monthCloseNote ? { monthCloseNote: conversationReader.monthCloseNote.bind(conversationReader) } : null, suggestionBudget());
   const financeMonthEndSummaryAi = monthEndSummaryAi(conversationReader?.monthEndSummary ? { monthEndSummary: conversationReader.monthEndSummary.bind(conversationReader) } : null, suggestionBudget());
+  const financeTaxCalendarBriefAi = taxCalendarBriefAi(
+    conversationReader?.taxCalendarBrief ? { taxCalendarBrief: conversationReader.taxCalendarBrief.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
   const financeTaxRiskExplanationDraftAi = taxRiskExplanationDraftAi(
     conversationReader?.draftTaxRiskExplanation
       ? { draftTaxRiskExplanation: conversationReader.draftTaxRiskExplanation.bind(conversationReader) }
@@ -8443,6 +8448,88 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute<FctVoidResultContract>('finance.fct.void', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      taxCalendarHub: os.financeTax.taxCalendarHub.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const hub = await runtime.query<TaxCalendarHubOut>('finance.tax_calendar.hub', input, { actor, orgId });
+          if (hub.entityKind === 'household') return hub;
+          const openMonths = [...new Set(
+            hub.items
+              .filter((item) => item.filingStatus === 'not_filed' && item.daysLeft <= 90 && /^\d{4}-\d{2}$/.test(item.period))
+              .map((item) => item.period),
+          )].slice(0, 2);
+          if (openMonths.length === 0) return hub;
+          const verifyAccess = () =>
+            runtime.query('finance.explain.access', { legalEntityId: hub.legalEntityId }, { actor, orgId });
+          const riskByPeriod = new Map<string, TaxCalendarRiskPeriodCounts>();
+          const audits = await Promise.all(
+            openMonths.map(async (month) => {
+              try {
+                const audit = await monthEndReportCache.getOrCompute(
+                  { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: hub.legalEntityId, month },
+                  () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId: hub.legalEntityId }, { actor, orgId }),
+                  verifyAccess,
+                );
+                return { month, audit };
+              } catch {
+                return null;
+              }
+            }),
+          );
+          for (const entry of audits) {
+            if (!entry) continue;
+            const totalFindings = entry.audit.counts.high + entry.audit.counts.medium + entry.audit.counts.low;
+            riskByPeriod.set(entry.month, {
+              hardBlockers: entry.audit.counts.hardBlockers,
+              nonHardFindings: Math.max(0, totalFindings - entry.audit.counts.hardBlockers),
+            });
+          }
+          return applyRiskBlockersToHub(hub, riskByPeriod);
+        }),
+      ),
+      taxCalendarBrief: os.financeTax.taxCalendarBrief.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...hubInput } = input;
+          const hub = await runtime.query<TaxCalendarHubOut>('finance.tax_calendar.hub', hubInput as TaxCalendarHubInput, { actor, orgId });
+          let enriched = hub;
+          if (hub.entityKind !== 'household') {
+            const openMonths = [...new Set(
+              hub.items
+                .filter((item) => item.filingStatus === 'not_filed' && item.daysLeft <= 90 && /^\d{4}-\d{2}$/.test(item.period))
+                .map((item) => item.period),
+            )].slice(0, 2);
+            if (openMonths.length > 0) {
+              const verifyAccess = () =>
+                runtime.query('finance.explain.access', { legalEntityId: hub.legalEntityId }, { actor, orgId });
+              const riskByPeriod = new Map<string, TaxCalendarRiskPeriodCounts>();
+              const audits = await Promise.all(
+                openMonths.map(async (month) => {
+                  try {
+                    const audit = await monthEndReportCache.getOrCompute(
+                      { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: hub.legalEntityId, month },
+                      () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId: hub.legalEntityId }, { actor, orgId }),
+                      verifyAccess,
+                    );
+                    return { month, audit };
+                  } catch {
+                    return null;
+                  }
+                }),
+              );
+              for (const entry of audits) {
+                if (!entry) continue;
+                const totalFindings = entry.audit.counts.high + entry.audit.counts.medium + entry.audit.counts.low;
+                riskByPeriod.set(entry.month, {
+                  hardBlockers: entry.audit.counts.hardBlockers,
+                  nonHardFindings: Math.max(0, totalFindings - entry.audit.counts.hardBlockers),
+                });
+              }
+              enriched = applyRiskBlockersToHub(hub, riskByPeriod);
+            }
+          }
+          const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeTaxCalendarBriefAi);
+          return explainTaxCalendarBrief(briefAi, orgId, actor.userId, enriched, lang ?? 'vi');
         }),
       ),
     },
