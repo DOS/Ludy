@@ -8,7 +8,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { DOCUMENT_REQUEST_TOKEN_PATTERN } from '@ludy/kernel-contract';
-import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
+import { Runtime, mintContextToken, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { autoCloseDocumentRequestsForBankLines, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
@@ -116,6 +116,7 @@ suite('finance document request public upload link (#9725)', () => {
     filename?: string;
     mimeType?: string;
     headerToken?: string;
+    omitHeaderToken?: boolean;
   }) {
     const form = new FormData();
     if (params.token !== undefined) form.append('token', params.token);
@@ -125,7 +126,8 @@ suite('finance document request public upload link (#9725)', () => {
       form.append('file', blob, params.filename ?? 'invoice.pdf');
     }
     const headers: Record<string, string> = {};
-    if (params.headerToken) headers['x-document-request-token'] = params.headerToken;
+    const effectiveHeaderToken = params.omitHeaderToken ? undefined : (params.headerToken ?? params.token);
+    if (effectiveHeaderToken !== undefined) headers['x-document-request-token'] = effectiveHeaderToken;
     return app.request('/api/finance/document-request/upload', {
       method: 'POST',
       headers,
@@ -398,7 +400,7 @@ suite('finance document request public upload link (#9725)', () => {
         bankLineIds,
         recipientName: 'Vendor Upload',
         channel: 'link',
-        maxUploads: 2,
+        maxUploads: 3,
       },
       { actor: asUser(ownerId), orgId },
     );
@@ -447,7 +449,7 @@ suite('finance document request public upload link (#9725)', () => {
       uploaded: true,
       itemId: firstItemId,
       uploadCount: 1,
-      maxUploads: 2,
+      maxUploads: 3,
     });
     expect('duplicate' in body1).toBe(false);
 
@@ -477,7 +479,8 @@ suite('finance document request public upload link (#9725)', () => {
     expect(fileCheck.item!.received_file_ids).toContain(fileCheck.file!.id);
     expect(fileCheck.item!.received_at).not.toBeNull();
 
-    // 3b. Retrying the exact same file on the same item does NOT burn uploadCount
+    // 3b. Retrying the exact same file increments uploadCount (prevents repeat-upload amplification & side-channel, #9824)
+    // while keeping received_file_ids deduplicated.
     const upload1Retry = await postUpload({
       token,
       itemId: firstItemId,
@@ -490,11 +493,11 @@ suite('finance document request public upload link (#9725)', () => {
     expect(body1Retry).toEqual({
       uploaded: true,
       itemId: firstItemId,
-      uploadCount: 1,
-      maxUploads: 2,
+      uploadCount: 2,
+      maxUploads: 3,
     });
 
-    // 4. Valid XML general upload (no itemId) -> 201, appends to general_file_ids, reaches cap (2/2)
+    // 4. Valid XML general upload (no itemId) -> 201, appends to general_file_ids, reaches cap (3/3)
     const upload2 = await postUpload({
       token,
       fileBytes: XML_BYTES,
@@ -503,7 +506,7 @@ suite('finance document request public upload link (#9725)', () => {
     });
     expect(upload2.status).toBe(201);
     const body2 = await upload2.json();
-    expect(body2).toMatchObject({ uploaded: true, itemId: null, uploadCount: 2, maxUploads: 2 });
+    expect(body2).toMatchObject({ uploaded: true, itemId: null, uploadCount: 3, maxUploads: 3 });
 
     // 5. Third upload rejected by maxUploads cap (422 DOCUMENT_REQUEST_UPLOAD_LIMIT)
     const upload3 = await postUpload({
@@ -672,5 +675,299 @@ suite('finance document request public upload link (#9725)', () => {
         }
       }),
     ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('enforces Audit R7-1 hardening: header token guard, issuer role_assignment le_scope revocation, strict XML pre-check, uniform 201 on SHA-256 conflicts, and S3 generation update on resurrection (#9824)', async () => {
+    const { orgId, ownerId, legalEntityId: le1Id } = await setupOrg('r7hardening');
+    const lines = await seedBankLines(orgId, le1Id, 1);
+
+    // Create a second legal entity and a member who starts with whole-org scope.
+    const le2Id = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Entity B', 'branch', $2)
+         RETURNING id`,
+        [orgId, ownerId],
+      );
+      return r.rows[0]!.id;
+    });
+    const issuerId = await upsertIdentity(db, {
+      issuer: ISSUER,
+      subject: randomUUID(),
+      email: `r7-issuer-${randomUUID().slice(0, 8)}@test.local`,
+      name: 'R7 Issuer',
+    });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+        [orgId, issuerId],
+      );
+    });
+
+    const created = await rt.execute<{ id: string; uploadToken?: string }>(
+      'finance.document_request.create',
+      {
+        legalEntityId: le1Id,
+        bankLineIds: lines,
+        recipientName: 'Vendor R7',
+        channel: 'link',
+        maxUploads: 10,
+      },
+      { actor: asUser(issuerId), orgId },
+    );
+    const token = created.uploadToken!;
+    const otherToken = 'A'.repeat(43);
+
+    // 1. Missing or malformed x-document-request-token header -> uniform opaque 404 before body parsing
+    const missingHeader = await postUpload({
+      token,
+      omitHeaderToken: true,
+      fileBytes: PDF_BYTES,
+      filename: 'no-header.pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(missingHeader.status).toBe(404);
+    expect((await missingHeader.json()).code).toBe('DOCUMENT_REQUEST_LINK_INVALID');
+
+    const malformedHeader = await postUpload({
+      token,
+      headerToken: 'short-bad-token',
+      fileBytes: PDF_BYTES,
+      filename: 'bad-header.pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(malformedHeader.status).toBe(404);
+    expect((await malformedHeader.json()).code).toBe('DOCUMENT_REQUEST_LINK_INVALID');
+
+    // Mismatched form.token vs x-document-request-token header -> uniform opaque 404
+    const mismatchToken = await postUpload({
+      token: otherToken,
+      headerToken: token,
+      fileBytes: PDF_BYTES,
+      filename: 'mismatch.pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(mismatchToken.status).toBe(404);
+    expect((await mismatchToken.json()).code).toBe('DOCUMENT_REQUEST_LINK_INVALID');
+
+    // 2. Strict XML pre-check rejects HTML, SVG, script, and DOCTYPE/ENTITY payloads with 415 BEFORE putFile()
+    const badXmlPayloads = [
+      new TextEncoder().encode('<html><body><p>xss</p></body></html>'),
+      new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'),
+      new TextEncoder().encode('<script>alert(1)</script>'),
+      new TextEncoder().encode('<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><HDon>&xxe;</HDon>'),
+    ];
+    for (const payload of badXmlPayloads) {
+      const key = `org/${orgId}/${sha256Hex(payload)}`;
+      const res = await postUpload({
+        token,
+        fileBytes: payload,
+        filename: 'evil.xml',
+        mimeType: 'application/xml',
+      });
+      expect(res.status).toBe(415);
+      expect((await res.json()).code).toBe('UNSUPPORTED_TYPE');
+      expect(store.blobs.has(key)).toBe(false);
+    }
+
+    // Fetch public view to get the item ID for item-level conflict oracle assertions
+    const initialView = await (await postView({ token })).json();
+    const r7ItemId = initialView.items[0].id as string;
+
+    // 3. Uniform 201 + uniform /view on denylisted SHA-256 source conflict (no 422 or /view existence oracle, no cross-attachment)
+    const signPdfBytes = new Uint8Array([...PDF_BYTES, 0x0a, 0x25, 0x73, 0x69, 0x67, 0x6e]);
+    const signSha = sha256Hex(signPdfBytes);
+    const signFileId = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
+         VALUES ($1, $2, $3, $4, 'contract.pdf', 'application/pdf', $5, 'sign_document', $6)
+         RETURNING id`,
+        [orgId, signSha, `org/${orgId}/${signSha}`, `content:${signSha}`, signPdfBytes.byteLength, ownerId],
+      );
+      return r.rows[0]!.id;
+    });
+
+    const sourceConflictRes = await postUpload({
+      token,
+      itemId: r7ItemId,
+      fileBytes: signPdfBytes,
+      filename: 'probe.pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(sourceConflictRes.status).toBe(201);
+    const sourceConflictBody = await sourceConflictRes.json();
+    expect(sourceConflictBody).toEqual({
+      uploaded: true,
+      itemId: r7ItemId,
+      uploadCount: 1,
+      maxUploads: 10,
+    });
+    const viewAfterSourceConflict = await (await postView({ token })).json();
+    expect(viewAfterSourceConflict.status).toBe('partially_received');
+    expect(viewAfterSourceConflict.uploadCount).toBe(1);
+    expect(viewAfterSourceConflict.items[0]).toMatchObject({ id: r7ItemId, status: 'received', receivedCount: 1 });
+
+    // 4. Uniform 201 + uniform /view on cross-entity SHA-256 conflict (upload_entity_id = le2Id != le1Id)
+    const otherLePdfBytes = new Uint8Array([...PDF_BYTES, 0x0a, 0x25, 0x6c, 0x65, 0x32]);
+    const otherLeSha = sha256Hex(otherLePdfBytes);
+    const otherLeFileId = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, upload_entity_id, created_by)
+         VALUES ($1, $2, $3, $4, 'le2-doc.pdf', 'application/pdf', $5, 'upload', $6, $7)
+         RETURNING id`,
+        [orgId, otherLeSha, `org/${orgId}/${otherLeSha}`, `content:${otherLeSha}`, otherLePdfBytes.byteLength, le2Id, ownerId],
+      );
+      return r.rows[0]!.id;
+    });
+
+    const entityConflictRes = await postUpload({
+      token,
+      itemId: r7ItemId,
+      fileBytes: otherLePdfBytes,
+      filename: 'probe-le2.pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(entityConflictRes.status).toBe(201);
+    expect(await entityConflictRes.json()).toEqual({
+      uploaded: true,
+      itemId: r7ItemId,
+      uploadCount: 2,
+      maxUploads: 10,
+    });
+    const viewAfterEntityConflict = await (await postView({ token })).json();
+    expect(viewAfterEntityConflict.uploadCount).toBe(2);
+    expect(viewAfterEntityConflict.items[0]).toMatchObject({ id: r7ItemId, status: 'received', receivedCount: 2 });
+
+    // Verify neither conflicting file was attached, internal status stays uncorrupted, and both skip reasons were audited
+    const conflictAudit = await admin(async (c) => {
+      const req = await c.query<{ status: string; general_file_ids: string[]; upload_count: number }>(
+        `SELECT status, general_file_ids, upload_count FROM ludy_finance.document_request WHERE org_id = $1 AND id = $2`,
+        [orgId, created.id],
+      );
+      const item = await c.query<{ status: string; received_file_ids: string[]; public_upload_count: number }>(
+        `SELECT status, received_file_ids, public_upload_count FROM ludy_finance.document_request_item WHERE org_id = $1 AND id = $2`,
+        [orgId, r7ItemId],
+      );
+      const audits = await c.query<{ skip_reason: string | null }>(
+        `SELECT detail->>'skipReason' AS skip_reason
+         FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND target_id = $2 AND command = 'finance.document_request.record_public_upload'
+         ORDER BY occurred_at ASC, id ASC`,
+        [orgId, created.id],
+      );
+      return { req: req.rows[0]!, item: item.rows[0]!, skipReasons: audits.rows.map((r) => r.skip_reason) };
+    });
+    expect(conflictAudit.req.upload_count).toBe(2);
+    expect(conflictAudit.req.general_file_ids).not.toContain(signFileId);
+    expect(conflictAudit.req.general_file_ids).not.toContain(otherLeFileId);
+    expect(conflictAudit.item.status).toBe('pending');
+    expect(conflictAudit.item.received_file_ids).toEqual([]);
+    expect(conflictAudit.item.public_upload_count).toBe(2);
+    expect(conflictAudit.skipReasons).toEqual(['conflict_source_skipped', 'conflict_entity_skipped']);
+
+    // 4b. Pre-existing item with received_file_ids and zero public_upload_count still yields uniform /view on conflict upload
+    const legacyFileId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.document_request_item
+         SET received_file_ids = ARRAY[$3::uuid], public_upload_count = 0
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, r7ItemId, legacyFileId],
+      );
+    });
+    const legacyConflictRes = await postUpload({
+      token,
+      itemId: r7ItemId,
+      fileBytes: signPdfBytes,
+      filename: 'probe-legacy.pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(legacyConflictRes.status).toBe(201);
+    const viewAfterLegacyConflict = await (await postView({ token })).json();
+    expect(viewAfterLegacyConflict.items[0]).toMatchObject({ id: r7ItemId, status: 'received', receivedCount: 2 });
+
+    // 5. Resurrection of original_deleted_at IS NOT NULL updates S3 generation & clears original_deleted_at
+    const deletedPdfBytes = new Uint8Array([...PDF_BYTES, 0x0a, 0x25, 0x72, 0x65, 0x73, 0x75, 0x72, 0x72, 0x65, 0x63, 0x74]);
+    const deletedSha = sha256Hex(deletedPdfBytes);
+    const deletedFileId = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.file (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, upload_entity_id, original_deleted_at, created_by)
+         VALUES ($1, $2, $3, 's3:old-deleted-version-1', 'old.pdf', 'application/pdf', $4, 'upload', $5, pg_catalog.now() - interval '1 day', $6)
+         RETURNING id`,
+        [orgId, deletedSha, `org/${orgId}/${deletedSha}`, deletedPdfBytes.byteLength, le1Id, ownerId],
+      );
+      return r.rows[0]!.id;
+    });
+
+    // 5a. Negative security test (#9824): ludy_app in ludy_tenant context with ludy.file_generation_refresh='1'
+    // MUST still be blocked by file_guard (FILE_IMMUTABLE, 42501) from mutating generation on a deleted-original row.
+    await expect(
+      (async () => {
+        const c = await pool.connect();
+        try {
+          await c.query('BEGIN');
+          const ctxToken = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
+            userId: ownerId,
+            orgId,
+            sessionId: null,
+            aal: 'aal1',
+            mfaAt: null,
+          });
+          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, ctxToken]);
+          await c.query("SELECT pg_catalog.set_config('ludy.file_generation_refresh', '1', true)");
+          await c.query(
+            `UPDATE ludy_kernel.file
+             SET generation = 's3:tampered-by-tenant', original_deleted_at = NULL
+             WHERE org_id = $1 AND id = $2`,
+            [orgId, deletedFileId],
+          );
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+          c.release();
+        }
+      })(),
+    ).rejects.toMatchObject({ code: '42501', message: 'FILE_IMMUTABLE' });
+
+    const resurrectRes = await postUpload({
+      token,
+      fileBytes: deletedPdfBytes,
+      filename: 'resurrected.pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(resurrectRes.status).toBe(201);
+    expect(await resurrectRes.json()).toEqual({
+      uploaded: true,
+      itemId: null,
+      uploadCount: 4,
+      maxUploads: 10,
+    });
+
+    const resurrectedFile = await admin(async (c) => {
+      const r = await c.query<{ generation: string; original_deleted_at: Date | null }>(
+        `SELECT generation, original_deleted_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [orgId, deletedFileId],
+      );
+      return r.rows[0]!;
+    });
+    expect(resurrectedFile.original_deleted_at).toBeNull();
+    expect(resurrectedFile.generation).toBe(`content:${deletedSha}`);
+
+    // 6. Restricting issuer's role_assignment le_scope to LE2 immediately revokes LE1 public link
+    expect((await postView({ token })).status).toBe(200);
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [orgId, issuerId, le2Id, ownerId],
+      );
+    });
+    expect((await postView({ token })).status).toBe(404);
+    const uploadAfterRestrict = await postUpload({
+      token,
+      fileBytes: PNG_BYTES,
+      filename: 'after-restrict.png',
+      mimeType: 'image/png',
+    });
+    expect(uploadAfterRestrict.status).toBe(404);
   });
 });
