@@ -696,6 +696,13 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     setUploadAudioFile(null);
     setUploadVideoFile(null);
     setFormError(null);
+    // Project, customer and deal ids picked in the org left do not exist in this one.
+    setContext({
+      projectId: normalizePrefillId(prefill.projectId),
+      partyId: normalizePrefillId(prefill.partyId),
+      dealId: normalizePrefillId(prefill.dealId),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug]);
   const titleLocked = phase !== 'idle' || uploadingFile || uploadMeetingCreated;
   const isIdleForm = !titleLocked;
@@ -814,11 +821,12 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   scopeRef.current = scope;
   const refreshRecoverable = async () => {
     const seq = ++recoverSeqRef.current;
-    if (!store || !scope) {
+    // The scope at call time, not the one a caller closed over before an await.
+    const requestedScope = scopeRef.current;
+    if (!store || !requestedScope) {
       if (!unmounted.current) setRecoverable([]);
       return;
     }
-    const requestedScope = scope;
     const metas = await store.list(requestedScope).catch(() => []);
     if (unmounted.current || recoverSeqRef.current !== seq || scopeRef.current !== requestedScope) return;
     setRecoverable(metas.filter((m) => isOwnRecording(m.id) || Date.now() - m.updatedAt > LIVE_WITHIN_MS));

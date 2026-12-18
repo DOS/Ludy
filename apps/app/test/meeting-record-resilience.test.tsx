@@ -197,6 +197,8 @@ const { setOrgModules } = await import('../src/lib/org-modules.ts');
 const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
 
 function typeInto(node: FakeDomNode, value: string): void {
+  // React only routes `input` events of text-like inputs to onChange; the fake DOM leaves an untyped input's type empty.
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
   valueSetter.call(node, value);
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
@@ -375,10 +377,12 @@ describe('MeetingRecordPage resilience (#9978)', () => {
   it('keeps the recoverable list to the current org and clears it when the scope is gone', async () => {
     const slowA = deferred<Meta[]>();
     let firstA = true;
+    let slowARequested = false;
     state.listImpl = (scope) => {
       if (scope === 'org-a:u1') {
         if (firstA) {
           firstA = false;
+          slowARequested = true;
           return slowA.promise;
         }
         return Promise.resolve([{ id: 'rec-a', title: 'Ghi âm org A', elapsedMs: 1_000, updatedAt: 0 }]);
@@ -386,7 +390,7 @@ describe('MeetingRecordPage resilience (#9978)', () => {
       return Promise.resolve([{ id: 'rec-b', title: 'Ghi âm org B', elapsedMs: 2_000, updatedAt: 0 }]);
     };
     const { container, rerender } = await mount();
-    await waitUntil(() => state.queryClient.getQueryData(['me', 'get']) !== undefined, 'me loaded');
+    await waitUntil(() => slowARequested, 'org-a list requested');
 
     state.slug = 'org-b';
     await rerender();
@@ -415,6 +419,7 @@ describe('MeetingRecordPage resilience (#9978)', () => {
       };
       const { container } = await mount();
       await waitUntil(() => container.textContent.includes('Ghi âm hỏng'), 'recoverable shown');
+      const alertsBefore = container.querySelectorAll('[role="alert"]').length;
 
       await act(async () => {
         clickNode(container.querySelector('[data-testid="mock-confirm-accept"]'));
@@ -423,7 +428,7 @@ describe('MeetingRecordPage resilience (#9978)', () => {
       expect(container.textContent).toContain('Ghi âm hỏng');
       expect(container.querySelector('[data-testid="record-recover-discard-rec-a"]')!.disabled).toBe(false);
       expect(unhandled).toEqual([]);
-      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      expect(container.querySelectorAll('[role="alert"]').length).toBe(alertsBefore + 1);
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
