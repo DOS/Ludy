@@ -395,6 +395,7 @@ interface MeetingSyncedMediaColumnProps {
   videoLoading: boolean;
   audioError: string | null;
   videoError: string | null;
+  onVideoLoaded: () => void;
   rate: PlaybackRate;
   chapters: readonly MiniPlayerChapter[];
   onRateChange: (rate: PlaybackRate) => void;
@@ -425,6 +426,7 @@ function MeetingSyncedMediaColumn({
   videoLoading,
   audioError,
   videoError,
+  onVideoLoaded,
   rate,
   chapters,
   onRateChange,
@@ -576,6 +578,7 @@ function MeetingSyncedMediaColumn({
                       onLoadedMetadata={() => {
                         applyRate(rate, [videoRef.current]);
                         videoPlayer.current?.mediaLoaded();
+                        onVideoLoaded();
                       }}
                       onError={() => videoPlayer.current?.mediaError()}
                     />
@@ -783,10 +786,13 @@ export function MeetingDetailPage() {
     setAudioLoading(false);
     setVideoLoading(false);
     let createdAudioUrl: string | null = null;
+    let localVideoPlayer: VideoTicketPlayer | null = null;
+    const audioController = new AbortController();
 
     // Video is fetched after the audio finishes: the server allows one large transfer per member at a time.
     const loadVideo = () => {
-      if (!active || !meeting?.hasVideo) return;
+      if (!active) return;
+      if (!meeting?.hasVideo) return;
       setVideoLoading(true);
       setVideoError(null);
       // No download into memory: a ticket, then the <video> streams ranges from the kernel by itself.
@@ -798,11 +804,12 @@ export function MeetingDetailPage() {
           if (active) setVideoError(err instanceof Error && err.message === 'VIDEO_TICKET_INVALID' ? t('detail.videoPlayFailed') : errorMessage(err));
         },
       });
+      localVideoPlayer = player;
       videoPlayer.current = player;
       player
         .start()
         .then((url) => {
-          if (active) setVideoUrl(url);
+          if (active && url) setVideoUrl(url);
         })
         .catch((err: unknown) => {
           if (active) setVideoError(errorMessage(err));
@@ -815,12 +822,10 @@ export function MeetingDetailPage() {
     if (meeting?.hasAudio) {
       setAudioLoading(true);
       setAudioError(null);
-      apiFetch(`/api/meetings/${meeting.id}/audio`)
-        .then((res) => {
-          return res.blob();
-        })
+      apiFetch(`/api/meetings/${meeting.id}/audio`, { signal: audioController.signal })
+        .then((res) => (active ? res.blob() : null))
         .then((blob) => {
-          if (active) {
+          if (active && blob) {
             createdAudioUrl = URL.createObjectURL(blob);
             setAudioUrl(createdAudioUrl);
           }
@@ -829,7 +834,8 @@ export function MeetingDetailPage() {
           if (active) setAudioError(errorMessage(err));
         })
         .finally(() => {
-          if (active) setAudioLoading(false);
+          if (!active) return;
+          setAudioLoading(false);
           loadVideo();
         });
     }
@@ -838,8 +844,11 @@ export function MeetingDetailPage() {
 
     return () => {
       active = false;
-      videoPlayer.current?.stop();
-      videoPlayer.current = null;
+      audioController.abort();
+      localVideoPlayer?.stop();
+      if (videoPlayer.current === localVideoPlayer) {
+        videoPlayer.current = null;
+      }
       if (createdAudioUrl) URL.revokeObjectURL(createdAudioUrl);
     };
   }, [meeting?.id, meeting?.hasAudio, meeting?.hasVideo]);
@@ -1344,6 +1353,7 @@ export function MeetingDetailPage() {
             videoLoading={videoLoading}
             audioError={audioError}
             videoError={videoError}
+            onVideoLoaded={() => setVideoError(null)}
             rate={rate}
             chapters={miniPlayerChapters}
             onRateChange={pickRate}
