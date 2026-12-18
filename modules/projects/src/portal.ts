@@ -393,7 +393,7 @@ function mapPortalFeedbackRow(
     resolvedByName: resolverProf?.displayName ?? resolverProf?.email ?? null,
     resolvedAt: r.resolved_at ? toIso(r.resolved_at) : null,
     resolutionNote: r.resolution_note,
-    linkedTaskId: r.linked_task_id,
+    linkedTaskId: r.visible_linked_task_id,
     linkedTaskKey:
       r.visible_linked_task_id !== null ? formatProjectTaskKey(r.task_key_prefix, r.linked_task_number) : null,
     createdAt: toIso(r.created_at),
@@ -1582,24 +1582,28 @@ export const projectPortalFeedbackReply = defineCommand({
   target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
   handler: async (ctx, input): Promise<ProjectPortalFeedbackReplyResult> => {
     const userId = userOf(ctx.actor);
-    const existing = await ctx.trx
+    const preview = await ctx.trx
       .selectFrom('ludy_projects.portal_feedback')
-      .select([
-        'id',
-        'portal_link_id',
-        'project_id',
-        'replied_at',
-      ])
+      .select(['id', 'portal_link_id', 'project_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.feedbackId)
+      .executeTakeFirst();
+    if (!preview) throw portalFeedbackNotFound();
+
+    // Lock parent project (FOR SHARE) before child portal_feedback (FOR UPDATE); portal_link is read-only here.
+    const project = await loadProject(ctx.trx, ctx.orgId, preview.project_id, 'share');
+    assertNotArchived(project);
+    const link = await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, false);
+    await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, link.created_by, 'trả lời phản hồi khách hàng');
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select(['id', 'portal_link_id', 'project_id', 'replied_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', preview.id)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw portalFeedbackNotFound();
-
-    const link = await loadPortalLink(ctx.trx, ctx.orgId, existing.portal_link_id, true);
-    const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
-    assertNotArchived(project);
-    await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, link.created_by, 'trả lời phản hồi khách hàng');
 
     const replyBody = input.replyBody.trim();
     const updated = await ctx.trx
@@ -1649,6 +1653,23 @@ export const projectPortalFeedbackResolve = defineCommand({
   target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
   handler: async (ctx, input): Promise<ProjectPortalFeedbackResolutionResult> => {
     const userId = userOf(ctx.actor);
+    const preview = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select(['id', 'portal_link_id', 'project_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.feedbackId)
+      .executeTakeFirst();
+    if (!preview) throw portalFeedbackNotFound();
+
+    // Lock parent project (FOR SHARE) before child portal_feedback (FOR UPDATE); portal_link is read-only here.
+    const project = await loadProject(ctx.trx, ctx.orgId, preview.project_id, 'share');
+    assertNotArchived(project);
+    await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, false);
+    const hasMembership = await hasProjectWriteMembership(ctx.trx, ctx.orgId, project, ctx.role, userId);
+    if (!hasMembership || !canWriteProject(ctx.role, project.status)) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền đánh dấu đã xử lý phản hồi này');
+    }
+
     const existing = await ctx.trx
       .selectFrom('ludy_projects.portal_feedback')
       .select([
@@ -1660,18 +1681,10 @@ export const projectPortalFeedbackResolve = defineCommand({
         'resolution_note',
       ])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.feedbackId)
+      .where('id', '=', preview.id)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw portalFeedbackNotFound();
-
-    const link = await loadPortalLink(ctx.trx, ctx.orgId, existing.portal_link_id, true);
-    const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
-    assertNotArchived(project);
-    const hasMembership = await hasProjectWriteMembership(ctx.trx, ctx.orgId, project, ctx.role, userId);
-    if (!hasMembership || !canWriteProject(ctx.role, project.status)) {
-      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền đánh dấu đã xử lý phản hồi này');
-    }
 
     const nextResolutionNote =
       input.resolutionNote === undefined
@@ -1753,6 +1766,23 @@ export const projectPortalFeedbackReopen = defineCommand({
   target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
   handler: async (ctx, input): Promise<ProjectPortalFeedbackResolutionResult> => {
     const userId = userOf(ctx.actor);
+    const preview = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select(['id', 'portal_link_id', 'project_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.feedbackId)
+      .executeTakeFirst();
+    if (!preview) throw portalFeedbackNotFound();
+
+    // Lock parent project (FOR SHARE) before child portal_feedback (FOR UPDATE); portal_link is read-only here.
+    const project = await loadProject(ctx.trx, ctx.orgId, preview.project_id, 'share');
+    assertNotArchived(project);
+    await loadPortalLink(ctx.trx, ctx.orgId, preview.portal_link_id, false);
+    const hasMembership = await hasProjectWriteMembership(ctx.trx, ctx.orgId, project, ctx.role, userId);
+    if (!hasMembership || !canWriteProject(ctx.role, project.status)) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền mở lại phản hồi này');
+    }
+
     const existing = await ctx.trx
       .selectFrom('ludy_projects.portal_feedback')
       .select([
@@ -1763,18 +1793,10 @@ export const projectPortalFeedbackReopen = defineCommand({
         'resolution_status',
       ])
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.feedbackId)
+      .where('id', '=', preview.id)
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw portalFeedbackNotFound();
-
-    const link = await loadPortalLink(ctx.trx, ctx.orgId, existing.portal_link_id, true);
-    const project = await loadProject(ctx.trx, ctx.orgId, link.project_id, 'share');
-    assertNotArchived(project);
-    const hasMembership = await hasProjectWriteMembership(ctx.trx, ctx.orgId, project, ctx.role, userId);
-    if (!hasMembership || !canWriteProject(ctx.role, project.status)) {
-      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền mở lại phản hồi này');
-    }
 
     const updated = await ctx.trx
       .updateTable('ludy_projects.portal_feedback')
@@ -2799,40 +2821,43 @@ export const projectPortalFeedbackConvertToTask = defineCommand({
   target: (input) => ({ type: 'projects.portal_feedback', id: input.feedbackId }),
   handler: async (ctx, input): Promise<ProjectPortalFeedbackConvertToTaskResult> => {
     const userId = userOf(ctx.actor);
-    const projectPreview = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
-    assertNotArchived(projectPreview);
+    // Lock parent project (FOR UPDATE) before child portal_feedback (FOR UPDATE), matching projectTaskRemove.
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
 
-    // Lock portal_feedback before project to preserve child-before-parent lock order with reply/resolve/reopen.
     const feedback = await loadScopedPortalFeedbackWithDeliverable(
       ctx.trx,
       ctx.orgId,
-      projectPreview.id,
+      project.id,
       input.feedbackId,
       true,
     );
 
     if (feedback.existingLinkedTaskId !== null) {
       const existingPt = await ctx.trx
-        .selectFrom('ludy_projects.project_task')
-        .select(['id', 'task_id', 'task_number'])
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', projectPreview.id)
-        .where('task_id', '=', feedback.existingLinkedTaskId)
+        .selectFrom('ludy_projects.project_task as pt')
+        .leftJoin('ludy_kernel.task as lt', (join) =>
+          join.onRef('lt.org_id', '=', 'pt.org_id').onRef('lt.id', '=', 'pt.task_id'),
+        )
+        .select(['pt.id', 'pt.task_id', 'pt.task_number', 'lt.id as visible_task_id'])
+        .where('pt.org_id', '=', ctx.orgId)
+        .where('pt.project_id', '=', project.id)
+        .where('pt.task_id', '=', feedback.existingLinkedTaskId)
         .executeTakeFirst();
       if (existingPt) {
         let existingTaskKey: string | null = null;
-        if (existingPt.task_number !== null) {
+        if (existingPt.visible_task_id !== null && existingPt.task_number !== null) {
           const binding = await ctx.trx
             .selectFrom('ludy_projects.github_project_binding')
             .select('task_key_prefix')
             .where('org_id', '=', ctx.orgId)
-            .where('project_id', '=', projectPreview.id)
+            .where('project_id', '=', project.id)
             .where('github_enabled', '=', true)
             .executeTakeFirst();
           existingTaskKey = formatProjectTaskKey(binding?.task_key_prefix, existingPt.task_number);
         }
         ctx.audit({
-          projectId: projectPreview.id,
+          projectId: project.id,
           portalLinkId: feedback.portalLinkId,
           feedbackId: feedback.id,
           taskId: existingPt.task_id,
@@ -2846,9 +2871,6 @@ export const projectPortalFeedbackConvertToTask = defineCommand({
         };
       }
     }
-
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
-    assertNotArchived(project);
 
     const taskTitle = buildPortalFeedbackTaskTitle({
       verdict: feedback.verdict,

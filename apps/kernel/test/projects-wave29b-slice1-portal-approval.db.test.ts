@@ -754,11 +754,13 @@ suite('Wave 29B Slice 1: Deliverable Approval, Resolution Audit & Safe Portal Br
       ),
     ).rejects.toThrow(/portal_feedback_resolution_pair_chk/);
 
-    // Deleting the linked project_task clears linked_task_id via ON DELETE SET NULL without deleting feedback.
-    await sqlAdmin(
-      `DELETE FROM ludy_projects.project_task WHERE org_id = $1 AND project_id = $2 AND task_id = $3`,
-      [orgId, projectId, conv1.taskId],
-    );
+    // Removing the linked task via projects.task.remove clears linked_task_id via ON DELETE SET NULL
+    // (and passes #1710 declared-writes guard) without deleting the feedback row.
+    const removedLinked = await exec<{ removed: boolean }>('owner', 'projects.task.remove', {
+      projectId,
+      taskId: conv1.taskId,
+    });
+    expect(removedLinked.removed).toBe(true);
     const fbAfterTaskDelete = await sqlAdmin<{ linked_task_id: string | null }>(
       `SELECT linked_task_id FROM ludy_projects.portal_feedback WHERE org_id = $1 AND id = $2`,
       [orgId, changesFbId],

@@ -153,7 +153,12 @@ BEGIN
     ALTER TABLE ludy_projects.portal_feedback
       ADD CONSTRAINT portal_feedback_resolution_pair_chk
       CHECK (
-        (resolution_status = 'open' AND resolved_at IS NULL)
+        (
+          resolution_status = 'open'
+          AND resolved_at IS NULL
+          AND resolved_by IS NULL
+          AND resolution_note IS NULL
+        )
         OR (resolution_status = 'resolved' AND resolved_at IS NOT NULL)
       ) NOT VALID;
     ALTER TABLE ludy_projects.portal_feedback
