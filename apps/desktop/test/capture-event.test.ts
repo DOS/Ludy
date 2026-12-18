@@ -582,6 +582,7 @@ describe('start window: the question about the suggested event', () => {
       pushState(baseConsentState({ suggestedEventId: 'ev-a', busy: true }));
       expect(byId.get('suggest-box')!.hidden()).toBe(true);
       expect(byId.get('agenda-hint')!.hidden()).toBe(false);
+      pushState(baseConsentState({ suggestedEventId: 'ev-a', busy: false }));
       (byId.get('title-input') as unknown as { value: string }).value = 'Họp';
       submitForm(byId);
       expect('agendaId' in submitted[0]!).toBe(false);
