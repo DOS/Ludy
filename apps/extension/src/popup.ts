@@ -171,6 +171,7 @@ let confirmDiscardId: string | null = null;
 let discardBusyId: string | null = null;
 let retryBusyId: string | null = null;
 let retryOpSeq = 0;
+const inFlightRetryIds = new Set<string>();
 let noticeExpanded = false;
 let optionsExpanded = false;
 let agendaExpanded = true;
@@ -3233,6 +3234,7 @@ async function readActiveAccountScope(): Promise<ActiveAccountScope | null> {
 }
 
 function sameActiveAccountScope(a: ActiveAccountScope | null, b: ActiveAccountScope | null): boolean {
+  if (a === null && b === null) return true;
   if (!a || !b) return false;
   if (a.appAddress !== b.appAddress || a.apiAddress !== b.apiAddress || a.orgId !== b.orgId) return false;
   if (a.tokenId !== null && b.tokenId !== null && a.tokenId !== b.tokenId) return false;
@@ -3421,7 +3423,7 @@ async function verifyLegacyPending(candidates: RecordingMeta[], state: State, me
 }
 
 async function confirmDiscardRecording(client: ReturnType<typeof createClient>, meta: RecordingMeta): Promise<void> {
-  if (discardBusyId === meta.id || retryBusyId === meta.id) return;
+  if (discardBusyId === meta.id || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
   discardBusyId = meta.id;
   await render();
   try {
@@ -3443,9 +3445,10 @@ async function retryPendingRecording(
   client: ReturnType<typeof createClient>,
   meta: RecordingMeta,
 ): Promise<void> {
-  if (retryBusyId !== null || discardBusyId === meta.id) return;
+  if (retryBusyId !== null || discardBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
   const opSeq = ++retryOpSeq;
   retryBusyId = meta.id;
+  inFlightRetryIds.add(meta.id);
   if (confirmDiscardId === meta.id) confirmDiscardId = null;
   await render();
   let uploadedOk = false;
@@ -3466,6 +3469,7 @@ async function retryPendingRecording(
     const stillSignedIn =
       latestState !== null &&
       currentAcc !== undefined &&
+      latestState.appAddress === state.appAddress &&
       latestState.apiAddress === state.apiAddress &&
       (currentAcc.tokenId === undefined || currentAcc.tokenId === me.tokenId);
     if (uploadedOk && stillSignedIn) {
@@ -3485,11 +3489,16 @@ async function retryPendingRecording(
         }).catch(() => undefined);
       }
     }
-    if (opSeq === retryOpSeq && latestState !== null && stillSignedIn && activeAccount(latestState)?.orgId === me.orgId) {
+    const sameActiveOrg =
+      latestState !== null && stillSignedIn && activeAccount(latestState)?.orgId === me.orgId;
+    if (opSeq === retryOpSeq && sameActiveOrg) {
       notice = uploadedOk ? T.uploaded : T.uploadFailed;
     }
+    inFlightRetryIds.delete(meta.id);
     if (opSeq === retryOpSeq && retryBusyId === meta.id) retryBusyId = null;
-    await render();
+    if (opSeq === retryOpSeq || sameActiveOrg) {
+      await render();
+    }
   }
 }
 
@@ -3536,7 +3545,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
       h('h2', {}, T.pending),
       ...idle.map((meta) => {
         const isConfirming = confirmDiscardId === meta.id;
-        const isBusy = discardBusyId === meta.id || retryBusyId === meta.id;
+        const isBusy = discardBusyId === meta.id || retryBusyId === meta.id || inFlightRetryIds.has(meta.id);
         const actions = isConfirming
           ? h(
               'div',
@@ -3590,7 +3599,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                   id: `pending-discard-${meta.id}`,
                   disabled: isBusy,
                   onclick: () => {
-                    if (discardBusyId === meta.id || retryBusyId === meta.id) return;
+                    if (discardBusyId === meta.id || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
                     confirmDiscardId = meta.id;
                     void render().then(() => document.getElementById(`pending-confirm-cancel-${meta.id}`)?.focus());
                   },

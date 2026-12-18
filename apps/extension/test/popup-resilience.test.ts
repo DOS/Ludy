@@ -255,18 +255,24 @@ function createDeferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
+interface MountContext {
+  pendingItems: Array<Omit<PendingRecordingFixture, 'address' | 'tokenId'>>;
+  storageData: Record<string, unknown>;
+}
+
 describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
   async function mountPopup(opts: {
     multiOrg?: boolean;
     recording?: RecordingState;
     pendingRecordings?: PendingRecordingFixture[];
     notesAppendHandler?: (payload: Record<string, unknown>) => Promise<Response>;
-    sendMessage?: (msg: unknown) => Promise<unknown>;
+    sendMessage?: (msg: unknown, ctx: MountContext) => Promise<unknown>;
     uploadSavedMock?: (
       deps: unknown,
       client: unknown,
       uploads: unknown,
       meta: { id: string; meetingId: string },
+      ctx: MountContext,
     ) => Promise<{ ok: true } | { ok: false; message: string }>;
     reportEndedMock?: (client: unknown, meta: { id: string; meetingId: string }) => Promise<void>;
   }) {
@@ -275,21 +281,6 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
     const pendingItems = [...(opts.pendingRecordings ?? [])].map(({ address: _a, tokenId: _t, ...meta }) => meta);
     const removedIds: string[] = [];
     const sentMessages: unknown[] = [];
-
-    if (opts.uploadSavedMock || opts.reportEndedMock) {
-      vi.doMock('../src/capture-run.ts', () => ({
-        uploadSaved:
-          opts.uploadSavedMock ??
-          (async (_deps: unknown, _client: unknown, _uploads: unknown, meta: { id: string }) => {
-            const idx = pendingItems.findIndex((m) => m.id === meta.id);
-            if (idx >= 0) pendingItems.splice(idx, 1);
-            return { ok: true as const };
-          }),
-        reportEnded: opts.reportEndedMock ?? (async () => undefined),
-      }));
-    } else {
-      vi.doUnmock('../src/capture-run.ts');
-    }
 
     const storageData: Record<string, unknown> = {
       'ludy-extension-state': {
@@ -330,6 +321,24 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
           )
         : {}),
     };
+    const mountCtx: MountContext = { pendingItems, storageData };
+
+    if (opts.uploadSavedMock || opts.reportEndedMock) {
+      const uploadSavedHandler = opts.uploadSavedMock;
+      vi.doMock('../src/capture-run.ts', () => ({
+        uploadSaved: uploadSavedHandler
+          ? (deps: unknown, client: unknown, uploads: unknown, meta: { id: string; meetingId: string }) =>
+              uploadSavedHandler(deps, client, uploads, meta, mountCtx)
+          : async (_deps: unknown, _client: unknown, _uploads: unknown, meta: { id: string }) => {
+              const idx = pendingItems.findIndex((m) => m.id === meta.id);
+              if (idx >= 0) pendingItems.splice(idx, 1);
+              return { ok: true as const };
+            },
+        reportEnded: opts.reportEndedMock ?? (async () => undefined),
+      }));
+    } else {
+      vi.doUnmock('../src/capture-run.ts');
+    }
     const sessionData: Record<string, unknown> = {};
 
     const idMap = new Map<string, FakeNode>();
@@ -438,7 +447,7 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
         getManifest: () => ({ web_accessible_resources: [] }),
         sendMessage: async (msg: unknown) => {
           sentMessages.push(msg);
-          if (opts.sendMessage) return opts.sendMessage(msg);
+          if (opts.sendMessage) return opts.sendMessage(msg, mountCtx);
           return { ok: true, meetingId: MEETING_B, startedAt: Date.now(), micMissing: false };
         },
       },
@@ -576,12 +585,12 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
     // Case 1: overlapping Retry clicks and Discard during Retry run only 1 upload and block Discard.
     const ui1 = await mountPopup({
       pendingRecordings: [fixture],
-      uploadSavedMock: async (_deps, _client, _uploads, meta) => {
+      uploadSavedMock: async (_deps, _client, _uploads, meta, ctx) => {
         uploadCalls += 1;
         const result = await firstRetry.promise;
         if (result.ok) {
-          const idx = ui1.pendingItems.findIndex((m) => m.id === meta.id);
-          if (idx >= 0) ui1.pendingItems.splice(idx, 1);
+          const idx = ctx.pendingItems.findIndex((m) => m.id === meta.id);
+          if (idx >= 0) ctx.pendingItems.splice(idx, 1);
         }
         return result;
       },
@@ -629,11 +638,11 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
     let throwCalls = 0;
     const ui2 = await mountPopup({
       pendingRecordings: [fixture],
-      uploadSavedMock: async () => {
+      uploadSavedMock: async (_deps, _client, _uploads, _meta, ctx) => {
         throwCalls += 1;
         if (throwCalls === 1) throw new Error('unexpected upload failure');
-        const idx = ui2.pendingItems.findIndex((m) => m.id === fixture.id);
-        if (idx >= 0) ui2.pendingItems.splice(idx, 1);
+        const idx = ctx.pendingItems.findIndex((m) => m.id === fixture.id);
+        if (idx >= 0) ctx.pendingItems.splice(idx, 1);
         return { ok: true };
       },
     });
@@ -716,14 +725,14 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
         if (id === MEETING_A) return appendA.promise;
         return appendB.promise;
       },
-      sendMessage: async (msg) => {
+      sendMessage: async (msg, ctx) => {
         const req = msg as { type?: string };
         if (req.type === 'stop') {
-          delete ui.storageData[RECORDING_KEY];
+          delete ctx.storageData[RECORDING_KEY];
           return { ok: true, uploaded: true, meetingId: MEETING_A };
         }
         if (req.type === 'start') {
-          ui.storageData[RECORDING_KEY] = {
+          ctx.storageData[RECORDING_KEY] = {
             meetingId: MEETING_B,
             title: 'Cuộc họp B',
             startedAt: Date.now(),
