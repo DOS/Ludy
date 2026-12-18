@@ -11,6 +11,10 @@ import {
   type ProjectCostAlertTier,
   type ProjectHealthStatus,
   type ProjectMarginSummary,
+  type ProjectMilestoneBillingStatus,
+  type ProjectMilestoneBillingSummary,
+  type ProjectRetainerCadence,
+  type ProjectRetainerRolloverMode,
   type ProjectSeat,
   type ProjectSeatHolder,
   type ProjectStatus,
@@ -20,6 +24,7 @@ import {
   Decimal,
   computeProjectBudgetSummaryFromTotals,
   computeProjectMarginSummaryFromTotals,
+  computeProjectMilestoneBillingSummary,
   money,
 } from '@ludy/l10n-vn';
 import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -66,6 +71,16 @@ export interface ProjectRow {
   health_status: ProjectHealthStatus | null;
   hr_okr_objective_id: string | null;
   hr_okr_key_result_id: string | null;
+  retainer_cadence: ProjectRetainerCadence | null;
+  retainer_hours_cap: string | null;
+  retainer_fee_amount: string | null;
+  retainer_fee_currency: ProjectBudgetCurrency;
+  retainer_rollover_mode: ProjectRetainerRolloverMode;
+  retainer_rollover_cap_hours: string | null;
+  retainer_auto_rollover: boolean;
+  retainer_next_cycle_on: string | null;
+  retainer_renewal_on: string | null;
+  retainer_template_ids: string[] | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -137,6 +152,226 @@ export function normalizeExpenseAmountInput(value: string): string {
 export function formatCostDecimalOutput(value: string | null): string | null {
   if (value === null) return null;
   return money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function normalizeMilestoneBillableAmountInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('MILESTONE_BILLING_INVALID_AMOUNT', 422, 'Giá trị thanh toán cột mốc không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.lessThanOrEqualTo(0)) {
+    throw new DomainError('MILESTONE_BILLING_INVALID_AMOUNT', 422, 'Giá trị thanh toán cột mốc phải lớn hơn 0');
+  }
+  return parsed.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function normalizeMilestoneNonNegativeAmountInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('MILESTONE_BILLING_INVALID_AMOUNT', 422, 'Số tiền thanh toán cột mốc không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.isNegative()) {
+    throw new DomainError('MILESTONE_BILLING_INVALID_AMOUNT', 422, 'Số tiền thanh toán cột mốc không được âm');
+  }
+  return parsed.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function formatMilestoneMoneyOutput(value: string | null): string | null {
+  if (value === null) return null;
+  return money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function normalizeRetainerHoursCapInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Hạn mức giờ gói định kỳ không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.lessThanOrEqualTo(0)) {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Hạn mức giờ gói định kỳ phải lớn hơn 0');
+  }
+  return parsed.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export function normalizeRetainerRolloverCapInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Trần giờ chuyển tiếp gói định kỳ không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.isNegative()) {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Trần giờ chuyển tiếp gói định kỳ không được âm');
+  }
+  return parsed.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export function normalizeRetainerFeeAmountInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Phí gói định kỳ không hợp lệ');
+  }
+  if (!parsed.isFinite() || parsed.lessThanOrEqualTo(0)) {
+    throw new DomainError('PROJECT_RETAINER_INVALID_CONFIG', 422, 'Phí gói định kỳ phải lớn hơn 0');
+  }
+  return parsed.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export function formatRetainerHoursOutput(value: string | null): string | null {
+  if (value === null) return null;
+  return money(value).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export function formatRetainerFeeOutput(value: string | null): string | null {
+  if (value === null) return null;
+  return money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+}
+
+export async function loadProjectMilestoneBillingSummary(
+  trx: Trx,
+  orgId: string,
+  projectId: string,
+): Promise<ProjectMilestoneBillingSummary> {
+  const [{ rows: clockRows }, rows] = await Promise.all([
+    sql<{ today_vn: string }>`SELECT (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today_vn`.execute(trx),
+    trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select([
+        'status',
+        'billable_amount',
+        'billing_currency',
+        'billing_status',
+        'billing_due_on',
+        'billed_amount',
+        'collected_amount',
+      ])
+      .where('org_id', '=', orgId)
+      .where('project_id', '=', projectId)
+      .where('status', '<>', 'archived')
+      .where('billable_amount', 'is not', null)
+      .execute(),
+  ]);
+
+  const todayIso = clockRows[0]?.today_vn;
+  return computeProjectMilestoneBillingSummary(
+    rows.map((r) => ({
+      status: r.status,
+      billableAmount: r.billable_amount,
+      billingCurrency: r.billing_currency as ProjectBudgetCurrency,
+      billingStatus: r.billing_status as ProjectMilestoneBillingStatus,
+      billingDueOn: r.billing_due_on,
+      billedAmount: r.billed_amount,
+      collectedAmount: r.collected_amount,
+    })),
+    todayIso ? { todayIso } : undefined,
+  );
+}
+
+/**
+ * Batch-loads per-project milestone billing summaries and the portfolio-wide per-currency cash-loop rollup
+ * in a single caller-RLS query (zero N+1, strictly separated by currency via decimal.js).
+ */
+export async function loadProjectMilestoneBillingSummariesBatch(
+  trx: Trx,
+  orgId: string,
+  projectIds: readonly string[],
+  todayIso: string,
+): Promise<{
+  byProject: Map<string, ProjectMilestoneBillingSummary>;
+  portfolioSummary: ProjectMilestoneBillingSummary;
+}> {
+  const byProject = new Map<string, ProjectMilestoneBillingSummary>();
+  if (projectIds.length === 0) {
+    return {
+      byProject,
+      portfolioSummary: computeProjectMilestoneBillingSummary([], { todayIso }),
+    };
+  }
+
+  const rows = await trx
+    .selectFrom('ludy_projects.project_milestone')
+    .select([
+      'project_id',
+      'status',
+      'billable_amount',
+      'billing_currency',
+      'billing_status',
+      'billing_due_on',
+      'billed_amount',
+      'collected_amount',
+    ])
+    .where('org_id', '=', orgId)
+    .where('project_id', 'in', [...projectIds])
+    .where('status', '<>', 'archived')
+    .where('billable_amount', 'is not', null)
+    .execute();
+
+  const grouped = new Map<
+    string,
+    Array<{
+      status: 'open' | 'completed' | 'archived';
+      billableAmount: string | null;
+      billingCurrency: ProjectBudgetCurrency;
+      billingStatus: ProjectMilestoneBillingStatus;
+      billingDueOn: string | null;
+      billedAmount: string | null;
+      collectedAmount: string | null;
+    }>
+  >();
+  const allItems: Array<{
+    status: 'open' | 'completed' | 'archived';
+    billableAmount: string | null;
+    billingCurrency: ProjectBudgetCurrency;
+    billingStatus: ProjectMilestoneBillingStatus;
+    billingDueOn: string | null;
+    billedAmount: string | null;
+    collectedAmount: string | null;
+  }> = [];
+
+  for (const r of rows) {
+    const item = {
+      status: r.status,
+      billableAmount: r.billable_amount,
+      billingCurrency: r.billing_currency as ProjectBudgetCurrency,
+      billingStatus: r.billing_status as ProjectMilestoneBillingStatus,
+      billingDueOn: r.billing_due_on,
+      billedAmount: r.billed_amount,
+      collectedAmount: r.collected_amount,
+    };
+    allItems.push(item);
+    const list = grouped.get(r.project_id) ?? [];
+    list.push(item);
+    grouped.set(r.project_id, list);
+  }
+
+  for (const [projectId, list] of grouped) {
+    const summary = computeProjectMilestoneBillingSummary(list, { todayIso });
+    if (summary.hasBillableMilestones) {
+      byProject.set(projectId, summary);
+    }
+  }
+
+  return {
+    byProject,
+    portfolioSummary: computeProjectMilestoneBillingSummary(allItems, { todayIso }),
+  };
 }
 
 export function assertValidProjectDateRange(startOn: string | null, targetOn: string | null): void {
@@ -748,6 +983,16 @@ export async function loadProject(
       'health_status',
       'hr_okr_objective_id',
       'hr_okr_key_result_id',
+      'retainer_cadence',
+      'retainer_hours_cap',
+      'retainer_fee_amount',
+      'retainer_fee_currency',
+      'retainer_rollover_mode',
+      'retainer_rollover_cap_hours',
+      'retainer_auto_rollover',
+      'retainer_next_cycle_on',
+      'retainer_renewal_on',
+      'retainer_template_ids',
       'created_by',
       'created_at',
       'updated_at',
@@ -767,6 +1012,9 @@ export async function loadProject(
     budget_currency: row.budget_currency as ProjectBudgetCurrency,
     cost_alert_tier: row.cost_alert_tier as ProjectCostAlertTier,
     health_status: row.health_status as ProjectHealthStatus | null,
+    retainer_cadence: row.retainer_cadence as ProjectRetainerCadence | null,
+    retainer_fee_currency: row.retainer_fee_currency as ProjectBudgetCurrency,
+    retainer_rollover_mode: row.retainer_rollover_mode as ProjectRetainerRolloverMode,
   };
 }
 

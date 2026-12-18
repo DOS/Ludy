@@ -9,6 +9,7 @@ import {
   zMessengerMessageEditInput,
   zMessengerMessageListInput,
   zMessengerMessageSendInput,
+  zMessengerMessageSystemPostInput,
   zMessengerReactionToggleInput,
   zMessengerReadMarkInput,
   zMessengerVyReplyRecordInput,
@@ -17,6 +18,7 @@ import {
   type MessengerMessageListResult,
   type MessengerMessageSenderKind,
   type MessengerMessageSendResult,
+  type MessengerMessageSystemPostResult,
   type MessengerMessageView,
   type MessengerObjectType,
   type MessengerReactionSummary,
@@ -844,9 +846,130 @@ export const messengerReadMark = defineCommand({
   },
 });
 
+export const messengerMessageSystemPost = defineCommand({
+  name: 'messenger.message.system_post',
+  input: zMessengerMessageSystemPostInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'channel', [
+      'last_message_at',
+      'message_count',
+      'updated_at',
+    ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'message', [
+      'channel_id',
+      'parent_message_id',
+      'sender_kind',
+      'author_user_id',
+      'body',
+      'mentions',
+      'mentions_vy',
+      'object_type',
+      'object_id',
+      'client_idempotency_key',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<MessengerMessageSystemPostResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only system actors can post system messages');
+    }
+
+    const channel = await ctx.trx
+      .selectFrom('ludy_messenger.channel')
+      .select(['id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.channelId)
+      .executeTakeFirst();
+    if (!channel) {
+      throw new DomainError('NOT_FOUND', 404, 'Channel not found');
+    }
+    if (channel.archived_at !== null) {
+      throw new DomainError('CONFLICT', 409, 'Cannot post messages to an archived channel');
+    }
+
+    const findExistingByKey = async () => {
+      if (!input.clientIdempotencyKey) return undefined;
+      return (await ctx.trx
+        .selectFrom('ludy_messenger.message')
+        .select(MESSAGE_COLUMNS)
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_id', '=', channel.id)
+        .where('sender_kind', '=', 'system')
+        .where('client_idempotency_key', '=', input.clientIdempotencyKey)
+        .executeTakeFirst()) as MessageRow | undefined;
+    };
+
+    const existing = await findExistingByKey();
+    if (existing) {
+      return {
+        message: toMessageView(existing, [], null),
+        deduplicated: true,
+      };
+    }
+
+    if (input.parentMessageId) {
+      const parent = await ctx.trx
+        .selectFrom('ludy_messenger.message')
+        .select(['id', 'channel_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.parentMessageId)
+        .executeTakeFirst();
+      if (!parent || parent.channel_id !== channel.id) {
+        throw new DomainError('NOT_FOUND', 404, 'Parent message not found in this channel');
+      }
+    }
+
+    const inserted = (await ctx.trx
+      .insertInto('ludy_messenger.message')
+      .values({
+        org_id: ctx.orgId,
+        channel_id: channel.id,
+        parent_message_id: input.parentMessageId ?? null,
+        sender_kind: 'system',
+        author_user_id: null,
+        body: input.body,
+        mentions: JSON.stringify([]),
+        mentions_vy: false,
+        object_type: input.objectType ?? null,
+        object_id: input.objectId ?? null,
+        client_idempotency_key: input.clientIdempotencyKey ?? null,
+      })
+      .onConflict((oc) => oc.doNothing())
+      .returning(MESSAGE_COLUMNS)
+      .executeTakeFirst()) as MessageRow | undefined;
+
+    if (!inserted) {
+      const raced = await findExistingByKey();
+      if (raced) {
+        return {
+          message: toMessageView(raced, [], null),
+          deduplicated: true,
+        };
+      }
+      throw new DomainError('CONFLICT', 409, 'System message could not be recorded due to a concurrent write');
+    }
+
+    ctx.audit({
+      channelId: channel.id,
+      messageId: inserted.id,
+      senderKind: 'system',
+      objectType: inserted.object_type,
+      objectId: inserted.object_id,
+    });
+
+    return {
+      message: toMessageView(inserted, [], null),
+      deduplicated: false,
+    };
+  },
+});
+
 export const messageCommands = [
   messengerMessageSend,
   messengerMessageVyReply,
+  messengerMessageSystemPost,
   messengerMessageEdit,
   messengerMessageDelete,
   messengerReactionToggle,

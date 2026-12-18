@@ -13,6 +13,17 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import {
+  computeChapterSpans,
+  copyAnalyticsText,
+  filterChapters,
+  formatChapterSpan,
+  formatChaptersToc,
+  transcriptDurationSeconds,
+  type ChapterWithSpan,
+} from '../lib/meeting-analytics-workbench.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // Reading chapters and the transcript are sensitive reads that leave an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -33,19 +44,124 @@ interface Row {
   second: string;
 }
 
-// The published list: a time and a title, each a button that takes the transcript to its line.
-function ChapterList({ chapters, onJump, jumpLabel }: { chapters: readonly Chapter[]; onJump: (seconds: number) => void; jumpLabel: string }) {
+// The published list: a time, a title (as a jump button), and its computed duration span.
+function ChapterList({
+  chapters,
+  onJump,
+  jumpLabel,
+  formatSpan,
+}: {
+  chapters: readonly ChapterWithSpan[];
+  onJump: (seconds: number) => void;
+  jumpLabel: string;
+  formatSpan: (spanSeconds: number | null) => string | null;
+}) {
   return (
     <ol className="space-y-1 text-sm" data-testid="chapter-list">
-      {chapters.map((c) => (
-        <li key={c.id}>
-          <button type="button" className="flex w-full items-baseline gap-3 rounded px-1 py-1 text-left hover:bg-muted max-md:min-h-11 max-md:items-center" title={jumpLabel} onClick={() => onJump(c.startSeconds)}>
-            <span className="font-mono text-xs text-muted-foreground">{clock(c.startSeconds)}</span>
-            <span>{c.title}</span>
-          </button>
-        </li>
-      ))}
+      {chapters.map((c) => {
+        const span = formatSpan(c.spanSeconds);
+        return (
+          <li key={c.id} className="flex items-center justify-between gap-2">
+            <button type="button" className="flex min-w-0 flex-1 items-baseline gap-3 rounded px-1 py-1 text-left hover:bg-muted max-md:min-h-11 max-md:items-center" title={jumpLabel} onClick={() => onJump(c.startSeconds)}>
+              <span className="font-mono text-xs text-muted-foreground">{clock(c.startSeconds)}</span>
+              <span>{c.title}</span>
+            </button>
+            {span && (
+              <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums" data-testid="chapter-span">
+                {span}
+              </span>
+            )}
+          </li>
+        );
+      })}
     </ol>
+  );
+}
+
+// Published chapters toolbar (diacritic-insensitive quick-filter when >= 4 chapters, 1-click Copy TOC) and list.
+// Keyed by `meetingId` so filter text and copy feedback reset cleanly when switching meetings.
+function PublishedChaptersSection({
+  chapters,
+  isRecorder,
+  onJump,
+}: {
+  chapters: readonly ChapterWithSpan[];
+  isRecorder: boolean;
+  onJump: (seconds: number) => void;
+}) {
+  const t = useTranslations('meetings.chapters');
+  const [filterQuery, setFilterQuery] = useState('');
+  const composingRef = useRef(false);
+  const copy = useCopyFeedback(copyAnalyticsText);
+
+  const showFilter = chapters.length >= 4;
+  const visibleChapters = showFilter ? filterChapters(chapters, filterQuery) : chapters;
+  const formatSpan = (spanSeconds: number | null) =>
+    formatChapterSpan(spanSeconds, {
+      seconds: (seconds) => t('spanSeconds', { seconds }),
+      minutes: (minutes) => t('spanMinutes', { minutes }),
+      hours: (hours) => t('spanHours', { hours }),
+      hoursMinutes: (hours, minutes) => t('spanHoursMinutes', { hours, minutes }),
+    });
+  const tocText = formatChaptersToc(visibleChapters, { formatSpan });
+
+  return (
+    <div className="space-y-2">
+      {isRecorder && <h3 className="text-xs font-medium text-muted-foreground">{t('publishedTitle')}</h3>}
+      <div className="flex flex-wrap items-center gap-2">
+        {showFilter && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Input
+              type="search"
+              aria-label={t('filterLabel')}
+              placeholder={t('filterPlaceholder')}
+              value={filterQuery}
+              maxLength={CHAPTER_TITLE_MAX}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onBlur={() => {
+                composingRef.current = false;
+              }}
+              onKeyDown={(e) => {
+                const isComposing = composingRef.current || isImeComposing(e);
+                if (e.key === 'Escape' && !isComposing && filterQuery !== '') {
+                  e.preventDefault();
+                  setFilterQuery('');
+                }
+              }}
+              className="h-8 w-56 max-md:min-h-11"
+              data-testid="chapters-filter"
+            />
+            {filterQuery !== '' && (
+              <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setFilterQuery('')} data-testid="chapters-filter-clear">
+                {t('filterClear')}
+              </Button>
+            )}
+          </div>
+        )}
+        <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={tocText === ''} onClick={() => copy.run(tocText)} data-testid="chapters-copy-toc">
+          {copy.state === 'copied' ? t('copiedToc') : t('copyToc')}
+        </Button>
+        <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="chapters-copy-status">
+          {copy.state === 'copied' ? t('copiedTocStatus') : copy.state === 'failed' ? t('copyFailed') : null}
+        </span>
+      </div>
+      {visibleChapters.length === 0 ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" data-testid="chapters-filter-empty">
+          <span>{t('filterEmpty')}</span>
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setFilterQuery('')} data-testid="chapters-filter-reset">
+            {t('filterReset')}
+          </Button>
+        </div>
+      ) : (
+        <ChapterList chapters={visibleChapters} onJump={onJump} jumpLabel={t('jump')} formatSpan={formatSpan} />
+      )}
+    </div>
   );
 }
 
@@ -206,9 +322,23 @@ function ConfirmRead({ meetingId, ids }: { meetingId: string; ids: string[] }) {
   );
 }
 
-export function MeetingChapters({ meetingId, isRecorder, onJump, redactedEpoch = 0 }: { meetingId: string; isRecorder: boolean; onJump: (seconds: number) => void; redactedEpoch?: number }) {
+export function MeetingChapters({
+  meetingId,
+  isRecorder,
+  onJump,
+  redactedEpoch = 0,
+  totalDurationSeconds,
+}: {
+  meetingId: string;
+  isRecorder: boolean;
+  onJump: (seconds: number) => void;
+  redactedEpoch?: number;
+  totalDurationSeconds?: number | null;
+}) {
   const t = useTranslations('meetings.chapters');
   const chapters = useQuery({ ...orpc.meetings.results.chaptersGet.queryOptions({ input: { meetingId } }), ...READ_ONCE });
+  // Cache-only read of the transcript for last-chapter duration when available: enabled: false guarantees 0 extra RPCs.
+  const cachedTranscript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE, enabled: false });
   if (chapters.isPending) return null;
   if (chapters.error) return <ErrorText>{errorMessage(chapters.error)}</ErrorText>;
   const { draft, published } = chapters.data;
@@ -216,6 +346,12 @@ export function MeetingChapters({ meetingId, isRecorder, onJump, redactedEpoch =
   const unreadIds = draft.filter((c) => c.tainted).map((c) => c.id);
   // A reader of a meeting with no published chapters sees no card at all.
   if (!isRecorder && published.length === 0) return null;
+  const segments = !cachedTranscript.error && cachedTranscript.data ? cachedTranscript.data.segments : [];
+  const effectiveDuration =
+    totalDurationSeconds !== undefined && totalDurationSeconds !== null && Number.isFinite(totalDurationSeconds) && totalDurationSeconds > 0
+      ? totalDurationSeconds
+      : (transcriptDurationSeconds(segments, 'published') ?? transcriptDurationSeconds(segments));
+  const publishedWithSpans = computeChapterSpans(published, effectiveDuration);
   return (
     <Card data-testid="meeting-chapters">
       <CardHeader>
@@ -223,19 +359,16 @@ export function MeetingChapters({ meetingId, isRecorder, onJump, redactedEpoch =
         <CardDescription className="text-xs text-muted-foreground">{isRecorder ? t('draftNote') : t('readerNote')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {published.length > 0 && (
-          <div className="space-y-1">
-            {isRecorder && <h3 className="text-xs font-medium text-muted-foreground">{t('publishedTitle')}</h3>}
-            <ChapterList chapters={published} onJump={onJump} jumpLabel={t('jump')} />
-          </div>
+        {publishedWithSpans.length > 0 && (
+          <PublishedChaptersSection key={meetingId} chapters={publishedWithSpans} isRecorder={isRecorder} onJump={onJump} />
         )}
         {isRecorder && (
           <div className="space-y-2">
             <h3 className="text-xs font-medium text-muted-foreground">{t('draftTitle')}</h3>
-            <VyChapters key={`vy-chapters-${redactedEpoch}`} meetingId={meetingId} hasModelDraft={draft.some((c) => c.tainted)} />
-            {unreadIds.length > 0 && <ConfirmRead meetingId={meetingId} ids={unreadIds} />}
+            <VyChapters key={`vy-chapters-${meetingId}-${redactedEpoch}`} meetingId={meetingId} hasModelDraft={draft.some((c) => c.tainted)} />
+            {unreadIds.length > 0 && <ConfirmRead key={`confirm-read-${meetingId}`} meetingId={meetingId} ids={unreadIds} />}
             {/* The draft if there is one, else a copy of the published set to edit (the next publish replaces it). */}
-            <ChapterEditor meetingId={meetingId} base={draft.length > 0 ? draft : published} draftVersion={chapters.data.draftVersion} />
+            <ChapterEditor key={meetingId} meetingId={meetingId} base={draft.length > 0 ? draft : published} draftVersion={chapters.data.draftVersion} />
           </div>
         )}
       </CardContent>

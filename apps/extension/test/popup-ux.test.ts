@@ -4,7 +4,7 @@
 // and accessible inline consent blocker hint near #start.
 import { describe, expect, it, vi } from 'vitest';
 import { LAST_CONSENT_METHOD_KEY } from '../src/meeting-prefill.ts';
-import { pendingScopeKey } from '../src/messages.ts';
+import { pendingScopeKey, RECORDING_KEY } from '../src/messages.ts';
 import { ENGLISH, VIETNAMESE } from '../src/strings.ts';
 
 interface FakeEvent {
@@ -203,6 +203,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
     initialEnabled?: Record<string, boolean>;
     failRemove?: boolean;
     activeTab?: { id?: number; url?: string; title?: string };
+    micState?: 'granted' | 'prompt' | 'denied' | 'missing';
     extraStorage?: Record<string, unknown>;
     pendingRecordings?: Array<{
       id: string;
@@ -251,6 +252,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
     const removedIds: string[] = [];
     const stoppedMeetingIds: string[] = [];
     const sentMessages: unknown[] = [];
+    const createdTabs: string[] = [];
 
     const idMap = new Map<string, FakeNode>();
     const focusState: { active: FakeNode | null } = { active: null };
@@ -323,10 +325,13 @@ describe('popup UX & accessibility fixes (#6545)', () => {
         return req;
       },
     });
+    const micState = opts.micState ?? 'granted';
     vi.stubGlobal('navigator', {
       language: 'vi-VN',
       userAgent: 'TestBrowser',
-      permissions: { query: async () => ({ state: 'granted' }) },
+      ...(micState === 'missing'
+        ? {}
+        : { permissions: { query: async () => ({ state: micState }) } }),
       clipboard: { writeText: async () => undefined },
     });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -390,7 +395,13 @@ describe('popup UX & accessibility fixes (#6545)', () => {
         request: async () => true,
         remove: async () => true,
       },
-      tabs: { query: async () => [opts.activeTab ?? { id: 1, url: 'https://meet.google.com/abc' }], create: async () => undefined },
+      tabs: {
+        query: async () => [opts.activeTab ?? { id: 1, url: 'https://meet.google.com/abc' }],
+        create: async (createProps?: { url?: string }) => {
+          if (createProps?.url) createdTabs.push(createProps.url);
+          return undefined;
+        },
+      },
     });
 
     await import('../src/popup.ts');
@@ -400,6 +411,7 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       removedIds,
       stoppedMeetingIds,
       sentMessages,
+      createdTabs,
       getActiveElement: () => focusState.active,
       getById: (id: string) => idMap.get(id),
       buttonsNamed: (label: string) => findButtonsByText(root, label),
@@ -820,6 +832,132 @@ describe('popup UX & accessibility fixes (#6545)', () => {
       });
     } finally {
       await ui.cleanup();
+    }
+  });
+
+  it('shows pre-recording mic readiness pills, 1-click Allow Mic page open, and restricted tab warning (#9840)', async () => {
+    // 1. Mic granted on a normal meeting tab: green pill, no Allow button, no restricted warning.
+    const grantedUi = await mountPopup({
+      micState: 'granted',
+      activeTab: { id: 1, url: 'https://meet.google.com/abc-defg-hij' },
+    });
+    try {
+      await waitForUi(() => {
+        expect(grantedUi.getById('readiness-mic-pill')).toBeDefined();
+      });
+      expect(grantedUi.getById('readiness-mic-pill')!.textContentValue()).toBe(VIETNAMESE.readinessMicReady);
+      expect(grantedUi.getById('readiness-mic-allow')).toBeUndefined();
+      expect(grantedUi.getById('readiness-tab-warning')).toBeUndefined();
+    } finally {
+      await grantedUi.cleanup();
+    }
+
+    // 2. Mic prompt: amber pill + Allow Mic button opening mic.html in a new tab.
+    const promptUi = await mountPopup({
+      micState: 'prompt',
+      activeTab: { id: 1, url: 'https://meet.google.com/abc-defg-hij' },
+    });
+    try {
+      await waitForUi(() => {
+        expect(promptUi.getById('readiness-mic-allow')).toBeDefined();
+      });
+      expect(promptUi.getById('readiness-mic-pill')!.textContentValue()).toBe(VIETNAMESE.readinessMicPrompt);
+      promptUi.getById('readiness-mic-allow')!.click();
+      await waitForUi(() => {
+        expect(promptUi.createdTabs).toEqual(['chrome-extension://test/mic.html']);
+      });
+    } finally {
+      await promptUi.cleanup();
+    }
+
+    // 3. Mic denied + restricted chrome:// tab: danger mic pill (no Allow button) + restricted tab status warning.
+    const deniedRestrictedUi = await mountPopup({
+      micState: 'denied',
+      activeTab: { id: 2, url: 'chrome://extensions' },
+    });
+    try {
+      await waitForUi(() => {
+        expect(deniedRestrictedUi.getById('readiness-tab-warning')).toBeDefined();
+      });
+      expect(deniedRestrictedUi.getById('readiness-mic-pill')!.textContentValue()).toBe(VIETNAMESE.readinessMicBlocked);
+      expect(deniedRestrictedUi.getById('readiness-mic-allow')).toBeUndefined();
+      const warning = deniedRestrictedUi.getById('readiness-tab-warning')!;
+      expect(warning.attributes.role).toBe('status');
+      expect(warning.textContentValue()).toBe(VIETNAMESE.readinessTabRestricted);
+    } finally {
+      await deniedRestrictedUi.cleanup();
+    }
+
+    // 4. Permissions API missing on a capturable tab: readiness strip omitted cleanly.
+    const missingUi = await mountPopup({
+      micState: 'missing',
+      activeTab: { id: 3, url: 'https://meet.google.com/abc-defg-hij' },
+    });
+    try {
+      await waitForUi(() => {
+        expect(missingUi.getById('start')).toBeDefined();
+      });
+      expect(missingUi.getById('readiness-strip')).toBeUndefined();
+    } finally {
+      await missingUi.cleanup();
+    }
+  });
+
+  it('shows active capture-mode pills inside the recording card and hides them for other-org recordings (#9840)', async () => {
+    const baseRecording = {
+      meetingId: 'mtg-active-1',
+      title: 'BD Weekly Sync',
+      startedAt: Date.now() - 15_000,
+      orgId: 'org1',
+      address: 'https://api.ludy.vn',
+      tokenId: 'tok-1',
+    };
+
+    // 1. Tab + Mic with video active.
+    const fullUi = await mountPopup({
+      extraStorage: {
+        [RECORDING_KEY]: { ...baseRecording, keepVideo: true, micMissing: false },
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(fullUi.getById('rec-mode-pills')).toBeDefined();
+      });
+      expect(fullUi.getById('rec-mode-audio')!.textContentValue()).toBe(VIETNAMESE.recModeTabAndMic);
+      expect(fullUi.getById('rec-mode-media')!.textContentValue()).toBe(VIETNAMESE.recModeWithVideo);
+    } finally {
+      await fullUi.cleanup();
+    }
+
+    // 2. Tab-only audio + videoMissing fallback shows Audio only even when keepVideo was requested.
+    const fallbackUi = await mountPopup({
+      extraStorage: {
+        [RECORDING_KEY]: { ...baseRecording, keepVideo: true, micMissing: true, videoMissing: true },
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(fallbackUi.getById('rec-mode-pills')).toBeDefined();
+      });
+      expect(fallbackUi.getById('rec-mode-audio')!.textContentValue()).toBe(VIETNAMESE.recModeTabOnly);
+      expect(fallbackUi.getById('rec-mode-media')!.textContentValue()).toBe(VIETNAMESE.recModeAudioOnly);
+    } finally {
+      await fallbackUi.cleanup();
+    }
+
+    // 3. Other-org recording: no capture-mode pills leaked across tenant boundary.
+    const otherOrgUi = await mountPopup({
+      extraStorage: {
+        [RECORDING_KEY]: { ...baseRecording, orgId: 'org-other', keepVideo: true, micMissing: false },
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(otherOrgUi.getById('stop-recording')).toBeDefined();
+      });
+      expect(otherOrgUi.getById('rec-mode-pills')).toBeUndefined();
+    } finally {
+      await otherOrgUi.cleanup();
     }
   });
 });

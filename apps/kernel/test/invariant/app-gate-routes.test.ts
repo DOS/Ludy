@@ -51,7 +51,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/quote/view': { app: 'crm', gate: 'sql', why: 'quote_link_view' },
   '/api/minutes/view': { app: 'meetings', gate: 'sql', why: 'minutes_link_view asks org_app_on for meetings; before it runs, minutesView calls publicPageAllowed in TypeScript (ludy_meetings.public_page_org, then the ADR-0053 billing entitlement via runtime.appEntitled), so an org whose Meetings is off or not entitled is answered like an unknown link (404) and no view is counted (#5851)' },
   '/api/quote/logo': { app: 'crm', gate: 'sql', why: 'quote_link_logo' },
-  '/api/quote/accept': { app: 'crm', gate: 'pending', why: 'quote_link_accept (#9750, Batch 77 Step 0): publicPageAllowed + ludy_crm.quote_link_accept enforces org_app_on and entitlement with opaque 404' },
+  '/api/quote/accept': { app: 'crm', gate: 'sql', why: 'quote_link_accept (#9750): publicPageAllowed + ludy_crm.quote_link_accept enforces org_app_on and entitlement with opaque 404' },
   '/api/report/view': { app: 'social', gate: 'sql', why: 'report_link_view' },
   '/cal/:file': { app: 'social+crm+notes+projects', gate: 'sql', why: 'calendar_feed_events (social), booking_feed_events (crm), todo_feed_events (notes), and project_calendar_feed_events (projects, #9409)' },
   '/l/:code': { app: 'social', gate: 'sql', why: 'short_link_hit: no hit is counted for an off org' },
@@ -151,9 +151,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/.well-known/openai-apps-challenge': { app: 'kernel', gate: 'kernel', why: '#9027 (OpenAI Apps / Connectors Directory domain verification challenge; returns 200 text/plain when OPENAI_APPS_CHALLENGE_TOKEN is set and 404 when unset, no tenant data)' },
   // #9082 (Email V1 D-2): opt-in campaign open-count pixel endpoint gated via publicPageAllowed + ludy_email.public_page_org + campaign_open_record -> uniform 200 GIF with no state mutation.
   '/-/o/:token': { app: 'email', gate: 'sql', why: '#9082 Email V1 D-2 (opt-in campaign open count pixel gated via publicPageAllowed + ludy_email.public_page_org + campaign_open_record -> uniform 200 GIF without state mutation when off/unentitled)' },
-  // #9725 (Batch 77 Step 0): public Finance document-request upload link view and upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_* definers -> opaque 404.
-  '/api/finance/document-request/view': { app: 'finance', gate: 'pending', why: '#9725 (Batch 77 Step 0 public document-request upload link view gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_view -> opaque 404)' },
-  '/api/finance/document-request/upload': { app: 'finance', gate: 'pending', why: '#9725 (Batch 77 Step 0 public document-request upload link file upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_preflight -> opaque 404)' },
+  // #9725 (Wave 4B Step 2-1): public Finance document-request upload link view and upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_* definers -> opaque 404.
+  '/api/finance/document-request/view': { app: 'finance', gate: 'sql', why: '#9725 (Wave 4B Step 2-1 public document-request upload link view gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_view -> opaque 404)' },
+  '/api/finance/document-request/upload': { app: 'finance', gate: 'sql', why: '#9725 (Wave 4B Step 2-1 public document-request upload link file upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_preflight -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

@@ -437,6 +437,34 @@ describe('the Email campaign send card (#6441)', () => {
     expect(enZns).toContain('350.00 VND');
   });
 
+  it('renders server-owned order, notice type, PDPL consent state, template preview, and VND cost for crm.whatsapp_template_send (#9795)', () => {
+    const waAsk: EngageProposalView = {
+      command: 'crm.whatsapp.template_send_approved',
+      about: [
+        { label: 'order', value: 'SO-2026-0042' },
+        { label: 'party', value: 'Khach WA' },
+        { label: 'whatsappNoticeType', value: 'payment_receipt' },
+        { label: 'whatsappTemplate', value: 'Biên nhận thanh toán' },
+        { label: 'whatsappTemplatePreview', value: 'Đã nhận {{3}} cho đơn {{4}}' },
+        { label: 'whatsappConsent', value: 'proven:...543' },
+        { label: 'whatsappCost', value: '350.00 VND' },
+      ],
+      fields: [
+        { key: 'orderId', value: '00000000-0000-4000-8000-000000000042', long: false },
+        { key: 'noticeType', value: 'payment_receipt', long: false },
+      ],
+    };
+    const viWa = render('vi', 'pending', waAsk, 'crm.whatsapp_template_send');
+    expect(viWa).toContain('Gửi một thông báo WhatsApp Business theo mẫu cố định trong hạn mức tháng');
+    expect(viWa).toContain('SO-2026-0042');
+    expect(viWa).toContain('Biên nhận thanh toán');
+    expect(viWa).toContain('Đã có đồng ý PDPL trên hệ thống (...543)');
+    const enWa = render('en', 'pending', waAsk, 'crm.whatsapp_template_send');
+    expect(enWa).toContain('Send a fixed WhatsApp Business outbound template notice within the monthly VND cap');
+    expect(enWa).toContain('Payment receipt');
+    expect(enWa).toContain('Proven PDPL consent on file (...543)');
+  });
+
   it('renders kernel.party_fill_contact details and AI-filled unverified email/phone warnings on send cards (#8311)', () => {
     const fillAsk: EngageProposalView = {
       command: 'kernel.party.fill_contact_approved',
@@ -554,6 +582,7 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'crm.booking_cancel', view: { command: 'crm.booking.cancel_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('bookingId', U(13))] } },
     { kind: 'crm.booking_rebook_invite', view: { command: 'crm.booking.rebook_invite_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('bookingId', U(33)), f('note', 'Mời anh chọn lại giờ thuận tiện hơn')] } },
     { kind: 'crm.booking_zns_remind', view: { command: 'crm.booking.zns_remind_approved', about: about(['guest', 'Nguyễn Văn Khách']), fields: [f('bookingId', U(14))] } },
+    { kind: 'crm.whatsapp_template_send', view: { command: 'crm.whatsapp.template_send_approved', about: about(['whatsappNoticeType', 'order_confirmation'], ['whatsappTemplate', 'Xác nhận đơn hàng'], ['whatsappCost', '400.00 VND'], ['whatsappConsent', 'proven:...003'], ['order', 'DH-2026-0001']), fields: [f('noticeType', 'order_confirmation'), f('orderId', U(15))] } },
     { kind: 'crm.order_shipment_create', view: { command: 'crm.order.shipment_create_approved', about: about(['order', 'DH-2026-0001'], ['quotedFee', '32832000.00 VND']), fields: [f('orderId', U(15)), f('shipmentId', U(16)), f('quotedFeeVnd', '32832000.00'), f('codAmountVnd', '1250000.00')] } },
     { kind: 'crm.sales_order_deliver', view: { command: 'crm.sales_order.deliver_approved', about: about(['order', 'DH-2026-0002']), fields: [f('orderId', U(17)), f('lineNo', '1')] } },
     { kind: 'crm.sales_order_cancel', view: { command: 'crm.sales_order.cancel_approved', about: about(['order', 'DH-2026-0002']), fields: [f('orderId', U(18)), f('reason', 'Khách đổi ý')] } },

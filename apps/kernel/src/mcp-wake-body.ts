@@ -132,6 +132,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.proposal_decided': { scope: ENGAGE, fields: { proposal_id: 'id', outcome: PROPOSAL_DECIDED_OUTCOMES, decided_on: 'date' } },
   // A user requested Tier 2 external MCP deep web research on a partner company dossier (#9552): dossier id and Vietnam request day only; zero company names, URLs, or PII. Not a sweep rule (ENGAGE_WAKE_RULES).
   'engage.dossier_requested': { scope: ENGAGE, fields: { dossier_id: 'id', requested_on: 'date' } },
+  // A customer self-accepted a sent quote on its public link (#9750): quote, deal, and sales order ids plus Vietnam acceptance day only; zero customer names, notes, or amounts. Not a sweep rule (ENGAGE_WAKE_RULES).
+  'engage.quote_accepted': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', order_id: 'id', accepted_on: 'date' } },
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },
   'social.post_failed': { scope: SOCIAL, fields: { post_id: 'id', variant_id: 'id', failed_on: 'date' } },
   'social.queue_low': { scope: SOCIAL, fields: { queue_id: 'id', alerted_on: 'date' } },

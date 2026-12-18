@@ -565,6 +565,43 @@ export async function loadAudienceRow(
   return row;
 }
 
+export interface AudienceContactSampleRow {
+  contactPointId: string;
+  partyId: string;
+}
+
+/**
+ * Returns a bounded sample of active (non-erased) email contact points and their parties
+ * for an audience (static list or dynamic segment), using indexed lookups.
+ */
+export async function resolveAudienceContactSample(
+  ctx: AudienceQueryContext,
+  audience: AudienceRow,
+  limit: number,
+): Promise<AudienceContactSampleRow[]> {
+  const safeLimit = Math.max(1, Math.min(1_000, Math.trunc(limit)));
+  if (audience.kind === 'list') {
+    const { rows } = await sql<{ contact_point_id: string; party_id: string }>`
+      SELECT am.contact_point_id, cp.party_id
+        FROM ludy_email.audience_member am
+        JOIN ludy_kernel.contact_point cp
+          ON cp.org_id = am.org_id
+         AND cp.id = am.contact_point_id
+       WHERE am.org_id = ${ctx.orgId}::uuid
+         AND am.audience_id = ${audience.id}::uuid
+         AND cp.erased_at IS NULL
+       ORDER BY am.created_at DESC, am.contact_point_id ASC
+       LIMIT ${safeLimit}`.execute(ctx.trx);
+    return rows.map((r) => ({ contactPointId: r.contact_point_id, partyId: r.party_id }));
+  }
+
+  const filter = parseSegmentFilter(audience.filter);
+  const resolved = await resolveSegmentExternalPartySets(ctx, filter);
+  const { q } = buildAudienceBaseQuery(ctx, audience, undefined, resolved);
+  const rows = await q.orderBy('cp.updated_at', 'desc').orderBy('cp.id', 'asc').limit(safeLimit).execute();
+  return rows.map((r) => ({ contactPointId: r.contact_point_id, partyId: r.party_id }));
+}
+
 export const emailAudienceList = defineQuery({
   name: 'email.audience.list',
   input: zEmailAudienceListInput,

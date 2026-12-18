@@ -66,7 +66,7 @@ test("a proposal fills the form marked as the coworker's, the box is locked whil
     });
   });
 
-  const nav = page.getByRole("navigation");
+  const nav = page.getByRole('navigation', { name: 'Ứng dụng' });
   await nav.getByRole("link", { name: "Tài chính", exact: true }).click();
   await openMenu(page, "Bán hàng");
   await page.getByTestId("invoice-new").click();

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Recording indicator pill DOM controller (ludy-desktop://ui/pill.html). Always visible and unclosable while recording.
 
+export interface PillAudioHealth {
+  app: 'active' | 'silent' | 'off';
+  mic: 'active' | 'silent' | 'missing' | 'off';
+}
+
 export interface PillViewPayload {
   meetingId: string;
   title: string;
@@ -10,6 +15,7 @@ export interface PillViewPayload {
   eventTitle?: string | null;
   eventDetached?: boolean;
   macAudioSettingsAvailable?: boolean;
+  audioHealth?: PillAudioHealth;
   notesCount?: number;
   notesExpanded?: boolean;
   noteStatus?: string | null;
@@ -24,6 +30,21 @@ export interface PillNoteResponse {
   code?: string;
   queued?: boolean;
 }
+
+export type PillQuickTagId = 'decision' | 'action' | 'question';
+
+export interface PillQuickTag {
+  readonly id: PillQuickTagId;
+  readonly elementId: string;
+  readonly label: string;
+  readonly prefix: string;
+}
+
+export const PILL_QUICK_TAGS: readonly PillQuickTag[] = [
+  { id: 'decision', elementId: 'pill-tag-decision', label: 'Quyết định', prefix: '[Quyết định] ' },
+  { id: 'action', elementId: 'pill-tag-action', label: 'Việc cần làm', prefix: '[Việc cần làm] ' },
+  { id: 'question', elementId: 'pill-tag-question', label: 'Câu hỏi', prefix: '[Câu hỏi] ' },
+];
 
 export const PILL_STOP_LABEL = 'Dừng ghi';
 export const PILL_STOPPING_LABEL = 'Đang dừng...';
@@ -47,6 +68,87 @@ export function formatPillClock(elapsedMs: number): string {
   const s = total % 60;
   const two = (n: number) => String(n).padStart(2, '0');
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
+}
+
+/** Formats a captured note anchor in seconds into a compact [mm:ss] (or [h:mm:ss]) badge string. */
+export function formatPillFrozenTimestamp(elapsedSeconds: number): string {
+  const safeSeconds = Number.isFinite(elapsedSeconds) && elapsedSeconds > 0 ? Math.floor(elapsedSeconds) : 0;
+  return `[${formatPillClock(safeSeconds * 1000)}]`;
+}
+
+const LEADING_QUICK_TAG_RE = /^\s*\[(Quyết định|Việc cần làm|Câu hỏi)\](?:\s+|$)/;
+
+/** Detects which quick-tag prefix currently leads a note draft, if any. */
+export function detectPillQuickTagId(value: string): PillQuickTagId | null {
+  const match = LEADING_QUICK_TAG_RE.exec(value);
+  if (!match) return null;
+  const label = match[1];
+  const found = PILL_QUICK_TAGS.find((tag) => tag.label === label);
+  return found ? found.id : null;
+}
+
+/** Prepends a quick-tag prefix cleanly, replacing any existing leading quick-tag prefix instead of stacking duplicates. */
+export function applyPillQuickTagPrefix(currentValue: string, tagPrefix: string): string {
+  const stripped = currentValue.replace(LEADING_QUICK_TAG_RE, '').replace(/^\s+/, '');
+  return `${tagPrefix}${stripped}`;
+}
+
+/** Maps quantized App + Mic audio health and pause state to compact Vietnamese pill badges and accessible labels (#9839). */
+export function formatPillAudioHealth(
+  health: PillAudioHealth | null | undefined,
+  paused = false,
+): {
+  visible: boolean;
+  app: { visible: boolean; state: 'active' | 'silent' | 'paused' | 'off'; text: string; ariaLabel: string };
+  mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused' | 'off'; text: string; ariaLabel: string };
+  containerAriaLabel: string;
+} {
+  if (!health) {
+    return {
+      visible: false,
+      app: { visible: false, state: 'off', text: '', ariaLabel: '' },
+      mic: { visible: false, state: 'off', text: '', ariaLabel: '' },
+      containerAriaLabel: 'Trạng thái âm thanh trực tiếp',
+    };
+  }
+
+  let app: { visible: boolean; state: 'active' | 'silent' | 'paused' | 'off'; text: string; ariaLabel: string };
+  if (health.app === 'off') {
+    app = { visible: false, state: 'off', text: '', ariaLabel: '' };
+  } else if (paused) {
+    app = { visible: true, state: 'paused', text: 'Ứng dụng: Tạm dừng', ariaLabel: 'Âm thanh ứng dụng: Đang tạm dừng' };
+  } else if (health.app === 'silent') {
+    app = { visible: true, state: 'silent', text: 'Ứng dụng: Im lặng', ariaLabel: 'Âm thanh ứng dụng: Im lặng' };
+  } else {
+    app = { visible: true, state: 'active', text: 'Ứng dụng: Đang thu', ariaLabel: 'Âm thanh ứng dụng: Đang thu' };
+  }
+
+  let mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused' | 'off'; text: string; ariaLabel: string };
+  if (health.mic === 'off') {
+    mic = { visible: false, state: 'off', text: '', ariaLabel: '' };
+  } else if (health.mic === 'missing') {
+    mic = {
+      visible: true,
+      state: 'missing',
+      text: 'Micro: Chưa cấp quyền',
+      ariaLabel: 'Micro: Chưa cấp quyền hoặc không khả dụng',
+    };
+  } else if (paused) {
+    mic = { visible: true, state: 'paused', text: 'Micro: Tạm dừng', ariaLabel: 'Micro: Đang tạm dừng' };
+  } else if (health.mic === 'silent') {
+    mic = { visible: true, state: 'silent', text: 'Micro: Im lặng', ariaLabel: 'Micro: Im lặng' };
+  } else {
+    mic = { visible: true, state: 'active', text: 'Micro: Đang thu', ariaLabel: 'Micro: Đang thu' };
+  }
+
+  const summaryParts = [...(app.visible ? [app.text] : []), ...(mic.visible ? [mic.text] : [])];
+  const visible = app.visible || mic.visible;
+  return {
+    visible,
+    app,
+    mic,
+    containerAriaLabel: visible ? `Trạng thái âm thanh: ${summaryParts.join(', ')}` : 'Trạng thái âm thanh trực tiếp',
+  };
 }
 
 export function bootPillUi(): void {
@@ -83,9 +185,17 @@ export function bootPillUi(): void {
   const noteToggleBtn = document.getElementById('pill-note-toggle') as HTMLButtonElement | null;
   const notesCountEl = document.getElementById('pill-notes-count');
   const noteBarEl = document.getElementById('pill-note-bar');
+  const noteTimestampEl = document.getElementById('pill-note-timestamp');
   const noteInputEl = document.getElementById('pill-note-input') as HTMLInputElement | null;
   const noteSaveBtn = document.getElementById('pill-note-save') as HTMLButtonElement | null;
   const noteStatusEl = document.getElementById('pill-note-status');
+  const audioHealthEl = document.getElementById('pill-audio-health');
+  const healthAppEl = document.getElementById('pill-health-app');
+  const healthMicEl = document.getElementById('pill-health-mic');
+  const tagButtons = PILL_QUICK_TAGS.map((tag) => ({
+    tag,
+    el: document.getElementById(tag.elementId) as HTMLButtonElement | null,
+  }));
 
   let stopping = false;
   let isPaused = false;
@@ -97,8 +207,68 @@ export function bootPillUi(): void {
   let pendingExpandTarget: boolean | null = null;
   let lastElapsedMs = 0;
   let capturedNoteSeconds: number | null = null;
+  let lastAudioHealth: PillAudioHealth | null = null;
+  let lastAudioHealthKey: string | null = null;
 
   const currentElapsedSeconds = (): number => Math.floor(Math.max(0, lastElapsedMs) / 1000);
+
+  const syncNoteComposerUi = () => {
+    const anchorSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
+    const formattedAnchor = formatPillFrozenTimestamp(anchorSeconds);
+    const isFrozen = capturedNoteSeconds !== null;
+    if (noteTimestampEl) {
+      noteTimestampEl.textContent = formattedAnchor;
+      if ('dataset' in noteTimestampEl && noteTimestampEl.dataset) {
+        noteTimestampEl.dataset.frozen = isFrozen ? 'true' : 'false';
+      }
+      noteTimestampEl.setAttribute?.('data-frozen', isFrozen ? 'true' : 'false');
+      noteTimestampEl.setAttribute?.('title', `Mốc thời gian ghi chú: ${formattedAnchor}`);
+    }
+    const activeTagId = noteInputEl ? detectPillQuickTagId(noteInputEl.value) : null;
+    for (const { tag, el } of tagButtons) {
+      if (!el) continue;
+      el.disabled = savingNote || stopping;
+      el.setAttribute?.('aria-pressed', activeTagId === tag.id ? 'true' : 'false');
+    }
+  };
+
+  const applyHealthBadge = (
+    el: HTMLElement | null,
+    badge: { visible: boolean; state: string; text: string; ariaLabel: string },
+  ) => {
+    if (!el) return;
+    if (badge.visible) {
+      el.classList.remove('hidden');
+      if (el.textContent !== badge.text) el.textContent = badge.text;
+      if ('dataset' in el && el.dataset) el.dataset.state = badge.state;
+      el.setAttribute?.('data-state', badge.state);
+      el.setAttribute?.('aria-label', badge.ariaLabel);
+    } else {
+      el.classList.add('hidden');
+      if (el.textContent !== '') el.textContent = '';
+      if ('dataset' in el && el.dataset) el.dataset.state = badge.state;
+      el.setAttribute?.('data-state', badge.state);
+      el.removeAttribute?.('aria-label');
+    }
+  };
+
+  const syncAudioHealthUi = () => {
+    if (!audioHealthEl) return;
+    const view = formatPillAudioHealth(lastAudioHealth, isPaused);
+    const nextKey = view.visible ? `1:${view.app.state}:${view.mic.state}` : '0';
+    if (nextKey === lastAudioHealthKey) return;
+    lastAudioHealthKey = nextKey;
+    if (!view.visible) {
+      audioHealthEl.classList.add('hidden');
+      applyHealthBadge(healthAppEl, view.app);
+      applyHealthBadge(healthMicEl, view.mic);
+      return;
+    }
+    audioHealthEl.classList.remove('hidden');
+    audioHealthEl.setAttribute?.('aria-label', view.containerAriaLabel);
+    applyHealthBadge(healthAppEl, view.app);
+    applyHealthBadge(healthMicEl, view.mic);
+  };
 
   const syncPauseUi = () => {
     if (shellEl) {
@@ -123,6 +293,7 @@ export function bootPillUi(): void {
         pauseBtn.textContent = isPaused ? PILL_RESUME_LABEL : PILL_PAUSE_LABEL;
       }
     }
+    syncAudioHealthUi();
   };
 
   const renderNoteCount = (count: number) => {
@@ -159,9 +330,11 @@ export function bootPillUi(): void {
     }
     if (expanded) {
       if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
+      syncNoteComposerUi();
       if (focusTarget === 'input') noteInputEl?.focus?.();
     } else {
       capturedNoteSeconds = null;
+      syncNoteComposerUi();
       if (focusTarget === 'toggle') noteToggleBtn?.focus?.();
     }
   };
@@ -170,6 +343,7 @@ export function bootPillUi(): void {
     if (!state) return;
     lastElapsedMs = state.elapsedMs;
     isPaused = state.paused === true;
+    lastAudioHealth = state.audioHealth ?? null;
     syncPauseUi();
     const titleText = state.title || 'Đang ghi cuộc họp';
     titleEl.textContent = titleText;
@@ -193,6 +367,7 @@ export function bootPillUi(): void {
     if (pendingExpandTarget === null && serverExpanded !== notesExpanded) {
       setExpandedUi(serverExpanded, 'none');
     }
+    syncNoteComposerUi();
     renderNoteStatus(state.noteStatus ?? null, state.noteStatusError === true);
     if (state.eventTitle) {
       eventRow.classList.remove('hidden');
@@ -230,6 +405,7 @@ export function bootPillUi(): void {
       noteSaveBtn.textContent = PILL_NOTE_SAVING_LABEL;
     }
     noteInputEl.disabled = true;
+    syncNoteComposerUi();
     void bridge
       .pillQuickNote(text, elapsedSeconds)
       .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
@@ -246,6 +422,7 @@ export function bootPillUi(): void {
           noteInputEl.value = '';
           capturedNoteSeconds = null;
         }
+        syncNoteComposerUi();
         if (notesExpanded) noteInputEl.focus?.();
       });
   };
@@ -288,7 +465,26 @@ export function bootPillUi(): void {
     } else if (noteInputEl.value.trim().length === 0) {
       capturedNoteSeconds = null;
     }
+    syncNoteComposerUi();
   });
+
+  for (const { tag, el } of tagButtons) {
+    el?.addEventListener('click', () => {
+      if (!noteInputEl || savingNote || stopping) return;
+      if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
+      noteInputEl.value = applyPillQuickTagPrefix(noteInputEl.value, tag.prefix);
+      syncNoteComposerUi();
+      noteInputEl.focus?.();
+      const end = noteInputEl.value.length;
+      noteInputEl.setSelectionRange?.(end, end);
+    });
+    el?.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        requestExpand(false, 'toggle');
+      }
+    });
+  }
 
   noteInputEl?.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (ev.key === 'Enter') {
@@ -329,11 +525,13 @@ export function bootPillUi(): void {
     stopBtn.disabled = true;
     stopBtn.textContent = PILL_STOPPING_LABEL;
     syncPauseUi();
+    syncNoteComposerUi();
     void bridge.pillStop().catch(() => {
       stopping = false;
       stopBtn.disabled = false;
       stopBtn.textContent = PILL_STOP_LABEL;
       syncPauseUi();
+      syncNoteComposerUi();
     });
   });
 

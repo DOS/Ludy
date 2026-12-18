@@ -85,7 +85,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await signInNewUser(page, email);
     const slug = await createOrg(page, 'E2E eSign S24');
 
-    const nav = page.getByRole('navigation');
+    const nav = page.getByRole('navigation', { name: 'Menu chính' });
     await openApp(page, 'eSign');
     await nav.getByRole('link', { name: 'Mẫu tài liệu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/templates`));
@@ -236,7 +236,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
 
     // Verify completed envelope appears in org envelopes list and becomes SHA-256 sealed with certificate.
     // Force a fresh page load so TanStack Query does not serve the empty list cached within 10s staleTime.
-    await page.getByRole('navigation').getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes`));
     await page.reload();
 
@@ -268,8 +268,8 @@ test.describe('eSign Slices 2-5 E2E', () => {
     expect(session?.access_token).toBeTruthy();
 
     // 1. eSign Settings: Playbook rules, scoped API key, and HMAC webhook validation.
-    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
-    await page.getByRole('navigation').getByRole('link', { name: 'Kết nối', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Kết nối', exact: true }).click();
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/settings`));
 
@@ -340,7 +340,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     await expect(page.getByTestId('sign-webhooks-count-badge')).toContainText('0 / 20 địa chỉ');
 
     // 2. Upload contract PDF via FormDialog, inspect, run deterministic Playbook check + manual override.
-    await page.getByRole('navigation').getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Hồ sơ ký', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/envelopes`));
 
     await page.getByTestId('sign-new-envelope-btn').click();

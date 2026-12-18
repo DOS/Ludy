@@ -527,3 +527,218 @@ export function computeProjectMarginSummary(
     activeWeeksInTrailingWindow,
   });
 }
+
+export type ProjectMilestoneBillingStatusCode =
+  | 'none'
+  | 'ready_for_acceptance'
+  | 'acceptance_sent'
+  | 'accepted'
+  | 'invoice_proposed'
+  | 'invoiced'
+  | 'partially_collected'
+  | 'collected';
+
+export interface ProjectMilestoneBillingInput {
+  status?: 'open' | 'completed' | 'archived' | undefined;
+  billableAmount: string | null | undefined;
+  billingCurrency?: ProjectBudgetCurrencyCode | null | undefined;
+  billingStatus?: ProjectMilestoneBillingStatusCode | null | undefined;
+  billingDueOn?: string | null | undefined;
+  billedAmount?: string | null | undefined;
+  collectedAmount?: string | null | undefined;
+}
+
+export interface ProjectMilestoneBillingCurrencyBucket {
+  currency: ProjectBudgetCurrencyCode;
+  milestoneCount: number;
+  plannedBillableAmount: string;
+  pendingAcceptanceAmount: string;
+  acceptedUnbilledAmount: string;
+  billedAmount: string;
+  collectedAmount: string;
+  cashGapAmount: string;
+  collectionPct: string | null;
+  overdueCount: number;
+  readyForAcceptanceCount: number;
+}
+
+export interface ProjectMilestoneBillingSummaryValue {
+  hasBillableMilestones: boolean;
+  totalBillableMilestones: number;
+  overdueCount: number;
+  readyForAcceptanceCount: number;
+  currencies: ProjectMilestoneBillingCurrencyBucket[];
+}
+
+const CURRENCY_ORDER: readonly ProjectBudgetCurrencyCode[] = ['VND', 'USD', 'EUR'];
+
+interface MutableMilestoneBillingBucket {
+  milestoneCount: number;
+  plannedBillable: DecimalValue;
+  pendingAcceptance: DecimalValue;
+  acceptedUnbilled: DecimalValue;
+  billed: DecimalValue;
+  collected: DecimalValue;
+  overdueCount: number;
+  readyForAcceptanceCount: number;
+}
+
+function resolveMilestoneBillingStatus(
+  status: ProjectMilestoneBillingStatusCode | null | undefined,
+): ProjectMilestoneBillingStatusCode {
+  switch (status) {
+    case 'ready_for_acceptance':
+    case 'acceptance_sent':
+    case 'accepted':
+    case 'invoice_proposed':
+    case 'invoiced':
+    case 'partially_collected':
+    case 'collected':
+      return status;
+    default:
+      return 'none';
+  }
+}
+
+/**
+ * Computes strictly per-currency milestone cash-loop billing totals using decimal.js (NUMERIC(18,4) precision).
+ * Never sums amounts across distinct currencies (VND, USD, EUR stay in isolated buckets).
+ */
+export function computeProjectMilestoneBillingSummary(
+  milestones: ReadonlyArray<ProjectMilestoneBillingInput>,
+  options?: { todayIso?: string | undefined; nowIso?: string | undefined },
+): ProjectMilestoneBillingSummaryValue {
+  let todayVn: string | null = null;
+  if (options?.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(options.todayIso)) {
+    todayVn = options.todayIso;
+  } else if (options?.nowIso) {
+    const parsedMs = Date.parse(options.nowIso);
+    if (Number.isFinite(parsedMs)) {
+      todayVn = vnTodayFromMs(parsedMs);
+    }
+  } else {
+    todayVn = vnTodayFromMs(Date.now());
+  }
+
+  const buckets = new Map<ProjectBudgetCurrencyCode, MutableMilestoneBillingBucket>();
+
+  for (const item of milestones) {
+    if (item.status === 'archived') continue;
+    const billableDec = parseOptionalNonNegative(item.billableAmount);
+    if (billableDec === null || billableDec.lessThanOrEqualTo(ZERO)) continue;
+
+    const currency = resolveCurrency(item.billingCurrency);
+    const billingStatus = resolveMilestoneBillingStatus(item.billingStatus);
+    const roundedBillable = billableDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const parsedBilled = parseOptionalNonNegative(item.billedAmount);
+    const parsedCollected = parseOptionalNonNegative(item.collectedAmount);
+
+    let bucket = buckets.get(currency);
+    if (!bucket) {
+      bucket = {
+        milestoneCount: 0,
+        plannedBillable: ZERO,
+        pendingAcceptance: ZERO,
+        acceptedUnbilled: ZERO,
+        billed: ZERO,
+        collected: ZERO,
+        overdueCount: 0,
+        readyForAcceptanceCount: 0,
+      };
+      buckets.set(currency, bucket);
+    }
+
+    bucket.milestoneCount += 1;
+    bucket.plannedBillable = bucket.plannedBillable.plus(roundedBillable);
+
+    if (billingStatus === 'ready_for_acceptance' || billingStatus === 'acceptance_sent') {
+      bucket.pendingAcceptance = bucket.pendingAcceptance.plus(roundedBillable);
+    }
+    if (billingStatus === 'ready_for_acceptance') {
+      bucket.readyForAcceptanceCount += 1;
+    }
+    if (billingStatus === 'accepted' || billingStatus === 'invoice_proposed') {
+      bucket.acceptedUnbilled = bucket.acceptedUnbilled.plus(roundedBillable);
+    }
+
+    let effectiveBilled: DecimalValue = ZERO;
+    if (
+      billingStatus === 'invoiced' ||
+      billingStatus === 'partially_collected' ||
+      billingStatus === 'collected'
+    ) {
+      effectiveBilled = (parsedBilled ?? roundedBillable).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    } else if (parsedBilled !== null && parsedBilled.greaterThan(ZERO)) {
+      effectiveBilled = parsedBilled.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    }
+    bucket.billed = bucket.billed.plus(effectiveBilled);
+
+    let effectiveCollected: DecimalValue = ZERO;
+    if (billingStatus === 'collected') {
+      effectiveCollected = (
+        parsedCollected ?? (effectiveBilled.greaterThan(ZERO) ? effectiveBilled : roundedBillable)
+      ).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    } else if (parsedCollected !== null && parsedCollected.greaterThan(ZERO)) {
+      effectiveCollected = parsedCollected.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    }
+    bucket.collected = bucket.collected.plus(effectiveCollected);
+
+    if (
+      billingStatus !== 'collected' &&
+      todayVn !== null &&
+      item.billingDueOn !== null &&
+      item.billingDueOn !== undefined &&
+      /^\d{4}-\d{2}-\d{2}$/.test(item.billingDueOn) &&
+      item.billingDueOn < todayVn
+    ) {
+      bucket.overdueCount += 1;
+    }
+  }
+
+  const currencies: ProjectMilestoneBillingCurrencyBucket[] = [];
+  let totalBillableMilestones = 0;
+  let totalOverdueCount = 0;
+  let totalReadyForAcceptanceCount = 0;
+
+  for (const currency of CURRENCY_ORDER) {
+    const bucket = buckets.get(currency);
+    if (!bucket) continue;
+
+    const planned = bucket.plannedBillable.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const pendingAcceptance = bucket.pendingAcceptance.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const acceptedUnbilled = bucket.acceptedUnbilled.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const billed = bucket.billed.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const collected = bucket.collected.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+    const cashGap = billed.greaterThan(collected)
+      ? billed.minus(collected).toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+      : ZERO;
+    const collectionPct = planned.greaterThan(ZERO)
+      ? collected.mul(HUNDRED).div(planned).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1)
+      : null;
+
+    currencies.push({
+      currency,
+      milestoneCount: bucket.milestoneCount,
+      plannedBillableAmount: planned.toFixed(4),
+      pendingAcceptanceAmount: pendingAcceptance.toFixed(4),
+      acceptedUnbilledAmount: acceptedUnbilled.toFixed(4),
+      billedAmount: billed.toFixed(4),
+      collectedAmount: collected.toFixed(4),
+      cashGapAmount: cashGap.toFixed(4),
+      collectionPct,
+      overdueCount: bucket.overdueCount,
+      readyForAcceptanceCount: bucket.readyForAcceptanceCount,
+    });
+    totalBillableMilestones += bucket.milestoneCount;
+    totalOverdueCount += bucket.overdueCount;
+    totalReadyForAcceptanceCount += bucket.readyForAcceptanceCount;
+  }
+
+  return {
+    hasBillableMilestones: totalBillableMilestones > 0,
+    totalBillableMilestones,
+    overdueCount: totalOverdueCount,
+    readyForAcceptanceCount: totalReadyForAcceptanceCount,
+    currencies,
+  };
+}

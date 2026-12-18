@@ -65,6 +65,9 @@ export const QUEUES = {
   crmOrderZnsAuto: 'crm-order-zns-auto',
   // Created by the stale queued ZNS migration (20270522000000): settles Zalo ZNS booking reminders and order notices that stayed queued past their timeout as unknown (#8201, #8428).
   crmZnsStale: 'crm-zns-stale',
+  // Created by the WhatsApp outbound templates migration (20270601180000, #9795): sends one fixed approved WhatsApp Business template message and sweeps stale queued sends.
+  crmWhatsAppTemplateSend: 'crm-whatsapp-template-send',
+  crmWhatsAppTemplateStale: 'crm-whatsapp-template-stale',
   // Created by the GHN shipping migration (20270509030000), tracking migration (20270516040000), and stale-settlement migration (20270525040000): quotes a GHN shipping fee, creates a GHN shipment, polls open GHN tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
   crmOrderShipmentCreate: 'crm-order-shipment-create',
@@ -81,6 +84,9 @@ export const QUEUES = {
   crmDealStale: 'crm-deal-stale',
   // Created by the booking prep migration (20270426100000): the sweep every 15 minutes that prepares Dy's brief before a customer booking (#6512).
   crmBookingPrep: 'crm-booking-prep',
+  // Created by the Dy action bundle migration (#9313): zero-egress deterministic event evaluator and AI bundle generator.
+  crmDyBundleEval: 'crm-dy-bundle-eval',
+  crmDyBundleGenerate: 'crm-dy-bundle-generate',
   // Created by the batch company enrichment migration (20270530130000, #9546).
   crmEnrichmentBatchSweep: 'crm-enrichment-batch-sweep',
   crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
@@ -268,6 +274,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmBookingRemind]: 'none',
   // Sends a fixed Zalo-approved ZNS booking reminder or order notice through channels.publishers.zalo_oa (#6829, #8178).
   [QUEUES.crmBookingZnsRemind]: CHANNELS,
+  // Sends one fixed approved WhatsApp Business outbound template through channels.conversationAdapters.whatsapp (#9795).
+  [QUEUES.crmWhatsAppTemplateSend]: CHANNELS,
   // Evaluates automatic order notice eligibility via crm.order.zns_auto_queue (no direct network reach; #8178).
   [QUEUES.crmOrderZnsAuto]: 'none',
   // Sends an approved Zalo OA follower broadcast through channels.publishers.zalo_oa (#8182).
@@ -283,11 +291,17 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmImportExpire]: 'none',
   // The sweep only settles rows in the database (crm.booking.zns_stale_settle, covering booking reminders and order notices); it never calls Zalo.
   [QUEUES.crmZnsStale]: 'none',
+  // The sweep only settles stale claimed WhatsApp template sends in the database (crm.whatsapp.template_stale_settle); it never calls Meta (#9795).
+  [QUEUES.crmWhatsAppTemplateStale]: 'none',
   // The sweep only settles stale quoting/queued GHN shipment rows in the database (crm.order.shipment_stale_settle); it never calls GHN (#8428).
   [QUEUES.crmOrderShipmentStale]: 'none',
   [QUEUES.crmDealStale]: 'none',
   // The sweep asks the AI endpoint (provider:ai) for Dy's words from a contact's deal facts: no customer message, email or phone is in the request.
   [QUEUES.crmBookingPrep]: ['provider:ai'],
+  // Zero-cost deterministic gate + wake dispatcher for Dy action bundles (#9313); never calls a model directly.
+  [QUEUES.crmDyBundleEval]: 'none',
+  // Event-driven Dy bundle generator (#9313): reads verified facts and calls DyBundleWriter (provider:ai) or deterministic fallback.
+  [QUEUES.crmDyBundleGenerate]: ['provider:ai'],
   // Scheduled enrichment sweep & stale recovery read/write Postgres only ('none'); batch scan executes HTTPS website & MST probes via guarded egress.
   [QUEUES.crmEnrichmentBatchSweep]: 'none',
   [QUEUES.crmEnrichmentBatchScan]: ['tenant_url'],
@@ -426,6 +440,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.adsAutoboost]: 'stately',
   [QUEUES.emailDomainCheck]: 'stately',
   [QUEUES.mcpWake]: 'stately',
+  [QUEUES.crmDyBundleGenerate]: 'stately',
   [QUEUES.meetingHook]: 'stately',
   [QUEUES.meetingChat]: 'stately',
   [QUEUES.meetingsImport]: 'stately',

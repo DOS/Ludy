@@ -920,6 +920,14 @@ export const zBankAccountRule = z.object({
 });
 export type BankAccountRule = z.infer<typeof zBankAccountRule>;
 
+// One VND invoice allocation carried on a cash/bank voucher proposal (#9193): names the invoice and whole-dong amount
+// settled by the voucher so approval can re-check open amounts under lock and namedReceiptsByDocument can attribute it.
+export const zVoucherInvoiceAllocation = z.strictObject({
+  documentId: zId,
+  amount: zVoucherAmount,
+});
+export type VoucherInvoiceAllocation = z.infer<typeof zVoucherInvoiceAllocation>;
+
 // The payload of a finance.cash_voucher proposal, built by the server from the request (the party as found, the total
 // computed). finance.voucher.record checks it all again when the proposal is approved.
 export const zCashVoucherProposal = z.object({
@@ -931,6 +939,8 @@ export const zCashVoucherProposal = z.object({
   description: z.string().min(1).max(300),
   lines: z.array(zVoucherProposalLine).min(1).max(VOUCHER_MAX_LINES),
   total: zVoucherAmount,
+  // Optional per-invoice VND allocations (e.g. from multi-invoice bank reconciliation, #9193), re-checked at approval.
+  invoiceAllocations: z.array(zVoucherInvoiceAllocation).min(1).max(VOUCHER_MAX_LINES).optional(),
   // The bank statement line the voucher settles (#326); absent on vouchers entered by hand.
   bankLineId: zId.optional(),
   // Optional paired statement line on another bank account of the same legal entity for an internal transfer (#6764).
@@ -1090,6 +1100,12 @@ export const zEngageProposalAbout = z.object({
     'noticeType',
     'znsConsent',
     'znsCost',
+    'whatsappNoticeType',
+    'whatsappTemplate',
+    'whatsappTemplatePreview',
+    'whatsappConsent',
+    'whatsappPayment',
+    'whatsappCost',
     'campaignState',
     'campaignRevision',
     'campaignAudience',
@@ -2981,6 +2997,21 @@ export const zSocialPostDuplicateResult = z.object({
 // Client review links (#589): the team's view of a post's links and what clients said through them.
 // A plan link (#902) the post is in is listed too, with the posts it covers and its own cap of answers per post.
 export const zSocialReviewReply = z.object({ body: z.string(), by: zId, at: z.string() });
+export const zSocialReviewFeedbackPin = z.object({
+  fileId: zId,
+  mime: z.string(),
+  filename: z.string(),
+  x: z.number().nullable(),
+  y: z.number().nullable(),
+  timestampMs: z.number().int().nullable(),
+  current: z.boolean(),
+});
+export const zSocialReviewResolveResult = z.object({
+  feedbackId: zId,
+  postId: zId,
+  resolvedAt: z.string().nullable(),
+  resolvedBy: zId.nullable(),
+});
 export const zSocialReviewLinks = z.object({
   links: z.array(
     z.object({
@@ -3007,6 +3038,11 @@ export const zSocialReviewLinks = z.object({
       createdAt: z.string(),
       // The team's reply the client sees under their answer (#1301), or null; by is the member who wrote it last.
       reply: zSocialReviewReply.nullable(),
+      // Optional media pin dropped by the client on the public review link (#9796), or null.
+      pin: zSocialReviewFeedbackPin.nullable(),
+      // Resolution state written by authenticated org editors+ (#9796).
+      resolvedAt: z.string().nullable(),
+      resolvedBy: zId.nullable(),
     }),
   ),
 });

@@ -6,6 +6,7 @@ import {
   AdsCampaignWriter,
   AskBooksCoworker,
   ConversationWriter,
+  DyBundleWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
@@ -394,6 +395,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    companyDossier: async () => ({
+      output: {
+        claims: [{ page: 1, topic: 'product' as const, quote: 'Giai phap phan mem quan ly ban hang cho cua hang nho' }],
+        questions: [{ topic: 'customers' as const, text: 'Hien cong ty dang phuc vu nhom khach hang nao?' }],
+      },
+      usage: zeroUsage,
+    }),
     enrichmentSignature: async () => ({
       output: {
         items: [
@@ -554,6 +562,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPortalReplyDraft: async () => ({
+      output: {
+        draftReply:
+          'Chao Anh Tuan, cam on anh da gui gop y cho hang muc Thiet ke trang chu. Nhom da tiep nhan va se cap nhat ban sua som tren cong khach hang.',
+      },
+      usage: zeroUsage,
+    }),
     projectScheduleRiskAssist: async () => ({
       output: {
         summary: 'Du an co 1 cong viec qua han can dieu chinh han chot sang ngay lam viec tiep theo.',
@@ -564,6 +579,24 @@ function createStubRuntime() {
             suggestedDue: '2026-12-16',
             reason: 'Cong viec da qua han, de xuat doi sang ngay lam viec 2026-12-16 de kip moc Beta.',
           },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectOkrRiskBrief: async () => ({
+      output: {
+        bullets: [
+          'Quy 2026-Q4 co 1 tren 2 muc tieu cong ty bi anh huong boi 1 du an cham voi 3 viec qua han va 1 moc tre.',
+          'Muc tieu Mo rong khach hang SME quy 4 co tien do du an 40% cham hon KR 70% khoang 30 diem % tai du an Cong thanh toan SME.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectCashGapBrief: async () => ({
+      output: {
+        bullets: [
+          'Co 1 du an can thu tien voi 1 cot moc cho nghiem thu va 1 cot moc qua han.',
+          'Tien te VND co khoang ho 15.000.000 VND tai du an Cong thanh toan SME can theo doi thu tien.',
         ],
       },
       usage: zeroUsage,
@@ -1209,6 +1242,17 @@ function createStubRuntime() {
       fromText: async (text) => (hasLeakedInjectionPayload(text, ['0101234564', '0301234567']) ? null : CLEAN_INVOICE),
     },
     inbox,
+    dyBundle: new DyBundleWriter(STUB_CONFIG, async () => ({
+      output: {
+        dealNoteSummary: 'Nhom da thong nhat phuong an trien khai cho Anh Hung.',
+        dealNextStep: 'Gui bao gia chi tiet cho Anh Hung.',
+        replySubject: 'Trao doi sau buoi hop chot bao gia',
+        replyBody: 'Chao Anh Hung, cam on anh da trao doi ve hop dong chuyen doi so. Ben em xin gui lai tom tat phuong an trien khai de anh xem qua a.',
+        taskTitle: 'Gui bao gia chi tiet cho Anh Hung',
+        taskDescription: 'Kiem tra lai bao gia BG-001 truoc khi gui cho khach.',
+      },
+      usage: zeroUsage,
+    })),
     social: new SocialWriter(
       STUB_CONFIG,
       async () => ({ body: 'Khai truong tiem banh mi sang thu Bay!', title: null, variants: [] }),
@@ -1282,6 +1326,13 @@ function createStubRuntime() {
           takeaways: [
             'Tỷ lệ trả lại ở mức 5% với 2 lỗi vĩnh viễn; nên lọc lại danh sách trước lần gửi tiếp theo.',
           ],
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          explanation:
+            'Khách hàng hay bấm và trả lời vào lúc 20:00 thứ Năm (12 lượt bấm, 3 phản hồi từ 45 email gửi thành công trong 90 ngày qua).',
         },
         usage: zeroUsage,
       }),

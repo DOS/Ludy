@@ -941,6 +941,12 @@ export const selfSalaryAdvanceSubmit = defineCommand({
       )
       .execute();
 
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'salary_advance',
+      requestId: inserted.id,
+      legalEntityId: record.legal_entity_id,
+    });
+
     ctx.audit({
       requestId: inserted.id,
       employeeId: emp.id,

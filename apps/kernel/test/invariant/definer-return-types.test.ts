@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The rule for what a ludy_meetings SECURITY DEFINER function may return (issue #2575, ADR-0047) and its locked exception (owner decision of 2026-11-15, meetings integrations A6, #3164, extended by one function for B4, #3168, by one for #3499, by one for #4043, by one for #4822, and by one pending for #9313#issuecomment-7773671128),
-// tried without a database: every other function that returns text still fails, the named ones (eight active plus pending dy_bundle_meeting_source) pass only with their named columns and exact types (B4, #3168, added chat_post_get the same day; #3499 added terms_for_member_vy; #4043 added glossary_for_recorder; #4822 added minutes_link_view; #9313 added dy_bundle_meeting_source pending Step 1), and `body` is returned by hook_delivery_get and chat_post_get alone.
+// The rule for what a ludy_meetings SECURITY DEFINER function may return (issue #2575, ADR-0047) and its locked exception (owner decision of 2026-11-15, meetings integrations A6, #3164, extended by one function for B4, #3168, by one for #3499, by one for #4043, by one for #4822, and by one for #9313#issuecomment-7773671128),
+// tried without a database: every other function that returns text still fails, the nine named ones pass only with their named columns and exact types (B4, #3168, added chat_post_get the same day; #3499 added terms_for_member_vy; #4043 added glossary_for_recorder; #4822 added minutes_link_view; #9313 added dy_bundle_meeting_source), and `body` is returned by hook_delivery_get and chat_post_get alone.
 import { describe, expect, it } from 'vitest';
-import { BODY_FUNCTIONS, EXACT_SCHEMA_DEFINERS, HOOK_DEFINER_ARG_TYPES, HOOK_DEFINER_EXECUTORS, HOOK_DEFINER_TEXT, PENDING_HOOK_DEFINER_TEXT, validateDefinerReturnType } from './fixtures/definer-return-types.ts';
+import { BODY_FUNCTIONS, EXACT_SCHEMA_DEFINERS, HOOK_DEFINER_ARG_TYPES, HOOK_DEFINER_EXECUTORS, HOOK_DEFINER_TEXT, validateDefinerReturnType } from './fixtures/definer-return-types.ts';
 
 const ok = (type: string, name?: string) => validateDefinerReturnType(type, name).ok;
 
@@ -21,7 +21,7 @@ describe('what a ludy_meetings definer may return', () => {
     }
   });
 
-  it('allows exactly the eight active and one pending named functions their named columns of the named types, and nothing more', () => {
+  it('allows exactly the nine named functions their named columns of the named types, and nothing more', () => {
     expect(ok('TABLE(id uuid, url text, fields text[], enabled boolean, paused_reason text, secret_hint text, previous_until timestamp with time zone, failing_since timestamp with time zone, consecutive_failures integer, last_delivery_at timestamp with time zone, last_status text, created_at timestamp with time zone)', 'hook_get')).toBe(true);
     expect(ok('TABLE(hook_id uuid, fields text[])', 'hook_for_publish')).toBe(true);
     expect(ok('TABLE(id uuid, hook_id uuid, type text, body jsonb, status text, attempts integer)', 'hook_delivery_get')).toBe(true);
@@ -106,9 +106,8 @@ describe('what a ludy_meetings definer may return', () => {
     expect(validateDefinerReturnType('TABLE(id uuid, body jsonb)', 'chat_post_get').ok).toBe(true);
   });
 
-  it('pins the executors of the eight active and one pending definers to one login role each, and no more functions than these nine', () => {
-    expect(Object.keys(HOOK_DEFINER_TEXT).sort()).toEqual(['chat_post_get', 'glossary_for_recorder', 'hook_delivery_get', 'hook_for_publish', 'hook_get', 'hook_target', 'minutes_link_view', 'terms_for_member_vy']);
-    expect(Object.keys(PENDING_HOOK_DEFINER_TEXT).sort()).toEqual(['dy_bundle_meeting_source']);
+  it('pins the executors of the nine to one login role each, and no more functions than these nine', () => {
+    expect(Object.keys(HOOK_DEFINER_TEXT).sort()).toEqual(['chat_post_get', 'dy_bundle_meeting_source', 'glossary_for_recorder', 'hook_delivery_get', 'hook_for_publish', 'hook_get', 'hook_target', 'minutes_link_view', 'terms_for_member_vy']);
     expect(HOOK_DEFINER_EXECUTORS).toEqual({
       hook_get: ['ludy_app'],
       hook_for_publish: ['ludy_app'],
@@ -124,6 +123,6 @@ describe('what a ludy_meetings definer may return', () => {
       dy_bundle_meeting_source: ['uuid', 'uuid'],
     });
     expect([...EXACT_SCHEMA_DEFINERS]).toEqual(['dy_bundle_meeting_source']);
-    expect(Object.keys(HOOK_DEFINER_EXECUTORS).sort()).toEqual([...Object.keys(HOOK_DEFINER_TEXT), ...Object.keys(PENDING_HOOK_DEFINER_TEXT)].sort());
+    expect(Object.keys(HOOK_DEFINER_EXECUTORS).sort()).toEqual(Object.keys(HOOK_DEFINER_TEXT).sort());
   });
 });

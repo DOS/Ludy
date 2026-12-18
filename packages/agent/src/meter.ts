@@ -172,6 +172,11 @@ export const AI_FEATURES = {
   'crm.enrichment_signature': 'crm',
   // Dy's optional CRM pipeline funnel & lost-reason insights (#9084): reads strictly non-PII aggregate counts/rates/categories; returns a tainted summary only and never writes.
   'crm.pipeline_insights': 'crm',
+  // Dy's company dossier draft from a partner pitch deck or company profile (#9552): picks verbatim page-cited claims and meeting questions from the sandboxed deck text; tax codes and websites come from code, any
+  // unverifiable answer is refused whole for the deterministic draft, and nothing is written.
+  'crm.company_dossier': 'crm',
+  // Event-driven Dy pre-staged action bundle (#9313): stages deal note + next step, reply draft, and proposed task for 1-click human approval; never auto-writes or auto-sends.
+  'crm.dy_bundle': 'crm',
   // Speech to text for the meetings module (#2578, M4a): one call per audio chunk of a meeting, through the deployment's OpenAI-compatible transcription endpoint.
   'meetings.transcribe': 'meetings',
   // The recorder's Vy summarizing one meeting (#2580, M6 part B2): one call over the transcript, the member waiting for it, through their own meter.
@@ -243,6 +248,10 @@ export const AI_FEATURES = {
   'meetings.portal_update_draft': 'meetings',
   // Vy's weekly status of one project (projects P6, #2597): transient 3 to 5 plain sentences from deterministic counts and task titles/comments only, never reading notes.
   'projects.weekly_status': 'projects',
+  // Vy's on-demand Company OKR delivery risk brief (#9638, Wave 27 Slice 3): read-only, <<< >>> fenced OKR/project titles, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
+  'projects.okr_delivery_brief': 'projects',
+  // Vy's on-demand Milestone Revenue-at-Risk & Cash-Gap brief (#9734, Wave 28A Slice 3): read-only, <<< >>> fenced project/milestone names, per-currency decimal.js totals, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
+  'projects.cash_gap_brief': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.
@@ -253,6 +262,8 @@ export const AI_FEATURES = {
   'projects.portal_status_draft': 'projects',
   // Vy's client portal feedback & revision digest (#8704, Wave 19A Slice 4): <<< >>> fenced feedback, strict sourceFeedbackId grounding, deterministic AI-off fallback, human confirms reply or task creation.
   'projects.portal_feedback_digest': 'projects',
+  // Vy's client-safe status reply drafter for portal feedback (#9788, Wave 29B Slice 3): <<< >>> fenced untrusted feedback, strict internal cost/margin/expense redaction, summaryNumbersOutside + link/contact/injection guards, 100% deterministic VI/EN fallback across 3 verdicts x 2 tones; zero DB writes.
+  'projects.portal_reply_draft': 'projects',
   // Vy's schedule & deadline risk helper (#8918, Wave 19C Slice 4): <<< >>> fenced board tasks/milestones/seats, strict taskId & weekday YYYY-MM-DD grounding, deterministic AI-off fallback, strictly read-only.
   'projects.schedule_risk_assist': 'projects',
   // Vy's omnichannel roadmap signal match suggestions (#4492): suggests up to 3 existing items or 1 tainted new-idea draft, never writes signals.
@@ -443,6 +454,8 @@ export const AI_FEATURES = {
   'email.rewrite': 'email',
   // Uy post-send aggregate campaign performance summary (#9082): reads aggregate non-PII metrics only, grounded by summaryNumbersOutside.
   'email.campaign_summary': 'email',
+  // Uy optional rephrase of deterministic send-time recommendation (#9835): aggregate counts only, zero PII, zero open-pixel metrics, grounded by summaryNumbersOutside; degrades to plain deterministic sentence when AI is off or budgeted.
+  'email.send_time_explain': 'email',
   // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
   'messenger.vy_mention': 'messenger',
 } as const satisfies Record<string, string>;

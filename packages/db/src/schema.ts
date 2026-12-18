@@ -1498,7 +1498,7 @@ export type CrmQuoteTable = Refine<
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
 // The sales order of an accepted quote (#2696, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived.
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
-export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign'] as const;
+export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
 export type CrmSalesOrderTable = Refine<
   G.CrmSalesOrderTable,
   { status: Generated<(typeof SALES_ORDER_STATUSES)[number]>; accepted_via: (typeof QUOTE_ACCEPTED_VIA)[number] | null }
@@ -1555,6 +1555,42 @@ export type CrmActivityLogTable = Refine<
     kind: (typeof CRM_ACTIVITY_KINDS)[number];
     channel: (typeof CRM_ACTIVITY_CHANNELS)[number] | null;
     outcome: (typeof CRM_ACTIVITY_OUTCOMES)[number] | null;
+  }
+>;
+// Event-driven Dy pre-staged action bundles on deal-linked meetings and inbound emails (#9313).
+export const DY_BUNDLE_STATUSES = ['pending', 'applied', 'partially_applied', 'dismissed', 'expired'] as const;
+export const DY_BUNDLE_SOURCE_KINDS = ['meeting_published', 'deal_inbound'] as const;
+export const DY_BUNDLE_ORIGINS = ['builtin', 'mcp'] as const;
+export const DY_BUNDLE_COWORKERS = ['sales'] as const;
+export type CrmDyActionBundleTable = Refine<
+  G.CrmDyActionBundleTable,
+  {
+    source_kind: (typeof DY_BUNDLE_SOURCE_KINDS)[number];
+    origin: (typeof DY_BUNDLE_ORIGINS)[number];
+    coworker: Generated<(typeof DY_BUNDLE_COWORKERS)[number]>;
+    status: Generated<(typeof DY_BUNDLE_STATUSES)[number]>;
+  }
+>;
+// Wake-driven Dy pre-meeting brief drafts for upcoming bookings and org-visible CRM-linked meetings (#9751).
+export const PRE_MEETING_BRIEF_TARGET_KINDS = ['booking', 'meeting'] as const;
+export const PRE_MEETING_BRIEF_STATUSES = ['pending', 'acknowledged', 'dismissed', 'expired'] as const;
+export const PRE_MEETING_BRIEF_ORIGINS = ['ai', 'fallback'] as const;
+export type CrmPreMeetingBriefTable = Refine<
+  G.CrmPreMeetingBriefTable,
+  {
+    target_kind: ColumnType<(typeof PRE_MEETING_BRIEF_TARGET_KINDS)[number], (typeof PRE_MEETING_BRIEF_TARGET_KINDS)[number], never>;
+    status: Generated<(typeof PRE_MEETING_BRIEF_STATUSES)[number]>;
+    origin: ColumnType<(typeof PRE_MEETING_BRIEF_ORIGINS)[number], (typeof PRE_MEETING_BRIEF_ORIGINS)[number] | undefined, never>;
+  }
+>;
+// Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314).
+export const REP_STYLE_SALUTATIONS = ['anh_chi', 'ban', 'auto'] as const;
+export const REP_STYLE_LENGTH_PREFS = ['short', 'balanced', 'detailed'] as const;
+export type CrmRepStyleProfileTable = Refine<
+  G.CrmRepStyleProfileTable,
+  {
+    salutation: Generated<(typeof REP_STYLE_SALUTATIONS)[number]>;
+    length_pref: Generated<(typeof REP_STYLE_LENGTH_PREFS)[number]>;
   }
 >;
 export const ENRICHMENT_RUN_TRIGGERS = ['manual', 'scheduled'] as const;
@@ -1642,9 +1678,31 @@ export type ConversationMessageTable = Refine<
     reply_assist_mode: ColumnType<(typeof REPLY_ASSIST_MODES)[number] | null, (typeof REPLY_ASSIST_MODES)[number] | null, G.NotGranted>;
   }
 >;
-// A customer's image of a message (#2357): pending while only the platform's address is known, stored once its bytes are.
-export const ATTACHMENT_STATES = ['pending', 'stored'] as const;
-export const ATTACHMENT_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const;
+// A customer's media attachment of a message (#2357, #9833): pending while only the platform's address/ref is known,
+// stored once its bytes are verified and written, or failed when permanently refused (oversize or unsupported type).
+export const ATTACHMENT_MEDIA_KINDS = ['image', 'audio', 'video', 'file'] as const;
+export const ATTACHMENT_STATES = ['pending', 'stored', 'failed'] as const;
+export const ATTACHMENT_CONTENT_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/aac',
+  'audio/wav',
+  'audio/webm',
+  'audio/amr',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/3gpp',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+] as const;
 // Vy's reply draft of a thread (#2310): asked for (requested), written (live), then used, discarded or made stale by a newer customer message.
 export const DRAFT_STATES = ['requested', 'live', 'used', 'discarded', 'stale'] as const;
 export const DRAFT_SOURCES = ['auto', 'asked'] as const;
@@ -1680,7 +1738,12 @@ export type MemberVyResultTable = Refine<G.KernelMemberVyResultTable, { status: 
 export type MemberAvailabilityTable = Refine<G.KernelMemberAvailabilityTable, { status: Generated<(typeof MEMBER_AVAILABILITY_STATUSES)[number]> }>;
 export type ConversationAttachmentTable = Refine<
   G.KernelConversationAttachmentTable,
-  { kind: (typeof CONVERSATION_KINDS)[number]; state: Generated<(typeof ATTACHMENT_STATES)[number]>; content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null }
+  {
+    kind: (typeof CONVERSATION_KINDS)[number];
+    media_kind: Generated<(typeof ATTACHMENT_MEDIA_KINDS)[number]>;
+    state: Generated<(typeof ATTACHMENT_STATES)[number]>;
+    content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null;
+  }
 >;
 // Bookings of the public booking page (#1318, #8185): requested, then confirmed or refused by the worker; ended confirmed bookings may be marked no_show.
 export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;
@@ -1728,6 +1791,31 @@ export type CrmPartyZnsConsentTable = Refine<
   G.CrmPartyZnsConsentTable,
   {
     consent_source: (typeof PARTY_ZNS_CONSENT_SOURCES)[number];
+  }
+>;
+export const WHATSAPP_TEMPLATE_NOTICE_TYPES = ['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt'] as const;
+export const PARTY_WHATSAPP_CONSENT_SOURCES = ['manual', 'whatsapp_opt_in'] as const;
+export const WHATSAPP_TEMPLATE_SEND_STATUSES = ['queued', 'sent', 'simulated', 'failed', 'unknown'] as const;
+export const WHATSAPP_TEMPLATE_TRANSPORT_MODES = ['live', 'stub'] as const;
+export type CrmWhatsappTemplateConfigTable = G.CrmWhatsappTemplateConfigTable;
+export type CrmWhatsappTemplateTable = Refine<
+  G.CrmWhatsappTemplateTable,
+  {
+    notice_type: (typeof WHATSAPP_TEMPLATE_NOTICE_TYPES)[number];
+  }
+>;
+export type CrmPartyWhatsappConsentTable = Refine<
+  G.CrmPartyWhatsappConsentTable,
+  {
+    consent_source: (typeof PARTY_WHATSAPP_CONSENT_SOURCES)[number];
+  }
+>;
+export type CrmWhatsappTemplateSendTable = Refine<
+  G.CrmWhatsappTemplateSendTable,
+  {
+    notice_type: (typeof WHATSAPP_TEMPLATE_NOTICE_TYPES)[number];
+    status: (typeof WHATSAPP_TEMPLATE_SEND_STATUSES)[number];
+    transport_mode: (typeof WHATSAPP_TEMPLATE_TRANSPORT_MODES)[number];
   }
 >;
 export const SHIPPING_CARRIERS = ['ghn'] as const;
@@ -2054,6 +2142,19 @@ export type AdsAdAutoboostRuleTable = Refine<
 >;
 export type AdsAdAutoboostPostTable = Refine<G.AdsAdAutoboostPostTable, { outcome: (typeof AD_AUTOBOOST_OUTCOMES)[number] }>;
 
+// Lightweight PDPL-safe org ad-draft style preference memory for Uy (#2474).
+export const AD_STYLE_TONES = ['direct', 'friendly', 'professional', 'balanced'] as const;
+export const AD_STYLE_HEADLINE_LENGTHS = ['short', 'balanced', 'detailed'] as const;
+export const AD_STYLE_CTA_STYLES = ['auto', 'learn_more', 'shop_now', 'sign_up', 'contact_us', 'send_message', 'no_button'] as const;
+export type AdsAdStyleProfileTable = Refine<
+  G.AdsAdStyleProfileTable,
+  {
+    tone: Generated<(typeof AD_STYLE_TONES)[number]>;
+    headline_length: Generated<(typeof AD_STYLE_HEADLINE_LENGTHS)[number]>;
+    cta_style: Generated<(typeof AD_STYLE_CTA_STYLES)[number]>;
+  }
+>;
+
 // The launch ledger (#2296, W2-2): where an approved plan's launch stands (queued until W2-3's writer runs it). The database's guard holds the moves.
 export const AD_LAUNCH_STATES = ['queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled'] as const;
 export type AdsAdLaunchTable = Refine<
@@ -2358,7 +2459,7 @@ export type HrBhxhC12ReconcileTable = Refine<
   },
   'legal_entity_id'
 >;
-export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack', 'zalo_oa'] as const;
+export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack', 'zalo_oa', 'ludy_messenger'] as const;
 export type HrChatChannelKind = (typeof HR_CHAT_CHANNEL_KINDS)[number];
 export type HrChatChannelTable = Refine<
   G.HrChatChannelTable,
@@ -3070,6 +3171,10 @@ export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retain
 export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
 export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
 export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const PROJECT_RETAINER_CADENCES = ['monthly', 'quarterly'] as const;
+export type ProjectRetainerCadence = (typeof PROJECT_RETAINER_CADENCES)[number];
+export const PROJECT_RETAINER_ROLLOVER_MODES = ['none', 'carry_unused'] as const;
+export type ProjectRetainerRolloverMode = (typeof PROJECT_RETAINER_ROLLOVER_MODES)[number];
 export const PROJECT_COST_ALERT_TIERS = ['none', 'warning_80', 'over_100'] as const;
 export type ProjectCostAlertTier = (typeof PROJECT_COST_ALERT_TIERS)[number];
 export const PROJECT_EXPENSE_CATEGORIES = ['contractor', 'software', 'travel', 'ads', 'equipment', 'other'] as const;
@@ -3099,6 +3204,9 @@ export type ProjectsProjectTable = Refine<
     budget_currency: Generated<ProjectBudgetCurrency>;
     health_status: ProjectHealthStatus | null;
     cost_alert_tier: Generated<ProjectCostAlertTier>;
+    retainer_cadence: ProjectRetainerCadence | null;
+    retainer_fee_currency: Generated<ProjectBudgetCurrency>;
+    retainer_rollover_mode: Generated<ProjectRetainerRolloverMode>;
   }
 >;
 
@@ -3145,6 +3253,7 @@ export const PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES = [
   'draft_subtasks',
   'draft_release_notes',
   'draft_portal_reply',
+  'create_milestone_invoice_draft',
 ] as const;
 export type ProjectAutomationProposalActionType = (typeof PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES)[number];
 
@@ -3209,10 +3318,14 @@ export type ProjectsProjectCycleTaskHistoryTable = Refine<
 export const PORTAL_FEEDBACK_VERDICTS = ['approved', 'changes_requested', 'comment'] as const;
 export type PortalFeedbackVerdict = (typeof PORTAL_FEEDBACK_VERDICTS)[number];
 
+export const PORTAL_FEEDBACK_RESOLUTION_STATUSES = ['open', 'resolved'] as const;
+export type PortalFeedbackResolutionStatus = (typeof PORTAL_FEEDBACK_RESOLUTION_STATUSES)[number];
+
 export type ProjectsPortalFeedbackTable = Refine<
   G.ProjectsPortalFeedbackTable,
   {
     verdict: PortalFeedbackVerdict;
+    resolution_status: Generated<PortalFeedbackResolutionStatus>;
   }
 >;
 
@@ -3303,6 +3416,18 @@ export type ProjectGoalMetricType = (typeof PROJECT_GOAL_METRIC_TYPES)[number];
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
 
+export const PROJECT_MILESTONE_BILLING_STATUSES = [
+  'none',
+  'ready_for_acceptance',
+  'acceptance_sent',
+  'accepted',
+  'invoice_proposed',
+  'invoiced',
+  'partially_collected',
+  'collected',
+] as const;
+export type ProjectMilestoneBillingStatus = (typeof PROJECT_MILESTONE_BILLING_STATUSES)[number];
+
 export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'table', 'calendar', 'timeline', 'analytics'] as const;
 export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
 
@@ -3381,6 +3506,8 @@ export type ProjectsProjectMilestoneTable = Refine<
   G.ProjectsProjectMilestoneTable,
   {
     status: Generated<ProjectMilestoneStatus>;
+    billing_currency: Generated<ProjectBudgetCurrency>;
+    billing_status: Generated<ProjectMilestoneBillingStatus>;
   }
 >;
 
@@ -3852,7 +3979,18 @@ export type AnalyticsAnomalyAlertTable = Refine<
 // Ludy Messenger Phase 2A (#9580, Refs #9274): CHECK-constraint unions for ludy_messenger.
 export const MESSENGER_CHANNEL_KINDS = ['public', 'private', 'dm'] as const;
 export type MessengerChannelKind = (typeof MESSENGER_CHANNEL_KINDS)[number];
-export const MESSENGER_OBJECT_TYPES = ['invoice', 'deal', 'contract', 'task', 'proposal', 'voucher', 'project'] as const;
+export const MESSENGER_OBJECT_TYPES = [
+  'invoice',
+  'deal',
+  'contract',
+  'task',
+  'proposal',
+  'voucher',
+  'project',
+  'hr_opening',
+  'hr_shift_roster',
+  'hr_leave_request',
+] as const;
 export type MessengerObjectType = (typeof MESSENGER_OBJECT_TYPES)[number];
 export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
 export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
@@ -3915,6 +4053,7 @@ type Refined = Tables<{
   'ludy_ads.ad_object': AdsAdObjectTable;
   'ludy_ads.ad_spend_cap': AdsAdSpendCapTable;
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
+  'ludy_ads.ad_style_profile': AdsAdStyleProfileTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
   'ludy_crm.activity_log': CrmActivityLogTable;
@@ -3923,6 +4062,7 @@ type Refined = Tables<{
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
   'ludy_crm.deal': CrmDealTable;
   'ludy_crm.deal_next_step': CrmDealNextStepTable;
+  'ludy_crm.dy_action_bundle': CrmDyActionBundleTable;
   'ludy_crm.enrichment_connector': CrmEnrichmentConnectorTable;
   'ludy_crm.enrichment_external_proposal': CrmEnrichmentExternalProposalTable;
   'ludy_crm.enrichment_run': CrmEnrichmentRunTable;
@@ -3933,16 +4073,22 @@ type Refined = Tables<{
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
   'ludy_crm.party_profile': CrmPartyProfileTable;
+  'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
+  'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
+  'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
   'ludy_crm.sales_order_delivery': CrmSalesOrderDeliveryTable;
   'ludy_crm.sales_order_line': CrmSalesOrderLineTable;
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
+  'ludy_crm.whatsapp_template': CrmWhatsappTemplateTable;
+  'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
+  'ludy_crm.whatsapp_template_send': CrmWhatsappTemplateSendTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;

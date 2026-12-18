@@ -13,6 +13,9 @@ export interface ProjectAcceptancePdfInput {
   acceptanceDate: string;
   deliverables: readonly string[];
   note?: string | null;
+  milestoneName?: string | null;
+  billableAmount?: string | null;
+  billingCurrency?: string | null;
 }
 
 export interface SalesInvoiceHandoffSearch {
@@ -457,11 +460,26 @@ export function buildProjectAcceptancePdfBytes(input: ProjectAcceptancePdfInput)
   const safeEmail = input.recipientEmail?.trim()
     ? sanitizeAcceptancePdfUserText(input.recipientEmail.trim())
     : '';
+  const safeMilestone = input.milestoneName?.trim()
+    ? sanitizeAcceptancePdfUserText(input.milestoneName.trim())
+    : '';
+  const safeBillableAmount = input.billableAmount?.trim()
+    ? sanitizeAcceptancePdfUserText(input.billableAmount.trim())
+    : '';
+  const safeBillingCurrency = input.billingCurrency?.trim()
+    ? sanitizeAcceptancePdfUserText(input.billingCurrency.trim())
+    : 'VND';
 
   addLine(`Ngay lap / Acceptance date: ${safeDate}`, { gapAfter: 6 });
 
   addLine('1. THONG TIN DU AN VA CAC BEN (PROJECT & PARTIES)', { size: 11, bold: true, gapAfter: 2 });
   addLine(`Du an / Project: ${safeProject}`, { bold: true });
+  if (safeMilestone) {
+    addLine(`Cot moc nghiem thu / Milestone: ${safeMilestone}`, { bold: true });
+  }
+  if (safeBillableAmount) {
+    addLine(`Gia tri nghiem thu / Billable value: ${safeBillableAmount} ${safeBillingCurrency}`);
+  }
   addLine(`Ben giao (Ben A - Provider): ${safeProvider}`);
   addLine(`Ben nhan (Ben B - Client): ${safeRecipient}`);
   if (safeEmail) {

@@ -16,10 +16,11 @@ import {
   type ProjectWorkloadRebalanceProposal,
   type ProjectWorkloadSummary,
   type ProjectWorkloadTaskItem,
+  type ProjectWorkloadWeekBucket,
 } from '@ludy/kernel-contract';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -49,24 +50,38 @@ import {
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { memberLabel, refreshProjectQueries, seatOptionLabel } from './project-task-dialog.tsx';
+import {
+  ProjectWorkloadHeatmap,
+  WORKLOAD_DRAG_MIME,
+  WorkloadCellDrillDownDrawer,
+  WorkloadTaskPill,
+} from './projects/project-workload-heatmap.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { Empty, ErrorText, FieldError, ListSkeleton, fieldControl, fieldErrorId } from './ui.tsx';
 import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
+import { captureCurrentOrg, isSameOrgContext } from '../lib/project-optimistic.ts';
 import { addLocalDateDays } from '../lib/project-timeline.ts';
 import { saveTimeCsvFile } from '../lib/projects-time.ts';
 import {
+  evaluateWorkloadDrop,
+  filterWorkloadMembers,
   formatShortDayMonth,
   formatWorkloadDays,
   formatWorkloadHours,
   parseMaxActiveTasks,
   parseTaskEstimateMinutes,
   parseWeeklyHoursToMinutes,
+  readWorkloadUrlParams,
   removeWorkloadProposal,
   shiftWorkloadAnchor,
   summarizeWeekHolidays,
   workloadUsagePct,
+  type ProjectWorkloadQuickFilter,
+  type ProjectWorkloadViewMode,
+  type WorkloadDropConfirmReason,
 } from '../lib/projects-workload.ts';
 import { taskTitleHidden, taskTitleText } from '../lib/task-title.ts';
 
@@ -77,92 +92,6 @@ const ESTIMATE_PRESETS = [
   { minutes: 240, label: '4h' },
   { minutes: 480, label: '8h' },
 ] as const;
-
-function WorkloadTaskPill({
-  task,
-  onSelect,
-  compact = false,
-}: {
-  task: ProjectWorkloadTaskItem;
-  onSelect: (task: ProjectWorkloadTaskItem) => void;
-  compact?: boolean;
-}) {
-  const t = useTranslations('projects');
-  const title = taskTitleText(task);
-  const hidden = taskTitleHidden(task);
-
-  return (
-    <button
-      type="button"
-      onClick={() => onSelect(task)}
-      data-testid={`workload-task-pill-${task.id}`}
-      className={cn(
-        'flex min-h-11 w-full flex-col items-start justify-center gap-1 rounded-lg border bg-background px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
-        task.isOverdue || task.onLeaveConflict
-          ? 'border-destructive/50'
-          : task.isBlocked || task.onHolidayConflict
-            ? 'border-warning/50'
-            : 'border-border',
-      )}
-    >
-      <span className="sr-only">{t('workload.rebalanceButtonPrefix')} </span>
-      <div className="flex w-full items-start justify-between gap-1.5">
-        <span className="line-clamp-2 font-medium text-foreground">
-          {title}
-          {hidden && (
-            <span className="ml-1 text-xs font-normal text-warning">
-              ({hidden})
-            </span>
-          )}
-        </span>
-        {task.estimatedMinutes !== null && (
-          <Badge variant="secondary" className="shrink-0 tabular-nums">
-            {t('workload.estimateTag', { hours: formatWorkloadHours(task.estimatedMinutes) })}
-          </Badge>
-        )}
-      </div>
-      {!compact && (
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-          <span className="truncate">{task.projectName}</span>
-          {task.dueDate && <span>· {formatShortDayMonth(task.dueDate)}</span>}
-          {task.isOverdue && (
-            <Badge variant="destructive" className="h-4 px-1 text-xs">
-              {t('workload.overdueTag')}
-            </Badge>
-          )}
-          {task.onLeaveConflict && (
-            <Badge
-              variant="destructive"
-              className="h-4 px-1 text-xs"
-              data-testid={`workload-task-leave-conflict-${task.id}`}
-            >
-              {t('workload.onLeaveConflictTag')}
-            </Badge>
-          )}
-          {task.onHolidayConflict && (
-            <Badge
-              variant="warning"
-              className="h-4 px-1 text-xs"
-              data-testid={`workload-task-holiday-conflict-${task.id}`}
-            >
-              {t('workload.onHolidayConflictTag')}
-            </Badge>
-          )}
-          {task.isBlocked && (
-            <Badge variant="warning" className="h-4 px-1 text-xs">
-              {t('workload.blockedTag')}
-            </Badge>
-          )}
-          {task.checkedOut && (
-            <Badge variant="warning" className="h-4 px-1 text-xs">
-              {t('timeline.checkedOutTag')}
-            </Badge>
-          )}
-        </div>
-      )}
-    </button>
-  );
-}
 
 function MemberCapacityDialog({
   member,
@@ -294,6 +223,9 @@ export function RebalanceTaskDialog({
   canWrite,
   onClose,
   initialValidationError = null,
+  initialSeatId,
+  initialDueDate,
+  dropConfirmationNotice = null,
 }: {
   task: ProjectWorkloadTaskItem;
   seats: readonly ProjectSeat[];
@@ -301,27 +233,48 @@ export function RebalanceTaskDialog({
   today: string;
   canWrite: boolean;
   onClose: () => void;
-  initialValidationError?: RebalanceValidationError | null;
+  initialValidationError?: RebalanceValidationError | null | undefined;
+  initialSeatId?: string | null | undefined;
+  initialDueDate?: string | null | undefined;
+  dropConfirmationNotice?: string | null | undefined;
 }) {
   const t = useTranslations('projects');
   const tt = useTranslations('tasks');
   const tc = useTranslations('common');
+  const queryClient = useQueryClient();
   const baseId = useId();
   const validationErrorId = fieldErrorId(`${baseId}-validation`);
-  const initialSeat = task.assigneePositionId ?? '';
-  const initialDueOn = task.due ? (task.dueDate ?? taskDueDay(task.due, timeZone)) : '';
+  const prevSeat = task.assigneePositionId ?? null;
+  const prevDueOn = task.due ? (task.dueDate ?? taskDueDay(task.due, timeZone)) : '';
+  const initialSeat = initialSeatId !== undefined ? (initialSeatId ?? '') : (prevSeat ?? '');
+  const initialDueOn = initialDueDate !== undefined ? (initialDueDate ?? '') : prevDueOn;
   const initialEstimateText = task.estimatedMinutes === null ? '' : String(task.estimatedMinutes);
 
   const [seatId, setSeatId] = useState(initialSeat);
   const [dueOn, setDueOn] = useState(initialDueOn);
   const [estimateText, setEstimateText] = useState(initialEstimateText);
   const [validationError, setValidationError] = useState<RebalanceValidationError | null>(initialValidationError);
+  const submitGuardRef = useRef<{ originOrg: string | null; originEpoch: number } | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const rebalance = useMutation(
     orpc.projects.rebalanceTask.mutationOptions({
       onSuccess: async () => {
-        await refreshProjectQueries();
-        onClose();
+        const guard = submitGuardRef.current;
+        const stale =
+          guard !== null &&
+          (!isSameOrgContext(guard.originOrg) || getCacheEpoch(queryClient) !== guard.originEpoch);
+        if (!stale) {
+          await refreshProjectQueries();
+        }
+        if (mountedRef.current) onClose();
       },
     }),
   );
@@ -349,7 +302,6 @@ export function RebalanceTaskDialog({
     }
 
     const nextSeat = seatId || null;
-    const prevSeat = task.assigneePositionId ?? null;
     const cleanDue = dueOn.trim();
     if (cleanDue && !isCalendarDate(cleanDue)) {
       setValidationError({ target: 'due', message: t('timeline.invalidDateFormatError') });
@@ -362,7 +314,7 @@ export function RebalanceTaskDialog({
     }
 
     const seatChanged = nextSeat !== prevSeat;
-    const dueChanged = cleanDue !== initialDueOn;
+    const dueChanged = cleanDue !== prevDueOn;
     const estimateChanged = parsedEstimate !== (task.estimatedMinutes ?? null);
 
     if (!seatChanged && !dueChanged && !estimateChanged) {
@@ -371,6 +323,10 @@ export function RebalanceTaskDialog({
     }
 
     setValidationError(null);
+    submitGuardRef.current = {
+      originOrg: captureCurrentOrg(),
+      originEpoch: getCacheEpoch(queryClient),
+    };
     rebalance.mutate({
       projectId: task.projectId,
       taskId: task.id,
@@ -402,6 +358,12 @@ export function RebalanceTaskDialog({
             <Badge variant="outline">{t('workload.rebalanceProjectLabel', { name: task.projectName })}</Badge>
             <Badge variant="secondary">{tt(`status.${task.status}`)}</Badge>
           </div>
+
+          {dropConfirmationNotice && (
+            <Alert className="border-warning/40 bg-warning/10" data-testid="workload-rebalance-drop-notice">
+              <AlertDescription>{dropConfirmationNotice}</AlertDescription>
+            </Alert>
+          )}
 
           {!canWrite && (
             <Alert>
@@ -560,23 +522,75 @@ export function RebalanceTaskDialog({
 function WorkloadCellSummary({
   cell,
   member,
+  week,
+  canWriteTasks,
+  draggingTaskId,
   onSelectTask,
+  onDragStartTask,
+  onDragEndTask,
+  onDropTaskOnCell,
 }: {
   cell: ProjectWorkloadCell;
   member: ProjectWorkloadMemberRow;
+  week?: ProjectWorkloadWeekBucket | undefined;
+  canWriteTasks: boolean;
+  draggingTaskId: string | null;
   onSelectTask: (task: ProjectWorkloadTaskItem) => void;
+  onDragStartTask: (task: ProjectWorkloadTaskItem) => void;
+  onDragEndTask: () => void;
+  onDropTaskOnCell?:
+    | ((
+        taskId: string,
+        member: ProjectWorkloadMemberRow,
+        cell: ProjectWorkloadCell,
+        week: ProjectWorkloadWeekBucket,
+      ) => void)
+    | undefined;
 }) {
   const t = useTranslations('projects');
+  const [dragOver, setDragOver] = useState(false);
   const effectiveCap = cell.effectiveWeeklyMinutes;
   const baseCap = member.capacity.weeklyMinutes;
   const capacityReduced = effectiveCap < baseCap;
   const pct = workloadUsagePct(cell.estimatedMinutes, effectiveCap);
 
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!canWriteTasks || !week || !onDropTaskOnCell) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    setDragOver(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    const next = e.relatedTarget as Node | null;
+    if (next && typeof e.currentTarget.contains === 'function' && e.currentTarget.contains(next)) {
+      return;
+    }
+    setDragOver(false);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (!canWriteTasks || !week || !onDropTaskOnCell) return;
+    const droppedId =
+      e.dataTransfer?.getData(WORKLOAD_DRAG_MIME) ||
+      e.dataTransfer?.getData('text/plain') ||
+      draggingTaskId ||
+      '';
+    if (!droppedId) return;
+    onDropTaskOnCell(droppedId, member, cell, week);
+  };
+
   return (
     <div
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
       className={cn(
         'space-y-2 rounded-lg border bg-card p-2.5',
         cell.overloaded ? 'border-destructive/50' : 'border-border/70',
+        dragOver && 'ring-2 ring-primary',
       )}
       data-testid={`workload-cell-${member.userId}-${cell.weekStart}`}
     >
@@ -664,7 +678,14 @@ function WorkloadCellSummary({
       ) : (
         <div className="space-y-1.5">
           {cell.tasks.map((task) => (
-            <WorkloadTaskPill key={task.id} task={task} onSelect={onSelectTask} />
+            <WorkloadTaskPill
+              key={task.id}
+              task={task}
+              canDrag={canWriteTasks}
+              onSelect={onSelectTask}
+              onDragStartTask={onDragStartTask}
+              onDragEndTask={onDragEndTask}
+            />
           ))}
         </div>
       )}
@@ -852,6 +873,32 @@ function WorkloadAssistSection({
   );
 }
 
+interface RebalanceDialogRequest {
+  task: ProjectWorkloadTaskItem;
+  initialSeatId?: string | null | undefined;
+  initialDueDate?: string | null | undefined;
+  dropConfirmationNotice?: string | null | undefined;
+}
+
+function findSummaryTaskById(
+  summary: ProjectWorkloadSummary,
+  taskId: string,
+): ProjectWorkloadTaskItem | null {
+  for (const member of summary.members) {
+    for (const cell of member.weeks) {
+      const hit = cell.tasks.find((item) => item.id === taskId);
+      if (hit) return hit;
+    }
+    const overdueHit = member.overdue.tasks.find((item) => item.id === taskId);
+    if (overdueHit) return overdueHit;
+    const unschedHit = member.unscheduledTasks.find((item) => item.id === taskId);
+    if (unschedHit) return unschedHit;
+  }
+  const unassignedHit = summary.unassigned.tasks.find((item) => item.id === taskId);
+  if (unassignedHit) return unassignedHit;
+  return summary.unscheduled.tasks.find((item) => item.id === taskId) ?? null;
+}
+
 export function ProjectWorkloadView({
   slug,
   summary,
@@ -862,6 +909,8 @@ export function ProjectWorkloadView({
   onResetToday,
   onProjectChange,
   initialAssistState = null,
+  initialViewMode,
+  initialQuickFilter,
 }: {
   slug: string;
   summary: ProjectWorkloadSummary;
@@ -871,19 +920,34 @@ export function ProjectWorkloadView({
   onNavigateWeek: (direction: -1 | 1) => void;
   onResetToday: () => void;
   onProjectChange: (projectId: string) => void;
-  initialAssistState?: ProjectWorkloadRebalanceAssistResult | null;
+  initialAssistState?: ProjectWorkloadRebalanceAssistResult | null | undefined;
+  initialViewMode?: ProjectWorkloadViewMode | undefined;
+  initialQuickFilter?: ProjectWorkloadQuickFilter | undefined;
 }) {
   const t = useTranslations('projects');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const queryClient = useQueryClient();
+  const [viewMode, setViewMode] = useState<ProjectWorkloadViewMode>(
+    () => initialViewMode ?? readWorkloadUrlParams().view ?? 'detail',
+  );
+  const [quickFilter, setQuickFilter] = useState<ProjectWorkloadQuickFilter>(
+    () => initialQuickFilter ?? readWorkloadUrlParams().filter ?? 'all',
+  );
+  const [memberSearch, setMemberSearch] = useState('');
   const [unscheduledOpen, setUnscheduledOpen] = useState(false);
   const [editingCapacityFor, setEditingCapacityFor] = useState<ProjectWorkloadMemberRow | null>(null);
-  const [rebalancingTask, setRebalancingTask] = useState<ProjectWorkloadTaskItem | null>(null);
+  const [rebalanceRequest, setRebalanceRequest] = useState<RebalanceDialogRequest | null>(null);
+  const [drillDownTarget, setDrillDownTarget] = useState<{ userId: string; weekStart: string } | null>(null);
+  const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
+  const [dropNotice, setDropNotice] = useState<string | null>(null);
+  const [dropError, setDropError] = useState<string | null>(null);
   const [assistState, setAssistState] = useState<ProjectWorkloadRebalanceAssistResult | null>(initialAssistState);
   const [applyingProposalId, setApplyingProposalId] = useState<string | null>(null);
   const [assistNotice, setAssistNotice] = useState<string | null>(null);
   const [assistError, setAssistError] = useState<unknown>(null);
   const [exportStatus, setExportStatus] = useState<{ count: number; truncated: boolean } | null>(null);
   const assistEpochRef = useRef(0);
+  const dropInFlightRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -911,6 +975,8 @@ export function ProjectWorkloadView({
     }),
   );
 
+  const dropMoveMutation = useMutation(orpc.projects.rebalanceTask.mutationOptions());
+
   const exportCsvMutation = useMutation(
     orpc.projects.exportWorkloadCsv.mutationOptions({
       onSuccess: (file) => {
@@ -924,10 +990,125 @@ export function ProjectWorkloadView({
     assistEpochRef.current += 1;
     assistMutation.reset();
     applyProposalMutation.reset();
+    dropMoveMutation.reset();
     setAssistError(null);
     setAssistState(null);
     setAssistNotice(null);
+    setDropNotice(null);
+    setDropError(null);
+    setDrillDownTarget(null);
     setExportStatus(null);
+  };
+
+  const openRebalanceForTask = (task: ProjectWorkloadTaskItem) => {
+    setRebalanceRequest({ task });
+  };
+
+  const dropConfirmMessage = (reason: WorkloadDropConfirmReason | undefined, memberName: string): string => {
+    switch (reason) {
+      case 'multi_seat':
+        return t('workload.dropConfirmMultiSeat', { name: memberName });
+      case 'unavailable':
+        return t('workload.dropConfirmUnavailable', { name: memberName });
+      case 'leave_conflict':
+        return t('workload.dropConfirmLeaveConflict', { name: memberName });
+      case 'holiday_conflict':
+        return t('workload.dropConfirmHolidayConflict');
+      case 'overloaded':
+      default:
+        return t('workload.dropConfirmOverloaded', { name: memberName });
+    }
+  };
+
+  const handleDropTaskOnCell = async (
+    taskId: string,
+    member: ProjectWorkloadMemberRow,
+    cell: ProjectWorkloadCell,
+    week: ProjectWorkloadWeekBucket,
+  ) => {
+    setDraggingTaskId(null);
+    if (!summary.canWriteTasks || dropInFlightRef.current || dropMoveMutation.isPending) return;
+    const task = findSummaryTaskById(summary, taskId);
+    if (!task || task.checkedOut) return;
+
+    const decision = evaluateWorkloadDrop({
+      task,
+      member,
+      cell,
+      week,
+      seats: summary.seats,
+      today: summary.today,
+    });
+    const targetName = memberLabel(member);
+
+    if (decision.kind === 'noop') return;
+
+    if (decision.kind === 'reject_no_seat') {
+      setDropNotice(null);
+      setDropError(t('workload.dropNoActiveSeatError', { name: targetName }));
+      return;
+    }
+
+    if (decision.kind === 'confirm_dialog') {
+      setDropNotice(null);
+      setDropError(null);
+      setRebalanceRequest({
+        task,
+        initialSeatId: decision.targetSeatId,
+        initialDueDate: decision.targetDueDate,
+        dropConfirmationNotice: dropConfirmMessage(decision.reason, targetName),
+      });
+      return;
+    }
+
+    const prevSeat = task.assigneePositionId ?? null;
+    const prevDue = task.due ? (task.dueDate ?? taskDueDay(task.due, summary.timeZone)) : '';
+    const seatChanged = decision.targetSeatId !== prevSeat;
+    const dueChanged = decision.targetDueDate !== prevDue;
+    if (!seatChanged && !dueChanged) return;
+
+    const originOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(queryClient);
+    dropInFlightRef.current = true;
+    setDropError(null);
+    setDropNotice(null);
+
+    try {
+      await dropMoveMutation.mutateAsync({
+        projectId: task.projectId,
+        taskId: task.id,
+        ...(seatChanged ? { assigneePositionId: decision.targetSeatId } : {}),
+        ...(dueChanged ? { due: taskDueFromDay(decision.targetDueDate, summary.timeZone) } : {}),
+        expectedRevision: task.revision,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      if (
+        !mountedRef.current ||
+        !isSameOrgContext(originOrg) ||
+        getCacheEpoch(queryClient) !== originEpoch
+      ) {
+        return;
+      }
+      setDropNotice(
+        t('workload.dropMovedNotice', {
+          title: taskTitleText(task),
+          name: targetName,
+          date: formatShortDayMonth(decision.targetDueDate),
+        }),
+      );
+      await refreshProjectQueries();
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        !isSameOrgContext(originOrg) ||
+        getCacheEpoch(queryClient) !== originEpoch
+      ) {
+        return;
+      }
+      setDropError(errorMessage(err));
+    } finally {
+      dropInFlightRef.current = false;
+    }
   };
 
   const handleRequestAssist = async () => {
@@ -939,13 +1120,29 @@ export function ProjectWorkloadView({
     }
     if (assistMutation.isPending) return;
     const epoch = assistEpochRef.current;
+    const originOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(queryClient);
     try {
       const res = await assistMutation.mutateAsync({ ...filterInput, language: locale });
-      if (!mountedRef.current || epoch !== assistEpochRef.current) return;
+      if (
+        !mountedRef.current ||
+        epoch !== assistEpochRef.current ||
+        !isSameOrgContext(originOrg) ||
+        getCacheEpoch(queryClient) !== originEpoch
+      ) {
+        return;
+      }
       setAssistNotice(null);
       setAssistState(res);
     } catch (err) {
-      if (!mountedRef.current || epoch !== assistEpochRef.current) return;
+      if (
+        !mountedRef.current ||
+        epoch !== assistEpochRef.current ||
+        !isSameOrgContext(originOrg) ||
+        getCacheEpoch(queryClient) !== originEpoch
+      ) {
+        return;
+      }
       setAssistError(err);
     }
   };
@@ -953,6 +1150,8 @@ export function ProjectWorkloadView({
   const handleApplyProposal = async (proposal: ProjectWorkloadRebalanceProposal) => {
     if (!summary.canWriteTasks || applyingProposalId !== null) return;
     const epoch = assistEpochRef.current;
+    const originOrg = captureCurrentOrg();
+    const originEpoch = getCacheEpoch(queryClient);
     setApplyingProposalId(proposal.proposalId);
     try {
       await applyProposalMutation.mutateAsync({
@@ -965,7 +1164,14 @@ export function ProjectWorkloadView({
         expectedRevision: proposal.revision,
         idempotencyKey: crypto.randomUUID(),
       });
-      if (mountedRef.current && epoch === assistEpochRef.current) {
+      if (
+        !mountedRef.current ||
+        !isSameOrgContext(originOrg) ||
+        getCacheEpoch(queryClient) !== originEpoch
+      ) {
+        return;
+      }
+      if (epoch === assistEpochRef.current) {
         setAssistState((prev) => {
           if (!prev) return prev;
           const remaining = removeWorkloadProposal(prev.proposals, proposal.taskId);
@@ -989,6 +1195,22 @@ export function ProjectWorkloadView({
   };
 
   const overdueHint = t('workload.colOverdueHint');
+  const filteredMembers = filterWorkloadMembers(summary.members, {
+    search: memberSearch,
+    quickFilter,
+  });
+  const drillDownMember = drillDownTarget
+    ? (summary.members.find((m) => m.userId === drillDownTarget.userId) ?? null)
+    : null;
+  const drillDownCell =
+    drillDownMember && drillDownTarget
+      ? (drillDownMember.weeks.find((c) => c.weekStart === drillDownTarget.weekStart) ?? null)
+      : null;
+  const drillDownWeek = drillDownTarget
+    ? (summary.window.weeks.find((w) => w.weekStart === drillDownTarget.weekStart) ?? null)
+    : null;
+  const selectedCellKey =
+    drillDownMember && drillDownCell ? `${drillDownMember.userId}::${drillDownCell.weekStart}` : null;
 
   return (
     <div className="space-y-4" data-testid="project-workload-panel">
@@ -1012,7 +1234,36 @@ export function ProjectWorkloadView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border bg-card p-0.5" role="group" aria-label={t('workload.horizonLabel')}>
+          <div
+            className="inline-flex rounded-lg border bg-card p-0.5"
+            role="group"
+            aria-label={t('workload.viewModeLabel')}
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={viewMode === 'heatmap' ? 'secondary' : 'ghost'}
+              className="min-h-11 px-3"
+              aria-pressed={viewMode === 'heatmap'}
+              onClick={() => setViewMode('heatmap')}
+              data-testid="workload-view-heatmap"
+            >
+              {t('workload.viewHeatmap')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={viewMode === 'detail' ? 'secondary' : 'ghost'}
+              className="min-h-11 px-3"
+              aria-pressed={viewMode === 'detail'}
+              onClick={() => setViewMode('detail')}
+              data-testid="workload-view-detail"
+            >
+              {t('workload.viewDetail')}
+            </Button>
+          </div>
+
+          <div className="inline-flex flex-wrap rounded-lg border bg-card p-0.5" role="group" aria-label={t('workload.horizonLabel')}>
             {PROJECT_WORKLOAD_HORIZONS.map((h) => (
               <Button
                 key={h}
@@ -1143,7 +1394,17 @@ export function ProjectWorkloadView({
       </div>
 
       {assistError ? <ErrorText>{errorMessage(assistError)}</ErrorText> : null}
+      {dropError ? (
+        <Alert className="border-destructive/40 bg-destructive/10" data-testid="workload-drop-error">
+          <AlertDescription>{dropError}</AlertDescription>
+        </Alert>
+      ) : null}
       {exportCsvMutation.error ? <ErrorText>{errorMessage(exportCsvMutation.error)}</ErrorText> : null}
+      {dropNotice ? (
+        <Alert className="border-success/40 bg-success/10" data-testid="workload-drop-notice">
+          <AlertDescription>{dropNotice}</AlertDescription>
+        </Alert>
+      ) : null}
       {assistNotice ? (
         <Alert className="border-success/40 bg-success/10">
           <AlertDescription data-testid="workload-assist-applied-notice">{assistNotice}</AlertDescription>
@@ -1188,7 +1449,13 @@ export function ProjectWorkloadView({
         </p>
       )}
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-testid="workload-kpi-strip">
+      <div
+        className={cn(
+          'grid grid-cols-2 gap-3 sm:grid-cols-3',
+          summary.totals.leaveConflictTasks > 0 ? 'lg:grid-cols-6' : 'lg:grid-cols-5',
+        )}
+        data-testid="workload-kpi-strip"
+      >
         <Card padding="sm">
           <p className="text-xs text-muted-foreground">{t('workload.kpiOverloaded')}</p>
           <p className={cn('mt-1 text-xl font-semibold tabular-nums', summary.totals.overloadedMembersCount > 0 ? 'text-destructive' : 'text-foreground')}>
@@ -1213,12 +1480,81 @@ export function ProjectWorkloadView({
             {summary.totals.unassignedTasks}
           </p>
         </Card>
+        {summary.totals.leaveConflictTasks > 0 && (
+          <Card padding="sm" data-testid="workload-kpi-leave-conflicts">
+            <p className="text-xs text-muted-foreground">{t('workload.kpiLeaveConflicts')}</p>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <p className="text-xl font-semibold text-destructive tabular-nums">
+                {summary.totals.leaveConflictTasks}
+              </p>
+              <Badge variant="destructive" className="tabular-nums" data-testid="workload-leave-conflict-kpi-badge">
+                {t('workload.kpiLeaveConflictsBadge', { count: String(summary.totals.leaveConflictTasks) })}
+              </Badge>
+            </div>
+          </Card>
+        )}
         <Card padding="sm" className="col-span-2 sm:col-span-1">
           <p className="text-xs text-muted-foreground">{t('workload.kpiEstimatedLogged')}</p>
           <p className="mt-1 text-xl font-semibold tabular-nums text-foreground">
             {formatWorkloadHours(summary.totals.estimatedMinutesInWindow)}h / {formatWorkloadHours(summary.totals.loggedMinutesInWindow)}h
           </p>
         </Card>
+      </div>
+
+      <div
+        className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+        data-testid="workload-quick-filter-bar"
+      >
+        <div className="w-full sm:max-w-xs">
+          <Input
+            type="search"
+            className="min-h-11 w-full"
+            aria-label={t('workload.searchMembersLabel')}
+            placeholder={t('workload.searchMembersPlaceholder')}
+            value={memberSearch}
+            onChange={(e) => setMemberSearch(e.target.value)}
+            data-testid="workload-member-search"
+          />
+        </div>
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label={t('workload.quickFilterLabel')}
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant={quickFilter === 'all' ? 'secondary' : 'outline'}
+            className="min-h-11 px-3"
+            aria-pressed={quickFilter === 'all'}
+            onClick={() => setQuickFilter('all')}
+            data-testid="workload-filter-all"
+          >
+            {t('workload.filterAll')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={quickFilter === 'overloaded' ? 'secondary' : 'outline'}
+            className="min-h-11 px-3"
+            aria-pressed={quickFilter === 'overloaded'}
+            onClick={() => setQuickFilter((prev) => (prev === 'overloaded' ? 'all' : 'overloaded'))}
+            data-testid="workload-filter-overloaded"
+          >
+            {t('workload.filterOverloaded')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={quickFilter === 'leave_conflict' ? 'secondary' : 'outline'}
+            className="min-h-11 px-3"
+            aria-pressed={quickFilter === 'leave_conflict'}
+            onClick={() => setQuickFilter((prev) => (prev === 'leave_conflict' ? 'all' : 'leave_conflict'))}
+            data-testid="workload-filter-leave-conflict"
+          >
+            {t('workload.filterLeaveConflict')}
+          </Button>
+        </div>
       </div>
 
       {unscheduledOpen && (
@@ -1232,7 +1568,14 @@ export function ProjectWorkloadView({
           ) : (
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {summary.unscheduled.tasks.map((task) => (
-                <WorkloadTaskPill key={task.id} task={task} onSelect={setRebalancingTask} />
+                <WorkloadTaskPill
+                  key={task.id}
+                  task={task}
+                  canDrag={summary.canWriteTasks}
+                  onSelect={openRebalanceForTask}
+                  onDragStartTask={(item) => setDraggingTaskId(item.id)}
+                  onDragEndTask={() => setDraggingTaskId(null)}
+                />
               ))}
             </div>
           )}
@@ -1241,6 +1584,52 @@ export function ProjectWorkloadView({
 
       {summary.members.length === 0 ? (
         <Empty title={t('workload.noMembers')} hint="" />
+      ) : filteredMembers.length === 0 ? (
+        <Card padding="md" className="flex flex-col items-start gap-3" data-testid="workload-filter-empty">
+          <p className="text-sm text-muted-foreground">{t('workload.noMatchingMembers')}</p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11"
+            onClick={() => {
+              setMemberSearch('');
+              setQuickFilter('all');
+            }}
+            data-testid="workload-clear-filters"
+          >
+            {t('workload.clearFilters')}
+          </Button>
+        </Card>
+      ) : viewMode === 'heatmap' ? (
+        <div className="space-y-4">
+          <ProjectWorkloadHeatmap
+            summary={summary}
+            members={filteredMembers}
+            canWriteTasks={summary.canWriteTasks}
+            draggingTaskId={draggingTaskId}
+            selectedCellKey={selectedCellKey}
+            onSelectCell={(member, cell) => setDrillDownTarget({ userId: member.userId, weekStart: cell.weekStart })}
+            onEditCapacity={setEditingCapacityFor}
+            onSelectTask={openRebalanceForTask}
+            onDragStartTask={(item) => setDraggingTaskId(item.id)}
+            onDragEndTask={() => setDraggingTaskId(null)}
+            onDropTaskOnCell={(taskId, member, cell, week) => {
+              void handleDropTaskOnCell(taskId, member, cell, week);
+            }}
+          />
+          <WorkloadCellDrillDownDrawer
+            open={Boolean(drillDownMember && drillDownCell && drillDownWeek)}
+            member={drillDownMember}
+            cell={drillDownCell}
+            week={drillDownWeek}
+            canWriteTasks={summary.canWriteTasks}
+            onClose={() => setDrillDownTarget(null)}
+            onSelectTask={openRebalanceForTask}
+            onDragStartTask={(item) => setDraggingTaskId(item.id)}
+            onDragEndTask={() => setDraggingTaskId(null)}
+          />
+        </div>
       ) : (
         <>
           <div className="hidden overflow-x-auto rounded-xl border bg-card md:block">
@@ -1288,7 +1677,7 @@ export function ProjectWorkloadView({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {summary.members.map((member) => {
+                {filteredMembers.map((member) => {
                   const name = memberLabel(member);
                   const capHours = formatWorkloadHours(member.capacity.weeklyMinutes);
                   const capLabel = member.capacity.maxActiveTasks === null
@@ -1343,14 +1732,34 @@ export function ProjectWorkloadView({
                               {t('workload.overdueCountChip', { count: String(member.overdue.openTasks) })}
                             </Badge>
                             {member.overdue.tasks.map((task) => (
-                              <WorkloadTaskPill key={task.id} task={task} compact onSelect={setRebalancingTask} />
+                              <WorkloadTaskPill
+                                key={task.id}
+                                task={task}
+                                compact
+                                canDrag={summary.canWriteTasks}
+                                onSelect={openRebalanceForTask}
+                                onDragStartTask={(item) => setDraggingTaskId(item.id)}
+                                onDragEndTask={() => setDraggingTaskId(null)}
+                              />
                             ))}
                           </div>
                         )}
                       </TableCell>
-                      {member.weeks.map((cell) => (
+                      {member.weeks.map((cell, idx) => (
                         <TableCell key={cell.weekStart} className="align-top">
-                          <WorkloadCellSummary cell={cell} member={member} onSelectTask={setRebalancingTask} />
+                          <WorkloadCellSummary
+                            cell={cell}
+                            member={member}
+                            week={summary.window.weeks[idx]}
+                            canWriteTasks={summary.canWriteTasks}
+                            draggingTaskId={draggingTaskId}
+                            onSelectTask={openRebalanceForTask}
+                            onDragStartTask={(item) => setDraggingTaskId(item.id)}
+                            onDragEndTask={() => setDraggingTaskId(null)}
+                            onDropTaskOnCell={(taskId, targetMember, targetCell, targetWeek) => {
+                              void handleDropTaskOnCell(taskId, targetMember, targetCell, targetWeek);
+                            }}
+                          />
                         </TableCell>
                       ))}
                     </TableRow>
@@ -1361,7 +1770,7 @@ export function ProjectWorkloadView({
           </div>
 
           <div className="space-y-3 md:hidden" data-testid="workload-mobile-cards">
-            {summary.members.map((member) => {
+            {filteredMembers.map((member) => {
               const name = memberLabel(member);
               const capHours = formatWorkloadHours(member.capacity.weeklyMinutes);
               const capLabel = member.capacity.maxActiveTasks === null
@@ -1411,7 +1820,14 @@ export function ProjectWorkloadView({
                         {t('workload.overdueCountChip', { count: String(member.overdue.openTasks) })}
                       </Badge>
                       {member.overdue.tasks.map((task) => (
-                        <WorkloadTaskPill key={task.id} task={task} onSelect={setRebalancingTask} />
+                        <WorkloadTaskPill
+                          key={task.id}
+                          task={task}
+                          canDrag={summary.canWriteTasks}
+                          onSelect={openRebalanceForTask}
+                          onDragStartTask={(item) => setDraggingTaskId(item.id)}
+                          onDragEndTask={() => setDraggingTaskId(null)}
+                        />
                       ))}
                     </div>
                   )}
@@ -1442,7 +1858,19 @@ export function ProjectWorkloadView({
                               ))}
                             </div>
                           )}
-                          <WorkloadCellSummary cell={cell} member={member} onSelectTask={setRebalancingTask} />
+                          <WorkloadCellSummary
+                            cell={cell}
+                            member={member}
+                            week={week}
+                            canWriteTasks={summary.canWriteTasks}
+                            draggingTaskId={draggingTaskId}
+                            onSelectTask={openRebalanceForTask}
+                            onDragStartTask={(item) => setDraggingTaskId(item.id)}
+                            onDragEndTask={() => setDraggingTaskId(null)}
+                            onDropTaskOnCell={(taskId, targetMember, targetCell, targetWeek) => {
+                              void handleDropTaskOnCell(taskId, targetMember, targetCell, targetWeek);
+                            }}
+                          />
                         </div>
                       );
                     })}
@@ -1478,7 +1906,14 @@ export function ProjectWorkloadView({
         ) : (
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {summary.unassigned.tasks.map((task) => (
-              <WorkloadTaskPill key={task.id} task={task} onSelect={setRebalancingTask} />
+              <WorkloadTaskPill
+                key={task.id}
+                task={task}
+                canDrag={summary.canWriteTasks}
+                onSelect={openRebalanceForTask}
+                onDragStartTask={(item) => setDraggingTaskId(item.id)}
+                onDragEndTask={() => setDraggingTaskId(null)}
+              />
             ))}
           </div>
         )}
@@ -1527,22 +1962,27 @@ export function ProjectWorkloadView({
         />
       )}
 
-      {rebalancingTask && (
+      {rebalanceRequest && (
         <RebalanceTaskDialog
-          task={rebalancingTask}
+          key={`${rebalanceRequest.task.id}-${rebalanceRequest.initialSeatId ?? ''}-${rebalanceRequest.initialDueDate ?? ''}`}
+          task={rebalanceRequest.task}
           seats={summary.seats}
           timeZone={summary.timeZone}
           today={summary.today}
           canWrite={summary.canWriteTasks}
-          onClose={() => setRebalancingTask(null)}
+          initialSeatId={rebalanceRequest.initialSeatId}
+          initialDueDate={rebalanceRequest.initialDueDate}
+          dropConfirmationNotice={rebalanceRequest.dropConfirmationNotice}
+          onClose={() => setRebalanceRequest(null)}
         />
       )}
     </div>
   );
 }
 
-export function ProjectWorkloadPanel({ orgSlug }: { orgSlug: string }) {
+function ProjectWorkloadPanelInner({ orgSlug }: { orgSlug: string }) {
   const timeZone = browserTimeZone();
+  const [urlParams] = useState(() => readWorkloadUrlParams());
   const [horizon, setHorizon] = useState<ProjectWorkloadHorizon>('2w');
   const [weekStart, setWeekStart] = useState<string | undefined>(undefined);
   const [selectedProjectId, setSelectedProjectId] = useState('');
@@ -1567,14 +2007,21 @@ export function ProjectWorkloadPanel({ orgSlug }: { orgSlug: string }) {
 
   return (
     <ProjectWorkloadView
+      key={orgSlug}
       slug={orgSlug}
       summary={query.data}
       horizon={horizon}
       selectedProjectId={selectedProjectId}
+      initialViewMode={urlParams.view ?? 'heatmap'}
+      initialQuickFilter={urlParams.filter ?? 'all'}
       onHorizonChange={setHorizon}
       onNavigateWeek={(dir) => setWeekStart((prev) => shiftWorkloadAnchor(prev ?? query.data.window.startDate, horizon, dir))}
       onResetToday={() => setWeekStart(undefined)}
       onProjectChange={setSelectedProjectId}
     />
   );
+}
+
+export function ProjectWorkloadPanel({ orgSlug }: { orgSlug: string }) {
+  return <ProjectWorkloadPanelInner key={orgSlug} orgSlug={orgSlug} />;
 }

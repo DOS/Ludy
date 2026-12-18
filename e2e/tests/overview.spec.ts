@@ -36,7 +36,7 @@ test('the overview counts what waits and opens the screen that clears it', async
 
   await test.step('an invoice in the Inbox shows as one proposal to approve', async () => {
     await openApp(page, 'Tài chính');
-    await page.getByRole('navigation').getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: /^Chứng từ(\s+\d+\+?)?$/ }).click();
     await page.locator('input[type=file]').setInputFiles(INVOICE);
     await expect(page.getByRole('link', { name: SELLER })).toBeVisible({ timeout: 60_000 });
     await openApp(page, 'Tổng quan');

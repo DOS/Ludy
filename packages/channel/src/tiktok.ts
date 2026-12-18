@@ -28,6 +28,7 @@
 // has video.list, so the ones posted straight from the TikTok app count in the Metrics tab and the client report.
 import type { ConnectedAccount, LateIdInput, LateIdResult, MetricName, MetricsInput, MetricsResult, Publisher, PublishInput, PublishResult, RecentPost, RecentPostsInput, RecentPostsResult, Refresher, RetrySafety, StatusInput } from './index.ts';
 import { videoCoverOf } from './cover.ts';
+import { closeMediaStream, rangedMediaChunks, type MediaStream } from './media-stream.ts';
 import { resolveMediaUrls } from './media-urls.ts';
 import { platformLink, RECENT_PAGES_MAX, RECENT_POSTS_MAX, recentSince } from './recent.ts';
 import { holdsLink } from './text.ts';
@@ -100,6 +101,9 @@ const PHOTO_MAX = 35;
 const PHOTO_TYPES: readonly string[] = ['image/jpeg', 'image/webp'];
 // TikTok takes chunks of 5 to 64 MB, the last one up to 128 MB; a video under 5 MB goes whole.
 const CHUNK = 64 * 1024 * 1024;
+// Streamed chunk size when openMedia is available (#414): 16 MiB satisfies TikTok's 5 MB..64 MB chunk requirement
+// while keeping peak worker memory below 32 MiB (even for the final remainder chunk) on videos up to 500 MB.
+const STREAM_CHUNK = 16 * 1024 * 1024;
 
 export interface TikTokAppConfig {
   clientKey?: string | undefined;
@@ -218,12 +222,17 @@ export class TikTokClient {
   }
 
   async chunk(url: string, bytes: Uint8Array, start: number, end: number, total: number, type: string): Promise<void> {
+    await this.chunkSlice(url, bytes.subarray(start, end), start, total, type);
+  }
+
+  async chunkSlice(url: string, piece: Uint8Array, start: number, total: number, type: string): Promise<void> {
+    const end = start + piece.byteLength;
     const response = await this.fetch(url, {
       method: 'PUT',
       headers: { 'content-type': type, 'content-range': `bytes ${start}-${end - 1}/${total}` },
-      // One chunk of up to 100 MB; the job waits a little longer (callTimeoutMs), so this abort is the adapter's.
+      // One chunk of up to 64 MB; the job waits a little longer (callTimeoutMs), so this abort is the adapter's.
       signal: AbortSignal.timeout(300_000),
-      body: new Blob([new Uint8Array(bytes.subarray(start, end))], { type }),
+      body: new Blob([new Uint8Array(piece)], { type }),
     });
     if (!response.ok) throw new TikTokError(response.status, null);
   }
@@ -596,79 +605,104 @@ export class TikTokPublisher implements Publisher {
     // inbox upload takes none (the creator picks it in TikTok).
     const cover = videoCoverOf(input.settings);
     if (cover && (inbox || !('atMs' in cover))) return { kind: 'rejected', error: 'bad_request', code: 'COVER_NOT_SUPPORTED' };
-    let bytes: Uint8Array;
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
     try {
-      bytes = await input.readMedia(video.fileId);
+      if (input.openMedia) {
+        stream = await input.openMedia(video.fileId);
+      } else {
+        bytes = await input.readMedia(video.fileId);
+      }
     } catch {
       return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
     }
-    const size = bytes.byteLength;
-    const chunk = Math.min(size, CHUNK);
-    const count = Math.max(1, Math.floor(size / chunk));
-    const source = { source: 'FILE_UPLOAD', video_size: size, chunk_size: chunk, total_chunk_count: count };
-    // An init TikTok refused, or did not answer clearly, opened nothing: nothing is posted before the bytes arrive.
-    const refused = (error: unknown): PublishResult => {
-      const result = publishResult(error, inbox);
-      return result.kind === 'rejected' ? result : { kind: 'rejected', error: 'transient', ...(result.kind === 'unknown' && result.code ? { code: result.code } : {}) };
-    };
-    let init: { publish_id?: unknown; upload_url?: unknown };
-    if (inbox) {
-      // The Upload API's init takes the file's size and chunks only; the creator's options are TikTok's to show.
-      try {
-        init = await this.client.call('POST', '/post/publish/inbox/video/init/', s.accessToken, { source_info: source });
-      } catch (error) {
-        return refused(error);
-      }
-    } else {
-      const chosen = privacy as TikTokPrivacy;
-      // The creator's options now: the chosen privacy level must be one of them, and an interaction the creator turned
-      // off stays off whatever the post asked.
-      let creator: TikTokCreatorInfo;
-      try {
-        creator = await this.client.call<TikTokCreatorInfo>('POST', '/post/publish/creator_info/query/', s.accessToken, {});
-      } catch (error) {
-        return refused(error);
-      }
-      const options = Array.isArray(creator.privacy_level_options) ? creator.privacy_level_options : [];
-      if (!options.includes(chosen)) return { kind: 'rejected', error: 'permission', code: 'PRIVACY_NOT_ALLOWED', message: `${chosen} is not available for this account` };
-      // The creator's own limit on a video's length (it differs per account); TikTok would refuse the init otherwise.
-      const maxSeconds = Number(creator.max_video_post_duration_sec);
-      if (Number.isFinite(maxSeconds) && maxSeconds > 0 && typeof video.durationSeconds === 'number' && video.durationSeconds > maxSeconds) {
-        return { kind: 'rejected', error: 'bad_request', code: 'VIDEO_TOO_LONG', message: `This account posts videos of up to ${Math.floor(maxSeconds)} seconds` };
-      }
-      try {
-        init = await this.client.call('POST', '/post/publish/video/init/', s.accessToken, {
-          post_info: {
-            title: captionOf(input.content),
-            privacy_level: chosen,
-            disable_comment: creator.comment_disabled === true || input.settings.allowComments !== true,
-            disable_duet: creator.duet_disabled === true || input.settings.allowDuet !== true,
-            disable_stitch: creator.stitch_disabled === true || input.settings.allowStitch !== true,
-            ...(cover && 'atMs' in cover ? { video_cover_timestamp_ms: cover.atMs } : {}),
-            ...(disclosure ? brandFields(disclosure) : {}),
-            ...(disclosure?.aiGenerated ? { is_aigc: true } : {}),
-          },
-          source_info: source,
-        });
-      } catch (error) {
-        return refused(error);
-      }
-    }
-    const publishId = typeof init.publish_id === 'string' ? init.publish_id : '';
-    const uploadUrl = typeof init.upload_url === 'string' ? init.upload_url : '';
-    if (!PUBLISH_ID.test(publishId) || !uploadUrl) return { kind: 'rejected', error: 'transient', code: 'NO_UPLOAD_URL' };
     try {
-      for (let i = 0; i < count; i++) {
-        const start = i * chunk;
-        const end = i === count - 1 ? size : start + chunk;
-        await this.client.chunk(uploadUrl, bytes, start, end, size, video.mime);
+      const size = stream ? stream.size : (bytes as Uint8Array).byteLength;
+      const chunkCap = stream ? STREAM_CHUNK : CHUNK;
+      const chunk = Math.min(size, chunkCap);
+      const count = Math.max(1, Math.floor(size / chunk));
+      const source = { source: 'FILE_UPLOAD', video_size: size, chunk_size: chunk, total_chunk_count: count };
+      // An init TikTok refused, or did not answer clearly, opened nothing: nothing is posted before the bytes arrive.
+      const refused = (error: unknown): PublishResult => {
+        const result = publishResult(error, inbox);
+        return result.kind === 'rejected' ? result : { kind: 'rejected', error: 'transient', ...(result.kind === 'unknown' && result.code ? { code: result.code } : {}) };
+      };
+      let init: { publish_id?: unknown; upload_url?: unknown };
+      if (inbox) {
+        // The Upload API's init takes the file's size and chunks only; the creator's options are TikTok's to show.
+        try {
+          init = await this.client.call('POST', '/post/publish/inbox/video/init/', s.accessToken, { source_info: source });
+        } catch (error) {
+          return refused(error);
+        }
+      } else {
+        const chosen = privacy as TikTokPrivacy;
+        // The creator's options now: the chosen privacy level must be one of them, and an interaction the creator turned
+        // off stays off whatever the post asked.
+        let creator: TikTokCreatorInfo;
+        try {
+          creator = await this.client.call<TikTokCreatorInfo>('POST', '/post/publish/creator_info/query/', s.accessToken, {});
+        } catch (error) {
+          return refused(error);
+        }
+        const options = Array.isArray(creator.privacy_level_options) ? creator.privacy_level_options : [];
+        if (!options.includes(chosen)) return { kind: 'rejected', error: 'permission', code: 'PRIVACY_NOT_ALLOWED', message: `${chosen} is not available for this account` };
+        // The creator's own limit on a video's length (it differs per account); TikTok would refuse the init otherwise.
+        const maxSeconds = Number(creator.max_video_post_duration_sec);
+        if (Number.isFinite(maxSeconds) && maxSeconds > 0 && typeof video.durationSeconds === 'number' && video.durationSeconds > maxSeconds) {
+          return { kind: 'rejected', error: 'bad_request', code: 'VIDEO_TOO_LONG', message: `This account posts videos of up to ${Math.floor(maxSeconds)} seconds` };
+        }
+        try {
+          init = await this.client.call('POST', '/post/publish/video/init/', s.accessToken, {
+            post_info: {
+              title: captionOf(input.content),
+              privacy_level: chosen,
+              disable_comment: creator.comment_disabled === true || input.settings.allowComments !== true,
+              disable_duet: creator.duet_disabled === true || input.settings.allowDuet !== true,
+              disable_stitch: creator.stitch_disabled === true || input.settings.allowStitch !== true,
+              ...(cover && 'atMs' in cover ? { video_cover_timestamp_ms: cover.atMs } : {}),
+              ...(disclosure ? brandFields(disclosure) : {}),
+              ...(disclosure?.aiGenerated ? { is_aigc: true } : {}),
+            },
+            source_info: source,
+          });
+        } catch (error) {
+          return refused(error);
+        }
       }
-    } catch (error) {
-      // An upload TikTok did not take whole is never published; the status check says so for certain.
-      const result = publishResult(error);
-      return result.kind === 'rejected' ? { kind: 'rejected', error: 'transient', ...(result.code ? { code: result.code } : {}) } : { kind: 'pending', externalRef: publishId, checkAfterSeconds: CHECK_AFTER_SECONDS };
+      const publishId = typeof init.publish_id === 'string' ? init.publish_id : '';
+      const uploadUrl = typeof init.upload_url === 'string' ? init.upload_url : '';
+      if (!PUBLISH_ID.test(publishId) || !uploadUrl) return { kind: 'rejected', error: 'transient', code: 'NO_UPLOAD_URL' };
+      try {
+        if (stream) {
+          const partSizes: number[] = [];
+          for (let i = 0; i < count; i++) {
+            const start = i * chunk;
+            const end = i === count - 1 ? size : start + chunk;
+            partSizes.push(end - start);
+          }
+          let offset = 0;
+          for await (const piece of rangedMediaChunks(stream.chunks, partSizes)) {
+            await this.client.chunkSlice(uploadUrl, piece, offset, size, video.mime);
+            offset += piece.byteLength;
+          }
+        } else {
+          const buf = bytes as Uint8Array;
+          for (let i = 0; i < count; i++) {
+            const start = i * chunk;
+            const end = i === count - 1 ? size : start + chunk;
+            await this.client.chunk(uploadUrl, buf, start, end, size, video.mime);
+          }
+        }
+      } catch (error) {
+        // An upload TikTok did not take whole is never published; the status check says so for certain.
+        const result = publishResult(error);
+        return result.kind === 'rejected' ? { kind: 'rejected', error: 'transient', ...(result.code ? { code: result.code } : {}) } : { kind: 'pending', externalRef: publishId, checkAfterSeconds: CHECK_AFTER_SECONDS };
+      }
+      return { kind: 'pending', externalRef: publishId, checkAfterSeconds: CHECK_AFTER_SECONDS };
+    } finally {
+      await closeMediaStream(stream);
     }
-    return { kind: 'pending', externalRef: publishId, checkAfterSeconds: CHECK_AFTER_SECONDS };
   }
 
   // A photo post: every image's URL first (nothing is sent without all of them), the creator's options, then one init.

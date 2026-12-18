@@ -611,8 +611,13 @@ import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 
 import {
   zDocumentRequestCreateInput,
+  zDocumentRequestCreateResult,
   zDocumentRequestCancelInput,
   zDocumentRequestRemindInput,
+  zDocumentRequestLinkRotateInput,
+  zDocumentRequestLinkRotateResult,
+  zDocumentRequestLinkRevokeInput,
+  zDocumentRequestLinkRevokeResult,
   zDocumentRequestListInput,
   zDocumentRequestRow,
   zDocumentRequestByBankLinesInput,
@@ -621,9 +626,11 @@ import {
 
 export const financeContractParts = {
   documentRequests: {
-    create: oc.input(zDocumentRequestCreateInput).output(z.object({ id: zId })),
+    create: oc.input(zDocumentRequestCreateInput).output(zDocumentRequestCreateResult),
     cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
     remind: oc.input(zDocumentRequestRemindInput).output(z.object({ success: z.boolean() })),
+    linkRotate: oc.input(zDocumentRequestLinkRotateInput).output(zDocumentRequestLinkRotateResult),
+    linkRevoke: oc.input(zDocumentRequestLinkRevokeInput).output(zDocumentRequestLinkRevokeResult),
     list: oc.input(zDocumentRequestListInput).output(z.array(zDocumentRequestRow)),
     byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.array(zDocumentRequestByBankLineRow)),
   },

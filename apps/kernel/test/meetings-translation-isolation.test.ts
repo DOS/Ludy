@@ -12,6 +12,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 describe('a translation is never a source: the migrations (E1, #3184)', () => {
   it('no migration but the ones that make the table, purge it and give it the transcript kind names it, so no search definer, mail query or export reads it', () => {
     const naming = readdirSync(MIGRATIONS)
+      .sort()
       .filter((name) => name.endsWith('.sql') && /(?:crove|ludy)_meetings\.translation\b/.test(readFileSync(join(MIGRATIONS, name), 'utf8')))
       .map((name) => name.replace(/^\d+_/, ''));
     // The org purge's list names every tenant table, so each later restatement of it (A5, #3163: the rough notes table; B1, #3165: the calendar cache; A6, #3164: the member's webhook tables; B4, #3168; C1, #3173: the meeting platform import tables; #2591: projects; #3323: sign; #3394: payroll_leave_entry; #3412: hr departments; #3310 C3b: outbox_held; #3526: sign templates; #3578: minutes templates; #3558: personal to-do lists) names this one too, as the list's entry and nothing else; the purge of a former member's Vy rows, which deletes by org and member and judges the latest exit by created_at (#3194), and the index that serves its reads sit before the last five restatements (the e-invoice notice's, the to-do lists', the supplier bank accounts' and the supplier payments' of #3113, the MISA AMIS connection's of #3875 and the MISA AMIS push table's of #3902).
@@ -390,6 +391,16 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_enrichment_connector.sql',
       // #9552 (Partner pitch deck & company profile analyzer): org_purge restates the full table list adding ludy_crm.company_dossier ahead of ludy_crm.deal.
       'ludy_crm_company_dossier.sql',
+      // #9313 (Event-driven Dy action bundles): org_purge restates the full table list adding ludy_crm.dy_action_bundle ahead of ludy_crm.deal, preserving the meetings translation policy intact.
+      'ludy_kernel_dy_bundle_wake_and_queues.sql',
+      // #9314 (Per-rep Dy writing style memory): org_purge restates the full table list adding ludy_crm.rep_style_profile ahead of ludy_crm.party_attention_seen, preserving the meetings translation policy intact.
+      'ludy_crm_rep_style_profile.sql',
+      // #9751 (Wake-driven Dy pre-meeting brief drafts): org_purge restates the full table list adding ludy_crm.pre_meeting_brief ahead of ludy_crm.deal, preserving the meetings translation policy intact.
+      'ludy_crm_pre_meeting_brief_and_quiet_days.sql',
+      // #2474 (Org Uy ad-draft preference memory): org_purge restates the full table list adding ludy_ads.ad_style_profile ahead of ludy_ads.ad_flag_setting, preserving the meetings translation policy intact.
+      'ludy_ads_style_profile.sql',
+      // #9795 (WhatsApp Business outbound templates): org_purge restates the full table list adding ludy_crm.party_whatsapp_consent, whatsapp_template_send, whatsapp_template, and whatsapp_template_config ahead of ludy_crm.booking, preserving the meetings translation policy intact.
+      'ludy_crm_whatsapp_outbound_templates.sql',
     ]);
   });
 });

@@ -4,10 +4,11 @@
 // words) that show it, or "not heard". Code checked every claim before it got here: a "covered" line cites transcript lines that exist, and one without such a line was already turned into "not heard". There is no
 // score and nothing about a person; the answer lives only in this component's state and is never stored. A cited line opens the transcript at its time.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useCallback, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ADHERENCE_AGENDA_MAX, ADHERENCE_LINE_CHARS, ADHERENCE_TYPED_MAX, type AdherenceAnswer, type AdherenceStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
@@ -17,6 +18,16 @@ import { useAiAvailability } from '../lib/ai-availability.ts';
 import { clock } from './meeting-transcript.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import {
+  ADHERENCE_FILTERS,
+  copyAnalysisText,
+  filterAdherenceItems,
+  formatAdherenceReportPlainText,
+  formatUncoveredAgendaPlainText,
+  summarizeAdherence,
+  type AdherenceFilter,
+} from '../lib/meeting-analysis-workbench.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // Reading the agenda is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -125,7 +136,7 @@ function Vy({ meetingId, typed, ready, onJump }: { meetingId: string; typed: str
       <div aria-live="polite" className="space-y-2">
         {check.isPending && <p className="text-xs">{t('running')}</p>}
         {check.error && <ErrorText>{errorMessage(check.error)}</ErrorText>}
-        {check.data && <AdherenceResult answer={check.data} onJump={onJump} />}
+        {check.data && <AdherenceResult key={check.submittedAt} answer={check.data} onJump={onJump} />}
       </div>
     </div>
   );
@@ -134,34 +145,147 @@ function Vy({ meetingId, typed, ready, onJump }: { meetingId: string; typed: str
 // The answer from the server's answer alone: each agenda line as it was given with "covered" and the transcript lines it cites, or "not heard"; or "nothing to check", or the fixed words of a failure.
 export function AdherenceResult({ answer, onJump }: { answer: AdherenceAnswer; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.adherence');
+  const [filter, setFilter] = useState<AdherenceFilter>('all');
+  const copyKindRef = useRef<'report' | 'uncovered'>('report');
+  const [settledCopyKind, setSettledCopyKind] = useState<'report' | 'uncovered'>('report');
+  const copyWithKind = useCallback(async (text: string) => {
+    const kind = copyKindRef.current;
+    const ok = await copyAnalysisText(text);
+    if (copyKindRef.current === kind) setSettledCopyKind(kind);
+    return ok;
+  }, []);
+  const copy = useCopyFeedback(copyWithKind);
+
   if (answer.state === 'checked') {
+    const summary = summarizeAdherence(answer.items);
+    const visibleItems = filterAdherenceItems(answer.items, filter);
+    const filterCounts: Record<AdherenceFilter, number> = {
+      all: summary.total,
+      notHeard: summary.notHeard,
+      covered: summary.covered,
+    };
+    const summaryLine = t('workbench.summary', {
+      covered: String(summary.covered),
+      total: String(summary.total),
+      notHeard: String(summary.notHeard),
+    });
+
+    const handleCopyReport = () => {
+      copyKindRef.current = 'report';
+      const plainText = formatAdherenceReportPlainText(visibleItems, clock, {
+        title: t('title'),
+        summary: summaryLine,
+        covered: t('covered'),
+        notHeard: t('notHeard'),
+      });
+      copy.run(plainText);
+    };
+
+    const handleCopyUncovered = () => {
+      copyKindRef.current = 'uncovered';
+      const plainText = formatUncoveredAgendaPlainText(answer.items, {
+        title: t('workbench.uncoveredTitle'),
+      });
+      copy.run(plainText);
+    };
+
     return (
       <div className="space-y-3 rounded-lg border border-border bg-card p-3" data-testid="adherence-answer">
         <p className="text-sm font-semibold">{t('answerTitle')}</p>
-        <ol className="space-y-3">
-          {answer.items.map((item) => (
-            <li key={item.n} className="space-y-1" data-testid="adherence-item">
-              <p className="flex flex-wrap items-baseline gap-2 text-sm">
-                <Badge variant={item.covered ? 'secondary' : 'outline'} data-testid={item.covered ? 'adherence-covered' : 'adherence-not-heard'}>
-                  {item.covered ? t('covered') : t('notHeard')}
-                </Badge>
-                <span>{item.text}</span>
-              </p>
-              {item.cites.length > 0 && (
-                <ul className="space-y-1 pl-2">
-                  {item.cites.map((cite) => (
-                    <li key={cite.n}>
-                      <button type="button" className="flex w-full items-baseline gap-3 rounded px-1 py-1 text-left hover:bg-muted max-md:min-h-11 max-md:items-center" title={t('jump')} onClick={() => onJump(cite.startSeconds)}>
-                        <span className="font-mono text-xs text-muted-foreground">{clock(cite.startSeconds)}</span>
-                        <span className="text-xs">{cite.text}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
-          ))}
-        </ol>
+        <div className="space-y-2 border-b border-border pb-3" data-testid="adherence-workbench">
+          <p className="rounded bg-muted px-2.5 py-1.5 text-xs text-foreground tabular-nums" data-testid="adherence-coverage-summary">
+            {summaryLine}
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('workbench.filterLabel')}>
+              {ADHERENCE_FILTERS.map((kind) => {
+                const pressed = filter === kind;
+                return (
+                  <Button
+                    key={kind}
+                    type="button"
+                    size="sm"
+                    variant={pressed ? 'default' : 'outline'}
+                    aria-pressed={pressed}
+                    className="max-md:min-h-11 tabular-nums focus-visible:ring-2"
+                    onClick={() => setFilter(kind)}
+                    data-testid={`adherence-filter-${kind}`}
+                  >
+                    {t(`workbench.filters.${kind}`, { count: String(filterCounts[kind]) })}
+                  </Button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="max-md:min-h-11 focus-visible:ring-2"
+                disabled={visibleItems.length === 0}
+                onClick={handleCopyReport}
+                data-testid="adherence-copy-report"
+              >
+                {t('workbench.copyReport')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="max-md:min-h-11 focus-visible:ring-2"
+                disabled={summary.notHeard === 0}
+                onClick={handleCopyUncovered}
+                data-testid="adherence-copy-uncovered"
+              >
+                {t('workbench.copyUncovered')}
+              </Button>
+            </div>
+          </div>
+          <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="adherence-copy-status">
+            {copy.state === 'copied'
+              ? settledCopyKind === 'uncovered'
+                ? t('workbench.copiedUncovered')
+                : t('workbench.copiedReport')
+              : copy.state === 'failed'
+                ? t('workbench.copyFailed')
+                : ''}
+          </p>
+        </div>
+        {visibleItems.length === 0 ? (
+          <p className="text-sm text-muted-foreground" data-testid="adherence-empty-filter">
+            {t('workbench.emptyFilter')}
+          </p>
+        ) : (
+          <ol className="space-y-3">
+            {visibleItems.map((item) => (
+              <li key={item.n} className="space-y-1" data-testid="adherence-item">
+                <p className="flex flex-wrap items-baseline gap-2 text-sm">
+                  <Badge variant={item.covered ? 'secondary' : 'outline'} data-testid={item.covered ? 'adherence-covered' : 'adherence-not-heard'}>
+                    {item.covered ? t('covered') : t('notHeard')}
+                  </Badge>
+                  <span>{item.text}</span>
+                </p>
+                {item.cites.length > 0 && (
+                  <ul className="space-y-1 pl-2">
+                    {item.cites.map((cite) => (
+                      <li key={cite.n}>
+                        <button
+                          type="button"
+                          className="flex w-full items-baseline gap-3 rounded px-1 py-1 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 max-md:items-center"
+                          title={t('jump')}
+                          onClick={() => onJump(cite.startSeconds)}
+                        >
+                          <span className="font-mono text-xs text-muted-foreground">{clock(cite.startSeconds)}</span>
+                          <span className="text-xs">{cite.text}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ol>
+        )}
         {answer.omitted !== undefined && <p className="text-xs text-muted-foreground" data-testid="adherence-omitted">{t('omitted', { count: String(answer.omitted), max: String(ADHERENCE_AGENDA_MAX) })}</p>}
         {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
         <p className="text-xs text-muted-foreground">{t('private')}</p>

@@ -197,6 +197,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một dự án bạn quản lý có biên lợi nhuận âm (chi phí đạt {pct}% dự toán)',
     en: 'A project you manage has negative gross margin (actual cost at {pct}% of budget)',
   },
+  'projects.okrSlippingProjects': {
+    vi: '{count} dự án liên kết mục tiêu công ty đang chậm tiến độ cần rà soát',
+    en: '{count} project(s) linked to a company OKR are slipping',
+  },
+  'projects.milestonePendingAcceptance': {
+    vi: '{count} cột mốc đã hoàn thành cần nghiệm thu để thu tiền',
+    en: '{count} completed milestone(s) need client acceptance before billing',
+  },
+  'projects.milestoneBillingOverdue': {
+    vi: '{count} cột mốc thanh toán đã quá hạn xuất hóa đơn hoặc thu tiền',
+    en: '{count} billable milestone(s) are overdue for invoicing or collection',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

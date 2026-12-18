@@ -81,6 +81,22 @@ describe('WeeklyNoticeSetting', () => {
     expect(catalog('en').notifications.weeklyNotice.saved).toBe('Saved');
     expect(catalog('vi').notifications.weeklyNotice.saved).toBe('Đã lưu');
   });
+
+  it('shows quick Monday time preset chips only when enabled and enforces >= 44px touch targets (#9838)', () => {
+    const offHtml = render({ enabled: false, minute: 480 });
+    expect(offHtml).not.toContain('data-testid="weekly-notice-presets"');
+    expect(offHtml).toContain('min-h-11');
+
+    const onHtml = render({ enabled: true, minute: 480 });
+    expect(onHtml).toContain('data-testid="weekly-notice-presets"');
+    for (const preset of [450, 480, 510, 540]) {
+      const btn = new RegExp(`<button[^>]*data-testid="weekly-notice-preset-${preset}"[^>]*>`).exec(onHtml)?.[0] ?? '';
+      expect(btn).toContain(`aria-pressed="${preset === 480 ? 'true' : 'false'}"`);
+      expect(btn).toContain('max-md:min-h-11');
+    }
+    const timeInput = /<input[^>]*data-testid="weekly-notice-time"[^>]*>/.exec(onHtml)?.[0] ?? '';
+    expect(timeInput).toContain('min-h-11');
+  });
 });
 
 describe('the weekly notice text in the app (#4967)', () => {

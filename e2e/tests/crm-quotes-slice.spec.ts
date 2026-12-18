@@ -19,7 +19,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
   await signInNewUser(page, newEmail('quote-slice'));
   const slug = await createOrg(page, 'Công ty Cả Luồng Báo Giá');
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
   const dealCard = () => page.getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' });
 
   await test.step('a deal for the customer', async () => {

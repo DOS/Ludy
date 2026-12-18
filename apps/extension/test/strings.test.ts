@@ -59,6 +59,90 @@ describe('popup strings', () => {
     }
   });
 
+  it('includes live quick-tag, countdown, and recent filter strings with required placeholders and zero em dashes (#9708)', () => {
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      expect(strings.recNoteTimestampTitle).toContain('{time}');
+      expect(strings.recNoteTimestampFrozenTitle).toContain('{time}');
+      expect(strings.recNotesCount).toContain('{count}');
+      expect(strings.agendaCountdown.inMinutes).toContain('{minutes}');
+      expect(strings.agendaCountdown.inHours).toContain('{hours}');
+      expect(strings.agendaCountdown.inHoursMinutes).toContain('{hours}');
+      expect(strings.agendaCountdown.inHoursMinutes).toContain('{minutes}');
+      expect(Object.keys(strings.recentFilters).sort()).toEqual(['all', 'error', 'processing', 'ready']);
+      expect(Object.keys(strings.recentFilterEmpty).sort()).toEqual(['all', 'error', 'processing', 'ready']);
+      for (const value of texts(strings)) {
+        expect(value).not.toContain('\u2014');
+      }
+    }
+  });
+
+  it('includes pre-meeting prep copy, overdue, agenda refresh, and recent link share strings with placeholders (#9716)', () => {
+    const countKeys = [
+      'agendaPrepCountActionOne',
+      'agendaPrepCountActionMany',
+      'agendaPrepCountDecisionOne',
+      'agendaPrepCountDecisionMany',
+    ] as const;
+    const plainKeys = [
+      'agendaRefresh',
+      'agendaRefreshing',
+      'agendaPrepOverdue',
+      'agendaPrepCopy',
+      'agendaPrepCopied',
+      'agendaPrepCopyFailed',
+      'recentCopyLink',
+      'recentLinkCopied',
+      'recentLinkCopyFailed',
+    ] as const;
+    for (const key of [...countKeys, ...plainKeys]) {
+      expect(ENGLISH[key]).not.toBe(VIETNAMESE[key]);
+    }
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      for (const key of countKeys) {
+        expect(strings[key]).toContain('{count}');
+        expect(strings[key].length).toBeLessThanOrEqual(75);
+      }
+      for (const key of plainKeys) {
+        expect(strings[key].trim().length).toBeGreaterThan(0);
+        expect(strings[key].length).toBeLessThanOrEqual(75);
+      }
+    }
+  });
+
+  it('includes 1-click re-detect, pre-recording readiness, and capture-mode pill strings with zero em dashes (#9840)', () => {
+    const titleKeys = ['liveRedetectUpdated', 'liveRedetectKeptManual'] as const;
+    const plainKeys = [
+      'liveRedetect',
+      'liveRedetecting',
+      'liveRedetectLabel',
+      'liveRedetectNotFound',
+      'readinessLabel',
+      'readinessMicReady',
+      'readinessMicPrompt',
+      'readinessMicAllow',
+      'readinessMicBlocked',
+      'readinessTabRestricted',
+      'recModeGroupLabel',
+      'recModeTabAndMic',
+      'recModeTabOnly',
+      'recModeWithVideo',
+      'recModeAudioOnly',
+    ] as const;
+    for (const key of [...titleKeys, ...plainKeys]) {
+      expect(ENGLISH[key]).not.toBe(VIETNAMESE[key]);
+    }
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      for (const key of titleKeys) {
+        expect(strings[key]).toContain('{title}');
+        expect(strings[key]).not.toContain('\u2014');
+      }
+      for (const key of plainKeys) {
+        expect(strings[key].trim().length).toBeGreaterThan(0);
+        expect(strings[key]).not.toContain('\u2014');
+      }
+    }
+  });
+
   it.each([
     ['en', ENGLISH],
     ['en-US', ENGLISH],

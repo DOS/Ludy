@@ -53,6 +53,12 @@ vi.mock('../src/lib/api.ts', async () => {
             queryFn: () => Promise.reject(new Error('not fetched in SSR test')),
           });
         }
+        if (prop === 'mutationOptions') {
+          return (opts?: Record<string, unknown>) => ({
+            mutationFn: () => Promise.resolve({}),
+            ...opts,
+          });
+        }
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },

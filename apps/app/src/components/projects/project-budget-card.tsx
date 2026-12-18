@@ -11,6 +11,7 @@ import {
   type ProjectCostAlertTier,
   type ProjectMarginStatus,
   type ProjectMarginSummary,
+  type ProjectMilestoneBillingSummary,
 } from '@ludy/kernel-contract';
 import { Decimal, effectiveProjectBudgetBurnFloorInt, money } from '@ludy/l10n-vn';
 import { useId, useState, type FormEvent } from 'react';
@@ -30,7 +31,10 @@ import {
   formatSignedDecimalMoney,
   isValidCostRateInput,
 } from '../../lib/projects-time.ts';
+import type { ProjectAcceptanceCompletedTask } from '../project-acceptance-sign-handoff.tsx';
+import type { MilestoneBillingDrawerProject } from './milestone-billing-drawer.tsx';
 import { ProjectBudgetHealthBriefDialog } from './project-budget-health-brief-dialog.tsx';
+import { ProjectRetainerPanel } from './project-retainer-panel.tsx';
 import { ProjectRetainerRolloverCard } from './project-retainer-rollover-card.tsx';
 
 const BUDGET_AMOUNT_PATTERN = /^\d{1,16}(\.\d{1,2})?$/;
@@ -280,30 +284,168 @@ function ProjectMarginTelemetryBlock({
   );
 }
 
+function ProjectMilestoneCashLoopBlock({
+  billingSummary,
+  locale,
+  withBorder,
+}: {
+  billingSummary: ProjectMilestoneBillingSummary;
+  locale: 'vi' | 'en';
+  withBorder: boolean;
+}) {
+  const t = useTranslations('projects.budget');
+  if (!billingSummary.hasBillableMilestones || billingSummary.currencies.length === 0) return null;
+
+  return (
+    <div
+      className={cn('space-y-3', withBorder && 'border-t border-border/60 pt-3')}
+      data-testid="project-milestone-cash-loop"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {withBorder && <h4 className="text-xs font-semibold text-foreground">{t('milestoneCashLoopTitle')}</h4>}
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {t('milestoneCashLoopCount', { count: String(billingSummary.totalBillableMilestones) })}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {billingSummary.readyForAcceptanceCount > 0 && (
+            <Badge variant="brand" className="text-xs tabular-nums" data-testid="project-cash-loop-ready-badge">
+              {t('milestoneCashLoopReadyBadge', { count: String(billingSummary.readyForAcceptanceCount) })}
+            </Badge>
+          )}
+          {billingSummary.overdueCount > 0 && (
+            <Badge variant="destructive" className="text-xs tabular-nums" data-testid="project-cash-loop-overdue-badge">
+              {t('milestoneCashLoopOverdueBadge', { count: String(billingSummary.overdueCount) })}
+            </Badge>
+          )}
+        </div>
+      </div>
+
+      <div className="space-y-2.5">
+        {billingSummary.currencies.map((bucket) => {
+          const hasGap = money(bucket.cashGapAmount).greaterThan(ZERO);
+          const hasAcceptedUnbilled = money(bucket.acceptedUnbilledAmount).greaterThan(ZERO);
+          return (
+            <div
+              key={bucket.currency}
+              className="space-y-2"
+              data-testid={`project-milestone-cash-loop-currency-${bucket.currency}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline" className="text-xs font-medium">
+                    {bucket.currency}
+                  </Badge>
+                  {bucket.collectionPct !== null && (
+                    <span className="text-muted-foreground tabular-nums" data-testid={`project-cash-loop-pct-${bucket.currency}`}>
+                      {t('milestoneCashLoopCollectionPct', { pct: formatPctLocale(bucket.collectionPct, locale) })}
+                    </span>
+                  )}
+                </div>
+                {hasAcceptedUnbilled && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {t('milestoneCashLoopAcceptedUnbilled', {
+                      amount: formatDecimalMoney(bucket.acceptedUnbilledAmount, locale),
+                      currency: bucket.currency,
+                    })}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">{t('milestoneCashLoopPlanned')}</p>
+                  <p
+                    className="mt-0.5 text-sm font-semibold text-foreground tabular-nums"
+                    data-testid={`project-cash-loop-planned-${bucket.currency}`}
+                  >
+                    {formatDecimalMoney(bucket.plannedBillableAmount, locale)} {bucket.currency}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">{t('milestoneCashLoopPendingAcceptance')}</p>
+                  <p
+                    className="mt-0.5 text-sm font-semibold text-foreground tabular-nums"
+                    data-testid={`project-cash-loop-pending-${bucket.currency}`}
+                  >
+                    {formatDecimalMoney(bucket.pendingAcceptanceAmount, locale)} {bucket.currency}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">{t('milestoneCashLoopBilled')}</p>
+                  <p
+                    className="mt-0.5 text-sm font-semibold text-foreground tabular-nums"
+                    data-testid={`project-cash-loop-billed-${bucket.currency}`}
+                  >
+                    {formatDecimalMoney(bucket.billedAmount, locale)} {bucket.currency}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">{t('milestoneCashLoopCollected')}</p>
+                  <p
+                    className="mt-0.5 text-sm font-semibold text-foreground tabular-nums"
+                    data-testid={`project-cash-loop-collected-${bucket.currency}`}
+                  >
+                    {formatDecimalMoney(bucket.collectedAmount, locale)} {bucket.currency}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">{t('milestoneCashLoopCashGap')}</p>
+                  <p
+                    className={cn(
+                      'mt-0.5 text-sm font-semibold tabular-nums',
+                      hasGap ? 'text-warning' : 'text-foreground',
+                    )}
+                    data-testid={`project-cash-loop-gap-${bucket.currency}`}
+                  >
+                    {formatDecimalMoney(bucket.cashGapAmount, locale)} {bucket.currency}
+                  </p>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function ProjectBudgetCard({
   summary,
   marginSummary,
+  milestoneBillingSummary,
   canManage = false,
+  canViewFinancials = canManage,
   onEdit,
   onOpenVyBrief,
 }: {
   summary: ProjectBudgetSummary;
   marginSummary?: ProjectMarginSummary | undefined;
+  milestoneBillingSummary?: ProjectMilestoneBillingSummary | undefined;
   canManage?: boolean;
+  canViewFinancials?: boolean;
   onEdit?: (() => void) | undefined;
   onOpenVyBrief?: (() => void) | undefined;
 }) {
   const t = useTranslations('projects.budget');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const showMarginOnly = !summary.hasBudget && Boolean(marginSummary?.hasCostData);
+  const showCashLoop = canViewFinancials && Boolean(milestoneBillingSummary?.hasBillableMilestones);
+  const showMarginOnly = !summary.hasBudget && (Boolean(marginSummary?.hasCostData) || showCashLoop);
 
   if (!summary.hasBudget && !showMarginOnly) return null;
 
-  if (showMarginOnly && marginSummary) {
+  if (showMarginOnly) {
     return (
       <Card padding="sm" className="space-y-3" data-testid="project-budget-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-foreground">{t('costAndMarginSectionTitle')}</h3>
+          <h3 className="text-sm font-semibold text-foreground">
+            {marginSummary?.hasCostData ? t('costAndMarginSectionTitle') : t('milestoneCashLoopTitle')}
+          </h3>
           <div className="flex flex-wrap items-center gap-2">
             {canManage && onEdit && (
               <Button
@@ -319,7 +461,16 @@ export function ProjectBudgetCard({
             )}
           </div>
         </div>
-        <ProjectMarginTelemetryBlock marginSummary={marginSummary} locale={locale} withBorder={false} />
+        {marginSummary?.hasCostData && (
+          <ProjectMarginTelemetryBlock marginSummary={marginSummary} locale={locale} withBorder={false} />
+        )}
+        {showCashLoop && milestoneBillingSummary && (
+          <ProjectMilestoneCashLoopBlock
+            billingSummary={milestoneBillingSummary}
+            locale={locale}
+            withBorder={Boolean(marginSummary?.hasCostData)}
+          />
+        )}
       </Card>
     );
   }
@@ -497,6 +648,10 @@ export function ProjectBudgetCard({
       {marginSummary?.hasCostData && (
         <ProjectMarginTelemetryBlock marginSummary={marginSummary} locale={locale} withBorder />
       )}
+
+      {showCashLoop && milestoneBillingSummary && (
+        <ProjectMilestoneCashLoopBlock billingSummary={milestoneBillingSummary} locale={locale} withBorder />
+      )}
     </Card>
   );
 }
@@ -649,19 +804,27 @@ function draftFromSummary(
 export function ProjectBudgetSection({
   projectId,
   slug,
+  project,
+  completedTasks,
   timeZone,
   summary,
   marginSummary,
+  milestoneBillingSummary,
   defaultHourlyCostRate,
   canManage,
+  canViewFinancials = canManage,
 }: {
   projectId: string;
   slug?: string | undefined;
+  project?: MilestoneBillingDrawerProject | undefined;
+  completedTasks?: readonly ProjectAcceptanceCompletedTask[] | undefined;
   timeZone?: string | undefined;
   summary: ProjectBudgetSummary | undefined;
   marginSummary?: ProjectMarginSummary | undefined;
+  milestoneBillingSummary?: ProjectMilestoneBillingSummary | undefined;
   defaultHourlyCostRate?: string | null | undefined;
   canManage: boolean;
+  canViewFinancials?: boolean;
 }) {
   const t = useTranslations('projects.budget');
   const idPrefix = useId();
@@ -783,18 +946,29 @@ export function ProjectBudgetSection({
     );
   }
 
-  if (summary && (summary.hasBudget || marginSummary?.hasCostData)) {
+  if (summary && (summary.hasBudget || marginSummary?.hasCostData || (canViewFinancials && milestoneBillingSummary?.hasBillableMilestones))) {
     return (
       <div className="space-y-3">
         <ProjectBudgetCard
           summary={summary}
           marginSummary={marginSummary}
+          milestoneBillingSummary={milestoneBillingSummary}
           canManage={canManage}
+          canViewFinancials={canViewFinancials}
           onEdit={canManage ? openEditor : undefined}
           onOpenVyBrief={summary.hasBudget ? () => setBriefOpen(true) : undefined}
         />
         {summary.hasBudget && summary.billingMode === 'retainer' && (
-          <ProjectRetainerRolloverCard projectId={projectId} timeZone={timeZone} />
+          <>
+            <ProjectRetainerPanel
+              projectId={projectId}
+              slug={slug}
+              project={project}
+              completedTasks={completedTasks}
+              canManage={canManage}
+            />
+            <ProjectRetainerRolloverCard projectId={projectId} timeZone={timeZone} />
+          </>
         )}
         {briefOpen && (
           <ProjectBudgetHealthBriefDialog

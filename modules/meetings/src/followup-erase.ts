@@ -21,6 +21,31 @@ export async function lockFollowup(ctx: Ctx, meetingId: string): Promise<void> {
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.followup:${ctx.orgId}:${meetingId.toLowerCase()}`}, 0))`.execute(ctx.trx);
 }
 
+/**
+ * Advisory xact lock serializing Dy Action Bundle approvals (`mode = 'read'`, shared) against meeting
+ * redaction, deletion, retention shred, unlinking, and republishing (`mode = 'write'`, exclusive).
+ * Used instead of `SELECT ... FOR SHARE` on `ludy_meetings.meeting`/`meeting_result` because PostgreSQL
+ * applies `CMD_UPDATE` RLS policies to `FOR SHARE` (rejecting published `meeting_result` and non-recorder
+ * org readers). Always acquired strictly AFTER `lockFollowup` and BEFORE `meeting`/`task`/`dy_action_bundle`.
+ */
+export function dyBundleMeetingAdvisoryKey(orgId: string, meetingId: string): string {
+  return `meetings.dy_bundle:${orgId.toLowerCase()}:${meetingId.toLowerCase()}`;
+}
+
+export async function lockDyBundleMeeting(
+  trx: QueryContext['trx'],
+  orgId: string,
+  meetingId: string,
+  mode: 'read' | 'write',
+): Promise<void> {
+  const key = sql`pg_catalog.hashtextextended(${dyBundleMeetingAdvisoryKey(orgId, meetingId)}, 0)`;
+  if (mode === 'write') {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(${key})`.execute(trx);
+  } else {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(${key})`.execute(trx);
+  }
+}
+
 /** Drops the payload and the subject of every follow-up mail and every tracked-word alert mail of the meeting (the recorder can type meeting content into a follow-up subject); answers how many mails were changed (a count for the audit row, never text). */
 export async function dropFollowupPayloads(ctx: Ctx, meetingId: string): Promise<number> {
   await lockFollowup(ctx, meetingId);

@@ -22,6 +22,9 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.costBudgetWarning', params: { pct: 85 } },
   { key: 'projects.costBudgetExceeded', params: { pct: 100 } },
   { key: 'projects.marginNegative', params: { pct: 120 } },
+  { key: 'projects.okrSlippingProjects', params: { count: 2 } },
+  { key: 'projects.milestonePendingAcceptance', params: { count: 2 } },
+  { key: 'projects.milestoneBillingOverdue', params: { count: 3 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
@@ -83,5 +86,32 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(enSay('today.items.projects.more', { count: 1 })).toBe('1 more project task needs your attention');
     expect(enSay('today.items.projects.more', { count: 4 })).toBe('4 more project tasks need your attention');
+    expect(enSay('today.items.projects.okrSlippingProjects', { count: 1 })).toBe(
+      '1 project linked to a company OKR is slipping',
+    );
+    expect(enSay('today.items.projects.okrSlippingProjects', { count: 3 })).toBe(
+      '3 projects linked to a company OKR are slipping',
+    );
+    expect(viSay('today.items.projects.okrSlippingProjects', { count: 2 })).toBe(
+      '2 dự án liên kết mục tiêu công ty đang chậm tiến độ cần rà soát',
+    );
+    expect(enSay('today.items.projects.milestonePendingAcceptance', { count: 1 })).toBe(
+      '1 completed milestone needs client acceptance before billing',
+    );
+    expect(enSay('today.items.projects.milestonePendingAcceptance', { count: 2 })).toBe(
+      '2 completed milestones need client acceptance before billing',
+    );
+    expect(viSay('today.items.projects.milestonePendingAcceptance', { count: 2 })).toBe(
+      '2 cột mốc đã hoàn thành cần nghiệm thu để thu tiền',
+    );
+    expect(enSay('today.items.projects.milestoneBillingOverdue', { count: 1 })).toBe(
+      '1 billable milestone is overdue for invoicing or collection',
+    );
+    expect(enSay('today.items.projects.milestoneBillingOverdue', { count: 3 })).toBe(
+      '3 billable milestones are overdue for invoicing or collection',
+    );
+    expect(viSay('today.items.projects.milestoneBillingOverdue', { count: 3 })).toBe(
+      '3 cột mốc thanh toán đã quá hạn xuất hóa đơn hoặc thu tiền',
+    );
   });
 });

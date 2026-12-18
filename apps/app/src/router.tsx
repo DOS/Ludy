@@ -129,6 +129,7 @@ const SocialFeedsPage = lazyRouteComponent(() => import('./routes/social-feeds.t
 const SocialReviewPage = lazyRouteComponent(() => import('./routes/social-review.tsx'), 'SocialReviewPage');
 const QuoteDocumentPage = lazyRouteComponent(() => import('./routes/quote-document.tsx'), 'QuoteDocumentPage');
 const MinutesPublicPage = lazyRouteComponent(() => import('./routes/minutes-page.tsx'), 'MinutesPublicPage');
+const DocumentRequestUploadPage = lazyRouteComponent(() => import('./routes/document-request-upload.tsx'), 'DocumentRequestUploadPage');
 const SocialReportPage = lazyRouteComponent(() => import('./routes/social-report.tsx'), 'SocialReportPage');
 const BookingPage = lazyRouteComponent(() => import('./routes/booking-page.tsx'), 'BookingPage');
 const SocialPlanPrintPage = lazyRouteComponent(() => import('./routes/social-plan-print.tsx'), 'SocialPlanPrintPage');
@@ -393,6 +394,14 @@ const minutesPageRoute = createRoute({
   path: MINUTES_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: MinutesPublicPage,
+});
+
+// Public Finance document-request upload page (#9726, Wave 4B Step 2-2): /-/doc-upload#<token>, no account.
+const publicDocUploadRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/-/doc-upload',
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: DocumentRequestUploadPage,
 });
 
 // Public signing ceremony (#3325): /-/sign#<token>, no account. Token stays strictly in the URL hash fragment.
@@ -1022,7 +1031,7 @@ const hrPayrollRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/p
 // The HR app's declaration lists (#2533): the D02-LT, the quarterly and annual PIT data and the certificate data, to print, save as a PDF or download as xlsx.
 const hrDeclarationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/declarations', component: HrDeclarationsPage });
 const hrBankTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/bank-templates', component: HrBankTemplatesPage });
-type HrMyTabParam = 'overview' | 'attendance' | 'pay' | 'profile' | 'checkin';
+type HrMyTabParam = 'overview' | 'attendance' | 'pay' | 'profile' | 'checkin' | 'timesheet' | 'shifts' | 'payslips';
 
 interface HrMySearch {
   tab?: HrMyTabParam;
@@ -1031,7 +1040,7 @@ interface HrMySearch {
   qr?: string;
 }
 
-const HR_MY_TABS: ReadonlySet<string> = new Set(['overview', 'attendance', 'pay', 'profile', 'checkin']);
+const HR_MY_TABS: ReadonlySet<string> = new Set(['overview', 'attendance', 'pay', 'profile', 'checkin', 'timesheet', 'shifts', 'payslips']);
 
 export function parseHrMySearch(search: Record<string, unknown>): HrMySearch {
   const out: HrMySearch = {};
@@ -1509,6 +1518,7 @@ const routeTree = rootRoute.addChildren([
   reportRoute,
   quoteDocumentRoute,
   minutesPageRoute,
+  publicDocUploadRoute,
   signCeremonyRoute,
   signDirectRoute,
   signPublicHubRoute,

@@ -221,6 +221,25 @@ describe('buildVoucherPrintLinesFromJournal', () => {
     expect(sum(lines.map((l) => l.amount)).toString()).toBe('2450000');
     expect(lines.find((l) => l.creditAccount === '1121')?.amount).toBe('2401000');
     expect(lines.find((l) => l.creditAccount === '515')?.memo).toBe('FX gain');
+    assertExactAccountTotals(rows, lines);
+  });
+
+  it('prints a foreign-currency cash payment with FX loss 635 without fabricating a receipt line', () => {
+    const rows: JournalLineForPrint[] = [
+      { account_code: '331', debit: '2450000', credit: '0', memo: 'Pay supplier' },
+      { account_code: '635', debit: '49000', credit: '0', memo: 'FX loss' },
+      { account_code: '1121', debit: '0', credit: '2499000', memo: 'Bank' },
+    ];
+    const lines = buildVoucherPrintLinesFromJournal(rows, 'VND');
+
+    expect(lines.some((l) => l.debitAccount === '1121')).toBe(false);
+    expect(lines.every((l) => l.creditAccount === '1121' && l.debitAccount !== null)).toBe(true);
+    expect(lines).toEqual([
+      { debitAccount: '331', creditAccount: '1121', amount: '2450000', currency: 'VND', memo: 'Pay supplier' },
+      { debitAccount: '635', creditAccount: '1121', amount: '49000', currency: 'VND', memo: 'FX loss' },
+    ]);
+    expect(sum(lines.map((l) => l.amount)).toString()).toBe('2499000');
+    assertExactAccountTotals(rows, lines);
   });
 
   it('pairs FX gain 515 against payable 331 instead of unrelated VND expense lines on multi-line vouchers', () => {

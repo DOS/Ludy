@@ -28,3 +28,6 @@ export { lookalikesBodyBytes, wordOccurrences } from './transcript-replace.ts';
 export type { McpDecision, McpDecisions, McpMeetingRow, McpMeetings, McpMinutes, McpMyMeetings, McpOpenAction, McpOpenActions, McpSearch, McpSearchHit, McpSeriesOpenItems } from './mcp.ts';
 export { followupRepliesQuery } from './followup-replies.ts';
 export { portalUpdateQueries } from './portal-update.ts';
+export { dyBundleMeetingSourceQuery, dyBundleMeetingsVisibleForUserQuery, dyBundleSourceQueries } from './dy-bundle-source.ts';
+export { preMeetingBriefSourceQueries, preMeetingBriefUpcomingQuery, preMeetingBriefVisibleForUserQuery } from './pre-meeting-brief-source.ts';
+export type { DyBundleMeetingSource } from '@ludy/kernel-contract';

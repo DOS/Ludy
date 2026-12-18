@@ -5,11 +5,13 @@
 // no figure or date they do not hold), the answer lives only in this component's state and is never stored.
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
-import { useTranslations } from 'use-intl';
-import { DIGEST_DAYS, digestLines, factsKeyOf, vnDateOf, type DigestAnswer, type DigestAsk, type DigestFacts } from '@ludy/kernel-contract';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import { DIGEST_DAYS, digestLines, factsKeyOf, vnDateOf, type DigestAnswer, type DigestAsk } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
 import { askBlocked } from './meeting-ask.tsx';
@@ -18,10 +20,20 @@ import { useAiAvailability } from '../lib/ai-availability.ts';
 import { FactNumber, OpenItemLine } from './meeting-open-item.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import {
+  countDigestSummary,
+  filterDigestMeetings,
+  formatFilteredDigestPlainText,
+  type DigestKindFilter,
+  type FilteredDigestMeeting,
+} from '../lib/meeting-recap-digest-workbench.ts';
+import { copyPlainText, formatWeeklyDigestPlainText, isDigestAnswerStale } from '../lib/open-actions-filters.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // Reading the facts is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
+const EMPTY_MEMBERS: readonly { userId: string; displayName: string | null; email: string }[] = [];
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'DIGEST_TIMEOUT', 'DIGEST_FAILED', 'DIGEST_UNPARSABLE', 'DIGEST_TOO_LONG', 'DIGEST_NOTHING', 'DIGEST_BUSY'] as const;
 
 // How a fixed code of a failed answer reads: the codes this screen knows, else the general words.
@@ -31,29 +43,229 @@ export function digestFailureKey(code: string | null): (typeof KNOWN_FAILURES)[n
 
 export function MeetingDigest({ slug }: { slug: string }) {
   const t = useTranslations('meetings.digest');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [days, setDays] = useState<DigestAsk['days']>(7);
   // The picker changes the facts below it while the focus stays on it: once the new window has loaded, a polite line says which one is shown (WCAG 4.1.3). Empty until the member uses the picker.
   const [picked, setPicked] = useState(false);
+  const [vyRecap, setVyRecap] = useState<{ slug: string; days: DigestAsk['days']; answer: DigestAnswer } | null>(null);
+  const [kindFilter, setKindFilter] = useState<DigestKindFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [copiedFiltered, setCopiedFiltered] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copyRequestSeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [digestEpoch, setDigestEpoch] = useState(0);
+  const digestEpochRef = useRef(0);
+  digestEpochRef.current = digestEpoch;
+
+  const clearCopyFeedback = useCallback(() => {
+    copyRequestSeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+    setCopiedFiltered(false);
+    setCopyStatus(null);
+    setCopyFailed(false);
+  }, []);
+
+  const [trackedSlug, setTrackedSlug] = useState(slug);
+  if (trackedSlug !== slug) {
+    setTrackedSlug(slug);
+    setDigestEpoch((e) => e + 1);
+    setVyRecap(null);
+    setKindFilter('all');
+    setSearchQuery('');
+    setCopied(false);
+    setCopiedFiltered(false);
+    setCopyStatus(null);
+    setCopyFailed(false);
+  }
+
+  useEffect(() => {
+    clearCopyFeedback();
+  }, [slug, clearCopyFeedback]);
+
+  useEffect(
+    () => () => {
+      copyRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const members = orgQuery.data?.members ?? EMPTY_MEMBERS;
   // The card stays on screen while another window loads (the picker the member just used must not vanish).
   const facts = useQuery({ ...orpc.meetings.digest.facts.queryOptions({ input: { days } }), ...READ_ONCE, placeholderData: keepPreviousData });
   const data = facts.data;
   // The numbered facts once per render: the count and the key both read them (#7311).
-  const lines = data ? digestLines(data) : [];
+  const lines = useMemo(() => (data ? digestLines(data) : []), [data]);
+  const pageKey = useMemo(
+    () => factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`)),
+    [lines],
+  );
+  const freshVyAnswer = useMemo(() => {
+    if (!data || data.empty || facts.isPlaceholderData || facts.error || !vyRecap) return null;
+    if (vyRecap.slug !== slug || vyRecap.days !== data.days) return null;
+    if (vyRecap.answer.state !== 'written' || vyRecap.answer.sentences.length === 0) return null;
+    if (isDigestAnswerStale(vyRecap.answer, lines.length, pageKey)) return null;
+    return vyRecap.answer;
+  }, [data, facts.isPlaceholderData, facts.error, vyRecap, slug, lines.length, pageKey]);
+  const digestText = useMemo(() => {
+    if (!data || data.empty || facts.isPlaceholderData || facts.error) return '';
+    return formatWeeklyDigestPlainText(data, {
+      locale,
+      members,
+      vyAnswer: freshVyAnswer,
+      vyAnswerDays: vyRecap?.days,
+    });
+  }, [data, facts.isPlaceholderData, facts.error, locale, members, freshVyAnswer, vyRecap?.days]);
+  const summary = useMemo(() => (data && !data.empty ? countDigestSummary(data) : null), [data]);
+  const hasActiveFilter = kindFilter !== 'all' || searchQuery.trim() !== '';
+  const filtered = useMemo(
+    () => (data && !data.empty ? filterDigestMeetings(data, { kind: kindFilter, query: searchQuery, members }) : null),
+    [data, kindFilter, searchQuery, members],
+  );
+  const filteredDigestText = useMemo(() => {
+    if (!data || data.empty || facts.isPlaceholderData || facts.error || !hasActiveFilter || !filtered || filtered.meetings.length === 0) {
+      return '';
+    }
+    return formatFilteredDigestPlainText(data.days, filtered.meetings, { locale, members });
+  }, [data, facts.isPlaceholderData, facts.error, hasActiveFilter, filtered, locale, members]);
+  const canCopyDigest = digestText !== '';
+  const canCopyFiltered = filteredDigestText !== '' && (filtered?.visibleFacts ?? 0) > 0;
+
+  const handleCopyDigest = () => {
+    if (!data || !canCopyDigest) return;
+    const seq = ++copyRequestSeqRef.current;
+    const windowDays = data.days;
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void copyPlainText(digestText, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopied(true);
+        setCopiedFiltered(false);
+        setCopyFailed(false);
+        setCopyStatus(t('copyDigestStatus', { count: windowDays }));
+        copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
+          setCopied(false);
+          setCopyStatus(null);
+          copyTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopied(false);
+        setCopiedFiltered(false);
+        setCopyFailed(true);
+        setCopyStatus(t('copyDigestFailed'));
+      }
+    });
+  };
+
+  const handleCopyFiltered = () => {
+    if (!filtered || !canCopyFiltered) return;
+    const seq = ++copyRequestSeqRef.current;
+    const shownCount = filtered.visibleFacts;
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void copyPlainText(filteredDigestText, clipboard).then((ok) => {
+      if (copyRequestSeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopied(false);
+        setCopiedFiltered(true);
+        setCopyFailed(false);
+        setCopyStatus(t('copyFilteredStatus', { count: shownCount }));
+        copyTimerRef.current = setTimeout(() => {
+          if (copyRequestSeqRef.current !== seq) return;
+          setCopiedFiltered(false);
+          setCopyStatus(null);
+          copyTimerRef.current = null;
+        }, 2000);
+      } else {
+        setCopied(false);
+        setCopiedFiltered(false);
+        setCopyFailed(true);
+        setCopyStatus(t('copyDigestFailed'));
+      }
+    });
+  };
+
   // The first read failed: the error stands alone. A window the member picked failed: the card stays with its picker (they may pick another window) and the error sits in it, so the focus is not lost (WCAG 2.4.3).
   if (facts.error && !data && !picked) return <ErrorText>{errorMessage(facts.error)}</ErrorText>;
   // Nothing else is shown until the facts have been read.
   if (!data && !facts.error) return null;
+  const currentDigestEpoch = digestEpoch;
   return (
     <Card data-testid="meeting-digest">
       <CardHeader>
-        <CardTitle role="heading" aria-level={2} className="text-base font-medium">
-          {t('title')}
-        </CardTitle>
+        <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+          <CardTitle role="heading" aria-level={2} className="text-base font-medium">
+            {t('title')}
+          </CardTitle>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!canCopyDigest}
+              onClick={handleCopyDigest}
+              className="max-md:min-h-11"
+              data-testid="digest-copy"
+            >
+              {copied ? t('copiedDigest') : t('copyDigest')}
+            </Button>
+            {hasActiveFilter && filtered && filtered.visibleFacts > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!canCopyFiltered}
+                onClick={handleCopyFiltered}
+                className="max-md:min-h-11"
+                data-testid="digest-copy-filtered"
+              >
+                {copiedFiltered ? t('copiedFiltered') : t('copyFiltered', { count: String(filtered.visibleFacts) })}
+              </Button>
+            )}
+            <span
+              role="status"
+              aria-live="polite"
+              data-testid="digest-copy-status"
+              className={copyFailed ? 'text-xs text-destructive' : copyStatus ? 'text-xs text-muted-foreground' : 'sr-only'}
+            >
+              {copyStatus ?? ''}
+            </span>
+          </div>
+        </div>
         <CardDescription className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{t('description')}</span>
-          <NativeSelect aria-label={t('window')} value={String(days)} onChange={(e) => {
+          <NativeSelect
+            aria-label={t('window')}
+            className="max-md:min-h-11"
+            value={String(days)}
+            onChange={(e) => {
+              const nextDays = Number(e.target.value) as DigestAsk['days'];
               setPicked(true);
-              setDays(Number(e.target.value) as DigestAsk['days']);
+              setDays(nextDays);
+              if (nextDays !== days) {
+                setDigestEpoch((n) => n + 1);
+                setVyRecap(null);
+                clearCopyFeedback();
+              }
             }}
             data-testid="digest-window"
           >
@@ -84,13 +296,128 @@ export function MeetingDigest({ slug }: { slug: string }) {
           </>
         ) : (
           <>
-            <Meetings slug={slug} facts={data} />
+            {summary && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="digest-summary-counts">
+                  <Badge variant="secondary">{t('summaryMeetings', { count: summary.meetings })}</Badge>
+                  <Badge variant="secondary">{t('summaryDecisions', { count: summary.decisions })}</Badge>
+                  <Badge variant="secondary">{t('summaryOpen', { count: summary.open })}</Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="search"
+                    aria-label={t('searchLabel')}
+                    placeholder={t('searchPlaceholder')}
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      clearCopyFeedback();
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
+                      if (e.key === 'Escape' && searchQuery !== '') {
+                        e.preventDefault();
+                        setSearchQuery('');
+                        clearCopyFeedback();
+                      }
+                    }}
+                    className="h-9 max-w-sm text-base md:text-sm max-md:min-h-11"
+                    data-testid="digest-search"
+                  />
+                  <div
+                    role="group"
+                    aria-label={t('filterGroupLabel')}
+                    className="flex flex-wrap items-center gap-1.5"
+                    data-testid="digest-kind-filters"
+                  >
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={kindFilter === 'all' ? 'default' : 'outline'}
+                      className="max-md:min-h-11"
+                      aria-pressed={kindFilter === 'all'}
+                      onClick={() => {
+                        setKindFilter('all');
+                        clearCopyFeedback();
+                      }}
+                      data-testid="digest-filter-all"
+                    >
+                      {t('filterAll', { count: String(summary.total) })}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={kindFilter === 'decision' ? 'default' : 'outline'}
+                      className="max-md:min-h-11"
+                      aria-pressed={kindFilter === 'decision'}
+                      onClick={() => {
+                        setKindFilter('decision');
+                        clearCopyFeedback();
+                      }}
+                      data-testid="digest-filter-decision"
+                    >
+                      {t('filterDecision', { count: String(summary.decisions) })}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={kindFilter === 'open' ? 'default' : 'outline'}
+                      className="max-md:min-h-11"
+                      aria-pressed={kindFilter === 'open'}
+                      onClick={() => {
+                        setKindFilter('open');
+                        clearCopyFeedback();
+                      }}
+                      data-testid="digest-filter-open"
+                    >
+                      {t('filterOpen', { count: String(summary.open) })}
+                    </Button>
+                  </div>
+                  <span role="status" aria-live="polite" className="sr-only" data-testid="digest-filter-status">
+                    {hasActiveFilter && filtered
+                      ? t('filteredCount', { shown: filtered.visibleFacts, total: filtered.totalFacts })
+                      : ''}
+                  </span>
+                </div>
+              </div>
+            )}
+            {filtered && filtered.meetings.length === 0 ? (
+              <div className="space-y-2 rounded-md border border-dashed border-border p-3 text-sm text-muted-foreground" data-testid="digest-filter-empty">
+                <p>{t('filterEmpty')}</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  onClick={() => {
+                    setKindFilter('all');
+                    setSearchQuery('');
+                    clearCopyFeedback();
+                  }}
+                  data-testid="digest-filter-reset"
+                >
+                  {t('filterReset')}
+                </Button>
+              </div>
+            ) : (
+              <Meetings slug={slug} meetings={filtered?.meetings ?? []} />
+            )}
             {data.cut && (
               <p className="text-xs text-muted-foreground" data-testid="digest-cut">
                 {t('cut')}
               </p>
             )}
-            <VyWords key={days} days={days} count={lines.length} pageKey={factsKeyOf(lines.map((l) => `${l.date}\u0002${l.meeting}\u0002${l.text}`))} />
+            <VyWords
+              key={`${slug}:${days}:${currentDigestEpoch}`}
+              days={days}
+              count={lines.length}
+              pageKey={pageKey}
+              onAnswerChange={(answer) => {
+                if (digestEpochRef.current !== currentDigestEpoch) return;
+                clearCopyFeedback();
+                setVyRecap(answer ? { slug, days, answer } : null);
+              }}
+            />
           </>
         )}
       </CardContent>
@@ -99,12 +426,11 @@ export function MeetingDigest({ slug }: { slug: string }) {
 }
 
 // The numbered facts, meeting by meeting: the number is the one a sentence of Vy cites (decisions, then open items, in the order `digestLines` numbers them).
-function Meetings({ slug, facts }: { slug: string; facts: DigestFacts }) {
+function Meetings({ slug, meetings }: { slug: string; meetings: readonly FilteredDigestMeeting[] }) {
   const t = useTranslations('meetings.digest');
-  let n = 0;
   return (
     <div className="space-y-4 text-sm">
-      {facts.meetings.map((meeting) => (
+      {meetings.map(({ meeting, decisions, items }) => (
         <section key={meeting.meetingId} className="space-y-1" data-testid="digest-meeting">
           <h3 className="flex flex-wrap items-center gap-2 text-sm font-medium">
             <Link to="/$slug/meetings/$id" params={{ slug, id: meeting.meetingId }} className={`text-link underline ${PHONE_TARGET}`} data-testid="digest-open-meeting">
@@ -113,19 +439,19 @@ function Meetings({ slug, facts }: { slug: string; facts: DigestFacts }) {
             <span className="text-xs font-normal text-muted-foreground">{vnDateOf(meeting.startedAt)}</span>
           </h3>
           <ol className="space-y-1">
-            {meeting.decisions.map((decision, index) => (
-              <li key={`d${index}`} className="flex gap-2" data-testid="digest-fact" data-kind="decision">
-                <FactNumber n={(n += 1)} />
+            {decisions.map((decision) => (
+              <li key={`d${decision.n}`} className="flex gap-2" data-testid="digest-fact" data-kind="decision">
+                <FactNumber n={decision.n} />
                 <span>
                   <Badge variant="outline" className="mr-2">
                     {t('decision')}
                   </Badge>
-                  {decision}
+                  {decision.text}
                 </span>
               </li>
             ))}
-            {meeting.items.map((item) => (
-              <OpenItemLine key={item.id} n={(n += 1)} item={item} testId="digest-fact" kind="item" lead={<Badge variant="outline">{t('open')}</Badge>} />
+            {items.map(({ n, item }) => (
+              <OpenItemLine key={item.id} n={n} item={item} testId="digest-fact" kind="item" lead={<Badge variant="outline">{t('open')}</Badge>} />
             ))}
           </ol>
         </section>
@@ -135,14 +461,42 @@ function Meetings({ slug, facts }: { slug: string; facts: DigestFacts }) {
 }
 
 // The click: Vy's two or three sentences. Absent when AI is off (no model, the deployment's switch, no right to work with Vy), with the reason said when the member could expect it to be there.
-function VyWords({ days, count, pageKey }: { days: DigestAsk['days']; count: number; pageKey: string }) {
+function VyWords({
+  days,
+  count,
+  pageKey,
+  onAnswerChange,
+}: {
+  days: DigestAsk['days'];
+  count: number;
+  pageKey: string;
+  onAnswerChange: (answer: DigestAnswer | null) => void;
+}) {
   const t = useTranslations('meetings.digest');
   const ask = useTranslations('meetings.ask');
   const f = useFormat();
   const status = useQuery({ ...orpc.meetings.digest.status.queryOptions({ input: {} }), ...READ_ONCE });
   const ai = useAiAvailability('meetings');
   const blockedId = useId();
-  const recap = useMutation({ mutationFn: (): Promise<DigestAnswer> => orpc.meetings.digest.recap.call({ days }) });
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const recap = useMutation({
+    mutationFn: (): Promise<DigestAnswer> => orpc.meetings.digest.recap.call({ days }),
+    onMutate: () => {
+      if (mountedRef.current) onAnswerChange(null);
+    },
+    onSuccess: (answer) => {
+      if (mountedRef.current) onAnswerChange(answer);
+    },
+    onError: () => {
+      if (mountedRef.current) onAnswerChange(null);
+    },
+  });
   if (!status.data) return null;
   const blocked = askBlocked(status.data, ai.status);
   // With AI off the facts above are the whole digest: no button and no message about what is not there.
@@ -152,7 +506,17 @@ function VyWords({ days, count, pageKey }: { days: DigestAsk['days']; count: num
   return (
     <div className="space-y-2 border-t border-border pt-3" data-testid="digest-vy">
       <div className="flex flex-wrap items-center gap-2">
-        <AiActionButton size="sm" variant="outline" loading={recap.isPending} disabled={recap.isPending} blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => recap.mutate()} data-testid="digest-recap">
+        <AiActionButton
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          loading={recap.isPending}
+          disabled={recap.isPending}
+          blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null}
+          blockedReasonId={blockedId}
+          onClick={() => recap.mutate()}
+          data-testid="digest-recap"
+        >
           {t('submit')}
         </AiActionButton>
         {blocked !== null && (
@@ -188,7 +552,7 @@ export function DigestResult({ answer, count, pageKey }: { answer: DigestAnswer;
           ))}
         </ol>
         {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
-        {((count !== undefined && answer.lines !== count) || (pageKey !== undefined && answer.factsKey !== undefined && answer.factsKey !== pageKey)) && (
+        {isDigestAnswerStale(answer, count, pageKey) && (
           <p className="text-xs text-destructive" role="status" data-testid="digest-stale">
             {t('stale')}
           </p>

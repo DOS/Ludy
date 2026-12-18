@@ -9,7 +9,7 @@ import {
   type ProjectPortfolioItem,
   type ProjectPortfolioOverviewResult,
 } from '@ludy/kernel-contract';
-import { effectiveProjectBudgetBurnFloorInt } from '@ludy/l10n-vn';
+import { effectiveProjectBudgetBurnFloorInt, money } from '@ludy/l10n-vn';
 import { Link } from '@tanstack/react-router';
 import { useId, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -56,6 +56,7 @@ import { toast } from '../../lib/toast.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 import { ProjectPortfolioBriefDialog } from './project-portfolio-brief-dialog.tsx';
+import { ProjectCashGapBriefDialog } from './project-cash-gap-brief-dialog.tsx';
 import { ProjectHrOkrBadge } from './project-hr-okr-field.tsx';
 
 export type PortfolioHealthFilter = 'all' | ProjectHealthStatus | 'unset';
@@ -317,10 +318,12 @@ export function ProjectPortfolioView({
 }: ProjectPortfolioViewProps) {
   const t = useTranslations('projects');
   const tp = useTranslations('projects.portfolio');
+  const tcg = useTranslations('projects.cashGap');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [savingProjectId, setSavingProjectId] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
+  const [cashGapOpen, setCashGapOpen] = useState(false);
   const [summaryExpanded, setSummaryExpanded] = useState(initialSummaryExpanded);
 
   const updateProject = useMutation(orpc.projects.update.mutationOptions());
@@ -431,6 +434,9 @@ export function ProjectPortfolioView({
   const owners = data?.owners ?? [];
   const workload = data?.workload ?? [];
   const totals = data?.totals;
+  const cashLoopByCurrency = data?.cashLoopByCurrency ?? [];
+  const hasManageableProjects =
+    cashLoopByCurrency.length > 0 || projects.some((p) => p.canManage);
   const activeMetaFields = (data?.metaFields ?? []).filter((mf) => mf.archivedAt === null);
   const hasNumericMetaFields = activeMetaFields.some(
     (mf) => mf.fieldType === 'money' || mf.fieldType === 'number',
@@ -546,6 +552,19 @@ export function ProjectPortfolioView({
             <ProjectIcon name="sparkles" />
             {tp('brief.trigger')}
           </Button>
+          {hasManageableProjects && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:min-h-9"
+              onClick={() => setCashGapOpen(true)}
+              data-testid="portfolio-cash-gap-vy-trigger"
+            >
+              <ProjectIcon name="sparkles" />
+              {tcg('triggerBtn')}
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -642,6 +661,110 @@ export function ProjectPortfolioView({
                     )}
                   </div>
                 ))}
+              </div>
+            </Card>
+          )}
+
+          {/* Manager-only per-currency Milestone Cash-Loop Summary Strip (never mixes currencies) */}
+          {cashLoopByCurrency.length > 0 && (
+            <Card className="space-y-3 p-3.5" data-testid="portfolio-cash-loop-strip">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-foreground">{tcg('stripTitle')}</h2>
+                  <p className="text-xs text-muted-foreground">{tcg('stripHint')}</p>
+                </div>
+              </div>
+              <div className="space-y-3">
+                {cashLoopByCurrency.map((bucket) => {
+                  const hasGap = money(bucket.cashGapAmount).greaterThan(money('0'));
+                  const pctDisplay =
+                    bucket.collectionPct !== null
+                      ? locale === 'vi'
+                        ? bucket.collectionPct.replace('.', ',')
+                        : bucket.collectionPct
+                      : null;
+                  return (
+                    <div
+                      key={bucket.currency}
+                      className="space-y-2 rounded-lg border border-border/70 bg-muted/15 p-3"
+                      data-testid={`portfolio-cash-loop-currency-${bucket.currency}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline" className="text-xs font-medium">
+                            {bucket.currency}
+                          </Badge>
+                          {pctDisplay !== null && (
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                              {tcg('collectionPctLabel', { pct: pctDisplay })}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {bucket.readyForAcceptanceCount > 0 && (
+                            <Badge
+                              variant="brand"
+                              className="text-xs tabular-nums"
+                              data-testid={`portfolio-cash-loop-ready-${bucket.currency}`}
+                            >
+                              {tcg('readyBadge', { count: String(bucket.readyForAcceptanceCount) })}
+                            </Badge>
+                          )}
+                          {bucket.overdueCount > 0 && (
+                            <Badge
+                              variant="destructive"
+                              className="text-xs tabular-nums"
+                              data-testid={`portfolio-cash-loop-overdue-${bucket.currency}`}
+                            >
+                              {tcg('overdueBadge', { count: String(bucket.overdueCount) })}
+                            </Badge>
+                          )}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <div className="rounded-md border border-border/60 bg-card px-3 py-2">
+                          <p className="text-xs text-muted-foreground">{tcg('metricPendingAcceptance')}</p>
+                          <p
+                            className="mt-0.5 text-sm font-semibold text-foreground tabular-nums"
+                            data-testid={`portfolio-cash-loop-pending-${bucket.currency}`}
+                          >
+                            {formatDecimalMoney(bucket.pendingAcceptanceAmount, locale)} {bucket.currency}
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-border/60 bg-card px-3 py-2">
+                          <p className="text-xs text-muted-foreground">{tcg('metricBilled')}</p>
+                          <p
+                            className="mt-0.5 text-sm font-semibold text-foreground tabular-nums"
+                            data-testid={`portfolio-cash-loop-billed-${bucket.currency}`}
+                          >
+                            {formatDecimalMoney(bucket.billedAmount, locale)} {bucket.currency}
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-border/60 bg-card px-3 py-2">
+                          <p className="text-xs text-muted-foreground">{tcg('metricCollected')}</p>
+                          <p
+                            className="mt-0.5 text-sm font-semibold text-success tabular-nums"
+                            data-testid={`portfolio-cash-loop-collected-${bucket.currency}`}
+                          >
+                            {formatDecimalMoney(bucket.collectedAmount, locale)} {bucket.currency}
+                          </p>
+                        </div>
+                        <div className="rounded-md border border-border/60 bg-card px-3 py-2">
+                          <p className="text-xs text-muted-foreground">{tcg('metricCashGap')}</p>
+                          <p
+                            className={cn(
+                              'mt-0.5 text-sm font-semibold tabular-nums',
+                              hasGap ? 'text-destructive' : 'text-foreground',
+                            )}
+                            data-testid={`portfolio-cash-loop-gap-${bucket.currency}`}
+                          >
+                            {formatDecimalMoney(bucket.cashGapAmount, locale)} {bucket.currency}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </Card>
           )}
@@ -815,16 +938,65 @@ export function ProjectPortfolioView({
                           </TableCell>
 
                           <TableCell>
-                            {budgetCell ? (
-                              <div className="text-xs tabular-nums">
-                                <p className={cn('font-medium', budgetCell.toneClass)}>{budgetCell.primary}</p>
-                                {budgetCell.secondary && (
-                                  <p className="text-xs text-muted-foreground">{budgetCell.secondary}</p>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">-</span>
-                            )}
+                            <div className="space-y-1">
+                              {budgetCell ? (
+                                <div className="text-xs tabular-nums">
+                                  <p className={cn('font-medium', budgetCell.toneClass)}>{budgetCell.primary}</p>
+                                  {budgetCell.secondary && (
+                                    <p className="text-xs text-muted-foreground">{budgetCell.secondary}</p>
+                                  )}
+                                </div>
+                              ) : !project.canManage || !project.milestoneBillingSummary?.hasBillableMilestones ? (
+                                <span className="text-xs text-muted-foreground">-</span>
+                              ) : null}
+                              {project.canManage && project.milestoneBillingSummary?.hasBillableMilestones && (
+                                <div
+                                  className="flex flex-wrap items-center gap-1"
+                                  data-testid={`portfolio-cash-loop-row-${project.id}`}
+                                >
+                                  {project.milestoneBillingSummary.currencies
+                                    .filter((b) => money(b.cashGapAmount).greaterThan(money('0')))
+                                    .map((b) => (
+                                      <Badge key={b.currency} variant="warning" className="text-xs tabular-nums">
+                                        {tcg('rowGapBadge', {
+                                          amount: formatDecimalMoney(b.cashGapAmount, locale),
+                                          currency: b.currency,
+                                        })}
+                                      </Badge>
+                                    ))}
+                                  {project.milestoneBillingSummary.overdueCount > 0 && (
+                                    <Badge variant="destructive" className="text-xs tabular-nums">
+                                      {tcg('rowOverdueBadge', {
+                                        count: String(project.milestoneBillingSummary.overdueCount),
+                                      })}
+                                    </Badge>
+                                  )}
+                                  {project.milestoneBillingSummary.readyForAcceptanceCount > 0 && (
+                                    <Badge variant="brand" className="text-xs tabular-nums">
+                                      {tcg('rowPendingBadge', {
+                                        count: String(project.milestoneBillingSummary.readyForAcceptanceCount),
+                                      })}
+                                    </Badge>
+                                  )}
+                                  {project.milestoneBillingSummary.overdueCount === 0 &&
+                                    project.milestoneBillingSummary.readyForAcceptanceCount === 0 &&
+                                    !project.milestoneBillingSummary.currencies.some((b) =>
+                                      money(b.cashGapAmount).greaterThan(money('0')),
+                                    ) &&
+                                    project.milestoneBillingSummary.currencies[0]?.collectionPct !== null &&
+                                    project.milestoneBillingSummary.currencies[0]?.collectionPct !== undefined && (
+                                      <Badge variant="outline" className="text-xs tabular-nums">
+                                        {tcg('rowCollectedBadge', {
+                                          pct:
+                                            locale === 'vi'
+                                              ? project.milestoneBillingSummary.currencies[0].collectionPct.replace('.', ',')
+                                              : project.milestoneBillingSummary.currencies[0].collectionPct,
+                                        })}
+                                      </Badge>
+                                    )}
+                                </div>
+                              )}
+                            </div>
                           </TableCell>
 
                           <TableCell data-testid={`portfolio-margin-cell-${project.id}`}>
@@ -997,6 +1169,12 @@ export function ProjectPortfolioView({
         onOpenChange={setBriefOpen}
         includeArchived={includeArchived}
         projects={projects}
+      />
+      <ProjectCashGapBriefDialog
+        slug={slug}
+        open={cashGapOpen}
+        onOpenChange={setCashGapOpen}
+        includeArchived={includeArchived}
       />
     </div>
   );

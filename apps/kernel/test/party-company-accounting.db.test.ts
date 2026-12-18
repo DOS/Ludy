@@ -303,6 +303,13 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.company_dossier.party_id',
       // Target Accounts & Contact Lifecycle Stage profile (#9551 Slice 2) attaches lifecycle/target metadata to any party (person or organization) without reading party.kind.
       'ludy_crm.party_profile.party_id',
+      // Event-driven Dy pre-staged action bundles (#9313) cache the canonical deal party_id for PDPL erasure/filtering without reading party.kind.
+      'ludy_crm.dy_action_bundle.party_id',
+      // Wake-driven Dy pre-meeting brief drafts (#9751) attach a pre-meeting brief to a canonical party without reading party.kind.
+      'ludy_crm.pre_meeting_brief.party_id',
+      // Proven WhatsApp Business outbound template PDPL consent & send ledger (#9795) attach to a canonical party without reading party.kind.
+      'ludy_crm.party_whatsapp_consent.party_id',
+      'ludy_crm.whatsapp_template_send.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

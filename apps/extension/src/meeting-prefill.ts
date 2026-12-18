@@ -109,3 +109,45 @@ export function suggestMeetingTitle(
   if (cleanRoom) return cleanRoom;
   return fallbackMeetingTitle(detected.platform, now, lang);
 }
+
+export interface RedetectTitleParams {
+  currentTitle: string;
+  titleEditedByUser: boolean;
+  extractedRoomTitle: string | null;
+  tab: { url?: string; title?: string } | null | undefined;
+  now: Date;
+  lang: 'vi' | 'en';
+  forceReplace?: boolean;
+}
+
+export type RedetectTitleResult =
+  | { status: 'updated'; title: string; isFallback: boolean }
+  | { status: 'kept_manual'; detectedTitle: string }
+  | { status: 'not_found' };
+
+/**
+ * Decides how a manual 1-click Re-detect updates the meeting title input:
+ * - Empty or auto-filled titles update cleanly to the detected room title (or a timestamped fallback when empty).
+ * - Manually edited titles are preserved unless `forceReplace` is explicitly set, and are never clobbered by a fallback.
+ */
+export function resolveRedetectTitle(params: RedetectTitleParams): RedetectTitleResult {
+  const detected = detectActiveMeetingTab(params.tab);
+  if (!detected) return { status: 'not_found' };
+
+  const cleanRoom =
+    cleanExtractedRoomTitle(detected.platform, params.extractedRoomTitle) ??
+    cleanExtractedRoomTitle(detected.platform, params.tab?.title);
+  const trimmedCurrent = params.currentTitle.trim();
+
+  if (cleanRoom) {
+    if (trimmedCurrent === '' || !params.titleEditedByUser || params.forceReplace === true || trimmedCurrent === cleanRoom) {
+      return { status: 'updated', title: cleanRoom, isFallback: false };
+    }
+    return { status: 'kept_manual', detectedTitle: cleanRoom };
+  }
+
+  if (trimmedCurrent === '') {
+    return { status: 'updated', title: fallbackMeetingTitle(detected.platform, params.now, params.lang), isFallback: true };
+  }
+  return { status: 'not_found' };
+}

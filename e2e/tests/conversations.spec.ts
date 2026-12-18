@@ -15,7 +15,7 @@ test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 // A post published to the sandbox through the screens, then due now so the worker's sweep publishes it; returns its id.
 async function publishOnSandbox(page: Page, channel: string, body: string): Promise<string> {
   await openApp(page, 'Marketing');
-  await page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true }).click();
   await page.getByRole('link', { name: 'Kết nối kênh' }).first().click();
   await connectSandboxChannel(page, channel);
   await page.getByRole('link', { name: 'Về Bài đăng' }).click();
@@ -71,12 +71,12 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await page.goto(`/${slug}/social/comments`);
   await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox\\?kind=comment_thread`));
   await expect(page.getByRole('heading', { name: 'Hộp thư', exact: true })).toBeVisible();
-  await expect(page.getByRole('navigation').getByRole('region', { name: 'Hộp thư' }).getByRole('link', { name: 'Hội thoại' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Menu chính' }).getByRole('region', { name: 'Hộp thư' }).getByRole('link', { name: 'Hội thoại' })).toBeVisible();
   // Exactly one menu item is current on the Inbox (#3582): Posts (`social`) is a prefix of the Inbox's path and is not marked.
   // (The app switcher's own CRM link opens the Inbox too, so only the menu's sections are counted.)
-  await expect(page.getByRole('navigation').locator('section a[aria-current="page"]')).toHaveCount(1);
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'Hội thoại' })).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByRole('navigation').getByRole('link', { name: 'Bài đăng', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Menu chính' }).locator('section a[aria-current="page"]')).toHaveCount(1);
+  await expect(page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Hội thoại' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true })).toHaveCount(0);
   await page.getByTestId('conversation-tab-resolved').click();
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await expect(page.getByTestId('conversation-thread').getByText('Dạ còn hàng ạ, bạn nhắn số điện thoại nhé.')).toBeVisible();

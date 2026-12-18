@@ -355,6 +355,21 @@ export const crmToday = defineQuery({
           });
         }
       }
+
+      // Wake-driven Dy pre-meeting brief drafts (#9751): zero-text Home count flag for upcoming briefs visible to this member.
+      const visibleBriefsRes = await ctx.query<{ items: Array<{ id: string }> }>('crm.pre_meeting_brief.list', { status: 'pending', limit: 20 });
+      const visibleBriefItems = visibleBriefsRes.status === 'ok' ? visibleBriefsRes.value.items : [];
+      if (visibleBriefItems.length > 0) {
+        items.push({
+          kind: 'flag',
+          app: 'crm',
+          id: 'pre-meeting-briefs-ready',
+          title: { key: 'crm.preMeetingBriefReady', params: { count: visibleBriefItems.length } },
+          count: visibleBriefItems.length,
+          severity: 'info',
+          href: '/deals',
+        });
+      }
     }
     return zTodayItems.parse(items);
   },

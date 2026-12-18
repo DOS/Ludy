@@ -17,6 +17,14 @@ import {
   zMeetingResearchInput,
   zMeetingResearchOutput,
 } from './crm-meeting-facts.ts';
+import {
+  zPreMeetingBriefDecideInput,
+  zPreMeetingBriefDecideOutput,
+  zPreMeetingBriefListInput,
+  zPreMeetingBriefListOutput,
+  zQuietCustomerSetting,
+  zQuietCustomerSettingSet,
+} from './crm-pre-meeting-brief.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -69,6 +77,15 @@ import {
   zEnrichmentBatchScheduleSetRpcInput,
   zEnrichmentBatchStartRpcInput,
 } from './crm-enrichment.ts';
+import {
+  zCoworkerTelemetrySummary,
+  zCoworkerTelemetrySummaryInput,
+} from './crm-coworker-telemetry.ts';
+import {
+  zRepStyleGetInput,
+  zRepStyleProfile,
+  zRepStyleSetInput,
+} from './crm-rep-style.ts';
 import {
   zCrmCompanyDossier,
   zCrmDossierAnalyzeInput,
@@ -311,6 +328,7 @@ import {
   zStageAdd,
   zStageRemove,
   zStageRename,
+  zStageSetProbability,
   zStageReorder,
 } from './crm-deals.ts';
 import {
@@ -339,7 +357,13 @@ import {
   zOrderZnsTemplateDisable,
   zOrderZnsTemplateSet,
   zOrderZnsTemplatesConfigView,
+  zPartyWhatsAppConsentAction,
   zPartyZnsConsentAction,
+  zWhatsAppTemplateConfigSet,
+  zWhatsAppTemplateConfigView,
+  zWhatsAppTemplateDisable,
+  zWhatsAppTemplateSend,
+  zWhatsAppTemplateSet,
   zZnsSharedCapSet,
   zBookingZnsConfigView,
   zBookingZnsRemind,
@@ -350,6 +374,14 @@ import {
   zDealBookings,
   zDealBookingsQuery,
 } from './crm.ts';
+import {
+  zDyBundleApproveInput,
+  zDyBundleApproveOutput,
+  zDyBundleDismissInput,
+  zDyBundleDismissOutput,
+  zDyBundleListInput,
+  zDyBundleListOutput,
+} from './crm-dy-bundles.ts';
 import {
   zHrDepartmentAdd,
   zHrDepartmentEdit,
@@ -1248,6 +1280,8 @@ export const crmContract = {
     renameStage: oc.input(zStageRename).output(z.array(zPipelineStage)),
     reorderStages: oc.input(zStageReorder).output(z.array(zPipelineStage)),
     removeStage: oc.input(zStageRemove).output(z.array(zPipelineStage)),
+    // An open stage's win probability for the weighted forecast (#9551).
+    setStageProbability: oc.input(zStageSetProbability).output(z.array(zPipelineStage)),
   },
   parties: { search: oc.input(zPartySearchQuery).output(z.array(zPartyChoice)) },
   deals: {
@@ -1275,6 +1309,27 @@ export const crmContract = {
     create: oc.input(zCrmActivityCreate).output(zCrmActivityItem),
     update: oc.input(zCrmActivityUpdate).output(zCrmActivityItem),
     delete: oc.input(zCrmActivityDelete).output(zCrmActivityDeleted),
+  },
+  // Event-driven Dy pre-staged action bundles (#9313): list, approve (all or selective items with edits), or dismiss.
+  dyBundles: {
+    list: oc.input(zDyBundleListInput).output(zDyBundleListOutput),
+    approve: oc.input(zDyBundleApproveInput).output(zDyBundleApproveOutput),
+    dismiss: oc.input(zDyBundleDismissInput).output(zDyBundleDismissOutput),
+  },
+  // Wake-driven Dy pre-meeting brief drafts (#9751): list upcoming briefs and 1-click acknowledge or dismiss.
+  preMeetingBriefs: {
+    list: oc.input(zPreMeetingBriefListInput).output(zPreMeetingBriefListOutput),
+    acknowledge: oc.input(zPreMeetingBriefDecideInput).output(zPreMeetingBriefDecideOutput),
+    dismiss: oc.input(zPreMeetingBriefDecideInput).output(zPreMeetingBriefDecideOutput),
+  },
+  // Zero-LLM, zero-PII AI coworker proposal telemetry (#9315): accept-as-is, accept-with-edit, dismiss rate, median time-to-action, and manual actions saved.
+  coworkerTelemetry: {
+    summary: oc.input(zCoworkerTelemetrySummaryInput).output(zCoworkerTelemetrySummary),
+  },
+  // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314).
+  repStyle: {
+    get: oc.input(zRepStyleGetInput).output(zRepStyleProfile),
+    set: oc.input(zRepStyleSetInput).output(zRepStyleProfile),
   },
   // Partner pitch deck & company profile 3-column verifiable dossier (#9552).
   dossier: {
@@ -1316,6 +1371,11 @@ export const crmContract = {
   dealSetting: {
     get: oc.input(z.strictObject({})).output(zDealSetting),
     set: oc.input(zDealSettingSet).output(zDealSetting),
+  },
+  // Org-admin configurable quiet-customer reminder threshold (7..90 days, default 60, #9751).
+  quietCustomerSetting: {
+    get: oc.input(z.strictObject({})).output(zQuietCustomerSetting),
+    set: oc.input(zQuietCustomerSettingSet).output(zQuietCustomerSetting),
   },
   // Quotes of a deal (#2693, docs/plan/crm-quotes.md): everyone reads; owners, admins and members write a draft, delete it, or revise a quote that has left
   // `draft`; owners and admins set the org's defaults. Nothing here sends a quote (a later step).
@@ -1376,6 +1436,16 @@ export const crmContract = {
     sendZnsNotice: oc.input(zOrderZnsNotify).output(z.strictObject({ sendId: z.string(), status: z.literal('queued'), costVnd: z.string(), monthKey: z.string() })),
     confirmPartyZnsConsent: oc.input(zPartyZnsConsentAction).output(z.strictObject({ partyId: z.string(), consentProven: z.literal(true), consentSource: z.literal('manual') })),
     revokePartyZnsConsent: oc.input(zPartyZnsConsentAction).output(z.strictObject({ partyId: z.string(), revoked: z.literal(true) })),
+  },
+  // WhatsApp Business outbound templates under a strict monthly VND cap with proven PDPL consent (#9795).
+  whatsappTemplates: {
+    config: oc.input(z.strictObject({})).output(zWhatsAppTemplateConfigView),
+    setConfig: oc.input(zWhatsAppTemplateConfigSet).output(z.strictObject({ id: z.string(), enabled: z.boolean(), monthlyCapVnd: z.string() })),
+    setTemplate: oc.input(zWhatsAppTemplateSet).output(z.strictObject({ id: z.string(), noticeType: z.enum(['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt']), enabled: z.boolean() })),
+    disableTemplate: oc.input(zWhatsAppTemplateDisable).output(z.strictObject({ noticeType: z.enum(['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt']), enabled: z.literal(false) })),
+    confirmConsent: oc.input(zPartyWhatsAppConsentAction).output(z.strictObject({ partyId: z.string(), consentProven: z.literal(true), consentSource: z.literal('manual') })),
+    revokeConsent: oc.input(zPartyZnsConsentAction).output(z.strictObject({ partyId: z.string(), revoked: z.literal(true) })),
+    send: oc.input(zWhatsAppTemplateSend).output(z.strictObject({ sendId: z.string(), status: z.enum(['queued', 'sent', 'simulated', 'unknown']), costVnd: z.string(), monthKey: z.string(), transportMode: z.enum(['live', 'stub']), deduplicated: z.boolean() })),
   },
   // A member's bookings as a feed for Google Calendar or Outlook (#1382): each host makes, replaces and revokes their
   // own address; the token is in the create answer only.

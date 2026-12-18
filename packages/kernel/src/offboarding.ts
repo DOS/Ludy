@@ -9,8 +9,9 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { FOLLOWUP_MAIL_SOURCE, MORNING_MAIL_SOURCE, SUMMARY_READY_MAIL_SOURCE, TRACKER_ALERT_MAIL_SOURCE, WEEKLY_MAIL_SOURCE } from '@ludy/kernel-contract';
+import { DY_BUNDLE_SENTINEL_ITEMS_JSON, FOLLOWUP_MAIL_SOURCE, MORNING_MAIL_SOURCE, SUMMARY_READY_MAIL_SOURCE, TRACKER_ALERT_MAIL_SOURCE, WEEKLY_MAIL_SOURCE } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, exportKey, GENERATION_PATTERN, type QueryContext } from '@ludy/kernel-runtime';
+import { computeMeetingMinutesVersion, parseMeetingActionPairs } from './dy-bundle-snapshot.ts';
 
 const OWNERS: readonly MemberRole[] = ['owner'];
 const MAIL_SOURCE_NAME = /^[a-z0-9._]+$/;
@@ -253,7 +254,12 @@ export const EXPORT_TABLES = {
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
+  'crm.party_whatsapp_consent': { from: 'ludy_crm.party_whatsapp_consent', omit: [] },
   'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },
+  'crm.whatsapp_template': { from: 'ludy_crm.whatsapp_template', omit: [] },
+  'crm.whatsapp_template_config': { from: 'ludy_crm.whatsapp_template_config', omit: [] },
+  'crm.whatsapp_template_send': { from: 'ludy_crm.whatsapp_template_send', omit: [] },
+  'crm.rep_style_profile': { from: 'ludy_crm.rep_style_profile', omit: [] },
   'crm.sales_target': { from: 'ludy_crm.sales_target', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
@@ -263,6 +269,14 @@ export const EXPORT_TABLES = {
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },
   'crm.deal_setting': { from: 'ludy_crm.deal_setting', omit: [] },
+  'crm.dy_action_bundle': {
+    from: "(SELECT dab.* FROM ludy_crm.dy_action_bundle dab WHERE dab.source_kind <> 'meeting_published' OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_export_rows() m WHERE m.org_id = dab.org_id AND m.id = dab.source_id))",
+    omit: ['idempotency_key', 'agent_run_ref', 'wake_event_id', 'ai_grant_id', 'source_version', 'context_message_ids'],
+  },
+  'crm.pre_meeting_brief': {
+    from: "(SELECT pmb.* FROM ludy_crm.pre_meeting_brief pmb WHERE pmb.target_kind <> 'meeting' OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_export_rows() m WHERE m.org_id = pmb.org_id AND m.id = pmb.target_id))",
+    omit: [],
+  },
   'crm.enrichment_run': { from: 'ludy_crm.enrichment_run', omit: ['results'] },
   'crm.enrichment_schedule': { from: 'ludy_crm.enrichment_schedule', omit: [] },
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
@@ -408,6 +422,7 @@ export const EXPORT_TABLES = {
   'ads.ad_object': { from: 'ludy_ads.ad_object', omit: [] },
   'ads.ad_org_setting': { from: 'ludy_ads.ad_org_setting', omit: [] },
   'ads.ad_spend_cap': { from: 'ludy_ads.ad_spend_cap', omit: [] },
+  'ads.ad_style_profile': { from: 'ludy_ads.ad_style_profile', omit: [] },
   // Meetings (#3367, #3388): the chat channels' settings. Published transcript segments, results, action items, readers, and links of shared, unexpired meetings are exported above; drafts, notes, expired rows, attendees-only meetings, and recordings stay out.
   'meetings.chat_channel': { from: 'ludy_meetings.chat_channel', omit: [] },
   // Meetings (#3578): the minutes templates the org wrote, its own layout text (a name and sections; no personal data), archived ones included.
@@ -712,14 +727,76 @@ export const exportSnapshot = defineQuery({
       // a host or pod name, left out of the org's copy as the audit log leaves it out (auditDetailLine).
       // Legacy meetings.morning.notice audit rows written before #5018 carried detail.count (a member's private calendar count): strip count here as well as in auditDetailLine without mutating audit_event.
       // For projects.roadmap_signal (#4492, #4601, ADR-0047), omit quote_excerpt on attendees-only, expired, or deleted meetings not exported by meeting_export_rows().
+      // For crm.dy_action_bundle (#9313), exclude un-scrubbed meeting_published bundles unless their meeting has published minutes in meeting_export_rows() + meeting_result_export_rows() whose canonical minutesVersion matches source_version (closing V1 leakage before worker invalidation or when CRM is off).
       // For kernel.mail_suppression (#4584), source_message_id is nulled when it names a left-out mail (MAIL_SOURCES_LEFT_OUT), which kernel.mail_message leaves out of the snapshot (#4533, #5018): the row is kept (the address hash and why it is suppressed are the org's own), only the pointer at a mail the snapshot does not hold goes.
+      const liveMeetingIds: string[] = [];
+      const liveMeetingVersions: string[] = [];
+      if (table === 'crm.dy_action_bundle') {
+        const { rows: pendingMeetingRefs } = await sql<{ source_id: string }>`
+          SELECT DISTINCT t.source_id
+          FROM ludy_crm.dy_action_bundle t
+          WHERE t.org_id = ${ctx.orgId}::uuid
+            AND t.source_kind = 'meeting_published'
+            AND t.items IS DISTINCT FROM ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb`.execute(ctx.trx);
+        const bundleMeetingIds = pendingMeetingRefs.map((r) => r.source_id);
+        if (bundleMeetingIds.length > 0) {
+          const { rows: mRows } = await sql<{
+            meeting_id: string;
+            meeting_title: string;
+            meeting_updated_at: string;
+            result_id: string;
+            result_updated_at: string;
+            action_items: unknown;
+          }>`
+            SELECT m.id AS meeting_id,
+                   m.title AS meeting_title,
+                   pg_catalog.to_char(m.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS meeting_updated_at,
+                   r.id AS result_id,
+                   pg_catalog.to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS result_updated_at,
+                   COALESCE((
+                     SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(a.id, a.title) ORDER BY a.id::text COLLATE "C")
+                     FROM ludy_kernel.meeting_action_item_export_rows() a
+                     WHERE a.org_id = m.org_id
+                       AND a.meeting_id = m.id
+                       AND a.flags = '[]'::jsonb
+                   ), '[]'::jsonb) AS action_items
+            FROM ludy_kernel.meeting_export_rows() m
+            JOIN ludy_kernel.meeting_result_export_rows() r
+              ON r.org_id = m.org_id AND r.meeting_id = m.id
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.id = ANY(${bundleMeetingIds}::uuid[])`.execute(ctx.trx);
+          for (const mr of mRows) {
+            liveMeetingIds.push(mr.meeting_id);
+            liveMeetingVersions.push(
+              computeMeetingMinutesVersion({
+                meetingId: mr.meeting_id,
+                meetingTitle: mr.meeting_title,
+                meetingUpdatedAt: mr.meeting_updated_at,
+                resultId: mr.result_id,
+                resultUpdatedAt: mr.result_updated_at,
+                publishedActionItems: parseMeetingActionPairs(mr.action_items),
+              }),
+            );
+          }
+        }
+      }
       const withClause =
         table === 'projects.roadmap_signal'
           ? sql`WITH visible_meetings AS MATERIALIZED (SELECT m.org_id, m.id FROM ludy_kernel.meeting_export_rows() m)`
-          : sql``;
+          : table === 'crm.dy_action_bundle'
+            ? liveMeetingIds.length > 0
+              ? sql`WITH live_meeting_versions AS MATERIALIZED (SELECT u.meeting_id, u.live_version FROM ROWS FROM (pg_catalog.unnest(${sql.val(liveMeetingIds)}::uuid[]), pg_catalog.unnest(${sql.val(liveMeetingVersions)}::text[])) AS u(meeting_id, live_version))`
+              : sql`WITH live_meeting_versions AS MATERIALIZED (SELECT NULL::uuid AS meeting_id, NULL::text AS live_version WHERE FALSE)`
+            : sql``;
       const joinClause =
         table === 'projects.roadmap_signal'
           ? sql`LEFT JOIN visible_meetings vis ON vis.org_id = t.org_id AND vis.id = t.source_id`
+          : table === 'crm.dy_action_bundle'
+            ? sql`LEFT JOIN live_meeting_versions vis ON t.source_kind = 'meeting_published' AND vis.meeting_id = t.source_id`
+            : sql``;
+      const whereExtra =
+        table === 'crm.dy_action_bundle'
+          ? sql`AND (t.source_kind <> 'meeting_published' OR t.items = ${DY_BUNDLE_SENTINEL_ITEMS_JSON}::jsonb OR (vis.meeting_id IS NOT NULL AND t.source_version = vis.live_version))`
           : sql``;
       const scrub =
         table === 'kernel.audit_event'
@@ -736,7 +813,7 @@ export const exportSnapshot = defineQuery({
         SELECT ((to_jsonb(t) - ${sql.val([...omit])}::text[]) ${scrub})::text AS line
         FROM ${sql.raw(spec.from)} t
         ${joinClause}
-        WHERE t.org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
+        WHERE t.org_id = ${ctx.orgId}::uuid ${whereExtra}`.execute(ctx.trx);
       for (;;) {
         const batch = await sql<{ line: string }>`FETCH ${sql.raw(String(EXPORT_FETCH_ROWS))} FROM crove_org_export`.execute(ctx.trx);
         const last = batch.rows.length < EXPORT_FETCH_ROWS;

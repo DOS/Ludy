@@ -371,6 +371,110 @@ export function createBlobEncryptor(dataKey: Buffer, binding: BlobMediaBinding, 
   };
 }
 
+// Decrypts a chunked AEAD blob as ciphertext pieces arrive, matching encryptBlobBuffer and createBlobEncryptor
+// (5-byte header: version 0x01 + 4-byte chunkSize, followed by per-chunk 12-byte IV + 16-byte tag + ciphertext).
+// Holds back at most one full cipher chunk until more bytes arrive or finish() confirms EOF, so isLast is never
+// guessed: truncation, reordering, dropped chunks, trailing garbage, or cross-org/cross-binding substitution fail
+// AES-256-GCM authentication immediately. Memory stays O(chunkSize) regardless of total blob size.
+export interface BlobDecryptor {
+  push(ciphertext: Uint8Array): Buffer[];
+  finish(): Buffer[];
+  abort(): void;
+}
+
+export function createBlobDecryptor(dataKey: Buffer, binding: BlobMediaBinding): BlobDecryptor {
+  if (dataKey.length !== KEY_LENGTH) {
+    throw new Error('Data key must be 32 bytes');
+  }
+  blobChunkAad(binding, 0, true);
+  const bound: BlobMediaBinding = Object.freeze({ orgId: binding.orgId, meetingId: binding.meetingId, kind: binding.kind });
+  const headerBuf = Buffer.alloc(HEADER_LENGTH);
+  let headerLength = 0;
+  let chunkSize = 0;
+  let fullCipherChunk = 0;
+  let held = Buffer.alloc(0);
+  let heldLength = 0;
+  let chunkIndex = 0;
+  let ended = false;
+
+  const end = () => {
+    ended = true;
+    headerBuf.fill(0);
+    held.fill(0);
+    heldLength = 0;
+  };
+
+  const openChunk = (chunkBytes: Buffer, isLast: boolean): Buffer => {
+    if (chunkBytes.length < CHUNK_OVERHEAD) {
+      throw new Error('Truncated blob chunk header');
+    }
+    const iv = chunkBytes.subarray(0, IV_LENGTH);
+    const tag = chunkBytes.subarray(IV_LENGTH, CHUNK_OVERHEAD);
+    const ct = chunkBytes.subarray(CHUNK_OVERHEAD);
+    const decipher = createDecipheriv('aes-256-gcm', dataKey, iv, { authTagLength: TAG_LENGTH });
+    decipher.setAAD(blobChunkAad(bound, chunkIndex, isLast));
+    decipher.setAuthTag(tag);
+    const pt = Buffer.concat([decipher.update(ct), decipher.final()]);
+    chunkIndex += 1;
+    return pt;
+  };
+
+  return {
+    push(ciphertext) {
+      if (ended) throw new Error('Blob decryptor already finished or failed');
+      try {
+        const out: Buffer[] = [];
+        let offset = 0;
+        if (headerLength < HEADER_LENGTH) {
+          const take = Math.min(HEADER_LENGTH - headerLength, ciphertext.byteLength);
+          headerBuf.set(ciphertext.subarray(0, take), headerLength);
+          headerLength += take;
+          offset += take;
+          if (headerLength === HEADER_LENGTH) {
+            const version = headerBuf.readUInt8(0);
+            if (version !== VERSION) {
+              throw new Error(`Unsupported blob version: ${version}`);
+            }
+            chunkSize = headerBuf.readUInt32BE(1);
+            if (chunkSize === 0 || chunkSize > 10 * 1024 * 1024) {
+              throw new Error(`Invalid blob chunk size: ${chunkSize}`);
+            }
+            fullCipherChunk = CHUNK_OVERHEAD + chunkSize;
+            held = Buffer.allocUnsafe(fullCipherChunk);
+          }
+        }
+        while (offset < ciphertext.byteLength) {
+          // A full held chunk with at least one more byte arriving cannot be the last chunk.
+          if (heldLength === fullCipherChunk) {
+            out.push(openChunk(held, false));
+            heldLength = 0;
+          }
+          const take = Math.min(fullCipherChunk - heldLength, ciphertext.byteLength - offset);
+          held.set(ciphertext.subarray(offset, offset + take), heldLength);
+          heldLength += take;
+          offset += take;
+        }
+        return out;
+      } catch (error) {
+        end();
+        throw error;
+      }
+    },
+    finish() {
+      if (ended) throw new Error('Blob decryptor already finished or failed');
+      try {
+        if (headerLength < HEADER_LENGTH || heldLength < CHUNK_OVERHEAD) {
+          throw new Error('Invalid blob ciphertext: too short');
+        }
+        return [openChunk(held.subarray(0, heldLength), true)];
+      } finally {
+        end();
+      }
+    },
+    abort: end,
+  };
+}
+
 export function decryptBlobBuffer(ciphertext: Buffer, dataKey: Buffer, binding: BlobMediaBinding): Buffer {
   if (dataKey.length !== KEY_LENGTH) {
     throw new Error('Data key must be 32 bytes');

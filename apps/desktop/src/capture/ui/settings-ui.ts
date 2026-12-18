@@ -134,27 +134,109 @@ function acceleratorConflictSignature(accelerator: string, platform = 'win32'): 
   return `${mods.join('+')}+${main}`;
 }
 
+export interface ShortcutValidationField {
+  readonly id: string;
+  readonly label: string;
+  readonly value: string;
+}
+
+export interface ShortcutConflictPreview {
+  readonly kind: 'reserved' | 'duplicate';
+  readonly invalidIds: readonly string[];
+  readonly message: string;
+}
+
+/** Validates shortcut inputs for OS-reserved single-modifier keys and cross-field duplicates (#9855). */
+export function validateHotkeyConflicts(
+  fields: readonly ShortcutValidationField[],
+  platform = 'win32',
+): ShortcutConflictPreview | null {
+  const reservedIds: string[] = [];
+  for (const entry of fields) {
+    if (isReservedSingleModifierShortcut(entry.value)) {
+      reservedIds.push(entry.id);
+    }
+  }
+  if (reservedIds.length > 0) {
+    return {
+      kind: 'reserved',
+      invalidIds: reservedIds,
+      message: 'Không dùng phím tắt hệ thống phổ biến (Ctrl/Cmd + A, C, V, X, Z, W, Q). Hãy thêm Shift hoặc Alt.',
+    };
+  }
+
+  if (fields.length > 1) {
+    const seen = new Map<string, ShortcutValidationField>();
+    let firstMessage: string | null = null;
+    const invalidIds: string[] = [];
+    const invalidSet = new Set<string>();
+    for (const entry of fields) {
+      const trimmed = entry.value.trim();
+      if (!trimmed) continue;
+      const sig = acceleratorConflictSignature(trimmed, platform);
+      const existing = seen.get(sig);
+      if (existing) {
+        if (firstMessage === null) {
+          firstMessage = `Phím tắt ${entry.label} không được trùng với phím tắt ${existing.label}.`;
+        }
+        if (!invalidSet.has(entry.id)) {
+          invalidSet.add(entry.id);
+          invalidIds.push(entry.id);
+        }
+        if (!invalidSet.has(existing.id)) {
+          invalidSet.add(existing.id);
+          invalidIds.push(existing.id);
+        }
+      } else {
+        seen.set(sig, entry);
+      }
+    }
+    if (firstMessage !== null) {
+      return {
+        kind: 'duplicate',
+        invalidIds,
+        message: firstMessage,
+      };
+    }
+  }
+
+  return null;
+}
+
 interface ShortcutFieldController {
+  readonly id: string;
   readonly inputEl: HTMLInputElement | null;
   readonly label: string;
   sync(accelerator: string, defaultAccelerator: string, platform: string, disabled: boolean, preserveValue?: boolean): void;
+  resetToDefault(): void;
   valueToSave(): string;
+  setInvalid(invalid: boolean): void;
   clearInvalid(): void;
   markInvalid(): void;
 }
 
 function createShortcutFieldController(options: {
+  id: string;
   label: string;
   inputEl: HTMLInputElement | null;
   resetBtn: HTMLButtonElement | null;
   initialDefault: string;
-  onDirty: () => void;
+  onChange: () => void;
 }): ShortcutFieldController {
-  const { label, inputEl, resetBtn, onDirty } = options;
+  const { id, label, inputEl, resetBtn, onChange } = options;
   let defaultAcc = options.initialDefault;
   let currentPlatform = 'win32';
   let lastCanonicalAcc = options.initialDefault;
   let lastDisplayedAcc = formatAcceleratorLabel(options.initialDefault, currentPlatform);
+
+  const resetToDefault = (): void => {
+    lastCanonicalAcc = defaultAcc;
+    lastDisplayedAcc = formatAcceleratorLabel(defaultAcc, currentPlatform);
+    if (inputEl) {
+      inputEl.value = lastDisplayedAcc;
+      inputEl.removeAttribute?.('aria-invalid');
+    }
+  };
 
   inputEl?.addEventListener('keydown', (event) => {
     if (event.key === 'Tab' || event.key === 'Escape' || event.key === 'Enter') return;
@@ -166,26 +248,22 @@ function createShortcutFieldController(options: {
       lastDisplayedAcc = formatAcceleratorLabel(captured, currentPlatform);
       inputEl.value = lastDisplayedAcc;
       inputEl.removeAttribute?.('aria-invalid');
-      onDirty();
+      onChange();
     }
   });
 
   inputEl?.addEventListener('input', () => {
     inputEl.removeAttribute?.('aria-invalid');
-    onDirty();
+    onChange();
   });
 
   resetBtn?.addEventListener('click', () => {
-    lastCanonicalAcc = defaultAcc;
-    lastDisplayedAcc = formatAcceleratorLabel(defaultAcc, currentPlatform);
-    if (inputEl) {
-      inputEl.value = lastDisplayedAcc;
-      inputEl.removeAttribute?.('aria-invalid');
-    }
-    onDirty();
+    resetToDefault();
+    onChange();
   });
 
   return {
+    id,
     inputEl,
     label,
     sync(accelerator, nextDefault, platform, disabled, preserveValue = false) {
@@ -205,9 +283,14 @@ function createShortcutFieldController(options: {
         resetBtn.disabled = disabled;
       }
     },
+    resetToDefault,
     valueToSave() {
       if (!inputEl) return lastCanonicalAcc;
       return inputEl.value === lastDisplayedAcc ? lastCanonicalAcc : inputEl.value.trim();
+    },
+    setInvalid(invalid: boolean) {
+      if (invalid) inputEl?.setAttribute?.('aria-invalid', 'true');
+      else inputEl?.removeAttribute?.('aria-invalid');
     },
     clearInvalid() {
       inputEl?.removeAttribute?.('aria-invalid');
@@ -252,43 +335,87 @@ export function bootSettingsUi(): void {
   const recordingPauseResetBtn = document.getElementById('recording-pause-reset-btn') as HTMLButtonElement | null;
   const recordingHotkeysStatusEl = document.getElementById('recording-hotkeys-status');
   const recordingHotkeysErrorBox = document.getElementById('recording-hotkeys-error');
+  const hotkeyConflictPreviewBox = document.getElementById('hotkey-conflict-preview');
+  const resetAllHotkeysBtn = document.getElementById('hotkeys-reset-all-btn') as HTMLButtonElement | null;
   const errorBox = document.getElementById('settings-error')!;
   const statusBox = document.getElementById('settings-status')!;
   const closeBtn = document.getElementById('settings-close') as HTMLButtonElement;
   const saveBtn = document.getElementById('settings-save') as HTMLButtonElement;
 
+  let allFields: ShortcutFieldController[] = [];
+
+  const updateHotkeyConflictPreview = (): ShortcutConflictPreview | null => {
+    if (!signedIn) {
+      for (const field of allFields) field.clearInvalid();
+      if (hotkeyConflictPreviewBox) {
+        hotkeyConflictPreviewBox.textContent = '';
+        hotkeyConflictPreviewBox.classList.add('hidden');
+      }
+      return null;
+    }
+    const conflict = validateHotkeyConflicts(
+      allFields.map((field) => ({ id: field.id, label: field.label, value: field.valueToSave() })),
+      currentPlatform,
+    );
+    const invalidSet = new Set(conflict?.invalidIds ?? []);
+    for (const field of allFields) {
+      field.setInvalid(invalidSet.has(field.id));
+    }
+    if (hotkeyConflictPreviewBox) {
+      if (conflict) {
+        hotkeyConflictPreviewBox.textContent = conflict.message;
+        hotkeyConflictPreviewBox.classList.remove('hidden');
+      } else {
+        hotkeyConflictPreviewBox.textContent = '';
+        hotkeyConflictPreviewBox.classList.add('hidden');
+      }
+    }
+    return conflict;
+  };
+
+  const onShortcutChange = () => {
+    markDirty();
+    setError(null);
+    statusBox.classList.add('hidden');
+    updateHotkeyConflictPreview();
+  };
+
   const quickAddField = createShortcutFieldController({
+    id: 'quick-add',
     label: 'Lưu nhanh',
     inputEl: shortcutInput,
     resetBtn: shortcutResetBtn,
     initialDefault: 'CommandOrControl+Shift+L',
-    onDirty: markDirty,
+    onChange: onShortcutChange,
   });
   const recordingBookmarkField = createShortcutFieldController({
+    id: 'recording-bookmark',
     label: 'Đánh dấu',
     inputEl: recordingBookmarkInput,
     resetBtn: recordingBookmarkResetBtn,
     initialDefault: DEFAULT_REC_BOOKMARK_ACC,
-    onDirty: markDirty,
+    onChange: onShortcutChange,
   });
   const recordingNoteField = createShortcutFieldController({
+    id: 'recording-note',
     label: 'Ghi chú nhanh',
     inputEl: recordingNoteInput,
     resetBtn: recordingNoteResetBtn,
     initialDefault: DEFAULT_REC_NOTE_ACC,
-    onDirty: markDirty,
+    onChange: onShortcutChange,
   });
   const recordingPauseField = createShortcutFieldController({
+    id: 'recording-pause',
     label: 'Tạm dừng/Tiếp tục',
     inputEl: recordingPauseInput,
     resetBtn: recordingPauseResetBtn,
     initialDefault: DEFAULT_REC_PAUSE_ACC,
-    onDirty: markDirty,
+    onChange: onShortcutChange,
   });
   const hasRecordingSection = Boolean(
     recordingHotkeysToggle && recordingBookmarkInput && recordingNoteInput && recordingPauseInput,
   );
-  const allFields = hasRecordingSection
+  allFields = hasRecordingSection
     ? [quickAddField, recordingBookmarkField, recordingNoteField, recordingPauseField]
     : [quickAddField];
 
@@ -386,6 +513,9 @@ export function bootSettingsUi(): void {
     }
 
     saveBtn.disabled = busy || !state.orgSlug;
+    if (resetAllHotkeysBtn) {
+      resetAllHotkeysBtn.disabled = busy || !state.orgSlug;
+    }
 
     if (state.shortcutError) {
       shortcutErrorBox.textContent = state.shortcutError;
@@ -394,11 +524,27 @@ export function bootSettingsUi(): void {
       shortcutErrorBox.textContent = '';
       shortcutErrorBox.classList.add('hidden');
     }
+
+    if (!preserveEdits || !state.orgSlug) {
+      updateHotkeyConflictPreview();
+    }
   };
 
   notifyToggle.addEventListener('change', markDirty);
   quickAddToggle.addEventListener('change', markDirty);
   recordingHotkeysToggle?.addEventListener('change', markDirty);
+
+  resetAllHotkeysBtn?.addEventListener('click', () => {
+    if (!signedIn || busy) return;
+    for (const field of allFields) {
+      field.resetToDefault();
+    }
+    markDirty();
+    setError(null);
+    updateHotkeyConflictPreview();
+    statusBox.textContent = 'Đã khôi phục tất cả phím tắt về mặc định. Nhấn Lưu cài đặt để áp dụng.';
+    statusBox.classList.remove('hidden');
+  });
 
   openWebNotifyBtn.addEventListener('click', () => void bridge.settingsOpenWebNotifications());
   reconnectBtn.addEventListener('click', () => void bridge.settingsReconnect());
@@ -423,31 +569,21 @@ export function bootSettingsUi(): void {
       return;
     }
 
-    const values = allFields.map((field) => ({ field, value: field.valueToSave() }));
-    for (const entry of values) {
-      if (isReservedSingleModifierShortcut(entry.value)) {
-        entry.field.markInvalid();
-        setError('Không dùng phím tắt hệ thống phổ biến (Ctrl/Cmd + A, C, V, X, Z, W, Q). Hãy thêm Shift hoặc Alt.');
-        return;
+    const conflict = updateHotkeyConflictPreview();
+    if (conflict) {
+      if (hotkeyConflictPreviewBox) {
+        hotkeyConflictPreviewBox.textContent = '';
+        hotkeyConflictPreviewBox.classList.add('hidden');
       }
-    }
-
-    if (hasRecordingSection) {
-      const seen = new Map<string, ShortcutFieldController>();
-      for (const entry of values) {
-        const sig = acceleratorConflictSignature(entry.value, currentPlatform);
-        const existing = seen.get(sig);
-        if (existing) {
-          entry.field.markInvalid();
-          setError(`Phím tắt ${entry.field.label} không được trùng với phím tắt ${existing.label}.`);
-          return;
-        }
-        seen.set(sig, entry.field);
-      }
+      const firstInvalid = allFields.find((field) => field.id === conflict.invalidIds[0]);
+      firstInvalid?.markInvalid();
+      setError(conflict.message);
+      return;
     }
 
     busy = true;
     saveBtn.disabled = true;
+    if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = true;
     try {
       const res = await bridge.settingsSave({
         notificationsEnabled: notifyToggle.checked,
@@ -484,6 +620,7 @@ export function bootSettingsUi(): void {
     } finally {
       busy = false;
       saveBtn.disabled = !signedIn;
+      if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = !signedIn;
     }
   });
 

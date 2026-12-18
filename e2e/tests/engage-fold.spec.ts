@@ -13,7 +13,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
   await page.goto('/');
   await signInNewUser(page, newEmail('engage-fold'));
   const slug = await createOrg(page, 'Công ty Gộp Ứng Dụng');
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('CRM holds Hộp thư and CRM groups with nested collapsible sub-trees', async () => {
     await openApp(page, 'CRM');

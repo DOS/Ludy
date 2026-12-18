@@ -43,6 +43,7 @@ import {
   type TodoFromMeetingActionItemsResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { lockDyBundleMeeting } from './followup-erase.ts';
 import { enqueueMinutesHook } from './hook.ts';
 import { vnDayStart } from './retention.ts';
 import { suggestAssignee, type Person, type Suggested } from './assignee-match.ts';
@@ -307,6 +308,7 @@ export const resultPublish = defineCommand({
       const notesEraseKey = `notes.erase:${ctx.orgId.toLowerCase()}`;
       await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${notesEraseKey}, 0))`.execute(ctx.trx);
     }
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
     // The meeting row is held first, before any row of it is locked, in the order the personal-data erasure and a meeting's delete take (the meeting, then its rows), so a publish cannot deadlock with
     // them; meetings.chapters.save holds it too, so a save and this publish are one after the other.
     const meetingRow = await ctx.trx

@@ -398,7 +398,10 @@ export const projectIssueTemplateDelete = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: [tableWrite(TABLES, 'ludy_projects', 'project_issue_template', ['org_id', 'project_id', 'id'])],
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_issue_template', ['org_id', 'project_id', 'id']),
+    tableWrite(TABLES, 'ludy_projects', 'project', ['retainer_template_ids', 'updated_at']),
+  ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectIssueTemplateDeleteResult> => {
     const userId = userOf(ctx.actor);
@@ -415,6 +418,18 @@ export const projectIssueTemplateDelete = defineCommand({
       .execute();
 
     const deleted = deletedRows.length > 0;
+    if (deleted && project.retainer_template_ids?.includes(input.templateId)) {
+      const remainingTemplateIds = project.retainer_template_ids.filter((id) => id !== input.templateId);
+      await ctx.trx
+        .updateTable('ludy_projects.project')
+        .set({
+          retainer_template_ids: remainingTemplateIds.length > 0 ? remainingTemplateIds : null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', project.id)
+        .execute();
+    }
     ctx.audit({ projectId: project.id, templateId: input.templateId, deleted });
     if (deleted) {
       await ctx.emit('projects.issue_template.deleted', { projectId: project.id, templateId: input.templateId });

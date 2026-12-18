@@ -34,7 +34,7 @@ test('every sidebar screen and the detail pages pass the 360px and axe walk on a
   const problems: string[] = [];
 
   await test.step('make the org the invoice seller, so the invoice is a sale and its buyer a customer', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('button', { name: 'Nhập', exact: true }).click();
     const taxForm = page.getByRole('form', { name: 'Mã số thuế' });
     await taxForm.getByLabel('Mã số thuế').fill(SELLER_TAX_CODE);
@@ -102,7 +102,7 @@ test('the agents screen with its legal-entity pickers passes the 360px and axe w
   test.setTimeout(120_000);
   await signInNewUser(page, newEmail('layout-a11y-entities'));
   const slug = await createOrg(page, 'Công ty Hai pháp nhân');
-  await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
   await page.getByRole('button', { name: 'Thêm pháp nhân' }).click();
   const add = page.getByRole('form', { name: 'Thêm pháp nhân' });
   await add.getByLabel('Tên pháp nhân').fill('Chi nhánh Đà Nẵng');

@@ -90,7 +90,7 @@
   box-sizing: border-box;
 }
 
-[hidden]:not(.start-hint, .rec-note-status, .alert-banner) {
+[hidden]:not(.start-hint, .rec-note-status, .live-redetect-status, .alert-banner) {
   display: none !important;
 }
 
@@ -609,11 +609,17 @@ textarea {
 }
 
 /* Live meeting detection banner */
+.live-call-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .live-call-banner {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 8px;
+  padding: 4px 6px 4px 8px;
   border-radius: var(--radius-card);
   background: var(--live-green-soft);
   border: 1px solid var(--live-green-border);
@@ -637,6 +643,109 @@ textarea {
   white-space: nowrap;
   min-width: 0;
   flex: 1 1 auto;
+}
+
+button.live-call-redetect {
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--live-green);
+  background: var(--card);
+  border: 1px solid var(--live-green-border);
+  border-radius: var(--radius-control);
+}
+
+button.live-call-redetect:hover:not(:disabled) {
+  background: var(--live-green-soft);
+  color: var(--live-green);
+  box-shadow: none;
+}
+
+.live-redetect-status {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted-fg);
+}
+
+.live-redetect-status.is-ok {
+  color: var(--success);
+}
+
+.live-redetect-status.is-warn {
+  color: var(--warning);
+}
+
+/* Pre-recording mic and tab readiness diagnostics */
+.readiness-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.readiness-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.readiness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+
+.readiness-pill--ok {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.readiness-pill--warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-color: var(--warning);
+}
+
+.readiness-pill--danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+button.readiness-action {
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.readiness-tab-warning {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: var(--radius-control);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning);
+  color: var(--warning);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
 }
 
 .auto-detect-bar {
@@ -761,6 +870,35 @@ textarea {
 .template-disclosure .disclosure-summary {
   color: var(--fg);
   font-weight: 600;
+}
+
+.options-disclosure-summary {
+  align-items: center;
+}
+
+.options-summary-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.options-summary-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  line-height: 1.3;
+}
+
+.options-summary {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted-fg);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .perm-disclosure .disclosure-summary {
@@ -942,12 +1080,132 @@ textarea {
   min-width: 0;
 }
 
+.rec-mode-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.rec-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  border: 1px solid transparent;
+}
+
+.rec-mode-pill--ok {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.rec-mode-pill--warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-color: var(--warning);
+}
+
+.rec-mode-pill--info {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.rec-mode-pill--neutral {
+  background: var(--card);
+  color: var(--muted-fg);
+  border-color: var(--border);
+}
+
 .rec-notes {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
+}
+
+.rec-note-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rec-tag-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+button.rec-tag-chip {
+  min-height: 22px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  background: var(--card);
+  color: var(--muted-fg);
+  border: 1px solid var(--border);
+}
+
+button.rec-tag-chip:hover:not(:disabled):not([aria-pressed='true']) {
+  background: var(--secondary);
+  color: var(--fg);
+  border-color: var(--field-border);
+  box-shadow: none;
+}
+
+button.rec-tag-chip[aria-pressed='true'] {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+  font-weight: 600;
+}
+
+.rec-note-timestamp {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  background: var(--card);
+  color: var(--muted-fg);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.rec-note-timestamp[data-frozen='true'] {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.rec-notes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rec-notes-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-fg);
+  font-variant-numeric: tabular-nums;
 }
 
 .rec-note-row {
@@ -1052,6 +1310,11 @@ textarea {
   gap: 8px;
 }
 
+.agenda-header-actions {
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .agenda strong {
   text-wrap: balance;
 }
@@ -1081,12 +1344,46 @@ textarea {
   gap: 8px;
 }
 
-.agenda-event span {
+.agenda-event-main {
   flex: 1;
   min-width: 0;
   font-size: 12px;
+  line-height: 1.35;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+}
+
+.agenda-countdown {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  vertical-align: middle;
+  border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.agenda-countdown[data-tone='in_progress'] {
+  background: var(--live-green-soft);
+  color: var(--live-green);
+  border-color: var(--live-green-border);
+}
+
+.agenda-countdown[data-tone='imminent'] {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-color: var(--warning);
+}
+
+.agenda-countdown[data-tone='upcoming'] {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
 }
 
 .agenda-record {
@@ -1102,7 +1399,7 @@ textarea {
 
 .agenda-prep-summary {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 6px;
   cursor: pointer;
@@ -1114,10 +1411,41 @@ textarea {
   display: none;
 }
 
+.agenda-prep-summary-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.agenda-prep-summary-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
 .agenda-prep-title {
   font-weight: 600;
   color: var(--primary);
   flex-shrink: 0;
+}
+
+.agenda-prep-counts {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  background: var(--card);
+  color: var(--muted-fg);
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .agenda-prep-source {
@@ -1173,11 +1501,53 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.agenda-prep-due-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.agenda-prep-overdue {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.45;
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  white-space: nowrap;
+}
+
 .agenda-prep-due {
   flex-shrink: 0;
   font-size: 10.5px;
   color: var(--muted-fg);
   font-variant-numeric: tabular-nums;
+}
+
+.agenda-prep-due.is-overdue {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.agenda-prep-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agenda-prep-copy-status {
+  font-size: 11px;
+  color: var(--success);
+}
+
+.agenda-prep-copy-status.is-error {
+  color: var(--danger);
 }
 
 .agenda-prep-open {
@@ -1290,6 +1660,50 @@ textarea {
   flex-shrink: 0;
 }
 
+.recent-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+button.recent-filter-pill {
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  gap: 4px;
+  background: var(--secondary);
+  color: var(--muted-fg);
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+button.recent-filter-pill:hover:not(:disabled):not([aria-pressed='true']) {
+  background: var(--border);
+  color: var(--fg);
+  box-shadow: none;
+}
+
+button.recent-filter-pill[aria-pressed='true'] {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+  font-weight: 600;
+}
+
+.recent-filter-count {
+  opacity: 0.85;
+  font-weight: 600;
+}
+
+.recent-empty {
+  padding: 6px 0 2px;
+}
+
 .recent-list {
   list-style: none;
   margin: 0;
@@ -1380,6 +1794,31 @@ textarea {
   color: var(--danger);
 }
 
+.recent-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+button.recent-copy-link {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 4px 7px;
+  font-size: 11.5px;
+  color: var(--fg);
+}
+
+.recent-copy-status {
+  font-size: 11.5px;
+  color: var(--success);
+  margin-bottom: 4px;
+}
+
+.recent-copy-status.is-error {
+  color: var(--danger);
+}
+
 .recent-open {
   flex: 0 0 auto;
 }
@@ -1387,6 +1826,7 @@ textarea {
 /* Smooth entry/exit for status notices, feedback banners, and revealed panels (@starting-style + allow-discrete). */
 .start-hint,
 .rec-note-status,
+.live-redetect-status,
 .alert-banner {
   opacity: 1;
   transition-property: opacity, display;
@@ -1397,6 +1837,7 @@ textarea {
 
 .start-hint[hidden],
 .rec-note-status[hidden],
+.live-redetect-status[hidden],
 .alert-banner[hidden] {
   display: none;
   opacity: 0;
@@ -1419,6 +1860,8 @@ textarea {
 .card,
 .signin-card,
 .rec-card,
+.rec-mode-pills,
+.readiness-strip,
 .live-call-banner,
 .lost,
 .agenda {
@@ -1431,6 +1874,7 @@ textarea {
 @starting-style {
   .start-hint,
   .rec-note-status,
+  .live-redetect-status,
   .alert-banner,
   #notes-status,
   #copy-note,
@@ -1442,6 +1886,8 @@ textarea {
   .card,
   .signin-card,
   .rec-card,
+  .rec-mode-pills,
+  .readiness-strip,
   .live-call-banner,
   .lost,
   .agenda {
@@ -1538,6 +1984,7 @@ textarea {
 
   .start-hint,
   .rec-note-status,
+  .live-redetect-status,
   .alert-banner,
   #notes-status,
   #copy-note,
@@ -1558,6 +2005,7 @@ textarea {
 
   .start-hint[hidden],
   .rec-note-status[hidden],
+  .live-redetect-status[hidden],
   .alert-banner[hidden] {
     translate: 0 -4px;
   }
@@ -1565,6 +2013,7 @@ textarea {
   @starting-style {
     .start-hint,
     .rec-note-status,
+    .live-redetect-status,
     .alert-banner,
     #notes-status,
     #copy-note,
@@ -1580,6 +2029,7 @@ textarea {
 @media (prefers-reduced-motion: reduce) {
   .start-hint,
   .rec-note-status,
+  .live-redetect-status,
   .alert-banner,
   #notes-status,
   #copy-note,
@@ -1592,6 +2042,8 @@ textarea {
   .card,
   .signin-card,
   .rec-card,
+  .rec-mode-pills,
+  .readiness-strip,
   .live-call-banner,
   .lost,
   .agenda {

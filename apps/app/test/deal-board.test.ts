@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest';
 import type { Board, Deal, PipelineStage } from '@ludy/kernel-contract';
 import { dealFilterToAst } from '../src/lib/deal-filter.ts';
 import { vietnamToday } from '@ludy/kernel-contract';
-import { isDealOverdue, isEmptyBoard, moveCard, readDealView, showAllClosed, withDealView } from '../src/lib/deal-board.ts';
+import { boardForecast, columnForecast, isDealOverdue, isEmptyBoard, moveCard, readDealView, showAllClosed, withDealView } from '../src/lib/deal-board.ts';
 
-const stage = (id: string, kind: PipelineStage['kind'], position: number): PipelineStage => ({ id, name: id, kind, position });
+const stage = (id: string, kind: PipelineStage['kind'], position: number): PipelineStage => ({ id, name: id, kind, position, winProbability: kind === 'won' ? 100 : 0 });
 const deal = (id: string, stageId: string, stageKind: Deal['stageKind'] = 'open'): Deal => ({
   id,
   actorOrigin: 'ui',
@@ -129,5 +129,30 @@ describe('isDealOverdue (#3649)', () => {
     expect(isDealOverdue({ stageKind: 'won', expectedClose: '2020-01-01' }, '2026-11-18')).toBe(false);
     expect(isDealOverdue({ stageKind: 'lost', expectedClose: '2020-01-01' }, '2026-11-18')).toBe(false);
     expect(isDealOverdue({ stageKind: 'open', expectedClose: null }, '2026-11-18')).toBe(false);
+  });
+});
+
+describe('weighted forecast (#9551)', () => {
+  const at = (kind: PipelineStage['kind'], winProbability: number): PipelineStage => ({ id: `${kind}-${winProbability}`, name: kind, kind, position: 1, winProbability });
+  it('counts an open column at its stage probability, exactly, rounded to whole dong', () => {
+    expect(columnForecast({ stage: at('open', 25), total: '3000000.00' })).toBe('750000');
+    expect(columnForecast({ stage: at('open', 33), total: '100000.01' })).toBe('33000');
+    expect(columnForecast({ stage: at('open', 50), total: '1.00' })).toBe('1');
+    // Beyond what a JS number holds exactly.
+    expect(columnForecast({ stage: at('open', 10), total: '123456789012345678.90' })).toBe('12345678901234568');
+    expect(columnForecast({ stage: at('open', 0), total: '5000000' })).toBe('0');
+  });
+  it('forecasts nothing for Won and Lost and adds the open columns up', () => {
+    expect(columnForecast({ stage: at('won', 100), total: '9000000' })).toBe('0');
+    expect(columnForecast({ stage: at('lost', 0), total: '9000000' })).toBe('0');
+    const b: Board = {
+      columns: [
+        { stage: at('open', 10), count: 2, total: '2000000', truncated: false, cards: [] },
+        { stage: at('open', 75), count: 1, total: '4000000', truncated: false, cards: [] },
+        { stage: at('won', 100), count: 1, total: '9000000', truncated: false, cards: [] },
+      ],
+    };
+    expect(boardForecast(b)).toBe('3200000');
+    expect(boardForecast({ columns: [] })).toBe('0');
   });
 });
