@@ -104,6 +104,23 @@ function formatWeekOffsetLabel(weeksBack: number): string {
   return t('meetings.insights.weeksAgo', { count: String(weeksBack) });
 }
 
+function formatOutcomeError(outcome: {
+  reason: MeetingActionFailureReason;
+  retryAfterSeconds?: number | null;
+}): string {
+  if (
+    outcome.reason === 'rate-limited' &&
+    typeof outcome.retryAfterSeconds === 'number' &&
+    Number.isFinite(outcome.retryAfterSeconds) &&
+    outcome.retryAfterSeconds > 0
+  ) {
+    return t('meetings.detail.error.rateLimitedWait', {
+      seconds: String(Math.ceil(outcome.retryAfterSeconds)),
+    });
+  }
+  return t(safeMeetingErrorKey(outcome.reason));
+}
+
 function mapValidationErrorText(reason: TrackerTermValidationError): string {
   switch (reason) {
     case 'empty':
@@ -190,6 +207,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   const alertActionSeqRef = useRef(0);
   const trackerShareSeqRef = useRef(0);
   const loadShareSeqRef = useRef(0);
+  const termActionInFlightRef = useRef(false);
+  const alertActionInFlightRef = useRef(false);
+  const trackerShareInFlightRef = useRef(false);
+  const loadShareInFlightRef = useRef(false);
   const revokedErrRef = useRef<Error | null>(null);
 
   useEffect(() => {
@@ -205,6 +226,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     alertActionSeqRef.current += 1;
     trackerShareSeqRef.current += 1;
     loadShareSeqRef.current += 1;
+    termActionInFlightRef.current = false;
+    alertActionInFlightRef.current = false;
+    trackerShareInFlightRef.current = false;
+    loadShareInFlightRef.current = false;
     revokedErrRef.current = null;
     setTrackerWeeksBack(0);
     setTermFilter('');
@@ -237,6 +262,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         alertActionSeqRef.current += 1;
         trackerShareSeqRef.current += 1;
         loadShareSeqRef.current += 1;
+        termActionInFlightRef.current = false;
+        alertActionInFlightRef.current = false;
+        trackerShareInFlightRef.current = false;
+        loadShareInFlightRef.current = false;
         setAddingTerm(false);
         setRemovingTermId(null);
         setSavingAlert(false);
@@ -533,7 +562,15 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   }
 
   async function handleAddTerm() {
-    if (!canManageTrackers || effectiveOffline || addingTerm || removingTermId !== null) return;
+    if (
+      !canManageTrackers ||
+      effectiveOffline ||
+      termActionInFlightRef.current ||
+      addingTerm ||
+      removingTermId !== null
+    ) {
+      return;
+    }
     setTermFeedback(null);
     const validation = validateTrackerTermInput(newTerm, trackedTerms);
     if (!validation.ok) {
@@ -541,6 +578,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       return;
     }
 
+    termActionInFlightRef.current = true;
     const seq = ++termActionSeqRef.current;
     const startEpoch = meetingsCache.epoch();
     const activeScope = scopeRef.current;
@@ -558,10 +596,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         return;
       }
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled') {
-          triggerScopeRevocation('module-disabled');
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          triggerScopeRevocation(outcome.reason);
         }
-        setTermFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
+        setTermFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         return;
       }
       setNewTerm('');
@@ -575,14 +613,26 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug] }),
       ]);
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && termActionSeqRef.current === seq) {
-        setAddingTerm(false);
+      if (scopeRef.current === activeScope && termActionSeqRef.current === seq) {
+        termActionInFlightRef.current = false;
+        if (mountedRef.current) {
+          setAddingTerm(false);
+        }
       }
     }
   }
 
   async function handleRemoveTerm(termId: string, termLabel: string) {
-    if (!canManageTrackers || effectiveOffline || removingTermId !== null || addingTerm) return;
+    if (
+      !canManageTrackers ||
+      effectiveOffline ||
+      termActionInFlightRef.current ||
+      removingTermId !== null ||
+      addingTerm
+    ) {
+      return;
+    }
+    termActionInFlightRef.current = true;
     setTermFeedback(null);
     const seq = ++termActionSeqRef.current;
     const startEpoch = meetingsCache.epoch();
@@ -601,10 +651,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         return;
       }
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled') {
-          triggerScopeRevocation('module-disabled');
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          triggerScopeRevocation(outcome.reason);
         }
-        setTermFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
+        setTermFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         if (outcome.reason === 'tracker-term-not-found') {
           await Promise.all([
             qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] }),
@@ -623,14 +673,26 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug] }),
       ]);
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && termActionSeqRef.current === seq) {
-        setRemovingTermId(null);
+      if (scopeRef.current === activeScope && termActionSeqRef.current === seq) {
+        termActionInFlightRef.current = false;
+        if (mountedRef.current) {
+          setRemovingTermId(null);
+        }
       }
     }
   }
 
   async function handleToggleAlert() {
-    if (!canViewInsights || effectiveOffline || savingAlert || !trackerAlertQuery.data) return;
+    if (
+      !canViewInsights ||
+      effectiveOffline ||
+      alertActionInFlightRef.current ||
+      savingAlert ||
+      !trackerAlertQuery.data
+    ) {
+      return;
+    }
+    alertActionInFlightRef.current = true;
     const nextOn = !trackerAlertQuery.data.on;
     setAlertFeedback(null);
     const seq = ++alertActionSeqRef.current;
@@ -661,7 +723,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
             outcome.reason === 'auth' ||
             outcome.reason === 'kernel-step-up' ||
             outcome.reason === 'rate-limited'
-              ? t(safeMeetingErrorKey(outcome.reason))
+              ? formatOutcomeError(outcome)
               : t('meetings.insights.alert.error'),
         });
         return;
@@ -674,14 +736,17 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
           : t('meetings.insights.alert.savedOff'),
       });
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && alertActionSeqRef.current === seq) {
-        setSavingAlert(false);
+      if (scopeRef.current === activeScope && alertActionSeqRef.current === seq) {
+        alertActionInFlightRef.current = false;
+        if (mountedRef.current) {
+          setSavingAlert(false);
+        }
       }
     }
   }
 
   async function handleCopyOrShareTrackerReport(mode: 'copy' | 'share') {
-    if (!trackerWeek || trackerShareBusy) return;
+    if (!trackerWeek || trackerShareInFlightRef.current || trackerShareBusy) return;
     const plainText = formatWeeklyTrackerReportPlainText(trackerWeek, {
       locale,
       filteredTerms: filteredWeekTerms,
@@ -689,6 +754,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     });
     if (plainText === '') return;
 
+    trackerShareInFlightRef.current = true;
     const seq = ++trackerShareSeqRef.current;
     const activeScope = scopeRef.current;
     setTrackerShareBusy(true);
@@ -718,15 +784,25 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
           text: t('meetings.insights.trackers.reportUnavailable'),
         });
       }
-    } finally {
+    } catch {
       if (mountedRef.current && scopeRef.current === activeScope && trackerShareSeqRef.current === seq) {
-        setTrackerShareBusy(false);
+        setTrackerShareFeedback({
+          tone: 'danger',
+          text: t('meetings.insights.trackers.reportUnavailable'),
+        });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && trackerShareSeqRef.current === seq) {
+        trackerShareInFlightRef.current = false;
+        if (mountedRef.current) {
+          setTrackerShareBusy(false);
+        }
       }
     }
   }
 
   async function handleCopyOrShareLoadSummary(mode: 'copy' | 'share') {
-    if (!loadWeek || loadShareBusy) return;
+    if (!loadWeek || loadShareInFlightRef.current || loadShareBusy) return;
     const plainText = formatWeeklyLoadSummaryPlainText(loadWeek, {
       locale,
       orgMembers,
@@ -734,6 +810,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     });
     if (plainText === '') return;
 
+    loadShareInFlightRef.current = true;
     const seq = ++loadShareSeqRef.current;
     const activeScope = scopeRef.current;
     setLoadShareBusy(true);
@@ -763,9 +840,19 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
           text: t('meetings.insights.load.summaryUnavailable'),
         });
       }
-    } finally {
+    } catch {
       if (mountedRef.current && scopeRef.current === activeScope && loadShareSeqRef.current === seq) {
-        setLoadShareBusy(false);
+        setLoadShareFeedback({
+          tone: 'danger',
+          text: t('meetings.insights.load.summaryUnavailable'),
+        });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && loadShareSeqRef.current === seq) {
+        loadShareInFlightRef.current = false;
+        if (mountedRef.current) {
+          setLoadShareBusy(false);
+        }
       }
     }
   }
@@ -851,7 +938,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
                   <Body tone="danger">
                     {trackerWeekQuery.error.reason === 'rate-limited' ||
                     trackerWeekQuery.error.reason === 'kernel-step-up'
-                      ? t(safeMeetingErrorKey(trackerWeekQuery.error.reason))
+                      ? formatOutcomeError({
+                          reason: trackerWeekQuery.error.reason,
+                          retryAfterSeconds: trackerWeekQuery.error.retryAfterSeconds,
+                        })
                       : t('meetings.insights.error')}
                   </Body>
                 </Banner>
@@ -1234,7 +1324,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
                       {loadWeekQuery.error.reason === 'auth' ||
                       loadWeekQuery.error.reason === 'rate-limited' ||
                       loadWeekQuery.error.reason === 'kernel-step-up'
-                        ? t(safeMeetingErrorKey(loadWeekQuery.error.reason))
+                        ? formatOutcomeError({
+                            reason: loadWeekQuery.error.reason,
+                            retryAfterSeconds: loadWeekQuery.error.retryAfterSeconds,
+                          })
                         : t('meetings.insights.error')}
                     </Body>
                   </Banner>
