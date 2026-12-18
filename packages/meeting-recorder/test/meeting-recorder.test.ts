@@ -223,6 +223,8 @@ describe('a recording on the device', () => {
     const origAppend = store.append;
     const origPut = store.put;
 
+    const writer = await beginRecording(store, base);
+
     store.append = async (id, seq, chunk) => {
       const gate = new Promise<void>((resolve) => {
         releaseAppend = resolve;
@@ -231,8 +233,11 @@ describe('a recording on the device', () => {
       await gate;
       await origAppend(id, seq, chunk);
     };
+    let postBeginPutCount = 0;
     store.put = async (meta) => {
-      if (meta.stopped !== undefined) {
+      postBeginPutCount += 1;
+      if (postBeginPutCount === 2) {
+        // Hold markStopped's own queued store.put (put #2) while letting addChunk's store.put (put #1) finish.
         const gate = new Promise<void>((resolve) => {
           releaseStoppedPut = resolve;
         });
@@ -242,7 +247,6 @@ describe('a recording on the device', () => {
       await origPut(meta);
     };
 
-    const writer = await beginRecording(store, base);
     const chunkPromise = writer.addChunk(new Blob(['x']), 5000);
     await appendStarted;
 
@@ -271,6 +275,7 @@ describe('a recording on the device', () => {
 
     releaseStoppedPut();
     await Promise.all([firstStop, secondStop]);
+    expect(postBeginPutCount).toBe(2);
     expect(firstResolved).toBe(true);
     expect(secondResolved).toBe(true);
     const [saved] = await store.list('acme:u1');
