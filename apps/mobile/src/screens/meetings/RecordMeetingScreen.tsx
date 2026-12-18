@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile in-person meeting recording screen: pre-audio consent gate, lock-screen background recording HUD, and resilient offline upload queue (issue #4889, Slice 3b).
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
@@ -63,8 +63,10 @@ import {
   acquireQueueItemLock,
   allowedConsentMethodsForPolicy,
   appendPendingRecordingNote,
+  collectNewConsentRejectionIds,
   consentMethodLabelKey,
   countNotesBodyPoints,
+  DEFAULT_STANDARD_CONSENT_METHOD,
   DEFAULT_SUMMARY_TEMPLATE,
   elapsedSecondsFromDurationMs,
   formatHeldRecordingMetaLine,
@@ -78,6 +80,7 @@ import {
   NOTES_BODY_MAX,
   RECORDING_NOTICE_TEXT,
   releaseQueueItemLock,
+  requiresPreRecordingConsentBox,
   resolveOpenableUploadedMeetingId,
   resolveRecordPrefillDraft,
   selectRetryableFailedIds,
@@ -262,6 +265,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const activeStore = props.activeStore ?? activeRecordingStore;
   const heldStore = props.heldStore ?? heldRecordingStore;
   const palette = usePalette();
+  const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const [resolvedOrgId, setResolvedOrgId] = useState<string | null>(liveOrgId);
@@ -320,10 +324,14 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const queueLocksRef = useRef<Record<string, QueueItemBusyAction>>({});
   const [retryingAllFailed, setRetryingAllFailed] = useState(false);
   const retryingAllRef = useRef(false);
+  const [policyRefetchingAfterReject, setPolicyRefetchingAfterReject] = useState(false);
+  const policyRefetchSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const startLockRef = useRef(false);
   const actionLockRef = useRef(false);
   const uiResetGenRef = useRef(0);
+  const isReadOnlyRef = useRef(isReadOnly);
+  isReadOnlyRef.current = isReadOnly;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -370,6 +378,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
   const uploadedIdsRef = useRef<Set<string>>(new Set());
+  const consentRejectedIdsRef = useRef<Set<string>>(new Set());
   const titleRef = useRef(title);
   titleRef.current = title;
   const titleDirtyRef = useRef(false);
@@ -385,6 +394,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   const resetScopedUiState = useCallback(() => {
     uiResetGenRef.current += 1;
+    policyRefetchSeqRef.current += 1;
+    setPolicyRefetchingAfterReject(false);
     setConsentConfirmed(false);
     setConsentMethod(null);
     setFeedback(null);
@@ -510,6 +521,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   });
 
   const consentPolicy: MeetingConsentPolicy = policyQuery.data?.policy === 'strict' ? 'strict' : 'standard';
+  const showConsentBox = requiresPreRecordingConsentBox(consentPolicy);
+  const isPolicyPending = !isReadOnly && (policyQuery.isPending || policyRefetchingAfterReject);
   const allowedMethods = useMemo(() => allowedConsentMethodsForPolicy(consentPolicy), [consentPolicy]);
 
   const linkTargetsQuery = useQuery<MeetingLinkTargets>({
@@ -546,10 +559,36 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }, [scopeKey, resetScopedUiState]);
 
   useEffect(() => {
-    if (consentPolicy === 'strict' && consentMethod === 'told_at_start') {
-      setConsentMethod(null);
-    }
-  }, [consentPolicy, consentMethod]);
+    setConsentMethod(null);
+    setConsentConfirmed(false);
+  }, [consentPolicy]);
+
+  const invalidateConsentPolicyIfRejected = useCallback(
+    (queueItems: readonly QueuedMeetingRecording[]) => {
+      if (isReadOnlyRef.current) return;
+      const newlyRejected = collectNewConsentRejectionIds(queueItems, consentRejectedIdsRef.current);
+      if (newlyRejected.length === 0) return;
+      for (const id of newlyRejected) {
+        consentRejectedIdsRef.current.add(id);
+      }
+      const seq = ++policyRefetchSeqRef.current;
+      const genBefore = uiResetGenRef.current;
+      setPolicyRefetchingAfterReject(true);
+      void qc
+        .invalidateQueries({ queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug] })
+        .catch(() => undefined)
+        .finally(() => {
+          if (
+            mountedRef.current &&
+            uiResetGenRef.current === genBefore &&
+            policyRefetchSeqRef.current === seq
+          ) {
+            setPolicyRefetchingAfterReject(false);
+          }
+        });
+    },
+    [qc, serverUrl, orgSlug],
+  );
 
   const refreshQueue = useCallback(async () => {
     if (!scope) {
@@ -562,17 +601,19 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (scopeKeyRef.current !== targetKey) return;
     setItems(loaded);
     setLoadingQueue(false);
+    invalidateConsentPolicyIfRejected(loaded);
     for (const item of loaded) {
       if (item.status === 'uploaded' && !uploadedIdsRef.current.has(item.id)) {
         uploadedIdsRef.current.add(item.id);
       }
     }
-  }, [ctrl, scope]);
+  }, [ctrl, scope, invalidateConsentPolicyIfRejected]);
 
   useEffect(() => {
     let cancelled = false;
     setLoadingQueue(true);
     uploadedIdsRef.current.clear();
+    consentRejectedIdsRef.current.clear();
     void refreshQueue();
     const unsub = ctrl.subscribe(() => {
       if (cancelled || !scope) return;
@@ -580,6 +621,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       void ctrl.load(scope).then((next) => {
         if (cancelled || scopeKeyRef.current !== targetKey) return;
         setItems(next);
+        invalidateConsentPolicyIfRejected(next);
         let sawNewUpload = false;
         for (const item of next) {
           if (item.status === 'uploaded' && !uploadedIdsRef.current.has(item.id)) {
@@ -594,7 +636,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       cancelled = true;
       unsub();
     };
-  }, [ctrl, scope, refreshQueue, onRecordingUploaded]);
+  }, [ctrl, scope, refreshQueue, invalidateConsentPolicyIfRejected, onRecordingUploaded]);
 
   useEffect(() => {
     if (!scope || isReadOnly || !isAppActive) return;
@@ -624,12 +666,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         title,
         language,
         visibility,
-        consentMethod,
-        consentConfirmed,
+        consentMethod: showConsentBox ? consentMethod : DEFAULT_STANDARD_CONSENT_METHOD,
+        consentConfirmed: showConsentBox ? consentConfirmed : false,
         consentPolicy,
         role,
       }),
-    [title, language, visibility, consentMethod, consentConfirmed, consentPolicy, role],
+    [title, language, visibility, showConsentBox, consentMethod, consentConfirmed, consentPolicy, role],
   );
 
   async function handleStartRecording() {
@@ -639,7 +681,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       busyAction !== null ||
       recorderAvailable !== true ||
       !scope ||
-      (!isReadOnly && policyQuery.isPending)
+      isPolicyPending
     ) {
       return;
     }
@@ -749,6 +791,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         agendaId: pendingAgendaId,
         pendingNotes: [],
       });
+      setConsentConfirmed(false);
       setNoteDraft('');
       setNoteError(null);
       setRecorderStatus(
@@ -1150,6 +1193,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       return;
     }
     if (box.outcome?.ok) {
+      setConsentConfirmed(false);
       setNoteDraft('');
       setNoteError(null);
     }
@@ -1199,7 +1243,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         </Banner>
       ) : null}
 
-      {!isActiveRecording && !isReadOnly && policyQuery.isPending ? (
+      {!isActiveRecording && isPolicyPending ? (
         <Banner tone="info">
           <Body tone="muted">{t('meetings.record.policyLoading')}</Body>
         </Banner>
@@ -1349,7 +1393,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         </View>
       ) : (
         <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
-          <SectionHeading>{t('meetings.record.consentHeading')}</SectionHeading>
+          <SectionHeading>{t('meetings.record.setupHeading')}</SectionHeading>
 
           {pendingAgendaId ? (
             <View style={{ gap: 6 }}>
@@ -1487,58 +1531,62 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             onSelect={setSelectedPartyId}
           />
 
-          <Banner tone="info">
-            <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
-              {t('meetings.record.noticeLabel')}
-            </Text>
-            <Body>{RECORDING_NOTICE_TEXT[language]}</Body>
-          </Banner>
+          {showConsentBox ? (
+            <View style={{ gap: 10 }}>
+              <SectionHeading>{t('meetings.record.consentHeading')}</SectionHeading>
 
-          {consentPolicy === 'strict' ? (
-            <Banner tone="warn">
-              <Body tone="warning">{t('meetings.record.strictPolicyNote')}</Body>
-            </Banner>
-          ) : null}
+              <Banner tone="info">
+                <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                  {t('meetings.record.noticeLabel')}
+                </Text>
+                <Body>{RECORDING_NOTICE_TEXT[language]}</Body>
+              </Banner>
 
-          <View style={{ gap: 6 }}>
-            <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-              {t('meetings.record.consentMethodLabel')}
-            </Text>
-            <View style={{ gap: 8 }}>
-              {allowedMethods.map((method) => {
-                const selected = consentMethod === method;
-                const label = t(consentMethodLabelKey(method));
-                return (
-                  <Pressable
-                    key={method}
-                    accessibilityRole="button"
-                    accessibilityLabel={label}
-                    accessibilityState={{ selected }}
-                    onPress={() => setConsentMethod(method)}
-                    style={{
-                      minHeight: 48,
-                      borderRadius: 10,
-                      borderWidth: 1,
-                      borderColor: selected ? palette.primary : palette.border,
-                      backgroundColor: selected ? palette.primary : palette.background,
-                      paddingHorizontal: 14,
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <Text style={{ fontSize: 15, fontWeight: '600', color: selected ? palette.primaryText : palette.text }}>
-                      {label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+              <Banner tone="warn">
+                <Body tone="warning">{t('meetings.record.strictPolicyNote')}</Body>
+              </Banner>
+
+              <View style={{ gap: 6 }}>
+                <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                  {t('meetings.record.consentMethodLabel')}
+                </Text>
+                <View style={{ gap: 8 }}>
+                  {allowedMethods.map((method) => {
+                    const selected = consentMethod === method;
+                    const label = t(consentMethodLabelKey(method));
+                    return (
+                      <Pressable
+                        key={method}
+                        accessibilityRole="button"
+                        accessibilityLabel={label}
+                        accessibilityState={{ selected }}
+                        onPress={() => setConsentMethod(method)}
+                        style={{
+                          minHeight: 48,
+                          borderRadius: 10,
+                          borderWidth: 1,
+                          borderColor: selected ? palette.primary : palette.border,
+                          backgroundColor: selected ? palette.primary : palette.background,
+                          paddingHorizontal: 14,
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Text style={{ fontSize: 15, fontWeight: '600', color: selected ? palette.primaryText : palette.text }}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <CheckboxRow
+                label={t('meetings.record.consentConfirmCheckbox')}
+                checked={consentConfirmed}
+                onToggle={() => setConsentConfirmed((prev) => !prev)}
+              />
             </View>
-          </View>
-
-          <CheckboxRow
-            label={t('meetings.record.consentConfirmCheckbox')}
-            checked={consentConfirmed}
-            onToggle={() => setConsentConfirmed((prev) => !prev)}
-          />
+          ) : null}
 
           <PrimaryButton
             label={busyAction === 'starting' ? t('meetings.record.starting') : t('meetings.record.startButton')}
@@ -1550,7 +1598,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               !scope ||
               heldRecording !== null ||
               !queueHasRoom ||
-              (!isReadOnly && policyQuery.isPending)
+              isPolicyPending
             }
             onPress={() => void handleStartRecording()}
           />

@@ -90,7 +90,6 @@ export function MeetingsOrgSettingsTab({
       <SectionHeading>{t('meetings.admin.settings.title')}</SectionHeading>
       <Body tone="muted">{t('meetings.admin.settings.subtitle')}</Body>
       <Body tone="muted">{t('meetings.admin.settings.retentionNote')}</Body>
-      <Body tone="muted">{t('meetings.admin.settings.strictNote')}</Body>
       <Body tone="muted">{t('meetings.admin.settings.esignNote')}</Body>
       
       {query.isLoading ? <ActivityIndicator color={palette.primary} /> : null}
@@ -148,10 +147,34 @@ export function MeetingsOrgSettingsTab({
               {t('meetings.admin.settings.consentPolicy')}
             </Text>
             <View style={styles.actionsRow}>
-              {(['standard', 'strict'] as MeetingConsentPolicyValue[]).map((pol) => (
-                <ChoiceChip key={pol} label={t(('meetings.admin.settings.consentPolicy.' + pol) as any)} selected={query.data.consentPolicy.policy === pol} onPress={async () => { if (query.data.consentPolicy.policy === pol) return; setSavingConsent(true); try { await onSaveConsent(pol); } finally { if (mountedRef.current) setSavingConsent(false); } }} disabled={isReadOnly || savingSettings || savingConsent || savingEsign} />
-              ))}
+              {(['standard', 'strict'] as MeetingConsentPolicyValue[]).map((pol) => {
+                const label = t(
+                  pol === 'strict'
+                    ? 'meetings.admin.settings.consentPolicy.strict'
+                    : 'meetings.admin.settings.consentPolicy.standard',
+                );
+                return (
+                  <ChoiceChip
+                    key={pol}
+                    label={label}
+                    accessibilityLabel={`${t('meetings.admin.settings.consentPolicy')}: ${label}`}
+                    selected={query.data.consentPolicy.policy === pol}
+                    onPress={async () => {
+                      if (query.data.consentPolicy.policy === pol) return;
+                      setSavingConsent(true);
+                      try {
+                        await onSaveConsent(pol);
+                      } finally {
+                        if (mountedRef.current) setSavingConsent(false);
+                      }
+                    }}
+                    disabled={isReadOnly || savingSettings || savingConsent || savingEsign}
+                  />
+                );
+              })}
             </View>
+            <Body tone="muted">{t('meetings.admin.settings.standardNote')}</Body>
+            <Body tone="muted">{t('meetings.admin.settings.strictNote')}</Body>
           </View>
           <View style={{ gap: 8 }}>
             <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>

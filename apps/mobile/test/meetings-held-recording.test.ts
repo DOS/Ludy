@@ -205,6 +205,19 @@ describe('cross-org held metadata privacy and multi-item queue recovery helpers 
     expect(recordSrc).toContain('meetings.record.openMeetingButton');
     expect(listSrc).toContain('onOpenMeeting={(meetingId) =>');
 
+    // Default 1-click standard recording & fail-closed strict consent box (#9916).
+    expect(recordSrc).toContain('const showConsentBox = requiresPreRecordingConsentBox(consentPolicy);');
+    expect(recordSrc).toContain('{showConsentBox ? (');
+    expect(recordSrc).toContain('policyRefetchingAfterReject');
+    expect(recordSrc).toContain('collectNewConsentRejectionIds');
+    expect(recordSrc).toContain('invalidateQueries');
+    const consentBoxStart = recordSrc.indexOf('{showConsentBox ? (');
+    expect(consentBoxStart).toBeGreaterThan(-1);
+    expect(recordSrc.indexOf('RECORDING_NOTICE_TEXT[language]')).toBeGreaterThan(consentBoxStart);
+    expect(recordSrc.indexOf('meetings.record.strictPolicyNote')).toBeGreaterThan(consentBoxStart);
+    expect(recordSrc.indexOf('meetings.record.consentMethodLabel')).toBeGreaterThan(consentBoxStart);
+    expect(recordSrc.indexOf('meetings.record.consentConfirmCheckbox')).toBeGreaterThan(consentBoxStart);
+
     // Mobile guardrails: zero kernel-contract imports/mentions, zero em/en dashes, zero dispose/liveRegion, zero coworker chat UI.
     const forbiddenContract = ['@ludy', 'kernel-contract'].join('/');
     for (const src of [recordSrc, listSrc, modelSrc, uploaderSrc]) {
@@ -227,6 +240,12 @@ describe('cross-org held metadata privacy and multi-item queue recovery helpers 
       'meetings.record.openMeetingButton',
       'meetings.record.openMeetingA11y',
       'meetings.record.error.pauseResumeFailed',
+      'meetings.record.setupHeading',
+      'meetings.admin.settings.consentPolicy',
+      'meetings.admin.settings.consentPolicy.standard',
+      'meetings.admin.settings.consentPolicy.strict',
+      'meetings.admin.settings.standardNote',
+      'meetings.admin.settings.strictNote',
     ] as const;
 
     for (const locale of ['vi', 'en'] as const) {
