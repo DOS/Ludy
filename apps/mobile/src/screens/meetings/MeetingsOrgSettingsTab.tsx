@@ -36,6 +36,11 @@ export function MeetingsOrgSettingsTab({
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingConsent, setSavingConsent] = useState(false);
   const [savingEsign, setSavingEsign] = useState(false);
+  const mountedRef = React.useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const settingsDirty = !!query.data && (audio !== query.data.settings.audioRetentionDays || video !== query.data.settings.videoRetentionDays || text !== query.data.settings.textRetentionDays);
 
@@ -144,7 +149,7 @@ export function MeetingsOrgSettingsTab({
             </Text>
             <View style={styles.actionsRow}>
               {(['standard', 'strict'] as MeetingConsentPolicyValue[]).map((pol) => (
-                <ChoiceChip key={pol} label={t(('meetings.admin.settings.consentPolicy.' + pol) as any)} selected={query.data.consentPolicy.policy === pol} onPress={async () => { if (query.data.consentPolicy.policy === pol) return; setSavingConsent(true); try { await onSaveConsent(pol); } finally { setSavingConsent(false); } }} disabled={isReadOnly || savingSettings || savingConsent || savingEsign} />
+                <ChoiceChip key={pol} label={t(('meetings.admin.settings.consentPolicy.' + pol) as any)} selected={query.data.consentPolicy.policy === pol} onPress={async () => { if (query.data.consentPolicy.policy === pol) return; setSavingConsent(true); try { await onSaveConsent(pol); } finally { if (mountedRef.current) setSavingConsent(false); } }} disabled={isReadOnly || savingSettings || savingConsent || savingEsign} />
               ))}
             </View>
           </View>
@@ -153,8 +158,8 @@ export function MeetingsOrgSettingsTab({
               {t('meetings.admin.settings.minutesEsign')}
             </Text>
             <View style={styles.actionsRow}>
-              <ChoiceChip label={t('meetings.admin.settings.minutesEsign.on')} selected={query.data.minutesEsign.enabled} onPress={async () => { if (query.data.minutesEsign.enabled) return; setSavingEsign(true); try { await onSaveEsign(true); } finally { setSavingEsign(false); } }} disabled={isReadOnly || savingSettings || savingConsent || savingEsign} />
-              <ChoiceChip label={t('meetings.admin.settings.minutesEsign.off')} selected={!query.data.minutesEsign.enabled} onPress={async () => { if (!query.data.minutesEsign.enabled) return; setSavingEsign(true); try { await onSaveEsign(false); } finally { setSavingEsign(false); } }} disabled={isReadOnly || savingSettings || savingConsent || savingEsign} />
+              <ChoiceChip label={t('meetings.admin.settings.minutesEsign.on')} selected={query.data.minutesEsign.enabled} onPress={async () => { if (query.data.minutesEsign.enabled) return; setSavingEsign(true); try { await onSaveEsign(true); } finally { if (mountedRef.current) setSavingEsign(false); } }} disabled={isReadOnly || savingSettings || savingConsent || savingEsign} />
+              <ChoiceChip label={t('meetings.admin.settings.minutesEsign.off')} selected={!query.data.minutesEsign.enabled} onPress={async () => { if (!query.data.minutesEsign.enabled) return; setSavingEsign(true); try { await onSaveEsign(false); } finally { if (mountedRef.current) setSavingEsign(false); } }} disabled={isReadOnly || savingSettings || savingConsent || savingEsign} />
             </View>
           </View>
         </View>

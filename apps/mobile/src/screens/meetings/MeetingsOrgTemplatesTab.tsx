@@ -17,6 +17,7 @@ import {
   type TemplateSectionInput,
 } from './slice3z-model.ts';
 import type { UseQueryResult } from '@tanstack/react-query';
+import type { MinutesTemplateView } from './model.ts';
 
 export function MeetingsOrgTemplatesTab({
   query,
@@ -26,7 +27,7 @@ export function MeetingsOrgTemplatesTab({
   onArchive,
   feedback,
 }: {
-  query: UseQueryResult<{ templates: any[] }, any>;
+  query: UseQueryResult<{ templates: MinutesTemplateView[] }, any>;
   isReadOnly: boolean;
   feedback?: { tone: 'info' | 'danger'; text: string } | null;
   onCreate: (input: TemplateInput) => Promise<boolean>;
@@ -79,7 +80,7 @@ const filtered = useMemo(() => {
 
   function handleAddSection() {
     if (draftSections.length >= SECTIONS_MAX) return;
-    setDraftSections([...draftSections, { title: '', hint: '', clientId: `new-${Date.now()}` }]);
+    setDraftSections([...draftSections, { title: '', hint: '', clientId: `new-${Math.random()}` }]);
   }
 
   function handleRemoveSection(index: number) {
@@ -163,7 +164,7 @@ const filtered = useMemo(() => {
             value={draftName}
             onChangeText={setDraftName}
             maxLength={TEMPLATE_NAME_MAX}
-            editable={!submitting && !isArchivedView}
+            editable={!submitting && !isArchivedView && !isReadOnly}
           />
           <Text style={[styles.meta, { color: palette.muted, textAlign: 'right' }]}>{Array.from(draftName).length}/{TEMPLATE_NAME_MAX}</Text>
         </View>
@@ -189,7 +190,7 @@ const filtered = useMemo(() => {
               placeholder={t('meetings.admin.templates.sectionTitle')}
               placeholderTextColor={palette.muted}
               maxLength={SECTION_TITLE_MAX}
-              editable={!submitting && !isArchivedView}
+              editable={!submitting && !isArchivedView && !isReadOnly}
             />
             <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
               {draftSections.filter(s => cleanTemplateText(s.title).toLowerCase() === cleanTemplateText(section.title).toLowerCase() && cleanTemplateText(section.title) !== '').length > 1 ? (
@@ -209,7 +210,7 @@ const filtered = useMemo(() => {
               placeholderTextColor={palette.muted}
               multiline
               maxLength={SECTION_HINT_MAX}
-              editable={!submitting && !isArchivedView}
+              editable={!submitting && !isArchivedView && !isReadOnly}
             />
             <Text style={[styles.meta, { color: palette.muted, textAlign: 'right' }]}>{Array.from(section.hint).length}/{SECTION_HINT_MAX}</Text>
           </View>
