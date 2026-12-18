@@ -529,7 +529,7 @@ export function DataTable({ head, numeric = [], foot, stacked = false, stickyFir
     };
   }, []);
   return (
-    <div className={cn('overflow-hidden rounded-xl border bg-card print:overflow-visible', stacked && 'max-sm:border-0 max-sm:bg-transparent')}>
+    <div className={cn('ludy-cv-section overflow-hidden rounded-xl border bg-card print:overflow-visible', stacked && 'max-sm:border-0 max-sm:bg-transparent')}>
       <Table
         stickyFirstCol={stickyFirstCol}
         className={cn(fit ? 'min-w-0' : 'min-w-[640px]', '[&_td]:whitespace-normal print:min-w-0', stacked && STACKED)}
@@ -545,7 +545,7 @@ export function DataTable({ head, numeric = [], foot, stacked = false, stickyFir
             ))}
           </TableRow>
         </TableHeader>
-        <TableBody className="ludy-cv-section">{children}</TableBody>
+        <TableBody>{children}</TableBody>
         {foot && <TableFooter className={cn(TOTAL_RULE, '[&_tr]:hover:bg-transparent')}>{foot}</TableFooter>}
       </Table>
     </div>
