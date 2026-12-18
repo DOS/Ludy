@@ -420,9 +420,15 @@ export async function resolveManagerScope(
     throw forbiddenRosterError();
   }
 
+  const requestedManagedLoc = requestedWorkLocationId
+    ? managedLocs.find((l) => l.id === requestedWorkLocationId)
+    : undefined;
+
   let legalEntityId: string;
   if (requestedEntityId) {
     legalEntityId = await resolveEntity(ctx, requestedEntityId);
+  } else if (!isAdmin && requestedManagedLoc) {
+    legalEntityId = requestedManagedLoc.legal_entity_id;
   } else if (!isAdmin && managedDeptIds.size > 0) {
     const firstManaged = await ctx.trx
       .selectFrom('ludy_hr.department')
@@ -456,8 +462,11 @@ export async function resolveManagerScope(
     }
   }
 
-  if (requestedWorkLocationId && !isAdmin && !managedLocationIds.has(requestedWorkLocationId)) {
-    throw forbiddenRosterError();
+  if (requestedWorkLocationId && !isAdmin) {
+    if (!requestedManagedLoc) throw forbiddenRosterError();
+    if (requestedManagedLoc.legal_entity_id !== legalEntityId) {
+      throw new DomainError('HR_WORK_LOCATION_WRONG_ENTITY', 422, 'Chi nhánh không thuộc pháp nhân đã chọn');
+    }
   }
   if (requestedWorkLocationId && isAdmin) {
     const locRow = await ctx.trx
@@ -1404,16 +1413,16 @@ export const shiftAssignmentUpsert = defineCommand({
     const nextWorkLocationId =
       parsed.workLocationId !== undefined ? parsed.workLocationId : (existing?.work_location_id ?? null);
 
+    if (existing) {
+      await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, existing.department_id, existing.work_location_id);
+    }
+    await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, emp.department_id, nextWorkLocationId);
+
     if (nextWorkLocationId !== null) {
       await resolveWorkLocation(ctx.trx, ctx.orgId, nextWorkLocationId, emp.legal_entity_id, {
         allowArchivedIfSameAs: existing?.work_location_id ?? null,
       });
     }
-
-    if (existing) {
-      await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, existing.department_id, existing.work_location_id);
-    }
-    await assertCanManageShiftScope(ctx.trx, ctx.orgId, isAdmin, emp.department_id, nextWorkLocationId);
 
     const tpl = await ctx.trx
       .selectFrom('ludy_hr.shift_template')

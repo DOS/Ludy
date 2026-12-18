@@ -145,6 +145,7 @@ BEGIN
     'USING ((SELECT ludy_kernel.ctx_actor_type()) = ''user'' AND ('
     '  EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = work_location.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN (''owner'', ''admin''))'
     '  OR ludy_hr.is_active_location_manager(work_location.org_id, work_location.id)'
+    '  OR (work_location.archived_at IS NULL AND ludy_hr.has_managed_department(work_location.org_id, work_location.legal_entity_id))'
     '  OR (work_location.archived_at IS NULL AND ludy_hr.is_active_linked_employee(work_location.org_id, work_location.legal_entity_id))'
     '))';
 
@@ -187,8 +188,8 @@ CREATE TABLE IF NOT EXISTS ludy_hr.shift_staffing_target (
   PRIMARY KEY (org_id, id),
   CONSTRAINT shift_staffing_target_entity_fk FOREIGN KEY (org_id, legal_entity_id)
     REFERENCES ludy_kernel.legal_entity (org_id, id),
-  CONSTRAINT shift_staffing_target_location_fk FOREIGN KEY (org_id, work_location_id)
-    REFERENCES ludy_hr.work_location (org_id, id) ON DELETE SET NULL (work_location_id),
+  CONSTRAINT shift_staffing_target_location_fk FOREIGN KEY (org_id, legal_entity_id, work_location_id)
+    REFERENCES ludy_hr.work_location (org_id, legal_entity_id, id) ON DELETE SET NULL (work_location_id),
   CONSTRAINT shift_staffing_target_department_fk FOREIGN KEY (org_id, department_id)
     REFERENCES ludy_hr.department (org_id, id) ON DELETE SET NULL (department_id),
   CONSTRAINT shift_staffing_target_template_fk FOREIGN KEY (org_id, legal_entity_id, shift_template_id)
@@ -372,8 +373,8 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_hr.shift_assignment
       ADD CONSTRAINT shift_assignment_work_location_fk
-      FOREIGN KEY (org_id, work_location_id)
-      REFERENCES ludy_hr.work_location (org_id, id) ON DELETE SET NULL (work_location_id);
+      FOREIGN KEY (org_id, legal_entity_id, work_location_id)
+      REFERENCES ludy_hr.work_location (org_id, legal_entity_id, id) ON DELETE SET NULL (work_location_id);
   END IF;
 
   IF NOT EXISTS (
@@ -383,8 +384,8 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_hr.shift_open_slot
       ADD CONSTRAINT shift_open_slot_work_location_fk
-      FOREIGN KEY (org_id, work_location_id)
-      REFERENCES ludy_hr.work_location (org_id, id) ON DELETE SET NULL (work_location_id);
+      FOREIGN KEY (org_id, legal_entity_id, work_location_id)
+      REFERENCES ludy_hr.work_location (org_id, legal_entity_id, id) ON DELETE SET NULL (work_location_id);
   END IF;
 
   IF NOT EXISTS (
@@ -394,8 +395,8 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_hr.workplace_geofence
       ADD CONSTRAINT workplace_geofence_work_location_fk
-      FOREIGN KEY (org_id, work_location_id)
-      REFERENCES ludy_hr.work_location (org_id, id) ON DELETE SET NULL (work_location_id);
+      FOREIGN KEY (org_id, legal_entity_id, work_location_id)
+      REFERENCES ludy_hr.work_location (org_id, legal_entity_id, id) ON DELETE SET NULL (work_location_id);
   END IF;
 
   IF NOT EXISTS (
@@ -405,8 +406,8 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_hr.attendance_log
       ADD CONSTRAINT attendance_log_work_location_fk
-      FOREIGN KEY (org_id, work_location_id)
-      REFERENCES ludy_hr.work_location (org_id, id) ON DELETE SET NULL (work_location_id);
+      FOREIGN KEY (org_id, legal_entity_id, work_location_id)
+      REFERENCES ludy_hr.work_location (org_id, legal_entity_id, id) ON DELETE SET NULL (work_location_id);
   END IF;
 
   IF NOT EXISTS (
@@ -416,8 +417,8 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_hr.payroll_employee
       ADD CONSTRAINT payroll_employee_home_location_fk
-      FOREIGN KEY (org_id, home_location_id)
-      REFERENCES ludy_hr.work_location (org_id, id) ON DELETE SET NULL (home_location_id);
+      FOREIGN KEY (org_id, legal_entity_id, home_location_id)
+      REFERENCES ludy_hr.work_location (org_id, legal_entity_id, id) ON DELETE SET NULL (home_location_id);
   END IF;
 END $$;
 
@@ -455,6 +456,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_emp_status text;
   v_emp_erased timestamptz;
+  v_emp_home_loc uuid;
+  v_emp_cross_branch boolean := true;
   v_tpl_archived timestamptz;
   v_dept_entity uuid;
   v_loc_entity uuid;
@@ -467,7 +470,8 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  SELECT e.status, e.erased_at INTO v_emp_status, v_emp_erased
+  SELECT e.status, e.erased_at, e.home_location_id, e.allow_cross_branch_shifts
+    INTO v_emp_status, v_emp_erased, v_emp_home_loc, v_emp_cross_branch
     FROM ludy_hr.payroll_employee e
    WHERE e.org_id = NEW.org_id AND e.legal_entity_id = NEW.legal_entity_id AND e.id = NEW.employee_id;
   IF NOT FOUND OR v_emp_erased IS NOT NULL OR v_emp_status IS DISTINCT FROM 'active' THEN
@@ -497,6 +501,19 @@ BEGIN
     IF NOT FOUND OR v_loc_entity IS DISTINCT FROM NEW.legal_entity_id OR v_loc_archived IS NOT NULL THEN
       RAISE EXCEPTION 'shift assignment work location must be active and belong to the same legal entity' USING ERRCODE = '23514';
     END IF;
+
+    IF v_emp_home_loc IS NOT NULL
+       AND NOT v_emp_cross_branch
+       AND NEW.work_location_id IS DISTINCT FROM v_emp_home_loc
+       AND NOT EXISTS (
+         SELECT 1
+           FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = NEW.org_id
+            AND m.user_id = ludy_kernel.ctx_user_id()
+            AND m.role IN ('owner', 'admin')
+       ) THEN
+      RAISE EXCEPTION 'HR_SHIFT_CROSS_BRANCH_DISALLOWED' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   RETURN NEW;
@@ -515,6 +532,8 @@ DECLARE
   v_dept_entity uuid;
   v_loc_entity uuid;
   v_loc_archived timestamptz;
+  v_target_home_loc uuid;
+  v_target_cross_branch boolean := true;
 BEGIN
   -- Allow PostgreSQL FK ON DELETE SET NULL(department_id) when a department row is deleted.
   IF OLD.department_id IS NOT NULL
@@ -625,6 +644,27 @@ BEGIN
     END IF;
   END IF;
 
+  IF NEW.work_location_id IS NOT NULL
+     AND (NEW.work_location_id IS DISTINCT FROM OLD.work_location_id OR NEW.employee_id IS DISTINCT FROM OLD.employee_id) THEN
+    SELECT e.home_location_id, e.allow_cross_branch_shifts
+      INTO v_target_home_loc, v_target_cross_branch
+      FROM ludy_hr.payroll_employee e
+     WHERE e.org_id = NEW.org_id AND e.legal_entity_id = NEW.legal_entity_id AND e.id = NEW.employee_id;
+    IF FOUND
+       AND v_target_home_loc IS NOT NULL
+       AND NOT v_target_cross_branch
+       AND NEW.work_location_id IS DISTINCT FROM v_target_home_loc
+       AND NOT EXISTS (
+         SELECT 1
+           FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = NEW.org_id
+            AND m.user_id = v_user
+            AND m.role IN ('owner', 'admin')
+       ) THEN
+      RAISE EXCEPTION 'HR_SHIFT_CROSS_BRANCH_DISALLOWED' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
   RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION ludy_hr.shift_assignment_update_guard() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
@@ -640,60 +680,65 @@ DECLARE
   v_actor text := ludy_kernel.ctx_actor_type();
   v_user uuid := ludy_kernel.ctx_user_id();
   v_loc_entity uuid;
+  v_loc_archived timestamptz;
 BEGIN
   IF v_actor IS NULL THEN
     RETURN NEW;
   END IF;
 
-  -- Allow PostgreSQL FK ON DELETE SET NULL(work_location_id) when a work_location row is deleted.
-  IF OLD.work_location_id IS NOT NULL
-     AND NEW.work_location_id IS NULL
-     AND NEW.org_id = OLD.org_id
-     AND NEW.id = OLD.id
-     AND NEW.legal_entity_id = OLD.legal_entity_id
-     AND NEW.name = OLD.name
-     AND NEW.latitude IS NOT DISTINCT FROM OLD.latitude
-     AND NEW.longitude IS NOT DISTINCT FROM OLD.longitude
-     AND NEW.radius_meters = OLD.radius_meters
-     AND NEW.wifi_bssid IS NOT DISTINCT FROM OLD.wifi_bssid
-     AND NEW.wifi_ssid IS NOT DISTINCT FROM OLD.wifi_ssid
-     AND NEW.enforcement_mode = OLD.enforcement_mode
-     AND NEW.require_on_checkout = OLD.require_on_checkout
-     AND NEW.enabled = OLD.enabled
-     AND NEW.created_by IS NOT DISTINCT FROM OLD.created_by
-     AND NEW.created_at = OLD.created_at
-     AND NOT EXISTS (SELECT 1 FROM ludy_hr.work_location wl WHERE wl.org_id = OLD.org_id AND wl.id = OLD.work_location_id) THEN
-    RETURN NEW;
+  IF TG_OP = 'UPDATE' THEN
+    -- Allow PostgreSQL FK ON DELETE SET NULL(work_location_id) when a work_location row is deleted.
+    IF OLD.work_location_id IS NOT NULL
+       AND NEW.work_location_id IS NULL
+       AND NEW.org_id = OLD.org_id
+       AND NEW.id = OLD.id
+       AND NEW.legal_entity_id = OLD.legal_entity_id
+       AND NEW.name = OLD.name
+       AND NEW.latitude IS NOT DISTINCT FROM OLD.latitude
+       AND NEW.longitude IS NOT DISTINCT FROM OLD.longitude
+       AND NEW.radius_meters = OLD.radius_meters
+       AND NEW.wifi_bssid IS NOT DISTINCT FROM OLD.wifi_bssid
+       AND NEW.wifi_ssid IS NOT DISTINCT FROM OLD.wifi_ssid
+       AND NEW.enforcement_mode = OLD.enforcement_mode
+       AND NEW.require_on_checkout = OLD.require_on_checkout
+       AND NEW.enabled = OLD.enabled
+       AND NEW.created_by IS NOT DISTINCT FROM OLD.created_by
+       AND NEW.created_at = OLD.created_at
+       AND NOT EXISTS (SELECT 1 FROM ludy_hr.work_location wl WHERE wl.org_id = OLD.org_id AND wl.id = OLD.work_location_id) THEN
+      RETURN NEW;
+    END IF;
   END IF;
 
   IF v_actor IS DISTINCT FROM 'user' OR v_org IS NULL OR v_user IS NULL OR NEW.org_id IS DISTINCT FROM v_org THEN
     RAISE EXCEPTION 'HR_GEOFENCE_USER_ONLY' USING ERRCODE = '42501';
   END IF;
 
-  IF NEW.org_id IS DISTINCT FROM OLD.org_id
-     OR NEW.id IS DISTINCT FROM OLD.id
-     OR NEW.legal_entity_id IS DISTINCT FROM OLD.legal_entity_id
-     OR NEW.created_by IS DISTINCT FROM OLD.created_by
-     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
-    RAISE EXCEPTION 'HR_GEOFENCE_IMMUTABLE_COLUMN' USING ERRCODE = '23514';
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.org_id IS DISTINCT FROM OLD.org_id
+       OR NEW.id IS DISTINCT FROM OLD.id
+       OR NEW.legal_entity_id IS DISTINCT FROM OLD.legal_entity_id
+       OR NEW.created_by IS DISTINCT FROM OLD.created_by
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'HR_GEOFENCE_IMMUTABLE_COLUMN' USING ERRCODE = '23514';
+    END IF;
   END IF;
 
   IF NOT EXISTS (
     SELECT 1
       FROM ludy_kernel.tenant_member m
-     WHERE m.org_id = OLD.org_id
+     WHERE m.org_id = NEW.org_id
        AND m.user_id = v_user
        AND m.role IN ('owner', 'admin')
   ) THEN
     RAISE EXCEPTION 'HR_GEOFENCE_ADMIN_ONLY' USING ERRCODE = '42501';
   END IF;
 
-  IF NEW.work_location_id IS NOT NULL AND NEW.work_location_id IS DISTINCT FROM OLD.work_location_id THEN
-    SELECT wl.legal_entity_id INTO v_loc_entity
+  IF NEW.work_location_id IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.work_location_id IS DISTINCT FROM OLD.work_location_id) THEN
+    SELECT wl.legal_entity_id, wl.archived_at INTO v_loc_entity, v_loc_archived
       FROM ludy_hr.work_location wl
      WHERE wl.org_id = NEW.org_id AND wl.id = NEW.work_location_id;
-    IF NOT FOUND OR v_loc_entity IS DISTINCT FROM NEW.legal_entity_id THEN
-      RAISE EXCEPTION 'workplace geofence work location must belong to the same legal entity' USING ERRCODE = '23514';
+    IF NOT FOUND OR v_loc_entity IS DISTINCT FROM NEW.legal_entity_id OR v_loc_archived IS NOT NULL THEN
+      RAISE EXCEPTION 'workplace geofence work location must be active and belong to the same legal entity' USING ERRCODE = '23514';
     END IF;
   END IF;
 
@@ -701,6 +746,180 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION ludy_hr.workplace_geofence_write_guard() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DROP TRIGGER IF EXISTS z_workplace_geofence_write_guard ON ludy_hr.workplace_geofence;
+CREATE TRIGGER z_workplace_geofence_write_guard
+  BEFORE INSERT OR UPDATE ON ludy_hr.workplace_geofence
+  FOR EACH ROW EXECUTE FUNCTION ludy_hr.workplace_geofence_write_guard();
+ALTER TABLE ludy_hr.workplace_geofence ENABLE ALWAYS TRIGGER z_workplace_geofence_write_guard;
+
+CREATE OR REPLACE FUNCTION ludy_hr.attendance_log_insert_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_admin boolean;
+  v_qr_hash text;
+  v_probe_raw text;
+  v_probe jsonb := '{}'::jsonb;
+  v_lat double precision := NULL;
+  v_lon double precision := NULL;
+  v_bssid text := NULL;
+  v_ssid text := NULL;
+  v_geo record;
+  v_expected_exc text;
+  v_loc_entity uuid;
+  v_loc_archived timestamptz;
+BEGIN
+  IF ludy_kernel.ctx_actor_type() IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN NEW;
+  END IF;
+
+  IF ludy_kernel.ctx_actor_type() <> 'user' THEN
+    RAISE EXCEPTION 'user actor required to insert attendance_log' USING ERRCODE = '42501';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM ludy_hr.payroll_employee e
+    WHERE e.org_id = NEW.org_id
+      AND e.id = NEW.employee_id
+      AND e.erased_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'attendance cannot be recorded for an erased employee' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1
+    FROM ludy_kernel.tenant_member m
+    WHERE m.org_id = NEW.org_id
+      AND m.user_id = ludy_kernel.ctx_user_id()
+      AND m.role IN ('owner', 'admin')
+  ) INTO v_admin;
+
+  v_probe_raw := NULLIF(pg_catalog.current_setting('ludy_hr.geofence_probe', true), '');
+  PERFORM pg_catalog.set_config('ludy_hr.geofence_probe', '', true);
+
+  IF v_admin THEN
+    IF NEW.work_location_id IS NOT NULL THEN
+      SELECT wl.legal_entity_id, wl.archived_at INTO v_loc_entity, v_loc_archived
+        FROM ludy_hr.work_location wl
+       WHERE wl.org_id = NEW.org_id AND wl.id = NEW.work_location_id;
+      IF NOT FOUND OR v_loc_entity IS DISTINCT FROM NEW.legal_entity_id OR v_loc_archived IS NOT NULL THEN
+        RAISE EXCEPTION 'attendance log work location must be active and belong to the same legal entity' USING ERRCODE = '23514';
+      END IF;
+    END IF;
+    IF NEW.check_in_method = 'qr' THEN
+      PERFORM pg_catalog.set_config('ludy_hr.qr_verified_hash', '', true);
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NOT ludy_hr.is_active_self_employee(NEW.org_id, NEW.employee_id) THEN
+    RAISE EXCEPTION 'active linked employee required to check in' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.check_in_method NOT IN ('web', 'qr')
+     OR NEW.status <> 'missing_checkout'
+     OR NEW.checked_in_at IS NULL
+     OR NEW.checked_out_at IS NOT NULL
+     OR NEW.worked_minutes IS NOT NULL THEN
+    RAISE EXCEPTION 'self check-in must start an open missing_checkout row via web or qr' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.work_date IS DISTINCT FROM (NEW.checked_in_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+     OR pg_catalog.abs(pg_catalog.date_part('epoch', NEW.checked_in_at - pg_catalog.now())) > 300 THEN
+    RAISE EXCEPTION 'self check-in work_date or timestamp is out of server window' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.check_in_method = 'qr' THEN
+    v_qr_hash := NULLIF(pg_catalog.current_setting('ludy_hr.qr_verified_hash', true), '');
+    IF v_qr_hash IS NULL OR NOT EXISTS (
+      SELECT 1
+      FROM ludy_hr.attendance_qr_config c
+      WHERE c.org_id = NEW.org_id
+        AND c.legal_entity_id = NEW.legal_entity_id
+        AND c.active
+        AND c.qr_secret_hash = v_qr_hash
+    ) THEN
+      RAISE EXCEPTION 'QR check-in requires a verified active office QR secret' USING ERRCODE = '42501';
+    END IF;
+    PERFORM pg_catalog.set_config('ludy_hr.qr_verified_hash', '', true);
+  END IF;
+
+  IF v_probe_raw IS NOT NULL THEN
+    BEGIN
+      v_probe := v_probe_raw::jsonb;
+      IF pg_catalog.jsonb_typeof(v_probe) = 'object' AND (v_probe ->> 'phase') = 'checkin' THEN
+        IF pg_catalog.jsonb_typeof(v_probe -> 'lat') = 'number' THEN
+          v_lat := (v_probe ->> 'lat')::double precision;
+        END IF;
+        IF pg_catalog.jsonb_typeof(v_probe -> 'lon') = 'number' THEN
+          v_lon := (v_probe ->> 'lon')::double precision;
+        END IF;
+        v_bssid := v_probe ->> 'bssid';
+        v_ssid := v_probe ->> 'ssid';
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      v_lat := NULL;
+      v_lon := NULL;
+      v_bssid := NULL;
+      v_ssid := NULL;
+    END;
+  END IF;
+
+  SELECT * INTO v_geo
+    FROM ludy_hr._eval_attendance_geofence(
+      NEW.org_id, NEW.legal_entity_id, 'checkin', v_lat, v_lon, v_bssid, v_ssid
+    );
+
+  IF v_geo.strict_blocked THEN
+    RAISE EXCEPTION 'workplace geofence verification required before check-in' USING ERRCODE = '42501';
+  END IF;
+
+  v_expected_exc := CASE WHEN v_geo.status IN ('out_of_zone', 'unverified') THEN 'pending' ELSE NULL END;
+
+  IF NEW.geofence_status IS DISTINCT FROM v_geo.status
+     OR NEW.geofence_id IS DISTINCT FROM v_geo.geofence_id
+     OR NEW.geofence_distance_meters IS DISTINCT FROM v_geo.distance_meters
+     OR NEW.wifi_verified IS DISTINCT FROM v_geo.wifi_verified
+     OR NEW.exception_status IS DISTINCT FROM v_expected_exc
+     OR NEW.exception_decided_by IS NOT NULL
+     OR NEW.exception_decided_at IS NOT NULL
+     OR NEW.checkout_geofence_status IS NOT NULL
+     OR NEW.checkout_distance_meters IS NOT NULL
+     OR NEW.checkout_wifi_verified IS NOT NULL THEN
+    RAISE EXCEPTION 'self check-in geofence summary must match server verification' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.work_location_id IS NOT NULL THEN
+    IF v_geo.geofence_id IS NULL OR NOT EXISTS (
+      SELECT 1
+        FROM ludy_hr.workplace_geofence g
+        JOIN ludy_hr.work_location wl
+          ON wl.org_id = g.org_id
+         AND wl.legal_entity_id = g.legal_entity_id
+         AND wl.id = g.work_location_id
+       WHERE g.org_id = NEW.org_id
+         AND g.legal_entity_id = NEW.legal_entity_id
+         AND g.id = v_geo.geofence_id
+         AND g.work_location_id = NEW.work_location_id
+         AND wl.archived_at IS NULL
+    ) THEN
+      RAISE EXCEPTION 'self check-in work_location_id must match verified geofence or be null' USING ERRCODE = '23514';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION ludy_hr.attendance_log_insert_guard() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_hr.attendance_log_update_guard()
 RETURNS trigger
@@ -1261,13 +1480,37 @@ BEGIN
 
   SELECT e.* INTO v_row
     FROM ludy_hr.payroll_employee e
-   WHERE e.org_id = v_org AND e.id = p_employee_id
-   FOR SHARE;
+   WHERE e.org_id = v_org AND e.id = p_employee_id AND e.legal_entity_id = v_entity
+   FOR UPDATE;
   IF NOT FOUND THEN
     RETURN;
   END IF;
 
-  RETURN QUERY SELECT v_row.id, v_row.legal_entity_id, v_row.department_id, v_row.display_name, v_row.status, (v_row.erased_at IS NOT NULL), v_row.user_id;
+  IF NOT (
+    v_role IN ('owner', 'admin')
+    OR v_row.user_id IS NOT DISTINCT FROM v_user
+    OR (v_row.department_id IS NOT NULL AND (
+      ludy_hr.is_active_dept_manager(v_org, v_row.department_id)
+      OR ludy_hr.is_active_operational_l1_delegate(v_org, v_row.department_id)
+    ))
+    OR (v_has_loc_mgr AND (
+      v_row.home_location_id IS NULL
+      OR ludy_hr.is_active_location_manager(v_org, v_row.home_location_id)
+      OR v_row.allow_cross_branch_shifts
+    ))
+    OR ludy_hr.is_active_linked_employee(v_org, v_row.legal_entity_id)
+  ) THEN
+    RETURN;
+  END IF;
+
+  id := v_row.id;
+  legal_entity_id := v_row.legal_entity_id;
+  department_id := v_row.department_id;
+  display_name := CASE WHEN v_row.erased_at IS NULL THEN v_row.display_name ELSE NULL END;
+  status := v_row.status;
+  is_erased := v_row.erased_at IS NOT NULL;
+  user_id := v_row.user_id;
+  RETURN NEXT;
 END $$;
 REVOKE ALL ON FUNCTION ludy_hr.lock_shift_employee_active(uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_hr.lock_shift_employee_active(uuid, uuid) TO ludy_tenant;

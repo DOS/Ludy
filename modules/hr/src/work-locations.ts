@@ -474,8 +474,13 @@ export const shiftStaffingTargetList = defineQuery({
     }
 
     let legalEntityId: string;
+    const requestedManagedLoc = parsed.workLocationId
+      ? managedLocs.find((l) => l.id === parsed.workLocationId)
+      : undefined;
     if (parsed.legalEntityId) {
       legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
+    } else if (!isAdmin && requestedManagedLoc) {
+      legalEntityId = requestedManagedLoc.legal_entity_id;
     } else if (!isAdmin && managedLocs.length > 0) {
       legalEntityId = managedLocs[0]!.legal_entity_id;
     } else {
@@ -483,8 +488,11 @@ export const shiftStaffingTargetList = defineQuery({
     }
 
     if (parsed.workLocationId) {
-      if (!isAdmin && !managedLocIds.has(parsed.workLocationId)) {
-        throw forbiddenLocationManage();
+      if (!isAdmin) {
+        if (!requestedManagedLoc) throw forbiddenLocationManage();
+        if (requestedManagedLoc.legal_entity_id !== legalEntityId) {
+          throw new DomainError('HR_WORK_LOCATION_WRONG_ENTITY', 422, 'Chi nhánh không thuộc pháp nhân đã chọn');
+        }
       }
       if (isAdmin) {
         const exists = await ctx.trx
@@ -791,7 +799,6 @@ export const shiftStaffingTargetArchive = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!found) {
-      if (!isAdmin) throw forbiddenLocationManage();
       throw staffingTargetNotFound();
     }
     if (!isAdmin) {

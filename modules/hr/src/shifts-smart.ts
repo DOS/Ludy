@@ -256,7 +256,6 @@ export const shiftRosterCopyWeek = defineCommand({
           const okDept = empDeptId !== null && managedDeptIds.has(empDeptId);
           const okLoc = targetLocId !== null && managedLocationIds.has(targetLocId);
           if (!okDept && !okLoc) {
-            skippedReasons.inactiveEmployee += 1;
             continue;
           }
         }
@@ -455,6 +454,7 @@ export const shiftRosterPublish = defineCommand({
         legalEntityId,
         weekStart: parsed.weekStart,
         departmentId: parsed.departmentId ?? null,
+        workLocationId: parsed.workLocationId ?? null,
       });
     }
     let queuedChatCount = 0;

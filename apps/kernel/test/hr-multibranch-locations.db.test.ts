@@ -15,7 +15,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   HrAttendanceLogView,
-  HrEmployeeDetail,
+  HrEmployee,
   HrEmployeeSummary,
   HrShiftAssignmentView,
   HrShiftRosterCopyWeekResult,
@@ -260,7 +260,7 @@ suite('HR Stage 38A S38A-1 work locations, staffing targets & branch manager RLS
     const singleCopy = await o.exec<HrShiftRosterCopyWeekResult>(o.admin, 'hr.shift.roster.copy_week', {
       sourceWeekStart: '2027-05-03',
       targetWeekStart: '2027-05-10',
-      weeks: 1,
+      repeatWeeks: 1,
       publishStatus: 'draft',
     });
     expect(singleCopy.createdCount).toBe(1);
@@ -373,14 +373,14 @@ suite('HR Stage 38A S38A-1 work locations, staffing targets & branch manager RLS
       },
       asMfa(o.owner),
     );
-    const empADetail = await o.query<HrEmployeeDetail>(o.owner, 'hr.payroll.employee.get', { employeeId: empA });
+    const empADetail = await o.query<HrEmployee>(o.owner, 'hr.payroll.employee.get', { employeeId: empA });
     expect(empADetail.homeLocationId).toBe(locQ1.id);
     expect(empADetail.homeLocationCode).toBe('CN-Q1');
     expect(empADetail.homeLocationName).toBe('Chi nhanh Quan 1');
     expect(empADetail.allowCrossBranchShifts).toBe(false);
 
-    const empList = await o.query<{ employees: HrEmployeeSummary[] }>(o.owner, 'hr.payroll.employee.list', {});
-    const empARow = empList.employees.find((e) => e.id === empA);
+    const empList = await o.query<HrEmployeeSummary[]>(o.owner, 'hr.payroll.employee.list', {});
+    const empARow = empList.find((e) => e.id === empA);
     expect(empARow?.homeLocationId).toBe(locQ1.id);
     expect(empARow?.homeLocationCode).toBe('CN-Q1');
     expect(empARow?.allowCrossBranchShifts).toBe(false);
@@ -397,7 +397,12 @@ suite('HR Stage 38A S38A-1 work locations, staffing targets & branch manager RLS
 
     const geoUpdated = await o.exec<HrWorkplaceGeofenceView>(o.admin, 'hr.attendance.geofence.update', {
       geofenceId: geoQ1.id,
+      name: 'Geofence Q7',
+      latitude: 10.7769,
+      longitude: 106.7009,
+      radiusMeters: 120,
       workLocationId: locQ7.id,
+      enabled: true,
     });
     expect(geoUpdated.workLocationId).toBe(locQ7.id);
 
@@ -549,7 +554,7 @@ suite('HR Stage 38A S38A-1 work locations, staffing targets & branch manager RLS
     const q1Copy = await o.exec<HrShiftRosterCopyWeekResult>(o.mgrQ1, 'hr.shift.roster.copy_week', {
       sourceWeekStart: '2027-05-17',
       targetWeekStart: '2027-05-24',
-      weeks: 1,
+      repeatWeeks: 1,
       workLocationId: locQ1.id,
       publishStatus: 'draft',
     });
@@ -587,14 +592,36 @@ suite('HR Stage 38A S38A-1 work locations, staffing targets & branch manager RLS
       method: 'web',
       note: 'Check-in Q7',
     });
-    await adminPool.query(
-      `UPDATE ludy_hr.attendance_log SET work_location_id = $2 WHERE org_id = $1 AND id = $3`,
-      [o.orgId, locQ1.id, logA.id],
-    );
-    await adminPool.query(
-      `UPDATE ludy_hr.attendance_log SET work_location_id = $2 WHERE org_id = $1 AND id = $3`,
-      [o.orgId, locQ7.id, logB.id],
-    );
+    // Tag attendance logs with work_location_id under an authorized owner context (attendance_log_update_guard is ENABLE ALWAYS)
+    const tagClient = await adminPool.connect();
+    let tagBroken = false;
+    try {
+      await tagClient.query('BEGIN');
+      await tagClient.query(
+        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'owner',
+          'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`,
+        [o.orgId, o.owner],
+      );
+      await tagClient.query('SET LOCAL ROLE ludy_tenant');
+      await tagClient.query(
+        `UPDATE ludy_hr.attendance_log SET work_location_id = $2 WHERE org_id = $1 AND id = $3`,
+        [o.orgId, locQ1.id, logA.id],
+      );
+      await tagClient.query(
+        `UPDATE ludy_hr.attendance_log SET work_location_id = $2 WHERE org_id = $1 AND id = $3`,
+        [o.orgId, locQ7.id, logB.id],
+      );
+      await tagClient.query('COMMIT');
+    } catch (err) {
+      await tagClient.query('ROLLBACK').catch(() => {
+        tagBroken = true;
+      });
+      throw err;
+    } finally {
+      tagClient.release(tagBroken);
+    }
 
     await withTenantUser(o.orgId, o.mgrQ1, 'member', async (client) => {
       const helper = await client.query<{ own: boolean; other: boolean; cross_org: boolean }>(
