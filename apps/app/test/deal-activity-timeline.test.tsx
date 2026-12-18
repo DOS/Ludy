@@ -106,8 +106,11 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+// Install scoped DOM with `oninput`/`onchange` before loading react-dom/client so React 19 tracks form input events on FakeDomNode.
 const bootstrapHarness = createScopedDomHarness();
 bootstrapHarness.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 const { DealActivityTimeline } = await import('../src/components/deal-activity-timeline.tsx');
 const { LinkedMeetings } = await import('../src/components/linked-meetings.tsx');
@@ -348,7 +351,11 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
       ],
       nextCursor: null,
     });
-    qcState.createActivityHandler = async () => ({ id: '01900000-0000-7000-8000-000000000399' });
+    let createCalls = 0;
+    qcState.createActivityHandler = async () => {
+      createCalls += 1;
+      return { id: '01900000-0000-7000-8000-000000000399' };
+    };
     qcState.deleteActivityHandler = async () => ({ ok: true });
     qcState.current.setQueryData(dealKey, currentPage1);
 
@@ -366,14 +373,14 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
     });
     await flush();
 
-    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]').length).toBe(1);
 
     // Load page 2.
     await act(async () => {
       container.querySelector('[data-testid="deal-timeline-load-more"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flush();
-    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]').length).toBe(3);
     expect(container.textContent).toContain('Page 2 Older Call');
     expect(container.querySelector('[data-testid="deal-timeline-load-more"]')).toBeNull();
 
@@ -390,7 +397,7 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
       await qcState.current.refetchQueries({ queryKey: dealKey });
     });
     await flush();
-    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(4);
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]').length).toBe(4);
     expect(container.textContent).toContain('Fresh Background Note');
     expect(container.textContent).toContain('Page 2 Meeting (updated)');
     expect(container.textContent).toContain('Page 2 Older Call');
@@ -410,7 +417,8 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
       container.querySelector('[data-testid="activity-composer"]')!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
     await flush();
-    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(1);
+    expect(createCalls).toBe(1);
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]').length).toBe(1);
     expect(container.textContent).not.toContain('Page 2 Older Call');
 
     // Load page 2 again, then verify own delete mutation resets appended pages too.
@@ -418,7 +426,7 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
       container.querySelector('[data-testid="deal-timeline-load-more"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flush();
-    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]').length).toBe(3);
 
     await act(async () => {
       container.querySelector('[data-testid="activity-delete-btn"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -427,7 +435,7 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
       container.querySelector('[data-testid="activity-confirm-delete-btn"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     await flush();
-    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid="crm-activity-entry"]').length).toBe(1);
     expect(container.textContent).not.toContain('Page 2 Older Call');
   });
 
