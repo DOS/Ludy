@@ -4,7 +4,7 @@
 // Strictly PDPL-safe: displays closed-vocabulary learned hints and optional bounded brand-voice tagline (<= 120 chars).
 // Owners and admins adjust or reset preferences; members view read-only. Zero coworker chat buttons or drawers.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ADS_STYLE_CTA_STYLES,
@@ -16,7 +16,6 @@ import {
   type AdsStyleHeadlineLength,
   type AdsStyleProfile,
   type AdsStyleTone,
-  type MemberRole,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -32,8 +31,24 @@ import { CardSkeleton, ErrorText, Field } from './ui.tsx';
 
 const styleProfileOptions = () => orpc.ads.styleProfile.queryOptions();
 
+interface StyleForm {
+  tone: AdsStyleTone;
+  headlineLength: AdsStyleHeadlineLength;
+  ctaStyle: AdsStyleCtaStyle;
+  brandTagline: string;
+  clearHintsOnSave: boolean;
+}
+
+const formOf = (profile: AdsStyleProfile): StyleForm => ({
+  tone: profile.tone,
+  headlineLength: profile.headlineLength,
+  ctaStyle: profile.ctaStyle,
+  brandTagline: profile.brandTagline ?? '',
+  clearHintsOnSave: false,
+});
+
 export interface AdsStyleProfileCardProps {
-  role: MemberRole;
+  role: string | undefined;
   defaultOpen?: boolean;
 }
 
@@ -43,39 +58,34 @@ export function AdsStyleProfileCard({ role, defaultOpen = false }: AdsStyleProfi
   const canEdit = role === 'owner' || role === 'admin';
   const current = useQuery(styleProfileOptions());
 
-  const [tone, setTone] = useState<AdsStyleTone>(DEFAULT_ADS_STYLE_PROFILE.tone);
-  const [headlineLength, setHeadlineLength] = useState<AdsStyleHeadlineLength>(DEFAULT_ADS_STYLE_PROFILE.headlineLength);
-  const [ctaStyle, setCtaStyle] = useState<AdsStyleCtaStyle>(DEFAULT_ADS_STYLE_PROFILE.ctaStyle);
-  const [brandTagline, setBrandTagline] = useState('');
-  const [clearHintsOnSave, setClearHintsOnSave] = useState(false);
+  // Overlay draft state (matching AdsFlagSettingsCard): background refetches never clobber unsaved typing.
+  const [draft, setDraft] = useState<StyleForm | null>(null);
+  const [pendingAction, setPendingAction] = useState<'save' | 'reset' | null>(null);
   const [saved, setSaved] = useState(false);
-
-  const profile = current.data;
-  useEffect(() => {
-    if (!profile) return;
-    setTone(profile.tone);
-    setHeadlineLength(profile.headlineLength);
-    setCtaStyle(profile.ctaStyle);
-    setBrandTagline(profile.brandTagline ?? '');
-    setClearHintsOnSave(false);
-  }, [profile]);
 
   const save = useMutation(
     orpc.ads.setStyleProfile.mutationOptions({
       onSuccess: (next: AdsStyleProfile) => {
         queryClient.setQueryData(styleProfileOptions().queryKey, next);
-        setClearHintsOnSave(false);
+        setDraft(null);
         setSaved(true);
         toast(t('savedToast'));
+      },
+      onSettled: () => {
+        setPendingAction(null);
       },
     }),
   );
 
   if (current.isError) return <AdsCardError message={t('error')} onRetry={() => void current.refetch()} />;
-  if (!profile) return <CardSkeleton />;
+  if (!current.data) return <CardSkeleton />;
 
-  const taglineTrimmed = brandTagline.trim();
-  const taglineTooLong = Array.from(taglineTrimmed).length > ADS_STYLE_TAGLINE_MAX;
+  const profile = current.data;
+  const stored = formOf(profile);
+  const form = draft ?? stored;
+
+  const taglineTrimmed = form.brandTagline.trim();
+  const taglineTooLong = taglineTrimmed.length > ADS_STYLE_TAGLINE_MAX;
   const hints = profile.styleHints;
   const isDefault =
     profile.tone === DEFAULT_ADS_STYLE_PROFILE.tone &&
@@ -84,29 +94,36 @@ export function AdsStyleProfileCard({ role, defaultOpen = false }: AdsStyleProfi
     profile.brandTagline === null &&
     hints.length === 0;
   const dirty =
-    tone !== profile.tone ||
-    headlineLength !== profile.headlineLength ||
-    ctaStyle !== profile.ctaStyle ||
+    form.tone !== profile.tone ||
+    form.headlineLength !== profile.headlineLength ||
+    form.ctaStyle !== profile.ctaStyle ||
     (taglineTrimmed === '' ? null : taglineTrimmed) !== profile.brandTagline ||
-    clearHintsOnSave;
+    form.clearHintsOnSave;
+
+  const updateForm = (patch: Partial<StyleForm>) => {
+    setDraft({ ...form, ...patch });
+    setSaved(false);
+  };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!canEdit || taglineTooLong || !dirty) return;
+    if (!canEdit || taglineTooLong || !dirty || save.isPending) return;
     setSaved(false);
+    setPendingAction('save');
     save.mutate({
-      tone,
-      headlineLength,
-      ctaStyle,
+      tone: form.tone,
+      headlineLength: form.headlineLength,
+      ctaStyle: form.ctaStyle,
       brandTagline: taglineTrimmed === '' ? null : taglineTrimmed,
-      ...(clearHintsOnSave ? { clearHints: true } : {}),
+      ...(form.clearHintsOnSave ? { clearHints: true } : {}),
       idempotencyKey: crypto.randomUUID(),
     });
   };
 
   const resetDefaults = () => {
-    if (!canEdit || isDefault) return;
+    if (!canEdit || isDefault || save.isPending) return;
     setSaved(false);
+    setPendingAction('reset');
     save.mutate({
       tone: DEFAULT_ADS_STYLE_PROFILE.tone,
       headlineLength: DEFAULT_ADS_STYLE_PROFILE.headlineLength,
@@ -145,12 +162,9 @@ export function AdsStyleProfileCard({ role, defaultOpen = false }: AdsStyleProfi
               <NativeSelect
                 {...control}
                 className="w-full max-md:min-h-11"
-                value={tone}
+                value={form.tone}
                 disabled={!canEdit || save.isPending}
-                onChange={(e) => {
-                  setTone(e.target.value as AdsStyleTone);
-                  setSaved(false);
-                }}
+                onChange={(e) => updateForm({ tone: e.target.value as AdsStyleTone })}
                 data-testid="ads-style-tone"
               >
                 {ADS_STYLE_TONES.map((opt) => (
@@ -167,12 +181,9 @@ export function AdsStyleProfileCard({ role, defaultOpen = false }: AdsStyleProfi
               <NativeSelect
                 {...control}
                 className="w-full max-md:min-h-11"
-                value={headlineLength}
+                value={form.headlineLength}
                 disabled={!canEdit || save.isPending}
-                onChange={(e) => {
-                  setHeadlineLength(e.target.value as AdsStyleHeadlineLength);
-                  setSaved(false);
-                }}
+                onChange={(e) => updateForm({ headlineLength: e.target.value as AdsStyleHeadlineLength })}
                 data-testid="ads-style-headline-length"
               >
                 {ADS_STYLE_HEADLINE_LENGTHS.map((opt) => (
@@ -189,12 +200,9 @@ export function AdsStyleProfileCard({ role, defaultOpen = false }: AdsStyleProfi
               <NativeSelect
                 {...control}
                 className="w-full max-md:min-h-11"
-                value={ctaStyle}
+                value={form.ctaStyle}
                 disabled={!canEdit || save.isPending}
-                onChange={(e) => {
-                  setCtaStyle(e.target.value as AdsStyleCtaStyle);
-                  setSaved(false);
-                }}
+                onChange={(e) => updateForm({ ctaStyle: e.target.value as AdsStyleCtaStyle })}
                 data-testid="ads-style-cta"
               >
                 {ADS_STYLE_CTA_STYLES.map((opt) => (
@@ -216,14 +224,11 @@ export function AdsStyleProfileCard({ role, defaultOpen = false }: AdsStyleProfi
             <Input
               {...control}
               className="max-md:min-h-11"
-              value={brandTagline}
+              value={form.brandTagline}
               maxLength={ADS_STYLE_TAGLINE_MAX}
               placeholder={t('taglinePlaceholder')}
               disabled={!canEdit || save.isPending}
-              onChange={(e) => {
-                setBrandTagline(e.target.value);
-                setSaved(false);
-              }}
+              onChange={(e) => updateForm({ brandTagline: e.target.value })}
               data-testid="ads-style-tagline"
             />
           )}
@@ -251,12 +256,9 @@ export function AdsStyleProfileCard({ role, defaultOpen = false }: AdsStyleProfi
                 >
                   <Checkbox
                     id={clearHintsId}
-                    checked={clearHintsOnSave}
+                    checked={form.clearHintsOnSave}
                     disabled={save.isPending}
-                    onCheckedChange={(checked) => {
-                      setClearHintsOnSave(checked === true);
-                      setSaved(false);
-                    }}
+                    onCheckedChange={(checked) => updateForm({ clearHintsOnSave: checked === true })}
                     data-testid="ads-style-clear-hints-checkbox"
                   />
                   <span>{t('clearHintsCheckbox')}</span>
@@ -272,8 +274,8 @@ export function AdsStyleProfileCard({ role, defaultOpen = false }: AdsStyleProfi
               type="submit"
               size="sm"
               className="max-md:min-h-11"
-              disabled={taglineTooLong || !dirty}
-              loading={save.isPending}
+              disabled={taglineTooLong || !dirty || save.isPending}
+              loading={save.isPending && pendingAction === 'save'}
               data-testid="ads-style-save"
             >
               {t('save')}
@@ -284,6 +286,7 @@ export function AdsStyleProfileCard({ role, defaultOpen = false }: AdsStyleProfi
               variant="outline"
               className="max-md:min-h-11"
               disabled={save.isPending || isDefault}
+              loading={save.isPending && pendingAction === 'reset'}
               onClick={resetDefaults}
               data-testid="ads-style-reset"
             >

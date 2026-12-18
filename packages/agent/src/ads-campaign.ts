@@ -212,6 +212,7 @@ const SAFE_AD_HINT_LABELS: Readonly<Record<string, string>> = {
 
 function safeBrandTaglineOf(raw: string | null | undefined): string | null {
   if (!raw) return null;
+  if (hasStealthControls(raw) || hasInvisibleFormat(raw)) return null;
   const cleaned = plainLine(raw, 120);
   if (
     cleaned === '' ||
@@ -248,6 +249,7 @@ function formatStyleSection(request: CampaignDraftRequest): string[] {
 
   const hintLabels = s.styleHints
     .slice(0, 8)
+    .filter((h) => Object.hasOwn(SAFE_AD_HINT_LABELS, h))
     .map((h) => SAFE_AD_HINT_LABELS[h])
     .filter((v): v is string => typeof v === 'string');
   if (hintLabels.length > 0) {

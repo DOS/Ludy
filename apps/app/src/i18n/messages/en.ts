@@ -21581,10 +21581,10 @@ export const en = {
     styleProfile: {
       title: '{marketing} ad style preferences',
       summary: '{tone} · {headline} headlines',
-      hint: 'Works out of the box with defaults. When your team edits a campaign draft written by {marketing} before approval, Ludy records lightweight style signals (zero customer data) so future drafts match your style.',
+      hint: 'Works out of the box. Editing a draft from {marketing} records compact style hints (zero customer data) for future drafts.',
       privacyInfoLabel: 'Privacy details for ad style memory',
       privacyInfoTitle: 'No customer personal data stored',
-      privacyInfoBody: 'Ludy stores at most 8 fixed-vocabulary style hints (headline length, CTA style, emoji usage, targeting breadth) plus an optional short brand tagline. Every price, discount, and link in a draft must still come from your brief.',
+      privacyInfoBody: '{brand} stores at most 8 fixed-vocabulary style hints (headline length, CTA style, emoji usage, targeting breadth) plus an optional short brand tagline. Every price, discount, and link in a draft must still come from your brief.',
       toneLabel: 'Ad copy tone',
       tones: {
         balanced: 'Balanced (default)',
@@ -37514,6 +37514,10 @@ export const en = {
       flights: 'See the ad campaigns being drafted, waiting for approval or running in a range of days, for the Social calendar',
       flag_settings: 'Read the thresholds of the spend flags',
       flag_settings_set: 'Set the thresholds of the spend flags',
+      style_profile: {
+        get: 'Read the AI coworker ad style preferences',
+        set: 'Update the AI coworker ad style preferences',
+      },
       flags: 'Read the spend-pace and cost-per-result flags of the ad accounts',
       activate: {
         begin: 'Decide the next activation call of an approved ad launch, after re-checking the stop conditions, the plan and the caps',

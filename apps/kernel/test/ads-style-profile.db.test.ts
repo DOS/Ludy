@@ -22,7 +22,7 @@ import {
   type AdsCampaignRequestAsked,
   type AdsStyleProfile,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, mintContextToken, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { adsCommands, adsQueries } from '@ludy/mod-ads';
 import { failUnaskable, runAdsCampaignDraft } from '../src/ads-worker.ts';
 import { enterUser } from './context-token.ts';
@@ -36,6 +36,7 @@ suite('Uy ad-draft style preference memory (#2474)', () => {
   const dbName = `ludy_test_ads_style_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let appUrl = '';
+  let workerUrl = '';
   const pools: pg.Pool[] = [];
   let appDb: Db;
   let workerDb: Db;
@@ -104,37 +105,32 @@ suite('Uy ad-draft style preference memory (#2474)', () => {
       return u.toString();
     };
     appUrl = roleUrl('ludy_app', 'test-app-pw');
-    const appPool = createPool(appUrl);
-    const workerPool = createPool(roleUrl('ludy_worker', 'test-worker-pw'));
+    workerUrl = roleUrl('ludy_worker', 'test-worker-pw');
+    const appPool = createPool({ connectionString: appUrl, max: 6 });
+    const workerPool = createPool({ connectionString: workerUrl, max: 4 });
     pools.push(appPool, workerPool);
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const commands = [...kernelCommands, ...adsCommands];
-    const queries = [...kernelQueries, ...adsQueries];
-    rt = new Runtime(appDb, TEST_MANIFESTS);
-    worker = new Runtime(workerDb, TEST_MANIFESTS);
-    for (const c of commands) {
-      rt.registerCommand(c);
-      worker.registerCommand(c);
-    }
-    for (const q of queries) {
-      rt.registerQuery(q);
-      worker.registerQuery(q);
-    }
+    const reg = {
+      commands: [...kernelCommands, ...adsCommands],
+      queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...adsQueries],
+    };
+    rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(reg);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(reg);
 
-    ownerA = (await upsertIdentity(appDb, { provider: 'oidc', subject: `own-a-${randomUUID()}`, email: 'own-a@example.com', displayName: 'Owner A' })).userId;
-    memberA = (await upsertIdentity(appDb, { provider: 'oidc', subject: `mem-a-${randomUUID()}`, email: 'mem-a@example.com', displayName: 'Member A' })).userId;
-    viewerA = (await upsertIdentity(appDb, { provider: 'oidc', subject: `view-a-${randomUUID()}`, email: 'view-a@example.com', displayName: 'Viewer A' })).userId;
-    ownerB = (await upsertIdentity(appDb, { provider: 'oidc', subject: `own-b-${randomUUID()}`, email: 'own-b@example.com', displayName: 'Owner B' })).userId;
+    ownerA = await upsertIdentity(appDb, { issuer: 'ads-style', subject: 'ownerA', email: 'own-a@ads-style.test', name: 'Owner A' });
+    memberA = await upsertIdentity(appDb, { issuer: 'ads-style', subject: 'memberA', email: 'mem-a@ads-style.test', name: 'Member A' });
+    viewerA = await upsertIdentity(appDb, { issuer: 'ads-style', subject: 'viewerA', email: 'view-a@ads-style.test', name: 'Viewer A' });
+    ownerB = await upsertIdentity(appDb, { issuer: 'ads-style', subject: 'ownerB', email: 'own-b@ads-style.test', name: 'Owner B' });
 
     orgA = (await createOrg(rt, asUser(ownerA), 'Org Ads Style A')).orgId;
     orgB = (await createOrg(rt, asUser(ownerB), 'Org Ads Style B')).orgId;
 
     await rows(
-      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role, status)
-       VALUES ($1, $2, 'member', 'active'),
-              ($1, $3, 'viewer', 'active')`,
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'member'),
+              ($1, $3, 'viewer')`,
       [orgA, memberA, viewerA],
     );
 
@@ -233,47 +229,62 @@ suite('Uy ad-draft style preference memory (#2474)', () => {
     expect(orgBRead).toEqual(DEFAULT_ADS_STYLE_PROFILE);
 
     // Direct SQL RLS checks:
-    // 1. org B owner reads 0 rows of org A.
     const cApp = new pg.Client({ connectionString: appUrl });
     await cApp.connect();
     try {
+      // 1. org B owner reads 0 rows of org A.
       await cApp.query('BEGIN');
-      await enterUser(cApp, orgB, ownerB);
+      await enterUser(cApp, ownerB, orgB);
       const cross = await cApp.query(`SELECT id FROM ludy_ads.ad_style_profile WHERE org_id = $1`, [orgA]);
       expect(cross.rows).toHaveLength(0);
       await cApp.query('ROLLBACK');
 
-      // 2. member_vy sealed context reads 0 rows (member_vy_sealed_closed).
+      // 2. Viewer cannot update; member cannot delete.
       await cApp.query('BEGIN');
-      const vyAgent = randomUUID();
-      await rows(
-        `INSERT INTO ludy_kernel.agent (org_id, id, kind, role_code, display_name, status, member_user_id)
-         VALUES ($1, $2, 'member_vy', 'member_vy', 'Vy', 'active', $3)`,
-        [orgA, vyAgent, memberA],
-      );
-      const token = mintContextToken(
-        { orgId: orgA, actorType: 'agent', agentId: vyAgent, kind: 'member_vy', memberUserId: memberA, leScope: '*' },
-        process.env.LUDY_CONTEXT_KEY ?? 'dev-context-key-not-for-production',
-      );
-      await cApp.query(`SELECT ludy_kernel.enter_verified_context($1)`, [token]);
-      const vyRows = await cApp.query(`SELECT id FROM ludy_ads.ad_style_profile`);
-      expect(vyRows.rows).toHaveLength(0);
-      await cApp.query('ROLLBACK');
-
-      // 3. Viewer cannot update; member cannot delete.
-      await cApp.query('BEGIN');
-      await enterUser(cApp, orgA, viewerA);
+      await enterUser(cApp, viewerA, orgA);
       const viewerUpd = await cApp.query(`UPDATE ludy_ads.ad_style_profile SET tone = 'friendly' WHERE org_id = $1`, [orgA]);
       expect(viewerUpd.rowCount).toBe(0);
       await cApp.query('ROLLBACK');
 
       await cApp.query('BEGIN');
-      await enterUser(cApp, orgA, memberA);
+      await enterUser(cApp, memberA, orgA);
       const memDel = await cApp.query(`DELETE FROM ludy_ads.ad_style_profile WHERE org_id = $1`, [orgA]);
       expect(memDel.rowCount).toBe(0);
       await cApp.query('ROLLBACK');
     } finally {
       await cApp.end();
+    }
+
+    // 3. member_vy sealed context reads 0 rows and cannot update/delete (member_vy_sealed_closed).
+    const vyAgentId = randomUUID();
+    const vyRunId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+         VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`,
+        [orgA, vyAgentId, memberA],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, feature, status, tainted, started_at, expires_at)
+         VALUES ($1, $2, $3, 'notes', 'notes.summary', 'running', true, now(), now() + interval '30 minutes')`,
+        [orgA, vyRunId, vyAgentId],
+      );
+      await c.query('COMMIT');
+    });
+    const cWorker = new pg.Client({ connectionString: workerUrl });
+    await cWorker.connect();
+    try {
+      await cWorker.query('BEGIN');
+      await cWorker.query(`SELECT ludy_kernel.enter_member_vy_context($1::uuid, $2::uuid, $3::uuid)`, [orgA, vyAgentId, vyRunId]);
+      const vyRows = await cWorker.query(`SELECT id FROM ludy_ads.ad_style_profile`);
+      expect(vyRows.rows).toHaveLength(0);
+      const vyUpd = await cWorker.query(`UPDATE ludy_ads.ad_style_profile SET tone = 'friendly' WHERE org_id = $1`, [orgA]);
+      expect(vyUpd.rowCount).toBe(0);
+      await cWorker.query('ROLLBACK');
+    } finally {
+      await cWorker.end();
     }
 
     // SQL CHECK constraints refuse arbitrary PII in style_hints, > 8 hints, and > 120-char tagline.
@@ -307,6 +318,13 @@ suite('Uy ad-draft style preference memory (#2474)', () => {
   });
 
   it('captures deterministic zero-PII edit-delta hints on Uy drafts, feeds AdsCampaignWriter, and supports AI-off fallback', async () => {
+    // Ensure a clean default profile regardless of test order.
+    await rt.execute<AdsStyleProfile>(
+      'ads.style_profile.set',
+      { tone: 'balanced', headlineLength: 'balanced', ctaStyle: 'auto', reset: true },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+
     // 1. Member asks Uy for a campaign draft.
     const asked = await rt.execute<AdsCampaignRequestAsked>(
       'ads.campaign.draft_request',
@@ -318,7 +336,7 @@ suite('Uy ad-draft style preference memory (#2474)', () => {
       { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
     );
 
-    // Before any preferences exist (reset to default above), draft_source omits adStyle.
+    // Before any preferences exist, draft_source omits adStyle.
     const sourceBefore = await worker.query<AdsCampaignDraftSource | null>(
       'ads.campaign.draft_source',
       { requestId: asked.id },
@@ -555,7 +573,7 @@ suite('Uy ad-draft style preference memory (#2474)', () => {
     } finally {
       await cAdmin.end();
     }
-    const wc = new pg.Client({ connectionString: appUrl.replace('ludy_app:test-app-pw', 'ludy_worker:test-worker-pw') });
+    const wc = new pg.Client({ connectionString: workerUrl });
     await wc.connect();
     try {
       await wc.query('BEGIN');

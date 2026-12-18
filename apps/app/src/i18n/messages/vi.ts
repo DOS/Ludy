@@ -21600,10 +21600,10 @@ export const vi = {
     styleProfile: {
       title: 'Văn phong quảng cáo của {marketing}',
       summary: '{tone} · Tiêu đề {headline}',
-      hint: 'Dùng mặc định ngay không cần cài đặt. Khi nhóm chỉnh sửa bản nháp do {marketing} soạn trước lúc duyệt, hệ thống chỉ ghi nhận thói quen ngắn gọn (không lưu thông tin khách hàng) để lần soạn sau sát ý hơn.',
+      hint: 'Dùng mặc định ngay không cần cài đặt. Khi sửa bản nháp của {marketing}, {brand} chỉ nhớ thói quen văn phong (không dữ liệu khách).',
       privacyInfoLabel: 'Thông tin quyền riêng tư của bộ nhớ văn phong quảng cáo',
       privacyInfoTitle: 'Không lưu dữ liệu cá nhân khách hàng',
-      privacyInfoBody: 'Ludy chỉ lưu tối đa 8 tín hiệu văn phong cố định (độ dài tiêu đề, nút kêu gọi hành động, dùng biểu tượng cảm xúc, phạm vi nhắm chọn) và câu định vị thương hiệu ngắn bạn tự nhập. Mọi số liệu, giá bán và liên kết trong bản nháp vẫn phải có trong mô tả bạn cung cấp.',
+      privacyInfoBody: '{brand} chỉ lưu tối đa 8 tín hiệu văn phong cố định (độ dài tiêu đề, nút kêu gọi hành động, biểu tượng cảm xúc, phạm vi nhắm chọn) và câu định vị thương hiệu ngắn bạn tự nhập. Mọi số liệu, giá bán và liên kết trong bản nháp vẫn phải có trong mô tả bạn cung cấp.',
       toneLabel: 'Giọng điệu quảng cáo',
       tones: {
         balanced: 'Cân bằng (mặc định)',
@@ -37538,6 +37538,10 @@ export const vi = {
       flights: 'Xem các chiến dịch quảng cáo đang soạn, chờ duyệt hoặc đang chạy trong một khoảng ngày, cho lịch Hộp thư & Bài đăng',
       flag_settings: 'Xem các ngưỡng của cảnh báo chi tiêu',
       flag_settings_set: 'Đặt các ngưỡng của cảnh báo chi tiêu',
+      style_profile: {
+        get: 'Xem cài đặt văn phong quảng cáo của đồng nghiệp AI',
+        set: 'Cập nhật cài đặt văn phong quảng cáo của đồng nghiệp AI',
+      },
       flags: 'Xem các cảnh báo tốc độ chi tiêu và chi phí cho mỗi kết quả của tài khoản quảng cáo',
       activate: {
         begin: 'Quyết định lần bật tiếp theo của một lần chạy quảng cáo đã duyệt, sau khi kiểm tra lại các điều kiện dừng, kế hoạch và hạn mức',

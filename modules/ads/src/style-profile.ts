@@ -216,12 +216,13 @@ export const adsStyleProfileSet = defineCommand({
             updated_at = EXCLUDED.updated_at
       RETURNING tone, headline_length, cta_style, brand_tagline, style_hints, updated_at`.execute(ctx.trx);
 
-    // Audit metadata only (closed-vocabulary enums and counts, never free-text brandTagline).
+    // Audit metadata only (closed-vocabulary enums and counts, never free-text tagline).
+    const taglineConfigured = brandTagline !== null;
     ctx.audit({
       tone,
       headlineLength,
       ctaStyle,
-      hasBrandTagline: brandTagline !== null,
+      taglineConfigured,
       clearHints,
       reset,
       hintsCount: nextHints.length,
