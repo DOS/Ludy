@@ -208,6 +208,148 @@ describe('capture controller openConsent stale async guards (#9935)', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('reloads fresh agenda on CAPTURE_EVENT_NOT_NEAR even when an openConsent refresh is in flight', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-consent-event-not-near-'));
+    try {
+      const consentViews: ConsentWindowViewState[] = [];
+      const agendaGates: Array<ReturnType<typeof deferred<Response>>> = [];
+      let createCalls = 0;
+
+      const controller = createCaptureController({
+        capture: {
+          async probe() {},
+          async start() {},
+          async stop() {},
+          pieces: (async function* () {})(),
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/captureSuggest')) {
+            const gate = deferred<Response>();
+            agendaGates.push(gate);
+            return gate.promise;
+          }
+          if (u.endsWith('/api/rpc/meetings/create')) {
+            createCalls += 1;
+            return json(422, { code: 'CAPTURE_EVENT_NOT_NEAR', message: 'Not near' });
+          }
+          return json(200, { json: { open: true, projects: [], parties: [] } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession(),
+        onTrayState: () => undefined,
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: (view) => consentViews.push(view),
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      // Seed initial agenda with evt-old.
+      const seedOpen = controller.openConsent();
+      agendaGates[0]!.resolve(
+        json(200, {
+          json: {
+            enabled: true,
+            events: [
+              {
+                id: 'evt-old',
+                title: 'Old Meeting',
+                startsAt: '2026-12-18T08:00:00.000Z',
+                endsAt: '2026-12-18T08:30:00.000Z',
+                joinHost: 'meet.google.com',
+              },
+            ],
+            suggestedId: 'evt-old',
+          },
+        }),
+      );
+      await seedOpen;
+      expect(consentViews.at(-1)?.agendaEvents.map((e) => e.id)).toEqual(['evt-old']);
+
+      // Start an openConsent refresh that stays pending, then submit startCapture which fails with CAPTURE_EVENT_NOT_NEAR.
+      const staleOpen = controller.openConsent();
+      const startPromise = controller.startCapture(makeDraft({ agendaId: 'evt-old' }));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(createCalls).toBe(1);
+      // agendaGates[1] is staleOpen; agendaGates[2] is CAPTURE_EVENT_NOT_NEAR recovery refresh.
+      expect(agendaGates).toHaveLength(3);
+
+      // Suppose a newer openConsent starts while recovery refresh is in flight (agendaGates[3]).
+      const newerOpen = controller.openConsent();
+      expect(agendaGates).toHaveLength(4);
+
+      // Recovery refresh (#2) resolves first (superseded by #3), then #3 resolves with evt-fresh (evt-old removed).
+      agendaGates[2]!.resolve(
+        json(200, {
+          json: {
+            enabled: true,
+            events: [
+              {
+                id: 'evt-old',
+                title: 'Old Meeting',
+                startsAt: '2026-12-18T08:00:00.000Z',
+                endsAt: '2026-12-18T08:30:00.000Z',
+                joinHost: 'meet.google.com',
+              },
+            ],
+            suggestedId: 'evt-old',
+          },
+        }),
+      );
+      agendaGates[3]!.resolve(
+        json(200, {
+          json: {
+            enabled: true,
+            events: [
+              {
+                id: 'evt-fresh',
+                title: 'Fresh Meeting',
+                startsAt: '2026-12-18T11:00:00.000Z',
+                endsAt: '2026-12-18T11:30:00.000Z',
+                joinHost: 'meet.google.com',
+              },
+            ],
+            suggestedId: 'evt-fresh',
+          },
+        }),
+      );
+
+      const outcome = await startPromise;
+      await newerOpen;
+      // Stale openConsent (#1) resolves last with evt-old -> must NOT overwrite evt-fresh.
+      agendaGates[1]!.resolve(
+        json(200, {
+          json: {
+            enabled: true,
+            events: [
+              {
+                id: 'evt-old',
+                title: 'Old Meeting',
+                startsAt: '2026-12-18T08:00:00.000Z',
+                endsAt: '2026-12-18T08:30:00.000Z',
+                joinHost: 'meet.google.com',
+              },
+            ],
+            suggestedId: 'evt-old',
+          },
+        }),
+      );
+      await staleOpen;
+
+      expect(outcome.ok).toBe(false);
+      expect(consentViews.at(-1)?.agendaEvents.map((e) => e.id)).toEqual(['evt-fresh']);
+      expect(consentViews.some((v) => v.clearEventSelection && v.agendaEvents.every((e) => e.id === 'evt-fresh'))).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('capture controller serialized pause/resume transitions (#9935)', () => {

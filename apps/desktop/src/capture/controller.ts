@@ -374,8 +374,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   let windows: OfferedWindow[] = [];
   let agendaEvents: AgendaEvent[] = [];
   let suggestedEventId: string | null = null;
+  let agendaSessionKey: string | null = null;
+  let latestAgendaRefresh: Promise<AgendaSuggestionView> | null = null;
   let linkTargets: DesktopLinkTargets = { projects: [], parties: [] };
   let linkTargetsSessionKey: string | null = null;
+  let latestLinkTargetsRefresh: Promise<DesktopLinkTargets> | null = null;
   let strictConsentKey: string | null = null;
   let rememberedSummaryTemplate: BuiltInSummaryTemplate = DEFAULT_SUMMARY_TEMPLATE;
   let active: {
@@ -433,8 +436,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       systemFallbackRequired: false,
       windows,
       agendaEnabled: Boolean(sess?.agendaEnabled),
-      agendaEvents,
-      suggestedEventId,
+      agendaEvents: sessKey !== null && agendaSessionKey === sessKey ? agendaEvents : [],
+      suggestedEventId: sessKey !== null && agendaSessionKey === sessKey ? suggestedEventId : null,
       preselectedEventId: null,
       clearEventSelection: false,
       linkTargets: sessKey !== null && linkTargetsSessionKey === sessKey ? linkTargets : { projects: [], parties: [] },
@@ -465,18 +468,34 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (!sess || !sess.agendaEnabled || key === null) {
       agendaEvents = [];
       suggestedEventId = null;
+      agendaSessionKey = null;
+      latestAgendaRefresh = null;
       return { events: [], suggestedId: null };
     }
-    const res = await fetchCaptureSuggest(deps.fetch, apiUrlOf(sess), sess.token).catch(() => null);
-    if (sessionKeyOf(deps.getSession()) !== key) {
-      return { events: [], suggestedId: null };
-    }
-    if (seq !== agendaRefreshSeq) {
+    const pending: Promise<AgendaSuggestionView> = (async () => {
+      const res = await fetchCaptureSuggest(deps.fetch, apiUrlOf(sess), sess.token).catch(() => null);
+      if (sessionKeyOf(deps.getSession()) !== key) {
+        return { events: [], suggestedId: null };
+      }
+      if (seq !== agendaRefreshSeq) {
+        if (latestAgendaRefresh && latestAgendaRefresh !== pending) {
+          return await latestAgendaRefresh;
+        }
+        return agendaSessionKey === key
+          ? { events: agendaEvents, suggestedId: suggestedEventId }
+          : { events: [], suggestedId: null };
+      }
+      agendaEvents = res?.enabled ? res.events : [];
+      suggestedEventId = res?.enabled ? res.suggestedId : null;
+      agendaSessionKey = key;
       return { events: agendaEvents, suggestedId: suggestedEventId };
-    }
-    agendaEvents = res?.enabled ? res.events : [];
-    suggestedEventId = res?.enabled ? res.suggestedId : null;
-    return { events: agendaEvents, suggestedId: suggestedEventId };
+    })().finally(() => {
+      if (latestAgendaRefresh === pending) {
+        latestAgendaRefresh = null;
+      }
+    });
+    latestAgendaRefresh = pending;
+    return await pending;
   }
 
   async function refreshLinkTargets(): Promise<DesktopLinkTargets> {
@@ -486,18 +505,30 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (!sess || !sess.meetingsEnabled || key === null) {
       linkTargets = { projects: [], parties: [] };
       linkTargetsSessionKey = null;
+      latestLinkTargetsRefresh = null;
       return linkTargets;
     }
-    const res = await fetchLinkTargets(deps.fetch, apiUrlOf(sess), sess.token).catch(() => ({ projects: [], parties: [] }));
-    if (sessionKeyOf(deps.getSession()) !== key) {
-      return { projects: [], parties: [] };
-    }
-    if (seq !== linkTargetsRefreshSeq) {
-      return linkTargetsSessionKey === key ? linkTargets : { projects: [], parties: [] };
-    }
-    linkTargets = res;
-    linkTargetsSessionKey = key;
-    return linkTargets;
+    const pending: Promise<DesktopLinkTargets> = (async () => {
+      const res = await fetchLinkTargets(deps.fetch, apiUrlOf(sess), sess.token).catch(() => ({ projects: [], parties: [] }));
+      if (sessionKeyOf(deps.getSession()) !== key) {
+        return { projects: [], parties: [] };
+      }
+      if (seq !== linkTargetsRefreshSeq) {
+        if (latestLinkTargetsRefresh && latestLinkTargetsRefresh !== pending) {
+          return await latestLinkTargetsRefresh;
+        }
+        return linkTargetsSessionKey === key ? linkTargets : { projects: [], parties: [] };
+      }
+      linkTargets = res;
+      linkTargetsSessionKey = key;
+      return linkTargets;
+    })().finally(() => {
+      if (latestLinkTargetsRefresh === pending) {
+        latestLinkTargetsRefresh = null;
+      }
+    });
+    latestLinkTargetsRefresh = pending;
+    return await pending;
   }
 
   const elapsedMsOf = (run: NonNullable<typeof active>, atMs = now()): number =>
