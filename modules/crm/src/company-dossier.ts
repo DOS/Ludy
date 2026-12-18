@@ -101,7 +101,7 @@ const RESERVED_WEB_SUFFIXES = [
 
 const PHONE_LABEL_BEFORE =
   /(?:sdt|dt|tel|phone(?: no)?|mobile|hotline|zalo|fax|call|goi|lien he|di dong|so dien thoai)\s*[:.#-]?\s*$/;
-const TAX_CODE_RE = /(?<![\d-])\d{10}(?:-\d{3})?(?![\d-])/g;
+const TAX_CODE_RE = /(?<![\d-])\d{10}(?:-?\d{3})?(?![\d-])/g;
 const URL_IN_TEXT_RE =
   /\bhttps?:\/\/[^\s<>"'`]+|(?<![\p{L}\p{N}@._-])www\.[\p{L}\p{N}.-]+\.[a-z]{2,24}(?:\/[^\s<>"'`]*)?/giu;
 const INJECTION_CUE_RE =
@@ -568,6 +568,8 @@ export interface CompanyDossierAccessResult {
   partyTaxCode: string | null;
   partyWebsite: string | null;
   taxLookupEnabled: boolean;
+  aiStopped?: boolean;
+  aiBudgetSpent?: boolean;
   existingDossier: CrmCompanyDossier | null;
 }
 
@@ -710,7 +712,36 @@ export const companyDossierAccess = defineQuery({
       }
     }
 
-    const taxLookupEnabled = await readTaxLookupSwitch(ctx.trx, ctx.orgId);
+    if (existingDossier) {
+      return {
+        partyId: resolvedPartyId,
+        dealId: resolvedDealId,
+        partyName,
+        partyTaxCode,
+        partyWebsite,
+        taxLookupEnabled: false,
+        aiStopped: false,
+        aiBudgetSpent: false,
+        existingDossier,
+      };
+    }
+
+    const [taxLookupEnabled, aiGateRes] = await Promise.all([
+      readTaxLookupSwitch(ctx.trx, ctx.orgId),
+      sql<{ ai_stopped: boolean; budget_spent: boolean }>`
+        SELECT
+          (
+            ludy_kernel.global_kill_switch_on('ai')
+            OR EXISTS (
+              SELECT 1 FROM ludy_kernel.kill_switch k
+              WHERE k.org_id = ${ctx.orgId}::uuid
+                AND k.released_at IS NULL
+                AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+            )
+          ) AS ai_stopped,
+          ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'crm', NULL::uuid) AS budget_spent
+      `.execute(ctx.trx),
+    ]);
     return {
       partyId: resolvedPartyId,
       dealId: resolvedDealId,
@@ -718,6 +749,8 @@ export const companyDossierAccess = defineQuery({
       partyTaxCode,
       partyWebsite,
       taxLookupEnabled,
+      aiStopped: Boolean(aiGateRes.rows[0]?.ai_stopped),
+      aiBudgetSpent: Boolean(aiGateRes.rows[0]?.budget_spent),
       existingDossier,
     };
   },
