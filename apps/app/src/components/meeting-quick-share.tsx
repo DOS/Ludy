@@ -13,10 +13,15 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { orpc } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import {
   countLinesAndChars,
   formatConciseChatRecapPlainText,
 } from '../lib/meeting-minutes-workbench.ts';
+import {
+  execCopyFallback,
+  getQuickShareReadiness,
+} from '../lib/meeting-recap-digest-workbench.ts';
 import { formatMinutesPlainText, type MinutesCopyItem } from '../lib/minutes-copy.ts';
 import { copyText } from '../lib/minutes-link.ts';
 import { FollowupBody } from './meeting-followup.tsx';
@@ -177,16 +182,14 @@ export function MeetingQuickShareSheet({
 
   const plainText = copyMode === 'concise' ? concisePlainText : fullPlainText;
   const stats = countLinesAndChars(plainText);
+  const readiness = getQuickShareReadiness(results);
 
   const handleCopyText = () => {
     if (plainText.trim() === '') return;
     const seq = ++copySeqRef.current;
     void copyText(plainText, {
       clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
-      execCopy: () => {
-        copyTextareaRef.current?.select();
-        return document.execCommand('copy');
-      },
+      execCopy: () => execCopyFallback(plainText, copyTextareaRef.current),
     }).then((ok) => {
       if (!mountedRef.current || copySeqRef.current !== seq) return;
       if (copyTimerRef.current !== null) {
@@ -200,6 +203,9 @@ export function MeetingQuickShareSheet({
           setCopyState('idle');
           copyTimerRef.current = null;
         }, 2500);
+      } else {
+        copyTextareaRef.current?.focus?.();
+        copyTextareaRef.current?.select?.();
       }
     });
   };
@@ -221,6 +227,20 @@ export function MeetingQuickShareSheet({
           <SheetDescription>{t('desc')}</SheetDescription>
         </SheetHeader>
         <SheetBody className="space-y-4">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="quick-share-readiness">
+            <Badge
+              variant={readiness.stage === 'published' ? 'secondary' : 'outline'}
+              data-testid="quick-share-readiness-stage"
+            >
+              {readiness.stage === 'published' ? t('stagePublished') : t('stageDraft')}
+            </Badge>
+            <Badge variant="outline" className="tabular-nums" data-testid="quick-share-readiness-decisions">
+              {t('readinessDecisions', { count: readiness.decisionCount })}
+            </Badge>
+            <Badge variant="outline" className="tabular-nums" data-testid="quick-share-readiness-items">
+              {t('readinessItems', { count: readiness.itemCount })}
+            </Badge>
+          </div>
           <Tabs value={tab} onValueChange={(next) => setTab(next as QuickShareTab)} className="space-y-4">
             <TabsList className="h-auto w-full flex-wrap justify-start" aria-label={t('tabsLabel')}>
               <TabsTrigger value="email" className="min-h-11 sm:min-h-0" data-testid="quick-share-tab-email">
@@ -329,6 +349,13 @@ export function MeetingQuickShareSheet({
                     readOnly
                     rows={Math.min(12, Math.max(5, stats.lines || 5))}
                     value={plainText}
+                    onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && plainText.trim() !== '') {
+                        e.preventDefault();
+                        handleCopyText();
+                      }
+                    }}
                     data-testid="quick-share-copy-preview"
                   />
                   {copyMode === 'concise' && plainText === '' && (
