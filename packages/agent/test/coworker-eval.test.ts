@@ -276,6 +276,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    taxCalendarBrief: async () => ({
+      output: {
+        summary: 'Lịch thuế có 1 nghĩa vụ quá hạn và 1 mục có điểm chặn. Nên ưu tiên xử lý tờ khai thuế GTGT kỳ 2026-09 trước hạn thuế nhà thầu FCT trong 5 ngày tới.',
+        topActions: [
+          { obligation: 'vat_return', period: '2026-09', reason: 'Nên rà soát 1 điểm chặn cho tờ khai thuế GTGT kỳ 2026-09.' },
+          { obligation: 'fct_withholding', period: '2026-10', reason: 'Cần chuẩn bị hồ sơ thuế nhà thầu FCT kỳ 2026-10 trong 5 ngày tới.' },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     yearEnd: async () => ({
       output: {
         note: 'Xem lai cac so du cong no truoc, vi chung thay doi diem bat dau cua khau hao va but toan ket chuyen.',

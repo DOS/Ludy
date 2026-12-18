@@ -1146,6 +1146,7 @@ export const en = {
       toggleHint: 'Switch derived VAT payable and provisional CIT estimates on or off.',
       vatPayable: 'VAT payable for {period}',
       citProvisional: 'Provisional CIT for {period}',
+      fctPayable: 'Foreign Contractor Tax (FCT) for {period}',
       dueDate: 'Due {date}',
       lyNote: '{finance} note: Upcoming VAT and provisional CIT estimates from the books are placed on their statutory due dates so you can see the outflow early. They are read-only estimates, kept separate from items you entered.',
       hiddenNote: 'Derived tax estimates from the books are turned off; the forecast counts only book balances and items you entered.',
@@ -27204,6 +27205,7 @@ export const en = {
       finance_overview_explain: 'One sentence explaining the Accounting overview',
       finance_month_close_explain: 'A short note ordering the open items of the month close',
       finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
+      finance_tax_calendar_brief: 'Unified tax calendar priority brief and top 3 urgent deadlines from {finance}',
       finance_year_end_explain: 'A short note ordering the open items of the year-end checklist',
       finance_household_qtt_explain: 'Plain-words explanation of the 02/CNKD-TNCN-QTT household worksheet',
       finance_ask_books: 'Read a question about the books and choose a report',
@@ -39610,6 +39612,9 @@ export const en = {
         upsert: 'Create or update a draft Foreign Contractor Tax assessment',
         void: 'Void a draft Foreign Contractor Tax assessment',
         export: 'Export Form 01/NTNN Excel workbook or HTKK XML file',
+      },
+      tax_calendar: {
+        hub: 'Read the unified tax compliance calendar, FCT deadlines, and filing readiness hub',
       },
       year_end: 'Read what is still open for the year end',
       signals: {

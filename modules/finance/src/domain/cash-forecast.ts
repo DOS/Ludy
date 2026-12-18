@@ -20,6 +20,7 @@ import {
   CASH_FORECAST_CHECKPOINTS,
   CASH_FORECAST_DAYS,
   CASH_FORECAST_NOT_INCLUDED,
+  CASH_FORECAST_TAX_ESTIMATES_MAX,
   CASH_FORECAST_TOP_ITEMS,
   PAYABLE_TERMS_DAYS,
   taxDues,
@@ -174,7 +175,7 @@ export interface CashForecastInput {
   unlinkedPayables: string;
   approvedPayments: readonly ApprovedPayment[];
   taxMarkers: readonly CashForecastTaxMarker[];
-  // Up to two derived read-only tax estimate rows from the books (VAT payable and provisional CIT) on their statutory due dates (#6773).
+  // Up to six derived read-only tax estimate rows from the books (VAT payable, provisional CIT, and unpaid/unfiled FCT) on their statutory due dates (#6773, #9886).
   taxEstimates?: readonly CashForecastTaxEstimate[] | undefined;
   // Whether derived tax estimates are included in the forecast projection (true by default).
   includeTaxEstimates?: boolean | undefined;
@@ -237,7 +238,7 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
       const normalized = canonical(amount);
       taxEstimates.push({ ...est, amount: normalized, source: 'derived_tax' });
       items.push({ kind: 'derived_tax', date: est.dueDate, amount: normalized, estimated: true });
-      if (taxEstimates.length >= 2) break;
+      if (taxEstimates.length >= CASH_FORECAST_TAX_ESTIMATES_MAX) break;
     }
   }
 

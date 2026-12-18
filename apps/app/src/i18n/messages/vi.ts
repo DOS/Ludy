@@ -1168,6 +1168,7 @@ export const vi = {
       toggleHint: 'Bật hoặc tắt khoản thuế GTGT và TNDN tạm nộp ước tính từ sổ sách.',
       vatPayable: 'Thuế GTGT phải nộp kỳ {period}',
       citProvisional: 'Thuế TNDN tạm nộp kỳ {period}',
+      fctPayable: 'Thuế nhà thầu (FCT) kỳ {period}',
       dueDate: 'Hạn nộp {date}',
       lyNote: '{finance} lưu ý: Dự báo đang tính các khoản thuế ước tính từ sổ vào đúng hạn nộp để bạn sớm thấy áp lực dòng tiền. Đây là ước tính, tách riêng với khoản bạn tự nhập.',
       hiddenNote: 'Đã tắt các khoản thuế ước tính từ sổ; dự báo hiện chỉ tính số dư sổ sách và các khoản bạn nhập.',
@@ -27227,6 +27228,7 @@ export const vi = {
       finance_overview_explain: 'Viết một câu giải thích tổng quan Kế toán',
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',
       finance_month_end_summary: 'Tóm tắt chốt sổ cuối tháng và 3 việc ưu tiên hàng đầu từ Ly',
+      finance_tax_calendar_brief: 'Tóm tắt ưu tiên lịch thuế hợp nhất và 3 hạn cần xử lý từ {finance}',
       finance_year_end_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi kết thúc năm',
       finance_household_qtt_explain: 'Giải thích dễ hiểu bảng tính quyết toán thuế 02/CNKD-TNCN-QTT của hộ kinh doanh',
       finance_ask_books: 'Đọc câu hỏi về sổ sách và chọn báo cáo phù hợp',
@@ -39634,6 +39636,9 @@ export const vi = {
         upsert: 'Tạo hoặc cập nhật bản tính thuế nhà thầu nước ngoài ở trạng thái nháp',
         void: 'Hủy bản tính thuế nhà thầu nước ngoài ở trạng thái nháp',
         export: 'Xuất bảng tính Excel hoặc tệp XML HTKK tờ khai thuế nhà thầu 01/NTNN',
+      },
+      tax_calendar: {
+        hub: 'Xem trung tâm lịch thuế hợp nhất, hạn thuế nhà thầu FCT và mức độ sẵn sàng kê khai',
       },
       year_end: 'Xem những việc còn mở khi kết thúc năm',
       signals: {

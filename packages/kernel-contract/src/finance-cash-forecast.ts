@@ -54,14 +54,15 @@ export type CashForecastCheckpoint = z.infer<typeof zCashForecastCheckpoint>;
 export const zCashForecastTaxMarker = z.object({ obligation: z.string().min(1).max(64), period: z.string().min(1).max(32), dueDate: zLocalDate });
 export type CashForecastTaxMarker = z.infer<typeof zCashForecastTaxMarker>;
 
-// Derived read-only tax estimate rows (#6773): net VAT payable of the last ended VAT period and provisional CIT of the last ended quarter, placed on their statutory due dates when not marked done/paid.
-export const CASH_FORECAST_TAX_ESTIMATE_KINDS = ['vat_payable', 'cit_provisional'] as const;
+// Derived read-only tax estimate rows (#6773, #9886): net VAT payable of the last ended VAT period, provisional CIT of the last ended quarter, and unpaid/unfiled FCT assessments (10-day conservative due date), placed on their statutory due dates when not marked done/paid.
+export const CASH_FORECAST_TAX_ESTIMATE_KINDS = ['vat_payable', 'cit_provisional', 'fct_payable'] as const;
+export const CASH_FORECAST_TAX_ESTIMATES_MAX = 6;
 export const zCashForecastTaxEstimateKind = z.enum(CASH_FORECAST_TAX_ESTIMATE_KINDS);
 export type CashForecastTaxEstimateKind = z.infer<typeof zCashForecastTaxEstimateKind>;
 
 export const zCashForecastTaxEstimate = z.object({
   kind: zCashForecastTaxEstimateKind,
-  obligation: z.enum(['vat_return', 'cit_provisional']),
+  obligation: z.enum(['vat_return', 'cit_provisional', 'fct_withholding']),
   period: z.string().min(1).max(32),
   dueDate: zLocalDate,
   amount: zMoney,
@@ -104,8 +105,8 @@ export const zCashForecast = z.object({
   estimatedPayables: z.boolean().optional(),
   notIncluded: z.array(zCashForecastNotIncluded),
   taxMarkers: z.array(zCashForecastTaxMarker),
-  // Up to two derived read-only tax estimate rows from the books (net VAT payable of the last ended period, provisional CIT of the last ended quarter) on their statutory due dates (#6773).
-  taxEstimates: z.array(zCashForecastTaxEstimate).max(2),
+  // Up to six derived read-only tax estimate rows from the books (net VAT payable, provisional CIT, and unpaid/unfiled FCT assessments) on their statutory due dates (#6773, #9886).
+  taxEstimates: z.array(zCashForecastTaxEstimate).max(CASH_FORECAST_TAX_ESTIMATES_MAX),
   // Whether derived tax estimates were included in the forecast projection (true by default).
   includeTaxEstimates: z.boolean(),
   // True when the entity has more customers, suppliers, invoices or approved payments than one forecast reads: the figures are then partial.
