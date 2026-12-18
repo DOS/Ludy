@@ -57,6 +57,7 @@ export function bootQuickAddUi(): void {
   let busy = false;
   let notesEnabledState = false;
   let savedOk = false;
+  let suppressAutoClose = false;
   let composing = false;
   let disposed = false;
   let receivedPushedState = false;
@@ -90,6 +91,17 @@ export function bootQuickAddUi(): void {
   const statusBox = document.getElementById('quick-status')!;
   const cancelBtn = document.getElementById('quick-cancel') as HTMLButtonElement;
   const submitBtn = document.getElementById('quick-submit') as HTMLButtonElement;
+
+  const syncKindLock = () => {
+    const locked = busy || savedOk;
+    if (locked) {
+      kindNoteBtn.setAttribute?.('aria-disabled', 'true');
+      kindTodoBtn.setAttribute?.('aria-disabled', 'true');
+    } else {
+      kindNoteBtn.removeAttribute?.('aria-disabled');
+      kindTodoBtn.removeAttribute?.('aria-disabled');
+    }
+  };
 
   const clearInvalid = () => {
     titleInput.removeAttribute?.('aria-invalid');
@@ -163,13 +175,18 @@ export function bootQuickAddUi(): void {
     clearStatus();
   };
 
-  const applyState = (state: QuickAddViewState, fromPush: boolean): boolean => {
+  const applyState = (state: QuickAddViewState, fromPush: boolean): { scopeChanged: boolean; recoveredAccess: boolean } => {
     const nextScopeKey = scopeKeyFor(state);
+    const nextNotesEnabled = Boolean(state.orgSlug) && state.notesEnabled;
     const scopeChanged = lastScopeKey !== undefined && nextScopeKey !== lastScopeKey;
     const signedOut = nextScopeKey === null;
+    const wasUnavailable = !notesEnabledState || initFailed;
     lastScopeKey = nextScopeKey;
 
     clearPendingClose();
+    if (fromPush) {
+      composing = false;
+    }
     if (initFailed) {
       initFailed = false;
       setError(null);
@@ -179,19 +196,33 @@ export function bootQuickAddUi(): void {
       stateEpoch += 1;
       busy = false;
       savedOk = false;
+      suppressAutoClose = false;
       submitBtn.textContent = 'Lưu vào Ludy';
       resetFormState();
-    } else if (fromPush && (busy || savedOk)) {
-      stateEpoch += 1;
-      busy = false;
+    } else if (fromPush) {
+      if (busy && !nextNotesEnabled) {
+        stateEpoch += 1;
+        busy = false;
+        savedOk = false;
+        suppressAutoClose = false;
+        submitBtn.textContent = 'Lưu vào Ludy';
+        clearStatus();
+      } else if (busy) {
+        // Keep the in-flight same-org submit locked to prevent duplicate submissions,
+        // but suppress post-save auto-close so a reopened window stays open.
+        suppressAutoClose = true;
+      } else if (savedOk) {
+        stateEpoch += 1;
+        savedOk = false;
+        suppressAutoClose = false;
+        clearStatus();
+      }
+    } else {
       savedOk = false;
-      submitBtn.textContent = 'Lưu vào Ludy';
-      clearStatus();
-    } else if (!fromPush) {
-      savedOk = false;
+      suppressAutoClose = false;
     }
 
-    notesEnabledState = Boolean(state.orgSlug) && state.notesEnabled;
+    notesEnabledState = nextNotesEnabled;
     contextEl.textContent = state.orgSlug
       ? `Tổ chức: ${state.orgSlug} · Phím tắt: ${state.acceleratorLabel} · Chỉ lưu riêng tư khi bạn bấm Lưu`
       : 'Chưa đăng nhập · Mở biểu tượng Ludy trên khay hệ thống để đăng nhập';
@@ -202,7 +233,8 @@ export function bootQuickAddUi(): void {
       reconnectWarning.classList.remove('hidden');
       submitBtn.disabled = true;
     }
-    return scopeChanged;
+    syncKindLock();
+    return { scopeChanged, recoveredAccess: wasUnavailable && notesEnabledState };
   };
 
   const closeWindow = () => {
@@ -238,6 +270,12 @@ export function bootQuickAddUi(): void {
   };
   const onCompositionEnd = () => {
     composing = false;
+  };
+  const onWindowBlur = () => {
+    composing = false;
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) composing = false;
   };
   const onInputEnterKeydown = (event: KeyboardEvent) => {
     if (disposed || event.key !== 'Enter' || event.metaKey || event.ctrlKey) return;
@@ -293,6 +331,8 @@ export function bootQuickAddUi(): void {
     }
   };
   window.addEventListener?.('keydown', onWindowKeydown);
+  window.addEventListener?.('blur', onWindowBlur);
+  document.addEventListener?.('visibilitychange', onVisibilityChange);
 
   const onFormSubmit = async (event: Event) => {
     event.preventDefault();
@@ -318,9 +358,11 @@ export function bootQuickAddUi(): void {
 
     const submitEpoch = stateEpoch;
     const submittedKind = kind;
+    suppressAutoClose = false;
     busy = true;
     submitBtn.disabled = true;
     submitBtn.textContent = 'Đang lưu...';
+    syncKindLock();
     try {
       const result = await bridge.quickAddSubmit({
         kind: submittedKind,
@@ -342,21 +384,28 @@ export function bootQuickAddUi(): void {
       statusBox.textContent =
         submittedKind === 'note' ? 'Đã lưu ghi chú riêng tư vào Ludy.' : 'Đã lưu việc cần làm vào Ludy.';
       statusBox.classList.remove('hidden');
-      savedOk = true;
       clearPendingClose();
-      closeTimer = setTimeout(() => {
-        closeTimer = null;
-        if (disposed || submitEpoch !== stateEpoch) return;
-        safeInvokeVoid(() => bridge.quickAddClose());
-      }, 1200);
+      if (suppressAutoClose) {
+        savedOk = false;
+        suppressAutoClose = false;
+      } else {
+        savedOk = true;
+        closeTimer = setTimeout(() => {
+          closeTimer = null;
+          if (disposed || submitEpoch !== stateEpoch) return;
+          safeInvokeVoid(() => bridge.quickAddClose());
+        }, 1200);
+      }
     } catch {
       if (disposed || submitEpoch !== stateEpoch) return;
       setError('Không lưu được, hãy thử lại.');
     } finally {
       if (!disposed && submitEpoch === stateEpoch) {
         busy = false;
+        suppressAutoClose = false;
         submitBtn.disabled = savedOk || !notesEnabledState;
         submitBtn.textContent = 'Lưu vào Ludy';
+        syncKindLock();
       }
     }
   };
@@ -367,10 +416,17 @@ export function bootQuickAddUi(): void {
   const unsubscribeState = bridge.onQuickAddState((state) => {
     if (disposed) return;
     receivedPushedState = true;
-    const scopeChanged = applyState(state, true);
+    const { scopeChanged, recoveredAccess } = applyState(state, true);
     if (!notesEnabledState) {
       openSettingsBtn.focus();
-    } else if (scopeChanged || !document.activeElement || document.activeElement === document.body) {
+    } else if (
+      scopeChanged ||
+      recoveredAccess ||
+      !document.activeElement ||
+      document.activeElement === document.body ||
+      document.activeElement === openSettingsBtn ||
+      document.activeElement === cancelBtn
+    ) {
       titleInput.focus();
     }
   });
@@ -384,8 +440,10 @@ export function bootQuickAddUi(): void {
       unsubscribeState();
     }
     window.removeEventListener?.('keydown', onWindowKeydown);
+    window.removeEventListener?.('blur', onWindowBlur);
     window.removeEventListener?.('pagehide', dispose);
     window.removeEventListener?.('beforeunload', dispose);
+    document.removeEventListener?.('visibilitychange', onVisibilityChange);
 
     kindNoteBtn.removeEventListener?.('click', onKindNoteClick);
     kindTodoBtn.removeEventListener?.('click', onKindTodoClick);

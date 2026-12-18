@@ -135,6 +135,7 @@ function createQuickAddHarness(opts: {
   };
 
   const windowListeners = new Map<string, Array<(ev: FakeEvent) => void>>();
+  const docListeners = new Map<string, Array<(ev: FakeEvent) => void>>();
   let stateCb: ((state: QuickAddViewState) => void) | null = null;
   let unsubscribedCount = 0;
   let closedCount = 0;
@@ -147,7 +148,19 @@ function createQuickAddHarness(opts: {
   const doc = {
     activeElement: null as unknown,
     body,
+    hidden: false,
     getElementById: (id: string) => byId.get(id) ?? null,
+    addEventListener: (type: string, cb: (ev: FakeEvent) => void) => {
+      const list = docListeners.get(type) ?? [];
+      list.push(cb);
+      docListeners.set(type, list);
+    },
+    removeEventListener: (type: string, cb: (ev: FakeEvent) => void) => {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(cb);
+      if (idx >= 0) list.splice(idx, 1);
+    },
   };
   g.document = doc;
   g.window = {
@@ -209,7 +222,19 @@ function createQuickAddHarness(opts: {
       for (const cb of (windowListeners.get(type) ?? []).slice()) cb(ev);
       return prevented;
     },
+    dispatchDoc: (type: string, init: Partial<FakeEvent> = {}) => {
+      let prevented = false;
+      const ev: FakeEvent = {
+        ...init,
+        preventDefault() {
+          prevented = true;
+        },
+      };
+      for (const cb of (docListeners.get(type) ?? []).slice()) cb(ev);
+      return prevented;
+    },
     windowListenerCount: (type: string) => windowListeners.get(type)?.length ?? 0,
+    docListenerCount: (type: string) => docListeners.get(type)?.length ?? 0,
     unsubscribedCount: () => unsubscribedCount,
     closedCount: () => closedCount,
     requestSubmitCount: () => requestSubmitCount,
@@ -577,14 +602,31 @@ describe('quick-add-ui DOM & accessibility', () => {
       expect(h2.byId.get('quick-submit')!.disabled).toBe(true);
       expect(h2.byId.get('quick-cancel')!.focused).toBe(true);
 
+      h2.doc.activeElement = h2.byId.get('quick-cancel');
+      h2.byId.get('quick-title')!.resetFocus();
       h2.pushState({ orgSlug: 'acme', notesEnabled: true, acceleratorLabel: 'Ctrl+Shift+L' });
       expect(h2.byId.get('quick-error')!.classList.contains('hidden')).toBe(true);
       expect(h2.byId.get('quick-submit')!.disabled).toBe(false);
+      expect(h2.byId.get('quick-title')!.focused).toBe(true);
     } finally {
       h2.cleanup();
     }
 
-    // Case 3: late quickAddInit rejection after pushed state does not overwrite working UI.
+    // Case 3: quickAddInit resolving to null (sender mismatch) shows readable error and disables submit.
+    const hNull = createQuickAddHarness({
+      initImpl: async () => null,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(hNull.byId.get('quick-error')!.classList.contains('hidden')).toBe(false);
+      expect(hNull.byId.get('quick-error')!.textContent).toContain('Không tải được cửa sổ Lưu nhanh');
+      expect(hNull.byId.get('quick-submit')!.disabled).toBe(true);
+      expect(hNull.byId.get('quick-cancel')!.focused).toBe(true);
+    } finally {
+      hNull.cleanup();
+    }
+
+    // Case 4: late quickAddInit rejection after pushed state does not overwrite working UI.
     const deferredReject = createDeferred<QuickAddViewState | null>();
     const h3 = createQuickAddHarness({ initImpl: () => deferredReject.promise });
     try {
@@ -683,7 +725,8 @@ describe('quick-add-ui DOM & accessibility', () => {
       hSignOut.cleanup();
     }
 
-    // Case 4: Same-org window reopen mid-submit ignores stale completion and never auto-closes reopened window.
+    // Case 4: Same-org window reopen mid-submit keeps submit locked (no duplicate POST), completes cleanly,
+    // unlocks the form for next capture, and suppresses post-save auto-close so the reopened window stays open.
     const pendingReopen = createDeferred<{ ok: boolean; error?: string }>();
     const hReopen = createQuickAddHarness({
       submitImpl: () => pendingReopen.promise,
@@ -692,19 +735,47 @@ describe('quick-add-ui DOM & accessibility', () => {
       await vi.advanceTimersByTimeAsync(10);
       hReopen.byId.get('quick-title')!.value = 'In-flight draft';
       hReopen.byId.get('quick-add-form')!.dispatch('submit');
+      expect(hReopen.submittedDrafts.length).toBe(1);
 
       hReopen.pushState({ orgSlug: 'acme', notesEnabled: true, acceleratorLabel: 'Ctrl+Shift+L' });
-      expect(hReopen.byId.get('quick-submit')!.disabled).toBe(false);
-      hReopen.byId.get('quick-title')!.value = 'Reopened draft';
+      expect(hReopen.byId.get('quick-submit')!.disabled).toBe(true);
+      hReopen.byId.get('quick-add-form')!.dispatch('submit');
+      expect(hReopen.submittedDrafts.length).toBe(1);
 
       pendingReopen.resolve({ ok: true });
       await vi.advanceTimersByTimeAsync(2000);
 
-      expect(hReopen.byId.get('quick-title')!.value).toBe('Reopened draft');
-      expect(hReopen.byId.get('quick-status')!.classList.contains('hidden')).toBe(true);
+      expect(hReopen.byId.get('quick-title')!.value).toBe('');
+      expect(hReopen.byId.get('quick-status')!.classList.contains('hidden')).toBe(false);
+      expect(hReopen.byId.get('quick-submit')!.disabled).toBe(false);
+      expect(hReopen.byId.get('kind-note')!.getAttribute('aria-disabled')).toBeNull();
       expect(hReopen.closedCount()).toBe(0);
     } finally {
       hReopen.cleanup();
+    }
+
+    // Case 5: Same-org notesEnabled flipping false mid-submit invalidates the in-flight completion.
+    const pendingRevoked = createDeferred<{ ok: boolean; error?: string }>();
+    const hRevoked = createQuickAddHarness({
+      submitImpl: () => pendingRevoked.promise,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      hRevoked.byId.get('quick-title')!.value = 'Revoked mid-submit';
+      hRevoked.byId.get('quick-add-form')!.dispatch('submit');
+
+      hRevoked.pushState({ orgSlug: 'acme', notesEnabled: false, acceleratorLabel: 'Ctrl+Shift+L' });
+      expect(hRevoked.byId.get('quick-submit')!.disabled).toBe(true);
+      expect(hRevoked.byId.get('quick-submit')!.textContent).toBe('Lưu vào Ludy');
+
+      pendingRevoked.resolve({ ok: true });
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(hRevoked.byId.get('quick-status')!.classList.contains('hidden')).toBe(true);
+      expect(hRevoked.byId.get('quick-submit')!.disabled).toBe(true);
+      expect(hRevoked.closedCount()).toBe(0);
+    } finally {
+      hRevoked.cleanup();
       vi.useRealTimers();
     }
   });
@@ -751,6 +822,18 @@ describe('quick-add-ui DOM & accessibility', () => {
       expect(h.submittedDrafts.length).toBe(0);
       expect(h.dispatchWindow('keydown', { key: 'Escape' })).toBe(false);
       expect(h.closedCount()).toBe(0);
+      // Window blur clears stuck composition state if compositionend is dropped.
+      h.dispatchWindow('blur');
+      expect(title.dispatch('keydown', { key: 'Enter', isComposing: false, keyCode: 13 })).toBe(false);
+
+      // Hidden visibilitychange also clears stuck composition state.
+      title.dispatch('compositionstart');
+      h.doc.hidden = true;
+      h.dispatchDoc('visibilitychange');
+      h.doc.hidden = false;
+      expect(title.dispatch('keydown', { key: 'Enter', isComposing: false, keyCode: 13 })).toBe(false);
+
+      title.dispatch('compositionstart');
       title.dispatch('compositionend');
 
       // event.repeat on window shortcuts and radio arrows is ignored.
@@ -764,10 +847,12 @@ describe('quick-add-ui DOM & accessibility', () => {
       kindNote.dispatch('keydown', { key: 'ArrowRight', repeat: true });
       expect(kindNote.getAttribute('aria-checked')).toBe('true');
 
-      // Submit as 'note': kind switching is locked while busy.
+      // Submit as 'note': kind switching is locked (with aria-disabled) while busy.
       form.dispatch('submit');
       expect(h.submittedDrafts.length).toBe(1);
       expect(h.submittedDrafts[0]!.kind).toBe('note');
+      expect(kindNote.getAttribute('aria-disabled')).toBe('true');
+      expect(kindTodo.getAttribute('aria-disabled')).toBe('true');
 
       kindTodo.resetFocus();
       kindTodo.dispatch('click');
@@ -780,6 +865,7 @@ describe('quick-add-ui DOM & accessibility', () => {
       pendingSubmit.resolve({ ok: true });
       await vi.advanceTimersByTimeAsync(0);
       expect(h.byId.get('quick-status')!.textContent).toBe('Đã lưu ghi chú riêng tư vào Ludy.');
+      expect(kindNote.getAttribute('aria-disabled')).toBe('true');
 
       kindTodo.dispatch('click');
       kindNote.dispatch('keydown', { key: 'ArrowRight' });
@@ -791,6 +877,8 @@ describe('quick-add-ui DOM & accessibility', () => {
       await vi.advanceTimersByTimeAsync(2000);
       expect(h.closedCount()).toBe(0);
       expect(h.byId.get('quick-status')!.classList.contains('hidden')).toBe(true);
+      expect(kindNote.getAttribute('aria-disabled')).toBeNull();
+      expect(kindTodo.getAttribute('aria-disabled')).toBeNull();
       kindTodo.dispatch('click');
       expect(kindTodo.getAttribute('aria-checked')).toBe('true');
     } finally {
@@ -843,8 +931,10 @@ describe('quick-add-ui DOM & accessibility', () => {
     try {
       await vi.advanceTimersByTimeAsync(10);
       expect(hUnload.windowListenerCount('keydown')).toBe(1);
+      expect(hUnload.windowListenerCount('blur')).toBe(1);
       expect(hUnload.windowListenerCount('pagehide')).toBe(1);
       expect(hUnload.windowListenerCount('beforeunload')).toBe(1);
+      expect(hUnload.docListenerCount('visibilitychange')).toBe(1);
 
       hUnload.byId.get('quick-title')!.value = 'Closing mid-submit';
       hUnload.byId.get('quick-add-form')!.dispatch('submit');
@@ -853,8 +943,10 @@ describe('quick-add-ui DOM & accessibility', () => {
       hUnload.dispatchWindow('beforeunload');
       expect(hUnload.unsubscribedCount()).toBe(1);
       expect(hUnload.windowListenerCount('keydown')).toBe(0);
+      expect(hUnload.windowListenerCount('blur')).toBe(0);
       expect(hUnload.windowListenerCount('pagehide')).toBe(0);
       expect(hUnload.windowListenerCount('beforeunload')).toBe(0);
+      expect(hUnload.docListenerCount('visibilitychange')).toBe(0);
       expect(hUnload.byId.get('quick-add-form')!.listenerCount('submit')).toBe(0);
       expect(hUnload.byId.get('quick-cancel')!.listenerCount('click')).toBe(0);
 
