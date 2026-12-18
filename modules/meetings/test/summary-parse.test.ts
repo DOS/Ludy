@@ -46,6 +46,22 @@ describe('parseWhen', () => {
     expect(parseWhen('13/11/25', DAY)).toBeNull();
   });
 
+  it('answers null for several dates, slash or hyphen chains, and a meeting day that is not a real date (#10017)', () => {
+    expect(parseWhen('13/11 hoặc 20/11', DAY)).toBeNull();
+    expect(parseWhen('từ 2026-11-13 đến 2026-11-15', DAY)).toBeNull();
+    expect(parseWhen('13/11 hoặc 31/02', DAY)).toBeNull();
+    expect(parseWhen('2026/11/12', DAY)).toBeNull();
+    expect(parseWhen('2027/11/12', DAY)).toBeNull();
+    expect(parseWhen('13/11/12', DAY)).toBeNull();
+    expect(parseWhen('1/11/12', DAY)).toBeNull();
+    expect(parseWhen('2026-11-13-02', DAY)).toBeNull();
+    expect(parseWhen('01-2026-11-13', DAY)).toBeNull();
+    expect(parseWhen('ngày mai', 'invalid')).toBeNull();
+    expect(parseWhen('hôm nay', '2026-02-30')).toBeNull();
+    expect(parseWhen('2026-11-13', '')).toBeNull();
+    expect(parseWhen('13/11 và 13/11', DAY)).toBe('2026-11-13');
+  });
+
   it('stays fast on long text', () => {
     const started = performance.now();
     parseWhen('1/'.repeat(100) + '/'.repeat(100), DAY);
