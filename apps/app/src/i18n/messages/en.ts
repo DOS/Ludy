@@ -14859,6 +14859,11 @@ export const en = {
         TEMPLATE_SUGGEST_NO_TRANSCRIPT: 'There is no transcript yet.',
         TEMPLATE_SUGGEST_BUSY: 'A run is already going. Wait a moment.',
       },
+      workbench: {
+        dismiss: 'Dismiss',
+        dismissCodeAria: 'Dismiss suggested meeting type',
+        dismissVyAria: 'Dismiss type suggestion',
+      },
     },
     catchUp: {
       title: 'Catch-up for members who missed the meeting',
@@ -15241,6 +15246,13 @@ export const en = {
         TITLE_NO_TRANSCRIPT: 'There is no transcript yet.',
         TITLE_BUSY: 'A suggestion is already running. Wait a moment.',
       },
+      workbench: {
+        copy: 'Copy',
+        copied: 'Copied',
+        copyAria: 'Copy title {title}',
+        copiedStatus: 'Copied title to clipboard.',
+        copyFailed: 'Could not copy. Try again.',
+      },
     },
     // Who spoke (#4765): worked out in code from the transcript lines the reader may read, no AI.
     talkTime: {
@@ -15374,6 +15386,14 @@ export const en = {
       filter: 'Label',
       filterAll: 'All labels',
       filterChip: 'Label: {value}',
+      workbench: {
+        capacityAria: '{count} of {max} labels used',
+        duplicate: 'This meeting already has that label.',
+        quickPresets: 'Quick labels:',
+        addPresetAria: 'Add quick label {label}',
+        addedStatus: 'Added label {label}.',
+        removedStatus: 'Removed label {label}.',
+      },
     },
     // The recorder's own Vy offers up to three labels on a click (#5010); a click on one adds it, nothing changes before it.
     labelSuggest: {
@@ -15395,6 +15415,14 @@ export const en = {
         LABEL_SUGGEST_TIMEOUT: 'It took too long.',
         LABEL_SUGGEST_FAILED: 'The AI service did not answer.',
         LABEL_SUGGEST_BUSY: 'A suggestion is already running. Wait a moment.',
+      },
+      workbench: {
+        addAll: 'Add all ({count})',
+        addAllCapped: 'Add {count} (remaining slots)',
+        bulkAdded: 'Added {count} suggested labels.',
+        bulkPartial: 'Added {added} labels; {failed} could not be added.',
+        bulkFailed: 'Could not add the suggested labels. Try again.',
+        capacityNote: 'Only {remaining} label slot(s) left; extra suggestions will be skipped.',
       },
     },
     highlights: {
@@ -16075,6 +16103,21 @@ export const en = {
       suggestMentions: 'mentioned: {count}',
       suggestInvited: 'in the calendar invitation',
       prefillFailed: 'A link to the booking could not be saved. Link it on the meeting page.',
+      workbench: {
+        searching: 'Searching contacts...',
+        noContactsFound: 'No matching contacts found.',
+        alreadyLinked: 'Linked',
+        dismissSuggestions: 'Hide suggestions',
+        suggestionsDismissed: 'Suggestions hidden for this meeting.',
+        copyContext: 'Copy linked context',
+        copiedContext: 'Copied',
+        copiedStatus: 'Copied linked context to clipboard.',
+        copyFailed: 'Could not copy. Try again.',
+        partyLinked: 'Linked contact {name}.',
+        dealLinked: 'Linked deal.',
+        projectLinked: 'Linked project.',
+        removedStatus: 'Removed link.',
+      },
     },
   },
   contactImport: {

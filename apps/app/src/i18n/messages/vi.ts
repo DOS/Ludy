@@ -14880,6 +14880,11 @@ export const vi = {
         TEMPLATE_SUGGEST_NO_TRANSCRIPT: 'Chưa có bản ghi lời nói.',
         TEMPLATE_SUGGEST_BUSY: 'Đang có một lần chạy. Hãy đợi một lát.',
       },
+      workbench: {
+        dismiss: 'Ẩn gợi ý',
+        dismissCodeAria: 'Ẩn gợi ý loại cuộc họp',
+        dismissVyAria: 'Ẩn kết quả gợi ý loại cuộc họp',
+      },
     },
     catchUp: {
       title: 'Cập nhật nhanh cho người vắng mặt',
@@ -15262,6 +15267,13 @@ export const vi = {
         TITLE_NO_TRANSCRIPT: 'Chưa có bản ghi lời nói.',
         TITLE_BUSY: 'Đang có một lần gợi ý chạy. Hãy đợi một lát.',
       },
+      workbench: {
+        copy: 'Sao chép',
+        copied: 'Đã sao chép',
+        copyAria: 'Sao chép tên {title}',
+        copiedStatus: 'Đã sao chép tên vào bộ nhớ tạm.',
+        copyFailed: 'Không sao chép được. Hãy thử lại.',
+      },
     },
     // Ai đã nói (#4765): tính bằng code từ chính các dòng bản ghi lời mà người xem được đọc, không gọi AI.
     talkTime: {
@@ -15395,6 +15407,14 @@ export const vi = {
       filter: 'Nhãn',
       filterAll: 'Mọi nhãn',
       filterChip: 'Nhãn: {value}',
+      workbench: {
+        capacityAria: 'Đã dùng {count}/{max} nhãn',
+        duplicate: 'Cuộc họp này đã có nhãn đó.',
+        quickPresets: 'Nhãn nhanh:',
+        addPresetAria: 'Gắn nhanh nhãn {label}',
+        addedStatus: 'Đã gắn nhãn {label}.',
+        removedStatus: 'Đã bỏ nhãn {label}.',
+      },
     },
     // Vy của chính người ghi gợi ý tối đa ba nhãn khi bấm (#5010); bấm vào một nhãn thì nhãn đó được gắn, chưa bấm thì chưa có gì đổi.
     labelSuggest: {
@@ -15416,6 +15436,14 @@ export const vi = {
         LABEL_SUGGEST_TIMEOUT: 'Mất quá nhiều thời gian.',
         LABEL_SUGGEST_FAILED: 'Dịch vụ AI không trả lời.',
         LABEL_SUGGEST_BUSY: 'Đang có một lần gợi ý chạy. Hãy đợi một lát.',
+      },
+      workbench: {
+        addAll: 'Gắn tất cả ({count})',
+        addAllCapped: 'Gắn {count} nhãn (còn trống)',
+        bulkAdded: 'Đã gắn {count} nhãn gợi ý.',
+        bulkPartial: 'Đã gắn {added} nhãn; {failed} nhãn chưa gắn được.',
+        bulkFailed: 'Chưa gắn được các nhãn gợi ý. Hãy thử lại.',
+        capacityNote: 'Chỉ còn {remaining} chỗ nhãn; các gợi ý dư sẽ được bỏ qua.',
       },
     },
     highlights: {
@@ -16096,6 +16124,21 @@ export const vi = {
       suggestMentions: 'được nhắc: {count}',
       suggestInvited: 'có trong lời mời lịch',
       prefillFailed: 'Không lưu được liên kết với lịch hẹn. Hãy liên kết trên trang cuộc họp.',
+      workbench: {
+        searching: 'Đang tìm liên hệ...',
+        noContactsFound: 'Không tìm thấy liên hệ phù hợp.',
+        alreadyLinked: 'Đã liên kết',
+        dismissSuggestions: 'Ẩn gợi ý',
+        suggestionsDismissed: 'Đã ẩn gợi ý cho cuộc họp này.',
+        copyContext: 'Sao chép liên kết',
+        copiedContext: 'Đã sao chép',
+        copiedStatus: 'Đã sao chép danh sách liên kết vào bộ nhớ tạm.',
+        copyFailed: 'Không sao chép được. Hãy thử lại.',
+        partyLinked: 'Đã liên kết liên hệ {name}.',
+        dealLinked: 'Đã liên kết cơ hội.',
+        projectLinked: 'Đã liên kết dự án.',
+        removedStatus: 'Đã gỡ liên kết.',
+      },
     },
   },
   contactImport: {
