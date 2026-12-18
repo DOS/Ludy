@@ -94,7 +94,9 @@ import {
   type MeetingsTab,
 } from '../lib/meetings-list.ts';
 import '../styles/meetings-ux.css';
+import { isImeComposing } from '../lib/ime.ts';
 import { toast } from '../lib/toast.ts';
+import { startSafeViewTransition } from '../lib/view-transition.ts';
 
 const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'destructive'> = {
   ready: 'success',
@@ -102,6 +104,36 @@ const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'des
   processing: 'secondary',
   error: 'destructive',
 };
+
+const EDITABLE_SHORTCUT_GUARD_SELECTOR =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"], [role="spinbutton"]';
+const OVERLAY_SHORTCUT_GUARD_SELECTOR =
+  'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"], [data-slot="sheet-content"], [data-slot="dropdown-menu-content"], [data-slot="select-content"]';
+
+function isHiddenOrClosedOverlay(node: Element): boolean {
+  return (
+    node.hasAttribute('hidden') ||
+    node.getAttribute('aria-hidden') === 'true' ||
+    node.getAttribute('data-state') === 'closed' ||
+    node.hasAttribute('data-closed') ||
+    node.closest('[hidden], [inert]') !== null
+  );
+}
+
+function hasVisibleOpenOverlay(): boolean {
+  const root = typeof document.querySelectorAll === 'function' ? document : document.body;
+  if (!root || typeof root.querySelectorAll !== 'function') return false;
+  for (const node of root.querySelectorAll(OVERLAY_SHORTCUT_GUARD_SELECTOR)) {
+    if (!isHiddenOrClosedOverlay(node)) return true;
+  }
+  return false;
+}
+
+function isEditableOrInOverlay(el: Element | null): boolean {
+  if (!el) return false;
+  if ('isContentEditable' in el && (el as HTMLElement).isContentEditable === true) return true;
+  return el.closest(`${EDITABLE_SHORTCUT_GUARD_SELECTOR}, ${OVERLAY_SHORTCUT_GUARD_SELECTOR}`) !== null;
+}
 
 type UtilityTool = 'digest' | 'customerVoice' | 'ask' | 'search' | 'load' | 'trackers';
 
@@ -880,13 +912,20 @@ export function MeetingsPage() {
   const handleTabChange = (value: string) => {
     if (!isMeetingsTab(value)) return;
     askDeepLinkActiveRef.current = false;
-    setAskDeepLinkActive(false);
-    setActiveTab(value);
     if (value !== 'recorded') clearAskToolUrl();
     syncMeetingsTabUrl(value);
+    if (value === activeTab) {
+      setAskDeepLinkActive(false);
+      return;
+    }
+    startSafeViewTransition(() => {
+      setAskDeepLinkActive(false);
+      setActiveTab(value);
+    });
   };
   const [modalOpen, setModalOpen] = useState(false);
   const tableContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Deduplicated with MeetingAsk's own query so ?tool=ask focus waits until the ask textarea mounts.
   const askStatusResolved =
@@ -1004,21 +1043,33 @@ export function MeetingsPage() {
   const activeFilterCount = countActiveMeetingFilters(filter);
   const filterOrSearchActive = hasActiveMeetingFilter(filter);
 
-  // Scoped J/K focus navigation inside the Recorded DataTable without hijacking global or input/dialog keys (WCAG 2.1.4).
+  // Scoped Recorded-tab keyboard ergonomics: `/` focuses and selects #meeting-search, while `j`/`k` steps rows inside the DataTable without hijacking editable or overlay keys (WCAG 2.1.4).
   useEffect(() => {
     if (activeTab !== 'recorded' || modalOpen || settingsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.repeat || e.defaultPrevented || isImeComposing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      const active = document.activeElement instanceof Element ? document.activeElement : null;
+      const targetEl = e.target instanceof Element ? e.target : null;
+
+      if (e.key === '/') {
+        if (isEditableOrInOverlay(active) || isEditableOrInOverlay(targetEl)) return;
+        if (hasVisibleOpenOverlay()) return;
+        const input = searchInputRef.current;
+        if (!input || input.disabled || input.hasAttribute('hidden') || input.closest('[hidden], [inert]') !== null) return;
+        if ('isConnected' in input && !input.isConnected) return;
+        e.preventDefault();
+        input.focus();
+        input.select?.();
+        return;
+      }
+
+      if (e.shiftKey) return;
       const key = e.key.toLowerCase();
       if (key !== 'j' && key !== 'k') return;
       const container = tableContainerRef.current;
-      const active = document.activeElement;
       if (!container || !container.contains(active)) return;
-      const targetEl = e.target instanceof Element ? e.target : null;
-      const guardSelector =
-        'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="alertdialog"], [data-slot="popover-content"], [data-slot="sheet-content"]';
-      if ((active instanceof Element && active.closest(guardSelector)) || targetEl?.closest(guardSelector)) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="popover-content"], [data-slot="sheet-content"]')) return;
+      if (isEditableOrInOverlay(active) || isEditableOrInOverlay(targetEl)) return;
+      if (hasVisibleOpenOverlay()) return;
       const links = Array.from(container.querySelectorAll<HTMLElement>('[data-meeting-row-link]'));
       if (links.length === 0) return;
       const idx = active instanceof HTMLElement ? links.indexOf(active) : -1;
@@ -1210,7 +1261,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'digest' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'digest'}
                 aria-controls="meetings-tool-panel-digest"
                 data-testid="meetings-tool-digest"
@@ -1222,7 +1273,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'customerVoice' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'customerVoice'}
                 aria-controls="meetings-tool-panel-customer-voice"
                 data-testid="meetings-tool-customer-voice"
@@ -1234,7 +1285,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'ask' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'ask'}
                 aria-controls="meetings-tool-panel-ask"
                 data-testid="meetings-tool-ask"
@@ -1246,7 +1297,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'search' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'search'}
                 aria-controls="meetings-tool-panel-search"
                 data-testid="meetings-tool-search"
@@ -1258,7 +1309,7 @@ export function MeetingsPage() {
                 type="button"
                 variant={activeTool === 'trackers' ? 'secondary' : 'outline'}
                 size="sm"
-                className="max-md:min-h-11"
+                className="meetings-tool-trigger max-md:min-h-11"
                 aria-expanded={activeTool === 'trackers'}
                 aria-controls="meetings-tool-panel-trackers"
                 data-testid="meetings-tool-trackers"
@@ -1271,7 +1322,7 @@ export function MeetingsPage() {
                   type="button"
                   variant={activeTool === 'load' ? 'secondary' : 'outline'}
                   size="sm"
-                  className="max-md:min-h-11"
+                  className="meetings-tool-trigger max-md:min-h-11"
                   aria-expanded={activeTool === 'load'}
                   aria-controls="meetings-tool-panel-load"
                   data-testid="meetings-tool-load"
@@ -1314,11 +1365,23 @@ export function MeetingsPage() {
                     {t('searchLabel')}
                   </Label>
                   <Input
+                    ref={searchInputRef}
                     id="meeting-search"
                     type="search"
                     placeholder={t('searchPlaceholder')}
                     value={filter.search}
                     onChange={(e) => setFilter((cur) => ({ ...cur, search: e.target.value }))}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Escape' || e.defaultPrevented || isImeComposing(e) || e.metaKey || e.ctrlKey || e.altKey) {
+                        return;
+                      }
+                      e.preventDefault();
+                      if (filter.search !== '') {
+                        setFilter((cur) => (cur.search === '' ? cur : { ...cur, search: '' }));
+                      } else {
+                        e.currentTarget.blur();
+                      }
+                    }}
                     onBlur={flushSearchUrlSync}
                     className="max-md:min-h-11"
                   />
@@ -1561,7 +1624,7 @@ export function MeetingsPage() {
                         type="button"
                         onClick={chip.clear}
                         aria-label={t('filters.removeChip', { label: chip.label })}
-                        className="inline-flex min-h-6 max-md:min-h-11 items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className="meetings-filter-chip inline-flex min-h-6 max-md:min-h-11 items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                         data-testid={`meetings-chip-${chip.key}`}
                       >
                         <span>{chip.label}</span>
@@ -1648,7 +1711,9 @@ export function MeetingsPage() {
           </div>
 
           {meetingsQuery.isPending && !meetingsQuery.error ? (
-            <ListSkeleton />
+            <div className="meetings-shimmer" data-testid="meetings-list-skeleton">
+              <ListSkeleton />
+            </div>
           ) : meetingsQuery.error ? (
             <LoadError error={meetingsQuery.error} refetch={meetingsQuery.refetch} isFetching={meetingsQuery.isFetching} />
           ) : allMeetings.length === 0 ? (
