@@ -180,16 +180,16 @@ const PUBLIC: Record<string, string> = {
     'public Projects shareable intake form submission (#8342, Wave 17F Slice 1): POST JSON body with 43-char 256-bit capability token (never in URL), zero CAPTCHA (#203), checks org_app_on + entitlement with opaque 404, strict per-IP and per-form rate limits and body size cap, and writes tainted = true rows into ludy_projects.project_triage_item without touching ludy_kernel.task directly',
   '/api/projects/portal/deliverable/download':
     'public Projects client portal curated deliverable download (#8342, Wave 17F Slice 2, ADR-0062): POST JSON body with 43-char 256-bit capability token and attachmentId (never token in GET URL), enforces org_app_on + entitlement opaque 404, optional OTP session cookie/header when allowed_emails is set, strict per-attachment portal opt-in allowlist on allowlisted portal_task items, bounded concurrency, and isolated BlobStore streaming with attachment disposition and no-store/no-referrer/nosniff headers',
+  '/api/finance/document-request/view':
+    'public Finance document-request upload link view (#9725, Wave 4B Step 2-1): POST JSON body with 43-char 256-bit capability token (never in URL), stored only as SHA-256 link_token_hash, enforces publicPageAllowed (org_app_on + active non-viewer creator + billing entitlement) -> uniform opaque 404, per-IP and per-token-hash rate limits, 2 KiB body cap, no-store/no-referrer/nosniff/noindex headers, and minimal safe projection without internal IDs or recipient PII',
+  '/api/finance/document-request/upload':
+    'public Finance document-request upload link file submission (#9725, Wave 4B Step 2-1): POST multipart/form-data with 43-char 256-bit capability token (never in URL), enforces publicPageAllowed -> uniform opaque 404, per-IP + per-token-hash rate limits and ConcurrencySemaphore before bodyLimit, 10 MiB cap, magic-byte sniffType allowlist, safeFilename, and writes exclusively via ludy_finance.document_request_public_record_upload (narrow SECURITY DEFINER granted only to ludy_app, matching ludy_sign.public_record_attachment, because ludy_kernel.enter_system_context requires ludy_worker)',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/finance/document-request/view':
-    'pending PR #9739 (#9725, Wave 4B Step 2-1): public Finance document-request upload link view (POST JSON body with 43-char 256-bit capability token, publicPageAllowed -> uniform opaque 404)',
-  '/api/finance/document-request/upload':
-    'pending PR #9739 (#9725, Wave 4B Step 2-1): public Finance document-request upload link file upload (POST multipart/form-data with 43-char 256-bit capability token, publicPageAllowed -> uniform opaque 404)',
   '/api/quote/accept':
     'pending Step 1 (#9750): public CRM quote self-accept with optional line selection (POST JSON body with 43-char 256-bit fragment token, per-IP and per-token rate limits, publicPageAllowed -> opaque 404, atomic server-side NUMERIC recalculation and worker Runtime.execute order finalization)',
 };

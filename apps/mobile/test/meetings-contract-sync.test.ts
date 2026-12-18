@@ -43,6 +43,7 @@ import {
   buildFollowupNoteInput,
   buildFollowupSendPayload,
   buildFollowupWordingInput,
+  buildLoadWeekInput,
   buildMeetingBriefLines,
   buildMeetingBriefTargetInput,
   buildMinutesShareUrl,
@@ -53,7 +54,11 @@ import {
   buildRedactionPayload,
   buildSaveSummaryPayload,
   buildSeriesSetPayload,
+  buildTrackerAddInput,
+  buildTrackerAlertSetInput,
   buildTrackerHitsInput,
+  buildTrackerRemoveInput,
+  buildTrackerWeekInput,
   buildTranscriptCorrectPayload,
   buildTranscriptReplaceWordPayload,
   buildTranscriptSearchInput,
@@ -93,6 +98,12 @@ import {
   groupedMoneyAmount,
   hasDisallowedTranscriptWordChars,
   ITEMS_PER_MEETING_MAX,
+  LOAD_ITEMS_PILING,
+  LOAD_SERIES_MAX,
+  LOAD_SERIES_MIN_MEETINGS,
+  LOAD_SERIES_WEEKS,
+  LOAD_SIGNALS,
+  LOAD_WEEKS_BACK_MAX,
   meetingBriefPageFactsKey,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
@@ -140,7 +151,12 @@ import {
   sanitizeMeetingBriefAnswer,
   sanitizeMeetingBriefFacts,
   sanitizeMeetingBriefStatus,
+  sanitizeMeetingLoadWeek,
+  sanitizeMeetingTrackerAlertState,
+  sanitizeMeetingTrackerDone,
   sanitizeMeetingTrackerHits,
+  sanitizeMeetingTrackerTerms,
+  sanitizeMeetingTrackerWeek,
   sanitizeNextMeetingConfirmed,
   sanitizeNextMeetingStatus,
   SECTION_TEXT_MAX,
@@ -149,7 +165,12 @@ import {
   SERIES_PICKER_LIST_LIMIT,
   SUMMARY_TEMPLATE_SECTIONS,
   TRACKER_SECONDS_MAX,
+  TRACKER_TERM_DIGITS_MAX,
+  TRACKER_TERM_MAX_LENGTH,
   TRACKER_TERMS_MAX,
+  TRACKER_WEEK_LISTED_MAX,
+  TRACKER_WEEK_MEETINGS_MAX,
+  TRACKER_WEEKS_BACK_MAX,
   TRANSCRIPT_LOOKALIKES_MAX,
   TRANSCRIPT_REPLACE_MAX,
   TRANSCRIPT_SPEAKER_MAX,
@@ -249,6 +270,8 @@ interface ContractExports {
   FOLLOWUP_STYLES: readonly string[];
   FOLLOWUP_SUBJECT_MAX: number;
   followupAddress: (value: string) => string | null;
+  GLOSSARY_TERM_DIGITS_MAX: number;
+  GLOSSARY_TERM_MAX: number;
   groupedAmount: (amount: string) => string;
   hasDisallowedTranscriptWordChars: (word: string) => boolean;
   HIGHLIGHT_SECOND_MAX: number;
@@ -259,6 +282,12 @@ interface ContractExports {
   ITEMS_PER_MEETING_MAX: number;
   KNOWN_CONSENT_NOTICE_VERSIONS: readonly string[];
   LIVE_CONSENT_METHODS: readonly string[];
+  LOAD_ITEMS_PILING: number;
+  LOAD_SERIES_MAX: number;
+  LOAD_SERIES_MIN_MEETINGS: number;
+  LOAD_SERIES_WEEKS: number;
+  LOAD_SIGNALS: readonly string[];
+  LOAD_WEEKS_BACK_MAX: number;
   MAX_MEETING_AUDIO_BYTES: number;
   MEETING_AUDIO_TYPES: readonly string[];
   MEETING_SEARCH_HITS_MAX: number;
@@ -301,6 +330,9 @@ interface ContractExports {
   SUMMARY_TEMPLATE_SECTIONS: Record<string, ReadonlyArray<{ key: string; title: string; hint: string }>>;
   TRACKER_SECONDS_MAX: number;
   TRACKER_TERMS_MAX: number;
+  TRACKER_WEEK_LISTED_MAX: number;
+  TRACKER_WEEK_MEETINGS_MAX: number;
+  TRACKER_WEEKS_BACK_MAX: number;
   TRANSCRIPT_LOOKALIKES_MAX: number;
   TRANSCRIPT_REPLACE_MAX: number;
   TRANSCRIPT_SPEAKER_MAX: number;
@@ -349,6 +381,8 @@ interface ContractExports {
   zHighlightAdd: ContractSchema;
   zHighlightRemove: ContractSchema;
   zHighlights: ContractSchema;
+  zLoadWeek: ContractSchema;
+  zLoadWeekInput: ContractSchema;
   zMeetingCreate: ContractSchema;
   zMeetingCreateCall: ContractSchema;
   zMeetingListInput: ContractSchema;
@@ -380,8 +414,18 @@ interface ContractExports {
   zSummaryCopy: ContractSchema;
   zSummaryRef: ContractSchema;
   zSummaryStatus: ContractSchema;
+  zTrackerAdd: ContractSchema;
+  zTrackerAlertGet: ContractSchema;
+  zTrackerAlertSet: ContractSchema;
+  zTrackerAlertState: ContractSchema;
+  zTrackerDone: ContractSchema;
   zTrackerHits: ContractSchema;
+  zTrackerList: ContractSchema;
   zTrackerMeetingInput: ContractSchema;
+  zTrackerRemove: ContractSchema;
+  zTrackerTerms: ContractSchema;
+  zTrackerWeek: ContractSchema;
+  zTrackerWeekInput: ContractSchema;
   zTranscriptCorrect: ContractSchema;
   zTranscriptCorrected: ContractSchema;
   zTranscriptRedact: ContractSchema;
@@ -2314,5 +2358,153 @@ describe('mobile meetings.create request body matches contract schema', () => {
     expect(trackerStart).toBeGreaterThan(-1);
     const trackerBlock = contractSource.slice(trackerStart, trackerStart + 500);
     expect(trackerBlock).toContain('hits: oc.input(zTrackerMeetingInput).output(zTrackerHits)');
+  });
+
+  it('keeps Slice 3v Weekly Keyword Trackers, Personal Alerts, and Weekly Meeting Load schemas & constants aligned with kernel contract (#9764)', async () => {
+    const contract = await loadContract();
+
+    // Constants parity
+    expect(TRACKER_TERMS_MAX).toBe(contract.TRACKER_TERMS_MAX);
+    expect(TRACKER_TERM_MAX_LENGTH).toBe(contract.GLOSSARY_TERM_MAX);
+    expect(TRACKER_TERM_DIGITS_MAX).toBe(contract.GLOSSARY_TERM_DIGITS_MAX);
+    expect(TRACKER_WEEK_MEETINGS_MAX).toBe(contract.TRACKER_WEEK_MEETINGS_MAX);
+    expect(TRACKER_WEEK_LISTED_MAX).toBe(contract.TRACKER_WEEK_LISTED_MAX);
+    expect(TRACKER_WEEKS_BACK_MAX).toBe(contract.TRACKER_WEEKS_BACK_MAX);
+
+    expect(LOAD_WEEKS_BACK_MAX).toBe(contract.LOAD_WEEKS_BACK_MAX);
+    expect(LOAD_SERIES_WEEKS).toBe(contract.LOAD_SERIES_WEEKS);
+    expect(LOAD_SERIES_MIN_MEETINGS).toBe(contract.LOAD_SERIES_MIN_MEETINGS);
+    expect(LOAD_SERIES_MAX).toBe(contract.LOAD_SERIES_MAX);
+    expect(LOAD_ITEMS_PILING).toBe(contract.LOAD_ITEMS_PILING);
+    expect([...LOAD_SIGNALS]).toEqual([...contract.LOAD_SIGNALS]);
+
+    const MEETING_ID = '00000000-0000-4000-8000-000000000971';
+    const TERM_ID = '00000000-0000-4000-8000-000000000972';
+    const USER_ID = '00000000-0000-4000-8000-000000000973';
+    const SERIES_ID = '00000000-0000-4000-8000-000000000974';
+
+    // 1. meetings.tracker.list
+    expect(contract.zTrackerList.safeParse({}).success).toBe(true);
+    expect(
+      contract.zTrackerTerms.safeParse(
+        sanitizeMeetingTrackerTerms({
+          terms: [{ id: TERM_ID, term: 'giá cạnh tranh' }],
+        }),
+      ).success,
+    ).toBe(true);
+
+    // 2. meetings.tracker.add
+    const addBuilt = buildTrackerAddInput('  hợp đồng  ');
+    expect(addBuilt.ok).toBe(true);
+    if (addBuilt.ok) {
+      expect(contract.zTrackerAdd.safeParse(addBuilt.payload).success).toBe(true);
+    }
+    const doneParsed = sanitizeMeetingTrackerDone({ termId: TERM_ID });
+    expect(doneParsed).not.toBeNull();
+    expect(contract.zTrackerDone.safeParse(doneParsed).success).toBe(true);
+
+    // 3. meetings.tracker.remove
+    const removeBuilt = buildTrackerRemoveInput(TERM_ID);
+    expect(removeBuilt.ok).toBe(true);
+    if (removeBuilt.ok) {
+      expect(contract.zTrackerRemove.safeParse(removeBuilt.payload).success).toBe(true);
+    }
+
+    // 4. meetings.tracker.week
+    expect(contract.zTrackerWeekInput.safeParse(buildTrackerWeekInput(0)).success).toBe(true);
+    expect(contract.zTrackerWeekInput.safeParse(buildTrackerWeekInput(12)).success).toBe(true);
+    expect(contract.zTrackerWeekInput.safeParse(buildTrackerWeekInput(99)).success).toBe(true);
+    expect(
+      contract.zTrackerWeek.safeParse(
+        sanitizeMeetingTrackerWeek({
+          weekStart: '2026-12-14',
+          weekEnd: '2026-12-20',
+          tracked: 2,
+          meetings: 4,
+          cut: false,
+          terms: [
+            {
+              id: TERM_ID,
+              term: 'chiết khấu',
+              count: 5,
+              meetings: [{ meetingId: MEETING_ID, title: 'Họp báo giá Q4', count: 5 }],
+              moreMeetings: 0,
+            },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
+
+    // 5. meetings.tracker.alertGet & alertSet
+    expect(contract.zTrackerAlertGet.safeParse({}).success).toBe(true);
+    expect(
+      contract.zTrackerAlertSet.safeParse(
+        buildTrackerAlertSetInput({ on: true, language: 'vi' }),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zTrackerAlertSet.safeParse(
+        buildTrackerAlertSetInput({ on: false, language: 'en' }),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zTrackerAlertState.safeParse(sanitizeMeetingTrackerAlertState({ on: true }))
+        .success,
+    ).toBe(true);
+
+    // 6. meetings.load.week
+    expect(contract.zLoadWeekInput.safeParse(buildLoadWeekInput(0)).success).toBe(true);
+    expect(contract.zLoadWeekInput.safeParse(buildLoadWeekInput(12)).success).toBe(true);
+    expect(contract.zLoadWeekInput.safeParse(buildLoadWeekInput(99)).success).toBe(true);
+    expect(
+      contract.zLoadWeek.safeParse(
+        sanitizeMeetingLoadWeek(
+          {
+            weeksBack: 1,
+            weekStart: '2026-12-07',
+            weekEnd: '2026-12-13',
+            meetings: 6,
+            personMinutes: 270,
+            members: [{ userId: USER_ID, meetings: 4, minutes: 180 }],
+            series: [
+              {
+                seriesId: SERIES_ID,
+                latestMeetingId: MEETING_ID,
+                title: 'Giao ban đầu tuần',
+                meetings: 4,
+                averageMinutes: 45,
+                soloMeetings: 2,
+                withMinutes: 1,
+                openItems: [4, 3],
+                signals: ['few_people', 'no_minutes', 'items_piling'],
+              },
+            ],
+            seriesCut: false,
+            readCut: true,
+          },
+          1,
+        ),
+      ).success,
+    ).toBe(true);
+
+    // Lock contract source to confirm all 7 newly wired Slice 3v RPC bindings
+    const contractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
+      'utf8',
+    );
+    const loadStart = contractSource.indexOf('load: {');
+    expect(loadStart).toBeGreaterThan(-1);
+    const loadBlock = contractSource.slice(loadStart, loadStart + 250);
+    expect(loadBlock).toContain('week: oc.input(zLoadWeekInput).output(zLoadWeek)');
+
+    const trackerStart = contractSource.indexOf('tracker: {');
+    expect(trackerStart).toBeGreaterThan(-1);
+    const trackerBlock = contractSource.slice(trackerStart, trackerStart + 700);
+    expect(trackerBlock).toContain('list: oc.input(zTrackerList).output(zTrackerTerms)');
+    expect(trackerBlock).toContain('add: oc.input(zTrackerAdd).output(zTrackerDone)');
+    expect(trackerBlock).toContain('remove: oc.input(zTrackerRemove).output(zTrackerDone)');
+    expect(trackerBlock).toContain('week: oc.input(zTrackerWeekInput).output(zTrackerWeek)');
+    expect(trackerBlock).toContain('alertGet: oc.input(zTrackerAlertGet).output(zTrackerAlertState)');
+    expect(trackerBlock).toContain('alertSet: oc.input(zTrackerAlertSet).output(zTrackerAlertState)');
   });
 });

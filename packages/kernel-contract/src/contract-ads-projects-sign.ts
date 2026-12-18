@@ -326,6 +326,8 @@ import {
   zProjectWeeklyStatusSendMailInput,
   zProjectWeeklyStatusSendMailResult,
   zProjectWeeklyStatusShareNoteInput,
+  zProjectCashGapBriefInput,
+  zProjectCashGapBriefResult,
 } from './projects.ts';
 import {
   PROJECT_CUSTOM_FIELD_OPTIONS_ISSUE,
@@ -870,6 +872,7 @@ export const projectsContract = {
   portfolioOverview: oc.input(zProjectPortfolioOverviewInput).output(zProjectPortfolioOverviewResult),
   portfolioExecutiveBrief: oc.input(zProjectPortfolioExecutiveBriefInput).output(zProjectPortfolioExecutiveBriefResult),
   okrRiskBrief: oc.input(zProjectOkrRiskBriefInput).output(zProjectOkrRiskBriefResult),
+  cashGapBrief: oc.input(zProjectCashGapBriefInput).output(zProjectCashGapBriefResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
   scheduleAssist: oc.input(zProjectScheduleAssistInput).output(zProjectScheduleAssistResult),

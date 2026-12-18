@@ -1641,6 +1641,9 @@ export type MeetingFailureReasonKey =
   | 'next-meeting-slot-busy'
   | 'brief-off'
   | 'brief-busy'
+  | 'tracker-term-taken'
+  | 'tracker-max'
+  | 'tracker-term-not-found'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1784,6 +1787,9 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.next.error.slotBusy'
   | 'meetings.detail.brief.error.off'
   | 'meetings.detail.brief.error.busy'
+  | 'meetings.insights.trackers.error.taken'
+  | 'meetings.insights.trackers.error.max'
+  | 'meetings.insights.trackers.error.notFound'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -2050,6 +2056,12 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.brief.error.off';
     case 'brief-busy':
       return 'meetings.detail.brief.error.busy';
+    case 'tracker-term-taken':
+      return 'meetings.insights.trackers.error.taken';
+    case 'tracker-max':
+      return 'meetings.insights.trackers.error.max';
+    case 'tracker-term-not-found':
+      return 'meetings.insights.trackers.error.notFound';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -2080,7 +2092,7 @@ export interface MeetingsListAccessState {
   showPrepCard: boolean;
 }
 
-export type MeetingsListSubTab = 'meetings' | 'actions' | 'decisions' | 'digest';
+export type MeetingsListSubTab = 'meetings' | 'actions' | 'decisions' | 'digest' | 'insights';
 
 /**
  * Computes visibility and access gates for MeetingsListScreen so revoked or disabled
@@ -2155,6 +2167,8 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'context-history',
   'series-open-items',
   'brief-facts',
+  'tracker-week',
+  'load-week',
 ]);
 
 const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
@@ -11210,4 +11224,705 @@ export function sanitizeMeetingTrackerHits(
 export function formatTrackerHitTimestamp(seconds: number): string {
   const safe = Number.isFinite(seconds) && seconds >= 0 ? Math.floor(seconds) : 0;
   return formatTranscriptClock(safe) ?? '00:00';
+}
+
+// --- Slice 3v: Insights & Search Triage Hub (#9764) ---
+
+export const TRACKER_TERM_MAX_LENGTH = 40;
+export const TRACKER_TERM_DIGITS_MAX = 4;
+export const TRACKER_WEEK_MEETINGS_MAX = 60;
+export const TRACKER_WEEK_LISTED_MAX = 10;
+export const TRACKER_WEEKS_BACK_MAX = 12;
+
+export const LOAD_WEEKS_BACK_MAX = 12;
+export const LOAD_SERIES_WEEKS = 8;
+export const LOAD_SERIES_MIN_MEETINGS = 3;
+export const LOAD_SERIES_MAX = 20;
+export const LOAD_ITEMS_PILING = 3;
+export const LOAD_SIGNALS = ['few_people', 'no_minutes', 'items_piling'] as const;
+export type MeetingLoadSignal = (typeof LOAD_SIGNALS)[number];
+
+const LOAD_SIGNALS_SET: ReadonlySet<string> = new Set(LOAD_SIGNALS);
+
+export type MeetingTrackerTermItem = Awaited<
+  ReturnType<LudyClient['meetings']['tracker']['list']>
+>['terms'][number];
+export type MeetingTrackerTermsResult = Awaited<ReturnType<LudyClient['meetings']['tracker']['list']>>;
+export type MeetingTrackerDone = Awaited<ReturnType<LudyClient['meetings']['tracker']['add']>>;
+export type MeetingTrackerWeekMeeting = Awaited<
+  ReturnType<LudyClient['meetings']['tracker']['week']>
+>['terms'][number]['meetings'][number];
+export type MeetingTrackerWeekTerm = Awaited<
+  ReturnType<LudyClient['meetings']['tracker']['week']>
+>['terms'][number];
+export type MeetingTrackerWeek = Awaited<ReturnType<LudyClient['meetings']['tracker']['week']>>;
+export type MeetingTrackerAlertState = Awaited<
+  ReturnType<LudyClient['meetings']['tracker']['alertGet']>
+>;
+export type MeetingLoadMember = Awaited<
+  ReturnType<LudyClient['meetings']['load']['week']>
+>['members'][number];
+export type MeetingLoadSeries = Awaited<
+  ReturnType<LudyClient['meetings']['load']['week']>
+>['series'][number];
+export type MeetingLoadWeek = Awaited<ReturnType<LudyClient['meetings']['load']['week']>>;
+
+export type MeetingLoadSortBy = 'minutes' | 'meetings';
+
+export type TrackerTermValidationError =
+  | 'empty'
+  | 'too-long'
+  | 'no-letter'
+  | 'contact-or-url'
+  | 'too-many-digits'
+  | 'duplicate'
+  | 'limit-reached';
+
+/** Shows the Insights sub-tab view only when selected and tenant access is not blocked. */
+export function canShowInsightsSubTabView(input: {
+  subTab: MeetingsListSubTab;
+  isBlocked: boolean;
+}): boolean {
+  return input.subTab === 'insights' && !input.isBlocked;
+}
+
+/** Weekly Keyword Trackers, tracked terms list, and personal alert switch require non-viewer role. */
+export function canViewMeetingsInsights(input: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return input.role !== 'viewer' && !input.accessRevoked;
+}
+
+/** Adding or removing org tracked keywords is restricted strictly to owner/admin. */
+export function canManageMeetingTrackers(input: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return (input.role === 'owner' || input.role === 'admin') && !input.accessRevoked;
+}
+
+/** Weekly Meeting Load (`meetings.load.week`) is restricted strictly to owner/admin. */
+export function canViewMeetingLoad(input: {
+  role: OrgRole;
+  accessRevoked?: boolean;
+}): boolean {
+  return (input.role === 'owner' || input.role === 'admin') && !input.accessRevoked;
+}
+
+/** Cleans a tracker keyword identically to server `cleanTemplateText` + NFC normalization. */
+export function cleanTrackerTermText(raw: string | null | undefined): string {
+  return cleanMeetingTitleText(raw).normalize('NFC');
+}
+
+/**
+ * Validates a candidate keyword tracker term matching server rules:
+ * non-empty, <= 40 code points, >= 1 letter, no email/URL after NFKC folding, <= 4 digits,
+ * case-insensitive duplicate check, and org cap of 20 terms.
+ */
+export function validateTrackerTermInput(
+  raw: string,
+  existingTerms?: readonly Pick<MeetingTrackerTermItem, 'term'>[],
+): { ok: true; term: string } | { ok: false; reason: TrackerTermValidationError } {
+  const term = cleanTrackerTermText(raw);
+  if (term === '') return { ok: false, reason: 'empty' };
+  if (Array.from(term).length > TRACKER_TERM_MAX_LENGTH) return { ok: false, reason: 'too-long' };
+  if (!/\p{L}/u.test(term)) return { ok: false, reason: 'no-letter' };
+  const folded = term.normalize('NFKC');
+  if (folded.includes('@') || /:\/\/|www\./i.test(folded)) {
+    return { ok: false, reason: 'contact-or-url' };
+  }
+  if ((term.match(/\p{Nd}/gu) ?? []).length > TRACKER_TERM_DIGITS_MAX) {
+    return { ok: false, reason: 'too-many-digits' };
+  }
+  if (existingTerms) {
+    const lower = term.toLowerCase();
+    if (existingTerms.some((existing) => cleanTrackerTermText(existing.term).toLowerCase() === lower)) {
+      return { ok: false, reason: 'duplicate' };
+    }
+    if (existingTerms.length >= TRACKER_TERMS_MAX) {
+      return { ok: false, reason: 'limit-reached' };
+    }
+  }
+  return { ok: true, term };
+}
+
+export function clampTrackerWeeksBack(weeksBack: number): number {
+  if (!Number.isFinite(weeksBack)) return 0;
+  return Math.min(Math.max(0, Math.trunc(weeksBack)), TRACKER_WEEKS_BACK_MAX);
+}
+
+export function buildTrackerWeekInput(weeksBack: number): { weeksBack: number } {
+  return { weeksBack: clampTrackerWeeksBack(weeksBack) };
+}
+
+export function buildTrackerAddInput(
+  rawTerm: string,
+): { ok: true; payload: { term: string } } | { ok: false; reason: 'invalid-input' } {
+  const checked = validateTrackerTermInput(rawTerm);
+  if (!checked.ok) return { ok: false, reason: 'invalid-input' };
+  return { ok: true, payload: { term: checked.term } };
+}
+
+export function buildTrackerRemoveInput(
+  termId: string,
+): { ok: true; payload: { termId: string } } | { ok: false; reason: 'invalid-input' } {
+  if (!isValidUuid(termId)) return { ok: false, reason: 'invalid-input' };
+  return { ok: true, payload: { termId } };
+}
+
+export function buildTrackerAlertSetInput(input: {
+  on: boolean;
+  language: Locale;
+}): { on: boolean; language: 'vi' | 'en' } {
+  return {
+    on: input.on === true,
+    language: input.language === 'en' ? 'en' : 'vi',
+  };
+}
+
+export function sanitizeMeetingTrackerTerms(raw: unknown): MeetingTrackerTermsResult {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const terms: MeetingTrackerTermItem[] = [];
+  const seenIds = new Set<string>();
+  if (Array.isArray(obj.terms)) {
+    for (const entry of obj.terms) {
+      if (terms.length >= TRACKER_TERMS_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+      const term = typeof rec.term === 'string' ? cleanTrackerTermText(rec.term) : '';
+      if (!id || term === '' || seenIds.has(id.toLowerCase())) continue;
+      seenIds.add(id.toLowerCase());
+      terms.push({ id, term });
+    }
+  }
+  return { terms };
+}
+
+export function sanitizeMeetingTrackerDone(raw: unknown): MeetingTrackerDone | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.termId !== 'string' || !isValidUuid(obj.termId)) return null;
+  return { termId: obj.termId };
+}
+
+export function sanitizeMeetingTrackerAlertState(raw: unknown): MeetingTrackerAlertState {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return { on: obj.on === true };
+}
+
+export function sanitizeMeetingTrackerWeek(raw: unknown): MeetingTrackerWeek {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const weekStart =
+    typeof obj.weekStart === 'string' && isRealIsoCalendarDay(obj.weekStart.trim())
+      ? obj.weekStart.trim()
+      : '';
+  const weekEnd =
+    typeof obj.weekEnd === 'string' && isRealIsoCalendarDay(obj.weekEnd.trim())
+      ? obj.weekEnd.trim()
+      : '';
+  const tracked = Math.min(TRACKER_TERMS_MAX, asNonNegativeInt(obj.tracked));
+  const meetings = asNonNegativeInt(obj.meetings);
+  const cut = obj.cut === true;
+  const terms: MeetingTrackerWeekTerm[] = [];
+  const seenTermIds = new Set<string>();
+  if (Array.isArray(obj.terms)) {
+    for (const entry of obj.terms) {
+      if (terms.length >= TRACKER_TERMS_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const id = typeof rec.id === 'string' && isValidUuid(rec.id) ? rec.id : null;
+      const term = typeof rec.term === 'string' ? cleanTrackerTermText(rec.term) : '';
+      const count = asNonNegativeInt(rec.count);
+      if (!id || term === '' || count < 1 || seenTermIds.has(id.toLowerCase())) continue;
+      const listedMeetings: MeetingTrackerWeekMeeting[] = [];
+      const seenMeetingIds = new Set<string>();
+      if (Array.isArray(rec.meetings)) {
+        for (const mEntry of rec.meetings) {
+          if (listedMeetings.length >= TRACKER_WEEK_LISTED_MAX) break;
+          if (!mEntry || typeof mEntry !== 'object') continue;
+          const mRec = mEntry as Record<string, unknown>;
+          const meetingId =
+            typeof mRec.meetingId === 'string' && isValidUuid(mRec.meetingId)
+              ? mRec.meetingId
+              : null;
+          const title =
+            typeof mRec.title === 'string' ? cleanMeetingTitleText(mRec.title) : '';
+          const mCount = asNonNegativeInt(mRec.count);
+          if (!meetingId || title === '' || mCount < 1 || seenMeetingIds.has(meetingId.toLowerCase())) {
+            continue;
+          }
+          seenMeetingIds.add(meetingId.toLowerCase());
+          listedMeetings.push({ meetingId, title, count: mCount });
+        }
+      }
+      seenTermIds.add(id.toLowerCase());
+      terms.push({
+        id,
+        term,
+        count,
+        meetings: listedMeetings,
+        moreMeetings: asNonNegativeInt(rec.moreMeetings),
+      });
+    }
+  }
+  return { weekStart, weekEnd, tracked, meetings, cut, terms };
+}
+
+/**
+ * Vietnamese diacritic-insensitive client-side quick-filter for weekly tracker terms.
+ * Matches when every folded token in `rawQuery` appears in the folded term string.
+ */
+export function filterWeeklyTrackerTerms(
+  terms: readonly MeetingTrackerWeekTerm[],
+  rawQuery: string,
+): MeetingTrackerWeekTerm[] {
+  const cleaned = cleanTrackerTermText(rawQuery);
+  if (cleaned === '') return [...terms];
+  const tokens = foldSearchWord(cleaned)
+    .split(/\s+/u)
+    .filter((tok) => tok.length > 0);
+  if (tokens.length === 0) return [...terms];
+  return terms.filter((item) => {
+    const foldedTerm = foldSearchWord(item.term);
+    return tokens.every((tok) => foldedTerm.includes(tok));
+  });
+}
+
+/**
+ * Formats weekly keyword tracker hits into sanitized plain text for 1-tap Copy/Share.
+ * Omits all raw UUIDs and replaces em dashes.
+ */
+export function formatWeeklyTrackerReportPlainText(
+  week: MeetingTrackerWeek,
+  options: {
+    locale?: Locale;
+    filteredTerms?: readonly MeetingTrackerWeekTerm[];
+    filterQuery?: string;
+  } = {},
+): string {
+  const locale = options.locale ?? 'vi';
+  const terms = options.filteredTerms ?? week.terms;
+  if (terms.length === 0) return '';
+
+  const heading = locale === 'en' ? 'Weekly keyword trackers' : 'Báo cáo từ khóa theo dõi tuần';
+  const from = formatIsoDayForLocale(week.weekStart, locale) || week.weekStart;
+  const to = formatIsoDayForLocale(week.weekEnd, locale) || week.weekEnd;
+  const rangeLine =
+    from && to
+      ? locale === 'en'
+        ? `${from} to ${to} (${week.meetings} meeting(s) counted)`
+        : `${from} đến ${to} (${week.meetings} cuộc họp được đếm)`
+      : locale === 'en'
+        ? `${week.meetings} meeting(s) counted`
+        : `${week.meetings} cuộc họp được đếm`;
+
+  const lines: string[] = [heading, rangeLine];
+  const filterNote = options.filterQuery ? cleanSlice3uInline(options.filterQuery) : '';
+  if (filterNote !== '') {
+    lines.push(locale === 'en' ? `Filter: ${filterNote}` : `Đang lọc: ${filterNote}`);
+  }
+  lines.push('');
+
+  for (const item of terms) {
+    const cleanTerm = cleanSlice3uInline(item.term);
+    if (cleanTerm === '') continue;
+    const countLabel =
+      locale === 'en' ? `${item.count} time(s)` : `${item.count} lần`;
+    lines.push(`- ${cleanTerm}: ${countLabel}`);
+    for (const m of item.meetings) {
+      const cleanTitle = cleanSlice3uInline(m.title);
+      if (cleanTitle === '') continue;
+      const mCountLabel =
+        locale === 'en' ? `${m.count} time(s)` : `${m.count} lần`;
+      lines.push(`  * ${cleanTitle} (${mCountLabel})`);
+    }
+    if (item.moreMeetings > 0) {
+      lines.push(
+        locale === 'en'
+          ? `  * +${item.moreMeetings} more meeting(s)`
+          : `  * và ${item.moreMeetings} cuộc họp nữa`,
+      );
+    }
+  }
+
+  return lines.join('\n').trim();
+}
+
+// --- Weekly Meeting Load & Series Trim Signals ---
+
+export function clampLoadWeeksBack(weeksBack: number): number {
+  if (!Number.isFinite(weeksBack)) return 0;
+  return Math.min(Math.max(0, Math.trunc(weeksBack)), LOAD_WEEKS_BACK_MAX);
+}
+
+export function buildLoadWeekInput(weeksBack: number): { weeksBack: number } {
+  return { weeksBack: clampLoadWeeksBack(weeksBack) };
+}
+
+export function sanitizeMeetingLoadWeek(
+  raw: unknown,
+  fallbackWeeksBack = 0,
+): MeetingLoadWeek {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const weeksBack =
+    typeof obj.weeksBack === 'number' && Number.isFinite(obj.weeksBack)
+      ? clampLoadWeeksBack(obj.weeksBack)
+      : clampLoadWeeksBack(fallbackWeeksBack);
+  const weekStart =
+    typeof obj.weekStart === 'string' && isRealIsoCalendarDay(obj.weekStart.trim())
+      ? obj.weekStart.trim()
+      : '';
+  const weekEnd =
+    typeof obj.weekEnd === 'string' && isRealIsoCalendarDay(obj.weekEnd.trim())
+      ? obj.weekEnd.trim()
+      : '';
+  const meetings = asNonNegativeInt(obj.meetings);
+  const personMinutes = asNonNegativeInt(obj.personMinutes);
+
+  const members: MeetingLoadMember[] = [];
+  const seenUsers = new Set<string>();
+  if (Array.isArray(obj.members)) {
+    for (const entry of obj.members) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const userId =
+        typeof rec.userId === 'string' && isValidUuid(rec.userId) ? rec.userId : null;
+      const mCount = asNonNegativeInt(rec.meetings);
+      const mins = asNonNegativeInt(rec.minutes);
+      if (!userId || mCount < 1 || seenUsers.has(userId.toLowerCase())) continue;
+      seenUsers.add(userId.toLowerCase());
+      members.push({ userId, meetings: mCount, minutes: mins });
+    }
+  }
+
+  const series: MeetingLoadSeries[] = [];
+  const seenSeries = new Set<string>();
+  if (Array.isArray(obj.series)) {
+    for (const entry of obj.series) {
+      if (series.length >= LOAD_SERIES_MAX) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const seriesId =
+        typeof rec.seriesId === 'string' && isValidUuid(rec.seriesId) ? rec.seriesId : null;
+      const latestMeetingId =
+        typeof rec.latestMeetingId === 'string' && isValidUuid(rec.latestMeetingId)
+          ? rec.latestMeetingId
+          : null;
+      const title =
+        typeof rec.title === 'string' ? cleanMeetingTitleText(rec.title) : '';
+      const sMeetings = asNonNegativeInt(rec.meetings);
+      if (
+        !seriesId ||
+        !latestMeetingId ||
+        title === '' ||
+        sMeetings < LOAD_SERIES_MIN_MEETINGS ||
+        seenSeries.has(seriesId.toLowerCase())
+      ) {
+        continue;
+      }
+      const signals: MeetingLoadSignal[] = [];
+      if (Array.isArray(rec.signals)) {
+        for (const sig of rec.signals) {
+          if (
+            typeof sig === 'string' &&
+            LOAD_SIGNALS_SET.has(sig) &&
+            !signals.includes(sig as MeetingLoadSignal)
+          ) {
+            signals.push(sig as MeetingLoadSignal);
+          }
+        }
+      }
+      if (signals.length === 0) continue;
+      const rawOpen = Array.isArray(rec.openItems) ? rec.openItems : [];
+      const openItems: number[] = [
+        asNonNegativeInt(rawOpen[0]),
+        asNonNegativeInt(rawOpen[1]),
+      ];
+      seenSeries.add(seriesId.toLowerCase());
+      series.push({
+        seriesId,
+        latestMeetingId,
+        title,
+        meetings: sMeetings,
+        averageMinutes: asNonNegativeInt(rec.averageMinutes),
+        soloMeetings: asNonNegativeInt(rec.soloMeetings),
+        withMinutes: asNonNegativeInt(rec.withMinutes),
+        openItems,
+        signals,
+      });
+    }
+  }
+
+  const seriesCut = obj.seriesCut === true;
+  const readCut = obj.readCut === true ? true : undefined;
+
+  return {
+    weeksBack,
+    weekStart,
+    weekEnd,
+    meetings,
+    personMinutes,
+    members,
+    series,
+    seriesCut,
+    ...(readCut ? { readCut } : {}),
+  };
+}
+
+/**
+ * Resolves a member's human-readable label for Meeting Load without ever leaking a raw UUID.
+ */
+export function resolveLoadMemberDisplayName(
+  userId: string,
+  orgMembers: readonly OrgMemberSummary[] = [],
+  fallbackLabel = 'Một thành viên',
+): string {
+  const target = userId.toLowerCase();
+  const found = orgMembers.find((m) => m.userId.toLowerCase() === target);
+  if (found) {
+    const cleanName = cleanSlice3uInline(found.displayName ?? '');
+    if (cleanName !== '') return cleanName;
+    const cleanEmail = cleanSlice3uInline(found.email ?? '');
+    if (cleanEmail !== '') return cleanEmail;
+  }
+  const cleanFallback = cleanSlice3uInline(fallbackLabel);
+  return cleanFallback !== '' ? cleanFallback : 'Một thành viên';
+}
+
+/**
+ * Pure deterministic comparator sorting weekly meeting load members by total minutes or
+ * meeting count descending, with stable name + userId tie-breaking.
+ */
+export function sortLoadMembers(
+  members: readonly MeetingLoadMember[],
+  sortBy: MeetingLoadSortBy,
+  orgMembers: readonly OrgMemberSummary[] = [],
+  fallbackLabel = 'Một thành viên',
+): MeetingLoadMember[] {
+  const nameCache = new Map<string, string>();
+  const labelOf = (userId: string): string => {
+    const cached = nameCache.get(userId);
+    if (cached !== undefined) return cached;
+    const resolved = resolveLoadMemberDisplayName(userId, orgMembers, fallbackLabel);
+    nameCache.set(userId, resolved);
+    return resolved;
+  };
+  return [...members].sort((a, b) => {
+    if (sortBy === 'meetings') {
+      if (b.meetings !== a.meetings) return b.meetings - a.meetings;
+      if (b.minutes !== a.minutes) return b.minutes - a.minutes;
+    } else {
+      if (b.minutes !== a.minutes) return b.minutes - a.minutes;
+      if (b.meetings !== a.meetings) return b.meetings - a.meetings;
+    }
+    const nameCmp = labelOf(a.userId).localeCompare(labelOf(b.userId), 'vi');
+    if (nameCmp !== 0) return nameCmp;
+    return a.userId.localeCompare(b.userId);
+  });
+}
+
+/** Formats minutes as natural duration ("45 phút", "2 giờ", "1 giờ 30 phút" / "45m", "2h", "1h 30m"). */
+export function formatLoadDuration(minutes: number, locale: Locale): string {
+  const safe = Number.isFinite(minutes) && minutes >= 0 ? Math.floor(minutes) : 0;
+  const hours = Math.floor(safe / 60);
+  const rest = safe % 60;
+  if (locale === 'en') {
+    if (hours === 0) return `${rest}m`;
+    return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
+  }
+  if (hours === 0) return `${rest} phút`;
+  return rest === 0 ? `${hours} giờ` : `${hours} giờ ${rest} phút`;
+}
+
+/** Formats one recurring-series trim signal in plain Vietnamese or English. */
+export function formatLoadSeriesSignalText(
+  series: Pick<MeetingLoadSeries, 'meetings' | 'soloMeetings' | 'withMinutes' | 'openItems'>,
+  signal: MeetingLoadSignal,
+  locale: Locale,
+): string {
+  switch (signal) {
+    case 'few_people':
+      return locale === 'en'
+        ? `${series.soloMeetings} of ${series.meetings} private meetings had only the recorder with no readers added.`
+        : `${series.soloMeetings}/${series.meetings} cuộc họp riêng chỉ có người ghi, chưa thêm người đọc.`;
+    case 'no_minutes':
+      return locale === 'en'
+        ? `Only ${series.withMinutes} of ${series.meetings} meetings have published minutes.`
+        : `Mới có ${series.withMinutes}/${series.meetings} cuộc họp đã xuất bản biên bản.`;
+    case 'items_piling': {
+      const latest = series.openItems[0] ?? 0;
+      const previous = series.openItems[1] ?? 0;
+      return locale === 'en'
+        ? `Open items piling up: ${latest} in the latest meeting and ${previous} in the previous one.`
+        : `Việc mở tồn đọng: ${latest} ở buổi gần nhất và ${previous} ở buổi trước đó.`;
+    }
+  }
+}
+
+/**
+ * Formats Weekly Meeting Load & trim candidates into sanitized plain text for 1-tap Copy/Share.
+ * Resolves all member names cleanly with zero raw UUIDs and zero em dashes.
+ */
+export function formatWeeklyLoadSummaryPlainText(
+  load: MeetingLoadWeek,
+  options: {
+    locale?: Locale;
+    orgMembers?: readonly OrgMemberSummary[];
+    sortBy?: MeetingLoadSortBy;
+  } = {},
+): string {
+  const locale = options.locale ?? 'vi';
+  const orgMembers = options.orgMembers ?? [];
+  const sortBy = options.sortBy ?? 'minutes';
+  const fallbackName = locale === 'en' ? 'Team member' : 'Một thành viên';
+
+  if (load.meetings === 0 && load.members.length === 0 && load.series.length === 0) {
+    return '';
+  }
+
+  const heading = locale === 'en' ? 'Weekly meeting load' : 'Tóm tắt thời gian họp tuần';
+  const from = formatIsoDayForLocale(load.weekStart, locale) || load.weekStart;
+  const to = formatIsoDayForLocale(load.weekEnd, locale) || load.weekEnd;
+  const rangeLine =
+    from && to
+      ? locale === 'en'
+        ? `${from} to ${to}`
+        : `${from} đến ${to}`
+      : '';
+  const totalLine =
+    locale === 'en'
+      ? `Total: ${load.meetings} meeting(s) | ${formatLoadDuration(load.personMinutes, locale)}`
+      : `Tổng cộng: ${load.meetings} cuộc họp | ${formatLoadDuration(load.personMinutes, locale)}`;
+
+  const sections: string[] = [
+    [heading, ...(rangeLine !== '' ? [rangeLine] : []), totalLine].join('\n'),
+  ];
+
+  const sortedMembers = sortLoadMembers(load.members, sortBy, orgMembers, fallbackName);
+  if (sortedMembers.length > 0) {
+    const memberHeading = locale === 'en' ? 'By member:' : 'Theo thành viên:';
+    const memberLines = sortedMembers.map((m) => {
+      const name = resolveLoadMemberDisplayName(m.userId, orgMembers, fallbackName);
+      const countText = locale === 'en' ? `${m.meetings} meeting(s)` : `${m.meetings} cuộc họp`;
+      return `- ${name}: ${countText}, ${formatLoadDuration(m.minutes, locale)}`;
+    });
+    sections.push([memberHeading, ...memberLines].join('\n'));
+  }
+
+  if (load.series.length > 0) {
+    const trimHeading =
+      locale === 'en' ? 'Recurring series worth reviewing:' : 'Chuỗi họp lặp lại đáng xem lại:';
+    const trimLines: string[] = [];
+    for (const s of load.series) {
+      const cleanTitle = cleanSlice3uInline(s.title);
+      if (cleanTitle === '') continue;
+      const avg = formatLoadDuration(s.averageMinutes, locale);
+      trimLines.push(
+        locale === 'en'
+          ? `- ${cleanTitle} (${s.meetings} meetings, avg ${avg})`
+          : `- ${cleanTitle} (${s.meetings} buổi, TB ${avg})`,
+      );
+      for (const sig of s.signals) {
+        trimLines.push(`  * ${formatLoadSeriesSignalText(s, sig, locale)}`);
+      }
+    }
+    if (trimLines.length > 0) {
+      sections.push([trimHeading, ...trimLines].join('\n'));
+    }
+  }
+
+  return sections.join('\n\n').trim();
+}
+
+// --- Cross-Meeting Search Triage Helpers (0 extra RPCs over `meetings.search`) ---
+
+export type MeetingSearchStageFilter = 'all' | 'published' | 'draft';
+
+export interface MeetingSearchStageCounts {
+  all: number;
+  published: number;
+  draft: number;
+}
+
+export interface GroupedMeetingSearchHits {
+  meetingId: string;
+  meetingTitle: string;
+  heldAt: string;
+  hits: MeetingSearchHit[];
+}
+
+export function countSearchHitsByStage(
+  hits: readonly Pick<MeetingSearchHit, 'stage'>[],
+): MeetingSearchStageCounts {
+  let published = 0;
+  let draft = 0;
+  for (const hit of hits) {
+    if (hit.stage === 'draft') {
+      draft += 1;
+    } else {
+      published += 1;
+    }
+  }
+  return { all: hits.length, published, draft };
+}
+
+export function filterSearchHitsByStage<T extends Pick<MeetingSearchHit, 'stage'>>(
+  hits: readonly T[],
+  stage: MeetingSearchStageFilter,
+): T[] {
+  if (stage === 'all') return [...hits];
+  if (stage === 'draft') return hits.filter((hit) => hit.stage === 'draft');
+  return hits.filter((hit) => hit.stage !== 'draft');
+}
+
+export function countDistinctSearchMeetings(
+  hits: readonly Pick<MeetingSearchHit, 'meetingId'>[],
+): number {
+  const ids = new Set<string>();
+  for (const hit of hits) {
+    if (typeof hit.meetingId === 'string' && hit.meetingId.length > 0) {
+      ids.add(hit.meetingId.toLowerCase());
+    }
+  }
+  return ids.size;
+}
+
+/** Groups search hits by `meetingId` preserving first-appearance order and per-meeting hit order. */
+export function groupSearchHitsByMeeting(
+  hits: readonly MeetingSearchHit[],
+): GroupedMeetingSearchHits[] {
+  const groups = new Map<string, GroupedMeetingSearchHits>();
+  for (const hit of hits) {
+    const key = hit.meetingId.toLowerCase();
+    const existing = groups.get(key);
+    if (existing) {
+      existing.hits.push(hit);
+    } else {
+      groups.set(key, {
+        meetingId: hit.meetingId,
+        meetingTitle: hit.meetingTitle,
+        heldAt: hit.heldAt,
+        hits: [hit],
+      });
+    }
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Formats one cross-meeting transcript search hit as safe plain text:
+ * `<Title> [mm:ss] <Speaker>: <line>` with all raw UUIDs and em dashes stripped.
+ */
+export function formatSearchHitQuotePlainText(
+  hit: Pick<MeetingSearchHit, 'meetingTitle' | 'startSeconds' | 'speakerLabel' | 'text'>,
+): string {
+  const title = cleanSlice3uInline(hit.meetingTitle);
+  const time = formatTranscriptClock(hit.startSeconds) ?? '00:00';
+  const speaker = cleanSlice3uInline(hit.speakerLabel);
+  const line = cleanSlice3uInline(hit.text);
+  if (line === '') return '';
+  const body = speaker !== '' ? `[${time}] ${speaker}: ${line}` : `[${time}] ${line}`;
+  return title !== '' ? `${title} ${body}` : body;
 }

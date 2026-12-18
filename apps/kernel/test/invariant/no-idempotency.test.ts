@@ -87,16 +87,7 @@ interface PendingNoIdempotency {
   expires: string;
 }
 // #9409 (Wave 23 Slice 2): projects.calendar_feed.rotate and projects.calendar_feed.upsert graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'finance.document_request.create': {
-    reason: 'returns one-time 256-bit uploadToken when channel is link or generateLink is true (#9725, PR #9739)',
-    expires: '2027-01-31',
-  },
-  'finance.document_request.link_rotate': {
-    reason: 'returns one-time 256-bit uploadToken on link rotation (#9725, PR #9739)',
-    expires: '2027-01-31',
-  },
-};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -126,6 +117,8 @@ function noIdempotencyListProblems(
 describe('commands that declare noIdempotency (#3428)', () => {
   const PINNED_NO_IDEMPOTENCY_COMMANDS = [
     'finance.bank_feed.hook_set',
+    'finance.document_request.create',
+    'finance.document_request.link_rotate',
     'finance.marketplace_connection.push_hook_set',
     'hr.attendance.qr.rotate',
     'hr.preboarding.invite.create',

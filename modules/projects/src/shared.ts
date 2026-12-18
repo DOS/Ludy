@@ -217,6 +217,96 @@ export async function loadProjectMilestoneBillingSummary(
   );
 }
 
+/**
+ * Batch-loads per-project milestone billing summaries and the portfolio-wide per-currency cash-loop rollup
+ * in a single caller-RLS query (zero N+1, strictly separated by currency via decimal.js).
+ */
+export async function loadProjectMilestoneBillingSummariesBatch(
+  trx: Trx,
+  orgId: string,
+  projectIds: readonly string[],
+  todayIso: string,
+): Promise<{
+  byProject: Map<string, ProjectMilestoneBillingSummary>;
+  portfolioSummary: ProjectMilestoneBillingSummary;
+}> {
+  const byProject = new Map<string, ProjectMilestoneBillingSummary>();
+  if (projectIds.length === 0) {
+    return {
+      byProject,
+      portfolioSummary: computeProjectMilestoneBillingSummary([], { todayIso }),
+    };
+  }
+
+  const rows = await trx
+    .selectFrom('ludy_projects.project_milestone')
+    .select([
+      'project_id',
+      'status',
+      'billable_amount',
+      'billing_currency',
+      'billing_status',
+      'billing_due_on',
+      'billed_amount',
+      'collected_amount',
+    ])
+    .where('org_id', '=', orgId)
+    .where('project_id', 'in', [...projectIds])
+    .where('status', '<>', 'archived')
+    .where('billable_amount', 'is not', null)
+    .execute();
+
+  const grouped = new Map<
+    string,
+    Array<{
+      status: 'open' | 'completed' | 'archived';
+      billableAmount: string | null;
+      billingCurrency: ProjectBudgetCurrency;
+      billingStatus: ProjectMilestoneBillingStatus;
+      billingDueOn: string | null;
+      billedAmount: string | null;
+      collectedAmount: string | null;
+    }>
+  >();
+  const allItems: Array<{
+    status: 'open' | 'completed' | 'archived';
+    billableAmount: string | null;
+    billingCurrency: ProjectBudgetCurrency;
+    billingStatus: ProjectMilestoneBillingStatus;
+    billingDueOn: string | null;
+    billedAmount: string | null;
+    collectedAmount: string | null;
+  }> = [];
+
+  for (const r of rows) {
+    const item = {
+      status: r.status,
+      billableAmount: r.billable_amount,
+      billingCurrency: r.billing_currency as ProjectBudgetCurrency,
+      billingStatus: r.billing_status as ProjectMilestoneBillingStatus,
+      billingDueOn: r.billing_due_on,
+      billedAmount: r.billed_amount,
+      collectedAmount: r.collected_amount,
+    };
+    allItems.push(item);
+    const list = grouped.get(r.project_id) ?? [];
+    list.push(item);
+    grouped.set(r.project_id, list);
+  }
+
+  for (const [projectId, list] of grouped) {
+    const summary = computeProjectMilestoneBillingSummary(list, { todayIso });
+    if (summary.hasBillableMilestones) {
+      byProject.set(projectId, summary);
+    }
+  }
+
+  return {
+    byProject,
+    portfolioSummary: computeProjectMilestoneBillingSummary(allItems, { todayIso }),
+  };
+}
+
 export function assertValidProjectDateRange(startOn: string | null, targetOn: string | null): void {
   if (startOn !== null && targetOn !== null && targetOn < startOn) {
     throw new DomainError('PROJECT_INVALID_DATE_RANGE', 422, 'Ngày bắt đầu dự án không được sau ngày mục tiêu');
