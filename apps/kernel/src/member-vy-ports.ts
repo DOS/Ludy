@@ -55,16 +55,16 @@ import {
   OpenFocusError, pickOpenFocus, CustomerVoiceError, rollUpCustomerVoice, hasBareLink, inventsLink,
   ProjectStatusError, writeProjectStatus,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
-  NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, KickoffFromNoteError,
+  NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, WeeklyFocusPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError, KickoffFromNoteError,
   KICKOFF_FROM_NOTE_LIMITS, parseNoteToProjectKickoffDeterministic, proposeKickoffFromNote, sanitizeKickoffDraftForFallback,
-  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
-  organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource,
+  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, buildDeterministicWeeklyFocusPlan, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
+  organizeUnfiledNotes, planTodosForToday, planWeeklyFocusWithVy, privateText, proposeTasksFromNote, proposeTasksFromSource,
   revealPrivateText, reviewDayWithVy, runNoteKnowledgeQa, runNoteSelectionTransform, runNoteSopStandardize, standardizeNoteToSopDeterministic, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
   translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash,
-  type BoundPorts, type CheckedAnswer, type DailyReviewAiInput, type DailyReviewCompletedInput, type DailyReviewUnfinishedInput,
+  type BoundPorts, type CheckedAnswer, type CheckedWeeklyFocusPlan, type DailyReviewAiInput, type DailyReviewCompletedInput, type DailyReviewUnfinishedInput,
   type DailyReviewUpcomingInput, type MemberRef, type MemoryEntry, type MemoryPort,
   type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type NoteSopCandidateNote, type NoteSopSuggestedLink, type Ports,
-  type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles,
+  type TaskSourceKind, type TodoPlanInputItem, type WeeklyFocusPlanAgentInput, type WeeklyFocusPlanTaskInput, type WeeklyFocusPlanTodoInput, TitleError, suggestMeetingTitles,
   CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote,
   FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject,
   OpenPointsError, ProcedureError, draftProcedure, type MeetingProcedureAnswer, listOpenPoints,
@@ -102,6 +102,8 @@ import {
   type NoteStandardizeSopInput, type NoteStandardizeSopResult, type NoteSummary, type NoteVisibility,
   type NoteWikiAuditFinding, type NoteWikiAuditInput, type NoteWikiAuditResult,
   type DailyReviewInput, type DailyReviewResult, type DailyReviewTopPriority, type DailyReviewUnfinishedItem,
+  type MyWorkWeekCapacityResult,
+  type WeeklyFocusPlanAiState, type WeeklyFocusPlanBlock, type WeeklyFocusPlanInput, type WeeklyFocusPlanReschedule, type WeeklyFocusPlanResult,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
   NOTE_TRANSCRIPT_MAX_BYTES, type NoteTranscriptProposeInput, type NoteTranscriptProposeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
@@ -395,6 +397,7 @@ function codeOf(error: unknown): string {
   if (error instanceof KickoffFromNoteModelError) return error.kind === 'timeout' ? 'PROPOSAL_TIMEOUT' : 'PROPOSAL_FAILED';
   if (error instanceof NoteAiError) return error.code;
   if (error instanceof TodoPlanError) return error.code;
+  if (error instanceof WeeklyFocusPlanError) return error.code;
   if (error instanceof NoteOrganizeError) return error.code;
   if (error instanceof NoteSelectionAiError) return error.code;
   if (error instanceof NoteKnowledgeQaError) return error.code;
@@ -6093,6 +6096,316 @@ export async function runNotesDailyReview(
     }
 
     return hydrateDailyReviewResult(latest, result.parsed, { ai: 'used', tainted: true, runId });
+  } finally {
+    ticket.release();
+  }
+}
+
+interface WeekPlanQuerySnapshot {
+  today: string;
+  fromDay: string;
+  toDay: string;
+  timeZone: string;
+  projectsAvailable: boolean;
+  capacity: MyWorkWeekCapacityResult;
+  todos: WeeklyFocusPlanTodoInput[];
+  tasks: WeeklyFocusPlanTaskInput[];
+}
+
+function parseSlotMinute(hhmm: string): number | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function hydrateWeeklyFocusPlan(
+  snapshot: WeekPlanQuerySnapshot,
+  checked: CheckedWeeklyFocusPlan,
+  meta: { ai: WeeklyFocusPlanAiState; tainted: boolean; runId: string | null },
+): WeeklyFocusPlanResult {
+  const todoById = new Map(snapshot.todos.map((t) => [t.id, t]));
+  const taskById = new Map(snapshot.tasks.filter((t) => !t.hasFocusBlock).map((t) => [t.id, t]));
+  const dayByIso = new Map(snapshot.capacity.days.map((d) => [d.day, d]));
+
+  const blocks: WeeklyFocusPlanBlock[] = [];
+  const seenKeys = new Set<string>();
+  const occupiedByDay = new Map<string, Array<readonly [number, number]>>();
+  const addedMinutesByDay = new Map<string, number>();
+  let extraDropped = 0;
+
+  for (const item of checked.blocks) {
+    const key = `${item.kind}:${item.id}`;
+    if (seenKeys.has(key)) {
+      extraDropped += 1;
+      continue;
+    }
+    const dayInfo = dayByIso.get(item.day);
+    const startMin = parseSlotMinute(item.startTime);
+    if (!dayInfo || dayInfo.workingMinutes <= 0 || dayInfo.status === 'off_day' || startMin === null) {
+      extraDropped += 1;
+      continue;
+    }
+    const endMin = startMin + item.durationMinutes;
+    if (endMin > 1440) {
+      extraDropped += 1;
+      continue;
+    }
+    const fitsLiveWindow = dayInfo.freeWindows.some((w) => w.startMinute <= startMin && endMin <= w.endMinute);
+    if (!fitsLiveWindow) {
+      extraDropped += 1;
+      continue;
+    }
+    const occupied = occupiedByDay.get(item.day) ?? [];
+    if (occupied.some(([s, e]) => s < endMin && startMin < e)) {
+      extraDropped += 1;
+      continue;
+    }
+    const currentAdded = addedMinutesByDay.get(item.day) ?? 0;
+    if (dayInfo.externalBusyMinutes + dayInfo.plannedTodoMinutes + currentAdded + item.durationMinutes > dayInfo.workingMinutes) {
+      extraDropped += 1;
+      continue;
+    }
+
+    if (item.kind === 'todo') {
+      const liveTodo = todoById.get(item.id);
+      if (!liveTodo) {
+        extraDropped += 1;
+        continue;
+      }
+      occupied.push([startMin, endMin]);
+      occupiedByDay.set(item.day, occupied);
+      addedMinutesByDay.set(item.day, currentAdded + item.durationMinutes);
+      seenKeys.add(key);
+      blocks.push({
+        kind: 'todo',
+        id: liveTodo.id,
+        title: liveTodo.title,
+        day: item.day,
+        startTime: item.startTime,
+        durationMinutes: item.durationMinutes,
+        reason: item.reason,
+        priority: liveTodo.priority,
+        dueOn: liveTodo.dueOn,
+        overdue: liveTodo.overdue,
+        revision: liveTodo.revision,
+        projectId: null,
+        projectName: null,
+      });
+    } else {
+      const liveTask = taskById.get(item.id);
+      if (!liveTask) {
+        extraDropped += 1;
+        continue;
+      }
+      occupied.push([startMin, endMin]);
+      occupiedByDay.set(item.day, occupied);
+      addedMinutesByDay.set(item.day, currentAdded + item.durationMinutes);
+      seenKeys.add(key);
+      blocks.push({
+        kind: 'task',
+        id: liveTask.id,
+        title: liveTask.title,
+        day: item.day,
+        startTime: item.startTime,
+        durationMinutes: item.durationMinutes,
+        reason: item.reason,
+        priority: null,
+        dueOn: liveTask.dueOn,
+        overdue: liveTask.overdue,
+        revision: null,
+        projectId: liveTask.projectId,
+        projectName: liveTask.projectName,
+      });
+    }
+  }
+
+  const reschedules: WeeklyFocusPlanReschedule[] = [];
+  const seenRescheduleIds = new Set<string>();
+  for (const item of checked.reschedules) {
+    const liveTodo = todoById.get(item.todoId);
+    if (
+      !liveTodo ||
+      seenRescheduleIds.has(item.todoId) ||
+      (!liveTodo.overdue && (liveTodo.dueOn === null || liveTodo.dueOn >= snapshot.today)) ||
+      item.dueOn < snapshot.today ||
+      item.dueOn === liveTodo.dueOn
+    ) {
+      extraDropped += 1;
+      continue;
+    }
+    seenRescheduleIds.add(item.todoId);
+    reschedules.push({
+      todoId: liveTodo.id,
+      title: liveTodo.title,
+      currentDueOn: liveTodo.dueOn,
+      dueOn: item.dueOn,
+      reason: item.reason,
+      revision: liveTodo.revision,
+    });
+  }
+
+  return {
+    ai: meta.ai,
+    tainted: meta.tainted,
+    runId: meta.runId,
+    today: snapshot.today,
+    startDay: snapshot.fromDay,
+    toDay: snapshot.toDay,
+    timeZone: snapshot.timeZone,
+    days: snapshot.capacity.days,
+    summary: checked.summary,
+    blocks,
+    reschedules,
+    dropped: checked.dropped + extraDropped,
+  };
+}
+
+// Member-scoped @Vy Weekly Focus Planner (Wave 29A Slice 3, #9784, Epic #9780, ADR-0037, ADR-0049):
+// reads ONLY caller-scoped notes.vy.week_plan_inputs, falls back deterministically whenever AI is off/paused/budgeted/unavailable
+// (never dead-ends), meters Vy calls under existing notes.todo_plan outside any transaction, persists counts-only JSON in
+// member_vy_result (zero PII/titles), and re-verifies live items & free windows (TOCTOU) before returning.
+export async function runNotesWeeklyFocusPlan(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: WeeklyFocusPlanInput,
+): Promise<WeeklyFocusPlanResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+  const weekQuery = {
+    ...(input.startDay !== undefined ? { fromDay: input.startDay } : {}),
+    ...(input.days !== undefined ? { days: input.days } : {}),
+    ...(input.timeZone !== undefined ? { timeZone: input.timeZone } : {}),
+    ...(input.skipVietnamHolidays !== undefined ? { skipVietnamHolidays: input.skipVietnamHolidays } : {}),
+  };
+
+  const initial = await deps.runtime.query<WeekPlanQuerySnapshot>('notes.vy.week_plan_inputs', weekQuery, as);
+
+  const toAiInput = (snapshot: WeekPlanQuerySnapshot): WeeklyFocusPlanAgentInput => ({
+    today: snapshot.today,
+    startDay: snapshot.fromDay,
+    language,
+    days: snapshot.capacity.days,
+    todos: snapshot.todos,
+    tasks: snapshot.tasks,
+  });
+
+  const fallback = (
+    snapshot: WeekPlanQuerySnapshot,
+    ai: 'off' | 'budget' | 'unavailable',
+  ): WeeklyFocusPlanResult => {
+    const det = buildDeterministicWeeklyFocusPlan(toAiInput(snapshot));
+    return hydrateWeeklyFocusPlan(snapshot, det, { ai, tainted: false, runId: null });
+  };
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    if (status.reason === 'budget') return fallback(initial, 'budget');
+    return fallback(initial, 'off');
+  }
+
+  const hasCandidates = initial.todos.length > 0 || initial.tasks.some((t) => !t.hasFocusBlock);
+  const hasOpenWindows = initial.capacity.days.some((d) => d.workingMinutes > 0 && d.freeWindows.length > 0);
+  if (!hasCandidates || !hasOpenWindows) {
+    return fallback(initial, 'off');
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return fallback(initial, 'budget');
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.todo_plan', subjectType: 'member', subjectId: actor.userId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return fallback(initial, 'budget');
+      }
+      throw error;
+    }
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+    let result: Awaited<ReturnType<typeof planWeeklyFocusWithVy>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () => planWeeklyFocusWithVy(toAiInput(initial), ports)),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-weekly-focus-plan] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      console.error(`[notes-weekly-focus-plan] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return fallback(initial, 'budget');
+      }
+      return fallback(initial, 'unavailable');
+    }
+
+    if (result.usedFallback) {
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode: 'WEEKLY_FOCUS_PLAN_UNPARSABLE' } },
+          as,
+        );
+      } catch (storeError: unknown) {
+        console.error(`[notes-weekly-focus-plan] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      return fallback(initial, 'unavailable');
+    }
+
+    // Re-read caller's items and live free windows after model call (TOCTOU re-verification).
+    let latest: WeekPlanQuerySnapshot;
+    try {
+      latest = await deps.runtime.query<WeekPlanQuerySnapshot>('notes.vy.week_plan_inputs', weekQuery, as);
+    } catch (error: unknown) {
+      const errorCode = error instanceof DomainError ? error.code : notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-weekly-focus-plan] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      throw error;
+    }
+
+    const hydrated = hydrateWeeklyFocusPlan(latest, result.parsed, { ai: 'vy', tainted: true, runId });
+
+    // Store counts only in member_vy_result (ADR-0049: zero private todo/task titles or reasons persisted).
+    const countsJson = JSON.stringify({
+      v: 1,
+      days: hydrated.days.length,
+      blocks: hydrated.blocks.length,
+      taskBlocks: hydrated.blocks.filter((b) => b.kind === 'task').length,
+      reschedules: hydrated.reschedules.length,
+      dropped: hydrated.dropped,
+    });
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-weekly-focus-plan', runId, countsJson, 1);
+    if (stoppedCode !== null) {
+      return fallback(latest, 'off');
+    }
+
+    return hydrated;
   } finally {
     ticket.release();
   }

@@ -47,6 +47,7 @@ export * from './note-transcript.ts';
 export * from './note-wiki-audit.ts';
 export * from './daily-review.ts';
 export * from './todo-plan.ts';
+export * from './weekly-focus-plan.ts';
 export * from './note-organize.ts';
 export * from './ports.ts';
 export * from './run-feature.ts';
