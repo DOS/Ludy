@@ -12546,6 +12546,33 @@ export const vi = {
         noneHits: 'Các quyết định đã công bố khớp câu hỏi:',
         dropped: 'Đã bỏ {count} câu vì không có quyết định nào được dẫn xác nhận.',
         chip: '{title}, {date}',
+        workbench: {
+          startersLabel: 'Câu hỏi gợi ý',
+          starters: {
+            commitments: {
+              label: 'Cam kết & hạn chót',
+              question: 'Quyết định nào đã chốt cam kết hoặc hạn giao hàng?',
+            },
+            pricing: {
+              label: 'Giá & thanh toán',
+              question: 'Quyết định nào đã chốt giá, chiết khấu hoặc điều khoản thanh toán?',
+            },
+            blockers: {
+              label: 'Vướng mắc & rủi ro',
+              question: 'Quyết định nào xử lý các vướng mắc hoặc rủi ro dự án?',
+            },
+            decisions: {
+              label: 'Quyết định gần đây',
+              question: 'Các quyết định đã công bố gần nhất trong phạm vi này là gì?',
+            },
+          },
+          shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+          charCount: '{count}/{max} ký tự',
+          copyAnswer: 'Sao chép kèm nguồn',
+          copiedAnswer: 'Đã sao chép',
+          copiedAnswerStatus: 'Đã sao chép câu trả lời quyết định kèm nguồn vào bộ nhớ tạm.',
+          copyAnswerFailed: 'Không thể sao chép câu trả lời. Hãy sao chép thủ công.',
+        },
       },
     },
     contentSearch: {
@@ -12848,6 +12875,33 @@ export const vi = {
       window: 'Hỏi trong',
       windows: { days30: '30 ngày qua', days90: '90 ngày qua', quarter: 'Quý này', all: 'Tất cả' },
       cutNote: 'Chỉ tìm trong 200 dòng khớp mới nhất, nên các dòng cũ hơn trong khoảng này có thể bị bỏ sót. Chọn khoảng ngắn hơn để chắc chắn.',
+      workbench: {
+        startersLabel: 'Câu hỏi gợi ý',
+        starters: {
+          commitments: {
+            label: 'Cam kết & hạn chót',
+            question: 'Các cam kết và hạn chót nào đã chốt trong các cuộc họp gần đây?',
+          },
+          pricing: {
+            label: 'Giá & thanh toán',
+            question: 'Các mức giá, chiết khấu hoặc điều khoản thanh toán nào đã trao đổi?',
+          },
+          blockers: {
+            label: 'Vướng mắc & rủi ro',
+            question: 'Những vướng mắc hoặc rủi ro tiến độ nào đã được nêu trong cuộc họp?',
+          },
+          decisions: {
+            label: 'Quyết định gần đây',
+            question: 'Các quyết định quan trọng nào đã được chốt trong các cuộc họp gần đây?',
+          },
+        },
+        shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+        charCount: '{count}/{max} ký tự',
+        copyAnswer: 'Sao chép kèm nguồn',
+        copiedAnswer: 'Đã sao chép',
+        copiedAnswerStatus: 'Đã sao chép câu trả lời kèm nguồn vào bộ nhớ tạm.',
+        copyAnswerFailed: 'Không thể sao chép câu trả lời. Hãy sao chép thủ công.',
+      },
     },
     // Ô trên trang liên hệ và trang thương vụ (#5980): cùng Vy với "hỏi về các cuộc họp", chỉ trong các cuộc họp gắn với khách này mà bạn được đọc.
     askCustomer: {
@@ -12859,6 +12913,29 @@ export const vi = {
       window: 'Hỏi trong',
       windows: { days30: '30 ngày qua', days90: '90 ngày qua', quarter: 'Quý này', all: 'Tất cả' },
       cutNote: 'Chỉ đọc {count} cuộc họp mới nhất; các cuộc họp cũ hơn không được đọc.',
+      workbench: {
+        startersLabel: 'Câu hỏi gợi ý',
+        starters: {
+          commitments: {
+            label: 'Cam kết & hạn chót',
+            question: 'Những cam kết và hạn chót nào đã chốt với khách hàng này?',
+          },
+          pricing: {
+            label: 'Giá & thanh toán',
+            question: 'Khách hàng này đã trao đổi gì về giá, chiết khấu hoặc thanh toán?',
+          },
+          blockers: {
+            label: 'Vướng mắc & rủi ro',
+            question: 'Khách hàng này đã nêu vướng mắc hoặc rủi ro nào?',
+          },
+          decisions: {
+            label: 'Quyết định gần đây',
+            question: 'Những quyết định quan trọng nào đã thống nhất với khách hàng này?',
+          },
+        },
+        shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+        charCount: '{count}/{max} ký tự',
+      },
     },
     askThis: {
       label: 'Hỏi về cuộc họp này',
@@ -12869,6 +12946,33 @@ export const vi = {
       none: 'Không thấy gì trong bản ghi của cuộc họp này',
       private: 'Chỉ mình bạn thấy câu trả lời này và nó không được lưu. Bấm vào thời điểm dưới mỗi câu để mở đúng dòng bản ghi và kiểm tra, nhất là số liệu và tên riêng.',
       open: 'Mở bản ghi ở {time}',
+      workbench: {
+        startersLabel: 'Câu hỏi gợi ý',
+        starters: {
+          commitments: {
+            label: 'Cam kết & hạn chót',
+            question: 'Những cam kết và hạn chót nào đã thống nhất trong cuộc họp này?',
+          },
+          pricing: {
+            label: 'Giá & thanh toán',
+            question: 'Giá, chiết khấu hoặc điều khoản thanh toán nào đã bàn trong cuộc họp này?',
+          },
+          blockers: {
+            label: 'Vướng mắc & rủi ro',
+            question: 'Những vướng mắc hoặc rủi ro nào được nêu trong cuộc họp này?',
+          },
+          decisions: {
+            label: 'Quyết định chính',
+            question: 'Những quyết định nào đã được chốt trong cuộc họp này?',
+          },
+        },
+        shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+        charCount: '{count}/{max} ký tự',
+        copyAnswer: 'Sao chép kèm nguồn',
+        copiedAnswer: 'Đã sao chép',
+        copiedAnswerStatus: 'Đã sao chép câu trả lời kèm nguồn vào bộ nhớ tạm.',
+        copyAnswerFailed: 'Không thể sao chép câu trả lời. Hãy sao chép thủ công.',
+      },
     },
     // "Tuần này" trên trang Cuộc họp (#3949): những việc đã chốt và việc còn dở của các cuộc họp người dùng được đọc, và vài câu của Vy khi bấm.
     // Thời gian họp trong tuần (#4770): tính bằng code từ các cuộc họp người xem đọc được, không dùng AI.
@@ -17386,6 +17490,13 @@ export const vi = {
     openParentComment: 'Xem bình luận gốc',
     marketplaceOrderShort: 'Đơn #{orderNo}',
     marketplaceOrderBadge: 'Đơn TikTok Shop #{orderNo} (chỉ xem)',
+    campaignReplyBadge: 'Chiến dịch: {name}',
+    campaignReplyBadgeGeneric: 'Phản hồi chiến dịch email',
+    suppressionBannerPending: '{name} nhận thấy thư phản hồi này muốn ngừng nhận email tiếp thị. Hãy xem và duyệt để chặn gửi tiếp cho địa chỉ này.',
+    suppressionBannerExecuted: 'Đã duyệt chặn gửi tiếp (theo đề xuất của {name}): các chiến dịch email sau sẽ bỏ qua địa chỉ này.',
+    suppressionBannerClosed: 'Đề xuất ngừng gửi từ {name} đã đóng.',
+    suppressionBannerReview: 'Xem và duyệt',
+    suppressionBannerView: 'Xem đề xuất',
     privateReplyOpen: 'Trả lời riêng',
     privateReplyView: 'Xem tin nhắn riêng',
     privateReplySent: 'Đã trả lời riêng',
@@ -21167,6 +21278,11 @@ export const vi = {
       detailFromLabel: 'Hộp thư gửi đi',
       detailReplyToLabel: 'Địa chỉ nhận phản hồi',
       detailReplyToNone: 'Không có (người nhận không phản hồi được)',
+      detailReplyToInboxDefault: 'Hộp thư ({address})',
+      detailReplyToNoInboxGuide: 'Chưa kích hoạt địa chỉ nhận Hộp thư. Hãy mở Hộp thư để thư phản hồi tự về và {name} gắn cờ ngừng gửi.',
+      detailReplyToConnectInbox: 'Mở Hộp thư để kích hoạt',
+      replyToInboxDefaultHint: 'Để trống để thư phản hồi tự về Hộp thư ({address}), hoặc nhập địa chỉ khác để ghi đè.',
+      replyToNoInboxHint: 'Chưa có địa chỉ email nhận của Hộp thư; thư phản hồi sẽ chưa về Hộp thư và {name} chưa gắn cờ ngừng gửi được cho tới khi bạn kích hoạt.',
       previewImagesBlocked: 'Ảnh từ bên ngoài không được tải trong bản xem trước của bản nháp do AI soạn.',
       inspectButton: 'Quản lý',
       editButton: 'Chỉnh sửa',
@@ -21227,6 +21343,14 @@ export const vi = {
       analyticsBounceBreakdown: 'Vĩnh viễn: {hard} · Tạm thời: {soft}',
       analyticsComplaints: 'Báo rác',
       analyticsUnsubscribes: 'Hủy đăng ký',
+      analyticsReplies: 'Phản hồi',
+      analyticsRepliesListTitle: 'Phản hồi chiến dịch trong Hộp thư ({count})',
+      analyticsReplyAnonymous: 'Người nhận',
+      analyticsReplySuppressionPending: '{name}: chờ duyệt ngừng gửi',
+      analyticsReplySuppressionExecuted: 'Đã chặn gửi tiếp',
+      analyticsReplySuppressionReviewed: 'Đã xử lý đề xuất ngừng gửi',
+      analyticsReplyReviewSuppression: 'Duyệt ngừng gửi',
+      analyticsReplyOpenThread: 'Mở trong Hộp thư',
       analyticsClicks: 'Lượt nhấp liên kết',
       analyticsOpens: 'Lượt mở (tham khảo)',
       analyticsOpensMppLabel: 'Tìm hiểu về Apple MPP và số lượt mở',
@@ -25575,6 +25699,7 @@ export const vi = {
       packIdeas: 'Ý tưởng sẽ thêm vào kho ý tưởng (số lượng, rồi từng ý)',
       shareInfoTitle: 'Tiêu đề thẻ xin thông tin',
       shareInfoSubtitle: 'Mục đích hiển thị cho khách',
+      suppressionDetector: 'Cách phát hiện',
     },
     engageAboutValue: {
       zns_order_confirmed: 'Xác nhận đơn hàng',
@@ -25654,6 +25779,8 @@ export const vi = {
       pack_post_failed: 'lỗi',
       pack_post_cancelled: 'đã hủy',
       pack_post_archived: 'đã lưu trữ',
+      suppression_detector_keyword: 'Phát hiện từ khóa yêu cầu ngừng gửi trong phản hồi',
+      suppression_detector_ai: 'Đánh dấu bởi bộ phân loại AI (hãy đọc lại thư khách trước khi duyệt)',
     },
     engageBadge: 'Ứng dụng AI bên ngoài: không đáng tin',
     engageCoworkerBadge: 'Đề xuất từ đồng nghiệp AI',
@@ -25686,6 +25813,7 @@ export const vi = {
       social_occasion_pack_apply: 'Áp dụng bộ bài',
       email_campaign_schedule: 'Gửi chiến dịch email',
       email_contact_invite: 'Gửi thư mời xác nhận',
+      email_reply_suppress: 'Chặn gửi email tiếp thị',
       ads_launch_stop: 'Dừng chiến dịch',
       ads_pause_all: 'Dừng mọi quảng cáo',
       ads_object_pause: 'Tạm dừng quảng cáo',
@@ -25706,6 +25834,7 @@ export const vi = {
     engageFollowUpVisible: 'Mọi thành viên trong công ty đều đọc được công việc này và tiêu đề của nó, kể cả thành viên không mở được hội thoại. Hãy kiểm tra tiêu đề không chứa điều riêng tư của khách.',
     engageTainted: 'Do một ứng dụng AI bên ngoài viết. Hãy đọc như tin nhắn của người lạ: Ludy chưa kiểm tra và không tin nội dung này.',
     engageCoworkerTainted: 'Do đồng nghiệp AI của tổ chức soạn qua kết nối đã gắn. Ludy chưa kiểm tra nội dung này và luôn coi là chưa tin cậy.',
+    engageSuppressionNote: 'Được gắn cờ từ thư phản hồi chiến dịch. Hãy đọc kỹ thư khách trước khi duyệt chặn gửi email tiếp thị.',
     engageWhoAsked: 'Do ứng dụng AI “{client}” ({host}) đề nghị; tên là do chính ứng dụng tự khai.',
     engageCoworkerWhoAsked: 'Qua kết nối “⁨{client}⁩” (⁨{host}⁩).',
     engageNothingYet: 'Chưa có gì xảy ra. Khi bạn duyệt, Ludy làm việc này nhân danh bạn, với đủ các bước kiểm tra thường lệ (thời hạn trả lời, giới hạn của nền tảng, hạn mức và các công tắc dừng), và vẫn có thể bị từ chối. Nếu bạn từ chối thì việc này không bao giờ được làm.',
@@ -25746,6 +25875,7 @@ export const vi = {
       social_occasion_pack_apply: 'Áp dụng bộ bài của dịp này: gắn nhãn bộ bài cho các bài sau, thêm ghi chú lịch và ý tưởng (không gửi gì, không chi tiền)',
       email_campaign_schedule: 'Gửi chiến dịch email này',
       email_contact_invite: 'Gửi một thư mời xác nhận hai bước để khách đăng ký nhận chủ đề email này',
+      email_reply_suppress: 'Ngừng gửi email tiếp thị tới địa chỉ này',
       ads_launch_stop: 'Dừng lần chạy quảng cáo này',
       ads_pause_all: 'Dừng mọi quảng cáo và chặn các lần chạy mới',
       ads_object_pause: 'Tạm dừng một phần của quảng cáo đang chạy',
@@ -25828,6 +25958,7 @@ export const vi = {
       locationKind: 'Hình thức',
       locationValue: 'Địa điểm',
       description: 'Mô tả',
+      detector: 'Cách phát hiện',
     },
     issueCard: 'Hóa đơn sẽ được phát hành',
     issueSeller: 'Người bán: {name}',
@@ -26824,6 +26955,7 @@ export const vi = {
       email_draft: 'Soạn nháp chiến dịch email',
       email_rewrite: 'Viết lại nội dung và gợi ý tiêu đề email',
       email_campaign_summary: 'Tóm tắt hiệu quả chiến dịch email sau gửi',
+      email_reply_opt_out: 'Kiểm tra yêu cầu ngừng nhận thư trong phản hồi chiến dịch',
       email_send_time_explain: 'Diễn giải gợi ý khung giờ gửi chiến dịch email',
       messenger_vy_mention: 'Phản hồi khi được nhắc đến trong Tin nhắn',
       crm_booking_schedule: 'Đọc lời nhắn để gợi ý giờ hẹn',
@@ -38519,6 +38651,12 @@ export const vi = {
       },
       marketing_setting: {
         update: 'Cập nhật cài đặt tiếp thị email của tổ chức',
+      },
+      reply: {
+        eval_source: 'Đọc nội dung phản hồi chiến dịch để kiểm tra yêu cầu ngừng nhận thư',
+        prepare_suppression: 'Tạo đề nghị chặn gửi email tiếp thị theo phản hồi chiến dịch',
+        queue_ai_classify: 'Xếp hàng kiểm tra ý định ngừng nhận thư bằng AI cho phản hồi chiến dịch',
+        suppress_approved: 'Chặn gửi email tiếp thị theo đề nghị từ phản hồi chiến dịch đã duyệt',
       },
       contact: {
         create: 'Thêm điểm liên hệ email và ghi nhận đồng ý',
