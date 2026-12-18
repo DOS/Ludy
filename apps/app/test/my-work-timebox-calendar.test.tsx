@@ -3,19 +3,32 @@
 // verifies Timegrid (default) and Agenda layouts in vi/en, preserved legacy data-testid selectors,
 // overlap conflict badges, Vietnamese public holiday headers, planned-hours meter, current-time line,
 // overflow bucket, resize slider, keyboard slot picker, empty-slot panel, and viewer read-only gating.
-import type { ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TIME_ZONE,
   type MyWorkTask,
   type TodoSummary,
+  type WorkingHours,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import type { MyWorkCalendarItem } from '../src/lib/my-work.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: String,
+}));
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, className }: { children?: ReactNode; className?: string }) => (
@@ -25,8 +38,68 @@ vi.mock('@tanstack/react-router', () => ({
   ),
 }));
 
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (v: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return <PopoverCtx.Provider value={{ open: isOpen, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({
+      children,
+      align: _align,
+      side: _side,
+      sideOffset: _sideOffset,
+      container: _container,
+      ...rest
+    }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div {...rest}>{children}</div>
+    ),
+  };
+});
+
 const { EmptySlotSchedulePanel, MyWorkTimeboxCalendar } = await import(
   '../src/components/my-work/my-work-timebox-calendar.tsx'
+);
+const { MyWorkSplitCalendarRail } = await import(
+  '../src/components/my-work-split-calendar-rail.tsx'
 );
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
@@ -385,5 +458,380 @@ describe('MyWorkTimeboxCalendar SSR rendering (#8566)', () => {
         expect(html).toContain(`data-testid="timebox-slot-duration-${mins}"`);
       }
     }
+  });
+});
+
+const SPLIT_VN_HOURS: WorkingHours = {
+  timeZone: DEFAULT_TIME_ZONE,
+  windows: [1, 2, 3, 4, 5].flatMap((weekday) => [
+    { weekday, start: 8 * 60, end: 12 * 60 },
+    { weekday, start: 13 * 60 + 30, end: 17 * 60 + 30 },
+  ]),
+};
+
+async function clickNode(node: FakeDomNode | null): Promise<void> {
+  expect(node).not.toBeNull();
+  await act(async () => {
+    node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+  });
+}
+
+describe('MyWorkTimeboxCalendar & MyWorkSplitCalendarRail capacity UX and smart auto-place (#9783)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  it('renders daily capacity bars, warning/overload badges, holiday/weekend off badges, working-hours shading, and weekly summary strip in vi and en', () => {
+    const weekDays = [
+      '2026-04-27', // Mon: overloaded (9h / 8h)
+      '2026-04-28', // Tue: tight (7h / 8h = 88%)
+      '2026-04-29', // Wed: balanced (4h / 8h = 50%)
+      '2026-04-30', // Thu: VN holiday (off_day)
+      '2026-05-01', // Fri: VN holiday (off_day)
+      '2026-05-02', // Sat: weekend (off_day)
+      '2026-05-03', // Sun: weekend (off_day)
+    ];
+    const overloadedTodo = makeTodo({
+      id: 'todo-over-1',
+      title: 'Tổng hợp sổ sách tháng 4',
+      dueOn: '2026-04-27',
+      dueTime: '08:00',
+      durationMinutes: 300,
+    });
+    const tightTodo = makeTodo({
+      id: 'todo-tight-1',
+      title: 'Rà soát hợp đồng nhà cung cấp',
+      dueOn: '2026-04-28',
+      dueTime: '08:00',
+      durationMinutes: 420,
+    });
+    const balancedTodo = makeTodo({
+      id: 'todo-bal-1',
+      title: 'Lập kế hoạch bán hàng',
+      dueOn: '2026-04-29',
+      dueTime: '08:00',
+      durationMinutes: 240,
+    });
+    const itemsByDay: Record<string, MyWorkCalendarItem[]> = {
+      '2026-04-27': [
+        {
+          id: 'meeting:m-over',
+          source: 'meeting',
+          kind: 'meeting',
+          day: '2026-04-27',
+          startTime: '08:00',
+          endTime: '12:00',
+          startMin: 8 * 60,
+          endMin: 12 * 60,
+          durationMinutes: 240,
+          title: 'Họp rà soát quý',
+        },
+        {
+          id: 'todo:todo-over-1',
+          source: 'todo',
+          kind: 'todo',
+          day: '2026-04-27',
+          startTime: '13:30',
+          endTime: '18:30',
+          startMin: 13 * 60 + 30,
+          endMin: 18 * 60 + 30,
+          durationMinutes: 300,
+          title: overloadedTodo.title,
+          todo: overloadedTodo,
+        },
+      ],
+      '2026-04-28': [
+        {
+          id: 'todo:todo-tight-1',
+          source: 'todo',
+          kind: 'todo',
+          day: '2026-04-28',
+          startTime: '08:00',
+          endTime: '15:00',
+          startMin: 8 * 60,
+          endMin: 15 * 60,
+          durationMinutes: 420,
+          title: tightTodo.title,
+          todo: tightTodo,
+        },
+      ],
+      '2026-04-29': [
+        {
+          id: 'todo:todo-bal-1',
+          source: 'todo',
+          kind: 'todo',
+          day: '2026-04-29',
+          startTime: '08:00',
+          endTime: '12:00',
+          startMin: 8 * 60,
+          endMin: 12 * 60,
+          durationMinutes: 240,
+          title: balancedTodo.title,
+          todo: balancedTodo,
+        },
+      ],
+    };
+
+    for (const locale of ['vi', 'en'] as const) {
+      const html = renderWithIntl(
+        locale,
+        <MyWorkTimeboxCalendar
+          slug="demo"
+          locale={locale}
+          timeZone={DEFAULT_TIME_ZONE}
+          today="2026-04-27"
+          calendarMode="week"
+          calendarAnchor="2026-04-27"
+          days={weekDays}
+          rangeLabel="Tuần 27/04/2026 đến 03/05/2026"
+          itemsByDay={itemsByDay}
+          unscheduledTodos={[
+            makeTodo({
+              id: 'todo-u1',
+              title: 'Gửi hóa đơn điện tử',
+              dueOn: '2026-04-29',
+              dueTime: null,
+              durationMinutes: 60,
+              calendarEventId: null,
+            }),
+          ]}
+          teamTasks={[makeTask({ id: 'task-u1', title: 'Duyệt đơn mua hàng' })]}
+          workingHours={SPLIT_VN_HOURS}
+          writer={true}
+          projectsActive={true}
+          timeblockPending={false}
+          untimeblockPending={false}
+          creatingMeetingPrepId={null}
+          nowMs={Date.parse('2026-04-27T01:00:00.000Z')} // 08:00 VN
+          onTimeblockTodo={() => {}}
+          onUntimeblockTodo={() => {}}
+          onCreateTimeblockedTodo={() => {}}
+          onOpenEditTimeblock={() => {}}
+          onScheduleTeamTask={() => {}}
+          onOpenMeetingPrep={() => {}}
+          onOpenVyPlanner={() => {}}
+        />,
+      );
+
+      // Weekly summary strip + overloaded jump chip + @Vy planner button (no "Hỏi Ly")
+      expect(html).toContain('data-testid="calendar-week-capacity-strip"');
+      expect(html).toContain('data-testid="calendar-week-planned"');
+      expect(html).toContain('data-testid="calendar-week-busy"');
+      expect(html).toContain('data-testid="calendar-week-free"');
+      expect(html).toContain('data-testid="calendar-overload-jump-2026-04-27"');
+      expect(html).toContain('data-testid="calendar-week-vy-planner"');
+      expect(html).toContain(locale === 'vi' ? 'Nhờ Vy sắp lịch tuần' : 'Plan week with Vy');
+      expect(html).not.toContain('Hỏi Ly');
+
+      // Daily capacity ratios, semantic tones, overload badge, holiday/weekend off badges
+      expect(html).toContain('data-testid="calendar-capacity-meter-2026-04-27"');
+      expect(html).toContain('data-capacity-status="overloaded"');
+      expect(html).toContain('data-testid="calendar-overload-badge-2026-04-27"');
+      expect(html).toContain(locale === 'vi' ? 'Quá tải' : 'Overloaded');
+      expect(html).toContain(locale === 'vi' ? '9g / 8g' : '9h / 8h');
+      expect(html).toContain('bg-destructive');
+
+      expect(html).toContain('data-testid="calendar-capacity-meter-2026-04-28"');
+      expect(html).toContain('data-capacity-status="tight"');
+      expect(html).toContain(locale === 'vi' ? '7g / 8g' : '7h / 8h');
+      expect(html).toContain('bg-warning');
+
+      expect(html).toContain('data-testid="calendar-capacity-meter-2026-04-29"');
+      expect(html).toContain('data-capacity-status="balanced"');
+      expect(html).toContain(locale === 'vi' ? '4g / 8g' : '4h / 8h');
+      expect(html).toContain('bg-primary');
+
+      expect(html).toContain('data-testid="calendar-capacity-off-2026-04-30"');
+      expect(html).toContain(locale === 'vi' ? 'Nghỉ lễ' : 'Off');
+      expect(html).toContain('data-testid="calendar-capacity-off-2026-05-02"');
+
+      // Working-hours shading: 07:00 before hours & 12:00 lunch shaded with bg-muted/35, 08:00 working unshaded
+      expect(html).toMatch(/data-testid="timebox-slot-2026-04-28-07:00"[^>]*data-working-hour="false"/);
+      expect(html).toMatch(/data-testid="timebox-slot-2026-04-28-12:00"[^>]*data-working-hour="false"/);
+      expect(html).toMatch(/data-testid="timebox-slot-2026-04-28-08:00"[^>]*data-working-hour="true"/);
+      expect(html).toMatch(/data-testid="timebox-slot-2026-04-30-09:00"[^>]*data-working-hour="false"/);
+      expect(html).toContain('bg-muted/35');
+
+      // 44px (min-h-11) smart auto-place buttons for todo and team task
+      expect(html).toContain('data-testid="calendar-smart-schedule-todo-todo-u1"');
+      expect(html).toContain('data-testid="calendar-smart-schedule-task-task-u1"');
+      expect(html).toContain('min-h-11');
+    }
+  });
+
+  it('mounts with FakeDomNode and runs 1-click smart auto-place, overloaded-day jump, @Vy trigger, and Split Rail capacity auto-place', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const onTimeblockTodo = vi.fn();
+    const onCreateTimeblockedTodo = vi.fn();
+    const onOpenVyPlanner = vi.fn();
+    const onSmartScheduleRail = vi.fn();
+
+    const todoA = makeTodo({
+      id: 'todo-smart-1',
+      title: 'Gọi xác nhận lịch giao hàng',
+      revision: 4,
+      dueOn: '2026-04-28',
+      dueTime: null,
+      durationMinutes: 60,
+      calendarEventId: null,
+    });
+    const teamTaskA = makeTask({ id: 'task-smart-1', title: 'Kiểm tra kho vận' });
+
+    // On Tue 2026-04-28: 08:00-10:00 is blocked by a meeting, so next free 60m working slot is 10:00 (NOT hardcoded 09:00!)
+    const itemsByDay: Record<string, MyWorkCalendarItem[]> = {
+      '2026-04-27': [
+        {
+          id: 'meeting:m-mon',
+          source: 'meeting',
+          kind: 'meeting',
+          day: '2026-04-27',
+          startTime: '08:00',
+          endTime: '12:00',
+          startMin: 8 * 60,
+          endMin: 12 * 60,
+          durationMinutes: 240,
+          title: 'Họp giao ban',
+        },
+        {
+          id: 'todo:mon-heavy',
+          source: 'todo',
+          kind: 'todo',
+          day: '2026-04-27',
+          startTime: '13:30',
+          endTime: '18:30',
+          startMin: 13 * 60 + 30,
+          endMin: 18 * 60 + 30,
+          durationMinutes: 300,
+          title: 'Việc nặng thứ 2',
+          todo: makeTodo({ id: 'mon-heavy', dueOn: '2026-04-27', dueTime: '13:30', durationMinutes: 300 }),
+        },
+      ],
+      '2026-04-28': [
+        {
+          id: 'meeting:m-tue',
+          source: 'meeting',
+          kind: 'meeting',
+          day: '2026-04-28',
+          startTime: '08:00',
+          endTime: '10:00',
+          startMin: 8 * 60,
+          endMin: 10 * 60,
+          durationMinutes: 120,
+          title: 'Họp khách hàng sáng thứ 3',
+        },
+      ],
+    };
+
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+          <div>
+            <MyWorkTimeboxCalendar
+              slug="demo"
+              locale="vi"
+              timeZone={DEFAULT_TIME_ZONE}
+              today="2026-04-28"
+              calendarMode="week"
+              calendarAnchor="2026-04-28"
+              days={['2026-04-27', '2026-04-28', '2026-04-29', '2026-04-30', '2026-05-01', '2026-05-02', '2026-05-03']}
+              rangeLabel="Tuần 27/04/2026 đến 03/05/2026"
+              itemsByDay={itemsByDay}
+              unscheduledTodos={[todoA]}
+              teamTasks={[teamTaskA]}
+              workingHours={SPLIT_VN_HOURS}
+              writer={true}
+              projectsActive={true}
+              timeblockPending={false}
+              untimeblockPending={false}
+              creatingMeetingPrepId={null}
+              nowMs={Date.parse('2026-04-28T01:00:00.000Z')} // 08:00 VN on Tue
+              onTimeblockTodo={onTimeblockTodo}
+              onUntimeblockTodo={() => {}}
+              onCreateTimeblockedTodo={onCreateTimeblockedTodo}
+              onOpenEditTimeblock={() => {}}
+              onScheduleTeamTask={() => {}}
+              onOpenMeetingPrep={() => {}}
+              onOpenVyPlanner={onOpenVyPlanner}
+            />
+            <MyWorkSplitCalendarRail
+              day="2026-04-28"
+              today="2026-04-28"
+              dayHeading="Hôm nay, 28/04"
+              items={itemsByDay['2026-04-28'] ?? []}
+              unscheduledTodos={[todoA]}
+              workingHours={SPLIT_VN_HOURS}
+              timeZone={DEFAULT_TIME_ZONE}
+              nowMs={Date.parse('2026-04-28T01:00:00.000Z')}
+              loading={false}
+              error={null}
+              writer={true}
+              vyOpen={false}
+              onDayChange={() => {}}
+              onOpenFullCalendar={() => {}}
+              onOpenTodo={() => {}}
+              onOpenTimeblock={() => {}}
+              onQuickSchedule={() => {}}
+              onSmartSchedule={onSmartScheduleRail}
+              onOpenVyPlanner={onOpenVyPlanner}
+            />
+          </div>
+        </IntlProvider>,
+      );
+    });
+
+    // 1. 1-click "Tìm slot trống" for todo places at 10:00 (skipping 08:00-10:00 meeting) and has 44px min-h-11 + aria-label
+    const smartTodoBtn = container.querySelector('[data-testid="calendar-smart-schedule-todo-todo-smart-1"]');
+    expect(smartTodoBtn).not.toBeNull();
+    expect(smartTodoBtn?.className).toContain('min-h-11');
+    expect(smartTodoBtn?.getAttribute('aria-label')).toContain('Gọi xác nhận lịch giao hàng');
+    await clickNode(smartTodoBtn);
+    expect(onTimeblockTodo).toHaveBeenCalledWith({
+      todoId: 'todo-smart-1',
+      revision: 4,
+      dueOn: '2026-04-28',
+      dueTime: '10:00',
+      durationMinutes: 60,
+    });
+
+    // 2. 1-click "Tìm slot trống" for team task creates a 30m focus block at 10:00 (not 09:00)
+    const smartTaskBtn = container.querySelector('[data-testid="calendar-smart-schedule-task-task-smart-1"]');
+    expect(smartTaskBtn).not.toBeNull();
+    expect(smartTaskBtn?.className).toContain('min-h-11');
+    await clickNode(smartTaskBtn);
+    expect(onCreateTimeblockedTodo).toHaveBeenCalledWith({
+      title: 'Kiểm tra kho vận',
+      dueOn: '2026-04-28',
+      dueTime: '10:00',
+      durationMinutes: 30,
+    });
+
+    // 3. Clicking overloaded-day jump chip highlights Mon 2026-04-27 column header
+    const jumpChip = container.querySelector('[data-testid="calendar-overload-jump-2026-04-27"]');
+    await clickNode(jumpChip);
+    const monHeader = container.querySelector('[data-testid="calendar-day-header-2026-04-27"]');
+    expect(monHeader?.className).toContain('ring-destructive/60');
+
+    // 4. Weekly @Vy planner button fires onOpenVyPlanner
+    await clickNode(container.querySelector('[data-testid="calendar-week-vy-planner"]'));
+    expect(onOpenVyPlanner).toHaveBeenCalledTimes(1);
+
+    // 5. Split Calendar Rail shows 2g / 8g ratio and 1-click smart schedule places at 10:00
+    expect(container.querySelector('[data-testid="split-rail-capacity-ratio"]')?.textContent).toBe('2g / 8g');
+    const railSmartBtn = container.querySelector('[data-testid="split-rail-smart-schedule-todo-smart-1"]');
+    expect(railSmartBtn?.className).toContain('min-h-11');
+    await clickNode(railSmartBtn);
+    expect(onSmartScheduleRail).toHaveBeenCalledWith({
+      todo: todoA,
+      dueOn: '2026-04-28',
+      dueTime: '10:00',
+      durationMinutes: 60,
+    });
   });
 });

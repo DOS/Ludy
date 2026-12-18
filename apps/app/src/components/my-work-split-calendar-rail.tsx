@@ -2,12 +2,15 @@
 // Wave 14C Slice 3 (#6951): Full Split-View Calendar rail pairing My Work tasks with the Wave 14A
 // daily time-block agenda, day navigation (prev / today / next), quick 1-click timeblock scheduling,
 // and Vy daily planner trigger ("Vy sap lich hom nay").
+import { useMemo } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  DEFAULT_TIME_ZONE,
   addTodoLocalDays,
   type CalendarConnectionView,
   type TodoFeedView,
   type TodoSummary,
+  type WorkingHours,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -17,6 +20,13 @@ import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage } from '../lib/api.ts';
 import type { MyWorkCalendarItem } from '../lib/my-work.ts';
 import { isOptimisticTodoId } from '../lib/my-work-optimistic.ts';
+import {
+  TIMEBOX_DEFAULT_DURATION_MINUTES,
+  computeDayCapacityMetrics,
+  findNextFreeTimeboxSlot,
+  formatCapacityHoursNumber,
+  getVietnamHolidayForDay,
+} from '../lib/my-work-timebox.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 import { MyWorkCalendarSyncBar } from './my-work-calendar-sync-bar.tsx';
 import { ErrorText, ListSkeleton } from './ui.tsx';
@@ -27,6 +37,9 @@ export interface MyWorkSplitCalendarRailProps {
   dayHeading: string;
   items: readonly MyWorkCalendarItem[];
   unscheduledTodos: readonly TodoSummary[];
+  workingHours?: WorkingHours | null | undefined;
+  timeZone?: string | undefined;
+  nowMs?: number | undefined;
   loading: boolean;
   transitioning?: boolean | undefined;
   error: unknown;
@@ -44,6 +57,13 @@ export interface MyWorkSplitCalendarRailProps {
   onOpenTodo: (todoId: string) => void;
   onOpenTimeblock: (todo: TodoSummary) => void;
   onQuickSchedule: (todo: TodoSummary, day: string) => void;
+  onSmartSchedule?: ((input: {
+    todo: TodoSummary;
+    dueOn: string;
+    dueTime: string;
+    durationMinutes: number;
+  }) => void) | undefined;
+  onNoFreeSlot?: (() => void) | undefined;
   onScheduleTeamTask?: (item: MyWorkCalendarItem) => void;
   onOpenMeetingPrepNote?: ((item: MyWorkCalendarItem) => void) | undefined;
   creatingMeetingPrepId?: string | null | undefined;
@@ -58,6 +78,9 @@ export function MyWorkSplitCalendarRail({
   dayHeading,
   items,
   unscheduledTodos,
+  workingHours,
+  timeZone = DEFAULT_TIME_ZONE,
+  nowMs,
   loading,
   transitioning = false,
   error,
@@ -69,12 +92,29 @@ export function MyWorkSplitCalendarRail({
   onOpenTodo,
   onOpenTimeblock,
   onQuickSchedule,
+  onSmartSchedule,
+  onNoFreeSlot,
   onScheduleTeamTask,
   onOpenMeetingPrepNote,
   creatingMeetingPrepId,
   onOpenVyPlanner,
 }: MyWorkSplitCalendarRailProps) {
   const t = useTranslations('myWork');
+
+  const holiday = useMemo(() => getVietnamHolidayForDay(day), [day]);
+  const capacity = useMemo(
+    () => computeDayCapacityMetrics(day, items, workingHours, holiday),
+    [day, items, workingHours, holiday],
+  );
+  const usedHours = formatCapacityHoursNumber(capacity.totalLoadMinutes);
+  const totalHours = formatCapacityHoursNumber(capacity.workingMinutes);
+  const barWidthPct = Math.min(100, Math.max(0, capacity.utilizationPct));
+  const barToneClass =
+    capacity.status === 'overloaded'
+      ? 'bg-destructive'
+      : capacity.status === 'tight'
+        ? 'bg-warning'
+        : 'bg-primary';
 
   // Prefer unscheduled to-dos due on the viewed day first, then other open unscheduled to-dos.
   const quickScheduleCandidates = [
@@ -157,6 +197,69 @@ export function MyWorkSplitCalendarRail({
             onOpenFeedDialog={syncStatus.onOpenFeedDialog}
           />
         )}
+
+        {/* Daily capacity meter / off-day indicator */}
+        <div
+          data-testid="split-rail-capacity"
+          data-capacity-status={capacity.status}
+          className="space-y-1 pt-0.5"
+        >
+          {capacity.status === 'off_day' ? (
+            <div className="flex flex-wrap items-center gap-1">
+              {holiday && (
+                <Badge variant="warning" className="max-w-full truncate">
+                  {holiday.name}
+                </Badge>
+              )}
+              <Badge variant="outline" data-testid="split-rail-capacity-off">
+                {holiday ? t('calendar.capacityHolidayOff') : t('calendar.capacityDayOff')}
+              </Badge>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                <span
+                  data-testid="split-rail-capacity-ratio"
+                  className={cn(
+                    'tabular-nums font-medium',
+                    capacity.status === 'overloaded'
+                      ? 'text-destructive'
+                      : capacity.status === 'tight'
+                        ? 'text-warning'
+                        : 'text-subtle-foreground',
+                  )}
+                >
+                  {t('calendar.capacityRatio', { used: usedHours, total: totalHours })}
+                </span>
+                {capacity.status === 'overloaded' && (
+                  <Badge variant="destructive" data-testid="split-rail-overload-badge">
+                    {t('calendar.capacityOverloaded')}
+                  </Badge>
+                )}
+              </div>
+              <div
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={barWidthPct}
+                aria-label={t('calendar.capacityMeterAria', {
+                  day,
+                  used: usedHours,
+                  total: totalHours,
+                  pct: String(capacity.utilizationPct),
+                })}
+                data-testid="split-rail-capacity-bar"
+                className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+              >
+                <div
+                  data-testid="split-rail-capacity-fill"
+                  className={cn('h-full rounded-full transition-all motion-reduce:transition-none', barToneClass)}
+                  style={{ width: `${barWidthPct}%` }}
+                />
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Chronological daily agenda timeline */}
@@ -316,27 +419,66 @@ export function MyWorkSplitCalendarRail({
             {quickScheduleCandidates.map((todo) => {
               const isOptimistic = isOptimisticTodoId(todo.id);
               return (
-                <li key={todo.id} className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1.5 text-xs">
+                <li key={todo.id} className="space-y-1.5 rounded-md border border-border/70 px-2 py-1.5 text-xs">
                   <button
                     type="button"
                     disabled={isOptimistic}
                     onClick={() => onOpenTodo(todo.id)}
-                    className="min-w-0 flex-1 truncate text-left text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 max-md:min-h-11"
+                    className="block w-full min-w-0 truncate text-left text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 max-md:min-h-11"
                   >
                     {todo.title}
                   </button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={transitioning || isOptimistic}
-                    onClick={() => !transitioning && !isOptimistic && onQuickSchedule(todo, day)}
-                    data-testid={`split-rail-schedule-${todo.id}`}
-                    className="shrink-0 gap-1 max-md:min-h-11"
-                  >
-                    <ProjectIcon name="calendar" className="size-3" />
-                    {t('splitRail.quickScheduleAction')}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="default"
+                      disabled={transitioning || isOptimistic}
+                      aria-label={t('calendar.smartScheduleTodoAria', { title: todo.title })}
+                      onClick={() => {
+                        if (transitioning || isOptimistic) return;
+                        const duration = todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES;
+                        const slot = findNextFreeTimeboxSlot(
+                          [day],
+                          { [day]: items },
+                          workingHours,
+                          holiday ? { [day]: holiday } : {},
+                          duration,
+                          day,
+                          nowMs ?? Date.now(),
+                          timeZone,
+                        );
+                        if (slot && onSmartSchedule) {
+                          onSmartSchedule({
+                            todo,
+                            dueOn: slot.day,
+                            dueTime: slot.startTime,
+                            durationMinutes: slot.durationMinutes,
+                          });
+                        } else {
+                          if (!slot) onNoFreeSlot?.();
+                          onQuickSchedule(todo, day);
+                        }
+                      }}
+                      data-testid={`split-rail-smart-schedule-${todo.id}`}
+                      className="min-h-11 shrink-0 gap-1"
+                    >
+                      <ProjectIcon name="clock" className="size-3" />
+                      {t('calendar.smartScheduleButton')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={transitioning || isOptimistic}
+                      onClick={() => !transitioning && !isOptimistic && onQuickSchedule(todo, day)}
+                      data-testid={`split-rail-schedule-${todo.id}`}
+                      className="shrink-0 gap-1 max-md:min-h-11"
+                    >
+                      <ProjectIcon name="calendar" className="size-3" />
+                      {t('splitRail.quickScheduleAction')}
+                    </Button>
+                  </div>
                 </li>
               );
             })}
