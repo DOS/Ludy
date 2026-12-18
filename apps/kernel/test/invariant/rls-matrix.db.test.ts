@@ -148,6 +148,8 @@ const MACHINERY = new Set([
   'ludy_sign.webhook',
   'ludy_sign.webhook_delivery',
   'ludy_social.chat_alert_target',
+  // #9894 (Step 0): definer-only CredentialBroker-sealed HMAC signing secret envelope per BYO social listening webhook source: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_social.listening_source_secret',
 ]);
 // Tables whose row factory (and MACHINERY entry, for definer-only tables) lands on main before the table itself. CI
 // runs main's copy of this file on the PR that adds a table with org_id, so the factory has to be on main first;
@@ -241,6 +243,10 @@ const PENDING_TABLES = new Set<string>([
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
   // #8318 Step 0 -> Step 1: ludy_social.occasion_off graduated to active RLS checks (NO_UPDATE: insert and delete only).
+  // #9894 (Step 0): BYO social listening & review items (INSERT-only mcp_engage_write staging + human triage, DELETE revoked), org-scoped listening sources (owner/admin write, user/system select), and definer-only sealed webhook secrets (MACHINERY). Land before their tables.
+  'ludy_social.listening_item',
+  'ludy_social.listening_source',
+  'ludy_social.listening_source_secret',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -498,6 +504,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
   ['ludy_sign.reminder_settings', () => 'false'], // Per-org eSign auto-reminder cadence settings (#6519 Slice 11a); user or system context only, agent reads none.
   ['ludy_sign.template_approver', () => 'false'], // Default internal pre-send approver on a template (#6346 Slice 9a); user or system context only, agent reads none.
+  ['ludy_social.listening_item', () => 'false'], // BYO social listening & review items (#9894); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
+  ['ludy_social.listening_source', () => 'false'], // BYO social listening & review sources (#9894); read in user and system contexts only, agent contexts read none.
   ['ludy_social.notification', () => 'false'], // Per member.
   ['ludy_social.notification_mail_off', () => 'false'], // Per member.
   ['ludy_social.notification_mute', () => 'false'], // Per member.
@@ -877,6 +885,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_task_field_value',
   'ludy_projects.project_task_label',
   'ludy_projects.task_attachment',
+  'ludy_social.listening_source',
 ]);
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose plan (docs/plan/projects-software-core.md section 2.4, docs/plan/projects-pro-goals-fields-automations.md) limits management
 // to the project owner / org owner / org admin; invariant write controls use a project owned by the test member while reads stay tested on a plain project_member.
@@ -898,6 +907,7 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
   'ludy_projects.project_meta_field',
+  'ludy_social.listening_source',
 ]);
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
@@ -920,6 +930,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.task_attachment', ['SELECT', 'INSERT', 'DELETE']],
+  ['ludy_social.listening_source', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
 ]);
 const ACTOR_TYPE_USER_OR_SYSTEM_QUAL_RE =
   /^\(?\(\s*SELECT\s+ludy_kernel\.ctx_actor_type\(\)(?:\s+AS\s+ctx_actor_type)?\s*\)\s*=\s*ANY\s*\(\s*ARRAY\[(?:'user'::text,\s*'system'::text|'system'::text,\s*'user'::text)\]\s*\)\)?$/;
@@ -1197,6 +1208,16 @@ const socialReportScheduleRow = (o: { id: string; owner: string }) => ({
   created_by: o.owner,
 });
 const socialFeedRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), url: `https://rls-${tag()}.example/feed.xml`, created_by: o.owner });
+const socialListeningSourceRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  kind: 'webhook',
+  name: `RLS Listening Source ${tag()}`,
+  hook_key_hash: hex64(),
+  enabled: 'true',
+  created_by: o.owner,
+  updated_by: o.owner,
+});
 const socialBioPageRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), slug: `rls-${tag()}`, title: 'RLS matrix bio', created_by: o.owner });
 const socialIdeaRow = (o: { id: string; owner: string }) => ({ org_id: o.id, id: randomUUID(), title: 'RLS matrix idea', stage: 'new', created_by: o.owner });
 const socialReviewLinkRow = (o: { id: string; owner: string }) => {
@@ -9930,6 +9951,42 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_social.link_preview': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), url: `https://example.com/rls-${tag()}`, url_sha256: hex64(), status: 'pending', requested_at: new Date().toISOString() } }),
   },
+  // #9894 (Step 0): tainted BYO social listening & review items (staged by webhook definer, worker RSS/owned-mention poll, manual user entry, or sealed mcp_engage_write; triaged by humans; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_social.listening_item': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        ingest_channel: 'manual',
+        source_label: 'Manual Listening Entry',
+        external_id: `rls-${tag()}`,
+        platform: 'web',
+        item_kind: 'mention',
+        body: `RLS matrix listening mention ${tag()}`,
+        published_at: '2026-12-18T00:00:00Z',
+        sentiment: 'unclassified',
+        tainted: 'true',
+        actor_origin: 'user',
+        status: 'open',
+        created_by: o.owner,
+      },
+    }),
+    update: { set: 'updated_at = updated_at' },
+  },
+  // #9894 (Step 0): org-scoped BYO social listening & review source (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  'ludy_social.listening_source': {
+    make: (o) => ({ row: socialListeningSourceRow(o) }),
+  },
+  // #9894 (Step 0): definer-only sealed CredentialBroker HMAC signing secret envelope per BYO listening source (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_social.listening_source_secret': {
+    make: (o) => {
+      const source = socialListeningSourceRow(o);
+      return {
+        setup: [{ table: 'ludy_social.listening_source', values: source }],
+        row: { org_id: o.id, id: randomUUID(), source_id: source.id, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
   // A library file taken out of the Social pickers (#1302): at most one archive row per file (a unique key), so every
   // row gets a file of its own.
   'ludy_social.media_archive': {
@@ -11501,6 +11558,17 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         });
       }
 
+      if (table === 'ludy_social.listening_item') {
+        it('revokes DELETE from all non-definer runtime roles (#9894)', async () => {
+          factoryFor(table);
+          for (const actor of actors.filter((a) => a.role !== 'ludy_definer_tenant')) {
+            const who = `${actor.name} on ${table}`;
+            expect(can(table, actor.role, 'DELETE'), `${who}: holds DELETE`).toBe(false);
+            expectDenied(await probe(actor, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1`, [orgs.A.id])), PRIVILEGE_DENIED, `${who}: deleting its own rows`);
+          }
+        });
+      }
+
       if (table === 'ludy_email.audience_member') {
         it('lets a plain org member add and remove audience members on an existing audience and contact point', async () => {
           const factory = factoryFor(table);
@@ -12240,9 +12308,11 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('label' in baseRow ? { label: `RLS label ${tag()}` } : {}),
               ...('key' in baseRow ? { key: `cf_${tag()}` } : {}),
               ...('slug' in baseRow ? { slug: `ch-${tag()}` } : {}),
+              ...('hook_key_hash' in baseRow ? { hook_key_hash: hex64() } : {}),
               ...('user_id' in baseRow ? { user_id: actorUserId } : {}),
               ...('author_user_id' in baseRow ? { author_user_id: actorUserId } : {}),
               ...('created_by' in baseRow ? { created_by: actorUserId } : {}),
+              ...('updated_by' in baseRow ? { updated_by: actorUserId } : {}),
               ...('uploaded_by' in baseRow ? { uploaded_by: actorUserId } : {}),
               ...('storage_key' in baseRow ? { storage_key: `projects/${orgs.A.id}/${nextId}` } : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
