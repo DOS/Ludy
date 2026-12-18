@@ -39,11 +39,10 @@ export function CommandPalettePanel({
   const t = useTranslations('palette');
   const listId = useId();
   const results = useMemo(() => resolvePaletteResults(entries, query, found, activeSubmenu), [entries, query, found, activeSubmenu]);
-  const isComposingRef = useRef(false);
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // Enter and the arrows pick a candidate while an input method is composing; leave them to it.
-    if (event.nativeEvent.isComposing || isComposingRef.current) return;
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape' && activeSubmenu) {
       event.preventDefault();
       event.stopPropagation();
@@ -96,9 +95,6 @@ export function CommandPalettePanel({
           placeholder={activeSubmenu ? activeSubmenu.label : t('placeholder')}
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
-          onCompositionStart={() => { isComposingRef.current = true; }}
-          onCompositionEnd={() => { isComposingRef.current = false; }}
-          onBlur={() => { isComposingRef.current = false; }}
           onKeyDown={onKeyDown}
           className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-subtle-foreground max-md:min-h-11"
         />
