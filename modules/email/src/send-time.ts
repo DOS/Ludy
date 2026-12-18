@@ -129,8 +129,8 @@ async function querySendTimeBuckets(
          GROUP BY r.id, r.sent_at, m.sent_at, r.updated_at
         HAVING COALESCE(pg_catalog.min(e.occurred_at), r.sent_at, m.sent_at, r.updated_at) >= ${cutoff}
       )
-      SELECT pg_catalog.extract(ISODOW FROM (delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS weekday,
-             pg_catalog.extract(HOUR FROM (delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
+      SELECT pg_catalog.date_part('isodow', (delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS weekday,
+             pg_catalog.date_part('hour', (delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
              pg_catalog.count(*)::text AS cnt
         FROM recipient_deliveries
        GROUP BY 1, 2`.execute(ctx.trx);
@@ -171,8 +171,8 @@ async function querySendTimeBuckets(
          GROUP BY r.id, r.sent_at, m.sent_at, r.updated_at
         HAVING COALESCE(pg_catalog.min(e.occurred_at), r.sent_at, m.sent_at, r.updated_at) >= ${cutoff}
       )
-      SELECT pg_catalog.extract(ISODOW FROM (delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS weekday,
-             pg_catalog.extract(HOUR FROM (delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
+      SELECT pg_catalog.date_part('isodow', (delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS weekday,
+             pg_catalog.date_part('hour', (delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
              pg_catalog.count(*)::text AS cnt
         FROM recipient_deliveries
        GROUP BY 1, 2`.execute(ctx.trx);
@@ -202,8 +202,8 @@ async function querySendTimeBuckets(
          ORDER BY COALESCE(l.last_clicked_at, c.sent_at, c.started_at, c.scheduled_at, l.updated_at) DESC
          LIMIT ${MAX_CLICK_LINK_SCAN}
       )
-      SELECT pg_catalog.extract(ISODOW FROM (clicked_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS weekday,
-             pg_catalog.extract(HOUR FROM (clicked_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
+      SELECT pg_catalog.date_part('isodow', (clicked_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS weekday,
+             pg_catalog.date_part('hour', (clicked_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
              COALESCE(pg_catalog.sum(click_count), 0)::text AS cnt
         FROM bounded_links
        GROUP BY 1, 2`.execute(ctx.trx);
@@ -242,8 +242,8 @@ async function querySendTimeBuckets(
          ORDER BY cm.sent_at DESC
          LIMIT ${MAX_REPLY_SCAN}
       )
-      SELECT pg_catalog.extract(ISODOW FROM (sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS weekday,
-             pg_catalog.extract(HOUR FROM (sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
+      SELECT pg_catalog.date_part('isodow', (sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS weekday,
+             pg_catalog.date_part('hour', (sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh'))::int AS hour,
              pg_catalog.count(*)::text AS cnt
         FROM bounded_replies
        GROUP BY 1, 2`.execute(ctx.trx);
