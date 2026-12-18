@@ -49,7 +49,13 @@ const ISO_UTC = `YYYY-MM-DD"T"HH24:MI:SS"Z"`;
 
 // Who and what an ask is about, from the records themselves, so an approver reads names, times, numbers and states and not ids. Read as the approver (an owner or an admin, who reads every record the ask
 // names); text is shown as the card shows any text (marked, bounded). An id the database does not know, or a command with nothing to show, leaves the list empty; it never throws.
-export async function engageAboutOf(trx: Transaction<Database>, orgId: string, command: string, payload: unknown): Promise<About> {
+export async function engageAboutOf(
+  trx: Transaction<Database>,
+  orgId: string,
+  command: string,
+  payload: unknown,
+  query?: <T>(name: string, input: unknown) => Promise<T>,
+): Promise<About> {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return [];
   const p = payload as Record<string, unknown>;
   switch (command) {
@@ -83,7 +89,7 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
     case 'crm.order.zns_notify_approved':
       return orderZnsNotifyAbout(trx, orgId, p);
     case 'crm.whatsapp.template_send_approved':
-      return whatsappTemplateSendAbout(trx, orgId, p);
+      return whatsappTemplateSendAbout(trx, orgId, p, query);
     case 'crm.sales_order.deliver_approved':
     case 'crm.sales_order.cancel_approved':
       return salesOrderAbout(trx, orgId, p);
@@ -493,7 +499,12 @@ async function orderZnsNotifyAbout(trx: Transaction<Database>, orgId: string, p:
 
 // Sending one WhatsApp Business outbound template notice (#9795): reads booking/order, customer name,
 // notice type, proven PDPL consent state (with at most last 3 phone digits), template preview, and VND cost directly from DB.
-async function whatsappTemplateSendAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+async function whatsappTemplateSendAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+  query?: <T>(name: string, input: unknown) => Promise<T>,
+): Promise<About> {
   const bookingId = idOf(p.bookingId);
   const orderId = idOf(p.orderId);
   const rawNoticeType =
@@ -570,6 +581,26 @@ async function whatsappTemplateSendAbout(trx: Transaction<Database>, orgId: stri
   }
   if (rawNoticeType) {
     push(out, 'whatsappNoticeType', rawNoticeType);
+    if (rawNoticeType === 'payment_receipt' && orderId) {
+      let paymentDisplay = 'unrecorded';
+      if (query) {
+        try {
+          const settlement = await query<{
+            items: ReadonlyArray<{ orderId: string; state: string; issuedTotal: string; openAmount: string; estimated?: boolean }>;
+          }>('finance.sales_order.settlement', { orderIds: [orderId] });
+          const item = settlement.items.find((i) => i.orderId.toLowerCase() === orderId);
+          if (item && (item.state === 'paid' || item.state === 'partly_paid') && !item.estimated) {
+            const paid = money(item.issuedTotal).minus(money(item.openAmount));
+            if (paid.greaterThan(0)) {
+              paymentDisplay = `${paid.toFixed(2)} VND`;
+            }
+          }
+        } catch {
+          paymentDisplay = 'unrecorded';
+        }
+      }
+      push(out, 'whatsappPayment', paymentDisplay);
+    }
     const tmpl = await trx
       .selectFrom('ludy_crm.whatsapp_template')
       .select(['display_name', 'template_preview', 'unit_cost_vnd'])

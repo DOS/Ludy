@@ -456,7 +456,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
               variant="outline"
               className="max-md:min-h-11"
               disabled={!consentPartyId.trim() || confirmConsent.isPending}
-              onClick={() => confirmConsent.mutate({ partyId: consentPartyId.trim(), consentSource: 'manual' })}
+              onClick={() => confirmConsent.mutate({ partyId: consentPartyId.trim() })}
             >
               {t('confirmConsentBtn')}
             </Button>
@@ -472,7 +472,8 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
           </div>
         </div>
 
-        <form className="space-y-2" onSubmit={onSendManual}>
+        {canManage ? (
+          <form className="space-y-2" onSubmit={onSendManual}>
           <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('manualSendTitle')}</h4>
           <p className="text-xs text-muted-foreground">{t('manualSendHint')}</p>
           <div className="space-y-1">
@@ -509,7 +510,8 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
           <Button type="submit" className="max-md:min-h-11" disabled={!sendTargetId.trim() || sendManual.isPending}>
             {sendManual.isPending ? t('sending') : t('sendNowBtn')}
           </Button>
-        </form>
+          </form>
+        ) : null}
       </div>
 
       {d && d.recentSends.length > 0 ? (

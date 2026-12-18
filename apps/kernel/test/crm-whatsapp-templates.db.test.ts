@@ -246,9 +246,14 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
       { actor: asUser(a.adminUser, true), orgId: a.orgId },
     );
 
-    // Unproven PDPL consent is refused.
+    // Plain member cannot invoke crm.whatsapp.template_send directly (GRANTORS only, matching Zalo ZNS).
     await expect(
       app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId }, { actor: asUser(a.member), orgId: a.orgId }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Unproven PDPL consent is refused for owner/admin.
+    await expect(
+      app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId }, { actor: asUser(a.adminUser), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'WHATSAPP_CONSENT_REQUIRED', status: 409 });
 
     // Confirm PDPL consent -> send succeeds in stub mode, reserves 400.00 VND atomically.
@@ -257,7 +262,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     const first = await app.execute<{ sendId: string; status: string; costVnd: string; transportMode: string; deduplicated: boolean }>(
       'crm.whatsapp.template_send',
       { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-1' },
-      { actor: asUser(a.member), orgId: a.orgId },
+      { actor: asUser(a.adminUser), orgId: a.orgId },
     );
     expect(first).toMatchObject({ status: 'queued', costVnd: '400.00', transportMode: 'stub', deduplicated: false });
 
@@ -265,7 +270,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     const dup = await app.execute<{ sendId: string; deduplicated: boolean }>(
       'crm.whatsapp.template_send',
       { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-1' },
-      { actor: asUser(a.member), orgId: a.orgId },
+      { actor: asUser(a.adminUser), orgId: a.orgId },
     );
     expect(dup.sendId).toBe(first.sendId);
     expect(dup.deduplicated).toBe(true);
@@ -285,10 +290,10 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     const second = await app.execute<{ sendId: string }>(
       'crm.whatsapp.template_send',
       { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-2' },
-      { actor: asUser(a.member), orgId: a.orgId },
+      { actor: asUser(a.adminUser), orgId: a.orgId },
     );
     await expect(
-      app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-3' }, { actor: asUser(a.member), orgId: a.orgId }),
+      app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-3' }, { actor: asUser(a.adminUser), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'WHATSAPP_MONTHLY_CAP_REACHED', status: 409 });
 
     // Permanent failure refunds cap -> third send now succeeds!
@@ -296,7 +301,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     const third = await app.execute<{ sendId: string }>(
       'crm.whatsapp.template_send',
       { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-3' },
-      { actor: asUser(a.member), orgId: a.orgId },
+      { actor: asUser(a.adminUser), orgId: a.orgId },
     );
     // Settling as unknown keeps counting toward cap (800.00 / 900.00 used).
     await worker.execute('crm.whatsapp.template_send_claim', { sendId: third.sendId }, { actor: SYSTEM, orgId: a.orgId });
@@ -308,11 +313,30 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     expect(cfgView.failedCount).toBe(1);
     expect(cfgView.unknownCount).toBe(1);
 
-    // Revoking consent suppresses sends immediately.
+    // Unpaid sales order cannot send payment_receipt (fails closed with WHATSAPP_PAYMENT_NOT_RECORDED).
+    await app.execute(
+      'crm.whatsapp.template_set',
+      {
+        noticeType: 'payment_receipt',
+        enabled: true,
+        templateName: 'ludy_payment_receipt_v1',
+        languageCode: 'vi',
+        displayName: 'Bien nhan thanh toan',
+        templatePreview: 'Xin chao {{1}}, da nhan {{2}} cho {{3}}',
+        paramMap: { '1': 'customer_name', '2': 'payment_amount', '3': 'receipt_reference' },
+        unitCostVnd: '400.00',
+      },
+      { actor: asUser(a.adminUser, true), orgId: a.orgId },
+    );
     await app.execute('crm.whatsapp.config_set', { enabled: true, channelConnectionId: null, monthlyCapVnd: '5000.00', defaultUnitCostVnd: '400.00' }, { actor: asUser(a.adminUser, true), orgId: a.orgId });
+    await expect(
+      app.execute('crm.whatsapp.template_send', { noticeType: 'payment_receipt', orderId: a.orderId, idempotencyKey: 'unpaid-receipt' }, { actor: asUser(a.adminUser), orgId: a.orgId }),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_PAYMENT_NOT_RECORDED', status: 409 });
+
+    // Revoking consent suppresses sends immediately.
     await app.execute('crm.party.revoke_whatsapp_consent', { partyId: a.partyId }, { actor: asUser(a.member), orgId: a.orgId });
     await expect(
-      app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-revoked' }, { actor: asUser(a.member), orgId: a.orgId }),
+      app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-revoked' }, { actor: asUser(a.adminUser), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'WHATSAPP_CONSENT_REVOKED', status: 409 });
 
     // Re-confirming revoked consent requires owner/admin with fresh MFA (plain member is refused with 403).
@@ -325,7 +349,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     const simSend = await app.execute<{ sendId: string }>(
       'crm.whatsapp.template_send',
       { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-sim' },
-      { actor: asUser(a.member), orgId: a.orgId },
+      { actor: asUser(a.adminUser), orgId: a.orgId },
     );
     expect(await worker.execute('crm.whatsapp.template_send_claim', { sendId: simSend.sendId }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ claimed: true });
     await worker.execute(
@@ -340,7 +364,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     // Erasing party refuses sends with PARTY_ERASED.
     await admin((c) => c.query('UPDATE ludy_kernel.party SET erased_at = now(), phone = NULL WHERE org_id = $1 AND id = $2', [a.orgId, a.partyId]));
     await expect(
-      app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-erased' }, { actor: asUser(a.member), orgId: a.orgId }),
+      app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-erased' }, { actor: asUser(a.adminUser), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'PARTY_ERASED', status: 409 });
 
     // Cross-org isolation: Org B sees unconfigured empty state, zero rows from Org A, and cannot send to Org A's order.
@@ -457,7 +481,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
       },
       { actor: asUser(a.owner, true), orgId: a.orgId },
     );
-    await app.execute('crm.party.confirm_whatsapp_consent', { partyId: a.partyId, consentSource: 'whatsapp_opt_in' }, { actor: asUser(a.owner), orgId: a.orgId });
+    await app.execute('crm.party.confirm_whatsapp_consent', { partyId: a.partyId }, { actor: asUser(a.owner), orgId: a.orgId });
 
     const companyGrant = await insertGrant(a.orgId, a.owner, ['ludy.read', 'ludy.engage.write'], 'company');
     const memberGrant = await insertGrant(a.orgId, a.owner, ['ludy.read'], 'member');
@@ -527,6 +551,16 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
         { actor: asUser(a.owner), orgId: a.orgId },
       ),
     ).rejects.toMatchObject({ code: 'WHATSAPP_PHONE_MONTHLY_LIMIT', status: 409 });
+
+    // Past booking cannot receive booking_reminder (fails closed with WHATSAPP_BOOKING_PAST).
+    await admin((c) => c.query(`UPDATE ludy_crm.booking SET starts_at = now() - interval '1 hour', ends_at = now() WHERE org_id = $1 AND id = $2`, [a.orgId, a.bookingId]));
+    await expect(
+      app.execute(
+        'crm.whatsapp.template_send',
+        { noticeType: 'booking_reminder', bookingId: a.bookingId, idempotencyKey: 'past-booking' },
+        { actor: asUser(a.owner), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_BOOKING_PAST', status: 409 });
 
     // Audit rows never leak raw phone number.
     const auditRows = await admin((c) =>

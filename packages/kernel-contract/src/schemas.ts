@@ -1104,6 +1104,7 @@ export const zEngageProposalAbout = z.object({
     'whatsappTemplate',
     'whatsappTemplatePreview',
     'whatsappConsent',
+    'whatsappPayment',
     'whatsappCost',
     'campaignState',
     'campaignRevision',

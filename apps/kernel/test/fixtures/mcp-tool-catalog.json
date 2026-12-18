@@ -3755,7 +3755,7 @@
       "required": [
         "noticeType"
       ],
-      "inputSchemaSha256": "6028de266361133e28d8fdd17584b6dbc9149932c3bae3d62385f4461ed6267c",
+      "inputSchemaSha256": "c8631a96e5e6bd956c46ef0ea54f296d96dc60413c28a04059775f61470c2adf",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {

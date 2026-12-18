@@ -1778,6 +1778,8 @@ export interface CrmWhatsappTemplateSendTable {
   month_key: string;
   idempotency_key: string;
   cost_vnd: string;
+  receipt_amount_vnd: string | null;
+  receipt_date: string | null;
   status: Generated<string>;
   transport_mode: Generated<string>;
   provider_msg_id: string | null;

@@ -93,6 +93,8 @@ CREATE TABLE IF NOT EXISTS ludy_crm.whatsapp_template_send (
   month_key text NOT NULL CHECK (month_key ~ '^\d{4}-\d{2}$'),
   idempotency_key text NOT NULL CHECK (pg_catalog.char_length(idempotency_key) BETWEEN 1 AND 160),
   cost_vnd numeric(18, 2) NOT NULL CHECK (cost_vnd > 0),
+  receipt_amount_vnd numeric(18, 2) CHECK (receipt_amount_vnd IS NULL OR receipt_amount_vnd > 0),
+  receipt_date text CHECK (receipt_date IS NULL OR receipt_date ~ '^\d{2}/\d{2}/\d{4}$'),
   status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sent', 'simulated', 'failed', 'unknown')),
   transport_mode text NOT NULL DEFAULT 'live' CHECK (transport_mode IN ('live', 'stub')),
   provider_msg_id text CHECK (provider_msg_id IS NULL OR pg_catalog.char_length(provider_msg_id) <= 300),
@@ -112,6 +114,9 @@ CREATE TABLE IF NOT EXISTS ludy_crm.whatsapp_template_send (
     (notice_type IN ('booking_confirmation', 'booking_reminder') AND booking_id IS NOT NULL AND order_id IS NULL)
     OR
     (notice_type IN ('order_confirmation', 'payment_receipt') AND order_id IS NOT NULL AND booking_id IS NULL)
+  ),
+  CONSTRAINT whatsapp_template_send_receipt_check CHECK (
+    notice_type <> 'payment_receipt' OR (receipt_amount_vnd IS NOT NULL AND receipt_date IS NOT NULL)
   )
 );
 

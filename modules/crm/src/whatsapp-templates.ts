@@ -26,6 +26,7 @@ import {
   zWhatsAppTemplateSend,
   zWhatsAppTemplateSet,
   type McpWhatsAppTemplateStatus,
+  type SalesOrderSettlement,
   type WhatsAppTemplateConfigView,
   type WhatsAppTemplateNoticeType,
   type WhatsAppTemplateParamMap,
@@ -135,6 +136,23 @@ function parseParamMap(raw: unknown, noticeType: WhatsAppTemplateNoticeType): Wh
 
 function formatVndDisplay(raw: string): string {
   return `${formatMoney2(money(raw))} VND`;
+}
+
+function formatVnDate(date: Date): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).formatToParts(date);
+  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  return `${d}/${m}/${y}`;
+}
+
+async function lockPartyWhatsAppConsent(ctx: Pick<QueryContext, 'trx' | 'orgId'>, partyId: string): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.whatsapp.consent:${ctx.orgId}:${partyId}`}, 0))`.execute(ctx.trx);
 }
 
 export async function lockOrgWhatsAppCap(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<void> {
@@ -569,7 +587,7 @@ export const partyConfirmWhatsAppConsent = defineCommand({
   sideEffect: 'internal',
   access: STAFF,
   target: (input) => ({ type: 'kernel.party', id: input.partyId }),
-  handler: async (ctx, input): Promise<{ partyId: string; consentProven: true; consentSource: 'manual' | 'whatsapp_opt_in' }> => {
+  handler: async (ctx, input): Promise<{ partyId: string; consentProven: true; consentSource: 'manual' }> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới xác nhận được đồng ý PDPL của khách');
     const party = await resolveCanonicalParty(ctx, input.partyId.toLowerCase());
     if (!party) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy khách hàng');
@@ -579,8 +597,11 @@ export const partyConfirmWhatsAppConsent = defineCommand({
       throw new DomainError('WHATSAPP_PHONE_INVALID', 422, 'Khách hàng chưa có số điện thoại WhatsApp hợp lệ');
     }
     const phoneHash = await mailAddressHash(ctx, whatsappPhoneHashInput(ctx.orgId, normalized));
-    const source = input.consentSource ?? 'manual';
+    // User-submitted confirmations always record 'manual'; 'whatsapp_opt_in' is reserved for inbound WhatsApp opt-in webhooks.
+    const source = 'manual' as const;
     const userId = ctx.actor.userId;
+
+    await lockPartyWhatsAppConsent(ctx, party.id);
 
     const prior = await ctx.trx
       .selectFrom('ludy_crm.party_whatsapp_consent')
@@ -588,32 +609,21 @@ export const partyConfirmWhatsAppConsent = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('party_id', '=', party.id)
       .executeTakeFirst();
-    if (prior?.revoked_at !== null && prior?.revoked_at !== undefined) {
-      if ((ctx.role !== 'owner' && ctx.role !== 'admin') || !hasFreshMfa(ctx.actor)) {
-        throw new DomainError(
-          'WHATSAPP_CONSENT_REVOKED_REQUIRES_ADMIN_MFA',
-          403,
-          'Khách đã thu hồi đồng ý WhatsApp trước đó; cần chủ sở hữu hoặc quản trị viên xác thực 2FA gần nhất để ghi nhận đồng ý mới',
-        );
-      }
+    const canOverrideRevoked = (ctx.role === 'owner' || ctx.role === 'admin') && hasFreshMfa(ctx.actor);
+    if (prior?.revoked_at !== null && prior?.revoked_at !== undefined && !canOverrideRevoked) {
+      throw new DomainError(
+        'WHATSAPP_CONSENT_REVOKED_REQUIRES_ADMIN_MFA',
+        403,
+        'Khách đã thu hồi đồng ý WhatsApp trước đó; cần chủ sở hữu hoặc quản trị viên xác thực 2FA gần nhất để ghi nhận đồng ý mới',
+      );
     }
 
-    await ctx.trx
-      .insertInto('ludy_crm.party_whatsapp_consent')
-      .values({
-        org_id: ctx.orgId,
-        party_id: party.id,
-        phone_hash: phoneHash,
-        consent_version: WHATSAPP_TEMPLATE_CONSENT_VERSION,
-        consent_source: source,
-        consented_at: ctx.now,
-        confirmed_by: userId,
-        confirmed_at: ctx.now,
-        revoked_at: null,
-        revoked_by: null,
-      })
-      .onConflict((oc) =>
-        oc.columns(['org_id', 'party_id']).doUpdateSet({
+    if (canOverrideRevoked) {
+      await ctx.trx
+        .insertInto('ludy_crm.party_whatsapp_consent')
+        .values({
+          org_id: ctx.orgId,
+          party_id: party.id,
           phone_hash: phoneHash,
           consent_version: WHATSAPP_TEMPLATE_CONSENT_VERSION,
           consent_source: source,
@@ -622,9 +632,47 @@ export const partyConfirmWhatsAppConsent = defineCommand({
           confirmed_at: ctx.now,
           revoked_at: null,
           revoked_by: null,
-        }),
-      )
-      .execute();
+        })
+        .onConflict((oc) =>
+          oc.columns(['org_id', 'party_id']).doUpdateSet({
+            phone_hash: phoneHash,
+            consent_version: WHATSAPP_TEMPLATE_CONSENT_VERSION,
+            consent_source: source,
+            consented_at: ctx.now,
+            confirmed_by: userId,
+            confirmed_at: ctx.now,
+            revoked_at: null,
+            revoked_by: null,
+          }),
+        )
+        .execute();
+    } else {
+      const { rows: upserted } = await sql<{ party_id: string }>`
+        INSERT INTO ludy_crm.party_whatsapp_consent (
+          org_id, party_id, phone_hash, consent_version, consent_source,
+          consented_at, confirmed_by, confirmed_at, revoked_at, revoked_by
+        )
+        VALUES (
+          ${ctx.orgId}::uuid, ${party.id}::uuid, ${phoneHash}, ${WHATSAPP_TEMPLATE_CONSENT_VERSION}, ${source},
+          ${ctx.now}, ${userId}::uuid, ${ctx.now}, NULL, NULL
+        )
+        ON CONFLICT (org_id, party_id) DO UPDATE
+        SET phone_hash = EXCLUDED.phone_hash,
+            consent_version = EXCLUDED.consent_version,
+            consent_source = EXCLUDED.consent_source,
+            consented_at = EXCLUDED.consented_at,
+            confirmed_by = EXCLUDED.confirmed_by,
+            confirmed_at = EXCLUDED.confirmed_at
+        WHERE ludy_crm.party_whatsapp_consent.revoked_at IS NULL
+        RETURNING party_id`.execute(ctx.trx);
+      if (upserted.length === 0) {
+        throw new DomainError(
+          'WHATSAPP_CONSENT_REVOKED_REQUIRES_ADMIN_MFA',
+          403,
+          'Khách đã thu hồi đồng ý WhatsApp trước đó; cần chủ sở hữu hoặc quản trị viên xác thực 2FA gần nhất để ghi nhận đồng ý mới',
+        );
+      }
+    }
 
     ctx.audit({
       partyId: party.id,
@@ -650,6 +698,8 @@ export const partyRevokeWhatsAppConsent = defineCommand({
     if (!party) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy khách hàng');
     if (party.erased_at !== null) throw new DomainError('PARTY_ERASED', 409, 'Dữ liệu cá nhân của khách hàng này đã được xóa theo PDPL');
     const userId = ctx.actor.userId;
+
+    await lockPartyWhatsAppConsent(ctx, party.id);
 
     const normalized = normalizeWhatsAppPhone(party.phone);
     const hashInput = normalized ? whatsappPhoneHashInput(ctx.orgId, normalized) : `wa_tpl:revoked:${ctx.orgId}:${party.id}`;
@@ -688,7 +738,7 @@ export const whatsappTemplateSend = defineCommand({
   input: zWhatsAppTemplateSend,
   risk: 'R2',
   sideEffect: 'external',
-  access: STAFF,
+  access: GRANTORS,
   target: (input) =>
     input.bookingId
       ? { type: 'crm.booking', id: input.bookingId }
@@ -737,18 +787,23 @@ export const whatsappTemplateSend = defineCommand({
     let bookingId: string | null = null;
     let orderId: string | null = null;
     let rawPartyId: string | null = null;
+    let receiptAmountVnd: string | null = null;
+    let receiptDate: string | null = null;
 
     if (input.bookingId) {
       bookingId = input.bookingId.toLowerCase();
       const booking = await ctx.trx
         .selectFrom('ludy_crm.booking')
-        .select(['id', 'status', 'party_id'])
+        .select(['id', 'status', 'party_id', 'starts_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', bookingId)
         .executeTakeFirst();
       if (!booking) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lịch hẹn');
       if (booking.status === 'cancelled') {
         throw new DomainError('WHATSAPP_TARGET_CANCELLED', 409, 'Không thể gửi thông báo WhatsApp cho lịch hẹn đã hủy');
+      }
+      if (new Date(booking.starts_at).getTime() <= ctx.now.getTime()) {
+        throw new DomainError('WHATSAPP_BOOKING_PAST', 409, 'Không thể gửi thông báo lịch hẹn WhatsApp cho lịch đã bắt đầu hoặc đã qua');
       }
       rawPartyId = booking.party_id;
     } else if (input.orderId) {
@@ -762,6 +817,33 @@ export const whatsappTemplateSend = defineCommand({
       if (!order) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đơn hàng');
       if (order.status === 'cancelled') {
         throw new DomainError('WHATSAPP_TARGET_CANCELLED', 409, 'Không thể gửi thông báo WhatsApp cho đơn hàng đã hủy');
+      }
+      if (input.noticeType === 'payment_receipt') {
+        // Payment receipts require verified recorded payment in Accounting; never fabricate a receipt from an unpaid order.
+        let settlement: SalesOrderSettlement | null = null;
+        try {
+          settlement = await ctx.query<SalesOrderSettlement>('finance.sales_order.settlement', { orderIds: [orderId] });
+        } catch {
+          settlement = null;
+        }
+        const item = settlement?.items.find((i) => i.orderId.toLowerCase() === orderId);
+        if (!item || (item.state !== 'paid' && item.state !== 'partly_paid') || item.estimated) {
+          throw new DomainError(
+            'WHATSAPP_PAYMENT_NOT_RECORDED',
+            409,
+            'Chưa có khoản thanh toán xác nhận trong Kế toán cho đơn hàng này; không thể gửi biên nhận thanh toán',
+          );
+        }
+        const paidAmount = money(item.issuedTotal).minus(money(item.openAmount));
+        if (paidAmount.lessThanOrEqualTo(0)) {
+          throw new DomainError(
+            'WHATSAPP_PAYMENT_NOT_RECORDED',
+            409,
+            'Chưa có khoản thanh toán xác nhận trong Kế toán cho đơn hàng này; không thể gửi biên nhận thanh toán',
+          );
+        }
+        receiptAmountVnd = formatMoney2(paidAmount);
+        receiptDate = formatVnDate(ctx.now);
       }
       rawPartyId = order.party_id;
     }
@@ -790,11 +872,14 @@ export const whatsappTemplateSend = defineCommand({
 
     const monthKey = znsMonthKey(ctx.now);
     const targetId = bookingId ?? (orderId as string);
-    const idempotencyKey = input.idempotencyKey ?? `${input.noticeType}:${targetId}:${monthKey}`;
+    // Always scope caller-supplied idempotency keys to noticeType + targetId so reusing a key across different orders or bookings never suppresses a real send.
+    const idempotencyKey = input.idempotencyKey
+      ? `${input.noticeType}:${targetId}:${input.idempotencyKey}`
+      : `${input.noticeType}:${targetId}:${monthKey}`;
 
     const existing = await ctx.trx
       .selectFrom('ludy_crm.whatsapp_template_send')
-      .select(['id', 'status', 'cost_vnd', 'month_key', 'transport_mode'])
+      .select(['id', 'status', 'cost_vnd', 'month_key', 'transport_mode', 'notice_type', 'booking_id', 'order_id'])
       .where('org_id', '=', ctx.orgId)
       .where('idempotency_key', '=', idempotencyKey)
       .where('status', 'in', ['queued', 'sent', 'simulated', 'unknown'])
@@ -803,6 +888,9 @@ export const whatsappTemplateSend = defineCommand({
       existing
       && (existing.status === 'queued' || existing.status === 'sent' || existing.status === 'simulated' || existing.status === 'unknown')
     ) {
+      if (existing.notice_type !== input.noticeType || existing.booking_id !== bookingId || existing.order_id !== orderId) {
+        throw new DomainError('CONFLICT', 409, 'Khóa chống trùng lặp đã được sử dụng cho một thông báo khác');
+      }
       return {
         sendId: existing.id,
         status: existing.status,
@@ -854,6 +942,8 @@ export const whatsappTemplateSend = defineCommand({
         month_key: monthKey,
         idempotency_key: idempotencyKey,
         cost_vnd: costStr,
+        receipt_amount_vnd: receiptAmountVnd,
+        receipt_date: receiptDate,
         status: 'queued',
         transport_mode: transportMode,
         provider_msg_id: null,
@@ -942,6 +1032,8 @@ export const whatsappTemplateSendRead = defineQuery({
         's.channel_connection_id',
         's.template_name',
         's.language_code',
+        's.receipt_amount_vnd',
+        's.receipt_date',
         'cfg.enabled as config_enabled',
         'cfg.channel_connection_id as config_channel_connection_id',
         'cfg.monthly_cap_vnd',
@@ -987,8 +1079,12 @@ export const whatsappTemplateSendRead = defineQuery({
     const usage = await whatsappMonthSpentVnd(ctx, currentMonthKey);
     if (money(usage.spent).greaterThan(money(row.monthly_cap_vnd))) return null;
 
-    if (row.booking_id && (!row.booking_status || row.booking_status === 'cancelled')) return null;
+    if (row.booking_id) {
+      if (!row.booking_status || row.booking_status === 'cancelled') return null;
+      if (!row.booking_starts_at || new Date(row.booking_starts_at).getTime() <= Date.now()) return null;
+    }
     if (row.order_id && (!row.order_status || row.order_status === 'cancelled')) return null;
+    if (row.notice_type === 'payment_receipt' && (!row.receipt_amount_vnd || !row.receipt_date)) return null;
 
     const party = await resolveCanonicalParty(ctx, row.party_id);
     if (!party || party.erased_at !== null) return null;
@@ -1011,6 +1107,8 @@ export const whatsappTemplateSendRead = defineQuery({
         : new Date(row.order_date).toISOString().slice(0, 10)
       : '';
     const orderTotal = row.order_total ? formatVndDisplay(row.order_total) : '';
+    const paymentAmount = row.receipt_amount_vnd ? formatVndDisplay(row.receipt_amount_vnd) : '';
+    const paymentDate = row.receipt_date ?? '';
     const customerName = (row.booking_visitor_name ?? row.order_buyer_name ?? party.name ?? 'Quý khách').trim() || 'Quý khách';
 
     const fieldValues: Record<WhatsAppTemplateParamSource, string> = {
@@ -1021,8 +1119,8 @@ export const whatsappTemplateSendRead = defineQuery({
       order_number: (row.order_number ?? '').trim(),
       order_total: orderTotal,
       order_date: orderDate,
-      payment_amount: orderTotal,
-      payment_date: orderDate,
+      payment_amount: paymentAmount,
+      payment_date: paymentDate,
       receipt_reference: (row.order_number ?? '').trim(),
     };
 

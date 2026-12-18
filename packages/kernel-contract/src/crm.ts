@@ -900,7 +900,7 @@ export const zWhatsAppTemplateSend = z
     noticeType: z.enum(WHATSAPP_TEMPLATE_NOTICE_TYPES),
     bookingId: zId.optional(),
     orderId: zId.optional(),
-    idempotencyKey: z.string().trim().min(1).max(160).refine(noNul, 'no NUL character').optional(),
+    idempotencyKey: z.string().trim().min(1).max(80).refine(noNul, 'no NUL character').optional(),
   })
   .superRefine((val, ctx) => {
     const isBooking = val.noticeType === 'booking_confirmation' || val.noticeType === 'booking_reminder';
@@ -915,7 +915,6 @@ export type WhatsAppTemplateSendInputContract = z.infer<typeof zWhatsAppTemplate
 
 export const zPartyWhatsAppConsentAction = z.strictObject({
   partyId: zId,
-  consentSource: z.enum(['manual', 'whatsapp_opt_in']).optional(),
 });
 
 export const zMcpWhatsAppTemplateStatus = z.strictObject({

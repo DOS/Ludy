@@ -107,6 +107,7 @@ const ABOUT_KEYS = [
   'whatsappTemplate',
   'whatsappTemplatePreview',
   'whatsappConsent',
+  'whatsappPayment',
   'whatsappCost',
   'campaignTopic',
   'campaignAi',
@@ -316,6 +317,9 @@ export function EngageProposalCard({ engage, kind, status, superseded = false, c
       if (a.value === 'revoked') return t('engageAboutValue.whatsapp_consent_revoked');
       if (a.value === 'unproven') return t('engageAboutValue.whatsapp_consent_unproven');
       if (a.value === 'invalid_phone') return t('engageAboutValue.whatsapp_consent_invalid_phone');
+    }
+    if (a.label === 'whatsappPayment') {
+      if (a.value === 'unrecorded') return t('engageAboutValue.whatsapp_payment_unrecorded');
     }
     if (a.label === 'packPosts') {
       return a.value
