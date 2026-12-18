@@ -214,6 +214,42 @@ describe('createLiveSender', () => {
       await vi.advanceTimersByTimeAsync(2001);
       expect(done).toBe(true);
     });
+
+    it('resolves immediately on finish({ timeoutMs: 0 }), cancels pending retry backoff timer, and fires zero further uploads (#9992)', async () => {
+      const send = vi.fn(() => Promise.reject(new HttpError(503)));
+      const sender = createLiveSender({ send, baseDelayMs: 60_000 });
+      sender.push(blob(), 1000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const finishPromise = sender.finish({ timeoutMs: 0 });
+      expect(sender.status().stopped).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(finishPromise).resolves.toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('aborts the in-flight AbortSignal synchronously on finish({ timeoutMs: 0 }) (#9992)', async () => {
+      const seenSignals: Array<AbortSignal | undefined> = [];
+      const sender = createLiveSender({
+        send: (_piece, signal) => {
+          seenSignals.push(signal);
+          return new Promise<void>(() => undefined);
+        },
+      });
+      sender.push(blob(), 1000);
+      expect(seenSignals[0]?.aborted).toBe(false);
+
+      const finishPromise = sender.finish({ timeoutMs: 0 });
+      expect(seenSignals[0]?.aborted).toBe(true);
+      expect(sender.status().stopped).toBe(true);
+      await expect(finishPromise).resolves.toBeUndefined();
+    });
   });
 });
 
@@ -323,6 +359,37 @@ describe('startLiveCapture', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('abandon stops the sender before live.stop() and ignores a final dataavailable burst (#9992)', async () => {
+    const recorder = fakeRecorder();
+    const send = vi.fn(() => Promise.resolve());
+    let senderStoppedDuringStopCall = false;
+    const live = startLiveCapture({
+      enabled: true,
+      makeRecorder: () => recorder,
+      send,
+      now: () => 0,
+    })!;
+
+    // Override stop() to emit both synchronous and microtask dataavailable bursts.
+    recorder.stop = () => {
+      senderStoppedDuringStopCall = live.status().stopped;
+      recorder.state = 'inactive';
+      recorder.emit('dataavailable', { data: new Blob(['sync-last']) });
+      queueMicrotask(() => {
+        recorder.emit('dataavailable', { data: new Blob(['async-last']) });
+        recorder.emit('stop', {});
+      });
+    };
+
+    live.abandon();
+    await tick();
+    await tick();
+
+    expect(senderStoppedDuringStopCall).toBe(true);
+    expect(live.status().stopped).toBe(true);
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
