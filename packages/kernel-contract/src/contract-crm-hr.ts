@@ -1443,9 +1443,9 @@ export const crmContract = {
     setConfig: oc.input(zWhatsAppTemplateConfigSet).output(z.strictObject({ id: z.string(), enabled: z.boolean(), monthlyCapVnd: z.string() })),
     setTemplate: oc.input(zWhatsAppTemplateSet).output(z.strictObject({ id: z.string(), noticeType: z.enum(['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt']), enabled: z.boolean() })),
     disableTemplate: oc.input(zWhatsAppTemplateDisable).output(z.strictObject({ noticeType: z.enum(['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt']), enabled: z.literal(false) })),
-    confirmConsent: oc.input(zPartyWhatsAppConsentAction).output(z.strictObject({ partyId: z.string(), consentProven: z.literal(true), consentSource: z.enum(['manual', 'whatsapp_opt_in']) })),
+    confirmConsent: oc.input(zPartyWhatsAppConsentAction).output(z.strictObject({ partyId: z.string(), consentProven: z.literal(true), consentSource: z.literal('manual') })),
     revokeConsent: oc.input(zPartyZnsConsentAction).output(z.strictObject({ partyId: z.string(), revoked: z.literal(true) })),
-    send: oc.input(zWhatsAppTemplateSend).output(z.strictObject({ sendId: z.string(), status: z.enum(['queued', 'sent', 'unknown']), costVnd: z.string(), monthKey: z.string(), transportMode: z.enum(['live', 'stub']), deduplicated: z.boolean() })),
+    send: oc.input(zWhatsAppTemplateSend).output(z.strictObject({ sendId: z.string(), status: z.enum(['queued', 'sent', 'simulated', 'unknown']), costVnd: z.string(), monthKey: z.string(), transportMode: z.enum(['live', 'stub']), deduplicated: z.boolean() })),
   },
   // A member's bookings as a feed for Google Calendar or Outlook (#1382): each host makes, replaces and revokes their
   // own address; the token is in the create answer only.
