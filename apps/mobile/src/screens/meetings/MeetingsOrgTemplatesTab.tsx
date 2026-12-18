@@ -14,7 +14,6 @@ import {
   TEMPLATES_ACTIVE_MAX,
   TEMPLATE_NAME_MAX,
   type TemplateInput,
-  type TemplateSectionInput,
 } from './slice3z-model.ts';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { MinutesTemplateView } from './model.ts';
@@ -40,7 +39,7 @@ export function MeetingsOrgTemplatesTab({
   const [editingId, setEditingId] = useState<string | null>(null); // 'new' for create
   const [isArchivedView, setIsArchivedView] = useState(false);
   const [draftName, setDraftName] = useState('');
-  const [draftSections, setDraftSections] = useState<TemplateSectionInput[]>([]);
+  const [draftSections, setDraftSections] = useState<Array<{ clientId: string; key?: string; title: string; hint: string }>>([]);
   const [submitting, setSubmitting] = useState(false);
 
   const templates = query.data?.templates || [];

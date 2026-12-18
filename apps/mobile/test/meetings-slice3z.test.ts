@@ -62,6 +62,7 @@ describe('Slice 3z additional logic checks', () => {
       }
     };
     const res = await addOrgGlossaryTerm({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', term: 'Test' });
+    if (!res.ok) console.error((res as any).reason);
     expect(res.ok).toBe(true);
   });
 
@@ -151,6 +152,7 @@ describe('Slice 3z actions tests', () => {
       }
     };
     const res = await loadOrgSettingsGovernance({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin' });
+    if (!res.ok) console.error((res as any).reason);
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.value.settings.audioRetentionDays).toBe(0);
@@ -167,6 +169,7 @@ describe('Slice 3z actions tests', () => {
       }
     };
     const res = await loadOrgAdminTemplates({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin' });
+    if (!res.ok) console.error((res as any).reason);
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.value.templates.length).toBe(1);
