@@ -2,7 +2,7 @@
 // What the transcript's line buttons do for highlights (#4819): the marks of a meeting, the click that adds the caller's own mark or takes it away (Shift and a click marks a range), and the words of a
 // refusal. Kept apart from the highlights card so the transcript panel can use it without importing the card (which imports the transcript's clock).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -27,36 +27,80 @@ export function useHighlights(meetingId: string) {
  */
 export function useLineMarks(meetingId: string) {
   const list = useHighlights(meetingId);
-  const last = useRef<number | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const last = useRef<{ meetingId: string; second: number } | null>(null);
+  const activeMeetingIdRef = useRef(meetingId);
+  activeMeetingIdRef.current = meetingId;
+  const scopeEpochRef = useRef(0);
+  const mountedRef = useRef(true);
+  const [errorState, setErrorState] = useState<{ meetingId: string; error: unknown } | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    last.current = null;
+    setErrorState(null);
+  }, [meetingId]);
+
   const add = useMutation({
-    mutationFn: (range: { startSeconds: number; endSeconds: number }) => orpc.meetings.highlight.add.call({ meetingId, ...range }),
-    onSuccess: refreshHighlights,
-    onError: setError,
+    mutationFn: (vars: { targetMeetingId: string; epoch: number; startSeconds: number; endSeconds: number; anchorSecond: number }) =>
+      orpc.meetings.highlight.add.call({
+        meetingId: vars.targetMeetingId,
+        startSeconds: vars.startSeconds,
+        endSeconds: vars.endSeconds,
+      }),
+    onSuccess: (_res, vars) => {
+      if (mountedRef.current && vars.targetMeetingId === activeMeetingIdRef.current && vars.epoch === scopeEpochRef.current) {
+        last.current = { meetingId: vars.targetMeetingId, second: vars.anchorSecond };
+      }
+      return refreshHighlights();
+    },
+    onError: (err, vars) => {
+      if (!mountedRef.current || vars.targetMeetingId !== activeMeetingIdRef.current || vars.epoch !== scopeEpochRef.current) {
+        return;
+      }
+      setErrorState({ meetingId: vars.targetMeetingId, error: err });
+    },
   });
   const remove = useMutation({
-    mutationFn: (highlightId: string) => orpc.meetings.highlight.remove.call({ meetingId, highlightId }),
-    onSuccess: refreshHighlights,
-    onError: setError,
+    mutationFn: (vars: { targetMeetingId: string; epoch: number; highlightId: string }) =>
+      orpc.meetings.highlight.remove.call({
+        meetingId: vars.targetMeetingId,
+        highlightId: vars.highlightId,
+      }),
+    onSuccess: () => refreshHighlights(),
+    onError: (err, vars) => {
+      if (!mountedRef.current || vars.targetMeetingId !== activeMeetingIdRef.current || vars.epoch !== scopeEpochRef.current) {
+        return;
+      }
+      setErrorState({ meetingId: vars.targetMeetingId, error: err });
+    },
   });
   const highlights = list.data?.highlights ?? [];
-  const busy = add.isPending || remove.isPending;
+  const busy =
+    (add.isPending && add.variables?.targetMeetingId === meetingId && add.variables?.epoch === scopeEpochRef.current) ||
+    (remove.isPending && remove.variables?.targetMeetingId === meetingId && remove.variables?.epoch === scopeEpochRef.current);
+  const error = errorState?.meetingId === meetingId ? errorState.error : null;
   const click = (startSeconds: number, shift: boolean) => {
     if (busy) return;
-    setError(null);
-    const from = last.current;
+    setErrorState(null);
+    const anchorSecond = Math.floor(startSeconds);
+    const from = last.current && last.current.meetingId === meetingId ? last.current.second : null;
     if (shift && from !== null) {
-      last.current = Math.floor(startSeconds);
-      add.mutate(rangeBetween(from, startSeconds));
+      add.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, ...rangeBetween(from, startSeconds), anchorSecond });
       return;
     }
     const own = ownSingleAt(highlights, startSeconds);
     if (own) {
       // Taking a mark away is not a place to start a range from.
-      remove.mutate(own.id);
+      remove.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, highlightId: own.id });
     } else {
-      last.current = Math.floor(startSeconds);
-      add.mutate(rangeBetween(startSeconds, startSeconds));
+      add.mutate({ targetMeetingId: meetingId, epoch: scopeEpochRef.current, ...rangeBetween(startSeconds, startSeconds), anchorSecond });
     }
   };
   return { highlights, busy, error, click };

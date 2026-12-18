@@ -5,9 +5,9 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { IntlProvider } from 'use-intl';
+import { IntlProvider, useTranslations } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SpeakerGuessAnswer, Transcript } from '@ludy/kernel-contract';
+import type { SpeakerGuessAnswer, Transcript, TranscriptTranslationStatus } from '@ludy/kernel-contract';
 import { TRANSCRIPT_SEGMENTS_MAX } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -21,41 +21,69 @@ const client = vi.hoisted(() => ({
   mergeLinesCalls: [] as unknown[],
   speakerGuessCalls: [] as unknown[],
   speakerGuessResponse: { state: 'none', errorCode: null, guesses: [], dropped: 0 } as SpeakerGuessAnswer,
+  correctHandler: null as ((input: unknown) => Promise<unknown>) | null,
+  nameSpeakerHandler: null as ((input: unknown) => Promise<unknown>) | null,
+  mergeLinesHandler: null as ((input: unknown) => Promise<unknown>) | null,
+  speakerGuessHandler: null as ((input: unknown) => Promise<unknown>) | null,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  client.current = new QC();
+  client.current = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
-          return () => ({
-            queryKey: path,
-            queryFn: () => {
-              const cached = client.current.getQueryData(path);
-              return cached !== undefined ? Promise.resolve(cached) : Promise.reject(new Error('not fetched'));
-            },
-          });
+          return (opts?: { input?: { meetingId?: string; to?: string } }) => {
+            const meetingId = opts?.input?.meetingId;
+            const to = opts?.input?.to;
+            const scopedKey = meetingId
+              ? to !== undefined
+                ? [...path, meetingId, to]
+                : [...path, meetingId]
+              : path;
+            const meetingKey = meetingId ? [...path, meetingId] : path;
+            const key =
+              client.current.getQueryData(scopedKey) !== undefined
+                ? scopedKey
+                : client.current.getQueryData(meetingKey) !== undefined
+                  ? meetingKey
+                  : path;
+            return {
+              queryKey: key,
+              queryFn: () => {
+                const cached =
+                  client.current.getQueryData(scopedKey) ??
+                  client.current.getQueryData(meetingKey) ??
+                  client.current.getQueryData(path);
+                return cached !== undefined ? Promise.resolve(cached) : Promise.reject(new Error('not fetched'));
+              },
+            };
+          };
         }
         if (prop === 'call') {
           return async (input?: unknown) => {
             const key = path.join('.');
             if (key === 'meetings.transcript.correct') {
               client.correctCalls.push(input);
+              if (client.correctHandler) return client.correctHandler(input);
               return {};
             }
             if (key === 'meetings.results.nameSpeaker') {
               client.nameSpeakerCalls.push(input);
-              const payload = input as { label: string; name: string };
-              return { meetingId: 'm1', label: payload.label, name: payload.name, lines: 1 };
+              if (client.nameSpeakerHandler) return client.nameSpeakerHandler(input);
+              const payload = input as { meetingId?: string; label: string; name: string };
+              return { meetingId: payload.meetingId ?? 'm1', label: payload.label, name: payload.name, lines: 1 };
             }
             if (key === 'meetings.transcript.mergeLines') {
               client.mergeLinesCalls.push(input);
-              return { meetingId: 'm1', mergedSegmentId: 'merged-1', removedSegmentIds: ['s1', 's2'], startSeconds: 0, endSeconds: 15, speakerLabel: 'Lan', text: 'Merged' };
+              if (client.mergeLinesHandler) return client.mergeLinesHandler(input);
+              const payload = input as { meetingId?: string };
+              return { meetingId: payload.meetingId ?? 'm1', mergedSegmentId: 'merged-1', removedSegmentIds: ['s1', 's2'], startSeconds: 0, endSeconds: 15, speakerLabel: 'Lan', text: 'Merged' };
             }
             if (key === 'meetings.results.speakerGuess') {
               client.speakerGuessCalls.push(input);
+              if (client.speakerGuessHandler) return client.speakerGuessHandler(input);
               return client.speakerGuessResponse;
             }
             return {};
@@ -75,7 +103,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { MeetingTranscript, TranscriptLine, clock } = await import('../src/components/meeting-transcript.tsx');
+const { MeetingTranscript, SpeakerMergeBar, TranscriptLine, clock } = await import('../src/components/meeting-transcript.tsx');
 
 const segment = (id: string, startSeconds: number, text: string, over: Partial<Transcript['segments'][number]> = {}) => ({
   id,
@@ -764,5 +792,558 @@ describe('hoisted row labels and aria-label parity (#7712)', () => {
     } finally {
       client.current.removeQueries({ queryKey: ['meetings', 'highlight', 'list'] });
     }
+  });
+});
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+}
+
+function setFieldValue(node: FakeDomNode, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  setter?.call(node, value);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function pickSelectValue(node: FakeDomNode, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+  for (const opt of node.options) opt.selected = opt.value === value;
+  setter?.call(node, value);
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+function LineEditorHarness({
+  seg,
+  onSave,
+}: {
+  seg: Transcript['segments'][number];
+  onSave: (input: { segmentId: string; beforeText: string; text?: string | undefined; speakerLabel?: string | undefined }) => Promise<void>;
+}) {
+  const t = useTranslations('meetings.transcript');
+  const th = useTranslations('meetings.highlights');
+  return (
+    <ul>
+      <TranscriptLine
+        segment={seg}
+        editable
+        focused={false}
+        markable={false}
+        markCovered={false}
+        markPressed={false}
+        markBusy={false}
+        onMarkClick={() => undefined}
+        onSave={onSave}
+        t={t}
+        th={th}
+      />
+    </ul>
+  );
+}
+
+describe('Cross-meeting isolation and background refetch preservation (#9993)', () => {
+  const domHarness = createScopedDomHarness(() => {
+    client.correctCalls.length = 0;
+    client.nameSpeakerCalls.length = 0;
+    client.mergeLinesCalls.length = 0;
+    client.speakerGuessCalls.length = 0;
+    client.speakerGuessResponse = { state: 'none', errorCode: null, guesses: [], dropped: 0 };
+    client.correctHandler = null;
+    client.nameSpeakerHandler = null;
+    client.mergeLinesHandler = null;
+    client.speakerGuessHandler = null;
+  });
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    client.current.clear();
+  });
+
+  function seedMeeting(
+    meetingId: string,
+    transcript: Transcript,
+    opts?: {
+      translationTargets?: ('en' | 'ja' | 'zh' | 'ko' | 'vi')[];
+      wordMatchSegmentId?: string;
+    },
+  ) {
+    client.current.setQueryData(['meetings', 'transcript', 'get', meetingId], transcript);
+    client.current.setQueryData(['meetings', 'transcript', 'status', meetingId], {
+      meetingId,
+      enabled: false,
+      state: 'none',
+      runId: null,
+      errorCode: null,
+    });
+    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates', meetingId], { candidates: [], truncated: false });
+    client.current.setQueryData(['meetings', 'highlight', 'list', meetingId], { meetingId, highlights: [] });
+    client.current.setQueryData(['meetings', 'get', meetingId], {
+      id: meetingId,
+      recorderUserId: 'u1',
+      readers: [],
+    });
+    client.current.setQueryData(['org', 'get'], {
+      role: 'member',
+      members: [{ userId: 'u1', displayName: 'Anh Minh', email: 'minh@example.com' }],
+    });
+    client.current.setQueryData(['meetings', 'links', 'list', meetingId], []);
+    client.current.setQueryData(['meetings', 'results', 'speakerGuessStatus', meetingId], {
+      meetingId,
+      available: true,
+      reason: null,
+      estimate: { inputTokens: 100, outputTokens: 50, cost: null },
+    });
+    client.current.setQueryData(['ai', 'meter'], {
+      aiOn: true,
+      state: 'ok',
+      percent: 10,
+      scope: null,
+      resetAt: '2026-12-01T00:00:00Z',
+    });
+    const targets = opts?.translationTargets ?? ['en', 'ja'];
+    const baseTranslationStatus: TranscriptTranslationStatus = {
+      meetingId,
+      stage: transcript.stage === 'draft' ? 'draft' : 'published',
+      enabled: true,
+      reason: null,
+      from: 'vi',
+      targets,
+      to: 'en',
+      lines: transcript.segments.length,
+      translated: 0,
+      stale: 0,
+      remaining: transcript.segments.length,
+      chunksTotal: 1,
+      chunksDone: 0,
+      state: 'none',
+      runId: null,
+      errorCode: null,
+      estimate: null,
+    };
+    client.current.setQueryData(['meetings', 'translation', 'transcriptStatus', meetingId], baseTranslationStatus);
+    for (const lang of targets) {
+      client.current.setQueryData(['meetings', 'translation', 'transcriptStatus', meetingId, lang], {
+        ...baseTranslationStatus,
+        to: lang,
+      });
+      client.current.setQueryData(['meetings', 'translation', 'transcriptGet', meetingId, lang], {
+        meetingId,
+        to: lang,
+        parts: [],
+      });
+    }
+    client.current.setQueryData(['meetings', 'translation', 'transcriptGet', meetingId], {
+      meetingId,
+      to: 'en',
+      parts: [],
+    });
+    client.current.setQueryData(['meetings', 'transcript', 'wordMatches', meetingId], {
+      meetingId,
+      from: 'Crôp',
+      matches: opts?.wordMatchSegmentId ? [{ segmentId: opts.wordMatchSegmentId, occurrences: 1, version: 'v1' }] : [],
+      capped: false,
+    });
+    client.current.setQueryData(['meetings', 'transcript', 'wordLookalikesStatus', meetingId], {
+      available: false,
+      reason: 'off',
+      estimate: null,
+    });
+  }
+
+  it('preserves unsaved text edits on speakerLabel refetch, preserves unsaved speaker edits on text refetch, resets on segment.id change, and disables Cancel while saving', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    let activeSave = createDeferred<void>();
+    const onSave = vi.fn(() => activeSave.promise);
+
+    const renderLine = async (seg: Transcript['segments'][number]) => {
+      await act(async () => {
+        root.render(
+          <IntlProvider locale="en" messages={catalog('en')}>
+            <LineEditorHarness seg={seg} onSave={onSave} />
+          </IntlProvider>,
+        );
+      });
+    };
+
+    await renderLine(segment('s1', 0, 'Original draft text', { speakerLabel: 'Lan' }));
+
+    const editBtn = container.querySelector(`button[aria-label="${en.meetings.transcript.editLine.replace('{time}', '0:00')}"]`);
+    expect(editBtn).not.toBeNull();
+    await act(async () => {
+      editBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    const textarea = container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`);
+    const speakerInput = container.querySelector(`input[aria-label="${en.meetings.transcript.speaker}"]`);
+    expect(textarea).not.toBeNull();
+    expect(speakerInput).not.toBeNull();
+
+    // User edits text only; background poll updates speakerLabel -> unsaved text is preserved while clean speaker updates.
+    await act(async () => {
+      if (textarea) setFieldValue(textarea, 'Unsaved edited line');
+    });
+    await renderLine(segment('s1', 0, 'Original draft text', { speakerLabel: 'Chị Lan' }));
+    expect(container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`)?.value).toBe('Unsaved edited line');
+    expect(container.querySelector(`input[aria-label="${en.meetings.transcript.speaker}"]`)?.value).toBe('Chị Lan');
+
+    // User now edits speaker too; background poll updates text -> both dirty fields stay intact.
+    await act(async () => {
+      const spk = container.querySelector(`input[aria-label="${en.meetings.transcript.speaker}"]`);
+      if (spk) setFieldValue(spk, 'Anh Minh');
+    });
+    await renderLine(segment('s1', 0, 'Server updated text', { speakerLabel: 'Chị Lan' }));
+    expect(container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`)?.value).toBe('Unsaved edited line');
+    expect(container.querySelector(`input[aria-label="${en.meetings.transcript.speaker}"]`)?.value).toBe('Anh Minh');
+
+    // Changing segment.id resets both dirty flags and field values to the new segment.
+    await renderLine(segment('s2', 10, 'Brand new line', { speakerLabel: 'Hùng' }));
+    expect(container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`)?.value).toBe('Brand new line');
+    expect(container.querySelector(`input[aria-label="${en.meetings.transcript.speaker}"]`)?.value).toBe('Hùng');
+
+    // While saving is in flight, Cancel is disabled and cannot close the editor.
+    await act(async () => {
+      const ta = container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`);
+      if (ta) setFieldValue(ta, 'Brand new edited line');
+    });
+    const saveBtn = container.querySelectorAll('button').find((b) => b.textContent === en.meetings.transcript.save);
+    expect(saveBtn).toBeDefined();
+    await act(async () => {
+      saveBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(onSave).toHaveBeenCalledTimes(1);
+
+    const cancelBtn = container.querySelectorAll('button').find((b) => b.textContent === en.meetings.transcript.cancel);
+    expect(cancelBtn).toBeDefined();
+    expect(cancelBtn?.hasAttribute('disabled')).toBe(true);
+    await act(async () => {
+      cancelBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`)).not.toBeNull();
+
+    // Resolving save while mounted closes the editor.
+    await act(async () => {
+      activeSave.resolve();
+      await flushMicrotasks();
+    });
+    expect(container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`)).toBeNull();
+
+    // Unmounting mid-save guards post-await callbacks cleanly without throwing.
+    activeSave = createDeferred<void>();
+    const editAgain = container.querySelector(`button[aria-label="${en.meetings.transcript.editLine.replace('{time}', '0:10')}"]`);
+    await act(async () => {
+      editAgain?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      const ta = container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`);
+      if (ta) setFieldValue(ta, 'Mid-save unmount edit');
+    });
+    const saveAgain = container.querySelectorAll('button').find((b) => b.textContent === en.meetings.transcript.save);
+    await act(async () => {
+      saveAgain?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      root.render(null);
+    });
+    await act(async () => {
+      activeSave.resolve();
+      await flushMicrotasks();
+    });
+  });
+
+  it('clears SpeakerMergeBar guesses, statusText, guestName, and pendingMerge when switching from Meeting A to Meeting B with the same Speaker 1 label', async () => {
+    const m1Segments = [
+      segment('m1-s1', 0, 'Xin chào từ cuộc họp A', { speakerLabel: 'Speaker 1' }),
+      segment('m1-s2', 5, 'Mình là Minh', { speakerLabel: 'Anh Minh' }),
+    ];
+    const m2Segments = [
+      segment('m2-s1', 0, 'Xin chào từ cuộc họp B', { speakerLabel: 'Speaker 1' }),
+      segment('m2-s2', 5, 'Minh ở cuộc họp B', { speakerLabel: 'Anh Minh' }),
+    ];
+    seedMeeting('m1', { meetingId: 'm1', isRecorder: true, stage: 'draft', segments: m1Segments });
+    seedMeeting('m2', { meetingId: 'm2', isRecorder: true, stage: 'draft', segments: m2Segments });
+    client.speakerGuessResponse = {
+      state: 'ready',
+      errorCode: null,
+      guesses: [
+        {
+          label: 'Speaker 1',
+          suggestedName: 'Khách mời Tuấn',
+          contactId: null,
+          kind: 'guest',
+          confidence: 'high',
+          seconds: 0,
+          reason: 'Người nói tự giới thiệu tên Tuấn ở cuộc họp A.',
+        },
+      ],
+      dropped: 0,
+    };
+
+    const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderMeeting = async (meetingId: string) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client.current}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <MeetingTranscript meetingId={meetingId} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    await renderMeeting('m1');
+
+    // Run AI speaker guess on Meeting A and apply a custom guest rename to populate statusText.
+    const trigger = container.querySelector('[data-testid="speaker-guess-trigger"]');
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(container.querySelectorAll('[data-testid="speaker-guess-card"]')).toHaveLength(1);
+
+    const guestInput = container.querySelector(`input[placeholder="${viMessages.meetings.transcript.speakers.guestPlaceholder}"]`);
+    expect(guestInput).not.toBeNull();
+    await act(async () => {
+      if (guestInput) setFieldValue(guestInput, 'Khách A');
+    });
+    const form = guestInput?.closest('form');
+    await act(async () => {
+      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="speaker-merge-status"]')?.textContent).not.toBe('');
+
+    // Switch to Meeting B (also containing Speaker 1): guesses and statusText must be cleared.
+    await renderMeeting('m2');
+    expect(container.querySelectorAll('[data-testid="speaker-guess-card"]')).toHaveLength(0);
+    expect(container.querySelector('[data-testid="speaker-merge-status"]')?.textContent).toBe('');
+    expect(container.querySelector('[data-testid="speaker-merge-confirm"]')).toBeNull();
+
+    // Now test pendingMerge + defensive unkeyed SpeakerMergeBar async guards when switching mid-flight.
+    let deferredGuess = createDeferred<SpeakerGuessAnswer>();
+    let deferredRename = createDeferred<unknown>();
+    client.speakerGuessHandler = () => deferredGuess.promise;
+    client.nameSpeakerHandler = () => deferredRename.promise;
+
+    const renderUnkeyedBar = async (meetingId: string, segs: readonly Transcript['segments'][number][]) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client.current}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <SpeakerMergeBar meetingId={meetingId} segments={segs} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    await renderUnkeyedBar('m1', m1Segments);
+    // Start in-flight guess on Meeting A and a non-confirmMerge guest rename (to test SPEAKER_NAME_TAKEN onError guard).
+    const unkeyedTrigger = container.querySelector('[data-testid="speaker-guess-trigger"]');
+    await act(async () => {
+      unkeyedTrigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const unkeyedGuest = container.querySelector(`input[placeholder="${viMessages.meetings.transcript.speakers.guestPlaceholder}"]`);
+    await act(async () => {
+      if (unkeyedGuest) setFieldValue(unkeyedGuest, 'Khách B');
+    });
+    await act(async () => {
+      unkeyedGuest?.closest('form')?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+
+    // Switch Meeting A -> Meeting B while both mutations are still in flight.
+    await renderUnkeyedBar('m2', m2Segments);
+    expect(container.querySelector('[data-testid="speaker-merge-confirm"]')).toBeNull();
+    expect(container.querySelector('[data-testid="speaker-merge-status"]')?.textContent).toBe('');
+    expect(container.querySelector(`input[placeholder="${viMessages.meetings.transcript.speakers.guestPlaceholder}"]`)?.value).toBe('');
+
+    // Late resolution of Meeting A's guess and late SPEAKER_NAME_TAKEN rejection of Meeting A's rename must NOT leak into Meeting B.
+    await act(async () => {
+      deferredGuess.resolve(client.speakerGuessResponse);
+      deferredRename.reject({ code: 'SPEAKER_NAME_TAKEN' });
+      await flushMicrotasks();
+    });
+    expect(container.querySelectorAll('[data-testid="speaker-guess-card"]')).toHaveLength(0);
+    expect(container.querySelector('[data-testid="speaker-merge-confirm"]')).toBeNull();
+    expect(container.querySelector('[data-testid="speaker-merge-status"]')?.textContent).toBe('');
+
+    // Also verify pendingMerge clears on meeting switch and a late-resolving rename does not leak statusText into Meeting B.
+    deferredGuess = createDeferred<SpeakerGuessAnswer>();
+    deferredRename = createDeferred<unknown>();
+    await renderUnkeyedBar('m1', m1Segments);
+    const attendeePick = container.querySelector('[data-testid="speaker-pick-attendee"]');
+    await act(async () => {
+      attendeePick?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="speaker-merge-confirm"]')).not.toBeNull();
+    const confirmYes = container.querySelector('[data-testid="speaker-merge-confirm-yes"]');
+    await act(async () => {
+      confirmYes?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    await renderUnkeyedBar('m2', m2Segments);
+    expect(container.querySelector('[data-testid="speaker-merge-confirm"]')).toBeNull();
+    await act(async () => {
+      deferredRename.resolve({ meetingId: 'm1', label: 'Speaker 1', name: 'Anh Minh', lines: 1 });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="speaker-merge-status"]')?.textContent).toBe('');
+  });
+
+  it('resets translation target, WordFixOffer, and merge status on meeting switch and ignores late-resolving save/merge callbacks', async () => {
+    seedMeeting(
+      'm1',
+      {
+        meetingId: 'm1',
+        isRecorder: true,
+        stage: 'draft',
+        segments: [
+          segment('m1-s1', 0, 'Xin chào Crôp', { speakerLabel: 'Lan' }),
+          segment('m1-s2', 10, 'Crôp gửi báo giá', { speakerLabel: 'Lan' }),
+        ],
+      },
+      { translationTargets: ['en', 'ja'], wordMatchSegmentId: 'm1-s2' },
+    );
+    seedMeeting(
+      'm2',
+      {
+        meetingId: 'm2',
+        isRecorder: true,
+        stage: 'draft',
+        segments: [
+          segment('m2-s1', 0, 'Crôp họp tuần sau', { speakerLabel: 'Hùng' }),
+          segment('m2-s2', 10, 'Chốt kế hoạch', { speakerLabel: 'Hùng' }),
+        ],
+      },
+      { translationTargets: ['en', 'ja'], wordMatchSegmentId: 'm2-s1' },
+    );
+
+    const body = domHarness.installScopedDom();
+    (globalThis as unknown as { location: { pathname: string; search: string } }).location = { pathname: '/acme/meetings/m1', search: '' };
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderMeeting = async (meetingId: string) => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client.current}>
+            <IntlProvider locale="en" messages={catalog('en')}>
+              <MeetingTranscript meetingId={meetingId} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    await renderMeeting('m1');
+
+    // 1. Pick Japanese translation target on Meeting A.
+    const targetSelect = container.querySelector('[data-testid="translation-target"] select');
+    expect(targetSelect).not.toBeNull();
+    expect(targetSelect?.value).toBe('en');
+    await act(async () => {
+      if (targetSelect) pickSelectValue(targetSelect, 'ja');
+    });
+    expect(container.querySelector('[data-testid="translation-target"] select')?.value).toBe('ja');
+
+    // 2. Edit a word on Meeting A so WordFixOffer appears.
+    const editBtn = container.querySelector(`button[aria-label="${en.meetings.transcript.editLine.replace('{time}', '0:00')}"]`);
+    await act(async () => {
+      editBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      const ta = container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`);
+      if (ta) setFieldValue(ta, 'Xin chào Ludy');
+    });
+    const saveBtn = container.querySelectorAll('button').find((b) => b.textContent === en.meetings.transcript.save);
+    await act(async () => {
+      saveBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="word-fix"]')).not.toBeNull();
+
+    // 3. Merge adjacent same-speaker line on Meeting A so mergeStatus appears.
+    const mergeUpBtn = container.querySelector('[data-testid="transcript-merge-up"]');
+    await act(async () => {
+      mergeUpBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="transcript-merge-status"]')?.textContent).toBe(en.meetings.transcript.mergedUp);
+
+    // 4. Switch to Meeting B: translation target resets to default ('en'), WordFixOffer and mergeStatus clear.
+    await renderMeeting('m2');
+    expect(container.querySelector('[data-testid="translation-target"] select')?.value).toBe('en');
+    expect(container.querySelector('[data-testid="word-fix"]')).toBeNull();
+    expect(container.querySelector('[data-testid="transcript-merge-status"]')?.textContent).toBe('');
+
+    // 5. Switch back to Meeting A and start in-flight handleSaveLine + mergeLinesMutation, then switch to Meeting B before they resolve.
+    const deferredSave = createDeferred<unknown>();
+    const deferredMerge = createDeferred<unknown>();
+    client.correctHandler = () => deferredSave.promise;
+    client.mergeLinesHandler = () => deferredMerge.promise;
+
+    await renderMeeting('m1');
+    const editAgain = container.querySelector(`button[aria-label="${en.meetings.transcript.editLine.replace('{time}', '0:00')}"]`);
+    await act(async () => {
+      editAgain?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      const ta = container.querySelector(`textarea[aria-label="${en.meetings.transcript.text}"]`);
+      if (ta) setFieldValue(ta, 'Xin chào Ludy');
+    });
+    const saveAgain = container.querySelectorAll('button').find((b) => b.textContent === en.meetings.transcript.save);
+    await act(async () => {
+      saveAgain?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const mergeAgain = container.querySelector('[data-testid="transcript-merge-up"]');
+    await act(async () => {
+      mergeAgain?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="transcript-merge-up"]')?.hasAttribute('disabled')).toBe(true);
+
+    // Switch to Meeting B while both calls are pending.
+    await renderMeeting('m2');
+    expect(container.querySelector('[data-testid="transcript-merge-up"]')?.hasAttribute('disabled')).toBe(false);
+
+    // Resolve both stale Meeting A calls: neither WordFixOffer nor mergeStatus may leak into Meeting B.
+    await act(async () => {
+      deferredSave.resolve({});
+      deferredMerge.resolve({
+        meetingId: 'm1',
+        mergedSegmentId: 'merged-1',
+        removedSegmentIds: ['m1-s1', 'm1-s2'],
+        startSeconds: 0,
+        endSeconds: 15,
+        speakerLabel: 'Lan',
+        text: 'Merged',
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="word-fix"]')).toBeNull();
+    expect(container.querySelector('[data-testid="transcript-merge-status"]')?.textContent).toBe('');
   });
 });
