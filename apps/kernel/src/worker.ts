@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -6110,6 +6110,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     row.payload.certificateCode.trim().length > 0 &&
                     row.payload.certificateCode.trim().length <= 64
                       ? { certificateCode: row.payload.certificateCode.trim() }
+                      : {}),
+                  };
+                } else if (
+                  row.type === PAYMENT_COLLECTION_RECEIVED_EVENT &&
+                  typeof row.payload.intentId === 'string' &&
+                  typeof row.payload.amount === 'string' &&
+                  (row.payload.currency === undefined ||
+                    row.payload.currency === 'VND' ||
+                    row.payload.currency === 'USD' ||
+                    row.payload.currency === 'EUR')
+                ) {
+                  // Cross-app Finance payment collection webhook -> Projects milestone collection sync (#9733).
+                  // Guarded by runtime.appOn(orgId, 'projects', { fresh: true }) inside runProjectsAutomationDispatchJob.
+                  dispatchJob = {
+                    kind: 'payment_collection_received',
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    intentId: row.payload.intentId,
+                    amount: row.payload.amount,
+                    ...(row.payload.currency !== undefined ? { currency: row.payload.currency } : {}),
+                    ...(typeof row.payload.paidAt === 'string' ? { paidAt: row.payload.paidAt } : {}),
+                    ...(typeof row.payload.provider === 'string' && row.payload.provider.trim().length > 0
+                      ? { provider: row.payload.provider.trim().slice(0, 32) }
                       : {}),
                   };
                 }

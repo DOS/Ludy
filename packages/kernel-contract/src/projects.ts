@@ -2899,6 +2899,89 @@ export const zProjectMilestoneDeleteResult = z.object({
 });
 export type ProjectMilestoneDeleteResult = z.infer<typeof zProjectMilestoneDeleteResult>;
 
+// Wave 28A Slice 2 (#9733, Refs #9731): eSign acceptance bridge, human-approved Finance draft proposal & live collection sync.
+export const PROJECT_MILESTONE_VAT_RATES = ['8%', '10%', '0%', 'KCT'] as const;
+export type ProjectMilestoneVatRate = (typeof PROJECT_MILESTONE_VAT_RATES)[number];
+export const zProjectMilestoneVatRate = z.enum(PROJECT_MILESTONE_VAT_RATES);
+
+export const zProjectMilestoneLinkAcceptanceEnvelopeInput = z.strictObject({
+  projectId: zId,
+  milestoneId: zId,
+  envelopeId: zId,
+});
+
+export const zProjectMilestoneRequestBillingProposalInput = z.strictObject({
+  projectId: zId,
+  milestoneId: zId,
+  vatRate: zProjectMilestoneVatRate.default('8%'),
+  createPaymentIntent: z.boolean().default(false),
+  clientPartyId: zId.nullable().optional(),
+  acceptanceCertificateCode: z.string().trim().max(64).nullable().optional(),
+  invoiceRef: z.string().trim().max(PROJECT_MILESTONE_INVOICE_REF_MAX).nullable().optional(),
+});
+
+export const zProjectMilestoneRequestBillingProposalResult = z.object({
+  milestone: zProjectMilestone,
+  proposalId: zId,
+  proposalStatus: z.enum(['pending', 'approved', 'rejected', 'expired']),
+  reused: z.boolean(),
+  milestoneBillingSummary: zProjectMilestoneBillingSummary.optional(),
+});
+export type ProjectMilestoneRequestBillingProposalResult = z.infer<typeof zProjectMilestoneRequestBillingProposalResult>;
+
+export const zProjectMilestoneLiveBillingStatusInput = z.strictObject({
+  projectId: zId,
+  milestoneIds: z.array(zId).min(1).max(50).optional(),
+});
+
+const zProjectMilestoneLiveBillingStatusItem = z.object({
+  milestoneId: zId,
+  acceptanceEnvelopeId: zId.nullable(),
+  signStatus: z.string().nullable(),
+  signSealStatus: z.string().nullable(),
+  signCertificateCode: z.string().nullable(),
+  financeDraftId: zId.nullable(),
+  financeDraftState: z.string().nullable(),
+  financeDraftTotal: z.string().nullable(),
+  financeDraftInvoiceNumber: z.string().nullable(),
+  paymentIntentId: zId.nullable(),
+  paymentIntentStatus: z.string().nullable(),
+  paymentIntentAmount: z.string().nullable(),
+  paymentIntentPaidAmount: z.string().nullable(),
+  pendingProposalId: zId.nullable(),
+  pendingProposalPayload: z.record(z.string(), z.unknown()).nullable(),
+});
+export type ProjectMilestoneLiveBillingStatusItem = z.infer<typeof zProjectMilestoneLiveBillingStatusItem>;
+
+export const zProjectMilestoneLiveBillingStatusResult = z.object({
+  projectId: zId,
+  signEnabled: z.boolean(),
+  financeEnabled: z.boolean(),
+  items: z.array(zProjectMilestoneLiveBillingStatusItem),
+});
+export type ProjectMilestoneLiveBillingStatusResult = z.infer<typeof zProjectMilestoneLiveBillingStatusResult>;
+
+export const zProjectMilestoneSyncCollectionInput = z.strictObject({
+  eventId: zId,
+  intentId: zId,
+  amount: zProjectMilestoneMoneyAmount,
+  currency: zProjectBudgetCurrency.default('VND'),
+  paidAt: z.string().datetime({ offset: true }).optional(),
+  provider: z.string().trim().min(1).max(32).optional(),
+});
+
+export const zProjectMilestoneSyncCollectionResult = z.object({
+  matched: z.boolean(),
+  updated: z.boolean(),
+  deduplicated: z.boolean(),
+  projectId: zId.nullable(),
+  milestoneId: zId.nullable(),
+  billingStatus: zProjectMilestoneBillingStatus.nullable(),
+  collectedAmount: z.string().nullable(),
+  notified: z.number().int().nonnegative(),
+});
+export type ProjectMilestoneSyncCollectionResult = z.infer<typeof zProjectMilestoneSyncCollectionResult>;
+
 export const zProjectTaskSetMetadataFields = z.strictObject({
   projectId: zId,
   taskId: zId,

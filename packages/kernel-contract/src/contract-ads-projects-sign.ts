@@ -239,7 +239,12 @@ import {
   zProjectMilestoneCreateInput,
   zProjectMilestoneDeleteInput,
   zProjectMilestoneDeleteResult,
+  zProjectMilestoneLinkAcceptanceEnvelopeInput,
+  zProjectMilestoneLiveBillingStatusInput,
+  zProjectMilestoneLiveBillingStatusResult,
   zProjectMilestoneMutateResult,
+  zProjectMilestoneRequestBillingProposalInput,
+  zProjectMilestoneRequestBillingProposalResult,
   zProjectMilestoneUpdateBillingInput,
   zProjectMilestoneUpdateFields,
   zProjectMilestonesListInput,
@@ -1248,6 +1253,15 @@ export const projectsContract = {
     updateBilling: oc
       .input(zProjectMilestoneUpdateBillingInput.extend({ idempotencyKey: zId }))
       .output(zProjectMilestoneMutateResult),
+    linkAcceptanceEnvelope: oc
+      .input(zProjectMilestoneLinkAcceptanceEnvelopeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMilestoneMutateResult),
+    requestBillingProposal: oc
+      .input(zProjectMilestoneRequestBillingProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMilestoneRequestBillingProposalResult),
+    liveBillingStatus: oc
+      .input(zProjectMilestoneLiveBillingStatusInput)
+      .output(zProjectMilestoneLiveBillingStatusResult),
     delete: oc
       .input(zProjectMilestoneDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectMilestoneDeleteResult),

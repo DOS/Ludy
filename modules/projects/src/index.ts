@@ -168,6 +168,10 @@ import {
   projectMilestoneUpdate,
 } from './milestones.ts';
 import {
+  projectMilestoneBridgeCommands,
+  projectMilestoneBridgeQueries,
+} from './milestone-billing-bridge.ts';
+import {
   projectIssueTemplateCommands,
   projectIssueTemplateCreate,
   projectIssueTemplateDelete,
@@ -772,6 +776,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectBulkCommands,
   ...projectGoalCommands,
   ...projectMilestoneCommands,
+  ...projectMilestoneBridgeCommands,
   ...projectIssueTemplateCommands,
   ...projectSubIssueCommands,
   ...projectTaskAttachmentCommands,
@@ -829,6 +834,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectSavedViewQueries,
   ...projectGoalQueries,
   ...projectMilestoneQueries,
+  ...projectMilestoneBridgeQueries,
   ...projectIssueTemplateQueries,
   projectIssueTriageSuggestSource,
   ...projectSubIssueQueries,
