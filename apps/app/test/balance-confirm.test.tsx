@@ -191,16 +191,17 @@ describe('public online balance-confirmation page (#9889)', () => {
   });
 
   it('injects and cleans up noindex,nofollow meta tag', () => {
-    const added: Array<{ name: string; content: string; removed?: boolean }> = [];
+    const added: Array<{ name: string; content: string; removed: boolean }> = [];
     const fakeDoc = {
       head: {
-        appendChild: (node: { name: string; content: string }) => {
+        appendChild: (node: { name: string; content: string; removed: boolean }) => {
           added.push(node);
         },
       },
       createElement: () => ({
         name: '',
         content: '',
+        removed: false,
         remove() {
           this.removed = true;
         },

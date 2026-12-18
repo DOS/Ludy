@@ -325,6 +325,7 @@ export function PartyBalanceConfirmationDialog({
   const rotateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const revokeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const cancelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const didMountResetRef = useRef(false);
 
   const load = useMutation(orpc.parties.balanceConfirmation.mutationOptions());
   const mutateRef = useRef(load.mutate);
@@ -343,8 +344,12 @@ export function PartyBalanceConfirmationDialog({
   });
 
   // Reset transient online-link and confirm-dialog state cleanly whenever dialog opens/closes
-  // or the legal entity, party, or account changes.
+  // or the legal entity, party, or account changes (skip initial mount so initialActiveLink is preserved).
   useEffect(() => {
+    if (!didMountResetRef.current) {
+      didMountResetRef.current = true;
+      return;
+    }
     setActiveLink(null);
     setCopiedLink(false);
     setCopiedMessage(false);
@@ -380,23 +385,23 @@ export function PartyBalanceConfirmationDialog({
   const data = load.data;
 
   const createOnlineLink = useMutation({
-    mutationFn: () =>
+    mutationFn: (vars: { fromDate: string; asOfDate: string; direction: PartyBalanceConfirmationAccount }) =>
       client.financeBalanceConfirmations.create({
         partyId,
-        direction: accountCode,
-        fromDate,
-        asOfDate,
+        direction: vars.direction,
+        fromDate: vars.fromDate,
+        asOfDate: vars.asOfDate,
         ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
       setActiveLink({
         requestId: res.id,
         url: balanceConfirmShareUrl(origin, res.confirmToken),
         expiresAt: res.linkExpiresAt,
-        fromDate,
-        asOfDate,
-        direction: accountCode,
+        fromDate: vars.fromDate,
+        asOfDate: vars.asOfDate,
+        direction: vars.direction,
         isDraft: true,
       });
       setCopiedLink(false);
@@ -630,7 +635,7 @@ export function PartyBalanceConfirmationDialog({
                   type="button"
                   className="min-h-11"
                   disabled={createOnlineLink.isPending || invalidRange}
-                  onClick={() => createOnlineLink.mutate()}
+                  onClick={() => createOnlineLink.mutate({ fromDate, asOfDate, direction: accountCode })}
                   data-testid="balance-confirmation-create-link"
                 >
                   {createOnlineLink.isPending ? t('onlineCreatingLink') : t('onlineCreateLink')}
