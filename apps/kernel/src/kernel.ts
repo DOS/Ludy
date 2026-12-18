@@ -1977,6 +1977,7 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.hashtags ? { hashtags: writer.hashtags.bind(writer) } : {}),
     ...(writer.ideas ? { ideas: writer.ideas.bind(writer) } : {}),
     ...(writer.summary ? { summary: writer.summary.bind(writer) } : {}),
+    ...(writer.triageListening ? { triageListening: writer.triageListening.bind(writer) } : {}),
     ...(store && describe
       ? { describeStored: async (file, mime, language, maxChars) => describe({ image: await readVerified(store, file, file.sizeBytes), mime, language, maxChars: maxChars ?? null }) }
       : {}),

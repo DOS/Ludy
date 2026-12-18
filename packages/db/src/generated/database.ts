@@ -550,6 +550,8 @@ export interface LudySocialSchema {
   'ludy_social.idea_label': SocialIdeaLabelTable;
   'ludy_social.label': SocialLabelTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
+  'ludy_social.listening_item': SocialListeningItemTable;
+  'ludy_social.listening_source': SocialListeningSourceTable;
   'ludy_social.media_archive': SocialMediaArchiveTable;
   'ludy_social.media_attribution': SocialMediaAttributionTable;
   'ludy_social.media_tag': SocialMediaTagTable;
@@ -9713,6 +9715,70 @@ export interface SocialLinkPreviewTable {
   fetched_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   text: string | null;
+}
+
+/** ludy_social.listening_item */
+export interface SocialListeningItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  source_id: ColumnType<string | null, string | null, NotGranted>;
+  ingest_channel: ColumnType<string, string, NotGranted>;
+  source_label: ColumnType<string, string, NotGranted>;
+  external_id: ColumnType<string, string, NotGranted>;
+  platform: ColumnType<string, string, NotGranted>;
+  item_kind: ColumnType<string, string, NotGranted>;
+  author_name: string | null;
+  author_handle: string | null;
+  title: string | null;
+  body: string;
+  external_url: string | null;
+  rating: ColumnType<number | null, number | null, NotGranted>;
+  published_at: ColumnType<Date, Date | string, NotGranted>;
+  sentiment: Generated<string>;
+  triage_source: Generated<string>;
+  matched_keywords: Generated<string[]>;
+  ai_reason: string | null;
+  ai_reply_draft: string | null;
+  ai_suggest_crm_followup: Generated<boolean>;
+  ai_triaged_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status: Generated<string>;
+  triage_note: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  conversation_id: string | null;
+  party_id: string | null;
+  task_id: string | null;
+  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  actor_origin: ColumnType<string, string, NotGranted>;
+  ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_social.listening_source */
+export interface SocialListeningSourceTable {
+  org_id: string;
+  id: Generated<string>;
+  kind: string;
+  name: string;
+  hook_key_hash: string | null;
+  secret_hint: string | null;
+  feed_url: string | null;
+  connection_ids: Generated<string[]>;
+  keywords: Generated<string[]>;
+  negative_keywords: Generated<string[]>;
+  spike_threshold: Generated<number>;
+  enabled: Generated<boolean>;
+  paused: Generated<boolean>;
+  failures: Generated<number>;
+  last_event_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_error: string | null;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_social.media_archive */

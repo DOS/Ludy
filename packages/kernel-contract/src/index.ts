@@ -2,6 +2,7 @@ export * from './schemas.ts';
 export * from './analytics.ts';
 export * from './messenger.ts';
 export * from './contact-detail.ts';
+export * from './social-listening.ts';
 export * from './contract.ts';
 export * from './opening-balance.ts';
 export * from './opening-invoice.ts';

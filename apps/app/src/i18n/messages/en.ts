@@ -33296,6 +33296,7 @@ export const en = {
         queue_low: 'A channel queue running low',
         post_outperforming: 'A post doing much better than usual',
         assignment_due: 'Due date reminders for posts assigned to you',
+        listening_urgent: 'Urgent social listening alerts',
       },
       text: {
         review_requested: '{actor} sent a post for review',
@@ -33325,6 +33326,8 @@ export const en = {
         post_outperforming_reach: 'A post on {channel} is getting {ratio, number}× its usual engagement and {reach, number}× its usual reach',
         assignment_due_soon: 'A post assigned to you is due at {due}',
         assignment_overdue: 'A post assigned to you was due at {due} and is not out yet',
+        listening_urgent: 'Urgent complaint from {source} needs review',
+        listening_urgent_spike: 'Negative spike of {count, number} mentions in the last 24 hours from {source}',
       },
     },
     threadsExtras: {

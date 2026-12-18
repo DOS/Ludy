@@ -33320,6 +33320,7 @@ export const vi = {
         queue_low: 'Hàng đợi của kênh sắp hết bài',
         post_outperforming: 'Bài hiệu quả hơn hẳn thường lệ',
         assignment_due: 'Nhắc hạn bài được giao cho bạn',
+        listening_urgent: 'Cảnh báo phản hồi khẩn cấp cần kiểm tra',
       },
       text: {
         review_requested: '{actor} gửi một bài cần duyệt',
@@ -33349,6 +33350,8 @@ export const vi = {
         post_outperforming_reach: 'Bài trên {channel} đang được tương tác gấp {ratio, number} lần mức thường lệ, lượt tiếp cận gấp {reach, number} lần',
         assignment_due_soon: 'Bài được giao cho bạn sắp đến hạn lúc {due}',
         assignment_overdue: 'Bài được giao cho bạn đã quá hạn từ {due} mà vẫn chưa đăng',
+        listening_urgent: 'Có phản hồi khẩn cấp từ {source} cần bạn kiểm tra',
+        listening_urgent_spike: 'Phát hiện {count, number} phản hồi tiêu cực trong 24 giờ qua từ {source}',
       },
     },
     threadsExtras: {

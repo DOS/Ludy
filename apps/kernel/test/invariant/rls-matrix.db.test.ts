@@ -243,10 +243,7 @@ const PENDING_TABLES = new Set<string>([
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
   // #8318 Step 0 -> Step 1: ludy_social.occasion_off graduated to active RLS checks (NO_UPDATE: insert and delete only).
-  // #9894 (Step 0): BYO social listening & review items (INSERT-only mcp_engage_write staging + human triage, DELETE revoked), org-scoped listening sources (owner/admin write, user/system select), and definer-only sealed webhook secrets (MACHINERY). Land before their tables.
-  'ludy_social.listening_item',
-  'ludy_social.listening_source',
-  'ludy_social.listening_source_secret',
+  // #9894 Step 0 (#10002) -> Slice 1: ludy_social.listening_item, ludy_social.listening_source, and ludy_social.listening_source_secret graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a

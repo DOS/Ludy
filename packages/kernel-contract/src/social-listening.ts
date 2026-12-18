@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// BYO social listening & review webhook/MCP connector contracts (#9894).
+import { oc } from '@orpc/contract';
+import { z } from 'zod';
+import { zId } from './schemas.ts';
+
+export const SOCIAL_LISTENING_BINDING_PROVIDER = 'social_listening_webhook';
+
+export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
+export type SocialListeningSourceKind = (typeof SOCIAL_LISTENING_SOURCE_KINDS)[number];
+
+export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
+export type SocialListeningIngestChannel = (typeof SOCIAL_LISTENING_INGEST_CHANNELS)[number];
+
+export const SOCIAL_LISTENING_ITEM_KINDS = ['mention', 'review', 'news', 'owned_comment'] as const;
+export type SocialListeningItemKind = (typeof SOCIAL_LISTENING_ITEM_KINDS)[number];
+
+export const SOCIAL_LISTENING_SENTIMENTS = ['unclassified', 'positive', 'neutral', 'negative', 'urgent_complaint'] as const;
+export type SocialListeningSentiment = (typeof SOCIAL_LISTENING_SENTIMENTS)[number];
+
+export const SOCIAL_LISTENING_TRIAGE_SOURCES = ['rules', 'uy_ai', 'human'] as const;
+export type SocialListeningTriageSource = (typeof SOCIAL_LISTENING_TRIAGE_SOURCES)[number];
+
+export const SOCIAL_LISTENING_ITEM_STATUSES = ['open', 'acknowledged', 'resolved', 'dismissed'] as const;
+export type SocialListeningItemStatus = (typeof SOCIAL_LISTENING_ITEM_STATUSES)[number];
+
+export const SOCIAL_LISTENING_ACTOR_ORIGINS = ['user', 'mcp', 'webhook', 'system'] as const;
+export type SocialListeningActorOrigin = (typeof SOCIAL_LISTENING_ACTOR_ORIGINS)[number];
+
+export const SOCIAL_LISTENING_AI_STATES = ['ok', 'off', 'paused', 'budget', 'busy', 'refused', 'failed'] as const;
+export type SocialListeningAiState = (typeof SOCIAL_LISTENING_AI_STATES)[number];
+
+export const SOCIAL_LISTENING_MAX_SOURCES_PER_ORG = 20;
+export const SOCIAL_LISTENING_MAX_KEYWORDS = 20;
+export const SOCIAL_LISTENING_WEBHOOK_MAX_BATCH = 20;
+
+const zKeyword = z.string().trim().min(2).max(80);
+const zHttpUrl = z.url({ protocol: /^https?$/ }).max(2000);
+
+export const zSocialListeningSource = z.strictObject({
+  id: zId,
+  kind: z.enum(SOCIAL_LISTENING_SOURCE_KINDS),
+  name: z.string(),
+  secretHint: z.string().nullable(),
+  feedUrl: z.string().nullable(),
+  connectionIds: z.array(zId),
+  keywords: z.array(z.string()),
+  negativeKeywords: z.array(z.string()),
+  spikeThreshold: z.number().int().min(1).max(100),
+  enabled: z.boolean(),
+  paused: z.boolean(),
+  failures: z.number().int().min(0),
+  lastEventAt: z.string().nullable(),
+  lastCheckedAt: z.string().nullable(),
+  lastError: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SocialListeningSource = z.infer<typeof zSocialListeningSource>;
+
+export const zSocialListeningSourceCreateInput = z
+  .strictObject({
+    kind: z.enum(SOCIAL_LISTENING_SOURCE_KINDS),
+    name: z.string().trim().min(1).max(120),
+    feedUrl: zHttpUrl.nullable().optional(),
+    connectionIds: z.array(zId).max(20).optional(),
+    keywords: z.array(zKeyword).max(SOCIAL_LISTENING_MAX_KEYWORDS).optional(),
+    negativeKeywords: z.array(zKeyword).max(SOCIAL_LISTENING_MAX_KEYWORDS).optional(),
+    spikeThreshold: z.number().int().min(1).max(100).optional(),
+    enabled: z.boolean().optional(),
+  })
+  .refine((v) => v.kind !== 'rss' || Boolean(v.feedUrl), {
+    message: 'feedUrl is required for rss sources',
+    path: ['feedUrl'],
+  });
+export type SocialListeningSourceCreateInput = z.infer<typeof zSocialListeningSourceCreateInput>;
+
+export const zSocialListeningSourceUpdateInput = z.strictObject({
+  id: zId,
+  name: z.string().trim().min(1).max(120).optional(),
+  feedUrl: zHttpUrl.nullable().optional(),
+  connectionIds: z.array(zId).max(20).optional(),
+  keywords: z.array(zKeyword).max(SOCIAL_LISTENING_MAX_KEYWORDS).optional(),
+  negativeKeywords: z.array(zKeyword).max(SOCIAL_LISTENING_MAX_KEYWORDS).optional(),
+  spikeThreshold: z.number().int().min(1).max(100).optional(),
+  enabled: z.boolean().optional(),
+  paused: z.boolean().optional(),
+});
+export type SocialListeningSourceUpdateInput = z.infer<typeof zSocialListeningSourceUpdateInput>;
+
+export const zSocialListeningItem = z.strictObject({
+  id: zId,
+  sourceId: zId.nullable(),
+  ingestChannel: z.enum(SOCIAL_LISTENING_INGEST_CHANNELS),
+  sourceLabel: z.string(),
+  externalId: z.string(),
+  platform: z.string(),
+  itemKind: z.enum(SOCIAL_LISTENING_ITEM_KINDS),
+  authorName: z.string().nullable(),
+  authorHandle: z.string().nullable(),
+  title: z.string().nullable(),
+  body: z.string(),
+  externalUrl: z.string().nullable(),
+  rating: z.number().int().min(1).max(5).nullable(),
+  publishedAt: z.string(),
+  sentiment: z.enum(SOCIAL_LISTENING_SENTIMENTS),
+  triageSource: z.enum(SOCIAL_LISTENING_TRIAGE_SOURCES),
+  matchedKeywords: z.array(z.string()),
+  aiReason: z.string().nullable(),
+  aiReplyDraft: z.string().nullable(),
+  aiSuggestCrmFollowup: z.boolean(),
+  aiTriagedAt: z.string().nullable(),
+  status: z.enum(SOCIAL_LISTENING_ITEM_STATUSES),
+  triageNote: z.string().nullable(),
+  decidedBy: zId.nullable(),
+  decidedAt: z.string().nullable(),
+  conversationId: zId.nullable(),
+  partyId: zId.nullable(),
+  taskId: zId.nullable(),
+  tainted: z.literal(true),
+  actorOrigin: z.enum(SOCIAL_LISTENING_ACTOR_ORIGINS),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SocialListeningItem = z.infer<typeof zSocialListeningItem>;
+
+export const zSocialListeningItemsListInput = z.strictObject({
+  status: z.enum(SOCIAL_LISTENING_ITEM_STATUSES).optional(),
+  sentiment: z.enum(SOCIAL_LISTENING_SENTIMENTS).optional(),
+  sourceId: zId.optional(),
+  platform: z.string().trim().min(1).max(64).optional(),
+  itemKind: z.enum(SOCIAL_LISTENING_ITEM_KINDS).optional(),
+  query: z.string().trim().min(1).max(120).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  cursor: z.string().min(1).max(120).optional(),
+});
+export type SocialListeningItemsListInput = z.infer<typeof zSocialListeningItemsListInput>;
+
+export const zSocialListeningItemsSummary = z.strictObject({
+  openCount: z.number().int().min(0),
+  urgentCount: z.number().int().min(0),
+  negative24h: z.number().int().min(0),
+  total7d: z.number().int().min(0),
+  bySentiment: z.strictObject({
+    unclassified: z.number().int().min(0),
+    positive: z.number().int().min(0),
+    neutral: z.number().int().min(0),
+    negative: z.number().int().min(0),
+    urgent_complaint: z.number().int().min(0),
+  }),
+});
+export type SocialListeningItemsSummary = z.infer<typeof zSocialListeningItemsSummary>;
+
+export const zSocialListeningItemTriageInput = z.strictObject({
+  id: zId,
+  status: z.enum(SOCIAL_LISTENING_ITEM_STATUSES).optional(),
+  sentiment: z.enum(SOCIAL_LISTENING_SENTIMENTS).optional(),
+  triageNote: z.string().trim().max(2000).nullable().optional(),
+});
+export type SocialListeningItemTriageInput = z.infer<typeof zSocialListeningItemTriageInput>;
+
+export const zSocialListeningItemTriageAiOutput = z.strictObject({
+  state: z.enum(SOCIAL_LISTENING_AI_STATES),
+  item: zSocialListeningItem,
+  reason: z.string().nullable(),
+  suggestedReply: z.string().nullable(),
+  suggestCrmFollowup: z.boolean(),
+});
+export type SocialListeningItemTriageAiOutput = z.infer<typeof zSocialListeningItemTriageAiOutput>;
+
+export const zSocialListeningWebhookItemPayload = z.strictObject({
+  externalId: z.string().trim().min(1).max(255),
+  platform: z.string().trim().min(1).max(64),
+  itemKind: z.enum(SOCIAL_LISTENING_ITEM_KINDS).default('mention'),
+  authorName: z.string().trim().max(160).nullable().optional(),
+  authorHandle: z.string().trim().max(160).nullable().optional(),
+  title: z.string().trim().max(300).nullable().optional(),
+  body: z.string().trim().min(1).max(4000),
+  externalUrl: zHttpUrl.nullable().optional(),
+  rating: z.number().int().min(1).max(5).nullable().optional(),
+  publishedAt: z.iso.datetime({ offset: true }).optional(),
+});
+export type SocialListeningWebhookItemPayload = z.infer<typeof zSocialListeningWebhookItemPayload>;
+
+export const zSocialListeningWebhookPayload = z.union([
+  zSocialListeningWebhookItemPayload,
+  z.strictObject({
+    items: z.array(zSocialListeningWebhookItemPayload).min(1).max(SOCIAL_LISTENING_WEBHOOK_MAX_BATCH),
+  }),
+]);
+export type SocialListeningWebhookPayload = z.infer<typeof zSocialListeningWebhookPayload>;
+
+export const zSocialMcpListeningIngestInput = z.strictObject({
+  sourceLabel: z.string().trim().min(1).max(160),
+  externalId: z.string().trim().min(1).max(255),
+  platform: z.string().trim().min(1).max(64),
+  itemKind: z.enum(SOCIAL_LISTENING_ITEM_KINDS).default('mention'),
+  authorName: z.string().trim().max(160).nullable().optional(),
+  authorHandle: z.string().trim().max(160).nullable().optional(),
+  title: z.string().trim().max(300).nullable().optional(),
+  body: z.string().trim().min(1).max(4000),
+  externalUrl: zHttpUrl.nullable().optional(),
+  rating: z.number().int().min(1).max(5).nullable().optional(),
+  publishedAt: z.iso.datetime({ offset: true }).optional(),
+});
+export type SocialMcpListeningIngestInput = z.infer<typeof zSocialMcpListeningIngestInput>;
+
+export const zSocialMcpListeningIngestOutput = z.strictObject({
+  itemId: zId.nullable(),
+  inserted: z.boolean(),
+  status: z.literal('open'),
+  sentiment: z.literal('unclassified'),
+  tainted: z.literal(true),
+});
+export type SocialMcpListeningIngestOutput = z.infer<typeof zSocialMcpListeningIngestOutput>;
+
+export const socialListeningContract = {
+  sources: {
+    list: oc.input(z.strictObject({})).output(z.strictObject({ sources: z.array(zSocialListeningSource) })),
+    create: oc.input(zSocialListeningSourceCreateInput).output(
+      z.strictObject({
+        source: zSocialListeningSource,
+        webhookPath: z.string().nullable(),
+        signingSecret: z.string().nullable(),
+      }),
+    ),
+    update: oc.input(zSocialListeningSourceUpdateInput).output(z.strictObject({ source: zSocialListeningSource })),
+    rotateSecret: oc.input(z.strictObject({ id: zId })).output(
+      z.strictObject({
+        source: zSocialListeningSource,
+        webhookPath: z.string(),
+        signingSecret: z.string(),
+      }),
+    ),
+    remove: oc.input(z.strictObject({ id: zId })).output(z.strictObject({ id: zId, removed: z.literal(true) })),
+    testEvent: oc.input(z.strictObject({ id: zId })).output(
+      z.strictObject({
+        itemId: zId,
+        sentiment: z.enum(SOCIAL_LISTENING_SENTIMENTS),
+        matchedKeywords: z.array(z.string()),
+        urgent: z.boolean(),
+        spiked: z.boolean(),
+      }),
+    ),
+  },
+  items: {
+    list: oc.input(zSocialListeningItemsListInput).output(
+      z.strictObject({
+        items: z.array(zSocialListeningItem),
+        nextCursor: z.string().nullable(),
+      }),
+    ),
+    summary: oc.input(z.strictObject({})).output(zSocialListeningItemsSummary),
+    triage: oc.input(zSocialListeningItemTriageInput).output(z.strictObject({ item: zSocialListeningItem })),
+    triageAi: oc.input(z.strictObject({ id: zId })).output(zSocialListeningItemTriageAiOutput),
+    linkParty: oc
+      .input(z.strictObject({ id: zId, partyId: zId.nullable() }))
+      .output(z.strictObject({ item: zSocialListeningItem })),
+    createFollowupTask: oc
+      .input(
+        z.strictObject({
+          id: zId,
+          title: z.string().trim().min(1).max(240).optional(),
+          dueAt: z.iso.datetime({ offset: true }).nullable().optional(),
+          assigneeUserId: zId.nullable().optional(),
+        }),
+      )
+      .output(z.strictObject({ item: zSocialListeningItem, taskId: zId })),
+  },
+};

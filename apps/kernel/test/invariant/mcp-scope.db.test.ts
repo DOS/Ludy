@@ -360,16 +360,15 @@ const ENGAGE_WRITES: readonly string[] = [
   'email.mcp.opt_out:ludy.engage.write',
   // Event-driven Dy pre-staged action bundle write twin (#9313, graduated from ENGAGE_WRITES_PENDING in Step 1): inserts one pending tainted sales bundle under sealed `mcp_engage_write` with idempotency key; never executes or sends.
   'crm.mcp.dy_bundle_stage:ludy.engage.write',
+  // BYO social listening & review MCP ingest (#9894, graduated from Step 0 #10002): INSERT-only staging of open tainted mcp_external listening items into ludy_social.listening_item; never updates, deletes, or forges triage status.
+  'social.mcp.listening_ingest:ludy.engage.write',
   'ads.mcp.campaign_draft_save:ludy.ads.draft',
 ];
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`), #9548 Step 1 (`crm.mcp.enrichment_propose_external:ludy.engage.write`), #9552 Step 1 (`crm.dossier.attach_research:ludy.engage.write`), and #9313 Step 1 (`crm.mcp.dy_bundle_stage:ludy.engage.write`).
-// #9894 (Step 0): pre-registers `social.mcp.listening_ingest:ludy.engage.write` before Slice 1 adds the command.
-const ENGAGE_WRITES_PENDING: readonly string[] = [
-  'social.mcp.listening_ingest:ludy.engage.write',
-];
+// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`), #9548 Step 1 (`crm.mcp.enrichment_propose_external:ludy.engage.write`), #9552 Step 1 (`crm.dossier.attach_research:ludy.engage.write`), #9313 Step 1 (`crm.mcp.dy_bundle_stage:ludy.engage.write`), and #9894 Slice 1 (`social.mcp.listening_ingest:ludy.engage.write`).
+const ENGAGE_WRITES_PENDING: readonly string[] = [];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];

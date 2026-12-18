@@ -7,7 +7,7 @@ const oneLine = (text: string) => text.replace(/[\r\n\t]+/g, ' ').trim();
 // An app path the notification names: the org's post or channels page, a new post for a channel (a queue running
 // low, #1079), or the posts assigned to the reader (a bulk assignment, #1359), nothing else.
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const PATH = new RegExp(`^(?:/o)?/[a-z0-9][a-z0-9-]{0,62}/social(/(channels|${UUID}|new\\?channel=${UUID})|\\?assignee=me|\\?tab=attention)$`);
+const PATH = new RegExp(`^(?:/o)?/[a-z0-9][a-z0-9-]{0,62}/social(/(channels|listening|${UUID}|new\\?channel=${UUID})|\\?assignee=me|\\?tab=attention)$`);
 
 const LEAD: Record<string, string> = {
   review_requested: 'Có một bài đang chờ bạn duyệt.',
@@ -29,6 +29,8 @@ const LEAD: Record<string, string> = {
   assigned_many: 'Bạn vừa được giao {count} bài: hãy viết, sửa hoặc đưa các bài này đi duyệt để kịp đăng.',
   assignment_due_soon: 'Một bài được giao cho bạn sẽ đến hạn trong vòng 24 giờ tới mà vẫn chưa đăng.',
   assignment_due_overdue: 'Một bài được giao cho bạn đã quá hạn mà vẫn chưa đăng. Hãy hoàn thiện bài hoặc trao đổi lại hạn với người giao.',
+  listening_urgent: 'Có phản hồi hoặc đề cập khẩn cấp trên Social Listening cần bạn kiểm tra và xử lý.',
+  listening_urgent_spike: 'Phát hiện {count} phản hồi tiêu cực trong 24 giờ qua trên Social Listening. Hãy mở ra để kiểm tra và xử lý sớm.',
 };
 // A due date as the dispatch wrote it (#1359): "14:30 26/10/2026".
 const DUE = /^\d{2}:\d{2} \d{2}\/\d{2}\/\d{4}$/;
@@ -41,10 +43,13 @@ const RATIO = /^\d{1,4}(\.\d)?$/;
 const ratioVi = (value: unknown, min = 0): string | null => (typeof value === 'string' && RATIO.test(value) && Number(value) >= min ? value.replace('.', ',') : null);
 
 export async function renderNotificationMail(input: MailTemplateInput): Promise<{ subject: string; text: string; html: string } | null> {
-  const { kind, org, post, channel, decision, removal, days, ratio, reach, stage, due, count, path } = input.payload;
+  const { kind, org, post, channel, decision, removal, days, ratio, reach, stage, due, count, spiked, path } = input.payload;
   if (typeof kind !== 'string' || typeof org !== 'string' || typeof path !== 'string' || !PATH.test(path)) return null;
   // A new post for a channel is a low queue's link only (#1095).
   if (path.includes('/social/new?') && kind !== 'queue_low') return null;
+  // The Social Listening inbox is an urgent listening alert's link only (#9894).
+  const listening = path.endsWith('/social/listening');
+  if (listening && kind !== 'listening_urgent') return null;
   // The posts assigned to the reader are a bulk assignment's link only (#1359).
   const mine = path.endsWith('/social?assignee=me');
   if (mine && kind !== 'assigned') return null;
@@ -54,6 +59,7 @@ export async function renderNotificationMail(input: MailTemplateInput): Promise<
   const lateMany = kind === 'failed' && typeof count === 'string' && LATE_COUNT.test(count) && Number(count) >= 2;
   if (attention && !lateMany) return null;
   const many = kind === 'assigned' && typeof count === 'string' && COUNT.test(count);
+  const listeningSpike = kind === 'listening_urgent' && spiked === '1' && typeof count === 'string' && LATE_COUNT.test(count);
   const key =
     kind === 'decided'
       ? `decided_${typeof decision === 'string' ? decision : ''}`
@@ -65,12 +71,24 @@ export async function renderNotificationMail(input: MailTemplateInput): Promise<
           ? `assignment_due_${typeof stage === 'string' ? stage : ''}`
           : many
             ? 'assigned_many'
-            : kind;
+            : listeningSpike
+              ? 'listening_urgent_spike'
+              : kind;
   const lead = LEAD[key];
   if (!lead) return null;
-  const leadText = lead.replaceAll('{brand}', input.brand).replaceAll('{count}', many || lateMany ? (count as string) : '');
+  const leadText = lead.replaceAll('{brand}', input.brand).replaceAll('{count}', many || lateMany || listeningSpike ? (count as string) : '');
   const url = `${input.publicUrl.replace(/\/+$/, '')}${path}`;
-  const open = attention ? 'Xem các bài cần xử lý' : path.endsWith('/channels') ? 'Mở trang kênh' : path.includes('/social/new?') ? 'Viết bài cho kênh này' : mine ? 'Xem các bài được giao cho bạn' : 'Mở bài viết';
+  const open = attention
+    ? 'Xem các bài cần xử lý'
+    : listening
+      ? 'Mở Social Listening'
+      : path.endsWith('/channels')
+        ? 'Mở trang kênh'
+        : path.includes('/social/new?')
+          ? 'Viết bài cho kênh này'
+          : mine
+            ? 'Xem các bài được giao cho bạn'
+            : 'Mở bài viết';
   // When the assigned post is due (#1359).
   const dueLine = kind === 'assignment_due' && typeof due === 'string' && DUE.test(due) ? `Hạn: ${due}` : null;
   // The window the warning looks at (#1079).

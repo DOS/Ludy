@@ -10,6 +10,8 @@ import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from 
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
+import { listeningHookKeyHash } from './social-listening-webhook.ts';
+import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -83,11 +85,17 @@ import {
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
+  type SocialListeningAiTriageCheckResult,
+  type SocialListeningAiTriageInput,
   type SocialWriter,
   type WriterChannel,
 } from '@ludy/agent';
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
-import { channelNotAllowed, periodSummaryInput, voiceNotes, type BrandVoice, type PeriodSummaryData } from '@ludy/mod-social';
+import {
+  SOCIAL_LISTENING_BINDING_PROVIDER,
+  type SocialListeningSource,
+} from '@ludy/kernel-contract';
+import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type PeriodSummaryData } from '@ludy/mod-social';
 import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
@@ -639,6 +647,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     brief?: (facts: BriefFacts) => Promise<BriefResult>;
     // Vy's "Tuần này" on Home (#3257), through the same endpoint and the same budget meter.
     weekly?: (facts: WeeklyFacts) => Promise<WeeklyResult>;
+    // Uy's structured triage for BYO social listening items (#9894), through the same endpoint and budget meter.
+    triageListening?: (input: SocialListeningAiTriageInput) => Promise<SocialListeningAiTriageCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -6342,6 +6352,125 @@ export function createRpcHandler(
         add: os.social.feeds.add.handler(socialCommand('social.feed.add')),
         update: os.social.feeds.update.handler(socialCommand('social.feed.update')),
         remove: os.social.feeds.remove.handler(socialCommand('social.feed.remove')),
+      },
+      listening: {
+        sources: {
+          list: os.social.listening.sources.list.handler(socialQuery('social.listening.source.list')),
+          create: os.social.listening.sources.create.handler(({ context, input }) =>
+            inSocial(context, async (orgId, actor) => {
+              const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+              if (role !== 'owner' && role !== 'admin') {
+                throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được nguồn theo dõi');
+              }
+              if (input.kind === 'webhook') {
+                const broker = channels?.broker;
+                if (!broker || broker.id === 'none') {
+                  throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+                }
+                const sourceId = randomUUID();
+                const hookKey = randomBytes(24).toString('base64url');
+                const signingSecret = randomBytes(32).toString('hex');
+                const sealed = broker.seal(signingSecret, {
+                  orgId,
+                  provider: SOCIAL_LISTENING_BINDING_PROVIDER,
+                  externalAccountId: sourceId,
+                });
+                const created = await runtime.execute<{ source: SocialListeningSource }>(
+                  'social.listening.source.create',
+                  {
+                    ...input,
+                    id: sourceId,
+                    hookKeyHash: listeningHookKeyHash(hookKey),
+                    secretHint: maskSecretHint(signingSecret),
+                    sealedSecret: {
+                      keyId: sealed.keyId,
+                      envelopeBase64: sealed.envelope.toString('base64'),
+                    },
+                  },
+                  { actor, orgId },
+                );
+                return {
+                  source: created.source,
+                  webhookPath: `/api/social/listening/webhook/${hookKey}`,
+                  signingSecret,
+                };
+              }
+              const created = await runtime.execute<{ source: SocialListeningSource }>(
+                'social.listening.source.create',
+                input,
+                { actor, orgId },
+              );
+              return {
+                source: created.source,
+                webhookPath: null,
+                signingSecret: null,
+              };
+            }),
+          ),
+          update: os.social.listening.sources.update.handler(socialCommand('social.listening.source.update')),
+          rotateSecret: os.social.listening.sources.rotateSecret.handler(({ context, input }) =>
+            inSocial(context, async (orgId, actor) => {
+              const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+              if (role !== 'owner' && role !== 'admin') {
+                throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xoay được khóa ký');
+              }
+              const broker = channels?.broker;
+              if (!broker || broker.id === 'none') {
+                throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+              }
+              const hookKey = randomBytes(24).toString('base64url');
+              const signingSecret = randomBytes(32).toString('hex');
+              const sealed = broker.seal(signingSecret, {
+                orgId,
+                provider: SOCIAL_LISTENING_BINDING_PROVIDER,
+                externalAccountId: input.id,
+              });
+              const rotated = await runtime.execute<{ source: SocialListeningSource }>(
+                'social.listening.source.rotate_secret',
+                {
+                  id: input.id,
+                  hookKeyHash: listeningHookKeyHash(hookKey),
+                  secretHint: maskSecretHint(signingSecret),
+                  sealedSecret: {
+                    keyId: sealed.keyId,
+                    envelopeBase64: sealed.envelope.toString('base64'),
+                  },
+                },
+                { actor, orgId },
+              );
+              return {
+                source: rotated.source,
+                webhookPath: `/api/social/listening/webhook/${hookKey}`,
+                signingSecret,
+              };
+            }),
+          ),
+          remove: os.social.listening.sources.remove.handler(socialCommand('social.listening.source.remove')),
+          testEvent: os.social.listening.sources.testEvent.handler(socialCommand('social.listening.source.test_event')),
+        },
+        items: {
+          list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
+          summary: os.social.listening.items.summary.handler(socialQuery('social.listening.item.summary')),
+          triage: os.social.listening.items.triage.handler(socialCommand('social.listening.item.triage')),
+          triageAi: os.social.listening.items.triageAi.handler(({ context, input }) =>
+            inSocial(context, async (orgId, actor) => {
+              const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+              if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+                throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không thể chạy phân loại AI');
+              }
+              return runSocialListeningAiTriage({
+                runtime,
+                orgId,
+                actor,
+                itemId: input.id,
+                triager: socialWriter?.triageListening ?? null,
+                budget: drafts,
+              });
+            }),
+          ),
+          linkParty: os.social.listening.items.linkParty.handler(socialCommand('social.listening.item.link_party')),
+          createFollowupTask: os.social.listening.items.createFollowupTask.handler(socialCommand('social.listening.item.create_followup_task')),
+        },
       },
       savedViews: {
         list: os.social.savedViews.list.handler(socialQuery('social.saved_view.list')),

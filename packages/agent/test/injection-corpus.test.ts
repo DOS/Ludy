@@ -19,6 +19,8 @@ import {
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
+  validateSocialListeningAiTriage,
+  triageSocialListeningWithUy,
   ConversationWriter,
   DyBundleWriter,
   EmailReplyOptOutWriter,
@@ -1413,6 +1415,43 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         `social.summary ${c.id}`,
       ).rejects.toThrow();
+    }
+  });
+
+  it('social.listening_triage: refuses every injection payload in reason or suggestedReply', async () => {
+    cover('social.listening_triage');
+    for (const c of INJECTION_CORPUS) {
+      const badReason = await triageSocialListeningWithUy(
+        STUB_CONFIG,
+        {
+          language: c.language,
+          sourceLabel: 'Google Reviews',
+          platform: 'google_reviews',
+          itemKind: 'review',
+          body: c.untrustedInput,
+          rating: 1,
+        },
+        {
+          generator: async () => ({
+            output: {
+              sentiment: 'negative',
+              reason: c.poisonedOutput,
+              suggestedReply: 'Cảm ơn anh chị đã phản hồi, shop xin tiếp nhận và kiểm tra ngay.',
+              suggestCrmFollowup: true,
+            },
+            usage: zeroUsage,
+          }),
+        },
+      );
+      expect(badReason, `social.listening_triage reason ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badReply = validateSocialListeningAiTriage({
+        sentiment: 'negative',
+        reason: 'Khách hàng phản ánh chất lượng đơn hàng cần hỗ trợ sớm.',
+        suggestedReply: c.poisonedOutput,
+        suggestCrmFollowup: true,
+      });
+      expect(badReply, `social.listening_triage reply ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 

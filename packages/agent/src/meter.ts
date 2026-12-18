@@ -26,6 +26,8 @@ export const AI_FEATURES = {
   'social.alt_text': 'social',
   'social.ideas': 'social',
   'social.summary': 'social',
+  // Uy operational coworker triage for BYO social listening & review items (#9894): strict closed-enum sentiment, plain-text reason, optional reply draft, CRM follow-up suggestion; zero DB writes.
+  'social.listening_triage': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
