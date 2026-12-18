@@ -12689,6 +12689,13 @@ export const en = {
         teamsCost: 'Microsoft does not charge to read Teams recordings; transcription uses normal quota.',
         teamsCostInfo: 'Cost: Microsoft does not charge for reading Teams recordings and transcripts (Microsoft stopped metering these APIs on 25 August 2025). Ludy transcribes the audio itself, and that is metered like any upload.',
         teamsGuide: 'Guide for your Microsoft 365 administrator',
+        workbench: {
+          healthSummary: 'Connections: {active} working, {expired} expired.',
+          healthAllActive: 'Connections: {active} working.',
+          refreshAllActive: 'Refresh all active',
+          refreshAllDone: 'Queued refresh for {count} active connection(s).',
+          refreshAllPartial: 'Refreshed {succeeded} connection(s); {failed} failed.',
+        },
       },
       // Where Zoom's dialog sends the browser back (/meetings/oauth/zoom/callback): the connect is finished here, then the member returns to Settings.
       oauth: {
@@ -12811,6 +12818,10 @@ export const en = {
         working: 'Processing the recording...',
         waiting: 'A recording is downloaded but not received yet. Keep this page open; after 55 minutes you must import it again.',
         retry: 'Try again',
+        workbench: {
+          counts: 'Receiving: {active} active, {waiting} waiting.',
+          failedCount: '{count} recording(s) could not be received yet.',
+        },
       },
     },
     ask: {
@@ -13896,6 +13907,14 @@ export const en = {
       secretSaved: 'I saved it',
       secretHint: 'Secret in use: {hint}',
       overlap: 'The old secret still signs until {at}, so your receiver can switch without a gap.',
+      workbench: {
+        copySecret: 'Copy secret',
+        secretCopied: 'Secret copied to clipboard.',
+        copyFailed: 'Could not copy automatically. Select the text and copy manually.',
+        payloadFieldCount: 'Payload fields: {optional} of {totalOptional} optional selected ({always} always sent, {total} total).',
+        copySampleJson: 'Copy sample JSON',
+        sampleCopied: 'Sample JSON copied (contains no secret or transcript).',
+      },
     },
     // The header chip while this member records, in the app or with the extension (A1, #3159).
     chip: {
@@ -14401,6 +14420,10 @@ export const en = {
       stopConfirmDesc: 'This ends the bot session immediately, stops audio capture, and deletes any unfinalized live audio pieces and preview lines for this meeting.',
       stopConfirmButton: 'Stop and delete',
       stoppedSummary: 'Bot stopped. Deleted {chunks} live audio pieces and {lines} preview lines.',
+      workbench: {
+        refreshStatus: 'Refresh status',
+        noticeWaitPaused: 'Auto-refresh paused after 15 minutes waiting for notice confirmation. Click Refresh status or confirm the notice below.',
+      },
     },
     chat: {
       cardTitle: 'Channels for minutes',

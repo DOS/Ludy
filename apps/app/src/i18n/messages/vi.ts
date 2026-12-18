@@ -12709,6 +12709,13 @@ export const vi = {
         teamsCost: 'Microsoft không thu phí đọc bản ghi Teams; phần chép lời tính hạn mức thường.',
         teamsCostInfo: 'Chi phí: Microsoft không tính phí khi đọc bản ghi và bản chép lời Teams (Microsoft đã ngừng tính phí các API này từ ngày 25/8/2025). Ludy tự chép lời phần âm thanh, và phần đó được tính vào hạn mức như mọi tệp tải lên.',
         teamsGuide: 'Hướng dẫn cho quản trị viên Microsoft 365 của bạn',
+        workbench: {
+          healthSummary: 'Kết nối: {active} đang hoạt động, {expired} hết hiệu lực.',
+          healthAllActive: 'Kết nối: {active} đang hoạt động.',
+          refreshAllActive: 'Làm mới tất cả kết nối đang hoạt động',
+          refreshAllDone: 'Đã gửi yêu cầu làm mới cho {count} kết nối đang hoạt động.',
+          refreshAllPartial: 'Đã làm mới {succeeded} kết nối; {failed} kết nối bị lỗi.',
+        },
       },
       // Nơi Zoom đưa trình duyệt quay lại (/meetings/oauth/zoom/callback): việc kết nối được hoàn tất ở đây, rồi thành viên trở về Cài đặt.
       oauth: {
@@ -12831,6 +12838,10 @@ export const vi = {
         working: 'Đang xử lý bản ghi...',
         waiting: 'Có bản ghi đã tải xong nhưng chưa được nhận. Hãy giữ trang này mở; sau 55 phút bạn phải nhập lại.',
         retry: 'Thử lại',
+        workbench: {
+          counts: 'Đang nhận bản ghi: {active} đang xử lý, {waiting} đang chờ.',
+          failedCount: '{count} bản ghi chưa nhận được.',
+        },
       },
     },
     ask: {
@@ -13917,6 +13928,14 @@ export const vi = {
       secretSaved: 'Tôi đã lưu',
       secretHint: 'Bí mật đang dùng: {hint}',
       overlap: 'Bí mật cũ vẫn ký tới {at}, để nơi nhận của bạn đổi sang bí mật mới mà không bị gián đoạn.',
+      workbench: {
+        copySecret: 'Chép bí mật',
+        secretCopied: 'Đã chép bí mật vào bộ nhớ tạm.',
+        copyFailed: 'Không thể tự chép. Hãy bôi đen và sao chép thủ công.',
+        payloadFieldCount: 'Trường dữ liệu gửi đi: đã chọn {optional}/{totalOptional} mục tùy chọn (luôn gửi {always} mục, tổng {total}).',
+        copySampleJson: 'Chép JSON mẫu',
+        sampleCopied: 'Đã chép JSON mẫu (không kèm bí mật hay bản ghi lời).',
+      },
     },
     // The header chip while this member records, in the app or with the extension (A1, #3159).
     chip: {
@@ -14422,6 +14441,10 @@ export const vi = {
       stopConfirmDesc: 'Thao tác này kết thúc phiên bot ngay lập tức, đóng phiên ghi và xóa toàn bộ đoạn âm thanh trực tiếp cùng dòng xem trước chưa chốt của cuộc họp này.',
       stopConfirmButton: 'Dừng và xóa',
       stoppedSummary: 'Đã dừng bot. Đã xóa {chunks} đoạn âm thanh trực tiếp và {lines} dòng xem trước.',
+      workbench: {
+        refreshStatus: 'Làm mới trạng thái',
+        noticeWaitPaused: 'Đã tạm dừng tự cập nhật sau 15 phút chờ xác nhận thông báo. Hãy bấm Làm mới trạng thái hoặc xác nhận bên dưới.',
+      },
     },
     chat: {
       cardTitle: 'Kênh nhận biên bản',
