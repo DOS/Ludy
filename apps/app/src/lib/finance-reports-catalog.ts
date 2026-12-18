@@ -27,6 +27,7 @@ export type FinanceReportRoute =
   | '/$slug/accounting/month-end'
   | '/$slug/accounting/form-01-tndn'
   | '/$slug/accounting/fct'
+  | '/$slug/accounting/tax-calendar'
   | '/$slug/stock'
   | '/$slug/fixed-assets';
 
@@ -117,6 +118,18 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     to: '/$slug/accounting/fct',
     exportVoucherKind: 'purchase',
     keywords: ['01/ntnn', 'ntnn', 'fct', 'thue nha thau', 'nha thau nuoc ngoai', 'thong tu 103', 'foreign contractor', '33382', 'saas', 'ads'],
+  },
+  {
+    id: 'tax_calendar',
+    code: 'TAX-CAL',
+    category: 'tax_invoices',
+    titleVi: 'Lịch nghĩa vụ thuế & sẵn sàng kê khai',
+    titleEn: 'Unified tax compliance calendar & filing readiness',
+    descriptionVi: 'Theo dõi hạn nộp GTGT, TNCN, TNDN, BCTC và thuế nhà thầu (01/NTNN), đối chiếu sổ cái, biên nhận nộp thuế và ưu tiên xử lý.',
+    descriptionEn: 'Track VAT, PIT, CIT, financial statement and FCT (01/NTNN) deadlines, ledger tie-out, filing receipts, and priority actions.',
+    to: '/$slug/accounting/tax-calendar',
+    exportVoucherKind: 'purchase',
+    keywords: ['lich thue', 'nghia vu thue', 'han nop thue', 'ke khai', 'bien nhan', 'tax calendar', 'compliance', 'deadline', 'fct', 'ntnn'],
   },
 
   // Công nợ & Tiền (receivables_cash)

@@ -39,12 +39,13 @@ function memoryStorage(): Storage {
 }
 
 describe('finance-reports-catalog (Wave 69c, #8104)', () => {
-  it('has all 20 MISA SME reports, zero duplicate IDs, and covers all 4 categories', () => {
-    expect(FINANCE_REPORTS_CATALOG).toHaveLength(20);
+  it('has all 21 MISA SME reports, zero duplicate IDs, and covers all 4 categories', () => {
+    expect(FINANCE_REPORTS_CATALOG).toHaveLength(21);
     const ids = FINANCE_REPORTS_CATALOG.map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toContain('form_01_tndn');
     expect(ids).toContain('fct_01_ntnn');
+    expect(ids).toContain('tax_calendar');
     expect(ids).toContain('account_detail_book');
     expect(ids).toContain('stock_item_detail');
 
@@ -90,6 +91,8 @@ describe('finance-reports-catalog (Wave 69c, #8104)', () => {
     expect(filterFinanceReports('khong co hoa don').map((r) => r.id)).toContain('form_01_tndn');
     expect(filterFinanceReports('s38-dn').map((r) => r.id)).toContain('account_detail_book');
     expect(filterFinanceReports('vat tu hang hoa').map((r) => r.id)).toContain('stock_item_detail');
+    expect(filterFinanceReports('lich thue').map((r) => r.id)).toContain('tax_calendar');
+    expect(filterFinanceReports('lịch thuế').map((r) => r.id)).toContain('tax_calendar');
   });
 
   it('filters by category and combines category + search cleanly', () => {

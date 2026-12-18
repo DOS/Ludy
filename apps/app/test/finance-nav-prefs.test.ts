@@ -129,8 +129,10 @@ describe('Finance active sub-item helpers', () => {
     expect(activeFinanceSalesItem('/acme/vendors')).toBeNull();
   });
 
-  it('matches Tax sub-routes (vat, portal-invoices, household)', () => {
+  it('matches Tax sub-routes (tax-calendar, vat, fct, portal-invoices, household)', () => {
+    expect(activeFinanceTaxItem('/acme/accounting/tax-calendar')).toBe('taxCalendar');
     expect(activeFinanceTaxItem('/acme/vat')).toBe('vat');
+    expect(activeFinanceTaxItem('/acme/accounting/fct')).toBe('fct');
     expect(activeFinanceTaxItem('/acme/portal-invoices')).toBe('portalInvoices');
     expect(activeFinanceTaxItem('/acme/household')).toBe('household');
     expect(activeFinanceTaxItem('/acme/accounting')).toBeNull();

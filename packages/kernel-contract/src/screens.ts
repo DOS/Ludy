@@ -78,6 +78,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting/form-01-tndn', app: 'finance', find: 'form01Tndn' },
     // Circular 103/2014 Form 01/NTNN: Foreign Contractor Tax (FCT-2, #8574).
     { path: 'accounting/fct', app: 'finance', find: 'fct' },
+    // Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, #9887).
+    { path: 'accounting/tax-calendar', app: 'finance', find: 'taxCalendarHub' },
     // Reversed & Voided Voucher Recovery Hub (Wave 70c): review voided invoices and reversed vouchers, recreate safe drafts.
     { path: 'accounting/recovery', app: 'finance', find: 'voucherRecovery' },
     // SME Costing & Profitability Hub (Wave 70b, Refs #8126): gross margin by SKU, customer, and channel with MoM delta.
