@@ -6,6 +6,16 @@ import { isOwnSender, parseCaptureStart, type Lost, type OffscreenMessage, type 
 
 let current: Running | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
+let starting = false;
+let stopping: Promise<StopReply> | null = null;
+let failedStop: Running | null = null;
+
+function clearTicker(): void {
+  if (ticker !== undefined) {
+    clearInterval(ticker);
+    ticker = undefined;
+  }
+}
 
 chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   // Only this extension's own worker commands the capture.
@@ -13,7 +23,10 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   const message = raw as Partial<OffscreenMessage> & { type?: string };
   if (message.target !== 'offscreen') return undefined;
   if (message.type === 'capture-status') {
-    respond({ active: current !== null, ...(current ? { meetingId: current.meetingId, paused: current.isPaused?.() === true } : {}) });
+    respond({
+      active: current !== null || starting || stopping !== null,
+      ...(current ? { meetingId: current.meetingId, paused: current.isPaused?.() === true } : {}),
+    });
     return undefined;
   }
   if (message.type === 'capture-start') {
@@ -23,43 +36,82 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       return undefined;
     }
     void (async (): Promise<StartReply> => {
-      if (current) return { ok: false, reason: 'busy' };
-      const started = await startCapture(command);
-      if (!started.ok) return { ok: false, reason: started.reason, ...(started.held ? { held: started.held } : {}) };
-      current = started.running;
-      // A recording that ends without the member's click (A1, #3159): what was saved is uploaded with the reason code, and the
-      // worker is told so the badge and the popup say so. The same running object, so a stop the member clicks is not reported.
-      const running = started.running;
-      running.onLost((reason) => {
-        if (current !== running) return;
-        current = null;
-        clearInterval(ticker);
-        void running
-          .stop(reason)
-          .catch(() => ({ uploaded: false, meetingId: running.meetingId }))
-          .then((done) => chrome.runtime.sendMessage({ type: 'lost', reason, meetingId: running.meetingId, title: command.title.trim(), uploaded: done.uploaded } satisfies Lost))
-          .catch(() => undefined);
-      });
-      ticker = setInterval(() => {
-        if (running.isPaused?.()) return;
-        void chrome.runtime.sendMessage({ type: 'tick', elapsedMs: running.elapsedMs() } satisfies Tick).catch(() => undefined);
-      }, 1000);
-      return {
-        ok: true,
-        meetingId: current.meetingId,
-        startedAt: current.startedAt,
-        micMissing: current.micMissing,
-        ...(current.videoMissing ? { videoMissing: true } : {}),
-      };
+      if (current || starting || stopping) return { ok: false, reason: 'busy' };
+      starting = true;
+      const staleFailed = failedStop;
+      failedStop = null;
+      try {
+        if (staleFailed) await staleFailed.stop().catch(() => undefined);
+        const started = await startCapture(command);
+        if (!started.ok) return { ok: false, reason: started.reason, ...(started.held ? { held: started.held } : {}) };
+        const running = started.running;
+        current = running;
+        // A recording that ends without the member's click (A1, #3159): what was saved is uploaded with the reason code, and the
+        // worker is told so the badge and the popup say so. The same running object, so a stop the member clicks is not reported.
+        running.onLost((reason) => {
+          if ((current !== running && failedStop !== running) || stopping !== null) return;
+          current = null;
+          failedStop = null;
+          clearTicker();
+          let task: Promise<StopReply> | null = null;
+          let settled = false;
+          task = (async (): Promise<StopReply> => {
+            try {
+              let done: { uploaded: boolean; meetingId: string; message?: string };
+              try {
+                done = await running.stop(reason);
+              } catch {
+                done = { uploaded: false, meetingId: running.meetingId };
+              }
+              await chrome.runtime
+                .sendMessage({
+                  type: 'lost',
+                  reason,
+                  meetingId: running.meetingId,
+                  title: command.title.trim(),
+                  uploaded: done.uploaded,
+                } satisfies Lost)
+                .catch(() => undefined);
+              return { ok: true, ...done };
+            } finally {
+              settled = true;
+              if (stopping === task) stopping = null;
+            }
+          })();
+          if (!settled) stopping = task;
+          void task;
+        });
+        if (current === running) {
+          clearTicker();
+          ticker = setInterval(() => {
+            if (current !== running) {
+              clearTicker();
+              return;
+            }
+            if (running.isPaused?.()) return;
+            void chrome.runtime.sendMessage({ type: 'tick', elapsedMs: running.elapsedMs() } satisfies Tick).catch(() => undefined);
+          }, 1000);
+        }
+        return {
+          ok: true,
+          meetingId: running.meetingId,
+          startedAt: running.startedAt,
+          micMissing: running.micMissing,
+          ...(running.videoMissing ? { videoMissing: true } : {}),
+        };
+      } finally {
+        starting = false;
+      }
     })().then(respond, () => respond({ ok: false, reason: 'setup' } satisfies StartReply));
     return true;
   }
   if (message.type === 'capture-pause') {
     void (async (): Promise<PauseReply> => {
       const running = current;
-      if (!running) return { ok: false, reason: 'idle' };
+      if (!running || stopping) return { ok: false, reason: 'idle' };
       try {
         const res = running.pause ? await running.pause() : { paused: true, elapsedMs: running.elapsedMs() };
+        if (current !== running || stopping) return { ok: false, reason: 'idle' };
         return { ok: true, paused: res.paused, elapsedMs: res.elapsedMs };
       } catch {
         return { ok: false, reason: 'error' };
@@ -70,9 +122,10 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   if (message.type === 'capture-resume') {
     void (async (): Promise<PauseReply> => {
       const running = current;
-      if (!running) return { ok: false, reason: 'idle' };
+      if (!running || stopping) return { ok: false, reason: 'idle' };
       try {
         const res = running.resume ? await running.resume() : { paused: false, elapsedMs: running.elapsedMs(), resumedAt: Date.now() };
+        if (current !== running || stopping) return { ok: false, reason: 'idle' };
         return { ok: true, paused: res.paused, elapsedMs: res.elapsedMs, resumedAt: res.resumedAt };
       } catch {
         return { ok: false, reason: 'error' };
@@ -82,16 +135,28 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   }
   if (message.type === 'capture-stop') {
     void (async (): Promise<StopReply> => {
-      const running = current;
+      if (stopping) return stopping;
+      const running = current ?? failedStop;
       if (!running) return { ok: false, reason: 'idle' };
-      try {
-        const done = await running.stop();
-        current = null;
-        clearInterval(ticker);
-        return { ok: true, ...done };
-      } catch {
-        return { ok: false, reason: 'error' };
-      }
+      current = null;
+      failedStop = null;
+      clearTicker();
+      let task: Promise<StopReply> | null = null;
+      let settled = false;
+      task = (async (): Promise<StopReply> => {
+        try {
+          const done = await running.stop();
+          return { ok: true, ...done };
+        } catch {
+          failedStop = running;
+          return { ok: false, reason: 'error' };
+        } finally {
+          settled = true;
+          if (stopping === task) stopping = null;
+        }
+      })();
+      if (!settled) stopping = task;
+      return task;
     })().then(respond, () => respond({ ok: false, reason: 'error' } satisfies StopReply));
     return true;
   }
