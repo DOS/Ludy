@@ -187,7 +187,7 @@ BEGIN
         'amount', bl.amount::text,
         'description', bl.description,
         'status', CASE WHEN i.status = 'pending' AND i.public_upload_count > 0 THEN 'received' ELSE i.status END,
-        'receivedCount', pg_catalog.greatest(pg_catalog.cardinality(i.received_file_ids), i.public_upload_count)
+        'receivedCount', GREATEST(pg_catalog.cardinality(i.received_file_ids), i.public_upload_count)
       )
       ORDER BY bl.value_date ASC, bl.position ASC, i.id ASC
     ),
@@ -535,7 +535,7 @@ BEGIN
     -- without mutating internal item/request status or attaching the conflicting file.id (#9824).
     IF p_item_id IS NOT NULL THEN
       UPDATE ludy_finance.document_request_item
-      SET public_upload_count = pg_catalog.greatest(public_upload_count, pg_catalog.cardinality(received_file_ids)) + 1
+      SET public_upload_count = GREATEST(public_upload_count, pg_catalog.cardinality(received_file_ids)) + 1
       WHERE org_id = v_req.org_id
         AND id = v_item.id;
     END IF;
@@ -610,7 +610,7 @@ BEGIN
           WHEN v_already_attached THEN received_file_ids
           ELSE pg_catalog.array_append(received_file_ids, v_file_id)
         END,
-        public_upload_count = pg_catalog.greatest(public_upload_count, pg_catalog.cardinality(received_file_ids)) + 1,
+        public_upload_count = GREATEST(public_upload_count, pg_catalog.cardinality(received_file_ids)) + 1,
         received_at = v_now,
         status = CASE WHEN status = 'pending' THEN 'received' ELSE status END
     WHERE org_id = v_req.org_id
