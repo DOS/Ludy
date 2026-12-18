@@ -38403,6 +38403,12 @@ export const vi = {
       marketing_setting: {
         update: 'Cập nhật cài đặt tiếp thị email của tổ chức',
       },
+      reply: {
+        eval_source: 'Đọc nội dung phản hồi chiến dịch để kiểm tra yêu cầu ngừng nhận thư',
+        prepare_suppression: 'Tạo đề nghị chặn gửi email tiếp thị theo phản hồi chiến dịch',
+        queue_ai_classify: 'Xếp hàng kiểm tra ý định ngừng nhận thư bằng AI cho phản hồi chiến dịch',
+        suppress_approved: 'Chặn gửi email tiếp thị theo đề nghị từ phản hồi chiến dịch đã duyệt',
+      },
       contact: {
         create: 'Thêm điểm liên hệ email và ghi nhận đồng ý',
         invite: 'Gửi thư mời xác nhận hai bước cho liên hệ từ hội thoại',

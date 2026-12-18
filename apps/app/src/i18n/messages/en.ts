@@ -38379,6 +38379,12 @@ export const en = {
       marketing_setting: {
         update: 'Update organization email marketing settings',
       },
+      reply: {
+        eval_source: 'Read a campaign reply to check for stop-sending intent',
+        prepare_suppression: 'Stage a suppression proposal from a campaign stop-sending reply',
+        queue_ai_classify: 'Queue an AI opt-out check for a campaign reply',
+        suppress_approved: 'Suppress marketing emails for a campaign reply after approval',
+      },
       contact: {
         create: 'Create an email contact point and record consent',
         invite: 'Send a double opt-in confirmation email to a contact from chat',

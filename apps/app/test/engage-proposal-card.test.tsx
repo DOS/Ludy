@@ -11,6 +11,10 @@ import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => children }));
 // engage-proposal-card imports CoworkerAttribution, which reads coworker names from the chart: no network here.
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, client: {}, queryClient: {}, errorMessage: (e: unknown) => String(e) }));
+vi.mock('../src/lib/coworker-names.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../src/lib/coworker-names.ts')>();
+  return { ...original, useCoworkerNames: () => original.DEFAULT_COWORKER_NAMES };
+});
 
 const { EngageProposalCard, EngageProposalHiddenCard } = await import('../src/components/engage-proposal-card.tsx');
 

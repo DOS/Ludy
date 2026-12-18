@@ -44,8 +44,9 @@ export const SELF_RECOVERING_EVENTS: ReadonlySet<string> = new Set([
   'sign.docx_convert_queued',
 ]);
 
-// The kernel events whose consumer is an app's job: file extraction is Finance's, and agent task GitHub sync is Projects's (#5159).
+// The kernel events whose consumer is an app's job: file extraction is Finance's, campaign reply evaluation is Email's (#9834), and agent task GitHub sync is Projects's (#5159).
 const KERNEL_EVENT_APPS: Readonly<Record<string, string>> = {
+  'kernel.conversation.campaign_reply_recorded': 'email',
   'kernel.conversation.inbound_recorded': 'crm',
   'kernel.file.ingested': 'finance',
   'kernel.file.reextract_requested': 'finance',
@@ -59,6 +60,7 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   'finance.': 'finance',
   'social.': 'social',
   'crm.': 'crm',
+  'email.': 'email',
   'ads.': 'ads',
   'hr.': 'hr',
   // Only the attachment extraction requests of Notes (#3561); its other events keep flowing as before.

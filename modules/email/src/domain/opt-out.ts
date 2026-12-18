@@ -11,7 +11,7 @@ export interface DeterministicOptOutResult {
 
 const QUOTE_HEADER_SINGLE_LINE = [
   /^on\s+.{4,200}\bwrote:\s*$/i,
-  /^vào\s+.{4,200}\bđã viết:\s*$/i,
+  /^vào\s+.{4,200}\s+đã viết:\s*$/i,
   /^-{2,}\s*(original message|forwarded message|thư gốc|tin nhắn gốc|thư được chuyển tiếp)\s*-{2,}\s*$/i,
   /^_{5,}\s*$/,
 ];
