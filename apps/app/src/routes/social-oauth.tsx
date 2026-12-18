@@ -1,6 +1,6 @@
 // Where a provider's OAuth dialog or GitHub App setup sends the browser back (/channels/oauth/:provider/callback).
 // The code and state are taken out of the address bar at once, then the attempt is finished for the org it was started in.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -11,13 +11,17 @@ import {
   type OAUTH_CHANNEL_PROVIDERS,
   type OAuthMultiAccountProvider,
 } from '@ludy/kernel-contract';
+import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { cn } from '@ludy/ui/lib/utils';
 import { SocialOAuthPicker, type OAuthPickerCandidate } from '../components/social-oauth-picker.tsx';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { adProviderName, isAdOAuthProvider, isAdWriteOAuthProvider } from '../lib/ads.ts';
+import { adProviderName, adReadOAuthProviders, isAdOAuthProvider, isAdWriteOAuthProvider } from '../lib/ads.ts';
+import { useAdOAuthStart } from '../lib/ads-oauth.ts';
 import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
+import { getConfig, type PublicConfig } from '../lib/auth.ts';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
+import { effectiveModules } from '../lib/modules.ts';
 import { takeGithubOAuthAttempt, takeOAuthAttempt, type GithubOAuthAttempt } from '../lib/oauth.ts';
 import { providerName } from '../lib/social.ts';
 
@@ -30,8 +34,16 @@ type Callback =
 
 type FinishResult =
   | { kind: 'channels'; connections: { displayName: string }[]; failed?: { displayName: string; code: string }[]; skipped?: number }
-  | { kind: 'select'; selectionId: string; expiresAt: string; candidates: OAuthPickerCandidate[]; skipped: number }
+  | { kind: 'select'; selectionId: string; expiresAt: string; candidates: OAuthPickerCandidate[]; failed?: { displayName: string; code: string }[]; skipped: number }
   | { kind: 'github'; displayName: string; projectId: string };
+
+function safeConfig(): PublicConfig | null {
+  try {
+    return getConfig();
+  } catch {
+    return null;
+  }
+}
 
 // Read once per page load: the address bar is cleaned right after, so a reload never replays the code.
 export function readCallback(provider: string): Callback {
@@ -85,6 +97,7 @@ export function OAuthCallbackPage() {
   // The ref keeps the first read when Strict Mode runs the effect twice.
   const read = useRef<Callback | null>(null);
   const [callback, setCallback] = useState<Callback | null>(null);
+  const [guidedMetaAdsDismissed, setGuidedMetaAdsDismissed] = useState(false);
   useEffect(() => {
     read.current ??= readCallback(provider);
     setCallback(read.current);
@@ -111,7 +124,7 @@ export function OAuthCallbackPage() {
       // The oauth providers are a fixed list in the contract; the server refuses any other.
       const res = await client.channels.oauthFinish({ provider: provider as OAuthProvider, state: c.state, code: c.code });
       if (res.status === 'select') {
-        return { kind: 'select', selectionId: res.selectionId, expiresAt: res.expiresAt, candidates: res.candidates, skipped: res.skipped };
+        return { kind: 'select', selectionId: res.selectionId, expiresAt: res.expiresAt, candidates: res.candidates, failed: res.failed, skipped: res.skipped };
       }
       return { kind: 'channels', connections: res.connections, failed: res.failed, skipped: res.skipped };
     },
@@ -147,28 +160,29 @@ export function OAuthCallbackPage() {
           : undefined;
   // Waiting for the first read or for the server.
   const busy = !callback || (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
+  const backLinkClass = 'inline-flex min-h-11 items-center rounded-md text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
   const back = slug ? (
     isGithub ? (
       projectId ? (
-        <Link to="/$slug/projects/$id" params={{ slug, id: projectId }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+        <Link to="/$slug/projects/$id" params={{ slug, id: projectId }} className={backLinkClass}>
           {tg('backToProject')}
         </Link>
       ) : (
-        <Link to="/$slug/projects" params={{ slug }} className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+        <Link to="/$slug/projects" params={{ slug }} className={backLinkClass}>
           {tg('backToProject')}
         </Link>
       )
     ) : ads ? (
-      <Link to="/$slug/ads" params={{ slug }} className="text-sm font-medium text-primary hover:underline">
+      <Link to="/$slug/ads" params={{ slug }} className={backLinkClass}>
         {ta('oauth.backToAds')}
       </Link>
     ) : (
-      <Link to="/$slug/social/channels" params={{ slug }} className="text-sm font-medium text-primary hover:underline">
+      <Link to="/$slug/social/channels" params={{ slug }} className={backLinkClass}>
         {t('backToChannels')}
       </Link>
     )
   ) : (
-    <Link to="/" className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
+    <Link to="/" className={backLinkClass}>
       {isGithub ? tg('backToProject') : ads ? ta('oauth.backToAds') : t('backToChannels')}
     </Link>
   );
@@ -183,9 +197,46 @@ export function OAuthCallbackPage() {
       ? finish.data
       : null;
 
+  // Guided Meta Ad Account connect step after Facebook Page OAuth (#9890):
+  // Only shown when Ads is enabled for the org, Meta Ads read-only OAuth (`meta_ads`) is configured,
+  // and the signed-in user is owner or admin. Keeps least-privilege OAuth separation (ADR-0040 / ADR-0043).
+  const appConfig = safeConfig();
+  const metaAdsOffered =
+    appConfig !== null &&
+    appConfig.modules.includes('ads') &&
+    adReadOAuthProviders(appConfig).includes('meta_ads');
+  const canOfferGuidedMetaAds =
+    provider === 'facebook_page' &&
+    slug !== null &&
+    !guidedMetaAdsDismissed &&
+    channelsResult !== null &&
+    channelsResult.connections.length > 0 &&
+    metaAdsOffered;
+
+  const guidedMetaAdsEligibility = useQuery({
+    queryKey: ['oauth-guided-meta-ads', slug],
+    enabled: canOfferGuidedMetaAds,
+    staleTime: 60_000,
+    queryFn: async (): Promise<{ eligible: boolean }> => {
+      const meFn = (client as { me?: { get?: () => Promise<{ orgs: Array<{ slug: string; role: string }> }> } }).me?.get;
+      const appsFn = (client as { org?: { apps?: () => Promise<{ apps: Array<{ id: string; effective: boolean }> }> } }).org?.apps;
+      if (typeof meFn !== 'function' || typeof appsFn !== 'function' || !appConfig) {
+        return { eligible: false };
+      }
+      const [me, orgApps] = await Promise.all([meFn(), appsFn()]);
+      const role = me.orgs.find((o) => o.slug === slug)?.role;
+      const isManager = role === 'owner' || role === 'admin';
+      const adsEnabled = effectiveModules(appConfig.modules, orgApps.apps).includes('ads');
+      return { eligible: isManager && adsEnabled };
+    },
+  });
+
+  const metaAdsOAuthStart = useAdOAuthStart(slug ?? '', 'meta_ads');
+  const showGuidedMetaAds = canOfferGuidedMetaAds && guidedMetaAdsEligibility.data?.eligible === true;
+
   return (
     <main className="flex min-h-full items-center justify-center bg-background px-4 py-6">
-      <Card className={cn('block w-full space-y-4 p-6', pendingSelection ? 'max-w-lg' : 'max-w-md')}>
+      <Card className={cn('block w-full space-y-4 p-6', pendingSelection || showGuidedMetaAds ? 'max-w-lg' : 'max-w-md')}>
         <ScreenTitle name={`${title}: ${name}`} />
         <h1 className="text-lg font-semibold text-foreground">
           {title}: {name}
@@ -201,14 +252,20 @@ export function OAuthCallbackPage() {
           <p className="text-sm text-foreground">{tg('oauthConnected', { name: finish.data.displayName })}</p>
         )}
         {pendingSelection && (
-          <SocialOAuthPicker
-            candidates={pendingSelection.candidates}
-            skipped={pendingSelection.skipped}
-            slug={slug}
-            pending={selectAccounts.isPending}
-            error={selectAccounts.error ? errorMessage(selectAccounts.error) : null}
-            onSubmit={(externalAccountIds) => selectAccounts.mutate({ selectionId: pendingSelection.selectionId, externalAccountIds })}
-          />
+          <>
+            {(pendingSelection.failed?.length ?? 0) > 0 && (
+              <ErrorText>{failedText((pendingSelection.failed ?? []).map((c) => c.displayName).join(', '))}</ErrorText>
+            )}
+            <SocialOAuthPicker
+              candidates={pendingSelection.candidates}
+              skipped={pendingSelection.skipped}
+              slug={slug}
+              provider={provider}
+              pending={selectAccounts.isPending}
+              error={selectAccounts.error ? errorMessage(selectAccounts.error) : null}
+              onSubmit={(externalAccountIds) => selectAccounts.mutate({ selectionId: pendingSelection.selectionId, externalAccountIds })}
+            />
+          </>
         )}
         {channelsResult && (
           <>
@@ -216,11 +273,45 @@ export function OAuthCallbackPage() {
             {(channelsResult.failed?.length ?? 0) > 0 && <ErrorText>{failedText((channelsResult.failed ?? []).map((c) => c.displayName).join(', '))}</ErrorText>}
             {/* An account refused because its token can change campaigns while running ads is off: the person is told to remove the app, not only that it failed. */}
             {channelsResult.failed?.some((c) => c.code === 'OAUTH_WRITE_PERMISSION') && <ErrorText>{kernelErrorMessage('OAUTH_WRITE_PERMISSION', undefined, root, { server: null })}</ErrorText>}
+            {channelsResult.failed?.some((c) => c.code === 'ADS_MISSING_PAYMENT_METHOD') && <ErrorText>{kernelErrorMessage('ADS_MISSING_PAYMENT_METHOD', undefined, root, { server: null })}</ErrorText>}
             {(channelsResult.skipped ?? 0) > 0 && <p className="text-sm text-muted-foreground">{ads ? ta('oauth.skipped', { count: String(channelsResult.skipped ?? 0), max: String(OAUTH_MAX_ACCOUNTS_PER_GRANT) }) : t('oauthSkipped', { count: channelsResult.skipped ?? 0, max: OAUTH_MAX_ACCOUNTS_PER_GRANT })}</p>}
           </>
         )}
+        {showGuidedMetaAds && slug && (
+          <section
+            className="space-y-3 rounded-lg border border-border bg-muted/30 p-4"
+            aria-labelledby="guided-meta-ads-heading"
+            data-testid="guided-meta-ads-step"
+          >
+            <h2 id="guided-meta-ads-heading" className="text-sm font-semibold text-foreground">
+              {t('guidedMetaAdsTitle')}
+            </h2>
+            <p className="text-xs text-muted-foreground">{t('guidedMetaAdsHint')}</p>
+            {metaAdsOAuthStart.error && <ErrorText>{errorMessage(metaAdsOAuthStart.error)}</ErrorText>}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button
+                type="button"
+                className="min-h-11"
+                loading={metaAdsOAuthStart.isPending}
+                onClick={() => metaAdsOAuthStart.mutate()}
+                data-testid="guided-meta-ads-connect"
+              >
+                {t('guidedMetaAdsAction')}
+              </Button>
+              <Link
+                to="/$slug/social/channels"
+                params={{ slug }}
+                onClick={() => setGuidedMetaAdsDismissed(true)}
+                className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                data-testid="guided-meta-ads-skip"
+              >
+                {t('guidedMetaAdsSkip')}
+              </Link>
+            </div>
+          </section>
+        )}
         {finish.error && <ErrorText>{githubTakenError ? tg('installationTakenError') : errorMessage(finish.error)}</ErrorText>}
-        {!busy && !pendingSelection && back}
+        {!busy && !pendingSelection && !showGuidedMetaAds && back}
       </Card>
     </main>
   );

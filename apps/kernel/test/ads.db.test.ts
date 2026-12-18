@@ -69,8 +69,23 @@ const SYSTEM = { type: 'system' as const, component: 'ads' };
 const DAY_MS = 86_400_000;
 
 // The OAuth connector of Meta ads the API holds in these tests, made of fixed answers: Meta's dialog and token exchange are
-// not reached from a test. A grant covers two ad accounts.
-const META_GRANT = { write: false, user: '7001', lastSpendAllowed: null as boolean | null };
+// not reached from a test. A grant covers two ad accounts by default unless `META_GRANT.accounts` overrides it.
+type MetaGrantAccountOverride = {
+  id: string;
+  name?: string;
+  hasPaymentMethod?: boolean;
+  billingWarning?: 'missing_payment_method' | 'payment_unsettled' | 'account_disabled';
+};
+const META_GRANT = {
+  write: false,
+  user: '7001',
+  lastSpendAllowed: null as boolean | null,
+  accounts: null as MetaGrantAccountOverride[] | null,
+};
+const defaultMetaGrantAccounts = (): MetaGrantAccountOverride[] => [
+  { id: 'act_9001', hasPaymentMethod: true },
+  { id: 'act_9002', hasPaymentMethod: true },
+];
 const META_CONNECTOR: OAuthConnector = {
   provider: 'meta_ads',
   pkce: false,
@@ -81,15 +96,17 @@ const META_CONNECTOR: OAuthConnector = {
     // on (the API says so), as MetaAdsConnector does, and then records the full set.
     if (META_GRANT.write && !input.spendScopesAllowed) throw new ConnectorError('denied', 'the token holds ads_management', 'WRITE_PERMISSION_GRANTED');
     // The second account's token also holds a Pages permission, which is accepted and shown.
-    return ['act_9001', 'act_9002'].map((id) => ({
+    return (META_GRANT.accounts ?? defaultMetaGrantAccounts()).map((entry) => ({
       provider: 'meta_ads' as const,
-      externalAccountId: id,
-      displayName: `Meta ${id}`,
-      scopes: [...(id === 'act_9002' ? ['ads_read', 'pages_manage_posts'] : ['ads_read']), ...(META_GRANT.write ? ['ads_management'] : [])],
+      externalAccountId: entry.id,
+      displayName: entry.name ?? `Meta ${entry.id}`,
+      scopes: [...(entry.id === 'act_9002' ? ['ads_read', 'pages_manage_posts'] : ['ads_read']), ...(META_GRANT.write ? ['ads_management'] : [])],
       expiresAt: new Date(Date.now() + 60 * DAY_MS),
       secret: JSON.stringify({ accessToken: 'EAAB-grant-token' }),
       // The person who granted it, as the connector hands it on: a keyed hash, never the Meta user id.
       grantedByHash: platformUserHash('meta-app-secret', META_GRANT.user),
+      ...(entry.hasPaymentMethod !== undefined ? { hasPaymentMethod: entry.hasPaymentMethod } : {}),
+      ...(entry.billingWarning ? { billingWarning: entry.billingWarning } : {}),
     }));
   },
 };
@@ -100,14 +117,16 @@ const META_WRITE_CONNECTOR: OAuthConnector = {
   pkce: false,
   authorizeUrl: ({ state, redirectUri }) => `https://www.facebook.com/v24.0/dialog/oauth?state=${state}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=ads_read,ads_management`,
   exchange: async () =>
-    ['act_9001', 'act_9002'].map((id) => ({
+    (META_GRANT.accounts ?? defaultMetaGrantAccounts()).map((entry) => ({
       provider: 'metawrite_ads' as const,
-      externalAccountId: id,
-      displayName: `Meta ${id}`,
+      externalAccountId: entry.id,
+      displayName: entry.name ?? `Meta ${entry.id}`,
       scopes: ['ads_read', 'ads_management'],
       expiresAt: new Date(Date.now() + 60 * DAY_MS),
       secret: JSON.stringify({ accessToken: 'EAAB-write-token' }),
       grantedByHash: platformUserHash('meta-app-secret', META_GRANT.user),
+      ...(entry.hasPaymentMethod !== undefined ? { hasPaymentMethod: entry.hasPaymentMethod } : {}),
+      ...(entry.billingWarning ? { billingWarning: entry.billingWarning } : {}),
     })),
 };
 
@@ -6789,11 +6808,16 @@ suite('ads on PostgreSQL (#2217)', () => {
     };
     const read = (mode: 'ok' | 'limited' | 'expired') => ({ meta_ads: new MetaAdsPlatform({ ...meta, now: clock, fetch: graph(mode) }) }) as Readonly<Record<string, AdPlatform>>;
     const metaRpc = async (path: string, who: Account, input: unknown) => rpc(path, await tokenFor(who), input);
-    const grant = async (who: Account) => {
+    const grant = async (who: Account, options?: { selectIds?: string[] | null }) => {
       const started = await metaRpc('channels/oauthStart', who, { provider: 'meta_ads' });
-      if (started.status !== 200) return { started, finished: null };
+      if (started.status !== 200) return { started, finished: null, selectResponse: null };
       const finished = await metaRpc('channels/oauthFinish', who, { provider: 'meta_ads', state: started.body.state, code: 'the-code' });
-      return { started, finished };
+      if (finished.status === 200 && finished.body?.status === 'select' && options?.selectIds !== null) {
+        const ids = options?.selectIds ?? (finished.body.candidates as Array<{ externalAccountId: string }>).map((c) => c.externalAccountId);
+        const picked = await metaRpc('channels/oauthSelect', who, { provider: 'meta_ads', selectionId: finished.body.selectionId, externalAccountIds: ids });
+        return { started, finished: picked, selectResponse: finished };
+      }
+      return { started, finished, selectResponse: null };
     };
 
     it('connects every ad account of a grant and links it to the books, for an owner or admin only, once per attempt', async () => {
@@ -6885,10 +6909,16 @@ suite('ads on PostgreSQL (#2217)', () => {
     const statusOf = async (connectionId: string, provider = 'meta_ads') => (await readStatus(provider)).find((r) => r.id === connectionId);
 
     it('connects the write connection of a Meta grant for the owner alone, while the switch is on, and only to accounts linked for reading', async () => {
-      const writeGrant = async (who: Account) => {
+      const writeGrant = async (who: Account, options?: { selectIds?: string[] | null }) => {
         const started = await metaRpc('channels/oauthStart', who, { provider: 'metawrite_ads' });
-        if (started.status !== 200) return { started, finished: null };
-        return { started, finished: await metaRpc('channels/oauthFinish', who, { provider: 'metawrite_ads', state: started.body.state, code: 'the-code' }) };
+        if (started.status !== 200) return { started, finished: null, selectResponse: null };
+        const finished = await metaRpc('channels/oauthFinish', who, { provider: 'metawrite_ads', state: started.body.state, code: 'the-code' });
+        if (finished.status === 200 && finished.body?.status === 'select' && options?.selectIds !== null) {
+          const ids = options?.selectIds ?? (finished.body.candidates as Array<{ externalAccountId: string }>).map((c) => c.externalAccountId);
+          const picked = await metaRpc('channels/oauthSelect', who, { provider: 'metawrite_ads', selectionId: finished.body.selectionId, externalAccountIds: ids });
+          return { started, finished: picked, selectResponse: finished };
+        }
+        return { started, finished, selectResponse: null };
       };
       // The read grant of the test before made the two accounts (the write connection hangs off them); the switch on now.
       await ownerSql('UPDATE ludy_ads.ad_org_setting SET write_enabled = false, launches_blocked = false WHERE org_id = $1', [orgId]);
@@ -7178,6 +7208,97 @@ suite('ads on PostgreSQL (#2217)', () => {
         body: JSON.stringify({ json: { provider: 'meta_ads' } }),
       });
       expect(response.status).toBe(404);
+    });
+
+    it('surfaces billing warnings in Meta Ads OAuth picker, connects only selected accounts, and blocks write connect without a payment method (#9890)', async () => {
+      try {
+        // 1) Multi-account read grant: returns status: 'select' with alreadyConnected + billing metadata;
+        // selecting only one account seals and links only that account (never the unselected one).
+        META_GRANT.accounts = [
+          { id: 'act_9001', name: 'Meta act_9001', hasPaymentMethod: true },
+          { id: 'act_9911', name: 'Funded Candidate', hasPaymentMethod: true },
+          { id: 'act_9912', name: 'Unfunded Candidate', hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
+        ];
+        const multi = await grant(owner, { selectIds: null });
+        expect(multi.finished?.status).toBe(200);
+        expect(multi.finished?.body.status).toBe('select');
+        expect(multi.finished?.body.candidates).toEqual([
+          { externalAccountId: 'act_9001', displayName: 'Meta act_9001', alreadyConnected: true, hasPaymentMethod: true },
+          { externalAccountId: 'act_9911', displayName: 'Funded Candidate', alreadyConnected: false, hasPaymentMethod: true },
+          { externalAccountId: 'act_9912', displayName: 'Unfunded Candidate', alreadyConnected: false, hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
+        ]);
+        const selected = await metaRpc('channels/oauthSelect', owner, {
+          provider: 'meta_ads',
+          selectionId: multi.finished?.body.selectionId,
+          externalAccountIds: ['act_9911'],
+        });
+        expect(selected.status, JSON.stringify(selected.body)).toBe(200);
+        expect(selected.body.connections.map((c: { displayName: string }) => c.displayName)).toEqual(['Funded Candidate']);
+        const unfundedRows = await row<{ id: string }>(
+          `SELECT id FROM ludy_kernel.channel_connection WHERE org_id = $1 AND provider = 'meta_ads' AND external_account_id = 'act_9912'`,
+          [orgId],
+        );
+        expect(unfundedRows).toEqual([]);
+
+        // 2) Single-account read grant with missing payment method or billing warning enters status: 'select' (not auto-connected),
+        // whereas single-account grant with a healthy payment method auto-connects immediately.
+        META_GRANT.accounts = [
+          { id: 'act_9913', name: 'Single Unfunded', hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
+        ];
+        const singleUnfunded = await grant(owner, { selectIds: null });
+        expect(singleUnfunded.finished?.status).toBe(200);
+        expect(singleUnfunded.finished?.body.status).toBe('select');
+        expect(singleUnfunded.finished?.body.candidates).toEqual([
+          { externalAccountId: 'act_9913', displayName: 'Single Unfunded', alreadyConnected: false, hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
+        ]);
+
+        META_GRANT.accounts = [
+          { id: 'act_9915', name: 'Single Unsettled', hasPaymentMethod: true, billingWarning: 'payment_unsettled' },
+        ];
+        const singleUnsettled = await grant(owner, { selectIds: null });
+        expect(singleUnsettled.finished?.status).toBe(200);
+        expect(singleUnsettled.finished?.body.status).toBe('select');
+        expect(singleUnsettled.finished?.body.candidates).toEqual([
+          { externalAccountId: 'act_9915', displayName: 'Single Unsettled', alreadyConnected: false, hasPaymentMethod: true, billingWarning: 'payment_unsettled' },
+        ]);
+
+        META_GRANT.accounts = [{ id: 'act_9914', name: 'Single Funded', hasPaymentMethod: true }];
+        const singleFunded = await grant(owner, { selectIds: null });
+        expect(singleFunded.finished?.status).toBe(200);
+        expect(singleFunded.finished?.body.status).toBe('connected');
+        expect(singleFunded.finished?.body.connections.map((c: { displayName: string }) => c.displayName)).toEqual(['Single Funded']);
+
+        // 3) Write OAuth (metawrite_ads) refuses selecting an account with hasPaymentMethod: false (422 ADS_MISSING_PAYMENT_METHOD)
+        // and leaves zero write connections sealed for it.
+        await switchOn();
+        META_GRANT.accounts = [
+          { id: 'act_9911', name: 'Funded Candidate', hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
+          { id: 'act_9914', name: 'Single Funded', hasPaymentMethod: true },
+        ];
+        const writeStart = await metaRpc('channels/oauthStart', owner, { provider: 'metawrite_ads' });
+        expect(writeStart.status).toBe(200);
+        const writeFinish = await metaRpc('channels/oauthFinish', owner, {
+          provider: 'metawrite_ads',
+          state: writeStart.body.state,
+          code: 'the-code',
+        });
+        expect(writeFinish.status).toBe(200);
+        expect(writeFinish.body.status).toBe('select');
+        const refusedWrite = await metaRpc('channels/oauthSelect', owner, {
+          provider: 'metawrite_ads',
+          selectionId: writeFinish.body.selectionId,
+          externalAccountIds: ['act_9911'],
+        });
+        expect(refusedWrite).toMatchObject({ status: 422, body: { code: 'ADS_MISSING_PAYMENT_METHOD' } });
+        const writeRows = await row<{ id: string }>(
+          `SELECT id FROM ludy_kernel.channel_connection WHERE org_id = $1 AND provider = 'metawrite_ads' AND external_account_id = 'act_9911'`,
+          [orgId],
+        );
+        expect(writeRows).toEqual([]);
+      } finally {
+        META_GRANT.accounts = null;
+        await switchOff();
+      }
     });
   });
 });
