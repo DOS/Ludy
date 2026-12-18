@@ -38,6 +38,7 @@ import { RecordingNotice } from '../components/recording-notice.tsx';
 import { ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
 import { formatTime } from '../lib/format.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import {
   formatQuickMeetingTitle,
   MAX_UPCOMING_QUICK_PICK,
@@ -47,6 +48,16 @@ import {
   type QuickPickAgendaEvent,
   type QuickTitleLocale,
 } from '../lib/meeting-quick-title.ts';
+import {
+  SCRATCHPAD_QUICK_TAGS,
+  countCodePoints,
+  formatRecordUpcomingCountdown,
+  getRecordingStartBlocker,
+  insertScratchpadQuickTag,
+  sanitizeScratchpadForCopy,
+  type ScratchpadQuickTag,
+} from '../lib/meeting-record-workbench.ts';
+import { copyPlainText } from '../lib/open-actions-filters.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
@@ -67,6 +78,8 @@ import {
 // A recording whose meta was touched this recently is still being written, by another tab.
 const LIVE_WITHIN_MS = 15_000;
 const SCRATCHPAD_DEBOUNCE_MS = 1_500;
+const COPY_RESET_MS = 2_000;
+const COUNTDOWN_TICK_MS = 30_000;
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 
 export interface TimestampInsertResult {
@@ -183,6 +196,8 @@ function LiveScratchpad({
   flushRef: MutableRefObject<(() => void) | null>;
 }) {
   const t = useTranslations('meetings');
+  const locale = resolveQuickTitleLocale(useLocale());
+  const capacityId = useId();
   const notes = useQuery({
     ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }),
     ...READ_ONCE,
@@ -190,12 +205,37 @@ function LiveScratchpad({
   const [draft, setDraft] = useState<NotesDraft | null>(null);
   const [limitError, setLimitError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [flushTick, setFlushTick] = useState(0);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingCursorRef = useRef<number | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyMountedRef = useRef(true);
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightPromiseRef = useRef<Promise<{ updatedAt: string | null } | null> | null>(null);
   const queuedSaveRef = useRef(false);
+
+  useEffect(() => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState('idle');
+  }, [meetingId]);
+
+  useEffect(() => {
+    copyMountedRef.current = true;
+    return () => {
+      copyMountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const saved = notes.data?.body ?? '';
   const text = draft?.text ?? saved;
@@ -352,7 +392,62 @@ function LiveScratchpad({
     el?.focus?.();
   };
 
+  const handleInsertQuickTag = (tag: ScratchpadQuickTag) => {
+    const el = areaRef.current;
+    const res = insertScratchpadQuickTag(text, {
+      elapsedMs: recorderElapsedMs(),
+      tag,
+      locale,
+      selectionStart: el?.selectionStart,
+      selectionEnd: el?.selectionEnd,
+      maxCodePoints: NOTES_BODY_MAX,
+    });
+    if (!res.ok) {
+      setLimitError(t('record.scratchpad.limitReached', { max: String(NOTES_BODY_MAX) }));
+      el?.focus?.();
+      return;
+    }
+    setLimitError(null);
+    setSavedNotice(false);
+    pendingCursorRef.current = res.cursor;
+    setDraft((d) => editNotes(d, res.value, notes.data?.updatedAt ?? null));
+    el?.focus?.();
+  };
+
+  const copyableNotes = useMemo(() => sanitizeScratchpadForCopy(text), [text]);
+  const handleCopyNotes = () => {
+    if (copyableNotes === '') return;
+    const seq = ++copySeqRef.current;
+    void (async () => {
+      const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+      const ok = await copyPlainText(copyableNotes, clipboard);
+      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (ok) {
+        setCopyState('copied');
+        copyTimerRef.current = setTimeout(() => {
+          if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+          setCopyState('idle');
+          copyTimerRef.current = null;
+        }, COPY_RESET_MS);
+      } else {
+        setCopyState('failed');
+      }
+    })();
+  };
+
   const stampLabel = formatElapsedTimestamp(elapsedMs);
+  const codePointCount = useMemo(() => countCodePoints(text), [text]);
+  const nearLimit = codePointCount >= Math.floor(NOTES_BODY_MAX * 0.9);
+  const copyAnnouncement =
+    copyState === 'copied'
+      ? t('record.scratchpad.copiedStatus')
+      : copyState === 'failed'
+        ? t('record.scratchpad.copyFailed')
+        : '';
 
   return (
     <Card data-testid="record-scratchpad">
@@ -369,6 +464,8 @@ function LiveScratchpad({
         <Textarea
           ref={areaRef}
           aria-label={t('record.scratchpad.title')}
+          aria-describedby={capacityId}
+          aria-keyshortcuts="Alt+T"
           placeholder={t('record.scratchpad.placeholder')}
           value={text}
           maxLength={NOTES_BODY_MAX * 2}
@@ -382,9 +479,26 @@ function LiveScratchpad({
             setSavedNotice(false);
             setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null));
           }}
+          onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
+            if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === 't' || e.code === 'KeyT')) {
+              e.preventDefault();
+              handleInsertTimestamp();
+            }
+          }}
           onBlur={() => triggerSave()}
           data-testid="scratchpad-textarea"
         />
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-muted-foreground">{t('record.scratchpad.insertTimestampShortcut')}</span>
+          <span
+            id={capacityId}
+            className={`tabular-nums ${codePointCount >= NOTES_BODY_MAX ? 'font-medium text-destructive' : nearLimit ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
+            data-testid="scratchpad-capacity"
+          >
+            {t('record.scratchpad.capacity', { count: String(codePointCount), max: String(NOTES_BODY_MAX) })}
+          </span>
+        </div>
         {limitError && <ErrorText>{limitError}</ErrorText>}
         {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
         {stale && (
@@ -404,18 +518,43 @@ function LiveScratchpad({
             {t('notes.reloadLatest')}
           </Button>
         )}
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={t('record.scratchpad.quickTagsLabel')}
+          data-testid="scratchpad-quick-tags"
+        >
           <Button
             type="button"
             size="sm"
             variant="outline"
             className="min-h-11 font-mono"
             aria-label={t('record.scratchpad.insertTimestampLabel', { time: stampLabel })}
+            aria-keyshortcuts="Alt+T"
             onClick={handleInsertTimestamp}
             data-testid="scratchpad-insert-timestamp"
           >
             {t('record.scratchpad.insertTimestamp', { time: stampLabel })}
           </Button>
+          {SCRATCHPAD_QUICK_TAGS.map((tag) => {
+            const tagLabel = t(`record.scratchpad.tags.${tag}`);
+            return (
+              <Button
+                key={tag}
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11"
+                aria-label={t('record.scratchpad.insertTagLabel', { tag: tagLabel, time: stampLabel })}
+                onClick={() => handleInsertQuickTag(tag)}
+                data-testid={`scratchpad-tag-${tag}`}
+              >
+                {tagLabel}
+              </Button>
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             size="sm"
@@ -428,6 +567,25 @@ function LiveScratchpad({
           >
             {save.isPending ? t('record.scratchpad.saving') : t('record.scratchpad.save')}
           </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11"
+            disabled={copyableNotes === ''}
+            onClick={handleCopyNotes}
+            data-testid="scratchpad-copy"
+          >
+            {copyState === 'copied' ? t('record.scratchpad.copied') : t('record.scratchpad.copy')}
+          </Button>
+          <span
+            role="status"
+            aria-live="polite"
+            className={copyState === 'failed' ? 'text-xs text-destructive' : 'sr-only'}
+            data-testid="scratchpad-copy-status"
+          >
+            {copyAnnouncement}
+          </span>
           {savedNotice && !dirty && !save.isPending && !save.error && (
             <span role="status" className="text-xs text-muted-foreground" data-testid="scratchpad-saved">
               {t('record.scratchpad.saved')}
@@ -439,7 +597,7 @@ function LiveScratchpad({
   );
 }
 
-export function MeetingRecordPage() {
+export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const t = useTranslations('meetings');
   const locale = resolveQuickTitleLocale(useLocale());
   const navigate = useNavigate();
@@ -522,6 +680,14 @@ export function MeetingRecordPage() {
         : [],
     [quickPickQueryEnabled, upcomingAgendaQuery.data, upcomingAgendaQuery.error],
   );
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => nowMs ?? Date.now());
+  useEffect(() => {
+    if (nowMs !== undefined || upcomingEvents.length === 0) return;
+    setLiveNowMs(Date.now());
+    const timer = setInterval(() => setLiveNowMs(Date.now()), COUNTDOWN_TICK_MS);
+    return () => clearInterval(timer);
+  }, [nowMs, upcomingEvents.length]);
+  const effectiveNowMs = nowMs ?? liveNowMs;
   const navKey = `${slug ?? ''}\0${urlAgendaId ?? ''}\0${prefill.title ?? ''}`;
   const prevNavKeyRef = useRef(navKey);
   useEffect(() => {
@@ -752,8 +918,22 @@ export function MeetingRecordPage() {
     if (wasIdle.current && (document.activeElement === null || document.activeElement === document.body)) statusRef.current?.focus();
     wasIdle.current = false;
   }, [phase]);
-  const startDisabled = blocker !== null || unsupported || phase !== 'idle';
-  const uploadDisabled = blocker !== null || uploadAudioFile === null || uploadingFile || phase !== 'idle';
+  const readinessBlocker = getRecordingStartBlocker({
+    mode,
+    title,
+    consentMethod,
+    consentAgreed,
+    unsupported,
+    hasUploadAudioFile: uploadAudioFile !== null,
+    uploadingFile,
+    phase,
+  });
+  const startDisabled = mode === 'live' ? readinessBlocker !== null : blocker !== null || unsupported || phase !== 'idle';
+  const uploadDisabled = mode === 'upload' ? readinessBlocker !== null : blocker !== null || uploadAudioFile === null || uploadingFile || phase !== 'idle';
+  const readinessMessage =
+    readinessBlocker === null || readinessBlocker === 'busy'
+      ? null
+      : t(`record.readiness.${readinessBlocker}`);
   const selectedContext = meetingContextPayload(displayedContext, contextData);
   const effectivePrefill: RecordPrefill = {
     ...(prefill.title !== undefined ? { title: prefill.title } : {}),
@@ -958,6 +1138,19 @@ export function MeetingRecordPage() {
                       const startText = safeEventTime(event.startsAt, locale);
                       const endText = safeEventTime(event.endsAt, locale);
                       const timeRange = startText && endText ? `${startText} - ${endText}` : startText || endText;
+                      const countdown = formatRecordUpcomingCountdown(event.startsAt, event.endsAt, effectiveNowMs);
+                      const countdownText =
+                        countdown === 'in_progress'
+                          ? t('record.countdown.inProgress')
+                          : countdown === 'starting_soon'
+                            ? t('record.countdown.startingSoon')
+                            : countdown !== null
+                              ? t('record.countdown.inMinutes', { minutes: String(countdown.minutes) })
+                              : null;
+                      const baseChipAria = timeRange
+                        ? t('record.quickPick.chipAria', { title: displayTitle, time: timeRange })
+                        : displayTitle;
+                      const chipAria = countdownText !== null ? `${baseChipAria} (${countdownText})` : baseChipAria;
                       return (
                         <Button
                           key={event.id}
@@ -965,11 +1158,7 @@ export function MeetingRecordPage() {
                           variant={isSelected ? 'default' : 'outline'}
                           size="sm"
                           aria-pressed={isSelected}
-                          aria-label={
-                            timeRange
-                              ? t('record.quickPick.chipAria', { title: displayTitle, time: timeRange })
-                              : displayTitle
-                          }
+                          aria-label={chipAria}
                           className="h-auto max-w-full justify-start gap-2 py-1.5 text-left max-md:min-h-11 pointer-coarse:min-h-11"
                           onClick={() => handlePickAgenda(event)}
                           data-testid={`record-agenda-chip-${event.id}`}
@@ -978,6 +1167,15 @@ export function MeetingRecordPage() {
                             <span className="shrink-0 font-mono text-xs tabular-nums opacity-80">{startText}</span>
                           )}
                           <span className="truncate">{displayTitle}</span>
+                          {countdownText !== null && (
+                            <Badge
+                              variant={countdown === 'in_progress' && !isSelected ? 'default' : 'secondary'}
+                              className="shrink-0 text-xs"
+                              data-testid={`record-agenda-countdown-${event.id}`}
+                            >
+                              {countdownText}
+                            </Badge>
+                          )}
                         </Button>
                       );
                     })}
@@ -1089,9 +1287,22 @@ export function MeetingRecordPage() {
             </div>
             {mode === 'live' ? (
               <>
-                <Button onClick={() => void start()} disabled={startDisabled} aria-describedby="record-hint">
+                <Button
+                  onClick={() => void start()}
+                  disabled={startDisabled}
+                  aria-describedby={readinessMessage ? 'record-readiness-hint record-hint' : 'record-hint'}
+                >
                   {t('record.start')}
                 </Button>
+                <p
+                  id="record-readiness-hint"
+                  role="status"
+                  aria-live="polite"
+                  className={readinessMessage ? 'text-xs text-muted-foreground' : 'sr-only'}
+                  data-testid="record-readiness-hint"
+                >
+                  {readinessMessage ?? ''}
+                </p>
                 <div className="flex items-center gap-1">
                   <p id="record-hint" className="text-xs text-muted-foreground">{t('record.hint')}</p>
                   <InfoPopover label={t('record.title')} side="top" align="start">
@@ -1106,11 +1317,20 @@ export function MeetingRecordPage() {
                   onClick={() => void handleUpload()}
                   disabled={uploadDisabled}
                   loading={uploadingFile}
-                  aria-describedby="record-upload-hint"
+                  aria-describedby={readinessMessage ? 'record-readiness-hint record-upload-hint' : 'record-upload-hint'}
                   data-testid="record-upload-submit"
                 >
                   {uploadingFile ? t('record.uploadSubmitting') : t('record.uploadSubmit')}
                 </Button>
+                <p
+                  id="record-readiness-hint"
+                  role="status"
+                  aria-live="polite"
+                  className={readinessMessage ? 'text-xs text-muted-foreground' : 'sr-only'}
+                  data-testid="record-readiness-hint"
+                >
+                  {readinessMessage ?? ''}
+                </p>
                 <p id="record-upload-hint" className="text-xs text-muted-foreground">{t('record.uploadHint')}</p>
               </>
             )}
@@ -1119,7 +1339,7 @@ export function MeetingRecordPage() {
       )}
       {recording && activeMeetingId !== null && (
         <div className="space-y-4">
-          <LiveScratchpad meetingId={activeMeetingId} elapsedMs={elapsed} flushRef={flushScratchpadRef} />
+          <LiveScratchpad key={activeMeetingId} meetingId={activeMeetingId} elapsedMs={elapsed} flushRef={flushScratchpadRef} />
           <RecordPrepContext slug={slug} meetingId={activeMeetingId} prefill={effectivePrefill} />
         </div>
       )}
