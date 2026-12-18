@@ -47,9 +47,7 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed_events(text) graduated to CHECKED.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  { fn: 'ludy_crm.quote_link_accept(text,smallint[],text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true, reason: '#9750 (CRM public quote self-accept definer, Step 1 PR pending)', expires: '2027-01-31' },
-];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -124,6 +122,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.booking_manage_find(text,text,text)', app: 'crm', mode: 'direct', entitlement: 'sql_helper', secdef: true, appExecutable: false },
   { fn: 'ludy_crm.quote_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.quote_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.quote_link_accept(text,smallint[],text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },

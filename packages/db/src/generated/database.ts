@@ -26,6 +26,7 @@ export interface LudyAdsSchema {
   'ludy_ads.ad_org_setting': AdsAdOrgSettingTable;
   'ludy_ads.ad_spend_cap': AdsAdSpendCapTable;
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
+  'ludy_ads.ad_style_profile': AdsAdStyleProfileTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
 }
@@ -62,6 +63,7 @@ export interface LudyCrmSchema {
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
+  'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.quote_link': CrmQuoteLinkTable;
@@ -847,6 +849,20 @@ export interface AdsAdSpendDayTable {
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
+/** ludy_ads.ad_style_profile */
+export interface AdsAdStyleProfileTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  tone: Generated<string>;
+  headline_length: Generated<string>;
+  cta_style: Generated<string>;
+  brand_tagline: string | null;
+  style_hints: Generated<string[]>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_ads.ad_sync_run */
 export interface AdsAdSyncRunTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1149,6 +1165,7 @@ export interface CrmDealSettingTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   booking_prep_on: Generated<boolean>;
+  quiet_customer_days: Generated<number>;
 }
 
 /** ludy_crm.deal */
@@ -1424,6 +1441,30 @@ export interface CrmPipelineStageTable {
   win_probability: number | null;
 }
 
+/** ludy_crm.pre_meeting_brief */
+export interface CrmPreMeetingBriefTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  target_kind: ColumnType<string, string, NotGranted>;
+  target_id: ColumnType<string, string, NotGranted>;
+  target_starts_at: ColumnType<Date, Date | string, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  deal_id: ColumnType<string | null, string | null, NotGranted>;
+  status: Generated<string>;
+  origin: ColumnType<string, string | undefined, NotGranted>;
+  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  summary: string;
+  points: ColumnType<unknown, string, string>;
+  facts: ColumnType<unknown, string | undefined, string>;
+  quiet_days: ColumnType<number | null, number | null, NotGranted>;
+  quiet_threshold_days: ColumnType<number, number | undefined, NotGranted>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.quote_line */
 export interface CrmQuoteLineTable {
   org_id: string;
@@ -1442,6 +1483,8 @@ export interface CrmQuoteLineTable {
   stock_item_id: string | null;
   actor_origin: Generated<string>;
   tainted: Generated<boolean>;
+  optional: Generated<boolean>;
+  selected: Generated<boolean>;
 }
 
 /** ludy_crm.quote_link */
@@ -1534,6 +1577,11 @@ export interface CrmQuoteTable {
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   accepted_envelope_id: string | null;
   sent_pdf_sha256: string | null;
+  accepted_by_name: ColumnType<string | null, string | null, NotGranted>;
+  accepted_note: ColumnType<string | null, string | null, NotGranted>;
+  accepted_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+  accepted_line_nos: ColumnType<number[] | null, number[] | null, NotGranted>;
+  accepted_idempotency_key: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.rep_style_profile */

@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -90,7 +90,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -100,6 +100,7 @@ import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS,
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
 import { wakeMinutesPublished } from './mcp-wake-minutes.ts';
 import { wakeDossierRequested } from './mcp-wake-dossier.ts';
+import { finalizeQuoteSelfAcceptAndWake } from './mcp-wake-quote.ts';
 import { wakeProposalDecided } from './mcp-wake-proposal.ts';
 import { MCP_WAKE_SWEEP_CRON, MCP_WAKE_SWEEP_EXPIRE_SECONDS, runWakeSweep } from './mcp-wake-sweep.ts';
 import { engageWakeFeed } from './mcp-wake-engage.ts';
@@ -2171,6 +2172,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           // Then the words of the bookings that have ended or been cancelled are cleared (data minimization).
           const ended = await sweepBookingPrepEnded({ runtime: deps.runtime, workerDb: deps.workerDb });
           if (ended.cleared > 0) console.log(`[crm-booking-prep] cleared the words of ${ended.cleared} ended or cancelled bookings in ${ended.orgs} orgs`);
+          // Wake-driven Dy pre-meeting brief drafts (#9751): stage upcoming booking & org-visible CRM meeting briefs, then scrub expired ones.
+          const preBriefs = await sweepPreMeetingBriefs({ runtime: deps.runtime, workerDb: deps.workerDb, reader: deps.bookingBriefReader ?? null, meter: deps.bookingBriefReader ? aiMeter : null });
+          if (preBriefs.staged > 0) console.log(`[crm-pre-meeting-brief] staged ${preBriefs.staged} briefs in ${preBriefs.orgs} orgs`);
+          const preBriefsExpired = await sweepPreMeetingBriefsExpired({ runtime: deps.runtime, workerDb: deps.workerDb });
+          if (preBriefsExpired.expired > 0) console.log(`[crm-pre-meeting-brief] expired ${preBriefsExpired.expired} briefs in ${preBriefsExpired.orgs} orgs`);
         } finally {
           await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.crm-booking-prep', 0))`.execute(db);
         }
@@ -2201,6 +2207,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work(QUEUES.crmZnsStale, { batchSize: 1 }, async () => {
       const { orgs, settled } = await sweepStaleZnsQueued({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (settled > 0) console.log(`[crm-zns-stale] settled ${settled} stale queued sends in ${orgs} orgs`);
+      const recovered = await sweepPendingQuoteSelfAccepts({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (recovered.recovered > 0) console.log(`[crm-quote-self-accept-recover] recovered ${recovered.recovered} self-accepted quote order(s) in ${recovered.orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmZnsStale, CRM_ZNS_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     // GHN shipments that stayed quoting or queued after claim (#8428): every 30 minutes, settle stale quoting as failed (redacting PII) and stale claimed queued as unknown.
@@ -3726,6 +3734,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (!deps.runtime.installed('crm') || !wakeBroker || wakeBroker.id === 'none') return;
       const done = await wakeDossierRequested({ runtime: deps.runtime, send: sendWake }, { orgId: job.data.orgId, eventId: job.data.eventId });
       if (done.stored > 0 || done.dropped) console.log(`[mcp-wake-dossier] ${job.data.eventId.slice(0, 8)} stored ${done.stored}, handed over ${done.handedOver}${done.dropped ? ', dropped (older than 24 hours or dossier missing)' : ''}`);
+      return;
+    }
+    // Public quote customer self-accept finalization and zero-PII Dy wake (#9750):
+    // Always creates the frozen sales order inside Runtime.execute() even when wake/AI is off.
+    if (job.data.type === CRM_QUOTE_SELF_ACCEPTED_EVENT) {
+      if (!deps.runtime.installed('crm')) return;
+      const done = await finalizeQuoteSelfAcceptAndWake(
+        { runtime: deps.runtime, send: wakeBroker && wakeBroker.id !== 'none' ? sendWake : null },
+        { orgId: job.data.orgId, eventId: job.data.eventId },
+      );
+      if (done.createdOrder || done.stored > 0 || done.dropped) {
+        console.log(
+          `[mcp-wake-quote] ${job.data.eventId.slice(0, 8)} order=${done.orderNumber ?? 'none'} created=${done.createdOrder} stored=${done.stored} handedOver=${done.handedOver}${done.dropped ? ' (wake dropped >24h)' : ''}`,
+        );
+      }
       return;
     }
     if (job.data.type === PROJECT_AUTOMATION_WAKE_EVENT) {
@@ -5713,6 +5736,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              // Public quote customer self-accept order finalization & Dy wake (#9750): runs even when wake/AI is off.
+              if (row.type === CRM_QUOTE_SELF_ACCEPTED_EVENT && deps.runtime.installed('crm')) {
+                await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
+                  retryLimit: NOTIFY_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                });
+              }
               if (row.type === ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT && deps.runtime.installed('projects')) {
                 await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
                   singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
@@ -6110,6 +6142,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     row.payload.certificateCode.trim().length > 0 &&
                     row.payload.certificateCode.trim().length <= 64
                       ? { certificateCode: row.payload.certificateCode.trim() }
+                      : {}),
+                  };
+                } else if (
+                  row.type === PAYMENT_COLLECTION_RECEIVED_EVENT &&
+                  typeof row.payload.intentId === 'string' &&
+                  typeof row.payload.amount === 'string' &&
+                  (row.payload.currency === undefined ||
+                    row.payload.currency === 'VND' ||
+                    row.payload.currency === 'USD' ||
+                    row.payload.currency === 'EUR')
+                ) {
+                  // Cross-app Finance payment collection webhook -> Projects milestone collection sync (#9733).
+                  // Guarded by runtime.appOn(orgId, 'projects', { fresh: true }) inside runProjectsAutomationDispatchJob.
+                  dispatchJob = {
+                    kind: 'payment_collection_received',
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    intentId: row.payload.intentId,
+                    amount: row.payload.amount,
+                    ...(row.payload.currency !== undefined ? { currency: row.payload.currency } : {}),
+                    ...(typeof row.payload.paidAt === 'string' ? { paidAt: row.payload.paidAt } : {}),
+                    ...(typeof row.payload.provider === 'string' && row.payload.provider.trim().length > 0
+                      ? { provider: row.payload.provider.trim().slice(0, 32) }
                       : {}),
                   };
                 }

@@ -229,10 +229,15 @@ export interface McpQuoteLine {
   vatRate: string | number | null;
   amount: string;
   vatAmount: string;
+  optional: boolean;
+  selected: boolean;
 }
 export interface McpQuoteFull extends McpQuote {
   notes: string | null;
   terms: string | null;
+  acceptedByName: string | null;
+  acceptedNote: string | null;
+  acceptedAt: string | null;
   buyer: { name: string; taxCode: string | null } | null;
   lines: McpQuoteLine[];
 }
@@ -302,6 +307,9 @@ export const mcpQuote = defineQuery({
       ...quoteOf(rest),
       notes: line(full.notes, LONG_TEXT_MAX),
       terms: line(full.terms, LONG_TEXT_MAX),
+      acceptedByName: line(full.acceptedByName ?? null, TEXT_MAX),
+      acceptedNote: line(full.acceptedNote ?? null, LONG_TEXT_MAX),
+      acceptedAt: full.acceptedAt ?? null,
       buyer: full.buyer === null ? null : { name: plainLine(full.buyer.name, TEXT_MAX), taxCode: line(full.buyer.taxCode, 30) },
       lines: full.lines.map((l) => ({
         lineNo: l.lineNo,
@@ -314,6 +322,8 @@ export const mcpQuote = defineQuery({
         vatRate: l.vatRate,
         amount: l.amount,
         vatAmount: l.vatAmount,
+        optional: l.optional ?? false,
+        selected: l.selected ?? true,
       })),
     };
   },

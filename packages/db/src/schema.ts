@@ -1498,7 +1498,7 @@ export type CrmQuoteTable = Refine<
 export type CrmQuoteLineTable = Refine<G.CrmQuoteLineTable, { kind: (typeof QUOTE_LINE_KINDS)[number]; actor_origin: Generated<ActorOrigin> }>;
 // The sales order of an accepted quote (#2696, ADR-0050): confirmed until a person cancels it; a person records how the customer's yes arrived.
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
-export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign'] as const;
+export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
 export type CrmSalesOrderTable = Refine<
   G.CrmSalesOrderTable,
   { status: Generated<(typeof SALES_ORDER_STATUSES)[number]>; accepted_via: (typeof QUOTE_ACCEPTED_VIA)[number] | null }
@@ -1569,6 +1569,18 @@ export type CrmDyActionBundleTable = Refine<
     origin: (typeof DY_BUNDLE_ORIGINS)[number];
     coworker: Generated<(typeof DY_BUNDLE_COWORKERS)[number]>;
     status: Generated<(typeof DY_BUNDLE_STATUSES)[number]>;
+  }
+>;
+// Wake-driven Dy pre-meeting brief drafts for upcoming bookings and org-visible CRM-linked meetings (#9751).
+export const PRE_MEETING_BRIEF_TARGET_KINDS = ['booking', 'meeting'] as const;
+export const PRE_MEETING_BRIEF_STATUSES = ['pending', 'acknowledged', 'dismissed', 'expired'] as const;
+export const PRE_MEETING_BRIEF_ORIGINS = ['ai', 'fallback'] as const;
+export type CrmPreMeetingBriefTable = Refine<
+  G.CrmPreMeetingBriefTable,
+  {
+    target_kind: ColumnType<(typeof PRE_MEETING_BRIEF_TARGET_KINDS)[number], (typeof PRE_MEETING_BRIEF_TARGET_KINDS)[number], never>;
+    status: Generated<(typeof PRE_MEETING_BRIEF_STATUSES)[number]>;
+    origin: ColumnType<(typeof PRE_MEETING_BRIEF_ORIGINS)[number], (typeof PRE_MEETING_BRIEF_ORIGINS)[number] | undefined, never>;
   }
 >;
 // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314).
@@ -2077,6 +2089,19 @@ export type AdsAdAutoboostRuleTable = Refine<
   }
 >;
 export type AdsAdAutoboostPostTable = Refine<G.AdsAdAutoboostPostTable, { outcome: (typeof AD_AUTOBOOST_OUTCOMES)[number] }>;
+
+// Lightweight PDPL-safe org ad-draft style preference memory for Uy (#2474).
+export const AD_STYLE_TONES = ['direct', 'friendly', 'professional', 'balanced'] as const;
+export const AD_STYLE_HEADLINE_LENGTHS = ['short', 'balanced', 'detailed'] as const;
+export const AD_STYLE_CTA_STYLES = ['auto', 'learn_more', 'shop_now', 'sign_up', 'contact_us', 'send_message', 'no_button'] as const;
+export type AdsAdStyleProfileTable = Refine<
+  G.AdsAdStyleProfileTable,
+  {
+    tone: Generated<(typeof AD_STYLE_TONES)[number]>;
+    headline_length: Generated<(typeof AD_STYLE_HEADLINE_LENGTHS)[number]>;
+    cta_style: Generated<(typeof AD_STYLE_CTA_STYLES)[number]>;
+  }
+>;
 
 // The launch ledger (#2296, W2-2): where an approved plan's launch stands (queued until W2-3's writer runs it). The database's guard holds the moves.
 export const AD_LAUNCH_STATES = ['queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled'] as const;
@@ -3965,6 +3990,7 @@ type Refined = Tables<{
   'ludy_ads.ad_object': AdsAdObjectTable;
   'ludy_ads.ad_spend_cap': AdsAdSpendCapTable;
   'ludy_ads.ad_spend_day': AdsAdSpendDayTable;
+  'ludy_ads.ad_style_profile': AdsAdStyleProfileTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
   'ludy_crm.activity_log': CrmActivityLogTable;
@@ -3986,6 +4012,7 @@ type Refined = Tables<{
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
+  'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;

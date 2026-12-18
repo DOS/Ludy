@@ -38,6 +38,7 @@ import {
   BRIEF_STATES,
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
+  buildAgendaSetReadEventsPayload,
   buildChatRecapWriteInput,
   buildFollowupDraftInput,
   buildFollowupNoteInput,
@@ -47,6 +48,7 @@ import {
   buildMeetingBriefLines,
   buildMeetingBriefTargetInput,
   buildMinutesShareUrl,
+  buildMorningSetPayload,
   buildNextMeetingConfirmPayload,
   buildRecordPrefillFromAgendaEvent,
   buildOpenActionsInput,
@@ -64,6 +66,7 @@ import {
   buildTranscriptSearchInput,
   buildTranscriptWordLookalikesInput,
   buildTranscriptWordMatchesInput,
+  buildWeeklySetPayload,
   CHAT_RECAP_DECISIONS_MAX,
   CHAT_RECAP_ITEMS_MAX,
   CHAT_RECAP_LINE_MAX,
@@ -114,6 +117,8 @@ import {
   MINUTES_LINKS_MAX,
   MINUTES_PAGE_PATH,
   MINUTES_TOKEN_PATTERN,
+  MORNING_CONTENT_MODES,
+  MORNING_DEFAULT_MINUTE,
   NEXT_MEETING_AGENDA_MAX,
   NEXT_MEETING_CANDIDATES_MAX,
   NEXT_MEETING_FREE_DAYS_MAX,
@@ -138,6 +143,8 @@ import {
   RESULT_DECISION_MAX,
   RESULT_DECISIONS_MAX,
   RESULT_SUMMARY_MAX,
+  sanitizeAgendaReadEventsSet,
+  sanitizeCalendarConnections,
   sanitizeChatRecapAnswer,
   sanitizeChatRecapStatus,
   sanitizeFollowupDraft,
@@ -152,13 +159,16 @@ import {
   sanitizeMeetingBriefFacts,
   sanitizeMeetingBriefStatus,
   sanitizeMeetingLoadWeek,
+  sanitizeMeetingsTodayFacts,
   sanitizeMeetingTrackerAlertState,
   sanitizeMeetingTrackerDone,
   sanitizeMeetingTrackerHits,
   sanitizeMeetingTrackerTerms,
   sanitizeMeetingTrackerWeek,
+  sanitizeMorningNoticeState,
   sanitizeNextMeetingConfirmed,
   sanitizeNextMeetingStatus,
+  sanitizeWeeklyNoticeState,
   SECTION_TEXT_MAX,
   SECTIONS_MAX,
   SERIES_ITEMS_MAX,
@@ -180,6 +190,7 @@ import {
   validateMeetingRenameTitle,
   validateSpeakerRenameInput,
   vnDateOfInstant,
+  WEEKLY_DEFAULT_MINUTE,
   WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX,
 } from '../src/screens/meetings/model.ts';
 import {
@@ -300,6 +311,8 @@ interface ContractExports {
   MINUTES_LINKS_MAX: number;
   MINUTES_PAGE_PATH: string;
   MINUTES_TOKEN_PATTERN: RegExp;
+  MORNING_CONTENT_MODES: readonly string[];
+  MORNING_DEFAULT_MINUTE: number;
   NEXT_MEETING_AGENDA_MAX: number;
   NEXT_MEETING_CANDIDATES_MAX: number;
   NEXT_MEETING_FREE_DAYS_MAX: number;
@@ -339,6 +352,7 @@ interface ContractExports {
   TRANSCRIPT_TEXT_MAX: number;
   TRANSCRIPT_WORD_MAX: number;
   vnDateOf: (iso: string) => string;
+  WEEKLY_DEFAULT_MINUTE: number;
   WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX: number;
   WRITTEN_CONSENT_METHODS: readonly string[];
   zActionItemAccept: ContractSchema;
@@ -351,6 +365,8 @@ interface ContractExports {
   zAgendaList: ContractSchema;
   zAgendaListInput: ContractSchema;
   zAgendaPrep: ContractSchema;
+  zAgendaReadEventsSet: ContractSchema;
+  zAgendaSetReadEvents: ContractSchema;
   zAskInput: ContractSchema;
   zAskMeetingLinesInput: ContractSchema;
   zBriefAnswer: ContractSchema;
@@ -358,6 +374,7 @@ interface ContractExports {
   zBriefFacts: ContractSchema;
   zBriefStatus: ContractSchema;
   zBriefTarget: ContractSchema;
+  zCalendarConnectionView: ContractSchema;
   zChatRecapAnswer: ContractSchema;
   zChatRecapInput: ContractSchema;
   zChatRecapStatus: ContractSchema;
@@ -390,11 +407,15 @@ interface ContractExports {
   zMeetingRename: ContractSchema;
   zMeetingResultSave: ContractSchema;
   zMeetingSearchInput: ContractSchema;
+  zMeetingsTodayFacts: ContractSchema;
   zMinutesLinkCreate: ContractSchema;
   zMinutesLinkCreated: ContractSchema;
   zMinutesLinkList: ContractSchema;
   zMinutesLinkRevoke: ContractSchema;
   zMinutesLinkSwitchGet: ContractSchema;
+  zMorningEmpty: ContractSchema;
+  zMorningSet: ContractSchema;
+  zMorningState: ContractSchema;
   zNextMeetingConfirm: ContractSchema;
   zNextMeetingConfirmed: ContractSchema;
   zNextMeetingStatus: ContractSchema;
@@ -439,6 +460,9 @@ interface ContractExports {
   zTranscriptWordMatches: ContractSchema;
   zTranscriptWordMatchesInput: ContractSchema;
   zTranscriptWordReplaced: ContractSchema;
+  zWeeklyEmpty: ContractSchema;
+  zWeeklySet: ContractSchema;
+  zWeeklyState: ContractSchema;
 }
 
 interface RecorderExports {
@@ -2506,5 +2530,192 @@ describe('mobile meetings.create request body matches contract schema', () => {
     expect(trackerBlock).toContain('week: oc.input(zTrackerWeekInput).output(zTrackerWeek)');
     expect(trackerBlock).toContain('alertGet: oc.input(zTrackerAlertGet).output(zTrackerAlertState)');
     expect(trackerBlock).toContain('alertSet: oc.input(zTrackerAlertSet).output(zTrackerAlertState)');
+  });
+});
+
+describe('Slice 3w: Today Hub, Morning/Weekly Digest Schedules & Calendar Read-Events contract sync (#9769)', () => {
+  it('locks constants, request builders, and response sanitizers against kernel-contract schemas', async () => {
+    const contract = await loadContract();
+
+    expect(MORNING_DEFAULT_MINUTE).toBe(contract.MORNING_DEFAULT_MINUTE);
+    expect(WEEKLY_DEFAULT_MINUTE).toBe(contract.WEEKLY_DEFAULT_MINUTE);
+    expect([...MORNING_CONTENT_MODES]).toEqual([...contract.MORNING_CONTENT_MODES]);
+
+    const EVENT_ID = '00000000-0000-4000-8000-000000000981';
+    const CONN_ID = '00000000-0000-4000-8000-000000000982';
+    const PREV_MEETING_ID = '00000000-0000-4000-8000-000000000983';
+
+    // 1. meetings.today.facts
+    expect(contract.zBriefEmpty.safeParse({}).success).toBe(true);
+    const todayRaw = {
+      enabled: true,
+      totalMinutes: 90,
+      items: [
+        {
+          event: {
+            id: EVENT_ID,
+            title: 'Hop giao ban sang',
+            startsAt: '2026-12-18T02:00:00.000Z',
+            endsAt: '2026-12-18T03:30:00.000Z',
+            timeZone: 'Asia/Ho_Chi_Minh',
+            joinUrl: 'https://meet.google.com/abc-defg-hij',
+            invitees: 4,
+            meetingId: null,
+          },
+          brief: {
+            previous: {
+              meetingId: PREV_MEETING_ID,
+              title: 'Hop tuan truoc',
+              startedAt: '2026-12-11T02:00:00.000Z',
+            },
+            decisions: ['Chot ke hoach quy 1'],
+            items: [],
+            customer: null,
+            deals: [],
+            supplier: null,
+            receivable: null,
+            sign: null,
+            empty: false,
+          },
+        },
+      ],
+      moreEvents: true,
+      briefsFor: 20,
+    };
+    expect(contract.zMeetingsTodayFacts.safeParse(todayRaw).success).toBe(true);
+    const todaySanitized = sanitizeMeetingsTodayFacts(todayRaw);
+    expect(todaySanitized).not.toBeNull();
+    expect(todaySanitized?.enabled).toBe(true);
+    expect(todaySanitized?.totalMinutes).toBe(90);
+    expect(todaySanitized?.items).toHaveLength(1);
+    expect(todaySanitized?.moreEvents).toBe(true);
+    expect(todaySanitized?.briefsFor).toBe(20);
+
+    // 2. meetings.morning.get & meetings.morning.set
+    expect(contract.zMorningEmpty.safeParse({}).success).toBe(true);
+    const morningDefaultPayload = buildMorningSetPayload({
+      enabled: true,
+      minute: 420,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      language: 'vi',
+      content: 'count',
+      vyLines: true,
+    });
+    expect(morningDefaultPayload.vyLines).toBe(false);
+    expect(contract.zMorningSet.safeParse(morningDefaultPayload).success).toBe(true);
+
+    const morningFullVyPayload = buildMorningSetPayload({
+      enabled: true,
+      minute: 450,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      language: 'en',
+      content: 'full',
+      vyLines: true,
+    });
+    expect(morningFullVyPayload.vyLines).toBe(true);
+    expect(contract.zMorningSet.safeParse(morningFullVyPayload).success).toBe(true);
+
+    // Server Zod refine rejects vyLines=true with content=count when enabled
+    expect(
+      contract.zMorningSet.safeParse({
+        enabled: true,
+        minute: 420,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        language: 'vi',
+        content: 'count',
+        vyLines: true,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      contract.zMorningState.safeParse(
+        sanitizeMorningNoticeState({
+          enabled: true,
+          minute: 450,
+          timeZone: 'Asia/Ho_Chi_Minh',
+          language: 'vi',
+          content: 'full',
+          vyLines: true,
+        }),
+      ).success,
+    ).toBe(true);
+
+    // 3. meetings.weekly.get & meetings.weekly.set
+    expect(contract.zWeeklyEmpty.safeParse({}).success).toBe(true);
+    expect(
+      contract.zWeeklySet.safeParse(
+        buildWeeklySetPayload({
+          enabled: true,
+          minute: 480,
+          timeZone: 'Asia/Ho_Chi_Minh',
+          language: 'vi',
+        }),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zWeeklyState.safeParse(
+        sanitizeWeeklyNoticeState({
+          enabled: true,
+          minute: 480,
+          timeZone: 'Asia/Ho_Chi_Minh',
+          language: 'en',
+        }),
+      ).success,
+    ).toBe(true);
+
+    // 4. calendar.connections
+    const connectionsRaw = [
+      {
+        id: CONN_ID,
+        provider: 'google',
+        displayName: 'owner@example.com',
+        status: 'active',
+        statusReason: null,
+        lastSyncedAt: '2026-12-18T01:00:00.000Z',
+        writeBack: false,
+        canWriteBack: true,
+        writeBackTodos: false,
+        todoWriteBackTitles: false,
+        readEvents: true,
+        canReadEvents: true,
+        connectedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ];
+    const sanitizedConnections = sanitizeCalendarConnections(connectionsRaw);
+    expect(sanitizedConnections).toHaveLength(1);
+    expect(contract.zCalendarConnectionView.safeParse(sanitizedConnections[0]).success).toBe(true);
+
+    // 5. meetings.agenda.setReadEvents
+    const readEventsBuilt = buildAgendaSetReadEventsPayload({
+      connectionId: CONN_ID,
+      enabled: true,
+    });
+    expect(readEventsBuilt.ok).toBe(true);
+    if (readEventsBuilt.ok) {
+      expect(contract.zAgendaSetReadEvents.safeParse(readEventsBuilt.payload).success).toBe(true);
+    }
+    const readEventsSet = sanitizeAgendaReadEventsSet({
+      connectionId: CONN_ID,
+      readEvents: true,
+    });
+    expect(readEventsSet).not.toBeNull();
+    expect(contract.zAgendaReadEventsSet.safeParse(readEventsSet).success).toBe(true);
+
+    // Lock contract source to confirm all 7 wired Slice 3w RPC bindings
+    const meetingsContractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
+      'utf8',
+    );
+    const coreContractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-core.ts'),
+      'utf8',
+    );
+    expect(meetingsContractSource).toContain('facts: oc.input(zBriefEmpty).output(zMeetingsTodayFacts)');
+    expect(meetingsContractSource).toContain('get: oc.input(zMorningEmpty).output(zMorningState)');
+    expect(meetingsContractSource).toContain('set: oc.input(zMorningSet).output(zMorningState)');
+    expect(meetingsContractSource).toContain('get: oc.input(zWeeklyEmpty).output(zWeeklyState)');
+    expect(meetingsContractSource).toContain('set: oc.input(zWeeklySet).output(zWeeklyState)');
+    expect(meetingsContractSource).toContain('setReadEvents: oc.input(zAgendaSetReadEvents).output(zAgendaReadEventsSet)');
+    expect(coreContractSource).toContain('connections: oc.output(z.array(zCalendarConnectionView))');
   });
 });

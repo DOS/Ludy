@@ -43,6 +43,7 @@ import { fetchDeploymentAiEnabled, isValidUuid, type OrgRole } from '../conversa
 import {
   listMeetings,
   loadAgendaPrep,
+  loadMeetingsTodayFacts,
   loadUpcomingAgenda,
   searchMeetingTranscripts,
   type LoadedAgendaPrep,
@@ -60,6 +61,7 @@ import {
   canShowDecisionsSubTabView,
   canShowDigestSubTabView,
   canShowInsightsSubTabView,
+  canUsePersonalMeetingSettings,
   clearRevokedMeetingsQueries,
   countDistinctSearchMeetings,
   countSearchHitsByStage,
@@ -93,13 +95,16 @@ import {
   type MeetingSearchResult,
   type MeetingSearchStageFilter,
   type MeetingsListSubTab,
+  type MeetingsTodayFacts,
   type RecordMeetingPrefill,
   type UpcomingAgendaEvent,
 } from './model.ts';
+import { MeetingsPersonalSettingsModal } from './MeetingsPersonalSettingsModal.tsx';
 import { OpenActionsView } from './OpenActionsView.tsx';
 import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
 import type { MeetingRecordingScope } from './recording-queue.ts';
+import { TodayMeetingsHubCard } from './TodayMeetingsHubCard.tsx';
 import { copyOrShareQuoteText } from './transcript-search.ts';
 import { UpcomingMeetingsCard } from './UpcomingMeetingsCard.tsx';
 import { WeeklyDigestView } from './WeeklyDigestView.tsx';
@@ -178,6 +183,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [cachedSnapshot, setCachedSnapshot] = useState<CachedMeetingsSnapshot | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
+  const [personalSettingsOpen, setPersonalSettingsOpen] = useState(false);
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
   const [childRevocationReason, setChildRevocationReason] = useState<'module-disabled' | 'auth' | null>(null);
@@ -236,6 +242,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setCachedSnapshot(null);
     setCacheLoaded(false);
     setWebFeedback(null);
+    setPersonalSettingsOpen(false);
     setSubTab('meetings');
     setOpenActionsTotal(null);
     setChildRevocationReason(null);
@@ -311,6 +318,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const handleRecordingUploaded = useCallback(() => {
     void Promise.all([
       qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'today', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
@@ -507,6 +515,66 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const errorReason = meetingsQuery.isError ? (meetingsQuery.error.reason ?? null) : null;
   const listScopeBlocked =
     errorReason === 'module-disabled' || errorReason === 'auth' || childRevocationReason !== null;
+  const canUsePersonalSettings = canUsePersonalMeetingSettings({ role });
+
+  const todayQueryKey = useMemo(
+    () => ['meetings', 'today', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+
+  const todayQuery = useQuery<MeetingsTodayFacts, Error & { reason?: MeetingActionFailureReason }>({
+    queryKey: todayQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      const outcome = await loadMeetingsTodayFacts(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { role },
+      );
+
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+            preserveQueryKey: listQueryKey,
+          });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
+          }
+        }
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActiveTab && subTab === 'meetings' && canUsePersonalSettings && !listScopeBlocked,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  useEffect(() => {
+    return () => {
+      qc.removeQueries({ queryKey: todayQueryKey, exact: true });
+    };
+  }, [qc, todayQueryKey]);
+
+  useEffect(() => {
+    if (isReadOnly || listScopeBlocked) {
+      qc.removeQueries({ queryKey: todayQueryKey, exact: true });
+    }
+  }, [qc, todayQueryKey, isReadOnly, listScopeBlocked]);
 
   const upcomingAgendaQueryKey = useMemo(
     () => ['meetings', 'agenda', serverUrl, orgSlug, userId ?? ''] as const,
@@ -822,6 +890,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   useEffect(() => {
     if (isBlocked) {
       setOpenActionsTotal(null);
+      setPersonalSettingsOpen(false);
     }
   }, [isBlocked]);
 
@@ -831,6 +900,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     void meetingsQuery.refetch();
     if (!isReadOnly && !isBlocked) {
       void upcomingAgendaQuery.refetch();
+      if (canUsePersonalSettings) {
+        void todayQuery.refetch();
+      }
     }
     if (role !== 'viewer' && !isBlocked) {
       void prepQuery.refetch();
@@ -843,6 +915,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const handleInitialPrefillConsumed = useCallback(() => {
     setRecordPrefill(null);
   }, []);
+
+  function handleRecordTodayEvent(event: UpcomingAgendaEvent) {
+    if (!canUsePersonalSettings || isReadOnly || isBlocked) return;
+    if (activeRecordingStore.get() !== null) return;
+    if (event.meetingId) {
+      handleOpenMeetingById(event.meetingId);
+      return;
+    }
+    if (pendingAgendaIds.has(event.id.toLowerCase())) return;
+    setRecordPrefill(buildRecordPrefillFromAgendaEvent(event));
+    setRecordingOpen(true);
+  }
 
   function handleRecordUpcomingEvent(event: UpcomingAgendaEvent) {
     if (role === 'viewer' || isReadOnly || isBlocked) return;
@@ -1189,6 +1273,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     onPress={handleRefreshMeetings}
                   />
                 ) : null}
+                {!isBlocked && canUsePersonalSettings ? (
+                  <SecondaryButton
+                    label={t('meetings.settings.openButton')}
+                    onPress={() => setPersonalSettingsOpen(true)}
+                  />
+                ) : null}
                 <SecondaryButton label={t('meetings.openWeb')} onPress={() => void handleOpenWeb()} />
               </View>
             </View>
@@ -1229,6 +1319,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               <Banner tone="danger">
                 <Body tone="danger">{t('meetings.error.generic')}</Body>
               </Banner>
+            ) : null}
+
+            {!isReadOnly && !isBlocked && canUsePersonalSettings && debouncedQuery === '' ? (
+              <TodayMeetingsHubCard
+                key={`today-hub:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+                today={todayQuery.data ?? null}
+                isLoading={todayQuery.isPending && !isReadOnly}
+                isError={todayQuery.isError}
+                errorReason={todayQuery.isError ? (todayQuery.error.reason ?? null) : null}
+                isOffline={isReadOnly}
+                role={role}
+                locale={locale}
+                isRecordingActive={isRecordingActive}
+                pendingAgendaIds={pendingAgendaIds}
+                onOpenMeeting={handleOpenMeetingById}
+                onRecordEvent={handleRecordTodayEvent}
+                onOpenPersonalSettings={() => setPersonalSettingsOpen(true)}
+                onRetry={() => void todayQuery.refetch()}
+              />
             ) : null}
 
             {upcomingAgendaData && activeUpcomingEvents.length > 0 ? (
@@ -1667,6 +1776,22 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               ) : null}
             </Pressable>
           );
+        }}
+      />
+      <MeetingsPersonalSettingsModal
+        visible={personalSettingsOpen && !isBlocked}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        onClose={() => setPersonalSettingsOpen(false)}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+          setPersonalSettingsOpen(false);
         }}
       />
     </View>

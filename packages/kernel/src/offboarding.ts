@@ -269,6 +269,10 @@ export const EXPORT_TABLES = {
     from: "(SELECT dab.* FROM ludy_crm.dy_action_bundle dab WHERE dab.source_kind <> 'meeting_published' OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_export_rows() m WHERE m.org_id = dab.org_id AND m.id = dab.source_id))",
     omit: ['idempotency_key', 'agent_run_ref', 'wake_event_id', 'ai_grant_id', 'source_version', 'context_message_ids'],
   },
+  'crm.pre_meeting_brief': {
+    from: "(SELECT pmb.* FROM ludy_crm.pre_meeting_brief pmb WHERE pmb.target_kind <> 'meeting' OR EXISTS (SELECT 1 FROM ludy_kernel.meeting_export_rows() m WHERE m.org_id = pmb.org_id AND m.id = pmb.target_id))",
+    omit: [],
+  },
   'crm.enrichment_run': { from: 'ludy_crm.enrichment_run', omit: ['results'] },
   'crm.enrichment_schedule': { from: 'ludy_crm.enrichment_schedule', omit: [] },
   'crm.quote': { from: 'ludy_crm.quote', omit: [] },
@@ -414,6 +418,7 @@ export const EXPORT_TABLES = {
   'ads.ad_object': { from: 'ludy_ads.ad_object', omit: [] },
   'ads.ad_org_setting': { from: 'ludy_ads.ad_org_setting', omit: [] },
   'ads.ad_spend_cap': { from: 'ludy_ads.ad_spend_cap', omit: [] },
+  'ads.ad_style_profile': { from: 'ludy_ads.ad_style_profile', omit: [] },
   // Meetings (#3367, #3388): the chat channels' settings. Published transcript segments, results, action items, readers, and links of shared, unexpired meetings are exported above; drafts, notes, expired rows, attendees-only meetings, and recordings stay out.
   'meetings.chat_channel': { from: 'ludy_meetings.chat_channel', omit: [] },
   // Meetings (#3578): the minutes templates the org wrote, its own layout text (a name and sections; no personal data), archived ones included.

@@ -36,8 +36,8 @@ const dec = (value: unknown): string => String(value).replace(/(\.\d*?)0+$/, '$1
 const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 const DEAL_KEYS = ['amount', 'closedAt', 'createdAt', 'currency', 'expectedClose', 'followUp', 'id', 'lostReason', 'ownerUserId', 'partyId', 'partyName', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'tainted', 'title', 'updatedAt', 'version'].sort();
 const QUOTE_KEYS = ['createdAt', 'dealId', 'dealTitle', 'expired', 'firstViewedAt', 'id', 'lineCount', 'number', 'partyId', 'partyName', 'revision', 'sentAt', 'sentVia', 'status', 'subtotal', 'tainted', 'total', 'updatedAt', 'validUntil', 'vatAmount', 'version'].sort();
-const QUOTE_FULL_KEYS = [...QUOTE_KEYS, 'buyer', 'lines', 'notes', 'terms'].sort();
-const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'quantity', 'unit', 'unitPrice', 'vatAmount', 'vatRate'];
+const QUOTE_FULL_KEYS = [...QUOTE_KEYS, 'acceptedAt', 'acceptedByName', 'acceptedNote', 'buyer', 'lines', 'notes', 'terms'].sort();
+const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'optional', 'quantity', 'selected', 'unit', 'unitPrice', 'vatAmount', 'vatRate'];
 const BOOKING_KEYS = ['consentProven', 'contactVerified', 'deal', 'endsAt', 'eventType', 'guest', 'id', 'meetingState', 'noShowAt', 'partyId', 'rebookInvitedAt', 'sourceTrust', 'startsAt', 'status', 'tainted', 'timeZone', 'znsSends'].sort();
 
 interface McpDeal {
@@ -584,8 +584,9 @@ suite('the CRM MCP reads (#3860)', () => {
       const full = await oneQuote('owner', 'company', { quoteId: quote.q1 });
       expect(Object.keys(full).sort()).toEqual(QUOTE_FULL_KEYS);
       expect(full.tainted).toBe(true);
-      const { buyer, lines, notes, terms, ...summary } = full;
+      const { acceptedAt, acceptedByName, acceptedNote, buyer, lines, notes, terms, ...summary } = full;
       expect(summary).toEqual((await quotes('owner', 'company')).quotes.find((q) => q.id === quote.q1));
+      expect([acceptedAt, acceptedByName, acceptedNote]).toEqual([null, null, null]);
       expect(notes).toBe('Ghi chú hai dòng');
       expect(terms).toBe('Thanh toán 7 ngày');
       noHidden(notes, terms);

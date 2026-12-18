@@ -2371,7 +2371,12 @@ export function ProjectDetailView({
   const openCount = tasks.filter((item) => item.status !== 'done' && item.status !== 'cancelled').length;
   const completedTasks = tasks
     .filter((item) => item.status === 'done' && !isOptimisticTaskPending(activeQueryClient, item.id))
-    .map((item) => ({ id: item.id, title: item.title, tainted: item.tainted }));
+    .map((item) => ({
+      id: item.id,
+      title: item.title,
+      tainted: item.tainted,
+      milestoneId: item.milestoneId ?? null,
+    }));
   const doneCount = completedTasks.length;
   const boardFiltered =
     Boolean(positionId) ||
@@ -5035,6 +5040,11 @@ export function ProjectDetailView({
         open={milestonesOpen}
         onOpenChange={setMilestonesOpen}
         projectId={project.id}
+        projectName={project.name}
+        projectStatus={project.status}
+        projectVisibility={project.visibility}
+        clientPartyId={project.clientPartyId ?? null}
+        completedTasks={completedTasks}
         slug={slug}
         projectCurrency={project.budgetCurrency}
         activeMilestones={board.milestones ?? []}

@@ -9,9 +9,10 @@ import { zId } from './schemas.ts';
 // The sets are the product's: the CHECK constraints of ludy_crm.sales_order say the same (packages/db/test/check-unions.db.test.ts compares them).
 export const SALES_ORDER_STATUSES = ['confirmed', 'cancelled'] as const;
 export type SalesOrderStatus = (typeof SALES_ORDER_STATUSES)[number];
-// How the customer's yes arrived: a record of it, not a proof (ADR-0050 point 1; Wave 1B-1 #9222 adds 'esign').
-export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign'] as const;
+// How the customer's yes arrived: a record of it, not a proof (ADR-0050 point 1; Wave 1B-1 #9222 adds 'esign'; #9750 adds 'public_link').
+export const QUOTE_ACCEPTED_VIA = ['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link'] as const;
 export type QuoteAcceptedVia = (typeof QUOTE_ACCEPTED_VIA)[number];
+export const QUOTE_ACCEPTED_VIA_MANUAL = ['chat', 'email', 'phone', 'in_person', 'other', 'esign'] as const;
 const QUOTE_ACCEPTED_VIA_PROPOSAL = ['chat', 'email', 'phone', 'in_person', 'other'] as const;
 export const SALES_ORDER_PAGE_SIZE = 50;
 export const SALES_ORDER_REASON_MAX = 200;
@@ -26,7 +27,7 @@ export const zQuoteAccept = z
     quoteId: zId,
     version: z.number().int().min(1),
     acceptedOn: zDate.optional(),
-    acceptedVia: z.enum(QUOTE_ACCEPTED_VIA).optional(),
+    acceptedVia: z.enum(QUOTE_ACCEPTED_VIA_MANUAL).optional(),
     acceptedEnvelopeId: zId.optional(),
   })
   .superRefine((v, ctx) => {

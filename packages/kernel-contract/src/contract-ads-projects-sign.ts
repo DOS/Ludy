@@ -239,7 +239,12 @@ import {
   zProjectMilestoneCreateInput,
   zProjectMilestoneDeleteInput,
   zProjectMilestoneDeleteResult,
+  zProjectMilestoneLinkAcceptanceEnvelopeInput,
+  zProjectMilestoneLiveBillingStatusInput,
+  zProjectMilestoneLiveBillingStatusResult,
   zProjectMilestoneMutateResult,
+  zProjectMilestoneRequestBillingProposalInput,
+  zProjectMilestoneRequestBillingProposalResult,
   zProjectMilestoneUpdateBillingInput,
   zProjectMilestoneUpdateFields,
   zProjectMilestonesListInput,
@@ -604,6 +609,7 @@ import {
   zAdsLaunchRetryCall,
   zAdsLaunchStopCall,
 } from './ads-campaign.ts';
+import { zAdsStyleProfile, zAdsStyleProfileSetCall } from './ads-style-profile.ts';
 import {
   zEmailAudience,
   zEmailAudienceCreateCall,
@@ -815,6 +821,9 @@ export const adsContract = {
   // The thresholds of those flags: owners and admins read them and set them (nothing spends or changes by it).
   flagSettings: oc.output(zAdsFlagSettings),
   setFlagSettings: oc.input(zAdsFlagSettingCall).output(zAdsFlagSettings),
+  // Lightweight PDPL-safe org ad-draft preference memory for Uy (#2474): drafters read; owners and admins adjust or reset.
+  styleProfile: oc.output(zAdsStyleProfile),
+  setStyleProfile: oc.input(zAdsStyleProfileSetCall).output(zAdsStyleProfile),
   requestChange: oc.input(zAdsChangeRequest).output(z.object({ proposalId: zId })),
   // Campaign drafts (W1, #2295): one campaign with its ad set and ad, built and checked here; nothing leaves Ludy. Owners, admins and members
   // draft (a member limited to some legal entities sees those entities' accounts only); submitting a draft for approval is requestChange
@@ -1248,6 +1257,15 @@ export const projectsContract = {
     updateBilling: oc
       .input(zProjectMilestoneUpdateBillingInput.extend({ idempotencyKey: zId }))
       .output(zProjectMilestoneMutateResult),
+    linkAcceptanceEnvelope: oc
+      .input(zProjectMilestoneLinkAcceptanceEnvelopeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMilestoneMutateResult),
+    requestBillingProposal: oc
+      .input(zProjectMilestoneRequestBillingProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMilestoneRequestBillingProposalResult),
+    liveBillingStatus: oc
+      .input(zProjectMilestoneLiveBillingStatusInput)
+      .output(zProjectMilestoneLiveBillingStatusResult),
     delete: oc
       .input(zProjectMilestoneDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectMilestoneDeleteResult),

@@ -268,7 +268,7 @@ suite('crm sales orders on PostgreSQL (#2696)', () => {
       cancelledAt: null,
       cancelReason: null,
     });
-    expect(order.lines).toEqual(quote.lines);
+    expect(order.lines).toEqual(quote.lines.map(({ optional: _o, selected: _s, ...line }) => line));
     const after = await o.query<Quote>(o.viewer, 'crm.quote.get', { quoteId: quote.id });
     expect(after.status).toBe('accepted');
     // The same quote cannot be accepted again, with the version the caller holds or the new one; exactly one order exists.
