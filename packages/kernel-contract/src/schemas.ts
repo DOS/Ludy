@@ -920,6 +920,14 @@ export const zBankAccountRule = z.object({
 });
 export type BankAccountRule = z.infer<typeof zBankAccountRule>;
 
+// One VND invoice allocation carried on a cash/bank voucher proposal (#9193): names the invoice and whole-dong amount
+// settled by the voucher so approval can re-check open amounts under lock and namedReceiptsByDocument can attribute it.
+export const zVoucherInvoiceAllocation = z.strictObject({
+  documentId: zId,
+  amount: zVoucherAmount,
+});
+export type VoucherInvoiceAllocation = z.infer<typeof zVoucherInvoiceAllocation>;
+
 // The payload of a finance.cash_voucher proposal, built by the server from the request (the party as found, the total
 // computed). finance.voucher.record checks it all again when the proposal is approved.
 export const zCashVoucherProposal = z.object({
@@ -931,6 +939,8 @@ export const zCashVoucherProposal = z.object({
   description: z.string().min(1).max(300),
   lines: z.array(zVoucherProposalLine).min(1).max(VOUCHER_MAX_LINES),
   total: zVoucherAmount,
+  // Optional per-invoice VND allocations (e.g. from multi-invoice bank reconciliation, #9193), re-checked at approval.
+  invoiceAllocations: z.array(zVoucherInvoiceAllocation).min(1).max(VOUCHER_MAX_LINES).optional(),
   // The bank statement line the voucher settles (#326); absent on vouchers entered by hand.
   bankLineId: zId.optional(),
   // Optional paired statement line on another bank account of the same legal entity for an internal transfer (#6764).

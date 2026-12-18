@@ -16,10 +16,10 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
-import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
+import { Decimal } from '@ludy/l10n-vn';
 import { bankLineStates, findBankLines } from './bank-match.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
-import { namedReceiptsByDocument } from './named-receipts.ts';
+import { namedPaymentsByDocument, namedReceiptsByDocument } from './named-receipts.ts';
 import {
   allocationProblems,
   fitOf,
@@ -134,8 +134,8 @@ export const bankMultiMatchCandidates = defineQuery({
       cursor = { date: last.invoice_date, id: last.id };
       const documentIds = rows.map((r) => r.id);
       const fxSettled = await settledFxAmountsByDocument(ctx, documentIds, asOf);
-      // A receipt that names the invoice it pays (#6770) is taken off that invoice first; only sales are named that way.
-      const named = inflow ? await namedReceiptsByDocument(ctx, documentIds, asOf) : new Map<string, DecimalValue>();
+      // A receipt or payment that names the invoice it pays (#6770, #9193) is taken off that invoice first.
+      const named = inflow ? await namedReceiptsByDocument(ctx, documentIds, asOf) : await namedPaymentsByDocument(ctx, documentIds, asOf);
       const invoiceRows: MultiMatchInvoiceRow[] = rows.map((r) => {
         const key = r.id.toLowerCase();
         if (r.currency.trim().toUpperCase() === 'VND') vnd.add(key);
@@ -170,10 +170,18 @@ export const bankMultiMatchCandidates = defineQuery({
       fit = fitOf(matchLines, invoices, allocations);
     }
     const unallocated = unallocatedOf(matchLines, allocations);
+    const invoiceDateById = new Map(invoices.map((inv) => [inv.id.toLowerCase(), inv.date]));
     const drafts =
       fit === 'none'
         ? []
         : lines.map((line, i) => {
+            const lineAllocations = allocations
+              .filter(
+                (a) =>
+                  a.bankLineId.toLowerCase() === line.id.toLowerCase() &&
+                  (invoiceDateById.get(a.invoiceId.toLowerCase()) ?? '') <= line.date,
+              )
+              .map((a) => ({ documentId: a.invoiceId, amount: new Decimal(a.amount).toFixed(0) }));
             const request: CashVoucherRequest = {
               type: inflow ? 'bank_credit' : 'bank_debit',
               date: line.date,
@@ -181,6 +189,7 @@ export const bankMultiMatchCandidates = defineQuery({
               partyId: party.id,
               description: line.description.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX).trim() || (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng'),
               lines: voucherLinesFor(matchLines[i]!, inflow, invoices, allocations),
+              ...(lineAllocations.length > 0 ? { invoiceAllocations: lineAllocations } : {}),
               bankLineId: line.id,
               matchedBy: { kind: 'manual' },
               legalEntityId,
