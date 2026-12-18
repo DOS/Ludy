@@ -209,18 +209,6 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} cột mốc thanh toán đã quá hạn xuất hóa đơn hoặc thu tiền',
     en: '{count} billable milestone(s) are overdue for invoicing or collection',
   },
-  'projects.workloadOverloadedMembers': {
-    vi: '{count} thành viên đang quá tải khối lượng công việc trong tuần này',
-    en: '{count} team member(s) are overloaded this week',
-  },
-  'projects.workloadSelfOverloaded': {
-    vi: 'Khối lượng công việc tuần này của bạn đang ở mức {pct}% định mức',
-    en: 'Your workload this week is at {pct}% of capacity',
-  },
-  'projects.workloadLeaveConflicts': {
-    vi: '{count} công việc có hạn hoàn thành trùng ngày nghỉ phép trong 14 ngày tới',
-    en: '{count} task(s) have a due date colliding with approved leave in the next 14 days',
-  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',
