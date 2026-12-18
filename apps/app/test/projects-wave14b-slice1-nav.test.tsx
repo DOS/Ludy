@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MODULE_SCREENS } from '@ludy/kernel-contract';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { I18nProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { installedApps } from '../src/lib/apps.ts';
 import {
   activeProjectIdFromPath,
@@ -129,6 +130,8 @@ describe('Wave 14B Slice 1: full-bleed path & nested Projects sidebar', () => {
   });
 
   it('renders active projects nested directly under Dự án and Customize navigation trigger in Ludy Cộng tác', () => {
+    // The English copy is asserted below, so the locale is pinned rather than read from the runtime's navigator.languages (Bun has none, #2872).
+    setActiveLocale('en');
     state.pathname = '/acme/projects/p-1';
     const apps = installedApps(Object.keys(MODULE_SCREENS) as Array<keyof typeof MODULE_SCREENS>);
     const html = renderToStaticMarkup(
