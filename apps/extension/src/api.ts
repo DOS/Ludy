@@ -61,6 +61,8 @@ export function parseRetryAfterMs(header: string | null, nowMs = Date.now()): nu
   return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.round(parsedMs - nowMs)));
 }
 
+const STORAGE_UPLOAD_RETRIES = 2;
+
 function abortReason(signal: AbortSignal): unknown {
   return signal.reason !== undefined ? signal.reason : new DOMException('The operation was aborted.', 'AbortError');
 }
@@ -160,6 +162,15 @@ function readUploaded(raw: unknown): Uploaded {
     throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
   }
   return { fileId };
+}
+
+// A 200 that is not a JSON object (a captive portal's HTML, a proxy's error page) is a bad reply, never a raw SyntaxError.
+async function readJsonBody(response: Response): Promise<unknown> {
+  const raw = await response.json().catch(() => null);
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  }
+  return raw;
 }
 
 // The body of a refusal: the route's own `{code, message}`, or the RPC wire form `{json: {code, message, data}}` that the app's procedures answer in.
@@ -456,23 +467,23 @@ export function createClient(
   };
   return {
     async config(options) {
-      const body = (await (await call('/api/config', options?.signal ? { signal: options.signal } : {}, false)).json()) as { uploads?: unknown; modules?: unknown };
+      const body = (await readJsonBody(await call('/api/config', options?.signal ? { signal: options.signal } : {}, false))) as { uploads?: unknown; modules?: unknown };
       const uploads = body.uploads === 'presigned' ? 'presigned' : 'direct';
       return Array.isArray(body.modules)
         ? { uploads, modules: body.modules.filter((m): m is string => typeof m === 'string') }
         : { uploads };
     },
     async exchangeCode(code, codeVerifier) {
-      return (await (await call('/api/extension/token', json({ code, codeVerifier }), false)).json()) as { token: string; tokenId?: string; orgId: string; scopes: string[]; expiresAt: string };
+      return (await readJsonBody(await call('/api/extension/token', json({ code, codeVerifier }), false))) as { token: string; tokenId?: string; orgId: string; scopes: string[]; expiresAt: string };
     },
     async me(options) {
-      return (await (await call('/api/extension/me', options?.signal ? { signal: options.signal } : {})).json()) as Me;
+      return (await readJsonBody(await call('/api/extension/me', options?.signal ? { signal: options.signal } : {}))) as Me;
     },
     async agendaNext() {
-      return readAgendaNext(await (await call('/api/rpc/meetings/agenda/next', json({ json: {} }))).json());
+      return readAgendaNext(await readJsonBody(await call('/api/rpc/meetings/agenda/next', json({ json: {} }))));
     },
     async agendaPrep() {
-      return readAgendaPrep(await (await call('/api/rpc/meetings/agenda/prep', json({ json: {} }))).json());
+      return readAgendaPrep(await readJsonBody(await call('/api/rpc/meetings/agenda/prep', json({ json: {} }))));
     },
     async linkTargets(options) {
       try {
@@ -494,7 +505,7 @@ export function createClient(
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
         },
       };
-      const out = (await (await call('/api/rpc/notes/clip', json(payload))).json()) as { json?: { noteId?: unknown; revision?: unknown } };
+      const out = (await readJsonBody(await call('/api/rpc/notes/clip', json(payload)))) as { json?: { noteId?: unknown; revision?: unknown } };
       if (typeof out.json?.noteId !== 'string' || typeof out.json?.revision !== 'number') {
         throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
       }
@@ -509,7 +520,7 @@ export function createClient(
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
         },
       };
-      const out = (await (await call('/api/rpc/notes/todos/quickCapture', json(payload))).json()) as { json?: { todoId?: unknown; revision?: unknown } };
+      const out = (await readJsonBody(await call('/api/rpc/notes/todos/quickCapture', json(payload)))) as { json?: { todoId?: unknown; revision?: unknown } };
       if (typeof out.json?.todoId !== 'string' || typeof out.json?.revision !== 'number') {
         throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
       }
@@ -532,7 +543,7 @@ export function createClient(
           ...(input.partyId ? { partyId: input.partyId } : {}),
         },
       };
-      const out = (await (await call('/api/rpc/meetings/create', json(body))).json()) as { json?: { meetingId?: unknown } };
+      const out = (await readJsonBody(await call('/api/rpc/meetings/create', json(body)))) as { json?: { meetingId?: unknown } };
       if (typeof out.json?.meetingId !== 'string') throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
       return { meetingId: out.json.meetingId };
     },
@@ -544,7 +555,7 @@ export function createClient(
       await call(`/api/meetings/${encodeURIComponent(meetingId)}/live-chunk?${query.toString()}`, { method: 'POST', headers: { 'content-type': type }, body: blob });
     },
     async captureHeartbeat({ meetingId, end }) {
-      const out = (await (await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId, ...(end ? { end: true } : {}) } }))).json()) as { json?: { open?: unknown } };
+      const out = (await readJsonBody(await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId, ...(end ? { end: true } : {}) } })))) as { json?: { open?: unknown } };
       return { open: out.json?.open === true };
     },
     extensionMeetingStatus: readExtensionMeetingStatus,
@@ -593,25 +604,35 @@ export function createClient(
         const grant = readUploadGrant(await grantRes.json().catch(() => null));
         const target = assertGrantUrl(grant.url, apiAddress);
         if (signal?.aborted) throw abortReason(signal);
-        const form = new FormData();
-        for (const [name, value] of Object.entries(grant.fields)) form.append(name, value);
-        // The file goes last: S3 ignores fields after it.
-        form.append('file', file);
-        const composed = composeTimeoutSignal(signal, uploadTimeoutMs);
-        let stored: Response | null;
-        try {
-          stored = await fetchImpl(target.toString(), {
-            method: 'POST',
-            body: form,
-            credentials: 'omit',
-            redirect: 'error',
-            signal: composed.signal,
-          }).catch((error: unknown) => {
-            if (composed.signal.aborted) throw error;
-            return null;
-          });
-        } finally {
-          composed.cleanup();
+        // A transient storage blip (429, 5xx, network) is tried again a few times with a fresh form and timeout per attempt;
+        // a permanent refusal (other 4xx), an abort or a timeout ends at once.
+        let stored: Response | null = null;
+        for (let attempt = 0; ; attempt += 1) {
+          const form = new FormData();
+          for (const [name, value] of Object.entries(grant.fields)) form.append(name, value);
+          // The file goes last: S3 ignores fields after it.
+          form.append('file', file);
+          const composed = composeTimeoutSignal(signal, uploadTimeoutMs);
+          try {
+            stored = await fetchImpl(target.toString(), {
+              method: 'POST',
+              body: form,
+              credentials: 'omit',
+              redirect: 'error',
+              signal: composed.signal,
+            }).catch((error: unknown) => {
+              if (composed.signal.aborted) throw error;
+              return null;
+            });
+          } finally {
+            composed.cleanup();
+          }
+          if (stored?.ok) break;
+          const status = stored?.status ?? 0;
+          const transient = status === 0 || status === 429 || status >= 500;
+          if (!transient || attempt >= STORAGE_UPLOAD_RETRIES) break;
+          const retryAfterMs = stored ? parseRetryAfterMs(stored.headers?.get?.('retry-after') ?? null) : undefined;
+          await sleepWithSignal(Math.max(1000 * 2 ** attempt, retryAfterMs ?? 0), signal);
         }
         if (!stored?.ok) throw new LudyError('STORAGE_UPLOAD_FAILED', stored?.status ?? 0, 'Không tải được tệp lên kho lưu trữ');
         const doneRes = await retryWhileBusy(

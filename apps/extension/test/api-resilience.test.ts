@@ -442,3 +442,85 @@ describe('bounded default request and upload timeouts (#9971)', () => {
     }
   });
 });
+
+describe('presigned storage retry and non-JSON 200 normalization (#10032)', () => {
+  const grantBody = { uploadId: 'u1', url: 'https://bucket.example/stage', fields: { key: 'k' } };
+  const upload = (client: ReturnType<typeof createClient>) =>
+    client.uploadMedia({
+      meetingId: MEETING_ID,
+      kind: 'audio',
+      file: new File(['a'], 'a.webm', { type: 'audio/webm' }),
+      lengthSeconds: 10,
+      uploads: 'presigned',
+    });
+
+  it('retries a transient storage 503 with a fresh form and then succeeds', async () => {
+    let stageCalls = 0;
+    const bodies: unknown[] = [];
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async (input, init) => {
+      if (input.endsWith('/api/files/uploads')) return Response.json(grantBody);
+      if (input === 'https://bucket.example/stage') {
+        stageCalls += 1;
+        bodies.push(init?.body);
+        return stageCalls === 1 ? new Response(null, { status: 503, headers: { 'retry-after': '2' } }) : new Response(null, { status: 204 });
+      }
+      return Response.json({ fileId: 'file-1' });
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = upload(client);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(stageCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({ fileId: 'file-1' });
+      expect(stageCalls).toBe(2);
+      expect(bodies[0]).not.toBe(bodies[1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry a permanent storage 403', async () => {
+    let stageCalls = 0;
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async (input) => {
+      if (input.endsWith('/api/files/uploads')) return Response.json(grantBody);
+      stageCalls += 1;
+      return new Response(null, { status: 403 });
+    });
+    await expect(upload(client)).rejects.toMatchObject({ code: 'STORAGE_UPLOAD_FAILED', status: 403 });
+    expect(stageCalls).toBe(1);
+  });
+
+  it('gives up with STORAGE_UPLOAD_FAILED after the bounded retries on a persistent 500', async () => {
+    let stageCalls = 0;
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async (input) => {
+      if (input.endsWith('/api/files/uploads')) return Response.json(grantBody);
+      stageCalls += 1;
+      return new Response(null, { status: 500 });
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = upload(client).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await pending).toMatchObject({ code: 'STORAGE_UPLOAD_FAILED', status: 500 });
+      expect(stageCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('turns a captive-portal HTML 200 into BAD_RESPONSE on the client methods', async () => {
+    const html = async () => new Response('<html>login</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+    const client = createClient('https://api.ludy.vn', 'crx_tok', html);
+    const bad = { code: 'BAD_RESPONSE', status: 502 };
+    await expect(client.config()).rejects.toMatchObject(bad);
+    await expect(client.exchangeCode('c', 'v')).rejects.toMatchObject(bad);
+    await expect(client.me()).rejects.toMatchObject(bad);
+    await expect(client.agendaNext()).rejects.toMatchObject(bad);
+    await expect(client.agendaPrep()).rejects.toMatchObject(bad);
+    await expect(client.clipNote({ title: 't' })).rejects.toMatchObject(bad);
+    await expect(client.quickCaptureTodo({ title: 't' })).rejects.toMatchObject(bad);
+    await expect(client.createMeeting({ title: 't', keepVideo: false, consentMethod: 'verbal', liveNotes: false } as never)).rejects.toMatchObject(bad);
+    await expect(client.captureHeartbeat({ meetingId: MEETING_ID })).rejects.toMatchObject(bad);
+  });
+});
