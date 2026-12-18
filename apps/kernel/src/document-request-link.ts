@@ -23,12 +23,35 @@ import { publicPageAllowed } from './public-page-gate.ts';
 import type { RateLimitDecision } from './rate-limit.ts';
 import { safeFilename, sniffType } from './sniff.ts';
 
+export const DOCUMENT_REQUEST_TOKEN_HEADER = 'x-document-request-token';
 export const DOCUMENT_REQUEST_VIEWS_PER_MINUTE = 60;
 export const DOCUMENT_REQUEST_TOKEN_VIEWS_PER_MINUTE = 30;
 export const DOCUMENT_REQUEST_UPLOADS_PER_MINUTE = 20;
 export const DOCUMENT_REQUEST_TOKEN_UPLOADS_PER_MINUTE = 20;
 export const DOCUMENT_REQUEST_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 export const DOCUMENT_REQUEST_UPLOAD_MAX_CONCURRENT = 4;
+export const DOCUMENT_REQUEST_UPLOAD_PER_IP_CONCURRENT = 2;
+
+const XML_FORBIDDEN_PATTERN = /<!(?:doctype|entity)|<(?:[A-Za-z_][A-Za-z0-9_.-]*:)?(?:html|svg|script)(?=[\s/>]|$)/i;
+const XML_DECL_PATTERN = /^<\?xml(?:\s|\?>)/i;
+const XML_ROOT_ELEMENT_PATTERN = /^<[A-Za-z_][A-Za-z0-9_.:-]*(?:[\s/>]|$)/;
+
+// Strict e-invoice XML pre-check (#9824): sniffType() accepts any leading "<", which would admit HTML/SVG/XXE payloads.
+// Require valid UTF-8 without NUL bytes, reject DOCTYPE/ENTITY/HTML/SVG/script (including namespaced variants), and
+// require an XML declaration (<?xml) or a valid XML root element before persisting to object storage.
+export function isSafeEInvoiceXml(bytes: Uint8Array): boolean {
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return false;
+  }
+  if (text.includes('\u0000')) return false;
+  if (XML_FORBIDDEN_PATTERN.test(text)) return false;
+  const trimmed = text.replace(/^\uFEFF/, '').trimStart();
+  if (XML_DECL_PATTERN.test(trimmed)) return true;
+  return XML_ROOT_ELEMENT_PATTERN.test(trimmed);
+}
 
 const ALLOWED_UPLOAD_TYPES = new Set([
   'application/pdf',
@@ -154,6 +177,9 @@ export async function documentRequestPublicUpload(
 
   const detected = sniffType(input.bytes);
   if (!detected || !ALLOWED_UPLOAD_TYPES.has(detected)) {
+    throw new DomainError('UNSUPPORTED_TYPE', 415, 'Chỉ chấp nhận tệp PDF, JPG, PNG, WebP hoặc hóa đơn XML');
+  }
+  if (detected === 'application/xml' && !isSafeEInvoiceXml(input.bytes)) {
     throw new DomainError('UNSUPPORTED_TYPE', 415, 'Chỉ chấp nhận tệp PDF, JPG, PNG, WebP hoặc hóa đơn XML');
   }
 

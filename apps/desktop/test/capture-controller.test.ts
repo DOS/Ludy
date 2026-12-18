@@ -13,6 +13,8 @@ import { describe, expect, it } from 'vitest';
 import { testBox } from './support/recording-box.ts';
 import {
   createCaptureController,
+  MAC_SILENT_LOOPBACK_WARNING_TEXT,
+  pillWindowHeight,
   STRICT_CONSENT_POLICY_MESSAGE,
   type CaptureDraft,
   type CaptureSessionInfo,
@@ -27,6 +29,7 @@ import {
 import {
   CaptureCancelledError,
   ProcessLoopbackUnsupportedError,
+  type CaptureAudioHealth,
   type CaptureModule,
   type CaptureStartOptions,
 } from '../src/capture/interface.ts';
@@ -150,18 +153,48 @@ describe('RMS levels & silence monitor', () => {
     for (let i = 0; i < 6; i += 1) {
       const snap = monitor.recordTick(0, 0.05);
       expect(snap.newlyTriggered).toEqual([]);
+      expect(snap.newlyRecovered).toEqual([]);
+      expect(snap.loopbackActivity).toBe('active');
+      expect(snap.micActivity).toBe('active');
     }
     const triggered = monitor.recordTick(0, 0.05);
     expect(triggered.loopbackSilent).toBe(true);
     expect(triggered.micSilent).toBe(false);
+    expect(triggered.loopbackActivity).toBe('silent');
+    expect(triggered.micActivity).toBe('active');
     expect(triggered.newlyTriggered).toEqual(['silent-loopback']);
+    expect(triggered.newlyRecovered).toEqual([]);
 
-    const repeated = monitor.recordTick(0, 0);
+    const repeated = monitor.recordTick(Number.NaN, 0);
     expect(repeated.newlyTriggered).toEqual([]);
+    expect(repeated.newlyRecovered).toEqual([]);
+    expect(repeated.loopbackActivity).toBe('silent');
 
-    const recovered = monitor.recordTick(0.02, 0.02);
-    expect(recovered.loopbackSilent).toBe(false);
-    expect(recovered.micSilent).toBe(false);
+    // Dual-track silence: 6 more silent mic ticks trigger silent-mic while loopback stays silent.
+    for (let i = 0; i < 5; i += 1) {
+      const s = monitor.recordTick(0, 0);
+      expect(s.newlyTriggered).toEqual([]);
+    }
+    const bothSilent = monitor.recordTick(0, 0);
+    expect(bothSilent.newlyTriggered).toEqual(['silent-mic']);
+    expect(bothSilent.loopbackActivity).toBe('silent');
+    expect(bothSilent.micActivity).toBe('silent');
+
+    // Independent partial recovery: loopback resumes first while mic stays silent.
+    const loopbackBack = monitor.recordTick(0.02, 0);
+    expect(loopbackBack.loopbackSilent).toBe(false);
+    expect(loopbackBack.micSilent).toBe(true);
+    expect(loopbackBack.loopbackActivity).toBe('active');
+    expect(loopbackBack.micActivity).toBe('silent');
+    expect(loopbackBack.newlyRecovered).toEqual(['silent-loopback']);
+
+    // Mic resumes on next tick -> emits silent-mic recovery once; subsequent active tick emits nothing.
+    const micBack = monitor.recordTick(0.02, 0.02);
+    expect(micBack.loopbackSilent).toBe(false);
+    expect(micBack.micSilent).toBe(false);
+    expect(micBack.newlyRecovered).toEqual(['silent-mic']);
+    const steady = monitor.recordTick(0.02, 0.02);
+    expect(steady.newlyRecovered).toEqual([]);
   });
 });
 
@@ -2004,5 +2037,162 @@ describe('build-native host guard & MSVC flag escaping', () => {
     expect(line).not.toMatch(/\\"/);
     expect(line).toContain(' /MT /GS /sdl /guard:cf ');
     expect(line).toContain('/link /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF ole32.lib mmdevapi.lib user32.lib');
+  });
+});
+
+describe('live audio health & silent-track auto-recovery (#9839)', () => {
+  it('auto-clears silent warnings on recovery, handles dual-track priority & macOS CTA, preserves permanent micMissing, and clears transient silence on pause', async () => {
+    expect(
+      pillWindowHeight({
+        warning: MAC_SILENT_LOOPBACK_WARNING_TEXT,
+        macAudioSettingsAvailable: true,
+        eventTitle: 'Weekly Sync',
+        audioHealth: { app: 'silent', mic: 'active' },
+        notesExpanded: true,
+        noteStatus: 'Đã lưu',
+      }),
+    ).toBe(68 + 28 + 64 + 24 + 56 + 64 + 64);
+
+    const root = await mkdtemp(join(tmpdir(), 'ludy-audio-health-'));
+    try {
+      let captureOpts: CaptureStartOptions | undefined;
+      const pillUpdates: PillViewState[] = [];
+      const trayPatches: Array<Partial<CaptureTrayState>> = [];
+      let stopped = false;
+      let releaseStream: (() => void) | null = null;
+      const makePieces = () => {
+        stopped = false;
+        releaseStream = null;
+        return (async function* () {
+          yield { sequence: 0, data: new Uint8Array([1, 2, 3, 4]), mimeType: 'audio/webm', offsetMs: 0, durationMs: 1000 };
+          if (!stopped) {
+            await new Promise<void>((resolve) => {
+              releaseStream = resolve;
+            });
+          }
+        })();
+      };
+
+      const makeController = (platform: NodeJS.Platform, fireInitialMicMissing = false) => {
+        let pieces = makePieces();
+        const capture: CaptureModule = {
+          async start(_s, _k, opts) {
+            captureOpts = opts;
+            pieces = makePieces();
+            if (fireInitialMicMissing) {
+              opts?.onMicMissing?.();
+            }
+          },
+          async pause() {},
+          async resume() {},
+          async stop() {
+            stopped = true;
+            releaseStream?.();
+          },
+          get pieces() {
+            return pieces;
+          },
+        };
+        return createCaptureController({
+          capture,
+          platform,
+          recordingStore: createDiskRecordingStore(root, testBox()),
+          fetch: async (url) => {
+            const u = String(url);
+            if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-health' } });
+            if (u.includes('/api/meetings/') && u.includes('/media')) return json(200, { fileId: 'file-h1' });
+            if (u.endsWith('/api/rpc/meetings/recordingStopped')) return json(200, { json: { meetingId: 'mtg-health', ended: true } });
+            return json(200, { json: { open: true } });
+          },
+          listWindows: async () => [],
+          getSession: () => makeSession(),
+          onTrayState: (patch) => trayPatches.push(patch),
+          ui: {
+            updateConsentState: () => undefined,
+            showPill: (s) => pillUpdates.push(s),
+            updatePill: (s) => pillUpdates.push(s),
+            hidePill: () => undefined,
+            closeConsent: () => undefined,
+          },
+        });
+      };
+
+      // 1. Dual-track silence & independent recovery on macOS: loopback takes priority, then falls back to mic, then clears.
+      const macCtrl = makeController('darwin');
+      const started = await macCtrl.startCapture(makeDraft({ source: 'system-audio-and-microphone' }));
+      expect(started).toEqual({ ok: true, meetingId: 'mtg-health' });
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'active', mic: 'active' });
+
+      captureOpts!.onSilentAlert!('silent-loopback');
+      expect(pillUpdates.at(-1)?.warning).toBe(MAC_SILENT_LOOPBACK_WARNING_TEXT);
+      expect(pillUpdates.at(-1)?.macAudioSettingsAvailable).toBe(true);
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'silent', mic: 'active' });
+      expect(trayPatches.at(-1)?.warning).toBe(MAC_SILENT_LOOPBACK_WARNING_TEXT);
+
+      captureOpts!.onSilentAlert!('silent-mic');
+      expect(pillUpdates.at(-1)?.warning).toBe(MAC_SILENT_LOOPBACK_WARNING_TEXT);
+      expect(pillUpdates.at(-1)?.macAudioSettingsAvailable).toBe(true);
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'silent', mic: 'silent' });
+
+      // Loopback recovers while mic is still silent -> warning falls through to silent-mic and macAudioSettingsAvailable clears.
+      captureOpts!.onSilentRecovered!('silent-loopback');
+      expect(pillUpdates.at(-1)?.warning).toContain('Micro đang im lặng');
+      expect(pillUpdates.at(-1)?.macAudioSettingsAvailable).toBeUndefined();
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'active', mic: 'silent' });
+      expect(trayPatches.at(-1)?.warning).toContain('Micro đang im lặng');
+
+      // Mic recovers -> warning clears to null on both Pill and Tray.
+      captureOpts!.onSilentRecovered!('silent-mic');
+      expect(pillUpdates.at(-1)?.warning).toBeNull();
+      expect(pillUpdates.at(-1)?.macAudioSettingsAvailable).toBeUndefined();
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'active', mic: 'active' });
+      expect(trayPatches.at(-1)?.warning).toBeNull();
+
+      // Pause while silent clears transient silent warning on Pill and Tray.
+      captureOpts!.onSilentAlert!('silent-loopback');
+      expect(pillUpdates.at(-1)?.warning).toBe(MAC_SILENT_LOOPBACK_WARNING_TEXT);
+      await macCtrl.pauseCapture();
+      expect(pillUpdates.at(-1)?.paused).toBe(true);
+      expect(pillUpdates.at(-1)?.warning).toBeNull();
+      expect(pillUpdates.at(-1)?.macAudioSettingsAvailable).toBeUndefined();
+      expect(trayPatches.at(-1)?.warning).toBeNull();
+
+      await macCtrl.stopCapture('user');
+
+      // 2. Permanent micMissing survives loopback silence+recovery, spurious mic recovery/health, and pause.
+      pillUpdates.length = 0;
+      trayPatches.length = 0;
+      const missingCtrl = makeController('darwin', true);
+      const startedMissing = await missingCtrl.startCapture(makeDraft({ source: 'system-audio-and-microphone' }));
+      expect(startedMissing).toEqual({ ok: true, meetingId: 'mtg-health' });
+      expect(pillUpdates.at(-1)?.warning).toContain('Micro đang im lặng');
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'active', mic: 'missing' });
+
+      captureOpts!.onSilentAlert!('silent-loopback');
+      expect(pillUpdates.at(-1)?.warning).toBe(MAC_SILENT_LOOPBACK_WARNING_TEXT);
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'silent', mic: 'missing' });
+
+      captureOpts!.onSilentRecovered!('silent-loopback');
+      expect(pillUpdates.at(-1)?.warning).toContain('Micro đang im lặng');
+      expect(pillUpdates.at(-1)?.macAudioSettingsAvailable).toBeUndefined();
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'active', mic: 'missing' });
+
+      // Spurious silent-mic recovery or active health update cannot clear permanent micMissing.
+      const prevCount = pillUpdates.length;
+      captureOpts!.onSilentRecovered!('silent-mic');
+      const health: CaptureAudioHealth = { app: 'active', mic: 'active' };
+      captureOpts!.onAudioHealth!(health);
+      expect(pillUpdates.length).toBe(prevCount);
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'active', mic: 'missing' });
+      expect(pillUpdates.at(-1)?.warning).toContain('Micro đang im lặng');
+
+      await missingCtrl.pauseCapture();
+      expect(pillUpdates.at(-1)?.audioHealth).toEqual({ app: 'active', mic: 'missing' });
+      expect(pillUpdates.at(-1)?.warning).toContain('Micro đang im lặng');
+
+      await missingCtrl.stopCapture('user');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

@@ -2484,6 +2484,7 @@ export interface FinanceDocumentRequestItemTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   received_file_ids: Generated<string[]>;
   received_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  public_upload_count: Generated<number>;
 }
 
 /** ludy_finance.document_request */

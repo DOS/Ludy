@@ -113,7 +113,7 @@ describe('corsMiddleware', () => {
     expect(answer.headers.get('access-control-allow-origin')).toBe(APP);
     expect(answer.headers.get('access-control-allow-methods')).toContain('POST');
     const headers = answer.headers.get('access-control-allow-headers') ?? '';
-    for (const name of ['authorization', 'content-type', ORG_HEADER, 'apikey', 'x-ludy-invite', 'x-ludy-voter-token', 'x-ludy-portal-session']) expect(headers).toContain(name);
+    for (const name of ['authorization', 'content-type', ORG_HEADER, 'apikey', 'x-ludy-invite', 'x-ludy-voter-token', 'x-ludy-portal-session', 'x-document-request-token']) expect(headers).toContain(name);
     for (const legacy of ['x-crove-org', 'x-crove-invite']) expect(headers).not.toContain(legacy);
     expect(headers).not.toContain('*');
     expect(answer.headers.get('access-control-allow-credentials')).toBeNull();
@@ -191,13 +191,25 @@ describe('the HTTP app with CORS_ALLOWED_ORIGINS', () => {
   const split = { PUBLIC_URL: 'https://api.example.com', APP_URL: APP, CORS_ALLOWED_ORIGINS: APP, AUTH_UPSTREAM_URL: 'http://auth:9999' };
   const preflight = (origin: string) => ({ method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'authorization,content-type' } });
 
-  it('answers the app origin on the RPC, the stream ticket and the auth proxy before any session check', async () => {
+  it('answers the app origin on the RPC, the stream ticket, the public document-request upload and the auth proxy before any session check', async () => {
     const { http, calls } = app(split);
     for (const path of ['/api/rpc/me/get', '/api/stream/tickets', '/api/config', '/auth/v1/token', '/version']) {
       const answer = await http.request(path, preflight(APP));
       expect(answer.status, path).toBe(204);
       expect(answer.headers.get('access-control-allow-origin'), path).toBe(APP);
     }
+    // Cross-origin OPTIONS preflight for Finance public document-request upload (#9824).
+    const docReqPreflight = await http.request('/api/finance/document-request/upload', {
+      method: 'OPTIONS',
+      headers: {
+        origin: APP,
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'x-document-request-token',
+      },
+    });
+    expect(docReqPreflight.status).toBe(204);
+    expect(docReqPreflight.headers.get('access-control-allow-origin')).toBe(APP);
+    expect(docReqPreflight.headers.get('access-control-allow-headers') ?? '').toContain('x-document-request-token');
     expect(calls.authenticate).toBe(0);
   });
 

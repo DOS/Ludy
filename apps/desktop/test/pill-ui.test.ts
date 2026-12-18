@@ -15,8 +15,10 @@ import {
   applyPillQuickTagPrefix,
   bootPillUi,
   detectPillQuickTagId,
+  formatPillAudioHealth,
   formatPillClock,
   formatPillFrozenTimestamp,
+  type PillAudioHealth,
   type PillNoteResponse,
   type PillViewPayload,
 } from '../src/capture/ui/pill-ui.ts';
@@ -395,5 +397,179 @@ describe('pill-ui DOM and styles', () => {
     expect(css).toContain('.pill-tag-chip');
     expect(css).toContain('.pill-note-timestamp');
     expect(css).toMatch(/input\[type='text'\]\.pill-note-input\s*\{[^}]*min-height:\s*24px;/s);
+  });
+
+  it('renders live audio health badges across active, silent, recovered, mic-only, micMissing, paused, and legacy states (#9839)', async () => {
+    expect(formatPillAudioHealth(null, false).visible).toBe(false);
+    expect(formatPillAudioHealth({ app: 'active', mic: 'active' }, false)).toMatchObject({
+      visible: true,
+      app: { visible: true, state: 'active', text: 'Ứng dụng: Đang thu' },
+      mic: { visible: true, state: 'active', text: 'Micro: Đang thu' },
+      containerAriaLabel: 'Trạng thái âm thanh: Ứng dụng: Đang thu, Micro: Đang thu',
+    });
+    expect(formatPillAudioHealth({ app: 'off', mic: 'silent' }, false)).toMatchObject({
+      visible: true,
+      app: { visible: false, state: 'off', text: '' },
+      mic: { visible: true, state: 'silent', text: 'Micro: Im lặng' },
+      containerAriaLabel: 'Trạng thái âm thanh: Micro: Im lặng',
+    });
+    expect(formatPillAudioHealth({ app: 'active', mic: 'off' }, false)).toMatchObject({
+      visible: true,
+      app: { visible: true, state: 'active', text: 'Ứng dụng: Đang thu' },
+      mic: { visible: false, state: 'off', text: '' },
+      containerAriaLabel: 'Trạng thái âm thanh: Ứng dụng: Đang thu',
+    });
+    expect(formatPillAudioHealth({ app: 'off', mic: 'off' }, false).visible).toBe(false);
+    expect(formatPillAudioHealth({ app: 'active', mic: 'missing' }, true)).toMatchObject({
+      visible: true,
+      app: { visible: true, state: 'paused', text: 'Ứng dụng: Tạm dừng' },
+      mic: { visible: true, state: 'missing', text: 'Micro: Chưa cấp quyền' },
+    });
+
+    const makeHealthEl = () => {
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Array<(ev: FakeListenerEvent) => void>>();
+      let setAttrCalls = 0;
+      return {
+        textContent: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => {
+          setAttrCalls += 1;
+          attrs.set(k, v);
+        },
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        setAttributeCount: () => setAttrCalls,
+        addEventListener(type: string, cb: (ev: FakeListenerEvent) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+        'pill-audio-health',
+        'pill-health-app',
+        'pill-health-mic',
+      ].map((id) => [id, makeHealthEl()]),
+    );
+    byId.get('pill-audio-health')!.classList.add('hidden');
+
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-health',
+            title: 'Họp giao ban',
+            elapsedMs: 5_000,
+            warning: null,
+            audioHealth: { app: 'active', mic: 'active' },
+          }),
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      bootPillUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const row = byId.get('pill-audio-health')!;
+      const appBadge = byId.get('pill-health-app')!;
+      const micBadge = byId.get('pill-health-mic')!;
+
+      expect(row.classList.contains('hidden')).toBe(false);
+      expect(appBadge.textContent).toBe('Ứng dụng: Đang thu');
+      expect(appBadge.getAttribute('data-state')).toBe('active');
+      expect(micBadge.textContent).toBe('Micro: Đang thu');
+      expect(micBadge.getAttribute('data-state')).toBe('active');
+
+      // Repeated 1s clock ticks with identical audioHealth do not mutate ARIA/DOM attributes.
+      const attrCallsBeforeTick = row.setAttributeCount() + appBadge.setAttributeCount() + micBadge.setAttributeCount();
+      pushUpdate({ meetingId: 'm-health', title: 'Họp giao ban', elapsedMs: 6_000, warning: null, audioHealth: { app: 'active', mic: 'active' } });
+      expect(row.setAttributeCount() + appBadge.setAttributeCount() + micBadge.setAttributeCount()).toBe(attrCallsBeforeTick);
+
+      // App goes silent -> badge turns silent; then recovers -> active.
+      const silentHealth: PillAudioHealth = { app: 'silent', mic: 'active' };
+      pushUpdate({ meetingId: 'm-health', title: 'Họp giao ban', elapsedMs: 9_000, warning: 'Im lặng', audioHealth: silentHealth });
+      expect(appBadge.textContent).toBe('Ứng dụng: Im lặng');
+      expect(appBadge.getAttribute('data-state')).toBe('silent');
+
+      pushUpdate({ meetingId: 'm-health', title: 'Họp giao ban', elapsedMs: 10_000, warning: null, audioHealth: { app: 'active', mic: 'active' } });
+      expect(appBadge.textContent).toBe('Ứng dụng: Đang thu');
+      expect(appBadge.getAttribute('data-state')).toBe('active');
+
+      // Mic-only hides app badge and keeps mic badge visible.
+      pushUpdate({ meetingId: 'm-health', title: 'Họp giao ban', elapsedMs: 12_000, warning: null, audioHealth: { app: 'off', mic: 'active' } });
+      expect(appBadge.classList.contains('hidden')).toBe(true);
+      expect(micBadge.classList.contains('hidden')).toBe(false);
+      expect(micBadge.textContent).toBe('Micro: Đang thu');
+
+      // System-audio-only hides mic badge so pill never claims microphone is recording when off.
+      pushUpdate({ meetingId: 'm-health', title: 'Họp giao ban', elapsedMs: 13_000, warning: null, audioHealth: { app: 'active', mic: 'off' } });
+      expect(appBadge.classList.contains('hidden')).toBe(false);
+      expect(appBadge.textContent).toBe('Ứng dụng: Đang thu');
+      expect(micBadge.classList.contains('hidden')).toBe(true);
+      expect(micBadge.textContent).toBe('');
+
+      // Paused preserves permanent micMissing while showing app as Tạm dừng.
+      pushUpdate({
+        meetingId: 'm-health',
+        title: 'Họp giao ban',
+        elapsedMs: 15_000,
+        paused: true,
+        warning: 'Micro',
+        audioHealth: { app: 'active', mic: 'missing' },
+      });
+      expect(appBadge.classList.contains('hidden')).toBe(false);
+      expect(appBadge.textContent).toBe('Ứng dụng: Tạm dừng');
+      expect(appBadge.getAttribute('data-state')).toBe('paused');
+      expect(micBadge.textContent).toBe('Micro: Chưa cấp quyền');
+      expect(micBadge.getAttribute('data-state')).toBe('missing');
+
+      // Legacy payload without audioHealth hides the health row cleanly.
+      pushUpdate({ meetingId: 'm-health', title: 'Họp giao ban', elapsedMs: 16_000, warning: null });
+      expect(row.classList.contains('hidden')).toBe(true);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+
+    const pillHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/pill.html', import.meta.url)), 'utf8');
+    const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
+    expect(pillHtml).toContain('id="pill-audio-health"');
+    expect(pillHtml).toContain('role="status"');
+    expect(pillHtml).toContain('aria-live="polite"');
+    expect(pillHtml).toContain('id="pill-health-app"');
+    expect(pillHtml).toContain('id="pill-health-mic"');
+    expect(css).toContain('.pill-audio-health');
+    expect(css).toContain('.pill-health-badge');
+    expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\)[\s\S]*\.pill-health-badge\[data-state='active'\]::before/);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.pill-health-badge/);
   });
 });

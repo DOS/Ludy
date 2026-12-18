@@ -795,7 +795,16 @@ describe('macOS 14.2+ native per-app Core Audio Process Tap (#8094)', () => {
       const latestPill = pillUpdates.at(-1);
       expect(latestPill?.warning).toBe(MAC_SILENT_LOOPBACK_WARNING_TEXT);
       expect(latestPill?.macAudioSettingsAvailable).toBe(true);
-      expect(pillWindowHeight(latestPill!)).toBe(68 + 64 + 64);
+      expect(latestPill?.audioHealth).toEqual({ app: 'silent', mic: 'active' });
+      expect(pillWindowHeight(latestPill!)).toBe(68 + 28 + 64 + 64);
+
+      // Loopback audio resumes: warning & macOS settings CTA auto-clear within 1 tick and pill shrinks back.
+      h.emitLevels(0.1, 0.1);
+      const recoveredPill = pillUpdates.at(-1);
+      expect(recoveredPill?.warning).toBeNull();
+      expect(recoveredPill?.macAudioSettingsAvailable).toBeUndefined();
+      expect(recoveredPill?.audioHealth).toEqual({ app: 'active', mic: 'active' });
+      expect(pillWindowHeight(recoveredPill!)).toBe(68 + 28);
 
       await controller.stopCapture('user');
     } finally {
