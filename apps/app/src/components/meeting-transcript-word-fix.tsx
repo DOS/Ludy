@@ -2,7 +2,7 @@
 // "Sửa ở mọi dòng" (#6190, slices 1 and 2): after the recorder fixes one word on a draft line, Slice 1 offers the other draft lines holding that exact word (ticked by default),
 // and Slice 2 offers one metered click for the recorder's own Vy to suggest up to 5 look-alike mishearing tokens (listed unticked, applying with the recorder's own `to`) plus adding `to` to the org glossary for owners/admins.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   GLOSSARY_TERMS_MAX,
@@ -16,9 +16,19 @@ import {
 } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import {
+  WORD_FIX_FILTER_THRESHOLD,
+  applyWordFixBulkSelection,
+  filterWordFixMatches,
+  splitWordFixPreview,
+  summarizeWordFixSelection,
+} from '../lib/meeting-cleanup-workbench.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { driftedSegmentIds, tickedAtSameVersion } from '../lib/word-fix.ts';
 
 function clock(seconds: number): string {
@@ -219,6 +229,9 @@ export function WordFixOffer({
               else copy.add(segmentId);
               return copy;
             })
+          }
+          onToggleMany={(segmentIds, ticked) =>
+            setUnticked((prev) => applyWordFixBulkSelection(prev, segmentIds, ticked))
           }
           onApply={() => apply.mutate()}
           onSkip={onClose}
@@ -474,6 +487,17 @@ function WordLookalikeCard({
               return copy;
             })
           }
+          onToggleMany={(segmentIds, next) =>
+            setTicked((prev) => {
+              const copy = new Map(prev);
+              for (const segmentId of segmentIds) {
+                const version = versionById.get(segmentId);
+                if (next && version !== undefined) copy.set(segmentId, version);
+                else copy.delete(segmentId);
+              }
+              return copy;
+            })
+          }
           onApply={() => apply.mutate()}
           onSkip={onDismiss}
           skipLabel={t('dismissToken')}
@@ -515,7 +539,7 @@ export function WordFixGlossarySection({
   );
 }
 
-/** The offer as the recorder sees it: the question, every offered line with its checkbox (ticked unless in `unticked`), and the two buttons. */
+/** The offer as the recorder sees it: the question, bulk select/filter workbench, every offered line with inline `from -> to` preview and checkbox, and scoped Ctrl/Cmd+Enter apply. */
 export function WordFixList({
   titleId = 'word-fix-title',
   testId = 'word-fix',
@@ -532,6 +556,7 @@ export function WordFixList({
   busy,
   error,
   onToggle,
+  onToggleMany,
   onApply,
   onSkip,
 }: {
@@ -550,49 +575,243 @@ export function WordFixList({
   busy: boolean;
   error: string | null;
   onToggle: (segmentId: string, ticked: boolean) => void;
+  onToggleMany?: (segmentIds: readonly string[], ticked: boolean) => void;
   onApply: () => void;
   onSkip: () => void;
 }) {
   const t = useTranslations('meetings.transcript.wordFix');
   // The line's checkbox is named by its time and its text (not the time alone: two lines can start in the same second, and a screen reader must tell them apart).
   const rowId = useId();
-  const byId = new Map(segments.map((s) => [s.id, s]));
-  const chosen = matches.filter((m) => !unticked.has(m.segmentId)).length;
+  const filterInputId = useId();
+  const [trackedPair, setTrackedPair] = useState(`${from}\0${to}`);
+  const [filterQuery, setFilterQuery] = useState('');
+  const composingRef = useRef(false);
+
+  const pairKey = `${from}\0${to}`;
+  if (pairKey !== trackedPair) {
+    setTrackedPair(pairKey);
+    setFilterQuery('');
+  }
+
+  const showFilter = matches.length > WORD_FIX_FILTER_THRESHOLD;
+  const effectiveQuery = showFilter ? filterQuery : '';
+
+  const byId = useMemo(() => new Map(segments.map((s) => [s.id, s])), [segments]);
+  const previewBySegmentId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof splitWordFixPreview>>();
+    for (const m of matches) {
+      const lineText = byId.get(m.segmentId)?.text ?? '';
+      map.set(m.segmentId, splitWordFixPreview(lineText, from));
+    }
+    return map;
+  }, [matches, byId, from]);
+  const visibleMatches = useMemo(
+    () => filterWordFixMatches(matches, byId, effectiveQuery),
+    [matches, byId, effectiveQuery],
+  );
+  const stats = useMemo(
+    () => summarizeWordFixSelection(matches, visibleMatches, unticked),
+    [matches, visibleMatches, unticked],
+  );
+
+  const handleBulkToggle = (ticked: boolean) => {
+    const visibleIds = visibleMatches.map((m) => m.segmentId);
+    if (visibleIds.length === 0) return;
+    if (onToggleMany) {
+      onToggleMany(visibleIds, ticked);
+      return;
+    }
+    for (const id of visibleIds) {
+      const isCurrentlyTicked = !unticked.has(id);
+      if (isCurrentlyTicked !== ticked) {
+        onToggle(id, ticked);
+      }
+    }
+  };
+
   const heading = titleText ?? (matches.length === 1 ? t('titleOne', { from, to }) : t('title', { from, to, count: String(matches.length) }));
+
   return (
-    <section className="space-y-2 rounded-md border border-border bg-card p-3 text-sm" aria-labelledby={titleId} data-testid={testId}>
+    <section
+      className="space-y-2 rounded-md border border-border bg-card p-3 text-sm"
+      aria-labelledby={titleId}
+      data-testid={testId}
+      onKeyDown={(e) => {
+        const targetTag = (e.target as { tagName?: string } | null)?.tagName;
+        if (
+          targetTag !== 'BUTTON' &&
+          !e.repeat &&
+          !isImeComposing(e) &&
+          !composingRef.current &&
+          (e.metaKey || e.ctrlKey) &&
+          e.key === 'Enter' &&
+          !e.altKey &&
+          !e.shiftKey
+        ) {
+          if (!busy && stats.selectedLines > 0) {
+            e.preventDefault();
+            onApply();
+          }
+        }
+      }}
+    >
       <h3 id={titleId} className="font-medium">
         {heading}
       </h3>
       <p className="text-xs text-muted-foreground">{hintText ?? t('hint')}</p>
-      <ul className="space-y-1">
-        {matches.map((m) => {
-          const line = byId.get(m.segmentId);
-          const time = clock(line?.startSeconds ?? 0);
-          return (
-            <li key={m.segmentId} data-testid={lineTestId}>
-              <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-border p-2">
-                <Checkbox checked={!unticked.has(m.segmentId)} disabled={busy} onCheckedChange={(next) => onToggle(m.segmentId, next === true)} aria-labelledby={`${rowId}-${m.segmentId}-time ${rowId}-${m.segmentId}-text`} className="mt-1 max-md:size-5" />
-                <span className="min-w-0 flex-1 space-y-0.5">
-                  <span id={`${rowId}-${m.segmentId}-time`} className="block text-xs text-muted-foreground">
-                    {t('line', { time })} · {m.occurrences === 1 ? t('occurrencesOne') : t('occurrences', { count: String(m.occurrences) })}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-y border-border py-1.5">
+        <span className="text-xs text-muted-foreground tabular-nums" data-testid={`${testId}-summary`}>
+          {t('selectionSummary', {
+            selectedLines: String(stats.selectedLines),
+            totalLines: String(stats.totalLines),
+            selectedMatches: String(stats.selectedOccurrences),
+            totalMatches: String(stats.totalOccurrences),
+          })}
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={PHONE_TARGET}
+            disabled={busy || stats.visibleLines === 0 || stats.visibleSelectedLines === stats.visibleLines}
+            onClick={() => handleBulkToggle(true)}
+            data-testid={`${testId}-select-all`}
+          >
+            {t('selectAll')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={PHONE_TARGET}
+            disabled={busy || stats.visibleSelectedLines === 0}
+            onClick={() => handleBulkToggle(false)}
+            data-testid={`${testId}-clear-all`}
+          >
+            {t('clearAll')}
+          </Button>
+        </div>
+      </div>
+
+      {showFilter && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <label htmlFor={filterInputId} className="sr-only">
+            {t('filterLabel')}
+          </label>
+          <Input
+            id={filterInputId}
+            type="search"
+            placeholder={t('filterPlaceholder')}
+            value={filterQuery}
+            maxLength={200}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onBlur={() => {
+              composingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              const isComposing = composingRef.current || isImeComposing(e);
+              if (e.key === 'Escape' && !isComposing && filterQuery !== '') {
+                e.preventDefault();
+                e.stopPropagation();
+                setFilterQuery('');
+              }
+            }}
+            className="h-8 w-full max-w-sm max-md:min-h-11"
+            data-testid={`${testId}-filter`}
+          />
+          {filterQuery !== '' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={PHONE_TARGET}
+              onClick={() => setFilterQuery('')}
+              data-testid={`${testId}-filter-clear`}
+            >
+              {t('filterClear')}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {showFilter && visibleMatches.length === 0 ? (
+        <div className="flex flex-wrap items-center gap-2 py-2 text-xs text-muted-foreground" data-testid={`${testId}-filter-empty`}>
+          <span>{t('filterEmpty')}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            onClick={() => setFilterQuery('')}
+            data-testid={`${testId}-filter-reset`}
+          >
+            {t('filterReset')}
+          </Button>
+        </div>
+      ) : (
+        <ul className="space-y-1">
+          {visibleMatches.map((m) => {
+            const line = byId.get(m.segmentId);
+            const lineText = line?.text ?? '';
+            const time = clock(line?.startSeconds ?? 0);
+            const previewParts = previewBySegmentId.get(m.segmentId) ?? splitWordFixPreview(lineText, from);
+            return (
+              <li key={m.segmentId} data-testid={lineTestId}>
+                <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-border p-2">
+                  <Checkbox
+                    checked={!unticked.has(m.segmentId)}
+                    disabled={busy}
+                    onCheckedChange={(next) => onToggle(m.segmentId, next === true)}
+                    aria-labelledby={`${rowId}-${m.segmentId}-time ${rowId}-${m.segmentId}-text`}
+                    className="mt-1 max-md:size-5"
+                  />
+                  <span className="min-w-0 flex-1 space-y-0.5">
+                    <span id={`${rowId}-${m.segmentId}-time`} className="block text-xs text-muted-foreground">
+                      {t('line', { time })} · {m.occurrences === 1 ? t('occurrencesOne') : t('occurrences', { count: String(m.occurrences) })}
+                    </span>
+                    <span id={`${rowId}-${m.segmentId}-text`} className="sr-only">
+                      {lineText}
+                    </span>
+                    <span aria-hidden="true" className="block whitespace-pre-wrap break-words" data-testid={`${lineTestId}-preview`}>
+                      {previewParts.map((part, partIdx) =>
+                        part.kind === 'match' ? (
+                          <span key={partIdx} className="inline-flex flex-wrap items-baseline gap-0.5 align-baseline" data-testid="word-fix-match-preview">
+                            <mark className="rounded bg-warning/20 px-0.5 text-foreground line-through decoration-destructive/70">{part.text}</mark>
+                            <span className="text-xs text-muted-foreground">{' -> '}</span>
+                            <strong className="rounded bg-primary/10 px-0.5 font-medium text-foreground">{to}</strong>
+                          </span>
+                        ) : (
+                          part.text
+                        ),
+                      )}
+                    </span>
                   </span>
-                  <span id={`${rowId}-${m.segmentId}-text`} className="block whitespace-pre-wrap break-words">{line?.text ?? ''}</span>
-                </span>
-              </label>
-            </li>
-          );
-        })}
-      </ul>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {capped && <p className="text-xs text-muted-foreground">{t('capped', { max: String(TRANSCRIPT_REPLACE_MAX) })}</p>}
       {error && <ErrorText>{error}</ErrorText>}
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" className="max-md:min-h-11" loading={busy} disabled={chosen === 0} onClick={onApply}>
-          {chosen === 1 ? t('applyOne') : t('apply', { count: String(chosen) })}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" className={PHONE_TARGET} loading={busy} disabled={busy || stats.selectedLines === 0} onClick={onApply}>
+          {stats.selectedLines === 1 ? t('applyOne') : t('apply', { count: String(stats.selectedLines) })}
         </Button>
-        <Button size="sm" variant="ghost" className="max-md:min-h-11" disabled={busy} onClick={onSkip}>
+        <Button size="sm" variant="ghost" className={PHONE_TARGET} disabled={busy} onClick={onSkip}>
           {skipLabel ?? t('skip')}
         </Button>
+        <span className="text-xs text-muted-foreground" data-testid={`${testId}-shortcut-hint`}>
+          {t('shortcutHint')}
+        </span>
       </div>
     </section>
   );
