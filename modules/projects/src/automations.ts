@@ -99,6 +99,7 @@ import { loadCycle } from './cycles.ts';
 import { allocateProjectTaskNumbers } from './github.ts';
 import { syncTaskLabels, validateProjectLabelIds } from './labels.ts';
 import { projectsManifest } from './manifest.ts';
+import { validateProjectMilestone } from './milestones.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
 import {
   READERS,
@@ -374,6 +375,7 @@ interface ProposalRow {
   rule_id: string | null;
   run_id: string | null;
   task_id: string | null;
+  milestone_id?: string | null;
   action_type: string;
   title: string | null;
   reason: string | null;
@@ -520,6 +522,7 @@ function toProposalView(row: ProposalRow): ProjectAutomationProposalView {
     ruleId: row.rule_id,
     runId: row.run_id,
     taskId: row.task_id,
+    ...(row.milestone_id !== undefined ? { milestoneId: row.milestone_id } : {}),
     actionType: row.action_type as ProjectAutomationProposalActionType,
     title: row.title,
     reason: row.reason,
@@ -2082,6 +2085,7 @@ export const projectAutomationProposalCreate = defineCommand({
       'rule_id',
       'run_id',
       'task_id',
+      'milestone_id',
       'action_type',
       'title',
       'reason',
@@ -2112,6 +2116,14 @@ export const projectAutomationProposalCreate = defineCommand({
       if (!visibleTask) throw taskNotFound();
     }
 
+    if (input.actionType === 'create_milestone_invoice_draft') {
+      assertCanManage(ctx, project, userId);
+    }
+
+    if (input.milestoneId) {
+      await validateProjectMilestone(ctx.trx, ctx.orgId, project.id, input.milestoneId, false);
+    }
+
     const title = input.title !== undefined && input.title !== null && input.title.length > 0 ? input.title : null;
     const reason = input.reason !== undefined && input.reason !== null && input.reason.length > 0 ? input.reason : null;
 
@@ -2123,6 +2135,7 @@ export const projectAutomationProposalCreate = defineCommand({
         rule_id: input.ruleId ?? null,
         run_id: input.runId ?? null,
         task_id: input.taskId ?? null,
+        milestone_id: input.milestoneId ?? null,
         action_type: input.actionType,
         title,
         reason,
@@ -2140,6 +2153,7 @@ export const projectAutomationProposalCreate = defineCommand({
         'rule_id',
         'run_id',
         'task_id',
+        'milestone_id',
         'action_type',
         'title',
         'reason',
@@ -2299,6 +2313,9 @@ function validateDraftProposalPayload(
       if (!parsed.success) throw invalidProposal('Thiếu nội dung tóm tắt trao đổi');
       validated = parsed.data;
       break;
+    }
+    case 'create_milestone_invoice_draft': {
+      throw invalidProposal('Đề xuất nháp hóa đơn cột mốc không hỗ trợ chỉnh sửa thủ công tại đây');
     }
   }
 
@@ -2645,6 +2662,9 @@ export const projectAutomationProposalApprove = defineCommand({
         });
         appliedCount = 1;
         break;
+      }
+      case 'create_milestone_invoice_draft': {
+        throw invalidProposal('Luồng duyệt tạo hóa đơn nháp từ cột mốc sẽ được kích hoạt ở bước tích hợp Kế toán');
       }
     }
 

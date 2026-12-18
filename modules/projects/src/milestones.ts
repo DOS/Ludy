@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Per-project deliverable milestones (#6339, parent #6290, ADR-0064).
+// Per-project deliverable milestones (#6339, parent #6290, ADR-0064; Wave 28A Slice 1 #9732, Refs #9731).
 // All writes run through Runtime.execute() under project-owner / org-owner / org-admin authorization
 // and compute progress counts strictly under caller RLS (le_scope + private_project_scope).
+// All milestone billing/acceptance/money fields are redacted to null for non-managers (Wave 25 parity).
 import { sql } from 'kysely';
 import {
   PROJECT_MILESTONES_ACTIVE_MAX,
@@ -10,20 +11,39 @@ import {
   keyBetween,
   spreadKeys,
   tableWrite,
+  vietnamToday,
   zProjectMilestoneCreateInput,
   zProjectMilestoneDeleteInput,
+  zProjectMilestoneUpdateBillingInput,
   zProjectMilestoneUpdateInput,
   zProjectMilestonesListInput,
+  type ProjectBudgetCurrency,
   type ProjectMilestone,
+  type ProjectMilestoneBillingStatus,
   type ProjectMilestoneDeleteResult,
   type ProjectMilestoneMutateResult,
   type ProjectMilestoneStatus,
   type ProjectMilestonesListResult,
 } from '@ludy/kernel-contract';
+import { computeProjectMilestoneBillingSummary, money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { loadProjectAlignedGoalsSummary } from './goals.ts';
 import { projectsManifest } from './manifest.ts';
-import { READERS, WRITERS, assertCanManage, assertNotArchived, descriptionOf, loadProject, userOf, type Trx } from './shared.ts';
+import {
+  READERS,
+  WRITERS,
+  assertCanManage,
+  assertNotArchived,
+  canManageProject,
+  descriptionOf,
+  formatMilestoneMoneyOutput,
+  loadProject,
+  loadProjectMilestoneBillingSummary,
+  normalizeMilestoneBillableAmountInput,
+  normalizeMilestoneNonNegativeAmountInput,
+  userOf,
+  type Trx,
+} from './shared.ts';
 
 const TABLES = projectsManifest.tables;
 const PROJECT_MILESTONE = TABLES.ludy_projects.project_milestone;
@@ -31,6 +51,33 @@ const PROJECT_MILESTONE = TABLES.ludy_projects.project_milestone;
 const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
 
 const milestoneNotFound = () => new DomainError('MILESTONE_NOT_FOUND', 404, 'Không tìm thấy cột mốc này trong dự án');
+
+const MILESTONE_SELECT_COLUMNS = [
+  'id',
+  'project_id',
+  'name',
+  'description',
+  'target_on',
+  'status',
+  'sort_key',
+  'created_at',
+  'updated_at',
+  'billable_amount',
+  'billing_currency',
+  'billing_status',
+  'billing_due_on',
+  'acceptance_envelope_id',
+  'acceptance_certificate_code',
+  'accepted_at',
+  'billing_proposal_id',
+  'finance_draft_id',
+  'payment_intent_id',
+  'invoice_ref',
+  'billed_amount',
+  'billed_at',
+  'collected_amount',
+  'collected_at',
+] as const;
 
 interface MilestoneRow {
   id: string;
@@ -42,6 +89,21 @@ interface MilestoneRow {
   sort_key: string;
   created_at: Date | string;
   updated_at: Date | string;
+  billable_amount: string | null;
+  billing_currency: ProjectBudgetCurrency;
+  billing_status: ProjectMilestoneBillingStatus;
+  billing_due_on: string | null;
+  acceptance_envelope_id: string | null;
+  acceptance_certificate_code: string | null;
+  accepted_at: Date | string | null;
+  billing_proposal_id: string | null;
+  finance_draft_id: string | null;
+  payment_intent_id: string | null;
+  invoice_ref: string | null;
+  billed_amount: string | null;
+  billed_at: Date | string | null;
+  collected_amount: string | null;
+  collected_at: Date | string | null;
 }
 
 interface MilestoneCountRow {
@@ -50,8 +112,12 @@ interface MilestoneCountRow {
   done_task_count: number;
 }
 
-function toMilestoneView(row: MilestoneRow, counts?: MilestoneCountRow): ProjectMilestone {
-  return {
+function isoOrNull(value: Date | string | null): string | null {
+  return value === null ? null : new Date(value).toISOString();
+}
+
+function toMilestoneView(row: MilestoneRow, counts?: MilestoneCountRow, includeBilling = false): ProjectMilestone {
+  const base: ProjectMilestone = {
     id: row.id,
     projectId: row.project_id,
     name: row.name,
@@ -64,6 +130,70 @@ function toMilestoneView(row: MilestoneRow, counts?: MilestoneCountRow): Project
     taskCount: counts?.task_count ?? 0,
     doneTaskCount: counts?.done_task_count ?? 0,
   };
+
+  if (!includeBilling) {
+    return {
+      ...base,
+      billableAmount: null,
+      billingCurrency: null,
+      billingStatus: null,
+      billingDueOn: null,
+      acceptanceEnvelopeId: null,
+      acceptanceCertificateCode: null,
+      acceptedAt: null,
+      billingProposalId: null,
+      financeDraftId: null,
+      paymentIntentId: null,
+      invoiceRef: null,
+      billedAmount: null,
+      billedAt: null,
+      collectedAmount: null,
+      collectedAt: null,
+    };
+  }
+
+  return {
+    ...base,
+    billableAmount: formatMilestoneMoneyOutput(row.billable_amount),
+    billingCurrency: row.billing_currency,
+    billingStatus: row.billing_status,
+    billingDueOn: row.billing_due_on,
+    acceptanceEnvelopeId: row.acceptance_envelope_id,
+    acceptanceCertificateCode: row.acceptance_certificate_code,
+    acceptedAt: isoOrNull(row.accepted_at),
+    billingProposalId: row.billing_proposal_id,
+    financeDraftId: row.finance_draft_id,
+    paymentIntentId: row.payment_intent_id,
+    invoiceRef: row.invoice_ref,
+    billedAmount: formatMilestoneMoneyOutput(row.billed_amount),
+    billedAt: isoOrNull(row.billed_at),
+    collectedAmount: formatMilestoneMoneyOutput(row.collected_amount),
+    collectedAt: isoOrNull(row.collected_at),
+  };
+}
+
+function hasLinkedOrCollectedBilling(row: Pick<
+  MilestoneRow,
+  'finance_draft_id' | 'acceptance_envelope_id' | 'collected_amount'
+>): boolean {
+  if (row.finance_draft_id !== null || row.acceptance_envelope_id !== null) return true;
+  if (row.collected_amount !== null && money(row.collected_amount).greaterThan(0)) return true;
+  return false;
+}
+
+function isBillingProgressLocked(row: Pick<
+  MilestoneRow,
+  'finance_draft_id' | 'acceptance_envelope_id' | 'collected_amount' | 'billed_amount' | 'billing_status'
+>): boolean {
+  if (hasLinkedOrCollectedBilling(row)) return true;
+  if (row.billed_amount !== null && money(row.billed_amount).greaterThan(0)) return true;
+  return (
+    row.billing_status === 'acceptance_sent' ||
+    row.billing_status === 'invoice_proposed' ||
+    row.billing_status === 'invoiced' ||
+    row.billing_status === 'partially_collected' ||
+    row.billing_status === 'collected'
+  );
 }
 
 /** Loads visible task counts per milestone via caller-scoped ludy_kernel.task RLS. */
@@ -96,10 +226,11 @@ export async function loadProjectMilestones(
   orgId: string,
   projectId: string,
   includeArchived = false,
+  includeBilling = false,
 ): Promise<ProjectMilestone[]> {
   let q = trx
     .selectFrom('ludy_projects.project_milestone')
-    .select(['id', 'project_id', 'name', 'description', 'target_on', 'status', 'sort_key', 'created_at', 'updated_at'])
+    .select(MILESTONE_SELECT_COLUMNS)
     .where('org_id', '=', orgId)
     .where('project_id', '=', projectId);
   if (!includeArchived) {
@@ -113,7 +244,7 @@ export async function loadProjectMilestones(
     projectId,
     rows.map((r) => r.id),
   );
-  return rows.map((row) => toMilestoneView(row, countsById.get(row.id)));
+  return rows.map((row) => toMilestoneView(row, countsById.get(row.id), includeBilling));
 }
 
 /** Validates a milestone belongs to the target project and returns its display name. */
@@ -170,16 +301,35 @@ export const projectMilestoneList = defineQuery({
   input: zProjectMilestonesListInput,
   access: READERS,
   handler: async (ctx, input): Promise<ProjectMilestonesListResult> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
     const [rawMilestones, goalSummary] = await Promise.all([
-      loadProjectMilestones(ctx.trx, ctx.orgId, project.id, input.includeArchived ?? false),
+      loadProjectMilestones(ctx.trx, ctx.orgId, project.id, input.includeArchived ?? false, isManager),
       loadProjectAlignedGoalsSummary(ctx, project.id),
     ]);
     const milestones = goalSummary.goalsEnabled
       ? rawMilestones.map((m) => ({ ...m, goals: goalSummary.milestoneGoals.get(m.id) ?? [] }))
       : rawMilestones;
-    return { projectId: project.id, milestones };
+    const milestoneBillingSummary = isManager
+      ? computeProjectMilestoneBillingSummary(
+          rawMilestones.map((m) => ({
+            status: m.status,
+            billableAmount: m.billableAmount,
+            billingCurrency: m.billingCurrency,
+            billingStatus: m.billingStatus,
+            billingDueOn: m.billingDueOn,
+            billedAmount: m.billedAmount,
+            collectedAmount: m.collectedAmount,
+          })),
+          { todayIso: vietnamToday(new Date()) },
+        )
+      : undefined;
+    return {
+      projectId: project.id,
+      milestones,
+      ...(milestoneBillingSummary !== undefined ? { milestoneBillingSummary } : {}),
+    };
   },
 });
 
@@ -198,6 +348,10 @@ export const projectMilestoneCreate = defineCommand({
       'target_on',
       'status',
       'sort_key',
+      'billable_amount',
+      'billing_currency',
+      'billing_status',
+      'billing_due_on',
       'created_by',
       'created_at',
       'updated_at',
@@ -229,6 +383,10 @@ export const projectMilestoneCreate = defineCommand({
       throw new DomainError('PROJECT_MILESTONE_DUPLICATE', 409, 'Tên cột mốc đã tồn tại trong dự án');
     }
 
+    const billableAmount = normalizeMilestoneBillableAmountInput(input.billableAmount) ?? null;
+    const billingCurrency: ProjectBudgetCurrency = input.billingCurrency ?? project.budget_currency;
+    const billingDueOn = input.billingDueOn ?? null;
+
     const sortKey = await nextMilestoneSortKey(ctx, project.id, existing);
     const created = await ctx.trx
       .insertInto('ludy_projects.project_milestone')
@@ -240,14 +398,19 @@ export const projectMilestoneCreate = defineCommand({
         target_on: input.targetOn ?? null,
         status: 'open',
         sort_key: sortKey,
+        billable_amount: billableAmount,
+        billing_currency: billingCurrency,
+        billing_status: 'none',
+        billing_due_on: billingDueOn,
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
       })
-      .returning(['id', 'project_id', 'name', 'description', 'target_on', 'status', 'sort_key', 'created_at', 'updated_at'])
+      .returning(MILESTONE_SELECT_COLUMNS)
       .executeTakeFirstOrThrow();
 
-    const milestone = toMilestoneView(created);
+    const milestone = toMilestoneView(created, undefined, true);
+    const milestoneBillingSummary = await loadProjectMilestoneBillingSummary(ctx.trx, ctx.orgId, project.id);
     ctx.audit({
       projectId: project.id,
       milestoneId: milestone.id,
@@ -255,10 +418,13 @@ export const projectMilestoneCreate = defineCommand({
       description: auditValue(PROJECT_MILESTONE, 'description', milestone.description),
       targetOn: milestone.targetOn,
       status: milestone.status,
+      billableAmount: milestone.billableAmount,
+      billingCurrency: milestone.billingCurrency,
+      billingDueOn: milestone.billingDueOn,
     });
     await ctx.emit('projects.milestone.created', { projectId: project.id, milestoneId: milestone.id });
     await ctx.activity('projects.project', project.id, 'projects.milestone.created', 'Tạo cột mốc mới');
-    return { milestone };
+    return { milestone, milestoneBillingSummary };
   },
 });
 
@@ -269,7 +435,23 @@ export const projectMilestoneUpdate = defineCommand({
   sideEffect: 'internal',
   access: WRITERS,
   writes: [
-    tableWrite(TABLES, 'ludy_projects', 'project_milestone', ['name', 'description', 'target_on', 'status', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_milestone', [
+      'name',
+      'description',
+      'target_on',
+      'status',
+      'billable_amount',
+      'billing_currency',
+      'billing_status',
+      'billing_due_on',
+      'accepted_at',
+      'invoice_ref',
+      'billed_amount',
+      'billed_at',
+      'collected_amount',
+      'collected_at',
+      'updated_at',
+    ]),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectMilestoneMutateResult> => {
@@ -280,7 +462,7 @@ export const projectMilestoneUpdate = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_projects.project_milestone')
-      .select(['id', 'project_id', 'name', 'description', 'target_on', 'status', 'sort_key', 'created_at', 'updated_at'])
+      .select(MILESTONE_SELECT_COLUMNS)
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .forUpdate()
@@ -293,6 +475,52 @@ export const projectMilestoneUpdate = defineCommand({
     const nextDescription = input.description !== undefined ? descriptionOf(input.description) : current.description;
     const nextTargetOn = input.targetOn !== undefined ? input.targetOn : current.target_on;
     const nextStatus = input.status !== undefined ? input.status : current.status;
+    const normalizedBillable =
+      input.billableAmount !== undefined ? (normalizeMilestoneBillableAmountInput(input.billableAmount) ?? null) : current.billable_amount;
+    const nextBillingCurrency: ProjectBudgetCurrency = input.billingCurrency ?? current.billing_currency;
+    let nextBillingDueOn = input.billingDueOn !== undefined ? input.billingDueOn : current.billing_due_on;
+    let nextBillingStatus: ProjectMilestoneBillingStatus = current.billing_status;
+    let nextAcceptedAt: Date | null = current.accepted_at ? new Date(current.accepted_at) : null;
+    let nextInvoiceRef: string | null = current.invoice_ref;
+    let nextBilledAmount: string | null = current.billed_amount;
+    let nextBilledAt: Date | null = current.billed_at ? new Date(current.billed_at) : null;
+    let nextCollectedAmount: string | null = current.collected_amount;
+    let nextCollectedAt: Date | null = current.collected_at ? new Date(current.collected_at) : null;
+
+    if (input.billableAmount === null && current.billable_amount !== null) {
+      if (isBillingProgressLocked(current)) {
+        throw new DomainError(
+          'MILESTONE_BILLING_LOCKED',
+          409,
+          'Không thể bỏ giá trị thanh toán khi cột mốc đã nghiệm thu, xuất hóa đơn hoặc đã ghi nhận thu tiền',
+        );
+      }
+      nextBillingStatus = 'none';
+      if (input.billingDueOn === undefined) nextBillingDueOn = null;
+      nextAcceptedAt = null;
+      nextInvoiceRef = null;
+      nextBilledAmount = null;
+      nextBilledAt = null;
+      nextCollectedAmount = null;
+      nextCollectedAt = null;
+    }
+
+    if (nextBillingCurrency !== current.billing_currency && isBillingProgressLocked(current)) {
+      throw new DomainError(
+        'MILESTONE_BILLING_LOCKED',
+        409,
+        'Không thể đổi đơn vị tiền tệ khi cột mốc đã nghiệm thu, xuất hóa đơn hoặc đã ghi nhận thu tiền',
+      );
+    }
+
+    if (
+      normalizedBillable !== null &&
+      current.status !== 'completed' &&
+      nextStatus === 'completed' &&
+      nextBillingStatus === 'none'
+    ) {
+      nextBillingStatus = 'ready_for_acceptance';
+    }
 
     if (nextStatus !== 'archived') {
       const otherActive = existing.filter((m) => m.id !== current.id && m.status !== 'archived');
@@ -312,16 +540,29 @@ export const projectMilestoneUpdate = defineCommand({
         description: nextDescription,
         target_on: nextTargetOn,
         status: nextStatus,
+        billable_amount: normalizedBillable,
+        billing_currency: nextBillingCurrency,
+        billing_status: nextBillingStatus,
+        billing_due_on: nextBillingDueOn,
+        accepted_at: nextAcceptedAt,
+        invoice_ref: nextInvoiceRef,
+        billed_amount: nextBilledAmount,
+        billed_at: nextBilledAt,
+        collected_amount: nextCollectedAmount,
+        collected_at: nextCollectedAt,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', current.id)
-      .returning(['id', 'project_id', 'name', 'description', 'target_on', 'status', 'sort_key', 'created_at', 'updated_at'])
+      .returning(MILESTONE_SELECT_COLUMNS)
       .executeTakeFirstOrThrow();
 
-    const countsById = await loadMilestoneTaskCounts(ctx.trx, ctx.orgId, project.id, [updated.id]);
-    const milestone = toMilestoneView(updated, countsById.get(updated.id));
+    const [countsById, milestoneBillingSummary] = await Promise.all([
+      loadMilestoneTaskCounts(ctx.trx, ctx.orgId, project.id, [updated.id]),
+      loadProjectMilestoneBillingSummary(ctx.trx, ctx.orgId, project.id),
+    ]);
+    const milestone = toMilestoneView(updated, countsById.get(updated.id), true);
     ctx.audit({
       projectId: project.id,
       milestoneId: milestone.id,
@@ -331,6 +572,10 @@ export const projectMilestoneUpdate = defineCommand({
         : {}),
       ...(input.targetOn !== undefined ? { targetOn: milestone.targetOn } : {}),
       ...(input.status !== undefined ? { status: milestone.status } : {}),
+      ...(input.billableAmount !== undefined ? { billableAmount: milestone.billableAmount } : {}),
+      ...(input.billingCurrency !== undefined ? { billingCurrency: milestone.billingCurrency } : {}),
+      ...(input.billingDueOn !== undefined ? { billingDueOn: milestone.billingDueOn } : {}),
+      ...(nextBillingStatus !== current.billing_status ? { billingStatus: nextBillingStatus } : {}),
     });
     await ctx.emit('projects.milestone.updated', {
       projectId: project.id,
@@ -338,7 +583,265 @@ export const projectMilestoneUpdate = defineCommand({
       status: milestone.status,
       previousStatus: current.status,
     });
-    return { milestone };
+    return { milestone, milestoneBillingSummary };
+  },
+});
+
+export const projectMilestoneUpdateBilling = defineCommand({
+  name: 'projects.milestone.update_billing',
+  input: zProjectMilestoneUpdateBillingInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_milestone', [
+      'billing_status',
+      'accepted_at',
+      'invoice_ref',
+      'billed_amount',
+      'billed_at',
+      'collected_amount',
+      'collected_at',
+      'billing_due_on',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectMilestoneMutateResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertCanManage(ctx, project, userId);
+    assertNotArchived(project);
+
+    const current = await ctx.trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select(MILESTONE_SELECT_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.milestoneId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!current) throw milestoneNotFound();
+    if (current.status === 'archived') {
+      throw new DomainError('MILESTONE_ARCHIVED', 409, 'Không thể cập nhật thanh toán cho cột mốc đã lưu trữ');
+    }
+    if (current.billable_amount === null) {
+      throw new DomainError(
+        'MILESTONE_NOT_BILLABLE',
+        422,
+        'Cột mốc chưa có giá trị thanh toán; hãy thiết lập số tiền thanh toán trước',
+      );
+    }
+
+    const nextBillingDueOn = input.billingDueOn !== undefined ? input.billingDueOn : current.billing_due_on;
+    const nextInvoiceRef =
+      input.invoiceRef !== undefined
+        ? (input.invoiceRef === null || input.invoiceRef.trim() === '' ? null : input.invoiceRef.trim())
+        : current.invoice_ref;
+
+    const inputBilled = normalizeMilestoneNonNegativeAmountInput(input.billedAmount);
+    const inputCollected = normalizeMilestoneNonNegativeAmountInput(input.collectedAmount);
+    const defaultBillableStr = formatMilestoneMoneyOutput(current.billable_amount)!;
+
+    let nextAcceptedAt: Date | null = current.accepted_at ? new Date(current.accepted_at) : null;
+    let nextBilledAmount: string | null = current.billed_amount;
+    let nextBilledAt: Date | null = current.billed_at ? new Date(current.billed_at) : null;
+    let nextCollectedAmount: string | null = current.collected_amount;
+    let nextCollectedAt: Date | null = current.collected_at ? new Date(current.collected_at) : null;
+
+    switch (input.billingStatus) {
+      case 'none': {
+        if (current.finance_draft_id !== null || current.acceptance_envelope_id !== null) {
+          throw new DomainError(
+            'MILESTONE_BILLING_LOCKED',
+            409,
+            'Không thể đặt lại trạng thái thanh toán khi cột mốc đã gắn biên bản nghiệm thu hoặc bản nháp hóa đơn',
+          );
+        }
+        nextAcceptedAt = null;
+        nextBilledAmount = null;
+        nextBilledAt = null;
+        nextCollectedAmount = null;
+        nextCollectedAt = null;
+        break;
+      }
+      case 'ready_for_acceptance': {
+        if (current.finance_draft_id !== null || (current.acceptance_envelope_id !== null && current.accepted_at !== null)) {
+          throw new DomainError(
+            'MILESTONE_BILLING_LOCKED',
+            409,
+            'Không thể quay lại bước chờ nghiệm thu khi cột mốc đã gắn chứng từ eSign hoặc hóa đơn',
+          );
+        }
+        nextAcceptedAt = null;
+        nextBilledAmount = inputBilled !== undefined ? inputBilled : null;
+        nextBilledAt = null;
+        nextCollectedAmount = inputCollected !== undefined ? inputCollected : null;
+        nextCollectedAt = null;
+        break;
+      }
+      case 'accepted': {
+        if (current.finance_draft_id !== null) {
+          throw new DomainError(
+            'MILESTONE_BILLING_LOCKED',
+            409,
+            'Không thể lùi về trạng thái đã nghiệm thu khi cột mốc đã gắn bản nháp hóa đơn',
+          );
+        }
+        nextAcceptedAt = current.accepted_at ? new Date(current.accepted_at) : ctx.now;
+        nextBilledAmount = inputBilled !== undefined ? inputBilled : null;
+        nextBilledAt = null;
+        nextCollectedAmount = inputCollected !== undefined ? inputCollected : null;
+        nextCollectedAt = null;
+        break;
+      }
+      case 'invoiced': {
+        nextAcceptedAt = current.accepted_at ? new Date(current.accepted_at) : ctx.now;
+        const resolvedBilled =
+          inputBilled !== undefined
+            ? inputBilled
+            : (formatMilestoneMoneyOutput(current.billed_amount) ?? defaultBillableStr);
+        if (resolvedBilled === null || money(resolvedBilled).lessThanOrEqualTo(0)) {
+          throw new DomainError(
+            'MILESTONE_BILLING_INVALID_AMOUNT',
+            422,
+            'Số tiền đã lập hóa đơn phải lớn hơn 0',
+          );
+        }
+        const resolvedCollected =
+          inputCollected !== undefined
+            ? inputCollected
+            : (formatMilestoneMoneyOutput(current.collected_amount) ?? '0.0000');
+        if (resolvedCollected !== null && money(resolvedCollected).greaterThan(money(resolvedBilled))) {
+          throw new DomainError(
+            'MILESTONE_BILLING_INVALID_AMOUNT',
+            422,
+            'Số tiền đã thu không được vượt quá số tiền đã lập hóa đơn',
+          );
+        }
+        nextBilledAmount = resolvedBilled;
+        nextBilledAt = current.billed_at ? new Date(current.billed_at) : ctx.now;
+        nextCollectedAmount = resolvedCollected;
+        nextCollectedAt =
+          resolvedCollected !== null && money(resolvedCollected).greaterThan(0)
+            ? (current.collected_at ? new Date(current.collected_at) : ctx.now)
+            : null;
+        break;
+      }
+      case 'partially_collected': {
+        nextAcceptedAt = current.accepted_at ? new Date(current.accepted_at) : ctx.now;
+        const resolvedBilled =
+          inputBilled !== undefined
+            ? inputBilled
+            : (formatMilestoneMoneyOutput(current.billed_amount) ?? defaultBillableStr);
+        if (resolvedBilled === null || money(resolvedBilled).lessThanOrEqualTo(0)) {
+          throw new DomainError(
+            'MILESTONE_BILLING_INVALID_AMOUNT',
+            422,
+            'Số tiền đã lập hóa đơn phải lớn hơn 0',
+          );
+        }
+        const resolvedCollected =
+          inputCollected !== undefined ? inputCollected : formatMilestoneMoneyOutput(current.collected_amount);
+        if (resolvedCollected === null || money(resolvedCollected).lessThanOrEqualTo(0)) {
+          throw new DomainError(
+            'MILESTONE_BILLING_INVALID_AMOUNT',
+            422,
+            'Số tiền thu một phần phải lớn hơn 0',
+          );
+        }
+        if (money(resolvedCollected).greaterThanOrEqualTo(money(resolvedBilled))) {
+          throw new DomainError(
+            'MILESTONE_BILLING_INVALID_AMOUNT',
+            422,
+            'Số tiền thu một phần phải nhỏ hơn số tiền đã lập hóa đơn; hãy chọn Đã thu đủ nếu đã thu hết',
+          );
+        }
+        nextBilledAmount = resolvedBilled;
+        nextBilledAt = current.billed_at ? new Date(current.billed_at) : ctx.now;
+        nextCollectedAmount = resolvedCollected;
+        nextCollectedAt = ctx.now;
+        break;
+      }
+      case 'collected': {
+        nextAcceptedAt = current.accepted_at ? new Date(current.accepted_at) : ctx.now;
+        const resolvedBilled =
+          inputBilled !== undefined
+            ? inputBilled
+            : (formatMilestoneMoneyOutput(current.billed_amount) ?? defaultBillableStr);
+        if (resolvedBilled === null || money(resolvedBilled).lessThanOrEqualTo(0)) {
+          throw new DomainError(
+            'MILESTONE_BILLING_INVALID_AMOUNT',
+            422,
+            'Số tiền đã lập hóa đơn phải lớn hơn 0',
+          );
+        }
+        const resolvedCollected = inputCollected !== undefined ? inputCollected : resolvedBilled;
+        if (resolvedCollected === null || money(resolvedCollected).lessThanOrEqualTo(0)) {
+          throw new DomainError(
+            'MILESTONE_BILLING_INVALID_AMOUNT',
+            422,
+            'Số tiền đã thu phải lớn hơn 0',
+          );
+        }
+        if (money(resolvedCollected).greaterThan(money(resolvedBilled))) {
+          throw new DomainError(
+            'MILESTONE_BILLING_INVALID_AMOUNT',
+            422,
+            'Số tiền đã thu không được vượt quá số tiền đã lập hóa đơn',
+          );
+        }
+        nextBilledAmount = resolvedBilled;
+        nextBilledAt = current.billed_at ? new Date(current.billed_at) : ctx.now;
+        nextCollectedAmount = resolvedCollected;
+        nextCollectedAt = ctx.now;
+        break;
+      }
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_milestone')
+      .set({
+        billing_status: input.billingStatus,
+        accepted_at: nextAcceptedAt,
+        invoice_ref: nextInvoiceRef,
+        billed_amount: nextBilledAmount,
+        billed_at: nextBilledAt,
+        collected_amount: nextCollectedAmount,
+        collected_at: nextCollectedAt,
+        billing_due_on: nextBillingDueOn,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', current.id)
+      .returning(MILESTONE_SELECT_COLUMNS)
+      .executeTakeFirstOrThrow();
+
+    const [countsById, milestoneBillingSummary] = await Promise.all([
+      loadMilestoneTaskCounts(ctx.trx, ctx.orgId, project.id, [updated.id]),
+      loadProjectMilestoneBillingSummary(ctx.trx, ctx.orgId, project.id),
+    ]);
+    const milestone = toMilestoneView(updated, countsById.get(updated.id), true);
+
+    ctx.audit({
+      projectId: project.id,
+      milestoneId: milestone.id,
+      previousBillingStatus: current.billing_status,
+      billingStatus: milestone.billingStatus,
+      billedAmount: milestone.billedAmount,
+      collectedAmount: milestone.collectedAmount,
+      billingDueOn: milestone.billingDueOn,
+      invoiceRef: auditValue(PROJECT_MILESTONE, 'invoice_ref', milestone.invoiceRef),
+    });
+    await ctx.emit('projects.milestone.billing_updated', {
+      projectId: project.id,
+      milestoneId: milestone.id,
+      billingStatus: updated.billing_status,
+      previousBillingStatus: current.billing_status,
+    });
+    await ctx.activity('projects.project', project.id, 'projects.milestone.billing_updated', 'Cập nhật trạng thái thanh toán cột mốc');
+    return { milestone, milestoneBillingSummary };
   },
 });
 
@@ -358,6 +861,23 @@ export const projectMilestoneDelete = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertCanManage(ctx, project, userId);
     assertNotArchived(project);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select(['id', 'finance_draft_id', 'acceptance_envelope_id', 'collected_amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.milestoneId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (existing && hasLinkedOrCollectedBilling(existing)) {
+      throw new DomainError(
+        'MILESTONE_BILLING_DELETE_BLOCKED',
+        409,
+        'Không thể xóa cột mốc đã gắn biên bản nghiệm thu, bản nháp hóa đơn hoặc đã ghi nhận thu tiền',
+      );
+    }
 
     await ctx.trx
       .updateTable('ludy_projects.project_task')
@@ -388,6 +908,7 @@ export const projectMilestoneDelete = defineCommand({
 export const projectMilestoneCommands = [
   projectMilestoneCreate,
   projectMilestoneUpdate,
+  projectMilestoneUpdateBilling,
   projectMilestoneDelete,
 ];
 

@@ -5035,6 +5035,8 @@ export function ProjectDetailView({
         open={milestonesOpen}
         onOpenChange={setMilestonesOpen}
         projectId={project.id}
+        slug={slug}
+        projectCurrency={project.budgetCurrency}
         activeMilestones={board.milestones ?? []}
         canManage={project.canManage && project.status !== 'archived'}
         goalsEnabled={board.goalsEnabled === true}

@@ -54,6 +54,7 @@ import {
   loadProject,
   loadProjectBudgetSummary,
   loadProjectMarginSummary,
+  loadProjectMilestoneBillingSummary,
   memberProfilesMap,
   normalizeCostRateInput,
   syncProjectCostAlertStateOnly,
@@ -1298,7 +1299,7 @@ export const projectTimeSummary = defineQuery({
     });
 
     const isManager = canManageProject(ctx.role, callerUserId, project.owner_user_id);
-    const [{ rows: countRows }, { rows: groupRows }, { rows: entryRows }, activeRow, budgetSummary, marginSummary] = await Promise.all([
+    const [{ rows: countRows }, { rows: groupRows }, { rows: entryRows }, activeRow, budgetSummary, marginSummary, milestoneBillingSummary] = await Promise.all([
       sql<{ total_entries: number }>`
         SELECT pg_catalog.count(*)::int AS total_entries
           FROM ludy_projects.time_entry te
@@ -1373,6 +1374,7 @@ export const projectTimeSummary = defineQuery({
       fetchActiveTimerRow(ctx.trx, ctx.orgId, callerUserId, false),
       loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
       isManager ? loadProjectMarginSummary(ctx.trx, ctx.orgId, project) : Promise.resolve(undefined),
+      isManager ? loadProjectMilestoneBillingSummary(ctx.trx, ctx.orgId, project.id) : Promise.resolve(undefined),
     ]);
 
     let activeTimer: ProjectTimeActiveTimer | null = null;
@@ -1505,6 +1507,7 @@ export const projectTimeSummary = defineQuery({
       projectCurrency: project.budget_currency,
       budgetSummary,
       ...(marginSummary !== undefined ? { marginSummary } : {}),
+      ...(milestoneBillingSummary !== undefined ? { milestoneBillingSummary } : {}),
     };
   },
 });
