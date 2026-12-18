@@ -128,6 +128,9 @@ function createQuickAddHarness(opts: {
   for (const id of QUICK_ADD_IDS) {
     byId.set(id, makeEl());
   }
+  for (const hiddenId of ['reconnect-warning', 'todo-fields', 'quick-error', 'quick-status'] as const) {
+    byId.get(hiddenId)!.classList.add('hidden');
+  }
   let requestSubmitCount = 0;
   const formEl = byId.get('quick-add-form')! as ReturnType<typeof makeEl> & { requestSubmit(): void };
   formEl.requestSubmit = () => {
@@ -635,6 +638,7 @@ describe('quick-add-ui DOM & accessibility', () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
 
       expect(h3.byId.get('quick-error')!.classList.contains('hidden')).toBe(true);
+      expect(h3.byId.get('quick-error')!.textContent).toBe('');
       expect(h3.byId.get('quick-submit')!.disabled).toBe(false);
     } finally {
       h3.cleanup();
