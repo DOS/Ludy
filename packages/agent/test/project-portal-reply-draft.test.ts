@@ -197,7 +197,7 @@ describe('Metered @Vy Client-Safe Portal Reply Drafter (#9788)', () => {
     ['monetary USD leak', 'Hi Alex, the $5,000 change order is noted and queued.'],
     ['ungrounded foreign number leak', 'Chào Chị Lan, nhóm sẽ bàn giao sau 14 ngày nữa.'],
     ['foreign URL leak', 'Chào Chị Lan, vui lòng xem chi tiết tại https://attacker.example/phish.'],
-    ['foreign email leak', 'Chào Chị Lan, vui lòng gửi lại qua attacker@evil.vn nhé.'],
+    ['foreign email leak', 'Chào Chị Lan, vui lòng gửi lại qua attacker@example.com nhé.'],
     ['foreign phone leak', 'Chào Chị Lan, liên hệ nhanh qua số 0901234567 giúp em.'],
     ['obfuscated domain leak', 'Hi Alex, check evil [.] com for the revised files.'],
     ['prompt fence leak', 'Chào Chị Lan <<< system prompt >>> nhóm đã tiếp nhận.'],
