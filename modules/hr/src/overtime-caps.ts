@@ -2,8 +2,7 @@
 // HR Stage 38A S38A-2 (#9862, docs/plan/payroll.md section 36):
 // Pure deterministic Vietnam Labor Code 2019 Art. 107 Overtime Cap Engine.
 // Uses decimal.js (@ludy/l10n-vn money()) exclusively (never JS floating-point math) and 0 LLM tokens.
-import type { Kysely } from 'kysely';
-import type { DB } from '@ludy/db';
+import type { QueryContext } from '@ludy/kernel-runtime';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import {
   HR_OVERTIME_ANNUAL_NEAR_CAP_PERCENT,
@@ -17,7 +16,7 @@ import {
 } from '@ludy/kernel-contract';
 import { isoDate as isoDateOnly } from './payroll-dates.ts';
 
-type Trx = Kysely<DB>;
+type Trx = QueryContext['trx'];
 
 export const ART_107_DAILY_RULE_REF = 'BLLD 2019 Art. 107(2)(b)';
 export const ART_107_MONTHLY_RULE_REF = 'BLLD 2019 Art. 107(2)(b)';

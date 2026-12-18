@@ -124,7 +124,7 @@ export async function loadBranchStaffingGaps(
   if (departmentId) {
     targetQ = targetQ.where('department_id', '=', departmentId);
   }
-  if (!isAdmin && !workLocationId && !departmentId) {
+  if (!isAdmin) {
     if (locList.length > 0 && deptList.length > 0) {
       targetQ = targetQ.where((eb) =>
         eb.or([eb('work_location_id', 'in', locList), eb('department_id', 'in', deptList)]),
@@ -143,8 +143,8 @@ export async function loadBranchStaffingGaps(
     return { gaps: [], criticalCount: 0, warnCount: 0, totalGaps: 0 };
   }
 
-  const extStart = addDaysLocalDate(dateFrom, -1);
-  const extEnd = addDaysLocalDate(dateTo, 1);
+  const extStart = addDaysLocalDate(mondayOfLocalWeek(dateFrom), -1);
+  const extEnd = addDaysLocalDate(mondayOfLocalWeek(dateTo), 7);
 
   const [tplRows, assignRows] = await Promise.all([
     trx

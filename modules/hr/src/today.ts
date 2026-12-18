@@ -2452,7 +2452,10 @@ async function appendOvertimeCapRiskWatch(
       const shiftRows = await ctx.trx
         .selectFrom('ludy_hr.shift_assignment as a')
         .innerJoin('ludy_hr.shift_template as t', (join) =>
-          join.onRef('t.org_id', '=', 'a.org_id').onRef('t.id', '=', 'a.shift_template_id'),
+          join
+            .onRef('t.org_id', '=', 'a.org_id')
+            .onRef('t.legal_entity_id', '=', 'a.legal_entity_id')
+            .onRef('t.id', '=', 'a.shift_template_id'),
         )
         .select([
           'a.employee_id',
@@ -2466,7 +2469,7 @@ async function appendOvertimeCapRiskWatch(
         .where('a.employee_id', 'in', monthActiveEmpIds)
         .where('a.work_date', 'in', workDates)
         .where(leFilterSql('a.legal_entity_id', legalEntityId))
-        .limit(2000)
+        .limit(20000)
         .execute();
 
       const shiftHoursByEmpDate = new Map<string, ReturnType<typeof money>>();

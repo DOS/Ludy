@@ -48,6 +48,7 @@ import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { lockOvertimeRun, syncEmployeeDraftPayrollOvertime } from './payroll-run.ts';
 import {
+  evaluateEmployeeArt107Caps,
   evaluateLaborCodeArt107Caps,
   loadShiftNormalHoursForEmployeeDates,
 } from './overtime-caps.ts';
@@ -739,7 +740,7 @@ export const overtimeApproveL1 = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.overtime_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
+      .select(['id', 'employee_id', 'department_id', 'work_date', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .forUpdate()
@@ -762,6 +763,11 @@ export const overtimeApproveL1 = defineCommand({
       { status: 'pending_final', note: input.note, now: ctx.now },
     );
 
+    const capEval = await evaluateEmployeeArt107Caps(ctx.trx, ctx.orgId, {
+      employeeId: existing.employee_id,
+      workDate: iso(existing.work_date),
+    });
+
     const noted = input.note !== undefined;
     ctx.audit({
       requestId: existing.id,
@@ -770,7 +776,12 @@ export const overtimeApproveL1 = defineCommand({
       noted,
     });
 
-    return { requestId: existing.id, status: 'pending_final', payrollRunUpdated: false };
+    return {
+      requestId: existing.id,
+      status: 'pending_final',
+      payrollRunUpdated: false,
+      ...(capEval.warnings.length > 0 ? { otCapWarnings: capEval.warnings } : {}),
+    };
   },
 });
 

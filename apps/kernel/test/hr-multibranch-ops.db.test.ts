@@ -502,7 +502,7 @@ suite('HR Stage 38A S38A-2 Multi-Branch Ops, Floater Broadcast, Art. 107 OT Caps
       claimId: claimSubmit.id,
     });
     expect(claimApprove.claim.status).toBe('approved');
-    expect(claimApprove.createdAssignmentId).toBeTruthy();
+    expect(claimApprove.assignmentId).toBeTruthy();
     expect(claimApprove.slot.status).toBe('filled');
 
     // -----------------------------------------------------------------------

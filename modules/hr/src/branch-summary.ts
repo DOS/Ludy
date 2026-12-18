@@ -95,7 +95,11 @@ function pickMatchingAssignment<T extends { work_location_id: string | null; shi
   for (const a of pool) {
     const tpl = tplById.get(a.shift_template_id);
     if (!tpl) continue;
-    const { startMs } = computeShiftWindowMs(workDate, tpl);
+    const { startMs } = computeShiftWindowMs(workDate, {
+      startMinute: tpl.start_minute,
+      endMinute: tpl.end_minute,
+      crossesMidnight: tpl.crosses_midnight,
+    });
     const diff = Math.abs(checkInMs - startMs);
     if (diff < bestDiff) {
       bestDiff = diff;
@@ -181,7 +185,8 @@ export const hrBranchSummaryGet = defineQuery({
       .orderBy('id', 'asc');
     if (parsed.workLocationId) {
       locQ = locQ.where('id', '=', parsed.workLocationId);
-    } else if (!isAdmin) {
+    }
+    if (!isAdmin) {
       locQ = locQ.where('id', 'in', [...managedLocationIds]);
     }
 

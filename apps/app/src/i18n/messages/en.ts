@@ -40838,6 +40838,7 @@ export const en = {
         },
         coverage: {
           audit: 'Record an audited Ly shift coverage check run',
+          branchGaps: 'Detect understaffed shift gaps by branch and rank eligible cross-branch floater candidates',
           read: 'Detect leave, business trip, holiday, and < 12h short-rest roster conflicts',
         },
         open_claim: {
@@ -40868,6 +40869,11 @@ export const en = {
           list: 'List configurable shift templates',
           seed_defaults: 'Seed the 4 default SME shift templates',
           update: 'Update shift template windows, break minutes, or grace periods',
+        },
+      },
+      branch: {
+        summary: {
+          get: 'View per-branch shift coverage, attendance, overtime, floater hours, and admin-only labor cost summary',
         },
       },
       workLocation: {

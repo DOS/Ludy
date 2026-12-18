@@ -40862,6 +40862,7 @@ export const vi = {
         },
         coverage: {
           audit: 'Ghi nhận một lần Ly kiểm tra xung đột lịch ca tuần',
+          branchGaps: 'Phát hiện thiếu hụt định biên ca theo chi nhánh và xếp hạng ứng viên nhân sự lưu động',
           read: 'Kiểm tra xung đột nghỉ phép, công tác, ngày lễ và nghỉ < 12 giờ trên lịch ca',
         },
         open_claim: {
@@ -40892,6 +40893,11 @@ export const vi = {
           list: 'Xem danh sách mẫu ca làm việc',
           seed_defaults: 'Tạo 4 mẫu ca làm việc mặc định cho doanh nghiệp',
           update: 'Cập nhật khung giờ, thời gian nghỉ hoặc ân hạn của mẫu ca',
+        },
+      },
+      branch: {
+        summary: {
+          get: 'Xem tổng hợp độ phủ ca, công, tăng ca, giờ hỗ trợ liên chi nhánh và ước tính chi phí nhân công theo chi nhánh',
         },
       },
       workLocation: {
