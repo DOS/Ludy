@@ -90,8 +90,10 @@ import { MeetingTranscriptEditModal } from './MeetingTranscriptEditModal.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { MinutesTranslationCard } from './MinutesTranslationCard.tsx';
 import { NextMeetingCard } from './NextMeetingCard.tsx';
+import { OverdueReminderCard } from './OverdueReminderCard.tsx';
 import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
+import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
 import {
   aggregateSpeakers,
@@ -4383,6 +4385,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                 />
               ) : null}
 
+              {role !== 'viewer' && hasPublishedMinutes && !resultsRestricted ? (
+                <OverdueReminderCard
+                  key={`overdue-reminder:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  hasPublishedMinutes={hasPublishedMinutes}
+                  resultsRestricted={resultsRestricted}
+                  locale={locale}
+                  aiEnabled={aiEnabled}
+                  isReadOnly={effectiveReadOnly}
+                  hasLiveDetail={Boolean(liveData?.meeting)}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onScopeRevoked={handleScopeRevokedFromDraft}
+                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
+                />
+              ) : null}
+
               {role !== 'viewer' &&
               !resultsRestricted &&
               (hasPublishedMinutes || (effectiveIsRecorder && minutesView.hasDraft)) ? (
@@ -4956,6 +4979,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               hasLiveDetail={Boolean(liveData?.meeting)}
               accessRevoked={accessRevoked}
               onJumpToSecond={handleJumpToChapter}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
+          {role !== 'viewer' && Boolean(meeting.hasTranscript || transcriptSegments.length > 0) ? (
+            <SpeakingStyleCard
+              key={`speaking-style:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              meetingTitle={meeting.title}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+              transcriptSignature={transcriptSignature}
+              locale={locale}
+              isReadOnly={effectiveReadOnly}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              accessRevoked={accessRevoked}
+              sharePort={activeSharePort}
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
             />

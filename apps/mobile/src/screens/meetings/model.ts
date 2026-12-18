@@ -1703,6 +1703,9 @@ export type MeetingFailureReasonKey =
   | 'minutes-version-text-rejected'
   | 'minutes-version-too-large'
   | 'minutes-version-segments-invalid'
+  | 'glossary-term-taken'
+  | 'glossary-term-not-found'
+  | 'glossary-max'
   | 'item-locked'
   | 'invalid-input'
   | 'stale'
@@ -1868,6 +1871,9 @@ export function safeMeetingErrorKey(
   | 'meetings.detail.minutesVersion.modal.error.textRejected'
   | 'meetings.detail.minutesVersion.modal.error.tooLarge'
   | 'meetings.detail.minutesVersion.modal.error.segmentsInvalid'
+  | 'meetings.admin.glossary.error.taken'
+  | 'meetings.admin.glossary.error.notFound'
+  | 'meetings.admin.glossary.error.max'
   | 'meetings.detail.actionItem.error.locked'
   | 'meetings.detail.error.invalidInput'
   | 'meetings.detail.error.stale'
@@ -2178,6 +2184,12 @@ export function safeMeetingErrorKey(
       return 'meetings.detail.minutesVersion.modal.error.tooLarge';
     case 'minutes-version-segments-invalid':
       return 'meetings.detail.minutesVersion.modal.error.segmentsInvalid';
+    case 'glossary-term-taken':
+      return 'meetings.admin.glossary.error.taken';
+    case 'glossary-term-not-found':
+      return 'meetings.admin.glossary.error.notFound';
+    case 'glossary-max':
+      return 'meetings.admin.glossary.error.max';
     case 'item-locked':
       return 'meetings.detail.actionItem.error.locked';
     case 'invalid-input':
@@ -2289,6 +2301,8 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'brief-facts',
   'tracker-week',
   'load-week',
+  'glossary',
+  'org-minutes-links',
 ]);
 
 const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
@@ -2323,6 +2337,8 @@ const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'translations',
   'translation-status',
   'minutes-versions',
+  'overdue-items',
+  'speaking-style',
 ]);
 
 /**
@@ -6575,6 +6591,14 @@ export async function invalidateMeetingQueriesAfterRedaction(
   });
   qc.removeQueries({
     queryKey: ['meetings', 'minutes-versions', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'overdue-items', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
+    exact: true,
+  });
+  qc.removeQueries({
+    queryKey: ['meetings', 'speaking-style', scope.serverUrl, scope.orgSlug, userKey, scope.meetingId],
     exact: true,
   });
   if (scope.removeCachedMeetingData) {
