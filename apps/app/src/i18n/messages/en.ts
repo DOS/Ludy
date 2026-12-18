@@ -12526,6 +12526,33 @@ export const en = {
         noneHits: 'Matching published decisions:',
         dropped: 'Left out {count} sentence(s) that no cited decision backs.',
         chip: '{title}, {date}',
+        workbench: {
+          startersLabel: 'Quick questions',
+          starters: {
+            commitments: {
+              label: 'Commitments & deadlines',
+              question: 'Which decisions set commitments or delivery deadlines?',
+            },
+            pricing: {
+              label: 'Pricing & payment',
+              question: 'Which decisions finalized pricing, discounts, or payment terms?',
+            },
+            blockers: {
+              label: 'Blockers & risks',
+              question: 'Which decisions addressed blockers or project risks?',
+            },
+            decisions: {
+              label: 'Recent decisions',
+              question: 'What are the most recent published decisions in this scope?',
+            },
+          },
+          shortcutHint: 'Press Ctrl+Enter (or Cmd+Enter) to submit, Esc to clear.',
+          charCount: '{count}/{max} characters',
+          copyAnswer: 'Copy with citations',
+          copiedAnswer: 'Copied',
+          copiedAnswerStatus: 'Copied decision answer with citations to clipboard.',
+          copyAnswerFailed: 'Could not copy decision answer. Please copy manually.',
+        },
       },
     },
     contentSearch: {
@@ -12828,6 +12855,33 @@ export const en = {
       window: 'Ask within',
       windows: { days30: 'The last 30 days', days90: 'The last 90 days', quarter: 'This quarter', all: 'All time' },
       cutNote: 'Only the 200 newest matching lines were searched, so older lines in this period may be left out. Pick a shorter period to be sure.',
+      workbench: {
+        startersLabel: 'Quick questions',
+        starters: {
+          commitments: {
+            label: 'Commitments & deadlines',
+            question: 'What commitments and deadlines were agreed in recent meetings?',
+          },
+          pricing: {
+            label: 'Pricing & payment',
+            question: 'What pricing, discounts, or payment terms were discussed?',
+          },
+          blockers: {
+            label: 'Blockers & risks',
+            question: 'What blockers or delivery risks were raised in meetings?',
+          },
+          decisions: {
+            label: 'Recent decisions',
+            question: 'What key decisions were finalized across recent meetings?',
+          },
+        },
+        shortcutHint: 'Press Ctrl+Enter (or Cmd+Enter) to submit, Esc to clear.',
+        charCount: '{count}/{max} characters',
+        copyAnswer: 'Copy with citations',
+        copiedAnswer: 'Copied',
+        copiedAnswerStatus: 'Copied answer with citations to clipboard.',
+        copyAnswerFailed: 'Could not copy answer. Please copy manually.',
+      },
     },
     // The box on a contact's and a deal's page (#5980): the same Vy as "ask about your meetings", limited to the meetings linked to this customer that the member reads.
     askCustomer: {
@@ -12839,6 +12893,29 @@ export const en = {
       window: 'Ask within',
       windows: { days30: 'The last 30 days', days90: 'The last 90 days', quarter: 'This quarter', all: 'All time' },
       cutNote: 'Only the {count} newest meetings were read; older ones were left out.',
+      workbench: {
+        startersLabel: 'Quick questions',
+        starters: {
+          commitments: {
+            label: 'Commitments & deadlines',
+            question: 'What commitments and deadlines were agreed with this customer?',
+          },
+          pricing: {
+            label: 'Pricing & payment',
+            question: 'What pricing, discounts, or payment terms did this customer discuss?',
+          },
+          blockers: {
+            label: 'Blockers & risks',
+            question: 'What blockers or objections did this customer raise?',
+          },
+          decisions: {
+            label: 'Recent decisions',
+            question: 'What key decisions were agreed with this customer?',
+          },
+        },
+        shortcutHint: 'Press Ctrl+Enter (or Cmd+Enter) to submit, Esc to clear.',
+        charCount: '{count}/{max} characters',
+      },
     },
     askThis: {
       label: 'Ask about this meeting',
@@ -12849,6 +12926,33 @@ export const en = {
       none: 'Nothing found in the transcript of this meeting',
       private: 'Only you see this answer and it is not saved. Press the time under each sentence to open the transcript line and check it, especially figures and names.',
       open: 'Open the transcript at {time}',
+      workbench: {
+        startersLabel: 'Quick questions',
+        starters: {
+          commitments: {
+            label: 'Commitments & deadlines',
+            question: 'What commitments and deadlines were agreed in this meeting?',
+          },
+          pricing: {
+            label: 'Pricing & payment',
+            question: 'What pricing, discounts, or payment terms came up in this meeting?',
+          },
+          blockers: {
+            label: 'Blockers & risks',
+            question: 'What blockers or risks were raised in this meeting?',
+          },
+          decisions: {
+            label: 'Key decisions',
+            question: 'What decisions were finalized in this meeting?',
+          },
+        },
+        shortcutHint: 'Press Ctrl+Enter (or Cmd+Enter) to submit, Esc to clear.',
+        charCount: '{count}/{max} characters',
+        copyAnswer: 'Copy with citations',
+        copiedAnswer: 'Copied',
+        copiedAnswerStatus: 'Copied answer with citations to clipboard.',
+        copyAnswerFailed: 'Could not copy answer. Please copy manually.',
+      },
     },
     // "This week" on the meetings page (#3949): the decisions and open items of the meetings the member reads, and Vy's few sentences on a click.
     // The week's meeting load (#4770): worked out in code from the meetings the viewer reads, no AI.
