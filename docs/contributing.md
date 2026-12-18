@@ -82,6 +82,14 @@ Ludy uses a single four-tier naming hierarchy defined in [DESIGN.md](../DESIGN.m
 
 Do not duplicate module or app lists across packages or routes: import `APP_IDS`, `MODULE_IDS`, `MODULE_CATALOG`, `SWITCHABLE_MODULE_IDS`, `isKnownModule`, `isSwitchableModule`, `appOfModule`, and `modulesOfApp` from `@ludy/kernel-contract`. Display names for all canonical `ModuleId` values live in `modules.*` inside `vi.ts` and `en.ts` (for example, `social` is shown as **Hộp thư & Bài đăng** / **Inbox & Posts**, never `"Social"` as an app name, and Settings **Ứng dụng & Phân hệ** groups switches under their parent App). Wire and schema identifiers use `ludy_kernel` (`ludy_kernel.tenant.apps_off`, `ludy_kernel.org_app_on`, `kernel.org.apps`, `kernel.org.set_app`, migrated in [#3970](https://github.com/DOS/Ludy/issues/3970)).
 
+## Promotion checklist
+
+Read this before pushing or merging a `dev -> main` promotion PR (AGENTS.md, "The owner, merging and reporting", owner decisions 2026-11-27 and 2026-12-18).
+
+- **Merge commit only:** merge `origin/dev` into a branch from `origin/main` without squashing or rebasing shared `dev` commits so common commit history stays intact.
+- **Invariant parity after Step 0:** whenever a Step 0 PR added temporary `PENDING` entries on `main`, take `origin/dev`'s clean copy for those Step 0-touched invariant files during conflict resolution rather than keeping both sides. Before pushing, verify zero overlap between `PENDING` and graduated `PUBLIC`/`PINNED` lists, run `git diff origin/dev -- '**/test/invariant/**' 'supabase/tests/database/_*.test.sql'`, and explain any remaining diff in the PR body (for example an intentional `main`-only CI fix).
+- **Never bypass branch protection (`--admin`):** never run `gh pr merge --admin` or merge a PR while any required check is failing. If a base branch is structurally deadlocked (for example a Catch-22 in `Invariant suite (from base)`), stop and escalate to the line PO or coordinator, who asks the owner via the `AskUserQuestion` popup (`ask_question` on Antigravity).
+
 ## Production, secret and credential steps
 
 Read this when a task needs a step on production, a secret or a credential. No team lead or worker runs one; the coordinator's side is section 2b of [the coordinator skill](../.claude/skills/project-coordinator-cycle/SKILL.md).

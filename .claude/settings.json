@@ -15,6 +15,12 @@
       "mcp__claude-code-remote__update_trigger",
       "mcp__claude-code-remote__send_later",
       "mcp__claude-code-remote__list_environments"
+    ],
+    "deny": [
+      "Bash(gh pr merge *--admin*)",
+      "Bash(gh pr merge --admin*)",
+      "Bash(gh pr * merge *--admin*)",
+      "Bash(gh pr * merge --admin*)"
     ]
   }
 }
