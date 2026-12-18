@@ -25,11 +25,23 @@ import {
   HR_PAYSLIP_PUBLISHED_KIND,
   HR_SHIFT_PUBLISHED_EVENT,
   HR_TIMESHEET_PUBLISHED_EVENT,
+  zMessengerObjectType,
   type HrChatRemindersResult,
   type HrNotificationRemindersSweepResult,
+  type MessengerChannelView,
+  type MessengerMessageListResult,
+  type MessengerMessageSystemPostResult,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
+import { runHrChatJob } from '../../src/hr-chat-job.ts';
+import {
+  HrChatSaveBudget,
+  HrChatTestBudget,
+  saveHrChatChannel,
+  type HrChatDeps,
+} from '../../src/hr-chat-save.ts';
 import { runHrNotificationRemindersSweep } from '../../src/hr-notification-sweep.ts';
 import {
   buildNativePushPayload,
@@ -170,8 +182,8 @@ suite('HR Stage 37 S37-4 quiet-hours, dedupe, PDPL content-free, and isolation i
     workerDb = createDb(workerPool);
 
     const defs = {
-      commands: [...kernelCommands, ...hrCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+      commands: [...kernelCommands, ...hrCommands, ...messengerCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries, ...messengerQueries],
     };
     runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
@@ -884,6 +896,382 @@ suite('HR Stage 37 S37-4 quiet-hours, dedupe, PDPL content-free, and isolation i
     ).rejects.toMatchObject({ code: '42501' });
     await expect(
       workerPool.query(`SELECT ludy_hr.notification_reminders_snapshot('2026-10-15'::date)`),
+    ).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
+  });
+
+  it('enforces Stage 37 S37-2 Messenger system_post dedupe, PDPL group refusals, salary-object DB CHECKs, private saved_by standing, and cross-org isolation', async () => {
+    const adminA = await upsertIdentity(appDb, {
+      issuer: 'hr37-inv',
+      subject: `adminA-${randomUUID()}`,
+      email: `adminA-${randomUUID().slice(0, 8)}@hr37-inv.test`,
+      name: 'Admin A',
+    });
+    const adminASession = randomUUID();
+    const asAdminA = {
+      type: 'user' as const,
+      userId: adminA,
+      sessionId: adminASession,
+      aal: 'aal1' as const,
+    };
+    await adminClient.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
+      [orgA, adminA],
+    );
+
+    const hrChatDepsNoBroker = (): HrChatDeps => ({
+      runtime,
+      broker: null,
+      publicUrl: 'https://app.ludy.vn',
+      saves: new HrChatSaveBudget(100),
+      tests: new HrChatTestBudget(100),
+    });
+
+    // 1. Native ludy_messenger HR channel delivery + messenger.message.system_post idempotent dedupe + PDPL content-free body.
+    const publicHrCh = await runtime.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'public', name: 'hr-inv-alerts', slug: `hr-inv-alerts-${randomUUID().slice(0, 6)}` },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    const savedHrCh = await saveHrChatChannel(
+      hrChatDepsNoBroker(),
+      { orgId: orgA, orgSlug: orgASlug, actor: asUser('ownerA'), role: 'owner' },
+      { kind: 'ludy_messenger', label: 'Inv HR Messenger', messengerChannelId: publicHrCh.id },
+    );
+    expect(savedHrCh.kind).toBe('ludy_messenger');
+    expect(savedHrCh.messengerChannelId).toBe(publicHrCh.id);
+
+    const safeQueued = await runtime.execute<{ deliveryId: string }>(
+      'hr.chat.enqueue',
+      {
+        channelId: savedHrCh.id,
+        kind: 'approval_digest',
+        dedupeKey: `inv-msg-safe:${randomUUID()}`,
+        deepLinkPath: '/hr/attendance?tab=approvals',
+        summaryMeta: { event: 'approval_digest', title: 'Ludy HR: Pending approval digest' },
+      },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    expect(
+      await runHrChatJob(
+        { runtime: worker, broker: null, publicUrl: 'https://app.ludy.vn' },
+        { orgId: orgA, id: safeQueued.deliveryId },
+      ),
+    ).toBe('sent');
+
+    const listedAfterSend = await runtime.query<MessengerMessageListResult>(
+      'messenger.message.list',
+      { channelId: publicHrCh.id, limit: 20 },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    expect(listedAfterSend.items).toHaveLength(1);
+    const postedMsg = listedAfterSend.items[0]!;
+    expect(postedMsg.senderKind).toBe('system');
+    expect(postedMsg.authorUserId).toBeNull();
+    assertPdplContentFree('ludy_messenger HR system message', postedMsg.body);
+
+    // Re-running messenger.message.system_post with the same clientIdempotencyKey produces 0 duplicate posts.
+    const idempKey = `hr-chat:${safeQueued.deliveryId}`;
+    const replayPost = await worker.execute<MessengerMessageSystemPostResult>(
+      'messenger.message.system_post',
+      {
+        channelId: publicHrCh.id,
+        body: 'Duplicate replay must not insert a second row',
+        clientIdempotencyKey: idempKey,
+      },
+      { actor: SYSTEM, orgId: orgA },
+    );
+    expect(replayPost.deduplicated).toBe(true);
+    expect(replayPost.message.id).toBe(postedMsg.id);
+
+    const listedAfterReplay = await runtime.query<MessengerMessageListResult>(
+      'messenger.message.list',
+      { channelId: publicHrCh.id, limit: 20 },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    expect(listedAfterReplay.items).toHaveLength(1);
+
+    // Non-system actors cannot invoke messenger.message.system_post.
+    for (const actor of [asUser('ownerA'), asAdminA, asUser('staffA')]) {
+      await expect(
+        runtime.execute(
+          'messenger.message.system_post',
+          { channelId: publicHrCh.id, body: 'Unauthorized spoofed system post' },
+          { actor, orgId: orgA },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    }
+
+    // 2. PDPL fail-closed refusal (HR_CHAT_PDPL_FORBIDDEN_FIELD) on payslip_published and salary/PII payloads targeting group ludy_messenger.
+    await expect(
+      runtime.execute(
+        'hr.chat.enqueue',
+        {
+          channelId: savedHrCh.id,
+          kind: 'payslip_published',
+          dedupeKey: `inv-pdpl-payslip:${randomUUID()}`,
+          deepLinkPath: '/hr/my?tab=payslips',
+          summaryMeta: { event: 'payslip_published', title: 'Ludy HR: Payslip ready' },
+        },
+        { actor: asUser('ownerA'), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD', status: 422 });
+
+    await expect(
+      runtime.execute(
+        'hr.chat.enqueue',
+        {
+          channelId: savedHrCh.id,
+          kind: 'probation_milestone_reminder',
+          dedupeKey: `inv-pdpl-salary:${randomUUID()}`,
+          deepLinkPath: '/hr/employees',
+          summaryMeta: {
+            event: 'probation_milestone_reminder',
+            employee_name: CANARY_EMPLOYEE_NAME,
+            gross: CANARY_GROSS_AMOUNT,
+            title: `Ludy HR: ${CANARY_NET_AMOUNT} VND`,
+          },
+        },
+        { actor: asUser('ownerA'), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD', status: 422 });
+
+    // Worker-level fail-closed guard even if payslip_published or salary/PII row is inserted directly in DB.
+    const directPayslipRes = await adminClient.query<{ id: string }>(
+      `INSERT INTO ludy_hr.chat_delivery
+         (org_id, channel_id, recipient_user_id, kind, dedupe_key, deep_link_path, summary_meta, status)
+       VALUES ($1, $2, NULL, 'payslip_published', $3, '/hr/my?tab=payslips',
+               '{"event":"payslip_published","title":"Ludy HR: Notice"}'::jsonb, 'queued')
+       RETURNING id`,
+      [orgA, savedHrCh.id, `inv-direct-payslip:${randomUUID()}`],
+    );
+    const directPayslipId = directPayslipRes.rows[0]!.id;
+    expect(
+      await runHrChatJob(
+        { runtime: worker, broker: null, publicUrl: 'https://app.ludy.vn' },
+        { orgId: orgA, id: directPayslipId },
+      ),
+    ).toBe('skipped');
+    const directPayslipRow = await adminClient.query<{ status: string; last_error_code: string | null }>(
+      'SELECT status, last_error_code FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2',
+      [orgA, directPayslipId],
+    );
+    expect(directPayslipRow.rows[0]).toEqual({
+      status: 'skipped',
+      last_error_code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD',
+    });
+
+    const directPersonalRes = await adminClient.query<{ id: string }>(
+      `INSERT INTO ludy_hr.chat_delivery
+         (org_id, channel_id, recipient_user_id, kind, dedupe_key, deep_link_path, summary_meta, status)
+       VALUES ($1, $2, $3, 'attendance_reminder', $4, '/hr/my?tab=checkin',
+               '{"event":"attendance_reminder","title":"Ludy HR: Reminder"}'::jsonb, 'queued')
+       RETURNING id`,
+      [orgA, savedHrCh.id, users.staffA, `inv-direct-personal:${randomUUID()}`],
+    );
+    const directPersonalId = directPersonalRes.rows[0]!.id;
+    expect(
+      await runHrChatJob(
+        { runtime: worker, broker: null, publicUrl: 'https://app.ludy.vn' },
+        { orgId: orgA, id: directPersonalId },
+      ),
+    ).toBe('skipped');
+    const directPersonalRow = await adminClient.query<{ status: string; last_error_code: string | null }>(
+      'SELECT status, last_error_code FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2',
+      [orgA, directPersonalId],
+    );
+    expect(directPersonalRow.rows[0]).toEqual({
+      status: 'skipped',
+      last_error_code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD',
+    });
+
+    // Neither blocked delivery may write to ludy_messenger.message (still only the 1 safe message).
+    const listedAfterBlocks = await runtime.query<MessengerMessageListResult>(
+      'messenger.message.list',
+      { channelId: publicHrCh.id, limit: 20 },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    expect(listedAfterBlocks.items).toHaveLength(1);
+
+    // 3. DB CHECK refusals on ludy_messenger.{channel,message}.object_type and channel_hr_leave_private_ck.
+    for (const forbidden of ['hr_payslip', 'hr_payroll_run', 'hr_salary', 'hr_contract'] as const) {
+      expect(zMessengerObjectType.safeParse(forbidden).success, `${forbidden} zod`).toBe(false);
+      await expect(
+        adminClient.query(
+          `INSERT INTO ludy_messenger.channel (org_id, kind, name, object_type, object_id)
+           VALUES ($1, 'public', 'Forbidden HR Object', $2, $3)`,
+          [orgA, forbidden, randomUUID()],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(
+        adminClient.query(
+          `INSERT INTO ludy_messenger.message (org_id, channel_id, sender_kind, body, object_type, object_id)
+           VALUES ($1, $2, 'system', 'Forbidden HR Msg', $3, $4)`,
+          [orgA, publicHrCh.id, forbidden, randomUUID()],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+    }
+
+    // channel_hr_leave_private_ck: hr_leave_request channels MUST be private (public refused at both contract & DB CHECK).
+    await expect(
+      runtime.execute(
+        'messenger.channel.create',
+        {
+          kind: 'public',
+          name: 'Public leave refused',
+          objectType: 'hr_leave_request',
+          objectId: randomUUID(),
+        },
+        { actor: asUser('ownerA'), orgId: orgA },
+      ),
+    ).rejects.toThrow();
+
+    await expect(
+      adminClient.query(
+        `INSERT INTO ludy_messenger.channel (org_id, kind, name, object_type, object_id)
+         VALUES ($1, 'public', 'Public leave SQL refused', 'hr_leave_request', $2)`,
+        [orgA, randomUUID()],
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    const privateLeaveCh = await runtime.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      {
+        kind: 'private',
+        name: 'Private leave thread',
+        objectType: 'hr_leave_request',
+        objectId: randomUUID(),
+      },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    expect(privateLeaveCh.kind).toBe('private');
+    expect(privateLeaveCh.objectType).toBe('hr_leave_request');
+
+    // Pairing CHECK on ludy_hr.chat_channel: kind='ludy_messenger' <=> messenger_channel_id IS NOT NULL.
+    await expect(
+      adminClient.query(
+        `INSERT INTO ludy_hr.chat_channel (org_id, kind, label, enabled, saved_by, messenger_channel_id)
+         VALUES ($1, 'ludy_messenger', 'Null target refused', true, $2, NULL)`,
+        [orgA, users.ownerA],
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    // 4. Private Messenger channel saved_by standing, unauthorized binding/post blocking, and cross-org isolation.
+    const staffPrivateCh = await runtime.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'private', name: 'staff-private-inv', slug: `staff-priv-${randomUUID().slice(0, 6)}` },
+      { actor: asUser('staffA'), orgId: orgA },
+    );
+    await expect(
+      saveHrChatChannel(
+        hrChatDepsNoBroker(),
+        { orgId: orgA, orgSlug: orgASlug, actor: asAdminA, role: 'admin' },
+        { kind: 'ludy_messenger', label: 'Unauthorized private bind', messengerChannelId: staffPrivateCh.id },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_CHAT_MESSENGER_CHANNEL_NOT_FOUND', status: 404 });
+
+    // Cross-org binding and cross-org system_post must fail closed.
+    const orgBCh = await runtime.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'public', name: 'org-b-hr', slug: `org-b-hr-${randomUUID().slice(0, 6)}` },
+      { actor: asUser('ownerB'), orgId: orgB },
+    );
+    await expect(
+      saveHrChatChannel(
+        hrChatDepsNoBroker(),
+        { orgId: orgA, orgSlug: orgASlug, actor: asUser('ownerA'), role: 'owner' },
+        { kind: 'ludy_messenger', label: 'Cross-org bind refused', messengerChannelId: orgBCh.id },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_CHAT_MESSENGER_CHANNEL_NOT_FOUND', status: 404 });
+
+    await expect(
+      worker.execute(
+        'messenger.message.system_post',
+        { channelId: orgBCh.id, body: 'Cross-org intrusion attempt' },
+        { actor: SYSTEM, orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+
+    const orgBMsgs = await runtime.query<MessengerMessageListResult>(
+      'messenger.message.list',
+      { channelId: orgBCh.id, limit: 20 },
+      { actor: asUser('ownerB'), orgId: orgB },
+    );
+    expect(orgBMsgs.items).toHaveLength(0);
+
+    // Private channel delivery stops immediately when saved_by (adminA) leaves the private channel.
+    const privStandingCh = await runtime.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      {
+        kind: 'private',
+        name: 'hr-priv-standing-inv',
+        slug: `hr-priv-stand-${randomUUID().slice(0, 6)}`,
+        memberIds: [adminA],
+      },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    const savedPrivHr = await saveHrChatChannel(
+      hrChatDepsNoBroker(),
+      { orgId: orgA, orgSlug: orgASlug, actor: asAdminA, role: 'admin' },
+      { kind: 'ludy_messenger', label: 'Private HR Inv', messengerChannelId: privStandingCh.id },
+    );
+    const privQueued = await runtime.execute<{ deliveryId: string }>(
+      'hr.chat.enqueue',
+      {
+        channelId: savedPrivHr.id,
+        kind: 'approval_digest',
+        dedupeKey: `inv-priv-left:${randomUUID()}`,
+        deepLinkPath: '/hr/attendance?tab=approvals',
+        summaryMeta: { event: 'approval_digest', title: 'Ludy HR: Pending approval' },
+      },
+      { actor: asAdminA, orgId: orgA },
+    );
+
+    // Remove adminA (saved_by) from the private channel before worker runs.
+    await runtime.execute(
+      'messenger.member.remove',
+      { channelId: privStandingCh.id, userId: adminA },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+
+    // Worker-only chat_delivery_context_v2 marks channel_standing = false and runHrChatJob skips cleanly.
+    const ctxRows = await inWorkerSystem(orgA, async (c) => {
+      const { rows } = await c.query<{ channel_standing: boolean }>(
+        'SELECT channel_standing FROM ludy_hr.chat_delivery_context_v2($1::uuid)',
+        [privQueued.deliveryId],
+      );
+      return rows;
+    });
+    expect(ctxRows[0]?.channel_standing).toBe(false);
+
+    expect(
+      await runHrChatJob(
+        { runtime: worker, broker: null, publicUrl: 'https://app.ludy.vn' },
+        { orgId: orgA, id: privQueued.deliveryId },
+      ),
+    ).toBe('skipped');
+
+    const privDelAfter = await adminClient.query<{ status: string; last_error_code: string | null }>(
+      'SELECT status, last_error_code FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2',
+      [orgA, privQueued.deliveryId],
+    );
+    expect(privDelAfter.rows[0]).toEqual({
+      status: 'skipped',
+      last_error_code: 'CHAT_ALERT_OWNER_LEFT',
+    });
+
+    const privMsgsAfter = await runtime.query<MessengerMessageListResult>(
+      'messenger.message.list',
+      { channelId: privStandingCh.id, limit: 20 },
+      { actor: asUser('ownerA'), orgId: orgA },
+    );
+    expect(privMsgsAfter.items).toHaveLength(0);
+
+    // Worker-only ACL on ludy_hr.chat_delivery_context_v2(uuid).
+    await expect(
+      appRawPool.query('SELECT * FROM ludy_hr.chat_delivery_context_v2($1::uuid)', [privQueued.deliveryId]),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      workerPool.query('SELECT * FROM ludy_hr.chat_delivery_context_v2($1::uuid)', [privQueued.deliveryId]),
     ).rejects.toMatchObject({ code: '42501', message: 'NO_CONTEXT' });
   });
 });
