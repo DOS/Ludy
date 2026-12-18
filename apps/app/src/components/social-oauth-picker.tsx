@@ -1,32 +1,49 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Checklist card for selecting which pages/accounts from a multi-account OAuth grant to connect (#9012).
-// Brand-new candidates start unchecked so dozens of unwanted pages are never imported in one click.
+// Checklist card for selecting which pages/accounts from a multi-account OAuth grant to connect (#9012, #9890).
+// Brand-new candidates start unchecked so dozens of unwanted pages or unfunded ad accounts are never imported in one click.
 import { Link } from '@tanstack/react-router';
+import { ExternalLink, TriangleAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { OAUTH_MAX_ACCOUNTS_PER_GRANT } from '@ludy/kernel-contract';
+import {
+  OAUTH_MAX_ACCOUNTS_PER_GRANT,
+  metaAdAccountBillingUrl,
+  metaAdAccountNumericId,
+  type OAuthCandidateBillingWarning,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
+import { cn } from '@ludy/ui/lib/utils';
+import { isAdOAuthProvider, isAdWriteOAuthProvider } from '../lib/ads.ts';
 import { ErrorText } from './ui.tsx';
 
 export interface OAuthPickerCandidate {
   externalAccountId: string;
   displayName: string;
   alreadyConnected: boolean;
+  hasPaymentMethod?: boolean;
+  billingWarning?: OAuthCandidateBillingWarning;
 }
 
 export function filterOAuthCandidates(candidates: readonly OAuthPickerCandidate[], query: string): OAuthPickerCandidate[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [...candidates];
-  return candidates.filter((c) => c.displayName.toLowerCase().includes(needle));
+  const numericNeedle = needle.startsWith('act_') ? needle.slice(4) : needle;
+  return candidates.filter((c) => {
+    if (c.displayName.toLowerCase().includes(needle)) return true;
+    if (c.externalAccountId.toLowerCase().includes(needle)) return true;
+    const digits = metaAdAccountNumericId(c.externalAccountId);
+    return digits !== null && numericNeedle.length > 0 && digits.includes(numericNeedle);
+  });
 }
 
 export function SocialOAuthPicker({
   candidates,
   skipped = 0,
   slug,
+  provider,
   pending,
   error,
   onSubmit,
@@ -34,28 +51,58 @@ export function SocialOAuthPicker({
   candidates: readonly OAuthPickerCandidate[];
   skipped?: number;
   slug: string | null;
+  provider?: string;
   pending: boolean;
   error: string | null;
   onSubmit: (externalAccountIds: string[]) => void;
 }) {
   const t = useTranslations('social');
+  const ta = useTranslations('ads');
+  const isAds = provider !== undefined && isAdOAuthProvider(provider);
+  const isMetaAds = provider === 'meta_ads' || provider === 'metawrite_ads';
+  const isWriteAds = provider !== undefined && isAdWriteOAuthProvider(provider);
+
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const visible = useMemo(() => filterOAuthCandidates(candidates, search), [candidates, search]);
+  const [allowMissingPaymentSync, setAllowMissingPaymentSync] = useState(false);
 
-  const toggle = (id: string, checked: boolean) => {
+  const visible = useMemo(() => filterOAuthCandidates(candidates, search), [candidates, search]);
+  const hasAnyMissingPayment = useMemo(() => candidates.some((c) => c.hasPaymentMethod === false), [candidates]);
+  const visibleSelectable = useMemo(
+    () => visible.filter((c) => c.hasPaymentMethod !== false),
+    [visible],
+  );
+
+  const isCandidateLocked = (candidate: OAuthPickerCandidate): boolean =>
+    candidate.hasPaymentMethod === false && (isWriteAds || !allowMissingPaymentSync);
+
+  const toggle = (candidate: OAuthPickerCandidate, checked: boolean) => {
+    if (isCandidateLocked(candidate)) return;
     setSelected((prev) => {
       const next = new Set(prev);
-      if (checked) next.add(id);
-      else next.delete(id);
+      if (checked) next.add(candidate.externalAccountId);
+      else next.delete(candidate.externalAccountId);
       return next;
     });
+  };
+
+  const toggleAllowMissingPayment = (checked: boolean) => {
+    setAllowMissingPaymentSync(checked);
+    if (!checked) {
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const c of candidates) {
+          if (c.hasPaymentMethod === false) next.delete(c.externalAccountId);
+        }
+        return next;
+      });
+    }
   };
 
   const selectAllVisible = () => {
     setSelected((prev) => {
       const next = new Set(prev);
-      for (const c of visible) next.add(c.externalAccountId);
+      for (const c of visibleSelectable) next.add(c.externalAccountId);
       return next;
     });
   };
@@ -66,23 +113,37 @@ export function SocialOAuthPicker({
 
   const handleConfirm = () => {
     if (selected.size === 0 || pending) return;
-    const orderedIds = candidates.filter((c) => selected.has(c.externalAccountId)).map((c) => c.externalAccountId);
+    const orderedIds = candidates
+      .filter((c) => selected.has(c.externalAccountId) && !isCandidateLocked(c))
+      .map((c) => c.externalAccountId);
+    if (orderedIds.length === 0) return;
     onSubmit(orderedIds);
   };
 
+  const hintText = isAds ? ta(isWriteAds ? 'oauth.pickerWriteHint' : 'oauth.pickerHint') : t('oauthPickerHint');
+  const searchLabel = isAds ? ta('oauth.pickerSearchLabel') : t('oauthPickerSearchLabel');
+  const searchPlaceholder = isAds ? ta('oauth.pickerSearchPlaceholder') : t('oauthPickerSearchPlaceholder');
+  const emptyText = isAds ? ta('oauth.pickerNoMatch') : t('oauthPickerNoMatch');
+  const submitText = isAds ? ta('oauth.pickerSubmit', { count: selected.size }) : t('oauthPickerSubmit', { count: selected.size });
+  const cancelText = isAds ? ta('oauth.pickerCancel') : t('oauthPickerCancel');
+
   return (
     <div className="space-y-4" data-testid="oauth-account-picker">
-      <p className="text-sm text-muted-foreground">{t('oauthPickerHint')}</p>
+      <p className="text-sm text-muted-foreground">{hintText}</p>
       {skipped > 0 && (
-        <p className="text-xs text-muted-foreground">{t('oauthSkipped', { count: skipped, max: OAUTH_MAX_ACCOUNTS_PER_GRANT })}</p>
+        <p className="text-xs text-muted-foreground">
+          {isAds
+            ? ta('oauth.skipped', { count: String(skipped), max: String(OAUTH_MAX_ACCOUNTS_PER_GRANT) })
+            : t('oauthSkipped', { count: skipped, max: OAUTH_MAX_ACCOUNTS_PER_GRANT })}
+        </p>
       )}
       <Input
         type="search"
         value={search}
         disabled={pending}
         onChange={(e) => setSearch(e.target.value)}
-        placeholder={t('oauthPickerSearchPlaceholder')}
-        aria-label={t('oauthPickerSearchLabel')}
+        placeholder={searchPlaceholder}
+        aria-label={searchLabel}
         data-testid="oauth-picker-search"
       />
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -92,7 +153,7 @@ export function SocialOAuthPicker({
             variant="outline"
             size="sm"
             className="max-md:min-h-11"
-            disabled={pending || visible.length === 0}
+            disabled={pending || visibleSelectable.length === 0}
             onClick={selectAllVisible}
             data-testid="oauth-picker-select-all"
           >
@@ -117,56 +178,137 @@ export function SocialOAuthPicker({
 
       {visible.length === 0 ? (
         <p className="rounded-lg border border-dashed border-border p-4 text-center text-sm text-muted-foreground" data-testid="oauth-picker-empty">
-          {t('oauthPickerNoMatch')}
+          {emptyText}
         </p>
       ) : (
-        <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1" role="group" aria-label={t('oauthPickerHint')}>
+        <div className="max-h-80 space-y-2 overflow-y-auto pr-1" role="group" aria-label={hintText}>
           {visible.map((candidate) => {
             const isChecked = selected.has(candidate.externalAccountId);
+            const missingPayment = candidate.hasPaymentMethod === false;
+            const locked = isCandidateLocked(candidate);
+            const billingUrl = isMetaAds && (missingPayment || candidate.billingWarning === 'payment_unsettled')
+              ? metaAdAccountBillingUrl(candidate.externalAccountId)
+              : null;
+            const warningText = missingPayment
+              ? ta('oauth.missingPaymentMethod')
+              : candidate.billingWarning === 'payment_unsettled'
+                ? ta('oauth.paymentUnsettled')
+                : candidate.billingWarning === 'account_disabled'
+                  ? ta('oauth.accountDisabled')
+                  : null;
+
             return (
-              <label
+              <div
                 key={candidate.externalAccountId}
-                className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm hover:bg-muted/50"
+                className={cn(
+                  'min-h-11 rounded-lg border px-3 py-2 text-sm',
+                  missingPayment ? 'border-warning/40 bg-warning/5' : 'border-border hover:bg-muted/50',
+                )}
                 data-testid={`oauth-picker-row-${candidate.externalAccountId}`}
               >
-                <span className="flex min-w-0 items-center gap-3">
-                  <Checkbox
-                    checked={isChecked}
-                    disabled={pending}
-                    onCheckedChange={(checked) => toggle(candidate.externalAccountId, checked === true)}
-                  />
-                  <span className="truncate font-medium text-foreground">{candidate.displayName}</span>
-                </span>
-                {candidate.alreadyConnected && (
-                  <Badge variant="secondary" className="shrink-0">
-                    {t('oauthPickerAlreadyConnected')}
-                  </Badge>
+                <label
+                  className={cn(
+                    'flex min-h-11 items-center justify-between gap-3',
+                    locked ? 'cursor-not-allowed opacity-80' : 'cursor-pointer',
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-3">
+                    <Checkbox
+                      checked={isChecked}
+                      disabled={pending || locked}
+                      onCheckedChange={(checked) => toggle(candidate, checked === true)}
+                    />
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium text-foreground">{candidate.displayName}</span>
+                      {isMetaAds && (
+                        <span className="block truncate font-mono text-xs text-muted-foreground">
+                          {candidate.externalAccountId}
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                  {candidate.alreadyConnected && (
+                    <Badge variant="secondary" className="shrink-0">
+                      {t('oauthPickerAlreadyConnected')}
+                    </Badge>
+                  )}
+                </label>
+                {warningText && (
+                  <div
+                    className="mt-1.5 flex flex-col gap-1 border-t border-warning/25 pt-1.5 pl-7 text-xs text-warning"
+                    data-testid={`oauth-picker-warning-${candidate.externalAccountId}`}
+                  >
+                    <p className="flex items-start gap-1.5 font-medium">
+                      <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                      <span>{warningText}</span>
+                    </p>
+                    {missingPayment && isWriteAds && (
+                      <p className="text-muted-foreground">{ta('oauth.writeDisabledMissingPayment')}</p>
+                    )}
+                    {billingUrl && (
+                      <a
+                        href={billingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-11 w-fit items-center gap-1 font-medium text-primary underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        data-testid={`oauth-picker-billing-link-${candidate.externalAccountId}`}
+                      >
+                        <span>{ta('oauth.openMetaBilling')}</span>
+                        <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
                 )}
-              </label>
+              </div>
             );
           })}
         </div>
+      )}
+
+      {isMetaAds && !isWriteAds && hasAnyMissingPayment && (
+        <label
+          className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground"
+          data-testid="oauth-picker-allow-missing-payment"
+        >
+          <Checkbox
+            checked={allowMissingPaymentSync}
+            disabled={pending}
+            onCheckedChange={(checked) => toggleAllowMissingPayment(checked === true)}
+          />
+          <span>{ta('oauth.allowMissingPaymentReadSync')}</span>
+        </label>
       )}
 
       {error && <ErrorText>{error}</ErrorText>}
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         {slug ? (
-          <Link
-            to="/$slug/social/channels"
-            params={{ slug }}
-            className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
-            data-testid="oauth-picker-cancel"
-          >
-            {t('oauthPickerCancel')}
-          </Link>
+          isAds ? (
+            <Link
+              to="/$slug/ads"
+              params={{ slug }}
+              className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
+              data-testid="oauth-picker-cancel"
+            >
+              {cancelText}
+            </Link>
+          ) : (
+            <Link
+              to="/$slug/social/channels"
+              params={{ slug }}
+              className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
+              data-testid="oauth-picker-cancel"
+            >
+              {cancelText}
+            </Link>
+          )
         ) : (
           <Link
             to="/"
             className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
             data-testid="oauth-picker-cancel"
           >
-            {t('oauthPickerCancel')}
+            {cancelText}
           </Link>
         )}
         <Button
@@ -177,7 +319,7 @@ export function SocialOAuthPicker({
           onClick={handleConfirm}
           data-testid="oauth-picker-submit"
         >
-          {t('oauthPickerSubmit', { count: selected.size })}
+          {submitText}
         </Button>
       </div>
     </div>

@@ -14,7 +14,7 @@
 // with a handful of calls, backs off for the time a rate limit names, and the app never retries in a loop.
 import { createHmac } from 'node:crypto';
 import { Decimal } from 'decimal.js';
-import type { AuthorizeInput, ConnectedAccount, ExchangeInput, Fetch, MetaAppConfig, OAuthConnector } from '@ludy/channel';
+import type { AuthorizeInput, ConnectedAccount, ConnectedAccountBillingWarning, ExchangeInput, Fetch, MetaAppConfig, OAuthConnector } from '@ludy/channel';
 import { ConnectorError, Graph, GraphError, MetaLogin, META_DEFAULT_GRAPH_VERSION, META_GRAPH_HOST, asProviderError } from '@ludy/channel';
 import { AdPlatformError, type AdDailyRow, type AdPlatform, type AdPlatformAccount, type AdPlatformCapabilities } from './index.ts';
 
@@ -39,11 +39,74 @@ const META_CAPABILITIES: AdPlatformCapabilities = { revisionDays: META_REVISION_
 // The fields of the Insights read: the day's money and counts, and the actions the results come from.
 const INSIGHT_FIELDS = 'date_start,spend,impressions,clicks,reach,actions,campaign_id,campaign_name';
 export const ACCOUNT_FIELDS = 'id,name,currency,timezone_name';
+// Billing/funding fields inspected during Meta Ad Account OAuth candidate discovery under existing ads_read (#9890).
+export const ACCOUNT_BILLING_FIELDS = 'funding_source,funding_source_details,account_status,disable_reason';
+export const CANDIDATE_ACCOUNT_FIELDS = `${ACCOUNT_FIELDS},${ACCOUNT_BILLING_FIELDS}`;
 // Meta ad account tasks that allow creating or editing campaigns (`me/adaccounts` and `act_<id>?fields=...user_tasks`).
 export const META_WRITE_TASKS = ['ADVERTISE', 'MANAGE'] as const;
 
 export function hasMetaWriteTask(tasks: unknown): boolean {
   return Array.isArray(tasks) && tasks.some((t) => typeof t === 'string' && (META_WRITE_TASKS as readonly string[]).includes(t));
+}
+
+export interface MetaAdAccountBillingRow {
+  funding_source?: unknown;
+  funding_source_details?: unknown;
+  account_status?: unknown;
+  disable_reason?: unknown;
+}
+
+export interface MetaAdAccountBillingStatus {
+  hasPaymentMethod: boolean;
+  billingWarning?: ConnectedAccountBillingWarning;
+}
+
+const isNonZeroFundingId = (value: unknown): boolean => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 && trimmed !== '0';
+  }
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0;
+  return false;
+};
+
+const integerOf = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+};
+
+// Inspects Meta Marketing API funding and account-status fields into a clean boolean + warning enum (#9890).
+// Raw funding source IDs and card display strings are never returned.
+// Meta account_status codes: 1=ACTIVE, 2=DISABLED, 3=UNSETTLED, 8=PENDING_SETTLEMENT, 9=IN_GRACE_PERIOD, 100=PENDING_CLOSURE, 101=CLOSED, 202=ANY_CLOSED.
+// Meta disable_reason codes: 0=NONE, 3=RISK_PAYMENT, >0=disabled for policy, billing, or closure.
+export function inspectMetaAdAccountBilling(row: MetaAdAccountBillingRow): MetaAdAccountBillingStatus {
+  let hasFunding = isNonZeroFundingId(row.funding_source);
+  if (!hasFunding && row.funding_source_details !== null && typeof row.funding_source_details === 'object' && !Array.isArray(row.funding_source_details)) {
+    const details = row.funding_source_details as { id?: unknown; display_string?: unknown; type?: unknown };
+    hasFunding =
+      isNonZeroFundingId(details.id) ||
+      (typeof details.display_string === 'string' && details.display_string.trim().length > 0) ||
+      (typeof details.type === 'number' && Number.isFinite(details.type) && details.type > 0);
+  }
+  if (!hasFunding) {
+    return { hasPaymentMethod: false, billingWarning: 'missing_payment_method' };
+  }
+  const accountStatus = integerOf(row.account_status);
+  const disableReason = integerOf(row.disable_reason);
+  if (accountStatus === 3 || accountStatus === 8 || accountStatus === 9 || disableReason === 3) {
+    return { hasPaymentMethod: true, billingWarning: 'payment_unsettled' };
+  }
+  if (
+    accountStatus === 2 ||
+    accountStatus === 100 ||
+    accountStatus === 101 ||
+    accountStatus === 202 ||
+    (disableReason !== null && disableReason > 0)
+  ) {
+    return { hasPaymentMethod: true, billingWarning: 'account_disabled' };
+  }
+  return { hasPaymentMethod: true };
 }
 export const ACT_ID = /^act_\d{1,32}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -58,7 +121,17 @@ const HOURLY_DELAY_MS = 60 * 60_000;
 const D = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_HALF_UP });
 
 interface AccountsAnswer {
-  data?: Array<{ id?: unknown; name?: unknown; currency?: unknown; timezone_name?: unknown; account_status?: unknown; user_tasks?: unknown }>;
+  data?: Array<{
+    id?: unknown;
+    name?: unknown;
+    currency?: unknown;
+    timezone_name?: unknown;
+    funding_source?: unknown;
+    funding_source_details?: unknown;
+    account_status?: unknown;
+    disable_reason?: unknown;
+    user_tasks?: unknown;
+  }>;
   paging?: { cursors?: { after?: unknown }; next?: unknown };
 }
 interface InsightRow {
@@ -348,7 +421,7 @@ export class MetaAdsConnector implements OAuthConnector {
       // A failed call is only that: the connection is made without a hash, and the link says so (it drops an earlier one).
       const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({}) as { id?: unknown });
       if (typeof me.id === 'string' && META_USER_ID.test(me.id)) grantedByHash = platformUserHash(this.appSecret, me.id);
-      rows = await listAdAccounts(this.login.graph, token);
+      rows = await listAdAccounts(this.login.graph, token, CANDIDATE_ACCOUNT_FIELDS);
     } catch (error) {
       throw asProviderError(error);
     }
@@ -358,7 +431,18 @@ export class MetaAdsConnector implements OAuthConnector {
     const accounts: ConnectedAccount[] = [];
     for (const row of rows) {
       if (typeof row.id !== 'string' || !ACT_ID.test(row.id)) continue;
-      accounts.push({ provider: META_ADS_PROVIDER, externalAccountId: row.id, displayName: accountName(row.name, row.id), scopes: [...scopes], expiresAt, secret: JSON.stringify({ accessToken: token } satisfies MetaSecret), ...(grantedByHash ? { grantedByHash } : {}) });
+      const billing = inspectMetaAdAccountBilling(row);
+      accounts.push({
+        provider: META_ADS_PROVIDER,
+        externalAccountId: row.id,
+        displayName: accountName(row.name, row.id),
+        scopes: [...scopes],
+        expiresAt,
+        secret: JSON.stringify({ accessToken: token } satisfies MetaSecret),
+        ...(grantedByHash ? { grantedByHash } : {}),
+        hasPaymentMethod: billing.hasPaymentMethod,
+        ...(billing.billingWarning ? { billingWarning: billing.billingWarning } : {}),
+      });
     }
     // A login that reaches no ad account is not a missing permission: the caller says so in words of its own.
     return accounts;

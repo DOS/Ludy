@@ -20,10 +20,22 @@ const testState = vi.hoisted(() => ({
   provider: 'facebook_page',
   finishCalls: [] as Array<Record<string, unknown>>,
   selectCalls: [] as Array<Record<string, unknown>>,
+  startCalls: [] as Array<Record<string, unknown>>,
   finishResponse: null as unknown,
   selectResponse: null as unknown,
   selectError: null as unknown,
+  startResponse: { state: 'M'.repeat(43), authorizeUrl: 'https://www.facebook.com/v24.0/dialog/oauth?scope=ads_read&state=' + 'M'.repeat(43) } as unknown,
   currentOrgs: [] as Array<string | null>,
+  appConfig: null as { modules: string[]; channelOAuthProviders: string[] } | null,
+  meRole: 'owner' as string,
+  adsAppEnabled: true,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => {
+    if (!testState.appConfig) throw new Error('config not loaded');
+    return testState.appConfig;
+  },
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -32,6 +44,10 @@ vi.mock('../src/lib/api.ts', async () => {
   return {
     client: {
       channels: {
+        oauthStart: async (input: Record<string, unknown>) => {
+          testState.startCalls.push(input);
+          return testState.startResponse;
+        },
         oauthFinish: async (input: Record<string, unknown>) => {
           testState.finishCalls.push(input);
           return testState.finishResponse;
@@ -41,6 +57,17 @@ vi.mock('../src/lib/api.ts', async () => {
           if (testState.selectError) throw testState.selectError;
           return testState.selectResponse;
         },
+      },
+      me: {
+        get: async () => ({ orgs: [{ slug: 'hoa-mai', role: testState.meRole }] }),
+      },
+      org: {
+        apps: async () => ({
+          apps: [
+            { id: 'social', effective: true },
+            { id: 'ads', effective: testState.adsAppEnabled },
+          ],
+        }),
       },
       projects: { github: { connectApp: async () => ({}) } },
     },
@@ -87,6 +114,7 @@ async function flushAsync() {
 function installBrowserStub(href: string) {
   const url = new URL(href);
   const store = new Map<string, string>();
+  const assignedUrls: string[] = [];
   const storage = {
     getItem: (key: string) => store.get(key) ?? null,
     setItem: (key: string, value: string) => void store.set(key, value),
@@ -102,6 +130,9 @@ function installBrowserStub(href: string) {
     get search() {
       return url.search;
     },
+    assign: (nextUrl: string) => {
+      assignedUrls.push(nextUrl);
+    },
   };
   const history = {
     replaceState: (_state: unknown, _title: string, nextPath: string) => {
@@ -113,7 +144,7 @@ function installBrowserStub(href: string) {
   (globalThis as Record<string, unknown>).location = location;
   (globalThis as Record<string, unknown>).history = history;
   (globalThis as Record<string, unknown>).sessionStorage = storage;
-  return { url, storage };
+  return { url, storage, assignedUrls };
 }
 
 function toggleRowCheckbox(row: FakeDomNode, checked: boolean) {
@@ -145,10 +176,14 @@ describe('OAuth Page/account picker (#9012)', () => {
     testState.provider = 'facebook_page';
     testState.finishCalls = [];
     testState.selectCalls = [];
+    testState.startCalls = [];
     testState.finishResponse = null;
     testState.selectResponse = null;
     testState.selectError = null;
     testState.currentOrgs = [];
+    testState.appConfig = null;
+    testState.meRole = 'owner';
+    testState.adsAppEnabled = true;
   });
 
   afterEach(async () => {
@@ -157,7 +192,7 @@ describe('OAuth Page/account picker (#9012)', () => {
 
   async function mountCallback(href: string, stateValue: string, locale: 'vi' | 'en' = 'vi') {
     const body = domHarness.installScopedDom();
-    installBrowserStub(href);
+    const browser = installBrowserStub(href);
     rememberOAuthAttempt(stateValue, 'hoa-mai');
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -172,8 +207,9 @@ describe('OAuth Page/account picker (#9012)', () => {
         </QueryClientProvider>,
       );
       await flushAsync();
+      await flushAsync();
     });
-    return container;
+    return { container, browser };
   }
 
   it('renders checklist unchecked by default, filters by search, supports Select all visible / Clear all, and connects only selected Pages', async () => {
@@ -198,7 +234,7 @@ describe('OAuth Page/account picker (#9012)', () => {
     };
 
     const st = 'A'.repeat(43);
-    const container = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=oauth-code-1&state=${st}`, st, 'vi');
+    const { container } = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=oauth-code-1&state=${st}`, st, 'vi');
 
     expect(testState.finishCalls).toEqual([{ provider: 'facebook_page', state: st, code: 'oauth-code-1' }]);
     expect(testState.selectCalls).toEqual([]);
@@ -276,7 +312,7 @@ describe('OAuth Page/account picker (#9012)', () => {
       skipped: 0,
     };
     const st = 'B'.repeat(43);
-    const container = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=single-code&state=${st}`, st, 'vi');
+    const { container } = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=single-code&state=${st}`, st, 'vi');
     expect(container.querySelector('[data-testid="oauth-account-picker"]')).toBeNull();
     expect(container.textContent).toContain('Đã kết nối: Trang Duy Nhất');
     expect(testState.selectCalls).toEqual([]);
@@ -317,5 +353,167 @@ describe('OAuth Page/account picker (#9012)', () => {
     );
     expect(pendingHtml).toContain('aria-busy="true"');
     expect(pendingHtml).toContain('data-slot="button-spinner"');
+  });
+
+  it('shows guided Meta Ad Account connect step after Facebook Page OAuth for owner/admin when Ads is enabled, and launches meta_ads OAuth (#9890)', async () => {
+    testState.appConfig = { modules: ['social', 'ads'], channelOAuthProviders: ['facebook_page', 'meta_ads'] };
+    testState.meRole = 'admin';
+    testState.adsAppEnabled = true;
+    testState.finishResponse = {
+      status: 'connected',
+      connections: [{ connectionId: '44444444-4444-4444-8444-444444444444', displayName: 'Tiệm Bánh Mì Hoa Mai', reconnected: false }],
+      failed: [],
+      skipped: 0,
+    };
+
+    const st = 'C'.repeat(43);
+    const { container, browser } = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=fb-ok&state=${st}`, st, 'vi');
+
+    const step = container.querySelector('[data-testid="guided-meta-ads-step"]');
+    expect(step).not.toBeNull();
+    expect(step!.textContent).toContain(viMessages.social.guidedMetaAdsTitle);
+    const connectBtn = container.querySelector('[data-testid="guided-meta-ads-connect"]')!;
+    const skipLink = container.querySelector('[data-testid="guided-meta-ads-skip"]')!;
+    expect(connectBtn.className).toContain('min-h-11');
+    expect(connectBtn.textContent).toBe(viMessages.social.guidedMetaAdsAction);
+    expect(skipLink.className).toContain('min-h-11');
+    expect(skipLink.getAttribute('href')).toBe('/hoa-mai/social/channels');
+
+    await act(async () => {
+      clickNode(connectBtn);
+      await flushAsync();
+    });
+    expect(testState.startCalls).toEqual([{ provider: 'meta_ads' }]);
+    expect(browser.assignedUrls).toEqual([`https://www.facebook.com/v24.0/dialog/oauth?scope=ads_read&state=${'M'.repeat(43)}`]);
+  });
+
+  it('hides guided Meta Ad Account step when user is not owner/admin or Ads module is off (#9890)', async () => {
+    testState.appConfig = { modules: ['social', 'ads'], channelOAuthProviders: ['facebook_page', 'meta_ads'] };
+    testState.finishResponse = {
+      status: 'connected',
+      connections: [{ connectionId: '44444444-4444-4444-8444-444444444444', displayName: 'Trang A', reconnected: false }],
+      failed: [],
+      skipped: 0,
+    };
+
+    testState.meRole = 'member';
+    const stMember = 'D'.repeat(43);
+    const memberMount = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=fb-m&state=${stMember}`, stMember, 'en');
+    expect(memberMount.container.querySelector('[data-testid="guided-meta-ads-step"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    testState.qc.clear();
+    testState.meRole = 'owner';
+    testState.adsAppEnabled = false;
+    const stOff = 'E'.repeat(43);
+    const offMount = await mountCallback(`https://app.ludy.test/channels/oauth/facebook_page/callback?code=fb-off&state=${stOff}`, stOff, 'en');
+    expect(offMount.container.querySelector('[data-testid="guided-meta-ads-step"]')).toBeNull();
+  });
+
+  it('supports searching Meta Ad Accounts by display name or numeric ID, warns on missing payment method with safe Meta Billing link, and enforces opt-in / write lock (#9890)', async () => {
+    const selectionId = '55555555-5555-4555-8555-555555555555';
+    testState.provider = 'meta_ads';
+    testState.finishResponse = {
+      status: 'select',
+      selectionId,
+      expiresAt: '2026-12-18T10:10:00.000Z',
+      candidates: [
+        { externalAccountId: 'act_111222333', displayName: 'Tài khoản chính', alreadyConnected: false, hasPaymentMethod: true },
+        { externalAccountId: 'act_444555666', displayName: 'Tài khoản mới', alreadyConnected: false, hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
+        { externalAccountId: 'act_bad;alert(1)', displayName: 'Malformed ID', alreadyConnected: false, hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
+      ],
+      connections: [],
+      failed: [],
+      skipped: 0,
+    };
+    testState.selectResponse = {
+      connections: [{ connectionId: '66666666-6666-4666-8666-666666666666', displayName: 'Tài khoản chính', reconnected: false }],
+      failed: [],
+      skipped: 0,
+    };
+
+    const st = 'F'.repeat(43);
+    const { container } = await mountCallback(`https://app.ludy.test/channels/oauth/meta_ads/callback?code=ads-1&state=${st}`, st, 'vi');
+
+    const unfundedRow = container.querySelector('[data-testid="oauth-picker-row-act_444555666"]')!;
+    const warning = container.querySelector('[data-testid="oauth-picker-warning-act_444555666"]')!;
+    expect(warning.textContent).toContain('Chưa có phương thức thanh toán cho tài khoản quảng cáo này');
+    const billingLink = container.querySelector('[data-testid="oauth-picker-billing-link-act_444555666"]')!;
+    expect(billingLink.getAttribute('href')).toBe('https://adsmanager.facebook.com/ads/manager/account_settings/account_billing/?act=444555666');
+    expect(billingLink.getAttribute('target')).toBe('_blank');
+    expect(billingLink.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(billingLink.className).toContain('min-h-11');
+    // Malformed ID never renders an external billing link.
+    const billingLinks = container.querySelectorAll('a').filter((a) => (a.getAttribute('href') ?? '').includes('adsmanager.facebook.com'));
+    expect(billingLinks).toHaveLength(1);
+    // Unfunded checkbox is locked by default and excluded from Select all visible.
+    const unfundedCheckboxInput = unfundedRow.querySelectorAll('input').find((el) => el.type === 'checkbox');
+    expect(unfundedCheckboxInput?.disabled).toBe(true);
+
+    // Search by numeric ID without act_ prefix narrows to act_111222333.
+    const searchInput = container.querySelector('[data-testid="oauth-picker-search"]')!;
+    await act(async () => {
+      typeSearch(searchInput, '111222333');
+    });
+    expect(container.querySelector('[data-testid="oauth-picker-row-act_111222333"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="oauth-picker-row-act_444555666"]')).toBeNull();
+
+    // Clear search and click Select all visible -> selects only funded account act_111222333.
+    await act(async () => {
+      typeSearch(searchInput, '');
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="oauth-picker-select-all"]')!);
+    });
+    expect(container.querySelector('[data-testid="oauth-picker-row-act_111222333"]')?.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(container.querySelector('[data-testid="oauth-picker-row-act_444555666"]')?.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('false');
+
+    // Explicit read-only opt-in unlocks unfunded row; unchecking opt-in deselects it again.
+    const optIn = container.querySelector('[data-testid="oauth-picker-allow-missing-payment"]')!;
+    await act(async () => {
+      toggleRowCheckbox(optIn, true);
+    });
+    await act(async () => {
+      toggleRowCheckbox(container.querySelector('[data-testid="oauth-picker-row-act_444555666"]')!, true);
+    });
+    expect(container.querySelector('[data-testid="oauth-picker-row-act_444555666"]')?.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => {
+      toggleRowCheckbox(optIn, false);
+    });
+    expect(container.querySelector('[data-testid="oauth-picker-row-act_444555666"]')?.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('false');
+
+    // Cancel link points back to Ads for meta_ads.
+    expect(container.querySelector('[data-testid="oauth-picker-cancel"]')?.getAttribute('href')).toBe('/hoa-mai/ads');
+
+    // Submit connects only act_111222333.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="oauth-picker-submit"]')!);
+      await flushAsync();
+    });
+    expect(testState.selectCalls).toEqual([
+      { provider: 'meta_ads', selectionId, externalAccountIds: ['act_111222333'] },
+    ]);
+  });
+
+  it('renders English Meta Ad Account picker warning and hides read-only opt-in for metawrite_ads (#9890)', () => {
+    const html = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+        <SocialOAuthPicker
+          provider="metawrite_ads"
+          candidates={[
+            { externalAccountId: 'act_777888999', displayName: 'Unfunded Write Account', alreadyConnected: false, hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
+          ]}
+          slug="hoa-mai"
+          pending={false}
+          error={null}
+          onSubmit={() => undefined}
+        />
+      </IntlProvider>,
+    );
+    expect(html).toContain('Missing payment method for this Ad account');
+    expect(html).toContain(enMessages.ads.oauth.writeDisabledMissingPayment);
+    expect(html).toContain('https://adsmanager.facebook.com/ads/manager/account_settings/account_billing/?act=777888999');
+    expect(html).not.toContain('oauth-picker-allow-missing-payment');
   });
 });

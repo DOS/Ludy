@@ -1811,6 +1811,7 @@ export const KERNEL_ERROR_CODES = [
   // Running ads (ADR-0043, #2294): the requests that open the way to spend, and lowering a cap.
   'ADS_WRITE_OFF',
   'ADS_WRITE_NEEDS_READ',
+  'ADS_MISSING_PAYMENT_METHOD',
   'ADS_CAP_ACCOUNT_UNSYNCED',
   'ADS_CAP_CURRENCY',
   'ADS_REQUEST_OPEN',

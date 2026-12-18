@@ -584,8 +584,8 @@ export const zChannelConnection = z.object({
 
 // Providers connected through an OAuth dialog (Social plan S6), and the attempt's state: 32 random bytes, base64url.
 export const OAUTH_CHANNEL_PROVIDERS = ['facebook_page', 'instagram', 'zalo_oa', 'threads', 'linkedin', 'youtube', 'tiktok', 'x', 'google_business', 'pinterest', 'linkedin_page'] as const;
-// Social OAuth providers where one user grant can cover multiple pages/locations and requires an explicit picker when > 1 (#9012).
-export const OAUTH_MULTI_ACCOUNT_PROVIDERS = ['facebook_page', 'instagram', 'linkedin_page', 'google_business'] as const;
+// Social and Meta Ads OAuth providers where one user grant can cover multiple pages/accounts and uses an explicit picker (#9012, #9890).
+export const OAUTH_MULTI_ACCOUNT_PROVIDERS = ['facebook_page', 'instagram', 'linkedin_page', 'google_business', 'meta_ads', 'metawrite_ads'] as const;
 export type OAuthMultiAccountProvider = (typeof OAUTH_MULTI_ACCOUNT_PROVIDERS)[number];
 export const zOAuthMultiAccountProvider = z.enum(OAUTH_MULTI_ACCOUNT_PROVIDERS);
 export function isOAuthMultiAccountProvider(provider: string): provider is OAuthMultiAccountProvider {
@@ -610,11 +610,17 @@ export const zOAuthFailedAccount = z.object({
   code: z.string(),
 });
 
+export const OAUTH_CANDIDATE_BILLING_WARNINGS = ['missing_payment_method', 'payment_unsettled', 'account_disabled'] as const;
+export type OAuthCandidateBillingWarning = (typeof OAUTH_CANDIDATE_BILLING_WARNINGS)[number];
+
 export const zOAuthSelectionCandidate = z.object({
   externalAccountId: z.string(),
   displayName: z.string(),
   alreadyConnected: z.boolean(),
+  hasPaymentMethod: z.boolean().optional(),
+  billingWarning: z.enum(OAUTH_CANDIDATE_BILLING_WARNINGS).optional(),
 });
+export type OAuthSelectionCandidate = z.infer<typeof zOAuthSelectionCandidate>;
 
 export const zOAuthFinishResult = z.discriminatedUnion('status', [
   z.object({
