@@ -957,6 +957,145 @@ describe('pill-ui DOM and styles', () => {
     }
   });
 
+  it('allows server TTL expiry to dismiss server-pushed note status while paused without latching localNoteStatus (#9997)', async () => {
+    let statusWrites = 0;
+    const makePausedEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      let text = '';
+      return {
+        id,
+        get textContent() {
+          return text;
+        },
+        set textContent(next: string) {
+          if (id === 'pill-note-status') statusWrites += 1;
+          text = next;
+        },
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        focus: () => undefined,
+        addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, key?: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+        'pill-bookmark',
+        'pill-note-toggle',
+        'pill-notes-count',
+        'pill-note-bar',
+        'pill-note-timestamp',
+        'pill-note-input',
+        'pill-note-save',
+        'pill-note-status',
+      ].map((id) => [id, makePausedEl(id)]),
+    );
+    byId.get('pill-note-bar')!.classList.add('hidden');
+    byId.get('pill-note-status')!.classList.add('hidden');
+
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-paused-ttl',
+            title: 'Họp tạm dừng',
+            elapsedMs: 20_000,
+            paused: true,
+            warning: null,
+          }),
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          pillBookmark: async (): Promise<PillNoteResponse> => {
+            // Mirror controller.ts: updatePill pushes server noteStatus before IPC promise resolves.
+            pushUpdate({
+              meetingId: 'm-paused-ttl',
+              title: 'Họp tạm dừng',
+              elapsedMs: 20_000,
+              paused: true,
+              warning: null,
+              notesCount: 1,
+              noteStatus: 'Đã đánh dấu 00:20',
+            });
+            return { ok: true, notesCount: 1, statusText: 'Đã đánh dấu 00:20' };
+          },
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      bootPillUi();
+      await flush();
+
+      const statusEl = byId.get('pill-note-status')!;
+      byId.get('pill-bookmark')!.dispatch('click');
+      await flush();
+      expect(statusEl.textContent).toBe('Đã đánh dấu 00:20');
+      expect(statusEl.classList.contains('hidden')).toBe(false);
+
+      // Repeating identical status does not rewrite textContent on the live region.
+      const writesAfterShow = statusWrites;
+      pushUpdate({
+        meetingId: 'm-paused-ttl',
+        title: 'Họp tạm dừng',
+        elapsedMs: 20_000,
+        paused: true,
+        warning: null,
+        notesCount: 1,
+        noteStatus: 'Đã đánh dấu 00:20',
+      });
+      expect(statusWrites).toBe(writesAfterShow);
+
+      // When server 4s TTL expires while paused (noteStatus omitted/null), status clears cleanly.
+      pushUpdate({
+        meetingId: 'm-paused-ttl',
+        title: 'Họp tạm dừng',
+        elapsedMs: 20_000,
+        paused: true,
+        warning: null,
+        notesCount: 1,
+        noteStatus: null,
+      });
+      expect(statusEl.textContent).toBe('');
+      expect(statusEl.classList.contains('hidden')).toBe(true);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
   it('routes onPillFocusNote through requestExpand so 1s ticks do not collapse mid-typing and missing pillSetExpanded never wedges pendingExpandTarget (#9997)', async () => {
     const focusState: { active: string | null } = { active: null };
     const makeExpandEl = (id: string) => {

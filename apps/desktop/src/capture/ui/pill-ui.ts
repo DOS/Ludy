@@ -216,6 +216,8 @@ export function bootPillUi(): void {
   let lastElapsedMs = 0;
   let capturedNoteSeconds: number | null = null;
   let localNoteStatus: { text: string; isError: boolean } | null = null;
+  let serverNoteStatusGen = 0;
+  let lastServerNoteStatus: { text: string; isError: boolean } | null = null;
   let lastAudioHealth: PillAudioHealth | null = null;
   let lastAudioHealthKey: string | null = null;
 
@@ -333,12 +335,12 @@ export function bootPillUi(): void {
   const renderNoteStatus = (status: string | null | undefined, isError = false) => {
     if (!noteStatusEl) return;
     if (status) {
-      noteStatusEl.textContent = status;
+      if (noteStatusEl.textContent !== status) noteStatusEl.textContent = status;
       noteStatusEl.classList.remove('hidden');
       if (isError) noteStatusEl.classList.add('is-error');
       else noteStatusEl.classList.remove('is-error');
     } else {
-      noteStatusEl.textContent = '';
+      if (noteStatusEl.textContent !== '') noteStatusEl.textContent = '';
       noteStatusEl.classList.add('hidden');
       noteStatusEl.classList.remove('is-error');
     }
@@ -386,6 +388,7 @@ export function bootPillUi(): void {
       pendingExpandTarget = null;
       capturedNoteSeconds = null;
       localNoteStatus = null;
+      lastServerNoteStatus = null;
       if (noteInputEl) noteInputEl.value = '';
       detachStatus.textContent = '';
     }
@@ -418,12 +421,18 @@ export function bootPillUi(): void {
     }
     syncNoteComposerUi();
     if (state.noteStatus) {
+      const serverIsError = state.noteStatusError === true;
+      serverNoteStatusGen += 1;
+      lastServerNoteStatus = { text: state.noteStatus, isError: serverIsError };
       localNoteStatus = null;
-      renderNoteStatus(state.noteStatus, state.noteStatusError === true);
-    } else if (localNoteStatus) {
-      renderNoteStatus(localNoteStatus.text, localNoteStatus.isError);
+      renderNoteStatus(state.noteStatus, serverIsError);
     } else {
-      renderNoteStatus(null, false);
+      lastServerNoteStatus = null;
+      if (localNoteStatus) {
+        renderNoteStatus(localNoteStatus.text, localNoteStatus.isError);
+      } else {
+        renderNoteStatus(null, false);
+      }
     }
     if (state.eventTitle) {
       eventRow.classList.remove('hidden');
@@ -457,6 +466,7 @@ export function bootPillUi(): void {
     clearLocalNoteStatus();
     const elapsedSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
     const reqGen = meetingGen;
+    const reqStatusGen = serverNoteStatusGen;
     savingNote = true;
     syncControls();
     syncNoteComposerUi();
@@ -470,8 +480,15 @@ export function bootPillUi(): void {
         const statusText = res.statusText || (!res.ok && !res.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
         if (statusText) {
           const isError = !res.ok && !res.queued;
-          localNoteStatus = { text: statusText, isError };
-          renderNoteStatus(statusText, isError);
+          const pushedByServer =
+            serverNoteStatusGen > reqStatusGen &&
+            lastServerNoteStatus !== null &&
+            lastServerNoteStatus.text === statusText &&
+            lastServerNoteStatus.isError === isError;
+          if (!pushedByServer) {
+            localNoteStatus = { text: statusText, isError };
+            renderNoteStatus(statusText, isError);
+          }
         }
         if (res.ok || res.queued) {
           noteInputEl.value = '';
@@ -487,6 +504,7 @@ export function bootPillUi(): void {
     if (!bridge.pillBookmark || bookmarking || stopping) return;
     clearLocalNoteStatus();
     const reqGen = meetingGen;
+    const reqStatusGen = serverNoteStatusGen;
     bookmarking = true;
     syncControls();
     void bridge
@@ -499,8 +517,15 @@ export function bootPillUi(): void {
         const statusText = res.statusText || (!res.ok && !res.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
         if (statusText) {
           const isError = !res.ok && !res.queued;
-          localNoteStatus = { text: statusText, isError };
-          renderNoteStatus(statusText, isError);
+          const pushedByServer =
+            serverNoteStatusGen > reqStatusGen &&
+            lastServerNoteStatus !== null &&
+            lastServerNoteStatus.text === statusText &&
+            lastServerNoteStatus.isError === isError;
+          if (!pushedByServer) {
+            localNoteStatus = { text: statusText, isError };
+            renderNoteStatus(statusText, isError);
+          }
         }
         syncControls();
       });
@@ -515,7 +540,14 @@ export function bootPillUi(): void {
     }
     const seq = ++expandSeq;
     pendingExpandTarget = next;
-    void Promise.resolve(bridge.pillSetExpanded(next))
+    let call: Promise<{ ok: boolean; expanded: boolean }>;
+    try {
+      call = bridge.pillSetExpanded(next);
+    } catch {
+      if (seq === expandSeq) pendingExpandTarget = null;
+      return;
+    }
+    void Promise.resolve(call)
       .catch(() => undefined)
       .finally(() => {
         if (seq === expandSeq) pendingExpandTarget = null;
