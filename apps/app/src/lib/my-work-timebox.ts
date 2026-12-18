@@ -6,10 +6,12 @@ import {
   DEFAULT_WORKING_HOURS,
   TODO_DURATION_MAX,
   TODO_DURATION_MIN,
+  addTodoLocalDays,
   isTimeZone,
   vietnamHolidays,
   weekdayOf,
   zonedDate,
+  zonedInstant,
   type PublicHoliday,
   type WorkingHours,
 } from '@ludy/kernel-contract';
@@ -234,15 +236,53 @@ function subtractMinuteIntervals(
   return free;
 }
 
-/** Resolves normalized working-hour minute windows for a local `YYYY-MM-DD` day (empty on VN holidays/off days). */
+const MINUTE_MS = 60_000;
+
+/**
+ * Resolves normalized working-hour minute windows for a local `YYYY-MM-DD` day in `timeZone`
+ * (empty on VN holidays/off days). When `workingHours.timeZone` differs from `timeZone`, converts
+ * windows via UTC instants into `timeZone`'s local day bounds.
+ */
 export function workingWindowsForDay(
   day: string,
   workingHours: WorkingHours | null | undefined,
   holiday?: PublicHoliday | null | undefined,
+  timeZone?: string | null | undefined,
 ): MinuteInterval[] {
   if (!ISO_DATE_RE.test(day)) return [];
   if (holiday) return [];
   const effectiveHours = workingHours ?? DEFAULT_WORKING_HOURS;
+  const viewerZone = timeZone && isTimeZone(timeZone) ? timeZone : effectiveHours.timeZone;
+
+  if (
+    workingHours
+    && isTimeZone(workingHours.timeZone)
+    && workingHours.timeZone !== viewerZone
+  ) {
+    const dayStartMs = zonedInstant(viewerZone, day, 0);
+    const dayEndMs = zonedInstant(viewerZone, addTodoLocalDays(day, 1), 0);
+    if (dayEndMs <= dayStartMs) return [];
+    const zoneStartDate = zonedDate(workingHours.timeZone, dayStartMs);
+    const zoneEndDate = zonedDate(workingHours.timeZone, dayEndMs - 1);
+    const candidateDates = zoneStartDate === zoneEndDate ? [zoneStartDate] : [zoneStartDate, zoneEndDate];
+    const converted: MinuteInterval[] = [];
+    for (const d of candidateDates) {
+      const wd = weekdayOf(d);
+      for (const w of workingHours.windows) {
+        if (w.weekday !== wd) continue;
+        if (!Number.isFinite(w.start) || !Number.isFinite(w.end) || w.end <= w.start) continue;
+        const startMs = Math.max(dayStartMs, zonedInstant(workingHours.timeZone, d, w.start));
+        const endMs = Math.min(dayEndMs, zonedInstant(workingHours.timeZone, d, w.end));
+        if (endMs > startMs) {
+          const startMin = Math.max(0, Math.min(24 * 60, Math.round((startMs - dayStartMs) / MINUTE_MS)));
+          const endMin = Math.max(0, Math.min(24 * 60, Math.round((endMs - dayStartMs) / MINUTE_MS)));
+          if (endMin > startMin) converted.push({ start: startMin, end: endMin });
+        }
+      }
+    }
+    return mergeMinuteIntervals(converted);
+  }
+
   const weekday = weekdayOf(day);
   const raw: MinuteInterval[] = [];
   for (const w of effectiveHours.windows) {
@@ -263,10 +303,11 @@ export function isSlotWithinWorkingHours(
   endMin: number,
   workingHours: WorkingHours | null | undefined,
   holidaysByDay?: Readonly<Record<string, PublicHoliday | undefined>> | null,
+  timeZone?: string | null | undefined,
 ): boolean {
   if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) return false;
   const holiday = holidaysByDay?.[day] ?? null;
-  const windows = workingWindowsForDay(day, workingHours, holiday);
+  const windows = workingWindowsForDay(day, workingHours, holiday, timeZone);
   return windows.some((w) => w.start <= startMin && endMin <= w.end);
 }
 
@@ -283,9 +324,10 @@ export function computeDayCapacityMetrics(
   items: readonly MyWorkCalendarItem[],
   workingHours: WorkingHours | null | undefined,
   holiday?: PublicHoliday | null | undefined,
+  timeZone?: string | null | undefined,
 ): DayCapacityMetrics {
   const dayItems = items.filter((item) => item.day === day);
-  const workWindows = workingWindowsForDay(day, workingHours, holiday ?? null);
+  const workWindows = workingWindowsForDay(day, workingHours, holiday ?? null, timeZone);
   const workingMinutes = sumMinuteIntervals(workWindows);
 
   let plannedTodoMinutes = 0;
@@ -430,7 +472,7 @@ export function findNextFreeTimeboxSlot(
     if (nowDay !== null && day < nowDay) continue;
 
     const holiday = holidaysByDay?.[day] ?? null;
-    const workWindows = workingWindowsForDay(day, workingHours, holiday);
+    const workWindows = workingWindowsForDay(day, workingHours, holiday, zone);
     if (workWindows.length === 0) continue;
 
     const dayItems = (itemsByDay[day] ?? []).filter((item) => item.day === day);

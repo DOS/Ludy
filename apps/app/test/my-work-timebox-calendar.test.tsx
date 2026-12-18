@@ -28,6 +28,7 @@ await bootstrapDom.teardownScopedDom();
 
 vi.mock('../src/lib/api.ts', () => ({
   errorMessage: String,
+  takeOrgLeftNotice: () => null,
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -70,7 +71,10 @@ vi.mock('@ludy/ui/components/popover', async () => {
       const ctx = useContext(PopoverCtx);
       const onClick = () => ctx.setOpen(!ctx.open);
       if (isValidElement(render)) {
-        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+        const renderEl = render as ReactElement<Record<string, unknown>>;
+        return children === undefined
+          ? cloneElement(renderEl, { ...rest, onClick })
+          : cloneElement(renderEl, { ...rest, onClick }, children);
       }
       return (
         <button type="button" onClick={onClick} {...rest}>
@@ -833,5 +837,141 @@ describe('MyWorkTimeboxCalendar & MyWorkSplitCalendarRail capacity UX and smart 
       dueTime: '10:00',
       durationMinutes: 60,
     });
+  });
+
+  it('guards viewer read-only mode in week view, fires onNoFreeSlot on holiday-only view, preserves explicit dueOn on quick preset, and hides split-rail capacity while loading', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const onNoFreeSlot = vi.fn();
+    const onOpenEditTimeblock = vi.fn();
+    const onTimeblockTodo = vi.fn();
+    const onSmartScheduleRail = vi.fn();
+
+    const datedTodo = makeTodo({
+      id: 'todo-dated-1',
+      title: 'Ký biên bản bàn giao',
+      revision: 3,
+      dueOn: '2026-04-30', // Holiday (0 capacity)
+      dueTime: null,
+      durationMinutes: 30,
+      calendarEventId: null,
+    });
+
+    // Viewer week mode hides @Vy planner and smart-schedule write controls
+    const viewerHtml = renderWithIntl(
+      'vi',
+      <MyWorkTimeboxCalendar
+        slug="demo"
+        locale="vi"
+        timeZone={DEFAULT_TIME_ZONE}
+        today="2026-04-28"
+        calendarMode="week"
+        calendarAnchor="2026-04-28"
+        days={['2026-04-27', '2026-04-28', '2026-04-29', '2026-04-30', '2026-05-01', '2026-05-02', '2026-05-03']}
+        rangeLabel="Tuần 27/04/2026 đến 03/05/2026"
+        itemsByDay={{}}
+        unscheduledTodos={[datedTodo]}
+        teamTasks={[makeTask({ id: 'task-v1' })]}
+        workingHours={SPLIT_VN_HOURS}
+        writer={false}
+        projectsActive={true}
+        timeblockPending={false}
+        untimeblockPending={false}
+        creatingMeetingPrepId={null}
+        onTimeblockTodo={() => {}}
+        onUntimeblockTodo={() => {}}
+        onCreateTimeblockedTodo={() => {}}
+        onOpenEditTimeblock={() => {}}
+        onScheduleTeamTask={() => {}}
+        onOpenMeetingPrep={() => {}}
+        onOpenVyPlanner={() => {}}
+      />,
+    );
+    expect(viewerHtml).toContain('data-testid="calendar-week-capacity-strip"');
+    expect(viewerHtml).not.toContain('data-testid="calendar-week-vy-planner"');
+    expect(viewerHtml).not.toContain('data-testid="calendar-smart-schedule-todo-todo-dated-1"');
+    expect(viewerHtml).not.toContain('data-testid="calendar-smart-schedule-task-task-v1"');
+
+    // Mounted holiday-only view: Smart Schedule calls onNoFreeSlot + falls back to edit dialog;
+    // quick-preset 30p preserves explicit dueOn ('2026-04-30') without silently shifting day;
+    // Split Rail hides capacity and ignores smart-schedule click while loading=true.
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+          <div>
+            <MyWorkTimeboxCalendar
+              slug="demo"
+              locale="vi"
+              timeZone={DEFAULT_TIME_ZONE}
+              today="2026-04-30"
+              calendarMode="day"
+              calendarAnchor="2026-04-30"
+              days={['2026-04-30']}
+              rangeLabel="Lịch ngày 30/04/2026"
+              itemsByDay={{}}
+              unscheduledTodos={[datedTodo]}
+              workingHours={SPLIT_VN_HOURS}
+              writer={true}
+              projectsActive={true}
+              timeblockPending={false}
+              untimeblockPending={false}
+              creatingMeetingPrepId={null}
+              nowMs={Date.parse('2026-04-30T01:00:00.000Z')}
+              onTimeblockTodo={onTimeblockTodo}
+              onUntimeblockTodo={() => {}}
+              onCreateTimeblockedTodo={() => {}}
+              onOpenEditTimeblock={onOpenEditTimeblock}
+              onScheduleTeamTask={() => {}}
+              onOpenMeetingPrep={() => {}}
+              onNoFreeSlot={onNoFreeSlot}
+            />
+            <MyWorkSplitCalendarRail
+              day="2026-04-28"
+              today="2026-04-28"
+              dayHeading="Hôm nay, 28/04"
+              items={[]}
+              unscheduledTodos={[datedTodo]}
+              workingHours={SPLIT_VN_HOURS}
+              timeZone={DEFAULT_TIME_ZONE}
+              loading={true}
+              error={null}
+              writer={true}
+              vyOpen={false}
+              onDayChange={() => {}}
+              onOpenFullCalendar={() => {}}
+              onOpenTodo={() => {}}
+              onOpenTimeblock={() => {}}
+              onQuickSchedule={() => {}}
+              onSmartSchedule={onSmartScheduleRail}
+              onOpenVyPlanner={() => {}}
+            />
+          </div>
+        </IntlProvider>,
+      );
+    });
+
+    await clickNode(container.querySelector('[data-testid="calendar-smart-schedule-todo-todo-dated-1"]'));
+    expect(onNoFreeSlot).toHaveBeenCalledTimes(1);
+    expect(onOpenEditTimeblock).toHaveBeenCalledWith(datedTodo, '2026-04-30', '09:00');
+
+    await clickNode(container.querySelector('[data-testid="calendar-quick-preset-todo-dated-1-30"]'));
+    expect(onTimeblockTodo).toHaveBeenCalledWith({
+      todoId: 'todo-dated-1',
+      revision: 3,
+      dueOn: '2026-04-30',
+      dueTime: '09:00',
+      durationMinutes: 30,
+    });
+
+    // While loading=true, capacity bar is hidden and smart schedule button is disabled
+    expect(container.querySelector('[data-testid="split-rail-capacity"]')).toBeNull();
+    const loadingRailBtn = container.querySelector('[data-testid="split-rail-smart-schedule-todo-dated-1"]');
+    expect(loadingRailBtn?.disabled).toBe(true);
+    await clickNode(loadingRailBtn);
+    expect(onSmartScheduleRail).not.toHaveBeenCalled();
   });
 });

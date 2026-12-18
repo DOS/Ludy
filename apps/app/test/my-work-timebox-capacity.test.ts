@@ -346,6 +346,22 @@ describe('findNextFreeTimeboxSlot (#9783)', () => {
     expect(none).toBeNull();
   });
 
+  it('converts working hours cleanly when workingHours.timeZone differs from viewer timeZone', () => {
+    // 09:00-17:00 Asia/Tokyo (UTC+9) equals 07:00-15:00 Asia/Ho_Chi_Minh (UTC+7)
+    const tokyoHours: WorkingHours = {
+      timeZone: 'Asia/Tokyo',
+      windows: [{ weekday: 2, start: 9 * 60, end: 17 * 60 }], // Tuesday
+    };
+    const day = '2026-04-28'; // Tuesday
+    expect(isSlotWithinWorkingHours(day, 7 * 60, 7 * 60 + 30, tokyoHours, {}, DEFAULT_TIME_ZONE)).toBe(true);
+    expect(isSlotWithinWorkingHours(day, 14 * 60 + 30, 15 * 60, tokyoHours, {}, DEFAULT_TIME_ZONE)).toBe(true);
+    expect(isSlotWithinWorkingHours(day, 15 * 60, 15 * 60 + 30, tokyoHours, {}, DEFAULT_TIME_ZONE)).toBe(false);
+
+    const slot = findNextFreeTimeboxSlot([day], {}, tokyoHours, {}, 30, day, null, DEFAULT_TIME_ZONE);
+    expect(slot?.startTime).toBe('07:00');
+    expect(slot?.endTime).toBe('07:30');
+  });
+
   it('maintains strict vi/en i18n key parity with zero em dashes in myWork.calendar', () => {
     const viCal = viMessages.myWork.calendar;
     const enCal = en.myWork.calendar;

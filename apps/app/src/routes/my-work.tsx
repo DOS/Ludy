@@ -2089,6 +2089,7 @@ export function MyWorkPage() {
   });
 
   const suggestFreeTimeForDay = (targetDay: string, durationMinutes: number): string => {
+    if (!calendarRange.days.includes(targetDay)) return '09:00';
     const slot = findNextFreeTimeboxSlot(
       [targetDay],
       calendarItemsByDay,
@@ -2108,10 +2109,11 @@ export function MyWorkPage() {
     timeblockMutation.reset();
     untimeblockMutation.reset();
     focusBlockMutation.reset();
-    const smartTime =
-      !item.startTime || item.startTime === '00:00'
-        ? suggestFreeTimeForDay(defaults.dueOn, defaults.durationMinutes)
-        : defaults.dueTime;
+    const itemStartMin = Number.isFinite(item.startMin) ? item.startMin : null;
+    const needsSmartTime = itemStartMin === null || itemStartMin <= 0 || itemStartMin >= 23 * 60 + 45;
+    const smartTime = needsSmartTime
+      ? suggestFreeTimeForDay(defaults.dueOn, defaults.durationMinutes)
+      : defaults.dueTime;
     setTimeblockPrompt({
       todo: null,
       title: defaults.title,
@@ -4729,7 +4731,7 @@ export function MyWorkPage() {
             workingHours={calendarQuery.data?.hours}
             timeZone={viewerTz}
             loading={calendarQuery.isPending}
-            transitioning={isListTransitioning}
+            transitioning={isListTransitioning || timeblockMutation.isPending || focusBlockMutation.isPending}
             error={calendarQuery.error}
             writer={writer}
             vyOpen={vyOpen}
@@ -4775,7 +4777,7 @@ export function MyWorkPage() {
               });
             }}
             onSmartSchedule={({ todo, dueOn, dueTime, durationMinutes }) => {
-              if (isListTransitioning || isOptimisticTodoId(todo.id)) return;
+              if (isListTransitioning || timeblockMutation.isPending || isOptimisticTodoId(todo.id)) return;
               timeblockMutation.mutate({
                 todoId: todo.id,
                 revision: todo.revision,

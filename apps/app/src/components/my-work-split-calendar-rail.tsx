@@ -103,8 +103,8 @@ export function MyWorkSplitCalendarRail({
 
   const holiday = useMemo(() => getVietnamHolidayForDay(day), [day]);
   const capacity = useMemo(
-    () => computeDayCapacityMetrics(day, items, workingHours, holiday),
-    [day, items, workingHours, holiday],
+    () => computeDayCapacityMetrics(day, items, workingHours, holiday, timeZone),
+    [day, items, workingHours, holiday, timeZone],
   );
   const usedHours = formatCapacityHoursNumber(capacity.totalLoadMinutes);
   const totalHours = formatCapacityHoursNumber(capacity.workingMinutes);
@@ -198,68 +198,70 @@ export function MyWorkSplitCalendarRail({
           />
         )}
 
-        {/* Daily capacity meter / off-day indicator */}
-        <div
-          data-testid="split-rail-capacity"
-          data-capacity-status={capacity.status}
-          className="space-y-1 pt-0.5"
-        >
-          {capacity.status === 'off_day' ? (
-            <div className="flex flex-wrap items-center gap-1">
-              {holiday && (
-                <Badge variant="warning" className="max-w-full truncate">
-                  {holiday.name}
-                </Badge>
-              )}
-              <Badge variant="outline" data-testid="split-rail-capacity-off">
-                {holiday ? t('calendar.capacityHolidayOff') : t('calendar.capacityDayOff')}
-              </Badge>
-            </div>
-          ) : (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-                <span
-                  data-testid="split-rail-capacity-ratio"
-                  className={cn(
-                    'tabular-nums font-medium',
-                    capacity.status === 'overloaded'
-                      ? 'text-destructive'
-                      : capacity.status === 'tight'
-                        ? 'text-warning'
-                        : 'text-subtle-foreground',
-                  )}
-                >
-                  {t('calendar.capacityRatio', { used: usedHours, total: totalHours })}
-                </span>
-                {capacity.status === 'overloaded' && (
-                  <Badge variant="destructive" data-testid="split-rail-overload-badge">
-                    {t('calendar.capacityOverloaded')}
+        {/* Daily capacity meter / off-day indicator (hidden while calendar data is loading or errored) */}
+        {!loading && !error && (
+          <div
+            data-testid="split-rail-capacity"
+            data-capacity-status={capacity.status}
+            className="space-y-1 pt-0.5"
+          >
+            {capacity.status === 'off_day' ? (
+              <div className="flex flex-wrap items-center gap-1">
+                {holiday && (
+                  <Badge variant="warning" className="max-w-full truncate">
+                    {holiday.name}
                   </Badge>
                 )}
+                <Badge variant="outline" data-testid="split-rail-capacity-off">
+                  {holiday ? t('calendar.capacityHolidayOff') : t('calendar.capacityDayOff')}
+                </Badge>
               </div>
-              <div
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={barWidthPct}
-                aria-label={t('calendar.capacityMeterAria', {
-                  day,
-                  used: usedHours,
-                  total: totalHours,
-                  pct: String(capacity.utilizationPct),
-                })}
-                data-testid="split-rail-capacity-bar"
-                className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-              >
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                  <span
+                    data-testid="split-rail-capacity-ratio"
+                    className={cn(
+                      'tabular-nums font-medium',
+                      capacity.status === 'overloaded'
+                        ? 'text-destructive'
+                        : capacity.status === 'tight'
+                          ? 'text-warning'
+                          : 'text-subtle-foreground',
+                    )}
+                  >
+                    {t('calendar.capacityRatio', { used: usedHours, total: totalHours })}
+                  </span>
+                  {capacity.status === 'overloaded' && (
+                    <Badge variant="destructive" data-testid="split-rail-overload-badge">
+                      {t('calendar.capacityOverloaded')}
+                    </Badge>
+                  )}
+                </div>
                 <div
-                  data-testid="split-rail-capacity-fill"
-                  className={cn('h-full rounded-full transition-all motion-reduce:transition-none', barToneClass)}
-                  style={{ width: `${barWidthPct}%` }}
-                />
-              </div>
-            </>
-          )}
-        </div>
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={barWidthPct}
+                  aria-label={t('calendar.capacityMeterAria', {
+                    day,
+                    used: usedHours,
+                    total: totalHours,
+                    pct: String(capacity.utilizationPct),
+                  })}
+                  data-testid="split-rail-capacity-bar"
+                  className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                >
+                  <div
+                    data-testid="split-rail-capacity-fill"
+                    className={cn('h-full rounded-full transition-all motion-reduce:transition-none', barToneClass)}
+                    style={{ width: `${barWidthPct}%` }}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Chronological daily agenda timeline */}
@@ -433,10 +435,10 @@ export function MyWorkSplitCalendarRail({
                       type="button"
                       size="xs"
                       variant="default"
-                      disabled={transitioning || isOptimistic}
+                      disabled={loading || transitioning || isOptimistic}
                       aria-label={t('calendar.smartScheduleTodoAria', { title: todo.title })}
                       onClick={() => {
-                        if (transitioning || isOptimistic) return;
+                        if (loading || transitioning || isOptimistic) return;
                         const duration = todo.durationMinutes ?? TIMEBOX_DEFAULT_DURATION_MINUTES;
                         const slot = findNextFreeTimeboxSlot(
                           [day],
@@ -461,7 +463,7 @@ export function MyWorkSplitCalendarRail({
                         }
                       }}
                       data-testid={`split-rail-smart-schedule-${todo.id}`}
-                      className="min-h-11 shrink-0 gap-1"
+                      className="shrink-0 gap-1 max-md:min-h-11"
                     >
                       <ProjectIcon name="clock" className="size-3" />
                       {t('calendar.smartScheduleButton')}
@@ -470,8 +472,8 @@ export function MyWorkSplitCalendarRail({
                       type="button"
                       size="xs"
                       variant="outline"
-                      disabled={transitioning || isOptimistic}
-                      onClick={() => !transitioning && !isOptimistic && onQuickSchedule(todo, day)}
+                      disabled={loading || transitioning || isOptimistic}
+                      onClick={() => !loading && !transitioning && !isOptimistic && onQuickSchedule(todo, day)}
                       data-testid={`split-rail-schedule-${todo.id}`}
                       className="shrink-0 gap-1 max-md:min-h-11"
                     >
