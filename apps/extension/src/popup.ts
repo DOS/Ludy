@@ -206,15 +206,19 @@ function runAccountOp(op: () => Promise<void>): Promise<void> {
   accountOpPending += 1;
   accountOpBusy = true;
   syncAccountControlsDisabled(true);
+  let shouldRender = false;
   const run = async (): Promise<void> => {
+    syncAccountControlsDisabled(true);
     try {
       await op();
+    } catch {
+      // Keep account controls recoverable if storage access fails transiently.
     } finally {
       accountOpPending -= 1;
       if (accountOpPending === 0) {
         accountOpBusy = false;
         syncAccountControlsDisabled(false);
-        await render();
+        shouldRender = true;
       }
     }
   };
@@ -223,7 +227,7 @@ function runAccountOp(op: () => Promise<void>): Promise<void> {
     () => undefined,
     () => undefined,
   );
-  return next;
+  return next.then(() => (shouldRender ? render().catch(() => undefined) : undefined));
 }
 
 function resetStartInFlight(): void {
@@ -1281,6 +1285,10 @@ async function signedInView(
     ),
   );
   out.push(topbar);
+  onMount.push(() => {
+    if (accountOpBusy) syncAccountControlsDisabled(true);
+    if (signInBusy) syncSignInButtonsDisabled(true);
+  });
 
   let me: Me | null = null;
   let meTransientError = false;
@@ -3128,7 +3136,8 @@ async function dismissLost(): Promise<void> {
   try {
     // Only clear "!" when no recording is active so dismissing a stale lost banner never erases an active REC badge.
     const rawRec = await area.get(RECORDING_KEY).catch(() => null);
-    if (rawRec !== null && !rawRec[RECORDING_KEY]) {
+    if (rawRec === null) return;
+    if (!rawRec[RECORDING_KEY]) {
       // Clear "!" before removing LOST_KEY so background storage.onChanged can upgrade to live-call badge without racing.
       await chrome.action.setBadgeText({ text: '' }).catch(() => undefined);
       await chrome.action.setTitle({ title: 'Ludy' }).catch(() => undefined);
@@ -3166,6 +3175,8 @@ async function turnOn(): Promise<void> {
         await chrome.tabs.create({ url: chrome.runtime.getURL('mic.html') }).catch(() => undefined);
       }
     }
+  } catch {
+    // Keep permission controls recoverable if storage access fails transiently.
   } finally {
     permissionActionBusy = false;
     syncPermissionActionButtonsDisabled(false);
@@ -3285,6 +3296,8 @@ async function turnOff(): Promise<void> {
     await clearLastConsentMethod(area).catch(() => undefined);
     await clearLastSummaryTemplate(area).catch(() => undefined);
     await saveState(area, withFeature(await loadState(area), 'meetings', false));
+  } catch {
+    // Keep permission controls recoverable if storage access fails transiently.
   } finally {
     permissionActionBusy = false;
     syncPermissionActionButtonsDisabled(false);

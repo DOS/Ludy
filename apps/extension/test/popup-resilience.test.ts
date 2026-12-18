@@ -1420,11 +1420,78 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
       permDeferred.resolve(true);
       await waitForUi(() => {
         expect(uiTurnOn.getById('meetings-off')).toBeDefined();
+        expect(uiTurnOn.getById('enable-auto-detect')).toBeDefined();
       });
       expect(permRequestCalls).toBe(1);
       expect(uiTurnOn.createdTabs).toEqual([`chrome-extension://${VALID_EXT_ID}/mic.html`]);
     } finally {
       await uiTurnOn.cleanup();
+    }
+
+    // Part 3: overlapping clicks on #enable-auto-detect and #meetings-off (turnOff) share permissionActionBusy.
+    const autoDetectDeferred = createDeferred<boolean>();
+    const turnOffDeferred = createDeferred<boolean>();
+    let autoDetectRequestCalls = 0;
+    let permRemoveCalls = 0;
+    let autoDetectGranted = false;
+    const uiPermOps = await mountPopup({
+      meetingsEnabled: true,
+      permissionsContains: async ({ permissions = [], origins = [] }) => {
+        if (origins.length > 0 || permissions.includes('scripting')) return autoDetectGranted;
+        return true;
+      },
+      permissionsRequest: async () => {
+        autoDetectRequestCalls += 1;
+        const ok = await autoDetectDeferred.promise;
+        if (ok) autoDetectGranted = true;
+        return ok;
+      },
+      permissionsRemove: async () => {
+        permRemoveCalls += 1;
+        return turnOffDeferred.promise;
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(uiPermOps.getById('enable-auto-detect')).toBeDefined();
+        expect(uiPermOps.getById('meetings-off')).toBeDefined();
+      });
+      const autoDetectBtn = uiPermOps.getById('enable-auto-detect')!;
+      const turnOffBtn = uiPermOps.getById('meetings-off')!;
+      autoDetectBtn.click();
+      expect(autoDetectBtn.disabled).toBe(true);
+      expect(turnOffBtn.disabled).toBe(true);
+      // Duplicate click on #enable-auto-detect and concurrent click on #meetings-off are ignored while busy.
+      autoDetectBtn.click();
+      turnOffBtn.click();
+      await waitForUi(() => {
+        expect(autoDetectRequestCalls).toBe(1);
+      });
+      expect(permRemoveCalls).toBe(0);
+
+      autoDetectDeferred.resolve(true);
+      await waitForUi(() => {
+        expect(uiPermOps.getById('enable-auto-detect')).toBeUndefined();
+        expect(uiPermOps.getById('meetings-off')?.disabled).toBe(false);
+      });
+      expect(autoDetectRequestCalls).toBe(1);
+      expect(permRemoveCalls).toBe(0);
+
+      // Overlapping clicks on #meetings-off issue only one chrome.permissions.remove call.
+      const freshOffBtn = uiPermOps.getById('meetings-off')!;
+      freshOffBtn.click();
+      expect(freshOffBtn.disabled).toBe(true);
+      freshOffBtn.click();
+      await waitForUi(() => {
+        expect(permRemoveCalls).toBe(1);
+      });
+      turnOffDeferred.resolve(true);
+      await waitForUi(() => {
+        expect(uiPermOps.getById('meetings-on')).toBeDefined();
+      });
+      expect(permRemoveCalls).toBe(1);
+    } finally {
+      await uiPermOps.cleanup();
     }
   });
 
