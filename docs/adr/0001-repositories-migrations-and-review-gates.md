@@ -120,6 +120,8 @@ The invariant suite runs from the base branch, so a change that is meant to alte
 
 Two examples: #2039 then #2040 (the prober's new `extraction_health` function: the test first accepted it when present, then required it), and #2031 then #2025 (the archive health definer). Weakening tenancy, authentication, approval or the ledger's rules on purpose is the owner's decision.
 
+> **Amendment (owner decision 2026-12-18):** Agents may no longer merge over a failing required check or run `gh pr merge --admin` (see `AGENTS.md`). Intentional invariant changes must land via the two-step (Step 0 -> feature PR) path above; if a base branch is structurally deadlocked, agents stop and escalate to the owner rather than bypassing branch protection.
+
 ### 6. What "reviewed" means for a merge
 
 The merge bar is in `AGENTS.md` and holds on the pull request's final head:
