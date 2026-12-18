@@ -37691,6 +37691,7 @@ export const vi = {
         remove: 'Xóa giai đoạn của quy trình bán hàng',
         rename: 'Đổi tên giai đoạn của quy trình bán hàng',
         reorder: 'Sắp xếp lại các giai đoạn của quy trình bán hàng',
+        set_probability: 'Đặt xác suất chốt đơn cho giai đoạn của quy trình bán hàng',
       },
       signals: {
         attention: 'Xem các liên hệ đang cần chú ý trong CRM theo mã và thời điểm',

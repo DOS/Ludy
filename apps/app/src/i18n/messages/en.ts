@@ -37667,6 +37667,7 @@ export const en = {
         remove: 'Remove a stage of the sales pipeline',
         rename: 'Rename a stage of the sales pipeline',
         reorder: 'Reorder the stages of the sales pipeline',
+        set_probability: 'Set the win probability of a sales pipeline stage',
       },
       signals: {
         attention: 'Read the contacts needing attention in CRM (IDs and timestamps only)',
