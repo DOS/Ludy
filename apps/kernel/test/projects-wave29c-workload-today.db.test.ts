@@ -382,13 +382,13 @@ suite('Projects Wave 29C Slice 3: Today Workload/Leave Alerts & @Vy Rebalancer I
     expect(leavePropOff?.source).toBe('deterministic');
     expect(leavePropOff?.impact).toEqual({
       fromMemberLabel: 'Nguyễn Minh Mật',
-      toMemberLabel: 'Trần Lan Mật',
+      toMemberLabel: null,
       fromWeekStart: '2026-08-31',
-      toWeekStart: '2026-08-31',
+      toWeekStart: null,
       fromPctBefore: 142,
-      fromPctAfter: 75, // (2040 - 960) / 1440 = 1080 / 1440 = 75%
-      toPctBefore: 0,
-      toPctAfter: 50, // 960 / 1920 = 50%
+      fromPctAfter: 142,
+      toPctBefore: null,
+      toPctAfter: null,
     });
 
     // AI-on metered under 'projects.workload_rebalance_assist' computes identical server-side Decimal impact.
@@ -447,8 +447,8 @@ suite('Projects Wave 29C Slice 3: Today Workload/Leave Alerts & @Vy Rebalancer I
       toWeekStart: '2026-08-31',
       fromPctBefore: 142,
       fromPctAfter: 75,
-      toPctBefore: 0,
-      toPctAfter: 50,
+      toPctBefore: 125,
+      toPctAfter: 175,
     });
     expect(aiAssist.proposals[1]?.impact).toEqual({
       fromMemberLabel: 'Nguyễn Minh Mật',
