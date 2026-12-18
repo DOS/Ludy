@@ -342,16 +342,30 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
       'hr.payslip_published': `/hoa-mai/hr/my?tab=payslips&amp;runId=${RUN_ID}`,
     };
 
+    const hrTextKeys: Readonly<
+      Record<
+        (typeof HR_KINDS)[number],
+        keyof typeof viMessages.notifications.text & keyof typeof enMessages.notifications.text
+      >
+    > = {
+      'hr.approval_waiting': 'hr_approval_waiting',
+      'hr.attendance_reminder': 'hr_attendance_reminder',
+      'hr.timesheet_published': 'hr_timesheet_published',
+      'hr.shift_published': 'hr_shift_published',
+      'hr.payslip_published': 'hr_payslip_published',
+    };
+
     const escHtml = (text: string) => text.replaceAll('&', '&amp;').replaceAll("'", '&#x27;');
 
     for (const item of hrItems) {
       const hrKind = item.kind as (typeof HR_KINDS)[number];
+      const textKey = hrTextKeys[hrKind];
       state.search = { app: 'hr', selected: item.id };
       const viHtml = renderStatic(<NotificationsPage />, { items: mixed }, 'vi');
       const enHtml = renderStatic(<NotificationsPage />, { items: mixed }, 'en');
 
-      expect(viHtml).toContain(escHtml(viMessages.notifications.text[kindKey(hrKind)]));
-      expect(enHtml).toContain(escHtml(enMessages.notifications.text[kindKey(hrKind)]));
+      expect(viHtml).toContain(escHtml(viMessages.notifications.text[textKey]));
+      expect(enHtml).toContain(escHtml(enMessages.notifications.text[textKey]));
       expect(viHtml).toContain(`href="${expectedHrefs[hrKind]}"`);
       expect(viHtml).not.toContain('1121'); // finance notice excluded under app=hr filter
       expect(notificationTarget(item)).not.toBeNull();
