@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DOM and accessibility unit tests for Quick Add window (focus management, helper hints, aria-invalid, 1200ms auto-close).
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { bootQuickAddUi, type QuickAddViewState } from '../src/capture/ui/quick-add-ui.ts';
@@ -8,6 +9,10 @@ import { bootQuickAddUi, type QuickAddViewState } from '../src/capture/ui/quick-
 interface FakeEvent {
   preventDefault(): void;
   key?: string;
+  keyCode?: number;
+  isComposing?: boolean;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
 }
 
 function makeEl() {
@@ -164,5 +169,108 @@ describe('quick-add-ui DOM & accessibility', () => {
       vi.useRealTimers();
       enabledDom.cleanup();
     }
+  });
+
+  it('ignores Escape, Cmd/Ctrl+Enter, and arrow keys during Vietnamese IME composition and keeps zero runtime imports (#9935)', async () => {
+    const byId = new Map<string, ReturnType<typeof makeEl>>();
+    for (const id of [
+      'quick-add-context',
+      'reconnect-warning',
+      'open-settings-btn',
+      'quick-add-form',
+      'kind-note',
+      'kind-todo',
+      'quick-title',
+      'body-label',
+      'quick-body',
+      'note-fields',
+      'quick-tags',
+      'todo-fields',
+      'quick-due-on',
+      'quick-due-time',
+      'quick-error',
+      'quick-status',
+      'quick-cancel',
+      'quick-submit',
+    ]) {
+      byId.set(id, makeEl());
+    }
+    let requestSubmitCount = 0;
+    const formEl = byId.get('quick-add-form')! as ReturnType<typeof makeEl> & { requestSubmit(): void };
+    formEl.requestSubmit = () => {
+      requestSubmitCount += 1;
+    };
+
+    const windowListeners = new Map<string, Array<(ev: FakeEvent) => void>>();
+    const dispatchWindowKey = (init: Partial<FakeEvent>) => {
+      let prevented = false;
+      const ev: FakeEvent = {
+        ...init,
+        preventDefault() {
+          prevented = true;
+        },
+      };
+      for (const cb of windowListeners.get('keydown') ?? []) cb(ev);
+      return prevented;
+    };
+
+    let closedCount = 0;
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { activeElement: null, body: {}, getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          quickAddInit: async (): Promise<QuickAddViewState> => ({
+            orgSlug: 'acme',
+            notesEnabled: true,
+            acceleratorLabel: 'Ctrl+Shift+L',
+          }),
+          quickAddSubmit: async () => ({ ok: true }),
+          quickAddClose: async () => {
+            closedCount += 1;
+          },
+          quickAddOpenSettings: async () => undefined,
+          onQuickAddState: () => () => undefined,
+        },
+        addEventListener: (type: string, cb: (ev: FakeEvent) => void) => {
+          const list = windowListeners.get(type) ?? [];
+          list.push(cb);
+          windowListeners.set(type, list);
+        },
+      };
+
+      bootQuickAddUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Composing Escape / Cmd+Enter / Ctrl+Enter are ignored without preventDefault.
+      expect(dispatchWindowKey({ key: 'Escape', isComposing: true })).toBe(false);
+      expect(dispatchWindowKey({ key: 'Escape', keyCode: 229 })).toBe(false);
+      expect(dispatchWindowKey({ key: 'Enter', metaKey: true, isComposing: true })).toBe(false);
+      expect(dispatchWindowKey({ key: 'Enter', ctrlKey: true, keyCode: 229 })).toBe(false);
+      expect(closedCount).toBe(0);
+      expect(requestSubmitCount).toBe(0);
+
+      // Composing ArrowRight on kind radio does not switch kind.
+      const kindNote = byId.get('kind-note')!;
+      kindNote.setAttribute('aria-checked', 'true');
+      kindNote.dispatch('keydown', { key: 'ArrowRight', isComposing: true });
+      kindNote.dispatch('keydown', { key: 'ArrowRight', keyCode: 229 });
+      expect(kindNote.getAttribute('aria-checked')).toBe('true');
+
+      // Non-composing Cmd/Ctrl+Enter submits and Escape closes.
+      expect(dispatchWindowKey({ key: 'Enter', ctrlKey: true, isComposing: false, keyCode: 13 })).toBe(true);
+      expect(requestSubmitCount).toBe(1);
+      expect(dispatchWindowKey({ key: 'Escape', isComposing: false, keyCode: 27 })).toBe(true);
+      expect(closedCount).toBe(1);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+
+    const quickAddSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/quick-add-ui.ts', import.meta.url)), 'utf8');
+    expect(quickAddSrc).not.toContain('\u2014');
+    expect(stripTypeScriptTypes(quickAddSrc, { mode: 'strip' })).not.toMatch(/\bimport\s+[^'"]*['"]\.\//);
   });
 });

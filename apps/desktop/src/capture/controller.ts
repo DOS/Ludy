@@ -140,7 +140,7 @@ export interface PillViewState {
   notesExpanded?: boolean;
   /** Short transient status feedback for the latest bookmark or quick note action. */
   noteStatus?: string | null;
-  /** True when noteStatus describes an error or deferred retry rather than a saved confirmation. */
+  /** True when noteStatus describes a permanent error rather than a saved confirmation or queued retry. */
   noteStatusError?: boolean;
 }
 
@@ -365,6 +365,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   let phase: CaptureTrayState['phase'] = 'idle';
   let shuttingDown = false;
+  let consentOpenSeq = 0;
+  let windowsRefreshSeq = 0;
+  let agendaRefreshSeq = 0;
+  let linkTargetsRefreshSeq = 0;
   let pendingStart: { controller: AbortController; cancelled: boolean } | null = null;
   let activeStartCleanup: Promise<void> | null = null;
   let windows: OfferedWindow[] = [];
@@ -404,6 +408,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     noteStatus: string | null;
     noteStatusError: boolean;
     noteStatusUntil: number | null;
+    pauseTransition: Promise<void> | null;
     stopPromise: Promise<void> | null;
     pumpPromise: Promise<void> | null;
     stopReason: 'user' | 'mic_lost' | 'storage_full' | 'unknown' | null;
@@ -444,13 +449,17 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   };
 
   async function refreshWindows(): Promise<OfferedWindow[]> {
-    windows = await deps.listWindows().catch(() => []);
+    const seq = ++windowsRefreshSeq;
+    const nextWindows = await deps.listWindows().catch(() => []);
+    if (shuttingDown || seq !== windowsRefreshSeq) return windows;
+    windows = nextWindows;
     const primary = windows[0] ?? null;
     deps.onTrayState({ detectedApp: primary?.appName ?? null });
     return windows;
   }
 
   async function refreshAgenda(): Promise<AgendaSuggestionView> {
+    const seq = ++agendaRefreshSeq;
     const sess = deps.getSession();
     const key = sessionKeyOf(sess);
     if (!sess || !sess.agendaEnabled || key === null) {
@@ -459,7 +468,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       return { events: [], suggestedId: null };
     }
     const res = await fetchCaptureSuggest(deps.fetch, apiUrlOf(sess), sess.token).catch(() => null);
-    if (sessionKeyOf(deps.getSession()) !== key) {
+    if (seq !== agendaRefreshSeq || sessionKeyOf(deps.getSession()) !== key) {
       return { events: [], suggestedId: null };
     }
     agendaEvents = res?.enabled ? res.events : [];
@@ -468,6 +477,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   }
 
   async function refreshLinkTargets(): Promise<DesktopLinkTargets> {
+    const seq = ++linkTargetsRefreshSeq;
     const sess = deps.getSession();
     const key = sessionKeyOf(sess);
     if (!sess || !sess.meetingsEnabled || key === null) {
@@ -476,7 +486,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       return linkTargets;
     }
     const res = await fetchLinkTargets(deps.fetch, apiUrlOf(sess), sess.token).catch(() => ({ projects: [], parties: [] }));
-    if (sessionKeyOf(deps.getSession()) !== key) {
+    if (seq !== linkTargetsRefreshSeq || sessionKeyOf(deps.getSession()) !== key) {
       return { projects: [], parties: [] };
     }
     linkTargets = res;
@@ -546,8 +556,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   });
 
   async function openConsent(options?: { preselectedEventId?: string | null }): Promise<ConsentWindowViewState> {
+    if (shuttingDown || (phase !== 'idle' && phase !== 'consent')) {
+      return currentView();
+    }
     if (phase === 'idle') phase = 'consent';
-    const key = sessionKeyOf(deps.getSession());
+    const seq = ++consentOpenSeq;
+    const sess = deps.getSession();
+    const key = sessionKeyOf(sess);
     if (key !== linkTargetsSessionKey) {
       linkTargets = { projects: [], parties: [] };
       linkTargetsSessionKey = null;
@@ -557,11 +572,16 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       refreshAgenda(),
       refreshLinkTargets(),
       deps.getSummaryTemplate
-        ? Promise.resolve(deps.getSummaryTemplate(deps.getSession()))
+        ? new Promise<BuiltInSummaryTemplate>((resolve) => {
+            resolve(deps.getSummaryTemplate!(sess));
+          })
             .then((tpl) => normalizeSummaryTemplate(tpl))
             .catch(() => DEFAULT_SUMMARY_TEMPLATE)
         : Promise.resolve(DEFAULT_SUMMARY_TEMPLATE),
     ]);
+    if (shuttingDown || phase !== 'consent' || seq !== consentOpenSeq) {
+      return currentView();
+    }
     rememberedSummaryTemplate = sessionKeyOf(deps.getSession()) === key ? loadedTemplate : DEFAULT_SUMMARY_TEMPLATE;
     const requestedId = typeof options?.preselectedEventId === 'string' && options.preselectedEventId.length > 0 ? options.preselectedEventId : null;
     const preselectedEventId = requestedId !== null && agendaEvents.some((e) => e.id === requestedId) ? requestedId : null;
@@ -650,6 +670,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     }
 
     phase = 'preparing';
+    consentOpenSeq += 1;
     const startAttempt = { controller: new AbortController(), cancelled: false };
     pendingStart = startAttempt;
     deps.onTrayState({ phase: 'preparing', warning: null });
@@ -984,6 +1005,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         noteStatus: null,
         noteStatusError: false,
         noteStatusUntil: null,
+        pauseTransition: null,
         stopPromise: null,
         pumpPromise: null,
         stopReason: null,
@@ -1078,73 +1100,110 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     }
   }
 
+  async function serializePauseTransition<T>(
+    run: NonNullable<typeof active>,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const prev = run.pauseTransition;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const nextChain = prev ? prev.then(() => gate) : gate;
+    run.pauseTransition = nextChain;
+    if (prev) {
+      await prev;
+    }
+    try {
+      return await task();
+    } finally {
+      release();
+      if (run.pauseTransition === nextChain) {
+        run.pauseTransition = null;
+      }
+    }
+  }
+
   async function pauseCapture(): Promise<{ ok: boolean }> {
     const run = active;
-    if (!run || run.stopPromise || phase !== 'recording' || run.paused) {
-      return { ok: Boolean(run && phase === 'paused' && run.paused) };
+    if (!run || run.stopPromise) {
+      return { ok: false };
     }
-    const atMs = now();
-    if (run.activeSince !== null) {
-      run.bankedMs += Math.max(0, atMs - run.activeSince);
-      run.activeSince = null;
-    }
-    run.paused = true;
-    phase = 'paused';
-    try {
-      await deps.capture.pause?.();
-    } catch (error) {
-      log(`pauseCapture failed: ${error instanceof Error ? error.message : 'unknown'}`);
-      if (active === run && !run.stopPromise) {
-        run.paused = false;
-        run.activeSince = now();
-        phase = 'recording';
+    return serializePauseTransition(run, async () => {
+      if (active !== run || run.stopPromise || phase !== 'recording' || run.paused) {
+        return { ok: Boolean(active === run && !run.stopPromise && phase === 'paused' && run.paused) };
       }
-      return { ok: false };
-    }
-    if (active !== run || run.stopPromise || !run.paused) {
-      return { ok: false };
-    }
-    const prevWarning = run.warning;
-    run.silentLoopback = false;
-    run.silentMic = false;
-    run.audioHealth = {
-      app: run.source === 'microphone' ? 'off' : 'active',
-      mic: run.source === 'system-audio' ? 'off' : run.micMissing ? 'missing' : 'active',
-    };
-    const nextWarning = computeActiveWarning(run);
-    run.warning = nextWarning.warning;
-    run.macAudioSettingsAvailable = nextWarning.macAudioSettingsAvailable;
-    const elapsedMs = elapsedMsOf(run, atMs);
-    deps.onTrayState({
-      phase: 'paused',
-      elapsedMs,
-      ...(run.warning !== prevWarning ? { warning: run.warning } : {}),
+      const atMs = now();
+      const prevBankedMs = run.bankedMs;
+      const prevActiveSince = run.activeSince;
+      if (run.activeSince !== null) {
+        run.bankedMs += Math.max(0, atMs - run.activeSince);
+        run.activeSince = null;
+      }
+      run.paused = true;
+      phase = 'paused';
+      try {
+        await deps.capture.pause?.();
+      } catch (error) {
+        log(`pauseCapture failed: ${error instanceof Error ? error.message : 'unknown'}`);
+        if (active === run && !run.stopPromise) {
+          run.paused = false;
+          run.bankedMs = prevBankedMs;
+          run.activeSince = prevActiveSince ?? now();
+          phase = 'recording';
+        }
+        return { ok: false };
+      }
+      if (active !== run || run.stopPromise || !run.paused || phase !== 'paused') {
+        return { ok: false };
+      }
+      const prevWarning = run.warning;
+      run.silentLoopback = false;
+      run.silentMic = false;
+      run.audioHealth = {
+        app: run.source === 'microphone' ? 'off' : 'active',
+        mic: run.source === 'system-audio' ? 'off' : run.micMissing ? 'missing' : 'active',
+      };
+      const nextWarning = computeActiveWarning(run);
+      run.warning = nextWarning.warning;
+      run.macAudioSettingsAvailable = nextWarning.macAudioSettingsAvailable;
+      const elapsedMs = elapsedMsOf(run, atMs);
+      deps.onTrayState({
+        phase: 'paused',
+        elapsedMs,
+        ...(run.warning !== prevWarning ? { warning: run.warning } : {}),
+      });
+      deps.ui.updatePill(pillView(run, elapsedMs));
+      return { ok: true };
     });
-    deps.ui.updatePill(pillView(run, elapsedMs));
-    return { ok: true };
   }
 
   async function resumeCapture(): Promise<{ ok: boolean }> {
     const run = active;
-    if (!run || run.stopPromise || phase !== 'paused' || !run.paused) {
-      return { ok: Boolean(run && phase === 'recording' && !run.paused) };
-    }
-    try {
-      await deps.capture.resume?.();
-    } catch (error) {
-      log(`resumeCapture failed: ${error instanceof Error ? error.message : 'unknown'}`);
+    if (!run || run.stopPromise) {
       return { ok: false };
     }
-    if (active !== run || run.stopPromise || !run.paused || phase !== 'paused') {
-      return { ok: false };
-    }
-    run.paused = false;
-    run.activeSince = now();
-    phase = 'recording';
-    const elapsedMs = elapsedMsOf(run, run.activeSince);
-    deps.onTrayState({ phase: 'recording', elapsedMs });
-    deps.ui.updatePill(pillView(run, elapsedMs));
-    return { ok: true };
+    return serializePauseTransition(run, async () => {
+      if (active !== run || run.stopPromise || phase !== 'paused' || !run.paused) {
+        return { ok: Boolean(active === run && !run.stopPromise && phase === 'recording' && !run.paused) };
+      }
+      try {
+        await deps.capture.resume?.();
+      } catch (error) {
+        log(`resumeCapture failed: ${error instanceof Error ? error.message : 'unknown'}`);
+        return { ok: false };
+      }
+      if (active !== run || run.stopPromise || !run.paused || phase !== 'paused') {
+        return { ok: false };
+      }
+      run.paused = false;
+      run.activeSince = now();
+      phase = 'recording';
+      const elapsedMs = elapsedMsOf(run, run.activeSince);
+      deps.onTrayState({ phase: 'recording', elapsedMs });
+      deps.ui.updatePill(pillView(run, elapsedMs));
+      return { ok: true };
+    });
   }
 
   async function detachEvent(): Promise<{ ok: boolean }> {
@@ -1182,7 +1241,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
     if (active === run) {
       run.noteStatus = statusText;
-      run.noteStatusError = true;
+      run.noteStatusError = !outcome.transient;
       run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
       deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
     }
@@ -1223,7 +1282,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     const statusText = mapLiveNoteErrorVi(outcome.code, outcome.transient);
     if (active === run) {
       run.noteStatus = statusText;
-      run.noteStatusError = true;
+      run.noteStatusError = !outcome.transient;
       run.noteStatusUntil = now() + NOTE_STATUS_TTL_MS;
       deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
     }
@@ -1246,7 +1305,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           await deps.recordingStore.appendChunk(run.recordingId, piece.sequence, piece.data);
           run.hasChunks = true;
         } catch {
-          if (!run.stopPromise && (run.stopReason === null || run.stopReason === 'unknown')) {
+          if (run.stopReason === null || run.stopReason === 'user' || run.stopReason === 'unknown') {
             run.stopReason = 'storage_full';
           }
           log('local recording store write failed (storage full)');
@@ -1268,7 +1327,6 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (run.stopReason === null || (reason !== 'user' && run.stopReason === 'unknown')) {
       run.stopReason = reason;
     }
-    const finalStopReason = run.stopReason ?? 'user';
     const apiUrl = apiUrlOf(run.session);
     run.stopPromise = (async () => {
       const stopAt = now();
@@ -1293,6 +1351,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       await run.noteQueue.flush(AbortSignal.timeout(NOTE_FLUSH_TIMEOUT_MS)).catch(() => undefined);
       run.noteQueue.clear();
 
+      // Re-read stopReason after capture.stop() and pumpPromise finish so storage_full during final flush is preserved.
+      const finalStopReason = run.stopReason ?? 'user';
       const elapsedSeconds = Math.min(24 * 3600, Math.max(1, Math.round(run.bankedMs / 1000)));
       // A copy that cannot be read (a piece that does not open, a key store that no longer unwraps the key) is not an empty one: it is kept, never deleted as if nothing had been recorded (#5861).
       let unreadable = false;
@@ -1368,6 +1428,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   }
 
   function cancelConsent(): void {
+    consentOpenSeq += 1;
     if (phase === 'preparing' && pendingStart) {
       pendingStart.cancelled = true;
       pendingStart.controller.abort();
@@ -1402,6 +1463,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     cancelConsent,
     async prepareForQuit(): Promise<void> {
       shuttingDown = true;
+      consentOpenSeq += 1;
       if (phase === 'consent' || phase === 'preparing') {
         cancelConsent();
         if (activeStartCleanup) await activeStartCleanup.catch(() => undefined);

@@ -572,4 +572,184 @@ describe('pill-ui DOM and styles', () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\)[\s\S]*\.pill-health-badge\[data-state='active'\]::before/);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.pill-health-badge/);
   });
+
+  it('ignores Enter/Cmd+Enter/Escape during Vietnamese IME composition and styles queued offline notes without is-error (#9935)', async () => {
+    interface ImeKeyEvent {
+      key?: string;
+      keyCode?: number;
+      isComposing?: boolean;
+      metaKey?: boolean;
+      ctrlKey?: boolean;
+      preventDefault(): void;
+    }
+    const makeImeEl = () => {
+      const listeners = new Map<string, Array<(ev: ImeKeyEvent) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        focus: () => undefined,
+        addEventListener(type: string, cb: (ev: ImeKeyEvent) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, init: Partial<ImeKeyEvent> = {}) {
+          let prevented = false;
+          const ev: ImeKeyEvent = {
+            ...init,
+            preventDefault() {
+              prevented = true;
+            },
+          };
+          for (const cb of listeners.get(type) ?? []) cb(ev);
+          return prevented;
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+        'pill-bookmark',
+        'pill-note-toggle',
+        'pill-notes-count',
+        'pill-note-bar',
+        'pill-note-timestamp',
+        'pill-note-input',
+        'pill-note-save',
+        'pill-note-status',
+        'pill-tag-decision',
+      ].map((id) => [id, makeImeEl()]),
+    );
+    byId.get('pill-note-bar')!.classList.add('hidden');
+    byId.get('pill-note-status')!.classList.add('hidden');
+
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    const submitted: string[] = [];
+    let nextNoteResponse: PillNoteResponse = {
+      ok: false,
+      queued: true,
+      statusText: 'Đang chờ mạng để gửi lại ghi chú.',
+    };
+    let nextBookmarkResponse: PillNoteResponse = {
+      ok: false,
+      queued: true,
+      statusText: 'Đang chờ mạng để gửi lại ghi chú.',
+    };
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-ime',
+            title: 'Họp khách hàng',
+            elapsedMs: 12_000,
+            warning: null,
+          }),
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          pillBookmark: async () => nextBookmarkResponse,
+          pillQuickNote: async (text: string) => {
+            submitted.push(text);
+            return nextNoteResponse;
+          },
+          pillSetExpanded: async (expanded: boolean) => ({ ok: true, expanded }),
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      bootPillUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const noteBar = byId.get('pill-note-bar')!;
+      const input = byId.get('pill-note-input')!;
+      const statusEl = byId.get('pill-note-status')!;
+      const decisionChip = byId.get('pill-tag-decision')!;
+
+      byId.get('pill-note-toggle')!.dispatch('click');
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+
+      // Composing Enter / Cmd+Enter / Escape must be ignored without preventDefault.
+      input.value = 'Tiếng Vi';
+      expect(input.dispatch('keydown', { key: 'Enter', isComposing: true })).toBe(false);
+      expect(input.dispatch('keydown', { key: 'Enter', keyCode: 229 })).toBe(false);
+      expect(input.dispatch('keydown', { key: 'Enter', metaKey: true, isComposing: true })).toBe(false);
+      expect(input.dispatch('keydown', { key: 'Enter', ctrlKey: true, keyCode: 229 })).toBe(false);
+      expect(submitted).toEqual([]);
+
+      expect(input.dispatch('keydown', { key: 'Escape', isComposing: true })).toBe(false);
+      expect(input.dispatch('keydown', { key: 'Escape', keyCode: 229 })).toBe(false);
+      expect(decisionChip.dispatch('keydown', { key: 'Escape', isComposing: true })).toBe(false);
+      expect(decisionChip.dispatch('keydown', { key: 'Escape', keyCode: 229 })).toBe(false);
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+
+      // Non-composing Enter submits; queued: true clears draft and renders non-destructive retry feedback (no is-error).
+      input.value = 'Tiếng Việt hoàn chỉnh';
+      expect(input.dispatch('keydown', { key: 'Enter', isComposing: false, keyCode: 13 })).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(submitted).toEqual(['Tiếng Việt hoàn chỉnh']);
+      expect(input.value).toBe('');
+      expect(statusEl.textContent).toBe('Đang chờ mạng để gửi lại ghi chú.');
+      expect(statusEl.classList.contains('hidden')).toBe(false);
+      expect(statusEl.classList.contains('is-error')).toBe(false);
+
+      // Queued bookmark also renders without is-error.
+      byId.get('pill-bookmark')!.dispatch('click');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(statusEl.textContent).toBe('Đang chờ mạng để gửi lại ghi chú.');
+      expect(statusEl.classList.contains('is-error')).toBe(false);
+
+      // Permanent quick-note failure keeps draft and applies destructive is-error styling.
+      nextNoteResponse = { ok: false, statusText: 'Chưa lưu được ghi chú, thử lại sau.' };
+      input.value = 'Ghi chú lỗi vĩnh viễn';
+      input.dispatch('keydown', { key: 'Enter' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(input.value).toBe('Ghi chú lỗi vĩnh viễn');
+      expect(statusEl.textContent).toBe('Chưa lưu được ghi chú, thử lại sau.');
+      expect(statusEl.classList.contains('is-error')).toBe(true);
+
+      // Subsequent onPillUpdate without noteStatusError clears is-error cleanly.
+      pushUpdate({
+        meetingId: 'm-ime',
+        title: 'Họp khách hàng',
+        elapsedMs: 13_000,
+        warning: null,
+        notesExpanded: true,
+        noteStatus: 'Đang chờ mạng để gửi lại ghi chú.',
+      });
+      expect(statusEl.classList.contains('is-error')).toBe(false);
+
+      // Non-composing Escape still collapses the note bar.
+      expect(input.dispatch('keydown', { key: 'Escape', isComposing: false, keyCode: 27 })).toBe(true);
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
 });

@@ -31,6 +31,10 @@ function browserTimeZone(): string {
   }
 }
 
+function isImeComposing(ev: KeyboardEvent): boolean {
+  return Boolean(ev.isComposing) || ev.keyCode === 229;
+}
+
 export function bootQuickAddUi(): void {
   const bridge = (window as unknown as { ludyDesktopBridge?: QuickAddBridge }).ludyDesktopBridge;
   if (!bridge) return;
@@ -131,6 +135,7 @@ export function bootQuickAddUi(): void {
   };
 
   const selectByArrow = (event: KeyboardEvent) => {
+    if (isImeComposing(event)) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
       const next = kind === 'note' ? 'todo' : 'note';
@@ -160,6 +165,7 @@ export function bootQuickAddUi(): void {
   openSettingsBtn.addEventListener('click', () => void bridge.quickAddOpenSettings());
 
   window.addEventListener('keydown', (event) => {
+    if (isImeComposing(event)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       void bridge.quickAddClose();
