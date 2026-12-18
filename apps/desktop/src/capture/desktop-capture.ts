@@ -851,6 +851,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         if (helperContext?.isExited()) {
           throw new Error(`${helperContext.label} helper exited before capture armed`);
         }
+        if (signal?.aborted) {
+          throw new CaptureCancelledError();
+        }
 
         let stopping: Promise<void> | null = null;
         stopFn = () => {

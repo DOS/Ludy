@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createDesktopCaptureModule, type ElectronWorkerBridge } from '../src/capture/desktop-capture.ts';
+import { CaptureCancelledError } from '../src/capture/interface.ts';
 import { loadConfig } from '../src/config.ts';
 import { buildConnectUrl } from '../src/connect-url.ts';
 import { exchangeCode, type FetchLike } from '../src/exchange.ts';
@@ -684,10 +685,55 @@ describe('desktop-capture start() re-entrancy guard & bounded worker startup tim
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(lateWindowClosed).toBe(1);
 
-    // Case 3: starting lock was cleared in finally so a subsequent healthy start succeeds cleanly.
+    // Case 3: abort right as workerReady resolves must throw CaptureCancelledError, clean up helper/window, and clear starting lock.
     mode = 'succeed';
+    const lateAbort = new AbortController();
+    const origReady = bridge.onWorkerReady;
+    let triggerLateMicMissing = true;
+    const modLateAbort = createDesktopCaptureModule({
+      isPackaged: false,
+      resourcesPath: '',
+      platform: 'win32',
+      bridge: {
+        ...bridge,
+        onWorkerReady: (cb) =>
+          origReady((res) => {
+            if (triggerLateMicMissing) {
+              triggerLateMicMissing = false;
+              cb({ ...res, micMissing: true });
+              return;
+            }
+            cb(res);
+          }),
+      },
+      startupTimeoutMs: 200,
+      resolveHelperPath: () => 'C:\\fake\\ludy-wasapi-loopback.exe',
+      spawnHelper: () => {
+        const fake = makeFakeHelper();
+        helpers.push(fake);
+        queueMicrotask(() => fake.ee.stderr.write('WASAPI_READY\n'));
+        return fake.proc;
+      },
+    });
+    await expect(
+      modLateAbort.start('system-audio-and-microphone', '', {
+        targetPid: 703,
+        signal: lateAbort.signal,
+        onMicMissing: () => {
+          lateAbort.abort();
+        },
+      }),
+    ).rejects.toBeInstanceOf(CaptureCancelledError);
+    expect(helpers).toHaveLength(3);
+    expect(helpers[2]!.killedCount()).toBe(1);
+    expect(() => modLateAbort.pieces).toThrow('capture is not running');
+
+    // Case 4: starting lock was cleared in finally so a subsequent healthy start succeeds cleanly.
+    await modLateAbort.start('microphone', '');
+    await modLateAbort.stop();
+
     await mod.start('microphone', '');
     await mod.stop();
-    expect(workerClosed).toBe(2);
+    expect(workerClosed).toBe(4);
   });
 });

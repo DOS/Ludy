@@ -815,6 +815,70 @@ describe('capture controller start/cancel/stop races and saveMeta drop window (#
       soloGate.resolve();
       await new Promise((resolve) => setTimeout(resolve, 15));
       expect(soloStopCalls).toBe(1);
+
+      // If Attempt 1 is cancelled during capture.start() and Attempt 2's capture.start() rejects (clearing ownership),
+      // late resolution of Attempt 1 must still call capture.stop() so Attempt 3 is not wedged.
+      const rejectRaceEntered = deferred<void>();
+      const rejectRaceGate = deferred<void>();
+      let rejectRaceStartCalls = 0;
+      let rejectRaceStopCalls = 0;
+      let rejectRaceMeetingSeq = 0;
+      const rejectRaceCtrl = createCaptureController({
+        capture: {
+          async probe() {},
+          async start() {
+            rejectRaceStartCalls += 1;
+            if (rejectRaceStartCalls === 1) {
+              rejectRaceEntered.resolve();
+              await rejectRaceGate.promise;
+              return;
+            }
+            if (rejectRaceStartCalls === 2) {
+              throw new Error('capture already running');
+            }
+          },
+          async stop() {
+            rejectRaceStopCalls += 1;
+          },
+          pieces: (async function* () {})(),
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url) => {
+          if (String(url).endsWith('/api/rpc/meetings/create')) {
+            rejectRaceMeetingSeq += 1;
+            return json(200, { json: { meetingId: `mtg-reject-race-${rejectRaceMeetingSeq}` } });
+          }
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ agendaEnabled: false }),
+        onTrayState: () => undefined,
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+      const r1 = rejectRaceCtrl.startCapture(makeDraft({ title: 'Attempt 1' }));
+      await rejectRaceEntered.promise;
+      rejectRaceCtrl.cancelConsent();
+      expect(await r1).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
+
+      const r2 = await rejectRaceCtrl.startCapture(makeDraft({ title: 'Attempt 2 Fails' }));
+      expect(r2.ok).toBe(false);
+      expect(rejectRaceStopCalls).toBe(0);
+
+      rejectRaceGate.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(rejectRaceStopCalls).toBe(1);
+
+      const r3 = await rejectRaceCtrl.startCapture(makeDraft({ title: 'Attempt 3 Succeeds' }));
+      expect(r3).toEqual({ ok: true, meetingId: 'mtg-reject-race-3' });
+      await rejectRaceCtrl.stopCapture('user');
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -935,8 +999,8 @@ describe('capture controller start/cancel/stop races and saveMeta drop window (#
       let captureOpts: CaptureStartOptions | undefined;
       let stopCalls = 0;
       let showPillCalls = 0;
-      let closeConsentCalls = 0;
       let createSeq = 0;
+      const consentViews: ConsentWindowViewState[] = [];
       const trayPatches: Array<Partial<CaptureTrayState>> = [];
       const stoppedPayloads: Array<Record<string, unknown>> = [];
 
@@ -971,15 +1035,13 @@ describe('capture controller start/cancel/stop races and saveMeta drop window (#
         setInterval: () => 0,
         clearInterval: () => undefined,
         ui: {
-          updateConsentState: () => undefined,
+          updateConsentState: (view) => consentViews.push(view),
           showPill: () => {
             showPillCalls += 1;
           },
           updatePill: () => undefined,
           hidePill: () => undefined,
-          closeConsent: () => {
-            closeConsentCalls += 1;
-          },
+          closeConsent: () => undefined,
         },
       });
 
@@ -993,16 +1055,18 @@ describe('capture controller start/cancel/stop races and saveMeta drop window (#
 
       const outcome = await startPromise;
       expect(outcome.ok).toBe(false);
+      expect(outcome.error).toContain('ngắt kết nối');
       expect(showPillCalls).toBe(0);
-      expect(closeConsentCalls).toBe(1);
       expect(stopCalls).toBe(1);
-      expect(controller.phase()).toBe('idle');
+      expect(controller.phase()).toBe('consent');
       expect(controller.activeMeetingId()).toBeNull();
-      expect(trayPatches.at(-1)?.phase).toBe('idle');
+      expect(consentViews.at(-1)).toMatchObject({ busy: false, error: outcome.error });
+      expect(trayPatches.some((p) => p.phase === 'idle')).toBe(true);
+      expect(trayPatches.at(-1)?.phase).toBe('consent');
       expect(stoppedPayloads).toHaveLength(1);
       expect((stoppedPayloads[0]?.json as Record<string, unknown>)?.reason).toBe('mic_lost');
 
-      // Controller is completely clean so a fresh recording can start right away.
+      // Controller is completely clean so a fresh recording can start right away from consent.
       const nextStart = await controller.startCapture(makeDraft({ title: 'Recovered Second Meeting' }));
       expect(nextStart).toEqual({ ok: true, meetingId: 'mtg-meta-2' });
       expect(showPillCalls).toBe(1);

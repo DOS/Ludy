@@ -779,8 +779,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     let captureStopPromise: Promise<void> | null = null;
     const stopOwnedCapture = (): Promise<void> => {
       if (captureStopPromise) return captureStopPromise;
-      if (captureOwnerToken !== startToken) return Promise.resolve();
-      captureOwnerToken = null;
+      if (captureOwnerToken !== null && captureOwnerToken !== startToken) return Promise.resolve();
+      if (captureOwnerToken === startToken) captureOwnerToken = null;
       const stop = deps.capture
         .stop()
         .catch(() => undefined)
@@ -1146,21 +1146,40 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       void Promise.resolve(deps.onSummaryTemplateUsed?.(summaryTemplate, session)).catch(() => undefined);
       if (earlyUnexpectedEnd !== null) {
         const stopReason = earlyUnexpectedEnd === 'device_lost' ? 'mic_lost' : 'unknown';
-        deps.ui.closeConsent();
+        const earlyError =
+          stopReason === 'mic_lost'
+            ? 'Thiết bị âm thanh hoặc micro đã bị ngắt kết nối khi bắt đầu ghi. Hãy kiểm tra thiết bị và thử lại.'
+            : 'Trình ghi âm đã dừng đột ngột khi bắt đầu ghi. Hãy thử lại.';
         await stopCapture(stopReason).catch(() => undefined);
-        return {
-          ok: false,
-          error:
-            stopReason === 'mic_lost'
-              ? 'Thiết bị âm thanh hoặc micro đã bị ngắt kết nối khi bắt đầu ghi. Hãy kiểm tra thiết bị và thử lại.'
-              : 'Trình ghi âm đã dừng đột ngột khi bắt đầu ghi. Hãy thử lại.',
-        };
+        if (shuttingDown) {
+          try {
+            deps.ui.closeConsent();
+          } catch (uiError) {
+            log(`closeConsent failed: ${uiError instanceof Error ? uiError.message : String(uiError)}`);
+          }
+          return { ok: false, error: 'Đã hủy ghi cuộc họp.' };
+        }
+        phase = 'consent';
+        deps.onTrayState({ phase: 'consent', meetingTitle: null, elapsedMs: 0, warning: null });
+        deps.ui.updateConsentState(currentView({ busy: false, error: earlyError }));
+        return { ok: false, error: earlyError };
       }
       deps.onTrayState({ phase: 'recording', meetingTitle: title, elapsedMs: 0, warning: active.warning });
       deps.ui.closeConsent();
       deps.ui.showPill(pillView(active, 0));
       return { ok: true, meetingId: created.meetingId };
     } catch (error) {
+      if (active && active.startToken === startToken) {
+        const failedRun = active;
+        active = null;
+        try {
+          clearTimer(failedRun.heartbeatTimer);
+          clearTimer(failedRun.elapsedTimer);
+          failedRun.noteQueue.clear();
+        } catch {
+          // ignore timer/note cleanup error on start failure
+        }
+      }
       if (startedCapture.open) {
         await stopOwnedCapture();
       }
@@ -1573,6 +1592,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           }
         }
       } finally {
+        try {
+          clearTimer(run.heartbeatTimer);
+          clearTimer(run.elapsedTimer);
+          run.noteQueue.clear();
+        } catch {
+          // ignore defensive timer/note cleanup error
+        }
         if (!captureStopAttempted) {
           await run.pauseTransition?.catch(() => undefined);
           await deps.capture.stop().catch(() => undefined);
