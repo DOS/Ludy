@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   calendarGroups,
   calendarItems,
+  condensedDayEntries,
   DAY_MS,
   dayId,
   DROP_HOURS,
@@ -10,6 +11,7 @@ import {
   groupMovable,
   groupsByDay,
   groupStatuses,
+  isWeekView,
   localMoment,
   notesByDay,
   onDay,
@@ -23,6 +25,7 @@ import {
   slotVariant,
   startOfWeek,
   viewDays,
+  viewerTimezoneBadge,
   type CalendarGroup,
   type CalendarItem,
 } from '../src/lib/social-calendar.ts';
@@ -325,5 +328,56 @@ describe('one calendar chip per post (#1220)', () => {
     const alone = groupDrop(scheduled as CalendarGroup, new Date(2026, 9, 24), now, owner);
     if (alone === null || alone === 'past') throw new Error('expected a move');
     expect([alone.reschedules.map((r) => r.request.variantId), alone.plan]).toEqual([['c'], null]);
+  });
+});
+
+describe('condensed week view helpers (#9891)', () => {
+  const ch = (id: string, status: string, connectionId: string, effectiveAt: string) =>
+    ({ id, status, connectionId, provider: 'facebook_page', effectiveAt, queueSlotAt: null, queuePaused: false, error: null }) as unknown as Post['variants'][number];
+  const full = (id: string, variants: Post['variants']) =>
+    ({ id, revision: 1, scheduledAt: null, labelIds: [], variants }) as unknown as Post;
+
+  it('treats week-condensed as a 7-day week view for days and open slot ranges', () => {
+    const wednesday = new Date(2026, 9, 21, 15, 30);
+    expect(isWeekView('month')).toBe(false);
+    expect(isWeekView('week')).toBe(true);
+    expect(isWeekView('week-condensed')).toBe(true);
+    expect(viewDays('week-condensed', wednesday).map(dayId)).toEqual(viewDays('week', wednesday).map(dayId));
+    const days = viewDays('week-condensed', wednesday);
+    expect(slotRange('week-condensed', days, wednesday, wednesday)).toEqual(slotRange('week', days, wednesday, wednesday));
+  });
+
+  it('formats the viewer timezone badge as GMT+/-HH:MM for explicit IANA zones and falls back cleanly', () => {
+    const ref = new Date('2026-10-21T03:00:00.000Z');
+    expect(viewerTimezoneBadge(ref, 'Asia/Ho_Chi_Minh')).toBe('GMT+07:00');
+    expect(viewerTimezoneBadge(ref, 'UTC')).toBe('GMT+00:00');
+    expect(viewerTimezoneBadge(ref, 'America/New_York')).toBe('GMT-04:00');
+    expect(viewerTimezoneBadge(ref, 'Not/A_Zone')).toMatch(/^GMT[+-]\d{2}:\d{2}$/);
+    expect(viewerTimezoneBadge(new Date(Number.NaN))).toMatch(/^GMT[+-]\d{2}:\d{2}$/);
+    expect(viewerTimezoneBadge(ref)).toMatch(/^GMT[+-]\d{2}:\d{2}$/);
+  });
+
+  it('interleaves posts, open queue slots, and recommended times in chronological order with deterministic ties', () => {
+    const t09 = new Date(2026, 9, 22, 9, 0);
+    const t10 = new Date(2026, 9, 22, 10, 0);
+    const t14 = new Date(2026, 9, 22, 14, 30);
+    const groups = calendarGroups(
+      calendarItems([
+        full('late', [ch('v2', 'scheduled', 'A', t14.toISOString())]),
+        full('same', [ch('v1', 'scheduled', 'A', t10.toISOString())]),
+      ]),
+    );
+    const slots = [
+      { at: t10.toISOString(), labelId: null, label: null },
+      { at: t09.toISOString(), labelId: null, label: null },
+    ];
+    const best = [
+      { at: t10.getTime(), engagement: 42, posts: 5 },
+      { at: new Date(2026, 9, 22, 18, 0).getTime(), engagement: 60, posts: 6 },
+    ];
+    const entries = condensedDayEntries(groups, slots, best);
+    expect(
+      entries.map((e) => (e.kind === 'post' ? `post:${e.group.post.id}` : e.kind === 'slot' ? `slot:${new Date(e.slot.at).getHours()}` : `best:${new Date(e.best.at).getHours()}`)),
+    ).toEqual(['slot:9', 'post:same', 'slot:10', 'best:10', 'post:late', 'best:18']);
   });
 });
