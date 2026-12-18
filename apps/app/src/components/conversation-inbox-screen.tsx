@@ -82,7 +82,7 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
     } catch (error) {
       if (isSameOrgEpoch(org, orgEpoch)) setFailed(error);
     } finally {
-      if (isSameOrgEpoch(org, orgEpoch)) setBusy(false);
+      setBusy(false);
     }
   };
   return (

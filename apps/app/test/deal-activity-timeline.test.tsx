@@ -338,7 +338,7 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
     const dealKey = ['crm', 'deals', 'timeline', { dealId: DEAL_ID, filter: 'all', limit: 25 }];
     let currentPage1: CrmDealTimeline = {
       items: [{ source: 'activity', id: act1.id, at: act1.occurredAt, activity: act1 }],
-      nextCursor: { at: act1.occurredAt, source: 'activity', id: act1.id },
+      nextCursor: { at: act1.occurredAt, id: act1.id },
     };
     qcState.dealPage1Handler = async () => currentPage1;
     qcState.timelineLoadMoreHandler = async () => ({
@@ -384,7 +384,7 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
         { source: 'activity', id: act1.id, at: act1.occurredAt, activity: act1 },
         { source: 'activity', id: act2Refreshed.id, at: act2Refreshed.occurredAt, activity: act2Refreshed },
       ],
-      nextCursor: { at: act2Refreshed.occurredAt, source: 'activity', id: act2Refreshed.id },
+      nextCursor: { at: act2Refreshed.occurredAt, id: act2Refreshed.id },
     };
     await act(async () => {
       await qcState.current.refetchQueries({ queryKey: dealKey });
@@ -398,7 +398,7 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
     // Own create mutation resets appended pages cleanly back to page 1.
     currentPage1 = {
       items: [{ source: 'activity', id: act1.id, at: act1.occurredAt, activity: act1 }],
-      nextCursor: { at: act1.occurredAt, source: 'activity', id: act1.id },
+      nextCursor: { at: act1.occurredAt, id: act1.id },
     };
     await act(async () => {
       container.querySelector('[data-testid="open-activity-composer"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
