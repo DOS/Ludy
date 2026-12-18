@@ -28,6 +28,7 @@ import { ErrorText } from './ui.tsx';
 
 const crmInstalled = (): boolean => installedModules().includes('crm');
 const projectsInstalled = (): boolean => installedModules().includes('projects');
+const EMPTY_LINKS: readonly MeetingLink[] = [];
 const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.links.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.salesInsight.key() });
@@ -149,6 +150,7 @@ function AddParty({
     },
   });
   if (!crmInstalled()) return null;
+  const hasActiveQuery = q.trim().length >= 2 && query.length >= 2;
   const markedParties = markLinkedParties(found.data ?? [], linkedPartyIds);
   return (
     <div className="space-y-1">
@@ -166,17 +168,17 @@ function AddParty({
         placeholder={t('links.searchPlaceholder')}
         className="text-xs max-md:min-h-11"
       />
-      {query.length >= 2 && found.isFetching && (
+      {hasActiveQuery && found.isFetching && (
         <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="link-party-loading">
           {tw('searching')}
         </p>
       )}
-      {query.length >= 2 && !found.isFetching && !found.error && found.data !== undefined && markedParties.length === 0 && (
+      {hasActiveQuery && !found.isFetching && !found.error && found.data !== undefined && markedParties.length === 0 && (
         <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="link-party-empty">
           {tw('noContactsFound')}
         </p>
       )}
-      {query.length >= 2 && markedParties.length > 0 && (
+      {hasActiveQuery && markedParties.length > 0 && (
         <ul className="divide-y rounded border border-border text-xs">
           {markedParties.map(({ party: p, alreadyLinked }) => (
             <li key={p.id} className="flex items-center justify-between gap-2 px-2 py-1" data-testid="link-party-hit">
@@ -346,6 +348,9 @@ function Suggested({
           onClick={() => {
             setDismissed(true);
             onStatus(tw('suggestionsDismissed'));
+            requestAnimationFrame(() => {
+              if (mountedRef.current) document.getElementById('link-party-search')?.focus();
+            });
           }}
           data-testid="suggested-links-dismiss"
         >
@@ -433,7 +438,7 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
       setError(errorMessage(e));
     },
   });
-  const data: readonly MeetingLink[] = links.data ?? [];
+  const data: readonly MeetingLink[] = links.data ?? EMPTY_LINKS;
   const partyIds = useMemo(() => data.filter((l) => l.kind === 'party').map((l) => l.targetId), [data]);
   const linkedPartyIds = useMemo(() => new Set(partyIds), [partyIds]);
   const linkedDealIds = useMemo(() => new Set(data.filter((l) => l.kind === 'deal').map((l) => l.targetId)), [data]);

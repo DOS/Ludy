@@ -89,7 +89,9 @@ function MeetingTemplateSuggestInner({
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.templateSuggest.key() });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       // The card is gone with the "general" type: the focus goes to the picker that now shows the new type.
-      requestAnimationFrame(() => document.getElementById('minutes-template')?.focus());
+      requestAnimationFrame(() => {
+        if (mountedRef.current) document.getElementById('minutes-template')?.focus();
+      });
     },
     onError: (err, vars) => {
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
@@ -105,11 +107,15 @@ function MeetingTemplateSuggestInner({
     code.data.state === 'suggested' && code.data.template !== null ? { template: code.data.template, reasons: code.data.reasons, vy: null } : null;
   const handleDismissCode = () => {
     setDismissedCode(true);
-    requestAnimationFrame(() => document.getElementById('minutes-template')?.focus());
+    requestAnimationFrame(() => {
+      if (mountedRef.current) document.getElementById('minutes-template')?.focus();
+    });
   };
   const handleDismissVy = () => {
     setDismissedVy(true);
-    requestAnimationFrame(() => askVyRef.current?.focus());
+    requestAnimationFrame(() => {
+      if (mountedRef.current) askVyRef.current?.focus();
+    });
   };
   return (
     <div className="mb-4 space-y-2 rounded-lg border border-border bg-card p-3" data-testid="template-suggest">
@@ -236,7 +242,16 @@ export function VyResult({
   const tm = useTranslations('meetings');
   if (answer.state === 'none') {
     return (
-      <div className="flex flex-wrap items-center gap-2" data-testid="template-suggest-none">
+      <div
+        className="flex flex-wrap items-center gap-2"
+        data-testid="template-suggest-none"
+        onKeyDown={(e) => {
+          if (onDismiss && e.key === 'Escape' && !isImeComposing(e)) {
+            e.preventDefault();
+            onDismiss();
+          }
+        }}
+      >
         <p className="text-sm text-muted-foreground">{t('none')}</p>
         {onDismiss && (
           <Button
@@ -256,7 +271,16 @@ export function VyResult({
   }
   if (answer.state === 'failed') {
     return (
-      <div className="space-y-1" data-testid="template-suggest-failed">
+      <div
+        className="space-y-1"
+        data-testid="template-suggest-failed"
+        onKeyDown={(e) => {
+          if (onDismiss && e.key === 'Escape' && !isImeComposing(e)) {
+            e.preventDefault();
+            onDismiss();
+          }
+        }}
+      >
         <ErrorText>{`${t('failed')} ${t(`codes.${templateSuggestRunCodeOf(answer.errorCode)}`)}`}</ErrorText>
         {onDismiss && (
           <Button

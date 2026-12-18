@@ -102,9 +102,6 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
           failed.push(label);
         }
       }
-      if (added.length > 0) {
-        await refreshLabels();
-      }
       return { added, failed };
     },
     onMutate: () => {
@@ -113,6 +110,9 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
       setBulkStatus(null);
     },
     onSuccess: (result, vars) => {
+      if (result.added.length > 0) {
+        void refreshLabels();
+      }
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       if (result.added.length > 0) {
         setTaken((now) => {
@@ -153,9 +153,10 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
   const hadChips = useRef(0);
   const busy = suggest.isPending || add.isPending || bulkAdd.isPending;
   useEffect(() => {
+    if (busy) return;
     const had = hadChips.current;
     hadChips.current = shown.length;
-    if (busy || shown.length >= had) return;
+    if (shown.length >= had) return;
     if (shown.length > 0) dismissRef.current?.focus();
     else runRef.current?.focus();
   }, [shown.length, busy]);

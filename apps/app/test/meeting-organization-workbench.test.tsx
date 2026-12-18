@@ -184,7 +184,7 @@ function submitForm(node: FakeDomNode | null | undefined): void {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 8; i += 1) {
+  for (let i = 0; i < 20; i += 1) {
     await Promise.resolve();
   }
 }
@@ -653,7 +653,12 @@ describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', 
     const searchInput = container.querySelector('#link-party-search');
     await act(async () => {
       setInputValue(searchInput, 'Ac');
+    });
+    await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
+    });
+    await act(async () => {
+      await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="link-party-loading"]')).not.toBeNull();
 
@@ -671,7 +676,11 @@ describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', 
     rpcState.partySearch.mockResolvedValueOnce([]);
     await act(async () => {
       setInputValue(searchInput, 'Không tồn tại');
+    });
+    await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
+    });
+    await act(async () => {
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="link-party-empty"]')).not.toBeNull();

@@ -55,6 +55,9 @@ function MeetingLabelsInner({ meetingId, isRecorder }: { meetingId: string; isRe
   const add = useMutation({
     mutationFn: ({ targetMeetingId, label }: { targetMeetingId: string; label: string; source: 'form' | 'preset' }) =>
       orpc.meetings.label.add.call({ meetingId: targetMeetingId, label }),
+    onMutate: () => {
+      setStatusMessage(null);
+    },
     onSuccess: (_done, vars) => {
       if (mountedRef.current && vars.targetMeetingId === meetingIdRef.current) {
         if (vars.source === 'form') setText('');
@@ -71,6 +74,9 @@ function MeetingLabelsInner({ meetingId, isRecorder }: { meetingId: string; isRe
   const remove = useMutation({
     mutationFn: ({ targetMeetingId, labelId }: { targetMeetingId: string; labelId: string; label: string }) =>
       orpc.meetings.label.remove.call({ meetingId: targetMeetingId, labelId }),
+    onMutate: () => {
+      setStatusMessage(null);
+    },
     onSuccess: (_done, vars) => {
       if (mountedRef.current && vars.targetMeetingId === meetingIdRef.current) {
         setError(null);
@@ -168,6 +174,7 @@ function MeetingLabelsInner({ meetingId, isRecorder }: { meetingId: string; isRe
                 }}
                 onChange={(e) => {
                   setError(null);
+                  setStatusMessage(null);
                   setText(e.target.value);
                 }}
               />
@@ -211,8 +218,8 @@ function MeetingLabelsInner({ meetingId, isRecorder }: { meetingId: string; isRe
           </p>
           {problem !== null && <ErrorText id={`meeting-label-error-${meetingId}`}>{t(`problem.${problem}`, { max: String(MEETING_LABEL_LENGTH_MAX) })}</ErrorText>}
           {problem === null && duplicate && (
-            <ErrorText id={`meeting-label-error-${meetingId}`} data-testid="meeting-label-duplicate">
-              {tw('duplicate')}
+            <ErrorText id={`meeting-label-error-${meetingId}`}>
+              <span data-testid="meeting-label-duplicate">{tw('duplicate')}</span>
             </ErrorText>
           )}
           {problem === null && !duplicate && error !== null && error !== undefined && (
