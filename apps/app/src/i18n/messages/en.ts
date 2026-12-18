@@ -21581,7 +21581,7 @@ export const en = {
     styleProfile: {
       title: '{marketing} ad style preferences',
       summary: '{tone} · {headline} headlines',
-      hint: 'Works out of the box. Editing a draft from {marketing} records compact style hints (zero customer data) for future drafts.',
+      hint: 'Works out of the box. Editing a draft from {marketing} lets {brand} record compact style hints (zero customer data).',
       privacyInfoLabel: 'Privacy details for ad style memory',
       privacyInfoTitle: 'No customer personal data stored',
       privacyInfoBody: '{brand} stores at most 8 fixed-vocabulary style hints (headline length, CTA style, emoji usage, targeting breadth) plus an optional short brand tagline. Every price, discount, and link in a draft must still come from your brief.',
