@@ -905,9 +905,33 @@ export function bootConsentUi(): void {
   });
 
   refreshBtn.addEventListener('click', () => {
+    if (submitting || current?.busy) return;
     const seq = ++refreshSeq;
     refreshBtn.disabled = true;
     refreshBtn.setAttribute?.('aria-busy', 'true');
+    if (!current) {
+      void callBridgePromise(() => bridge.consentInit())
+        .then((initial) => {
+          if (seq !== refreshSeq) return;
+          refreshBtn.disabled = false;
+          refreshBtn.removeAttribute?.('aria-busy');
+          if (receivedPushedState || submitting) return;
+          if (!initial) {
+            showError(INIT_FAILED_ERROR);
+            return;
+          }
+          renderState(initial);
+        })
+        .catch(() => {
+          if (seq !== refreshSeq) return;
+          refreshBtn.disabled = false;
+          refreshBtn.removeAttribute?.('aria-busy');
+          if (!receivedPushedState) {
+            showError(INIT_FAILED_ERROR);
+          }
+        });
+      return;
+    }
     const windowsPromise = callBridgePromise(() => bridge.consentRefreshWindows());
     const agendaPromise = callBridgePromise(() => bridge.consentRefreshAgenda());
     const linkTargetsPromise = bridge.consentRefreshLinkTargets
@@ -919,7 +943,7 @@ export function bootConsentUi(): void {
         if (seq !== refreshSeq) return;
         refreshBtn.disabled = false;
         refreshBtn.removeAttribute?.('aria-busy');
-        if (!current) return;
+        if (!current || submitting || current.busy) return;
 
         const failedCount =
           (winsResult.status === 'rejected' ? 1 : 0) +
@@ -1073,6 +1097,9 @@ export function bootConsentUi(): void {
     const partyId = partySelect && partySelect.value !== '' ? partySelect.value : undefined;
 
     submitting = true;
+    refreshSeq += 1;
+    refreshBtn.disabled = false;
+    refreshBtn.removeAttribute?.('aria-busy');
     syncStartReadiness();
     try {
       const res = await bridge.consentStart({
@@ -1107,11 +1134,18 @@ export function bootConsentUi(): void {
 
   bridge.onConsentState((state) => {
     receivedPushedState = true;
+    refreshSeq += 1;
+    refreshBtn.disabled = false;
+    refreshBtn.removeAttribute?.('aria-busy');
     renderState(state);
   });
   void callBridgePromise(() => bridge.consentInit())
     .then((initial) => {
       if (receivedPushedState) return;
+      if (!initial) {
+        showError(INIT_FAILED_ERROR);
+        return;
+      }
       renderState(initial);
       heading?.focus?.();
     })

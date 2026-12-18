@@ -1783,7 +1783,14 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
       expect(projectSelect.value).toBe('');
       expect(partySelect.value).toBe('');
 
-      // Re-pushing the same suggestedEventId / preselectedEventId works again because answeredSuggestions & appliedPreselectId cleared.
+      // Re-pushing the same preselectedEventId works again because appliedPreselectId and lastAutoFilledTitle were cleared.
+      pushState({ ...defaultState, preselectedEventId: 'ev-1' });
+      expect(agendaSelect.value).toBe('0');
+      expect(titleInput.value).toBe('Họp giao ban đầu tuần');
+
+      // Re-pushing after cancel with suggestedEventId works again because answeredSuggestions cleared.
+      byId.get('cancel-btn')!.dispatch('click');
+      expect(cancelCalls).toBe(1);
       pushState({ ...defaultState, preselectedEventId: null, suggestedEventId: 'ev-1' });
       expect(suggestBox.classList.contains('hidden')).toBe(false);
       byId.get('suggest-no')!.dispatch('click');
@@ -1797,7 +1804,7 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
       agendaSelect.value = '0';
 
       expect(dispatchWindowKeydown({ key: 'Escape', isComposing: false, keyCode: 27 })).toBe(true);
-      expect(cancelCalls).toBe(1);
+      expect(cancelCalls).toBe(2);
       expect(titleInput.value).toBe('');
       expect(joinUrlInput.value).toBe('');
       expect(agendaSelect.value).toBe('');
@@ -1962,14 +1969,28 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
       harnessA.cleanup();
     }
 
-    // Part B: consentInit rejects -> no unhandled rejection and inline error notice appears.
+    // Part B: consentInit rejects -> no unhandled rejection, inline error notice appears, and clicking Refresh recovers.
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
       unhandled.push(reason);
     };
     process.on('unhandledRejection', onUnhandled);
+    let initAttempts = 0;
     const harnessB = makeHardeningHarness({
-      consentInit: () => Promise.reject(new Error('init failed')),
+      consentInit: () => {
+        initAttempts += 1;
+        if (initAttempts === 1) return Promise.reject(new Error('init failed'));
+        return Promise.resolve({
+          busy: false,
+          error: null,
+          systemFallbackRequired: false,
+          windows: [{ hwnd: '5', pid: 505, client: 'zoom', appName: 'Zoom', title: 'Phục hồi sau lỗi' }],
+          agendaEnabled: false,
+          agendaEvents: [],
+          noticeVersion: RECORDING_NOTICE.version,
+          noticeText: RECORDING_NOTICE.text,
+        });
+      },
     });
     try {
       bootConsentUi();
@@ -1977,6 +1998,11 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
       expect(unhandled).toHaveLength(0);
       expect(harnessB.byId.get('error-box')!.classList.contains('hidden')).toBe(false);
       expect(harnessB.byId.get('error-box')!.textContent).toContain('Không thể tải trạng thái');
+
+      harnessB.byId.get('refresh-btn')!.dispatch('click');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(harnessB.byId.get('error-box')!.classList.contains('hidden')).toBe(true);
+      expect(harnessB.byId.get('window-select')!.options[0]?.textContent).toBe('Zoom: Phục hồi sau lỗi');
     } finally {
       process.off('unhandledRejection', onUnhandled);
       harnessB.cleanup();
