@@ -620,20 +620,20 @@ suite('finance document request public upload link (#9725)', () => {
 
     // Request without a link cannot be revoked (404)
     const noLinkLines = await seedBankLines(orgA.orgId, orgA.legalEntityId, 1);
-    const manualReq = await rt.execute<{ id: string }>(
+    const zaloReq = await rt.execute<{ id: string }>(
       'finance.document_request.create',
       {
         legalEntityId: orgA.legalEntityId,
         bankLineIds: noLinkLines,
-        recipientName: 'Manual Vendor',
-        channel: 'manual',
+        recipientName: 'Zalo Copy Vendor',
+        channel: 'zalo_copy',
       },
       { actor: asUser(orgA.ownerId), orgId: orgA.orgId },
     );
     await expect(
       rt.execute(
         'finance.document_request.link_revoke',
-        { requestId: manualReq.id },
+        { requestId: zaloReq.id },
         { actor: asUser(orgA.ownerId), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ status: 404 });
