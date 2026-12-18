@@ -292,6 +292,7 @@ suite('Projects Wave 29C Slice 3: Today Workload/Leave Alerts & @Vy Rebalancer I
       note: 'Ghi chú duyệt HR riêng tư',
     });
 
+    // Owner and admin are BOTH members of privProjId -> sees memberA AND memberB overloaded.
     const ownerTodayOn = zTodayItems.parse(await query<TodayItem[]>(owner, 'projects.today', { now: WEEK_NOW_ISO }));
     const adminTodayOn = zTodayItems.parse(await query<TodayItem[]>(admin, 'projects.today', { now: WEEK_NOW_ISO }));
     for (const mgrItems of [ownerTodayOn, adminTodayOn]) {
@@ -303,6 +304,15 @@ suite('Projects Wave 29C Slice 3: Today Workload/Leave Alerts & @Vy Rebalancer I
         count: 1,
         severity: 'warn',
         href: '/projects?tab=workload&filter=leave_conflict',
+      });
+      expect(mgrItems.find((i) => i.id === 'workload-overloaded-members')).toEqual({
+        kind: 'flag',
+        app: 'projects',
+        id: 'workload-overloaded-members',
+        title: { key: 'projects.workloadOverloadedMembers', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: '/projects?tab=workload&filter=overloaded',
       });
       // Zero PII or sensitive HR fields in Today payload.
       const json = JSON.stringify(mgrItems);
@@ -319,16 +329,6 @@ suite('Projects Wave 29C Slice 3: Today Workload/Leave Alerts & @Vy Rebalancer I
         expect(json).not.toContain(forbidden);
       }
     }
-    // Admin is not a member of privProjId -> sees only memberA (1 overloaded member), not memberB's private-project load!
-    expect(adminTodayOn.find((i) => i.id === 'workload-overloaded-members')).toEqual({
-      kind: 'flag',
-      app: 'projects',
-      id: 'workload-overloaded-members',
-      title: { key: 'projects.workloadOverloadedMembers', params: { count: 1 } },
-      count: 1,
-      severity: 'warn',
-      href: '/projects?tab=workload&filter=overloaded',
-    });
 
     // memberA sees updated self overload (2040 / 1440 = 142%) and own 1 leave conflict.
     const memberATodayOn = zTodayItems.parse(await query<TodayItem[]>(memberA, 'projects.today', { now: WEEK_NOW_ISO }));
