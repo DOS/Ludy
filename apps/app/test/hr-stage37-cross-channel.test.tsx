@@ -342,18 +342,16 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
       'hr.payslip_published': `/hoa-mai/hr/my?tab=payslips&amp;runId=${RUN_ID}`,
     };
 
-    const hrTextKeys: Readonly<
-      Record<
-        (typeof HR_KINDS)[number],
-        keyof typeof viMessages.notifications.text & keyof typeof enMessages.notifications.text
-      >
-    > = {
+    const hrTextKeys = {
       'hr.approval_waiting': 'hr_approval_waiting',
       'hr.attendance_reminder': 'hr_attendance_reminder',
       'hr.timesheet_published': 'hr_timesheet_published',
       'hr.shift_published': 'hr_shift_published',
       'hr.payslip_published': 'hr_payslip_published',
-    };
+    } as const satisfies Record<
+      (typeof HR_KINDS)[number],
+      keyof typeof viMessages.notifications.text & keyof typeof enMessages.notifications.text
+    >;
 
     const escHtml = (text: string) => text.replaceAll('&', '&amp;').replaceAll("'", '&#x27;');
 
