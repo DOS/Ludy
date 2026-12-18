@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE, MICROSOFT_CALENDAR_READ_SCOPE, type AgendaList, type AgendaNext, type AgendaSuggestion, type MeetingDetail, type MeetingSummary } from '@ludy/kernel-contract';
+import { AGENDA_LIST_MAX, GOOGLE_CALENDAR_EVENTS_READ_SCOPE, MICROSOFT_CALENDAR_READ_SCOPE, type AgendaList, type AgendaNext, type AgendaPrep, type AgendaSuggestion, type MeetingDetail, type MeetingSummary } from '@ludy/kernel-contract';
 import { Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { CALENDAR_AGENDA_STALE_DAYS, pruneStaleCalendarAgenda } from '../src/meetings-retention.ts';
@@ -905,6 +905,266 @@ suite("the member's own calendar meetings (B1, #3165)", () => {
       expect((await query<MeetingSummary[]>('lan', 'meetings.meeting.list', {})).find((m) => m.id === mMeet)?.platform).toBeNull();
       expect((await query<MeetingDetail>('lan', 'meetings.meeting.get', { meetingId: mMeet })).platform).toBeNull();
       await off('lan', c);
+    });
+  });
+
+  // #10054: multi-calendar deduplication, suggestion accuracy, link concurrency serialization, and cleared-task due dates in prep.
+  describe('multi-calendar agenda dedupe, link locking, and prep due dates (#10054)', () => {
+    it('deduplicates twin upcoming events across connected calendars (preferring the linked copy) and reports more when distinct events exceed AGENDA_LIST_MAX', async () => {
+      const c1 = await connection('lan');
+      const c2 = await connection('lan');
+      await on('lan', c1);
+      await on('lan', c2);
+
+      const twinLinked = event('twin-linked', 120, 60);
+      const twinUnlinked = event('twin-unlinked', 240, 60);
+      await sweep(c1, [twinLinked, twinUnlinked]);
+      await sweep(c2, [twinLinked, twinUnlinked]);
+
+      // Link the copy with the larger id so ORDER BY starts_at, id encounters the unlinked twin first.
+      const twinRows = (
+        await sqlAdmin<{ id: string }>(
+          "SELECT id FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND external_id = 'twin-linked' ORDER BY id ASC",
+          [orgId],
+        )
+      ).rows;
+      expect(twinRows).toHaveLength(2);
+      const m = await meeting('lan', 120, 60);
+      await exec('lan', 'meetings.agenda.link', { agendaId: twinRows[1]?.id as string, meetingId: m });
+
+      const merged = await query<AgendaList>('lan', 'meetings.agenda.list', { range: 'upcoming' });
+      expect(merged.enabled).toBe(true);
+      expect(merged.more).toBeUndefined();
+      expect(merged.events.map((e) => ({ title: e.title, meetingId: e.meetingId }))).toEqual([
+        { title: 'Họp twin-linked', meetingId: m },
+        { title: 'Họp twin-unlinked', meetingId: null },
+      ]);
+
+      // Exactly AGENDA_LIST_MAX distinct events duplicated on two calendars (100 raw rows < 101 room) must not set more.
+      const exactCap = Array.from({ length: AGENDA_LIST_MAX }, (_, i) => event(`cap-${i}`, 60 + i * 30, 30));
+      await exec('lan', 'meetings.agenda.link', { agendaId: twinRows[1]?.id as string, meetingId: null });
+      await sweep(c1, exactCap);
+      await sweep(c2, exactCap);
+      const atCap = await query<AgendaList>('lan', 'meetings.agenda.list', { range: 'upcoming' });
+      expect(atCap.events).toHaveLength(AGENDA_LIST_MAX);
+      expect(atCap.more).toBeUndefined();
+
+      // Exceeding AGENDA_LIST_MAX distinct events sets more: true and caps the returned list at AGENDA_LIST_MAX.
+      const overCap = [...exactCap, event('cap-extra', 60 + AGENDA_LIST_MAX * 30, 30)];
+      await sweep(c1, overCap);
+      const truncated = await query<AgendaList>('lan', 'meetings.agenda.list', { range: 'upcoming' });
+      expect(truncated.events).toHaveLength(AGENDA_LIST_MAX);
+      expect(truncated.more).toBe(true);
+    });
+
+    it('keeps overlap suggestions for twin invites across two calendars and suppresses the unlinked twin once one copy is linked', async () => {
+      const c1 = await connection('lan');
+      const c2 = await connection('lan');
+      await on('lan', c1);
+      await on('lan', c2);
+
+      const m1 = await meeting('lan', 30, 60);
+      const twinOverlap = event('twin-overlap', 35, 60);
+      await sweep(c1, [twinOverlap]);
+      await sweep(c2, [twinOverlap]);
+
+      const suggest = (id: string) => query<AgendaSuggestion>('lan', 'meetings.agenda.suggest', { meetingId: id });
+      expect(await suggest(m1)).toMatchObject({
+        linked: null,
+        suggestion: { title: 'Họp twin-overlap', meetingId: null },
+      });
+
+      // Link the copy with the larger id to another meeting so the unlinked twin appears first in SQL order.
+      const twinRows = (
+        await sqlAdmin<{ id: string }>(
+          "SELECT id FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND external_id = 'twin-overlap' ORDER BY id ASC",
+          [orgId],
+        )
+      ).rows;
+      expect(twinRows).toHaveLength(2);
+      const otherMeeting = await meeting('lan', 600, 60);
+      await exec('lan', 'meetings.agenda.link', { agendaId: twinRows[1]?.id as string, meetingId: otherMeeting });
+
+      // The already-linked copy must hide its unlinked twin rather than suggesting it for m1.
+      expect(await suggest(m1)).toEqual({ meetingId: m1, linked: null, suggestion: null });
+
+      // A separate distinct unlinked overlapping event is still suggested alongside the linked twin.
+      const distinctOverlap = event('distinct-overlap', 40, 60);
+      await sweep(c1, [twinOverlap, distinctOverlap]);
+      expect(await suggest(m1)).toMatchObject({
+        linked: null,
+        suggestion: { title: 'Họp distinct-overlap', meetingId: null },
+      });
+    });
+
+    it('serializes concurrent meetings.agenda.link calls on the same event with FOR UPDATE OF a (never locking calendar_connection)', async () => {
+      const c = await connection('lan');
+      await on('lan', c);
+      await sweep(c, [event('race-lock', 30), event('race-parallel', 120), event('conn-unlocked', 210)]);
+      const rows = (
+        await sqlAdmin<{ id: string; external_id: string }>(
+          'SELECT id, external_id FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND connection_id = $2',
+          [orgId, c],
+        )
+      ).rows;
+      const idOf = (extId: string) => rows.find((r) => r.external_id === extId)?.id as string;
+
+      // 1. Deterministic lock-wait proof: a competing transaction holding FOR UPDATE on calendar_agenda blocks agendaLink, which then sees the committed meeting_id and refuses with 409 AGENDA_EVENT_LINKED.
+      const m1 = await meeting('lan', 30);
+      const m2 = await meeting('lan', 30);
+      const lockEvId = idOf('race-lock');
+      const holder = new pg.Client({ connectionString: adminUrl });
+      await holder.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT 1 FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, lockEvId]);
+        await holder.query('UPDATE ludy_meetings.calendar_agenda SET meeting_id = $3 WHERE org_id = $1 AND id = $2', [orgId, lockEvId, m1]);
+
+        const rivalPromise = exec('lan', 'meetings.agenda.link', { agendaId: lockEvId, meetingId: m2 });
+        const releaseAfterLock = (async () => {
+          let waiting = false;
+          for (let i = 0; i < 100 && !waiting; i += 1) {
+            const hit = await sqlAdmin(
+              "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%calendar_agenda%' AND query ILIKE '%for update%'",
+            );
+            waiting = (hit.rowCount ?? 0) > 0;
+            if (!waiting) await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+          expect(waiting).toBe(true);
+          await holder.query('COMMIT');
+        })();
+
+        const [rivalErr] = await Promise.all([
+          rivalPromise.then(
+            () => null,
+            (error: unknown) => ({ code: (error as { code?: string }).code, status: (error as { status?: number }).status }),
+          ),
+          releaseAfterLock,
+        ]);
+        expect(rivalErr).toEqual({ code: 'AGENDA_EVENT_LINKED', status: 409 });
+      } finally {
+        await holder.end().catch(() => undefined);
+      }
+      expect((await cached(c)).find((r) => r.external_id === 'race-lock')?.meeting_id).toBe(m1);
+
+      // 2. Real parallel Promise.allSettled race: one link succeeds, the other fails with 409 AGENDA_EVENT_LINKED, and the winner stays persisted.
+      const m3 = await meeting('lan', 120);
+      const m4 = await meeting('lan', 120);
+      const parallelEvId = idOf('race-parallel');
+      const race = await Promise.allSettled([
+        exec<{ agendaId: string; meetingId: string | null }>('lan', 'meetings.agenda.link', { agendaId: parallelEvId, meetingId: m3 }),
+        exec<{ agendaId: string; meetingId: string | null }>('lan', 'meetings.agenda.link', { agendaId: parallelEvId, meetingId: m4 }),
+      ]);
+      const fulfilled = race.filter((r): r is PromiseFulfilledResult<{ agendaId: string; meetingId: string | null }> => r.status === 'fulfilled');
+      const rejected = race.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0]?.reason as { code?: string; status?: number }) ?? {}).toMatchObject({ code: 'AGENDA_EVENT_LINKED', status: 409 });
+      expect((await cached(c)).find((r) => r.external_id === 'race-parallel')?.meeting_id).toBe(fulfilled[0]?.value.meetingId);
+
+      // 3. Proof that calendar_connection is never locked by agendaLink: a concurrent FOR UPDATE on calendar_connection does not block linking.
+      const m5 = await meeting('lan', 210);
+      const unlockedEvId = idOf('conn-unlocked');
+      const connLock = new pg.Client({ connectionString: adminUrl });
+      await connLock.connect();
+      try {
+        await connLock.query('BEGIN');
+        await connLock.query('SELECT 1 FROM ludy_kernel.calendar_connection WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, c]);
+        expect(await exec('lan', 'meetings.agenda.link', { agendaId: unlockedEvId, meetingId: m5 })).toEqual({ agendaId: unlockedEvId, meetingId: m5 });
+        await connLock.query('ROLLBACK');
+      } finally {
+        await connLock.end().catch(() => undefined);
+      }
+    });
+
+    it('returns dueDate: null in meetings.agenda.prep when a readable linked task cleared due, falls back to when_parsed when no readable task exists, and bounds action rows per meeting', async () => {
+      const c = await connection('lan');
+      await on('lan', c);
+
+      const series1 = randomUUID();
+      const series2 = randomUUID();
+      const prev1 = await meeting('lan', -3 * 24 * 60, 45);
+      const prev2 = await meeting('lan', -2 * 24 * 60, 45);
+      await sqlAdmin('UPDATE ludy_meetings.meeting SET series_id = $2 WHERE org_id = $1 AND id = $3', [orgId, series1, prev1]);
+      await sqlAdmin('UPDATE ludy_meetings.meeting SET series_id = $2 WHERE org_id = $1 AND id = $3', [orgId, series2, prev2]);
+
+      await sweep(c, [event('prep-s1', 20, 30), event('prep-s2', 22, 30)]);
+      const agendaRows = (
+        await sqlAdmin<{ id: string; external_id: string }>(
+          'SELECT id, external_id FROM ludy_meetings.calendar_agenda WHERE org_id = $1 AND connection_id = $2',
+          [orgId, c],
+        )
+      ).rows;
+      const agenda1 = agendaRows.find((r) => r.external_id === 'prep-s1')?.id as string;
+      const agenda2 = agendaRows.find((r) => r.external_id === 'prep-s2')?.id as string;
+      await sqlAdmin('UPDATE ludy_meetings.calendar_agenda SET series_id = $2 WHERE org_id = $1 AND id = $3', [orgId, series1, agenda1]);
+      await sqlAdmin('UPDATE ludy_meetings.calendar_agenda SET series_id = $2 WHERE org_id = $1 AND id = $3', [orgId, series2, agenda2]);
+
+      const clearedTaskId = (await exec<{ taskId: string }>('lan', 'kernel.task.create', { title: 'Task with cleared due', assigneePositionId: null })).taskId;
+      const datedTaskId = (await exec<{ taskId: string }>('lan', 'kernel.task.create', { title: 'Task with explicit due', assigneePositionId: null })).taskId;
+      const privateProjectId = (
+        await sqlAdmin<{ id: string }>(
+          `INSERT INTO ludy_projects.project (org_id, name, visibility, owner_user_id, created_by)
+           VALUES ($1, 'Dự án riêng không đọc được', 'private', $2, $2) RETURNING id`,
+          [orgId, users.nam],
+        )
+      ).rows[0]?.id as string;
+      const hiddenTaskId = randomUUID();
+
+      try {
+        await sqlAdmin(`UPDATE ludy_kernel.task SET status = 'in_progress', due = NULL WHERE org_id = $1 AND id = $2`, [orgId, clearedTaskId]);
+        await sqlAdmin(`UPDATE ludy_kernel.task SET status = 'in_progress', due = '2026-12-28T05:00:00Z'::timestamptz WHERE org_id = $1 AND id = $2`, [orgId, datedTaskId]);
+        await sqlAdmin(
+          `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status, due)
+           VALUES ($1, $2, 'Task in private project', 'human', 'system', 'todo', NULL)`,
+          [orgId, hiddenTaskId],
+        );
+        await sqlAdmin(
+          `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by)
+           VALUES ($1, $2, $3, $4)`,
+          [orgId, privateProjectId, hiddenTaskId, users.nam],
+        );
+
+        // Series 1: cleared readable task (must stay null, never resurrect when_parsed), unreadable linked task (falls back to when_parsed), unlinked item (falls back to when_parsed), plus 22 extra rows to exercise per-meeting cap.
+        await sqlAdmin(
+          `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted, task_id)
+           VALUES
+             ($1, $2, 'Việc đã xóa hạn trên công việc', 'Lan', 'thứ sáu', '2026-12-20'::date, 10, 'published', 'accepted', '[]'::jsonb, false, $3),
+             ($1, $2, 'Việc gắn công việc dự án riêng', 'Nam', 'thứ bảy', '2026-12-22'::date, 20, 'published', 'accepted', '[]'::jsonb, false, $4),
+             ($1, $2, 'Việc chưa giao chưa tạo công việc', 'Lan', 'chủ nhật', '2026-12-25'::date, 30, 'published', 'suggested', '[]'::jsonb, false, NULL)`,
+          [orgId, prev1, clearedTaskId, hiddenTaskId],
+        );
+        for (let i = 0; i < 22; i += 1) {
+          await sqlAdmin(
+            `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted, task_id)
+             VALUES ($1, $2, $3, 'Lan', 'sau', NULL, $4, 'published', 'suggested', '[]'::jsonb, false, NULL)`,
+            [orgId, prev1, `Việc dư ${i}`, 100 + i],
+          );
+        }
+
+        // Series 2: readable linked task with explicit due date overrides stale when_parsed and is not crowded out by series 1's 25 items.
+        await sqlAdmin(
+          `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted, task_id)
+           VALUES ($1, $2, 'Việc có hạn mới từ công việc', 'Lan', 'thứ sáu', '2026-12-20'::date, 10, 'published', 'accepted', '[]'::jsonb, false, $3)`,
+          [orgId, prev2, datedTaskId],
+        );
+
+        const prep = await query<AgendaPrep>('lan', 'meetings.agenda.prep');
+        expect(prep.enabled).toBe(true);
+        const item1 = prep.items.find((it) => it.agendaId === agenda1);
+        const item2 = prep.items.find((it) => it.agendaId === agenda2);
+        expect(item1?.openActions).toEqual([
+          { title: 'Việc đã xóa hạn trên công việc', dueDate: null },
+          { title: 'Việc gắn công việc dự án riêng', dueDate: '2026-12-22' },
+          { title: 'Việc chưa giao chưa tạo công việc', dueDate: '2026-12-25' },
+        ]);
+        expect(item2?.openActions).toEqual([
+          { title: 'Việc có hạn mới từ công việc', dueDate: '2026-12-28' },
+        ]);
+      } finally {
+        await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1 AND id = $2', [orgId, privateProjectId]);
+        await sqlAdmin('DELETE FROM ludy_kernel.task WHERE org_id = $1 AND id = ANY($2::uuid[])', [orgId, [clearedTaskId, datedTaskId, hiddenTaskId]]);
+      }
     });
   });
 });

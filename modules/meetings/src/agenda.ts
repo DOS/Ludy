@@ -220,14 +220,18 @@ export async function todaysAgenda(trx: Trx, orgId: string, userId: string, opts
 export async function upcomingAgenda(trx: Trx, orgId: string, userId: string): Promise<AgendaList> {
   if (!(await hasReadableCalendar(trx, orgId, userId))) return zAgendaList.parse({ enabled: false, events: [] });
   const now = new Date();
+  // Same twin-calendar deduplication and truncation rule as todaysAgenda: room for every event on two connections plus one more.
+  const room = AGENDA_LIST_MAX * 2 + 1;
   const rows = await agendaOf(trx, orgId, userId)
     .where('a.starts_at', '<', new Date(now.getTime() + AGENDA_UPCOMING_DAYS * DAY_MS))
     .where('a.ends_at', '>', now)
     .orderBy('a.starts_at')
     .orderBy('a.id')
-    .limit(AGENDA_LIST_MAX)
+    .limit(room)
     .execute();
-  return zAgendaList.parse({ enabled: true, events: rows.map(toEvent) });
+  const events = dedupeCachedEvents(rows);
+  const more = events.length > AGENDA_LIST_MAX || rows.length >= room;
+  return zAgendaList.parse({ enabled: true, events: events.slice(0, AGENDA_LIST_MAX).map(toEvent), ...(more ? { more: true } : {}) });
 }
 
 // The host of a join address (meet.google.com, zoom.us, teams.microsoft.com): all the extension is told of it, so a stolen token learns no meeting link.
@@ -241,6 +245,8 @@ function hostOf(url: string | null): string | null {
 }
 
 const AGENDA_PREP_FALLBACK_TITLE = 'Cuộc họp trước';
+// Per-meeting scan cap for agendaPrep action items: leaves headroom for titles scrubbed empty while bounding total rows across AGENDA_NEXT_MAX meetings.
+const AGENDA_PREP_ACTIONS_SCAN_MAX = 20;
 
 // The calling member's own active upcoming calendar events within the 30-minute window (shared by meetings.agenda.next and meetings.agenda.prep).
 async function readNextAgendaRows(trx: Trx, orgId: string, userId: string, now: Date) {
@@ -369,25 +375,38 @@ export const agendaPrep = defineQuery({
     }
 
     // Batch 2: published open action items only (excluding drafts, dismissed items, and done/cancelled linked tasks under caller RLS).
-    const actionRows = await ctx.trx
-      .selectFrom('ludy_meetings.action_item as i')
-      .leftJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'i.org_id').onRef('t.id', '=', 'i.task_id'))
-      .select([
-        'i.meeting_id',
-        'i.title',
-        sql<string | null>`i.when_parsed::text`.as('when_parsed'),
-        't.due as task_due',
-      ])
-      .where('i.org_id', '=', ctx.orgId)
-      .where('i.meeting_id', 'in', prevMeetingIds)
-      .where('i.stage', '=', 'published')
-      .where('i.status', '<>', 'dismissed')
-      .where((eb) => eb.or([eb('t.status', 'is', null), eb('t.status', 'in', [...SERIES_TASK_STATUSES])]))
-      .orderBy('i.meeting_id')
-      .orderBy('i.transcript_seconds')
-      .orderBy('i.created_at')
-      .orderBy('i.id')
-      .execute();
+    // Bounded per meeting via row_number() so a noisy meeting cannot crowd out other upcoming series or return unbounded rows.
+    const { rows: actionRows } = await sql<{
+      meeting_id: string;
+      title: string;
+      when_parsed: string | null;
+      task_id: string | null;
+      task_due: Date | string | null;
+    }>`
+      SELECT meeting_id, title, when_parsed, task_id, task_due
+      FROM (
+        SELECT
+          i.meeting_id,
+          i.title,
+          i.when_parsed::text AS when_parsed,
+          t.id AS task_id,
+          t.due AS task_due,
+          row_number() OVER (
+            PARTITION BY i.meeting_id
+            ORDER BY i.transcript_seconds, i.created_at, i.id
+          ) AS rn
+        FROM ludy_meetings.action_item i
+        LEFT JOIN ludy_kernel.task t
+          ON t.org_id = i.org_id AND t.id = i.task_id
+        WHERE i.org_id = ${ctx.orgId}::uuid
+          AND i.meeting_id = ANY(${sql.val(prevMeetingIds)}::uuid[])
+          AND i.stage = 'published'
+          AND i.status <> 'dismissed'
+          AND (t.status IS NULL OR t.status = ANY(${sql.val([...SERIES_TASK_STATUSES])}::text[]))
+      ) ranked
+      WHERE rn <= ${AGENDA_PREP_ACTIONS_SCAN_MAX}
+      ORDER BY meeting_id, rn
+    `.execute(ctx.trx);
 
     const actionsByMeeting = new Map<string, AgendaPrepActionItem[]>();
     for (const row of actionRows) {
@@ -395,7 +414,8 @@ export const agendaPrep = defineQuery({
       if (bucket.length >= AGENDA_PREP_ACTIONS_MAX) continue;
       const scrubbedTitle = scrubContactDetails(row.title, AGENDA_PREP_LINE_MAX);
       if (scrubbedTitle === '') continue;
-      const dueDate = row.task_due ? vnDay(new Date(row.task_due)) : (row.when_parsed ?? null);
+      // Once a readable linked task exists, its own due date (null when cleared) wins over the spoken date, matching open-action-items.ts and series.ts.
+      const dueDate = row.task_id !== null ? (row.task_due ? vnDay(new Date(row.task_due)) : null) : (row.when_parsed ?? null);
       bucket.push({ title: scrubbedTitle, dueDate });
       actionsByMeeting.set(row.meeting_id, bucket);
     }
@@ -440,14 +460,18 @@ export const agendaSuggest = defineQuery({
     const startedAt = meeting.started_at;
     if (!startedAt) return zAgendaSuggestion.parse({ meetingId: input.meetingId, linked: null, suggestion: null });
     const { windowStart, windowEnd } = meetingOverlapWindow({ startedAt, endedAt: meeting.ended_at, lengthSeconds: meeting.length_seconds });
+    // Read both linked and unlinked overlapping rows before merging twin invites across connected calendars, so a twin invite does not cancel the suggestion (two raw rows for one event) and a linked copy hides its unlinked twin.
+    const room = AGENDA_LIST_MAX * 2 + 1;
     const rows = await agendaOf(ctx.trx, ctx.orgId, userId)
-      .where('a.meeting_id', 'is', null)
       .where('a.starts_at', '<', windowEnd)
       .where('a.ends_at', '>', windowStart)
       .orderBy('a.starts_at')
-      .limit(2)
+      .orderBy('a.id')
+      .limit(room)
       .execute();
-    return zAgendaSuggestion.parse({ meetingId: input.meetingId, linked: null, suggestion: rows.length === 1 && rows[0] ? toEvent(rows[0]) : null });
+    const candidates = dedupeCachedEvents(rows).filter((r) => r.meeting_id === null);
+    const suggestion = rows.length < room && candidates.length === 1 && candidates[0] ? toEvent(candidates[0]) : null;
+    return zAgendaSuggestion.parse({ meetingId: input.meetingId, linked: null, suggestion });
   },
 });
 
@@ -505,7 +529,8 @@ export const agendaLink = defineCommand({
   access: ROLES,
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const row = await agendaOf(ctx.trx, ctx.orgId, userId).where('a.id', '=', input.agendaId).executeTakeFirst();
+    // Lock only the calendar_agenda row (never calendar_connection, which has its own lock order and RLS) so concurrent links to the same event serialize before checking meeting_id.
+    const row = await agendaOf(ctx.trx, ctx.orgId, userId).where('a.id', '=', input.agendaId).forUpdate('a').executeTakeFirst();
     if (!row) throw new DomainError('AGENDA_NOT_FOUND', 404, 'That calendar event is not in your calendar any more');
     // An event linked to another meeting is not taken over silently (a stale address or a second tab): the member removes the old link first.
     if (input.meetingId !== null && row.meeting_id !== null && row.meeting_id !== input.meetingId) throw new DomainError('AGENDA_EVENT_LINKED', 409, 'This calendar event is already linked to another meeting');
