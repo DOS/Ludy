@@ -173,7 +173,7 @@ describe('Slice 3z actions tests', () => {
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.value.templates.length).toBe(1);
-      expect(res.value.templates[0].id).toBe('1');
+      expect(res.value.templates[0]?.id).toBe('1');
     }
   });
 });

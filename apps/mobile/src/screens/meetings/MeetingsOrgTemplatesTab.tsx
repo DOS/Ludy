@@ -92,14 +92,14 @@ const filtered = useMemo(() => {
   function handleMoveUp(index: number) {
     if (index === 0) return;
     const next = [...draftSections];
-    [next[index - 1], next[index]] = [next[index], next[index - 1]];
+    const prev = next[index - 1]; const curr = next[index]; if (prev && curr) { next[index - 1] = curr; next[index] = prev; }
     setDraftSections(next);
   }
 
   function handleMoveDown(index: number) {
     if (index === draftSections.length - 1) return;
     const next = [...draftSections];
-    [next[index], next[index + 1]] = [next[index + 1], next[index]];
+    const curr = next[index]; const following = next[index + 1]; if (curr && following) { next[index] = following; next[index + 1] = curr; }
     setDraftSections(next);
   }
 
@@ -183,8 +183,8 @@ const filtered = useMemo(() => {
               value={section.title}
               onChangeText={(v) => {
                 const next = [...draftSections];
-                next[idx] = { ...next[idx], title: v };
-                setDraftSections(next);
+                const curr = next[idx];
+                if (curr) { next[idx] = { ...curr, title: v }; setDraftSections(next); }
               }}
               placeholder={t('meetings.admin.templates.sectionTitle')}
               placeholderTextColor={palette.muted}
@@ -202,8 +202,8 @@ const filtered = useMemo(() => {
               value={section.hint}
               onChangeText={(v) => {
                 const next = [...draftSections];
-                next[idx] = { ...next[idx], hint: v };
-                setDraftSections(next);
+                const curr = next[idx];
+                if (curr) { next[idx] = { ...curr, hint: v }; setDraftSections(next); }
               }}
               placeholder={t('meetings.admin.templates.sectionHint')}
               placeholderTextColor={palette.muted}
