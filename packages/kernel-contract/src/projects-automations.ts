@@ -578,6 +578,7 @@ export const zProjectAutomationProposalsListInput = z.strictObject({
   proposalId: zId.optional(),
   status: zProjectAutomationProposalStatus.optional(),
   taskId: zId.optional(),
+  milestoneId: zId.optional(),
   limit: z
     .number()
     .int()
@@ -933,6 +934,8 @@ export const zProjectAutomationRecordEsignCompletedResult = z.strictObject({
   channelId: zId.nullable(),
   threadId: zId.nullable(),
   messageId: zId.nullable(),
+  milestoneId: zId.nullable().optional(),
+  proposalId: zId.nullable().optional(),
 });
 export type ProjectAutomationRecordEsignCompletedResult = z.infer<typeof zProjectAutomationRecordEsignCompletedResult>;
 
