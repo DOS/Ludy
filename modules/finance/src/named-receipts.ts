@@ -58,7 +58,7 @@ async function allocatedVoucherRows(
   const { rows } = await sql<{ document_id: string; voucher_id: string; applied: string; doc_total: string }>`
     SELECT d.id::text AS document_id,
            cv.id::text AS voucher_id,
-           pg_catalog.greatest(0, pg_catalog.least((elem ->> 'amount')::numeric, x.settled))::text AS applied,
+           GREATEST(0, LEAST((elem ->> 'amount')::numeric, x.settled))::text AS applied,
            d.total::text AS doc_total
       FROM ludy_finance.purchase_document d
       JOIN ludy_kernel.party pd ON pd.org_id = d.org_id AND pd.id = d.party_id
