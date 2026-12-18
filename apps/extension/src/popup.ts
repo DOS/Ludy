@@ -169,6 +169,9 @@ function resetStartInFlight(): void {
 let activePanelTab: 'meetings' | 'notes' = 'meetings';
 let confirmDiscardId: string | null = null;
 let discardBusyId: string | null = null;
+let retryBusyId: string | null = null;
+let retryOpSeq = 0;
+const inFlightRetryIds = new Set<string>();
 let noticeExpanded = false;
 let optionsExpanded = false;
 let agendaExpanded = true;
@@ -211,6 +214,7 @@ let liveNoteDraftSeconds: number | null = null;
 let liveNoteStatus = '';
 let liveNoteStatusError = false;
 let liveNoteBusy = false;
+let liveNoteOpSeq = 0;
 let liveNotesCopyOpSeq = 0;
 const captureDrafts = createCaptureDraftStore();
 
@@ -222,6 +226,7 @@ function resetLiveNoteState(): void {
   liveNoteStatus = '';
   liveNoteStatusError = false;
   liveNoteBusy = false;
+  liveNoteOpSeq += 1;
   liveNotesCopyOpSeq += 1;
 }
 
@@ -306,6 +311,8 @@ const concurrency = createPopupConcurrency();
 function resetDiscardState(): void {
   confirmDiscardId = null;
   discardBusyId = null;
+  retryBusyId = null;
+  retryOpSeq += 1;
 }
 
 function clearTicker(): void {
@@ -427,6 +434,8 @@ function recordingBanner(
       liveNoteDraftSeconds = null;
       liveNoteStatus = '';
       liveNoteStatusError = false;
+      liveNoteBusy = false;
+      liveNoteOpSeq += 1;
       liveNotesCopyOpSeq += 1;
     }
 
@@ -591,6 +600,7 @@ function recordingBanner(
       if (!isBookmark && !cleanText) return;
       const elapsedSeconds = isBookmark ? elapsedSecondsNow() : (liveNoteDraftSeconds ?? elapsedSecondsNow());
       const stamp = formatElapsedStamp(elapsedSeconds);
+      const opSeq = ++liveNoteOpSeq;
       liveNoteBusy = true;
       syncControlsDisabled(true);
       try {
@@ -599,7 +609,7 @@ function recordingBanner(
           elapsedSeconds,
           ...(isBookmark ? {} : { text: cleanText }),
         });
-        if (liveNotesMeetingId !== recording.meetingId) return;
+        if (opSeq !== liveNoteOpSeq || liveNotesMeetingId !== recording.meetingId) return;
         const entry: LiveNoteSessionEntry = {
           elapsedSeconds,
           stamp,
@@ -608,7 +618,7 @@ function recordingBanner(
           savedAt: res.updatedAt,
         };
         const nextEntries = await appendSessionLiveNote(chrome.storage.session, recording.meetingId, entry);
-        if (liveNotesMeetingId !== recording.meetingId) {
+        if (opSeq !== liveNoteOpSeq || liveNotesMeetingId !== recording.meetingId) {
           if (liveNotesMeetingId === null) await clearSessionLiveNotes(chrome.storage.session);
           return;
         }
@@ -623,17 +633,19 @@ function recordingBanner(
         }
         setStatus((isBookmark ? T.recBookmarkSaved : T.recNoteSaved).replace('{time}', stamp), false);
       } catch (error) {
-        if (liveNotesMeetingId === recording.meetingId) {
+        if (opSeq === liveNoteOpSeq && liveNotesMeetingId === recording.meetingId) {
           setStatus(mapLiveNoteError(error), true);
         }
       } finally {
-        liveNoteBusy = false;
-        if (noteInput.isConnected) {
-          syncControlsDisabled(false);
-          syncNoteComposerUi();
-          if (!isBookmark) noteInput.focus();
-        } else if (liveNotesMeetingId === recording.meetingId) {
-          void render();
+        if (opSeq === liveNoteOpSeq) {
+          liveNoteBusy = false;
+          if (noteInput.isConnected) {
+            syncControlsDisabled(false);
+            syncNoteComposerUi();
+            if (!isBookmark && !noteInput.disabled) noteInput.focus();
+          } else if (liveNotesMeetingId === recording.meetingId) {
+            void render();
+          }
         }
       }
     };
@@ -663,6 +675,7 @@ function recordingBanner(
       syncNoteComposerUi();
     });
     noteInput.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter') {
         ev.preventDefault();
         void submitAppend(false);
@@ -813,6 +826,8 @@ async function syncSessionLiveNotes(
     liveNoteDraftSeconds = null;
     liveNoteStatus = '';
     liveNoteStatusError = false;
+    liveNoteBusy = false;
+    liveNoteOpSeq += 1;
     liveNotesCopyOpSeq += 1;
   }
   liveNotesEntries = loaded;
@@ -919,8 +934,7 @@ async function render(): Promise<void> {
       draft.consentMethod = '';
       draft.consentAgreed = false;
       resetStartInFlight();
-      confirmDiscardId = null;
-      discardBusyId = null;
+      resetDiscardState();
       resetAgendaState();
       resetRecentRefreshState();
       resetLinkTargetsState(true);
@@ -3200,6 +3214,47 @@ async function startRecording(): Promise<void> {
   }
 }
 
+interface ActiveAccountScope {
+  appAddress: string;
+  apiAddress: string;
+  orgId: string | null;
+  tokenId: string | null;
+}
+
+async function readActiveAccountScope(): Promise<ActiveAccountScope | null> {
+  const current = await loadState(area).catch(() => null);
+  if (!current) return null;
+  const account = activeAccount(current);
+  return {
+    appAddress: current.appAddress,
+    apiAddress: current.apiAddress,
+    orgId: account?.orgId ?? null,
+    tokenId: account?.tokenId ?? null,
+  };
+}
+
+function sameActiveAccountScope(a: ActiveAccountScope | null, b: ActiveAccountScope | null): boolean {
+  if (a === null && b === null) return true;
+  if (!a || !b) return false;
+  if (a.appAddress !== b.appAddress || a.apiAddress !== b.apiAddress || a.orgId !== b.orgId) return false;
+  if (a.tokenId !== null && b.tokenId !== null && a.tokenId !== b.tokenId) return false;
+  return true;
+}
+
+function syncLiveNoteControlsDisabled(): void {
+  const disabled = liveNoteBusy || stopping || pauseBusy;
+  const bookmarkBtn = document.getElementById('rec-bookmark') as HTMLButtonElement | null;
+  const noteInput = document.getElementById('rec-note-input') as HTMLInputElement | null;
+  const saveBtn = document.getElementById('rec-note-save') as HTMLButtonElement | null;
+  if (bookmarkBtn) bookmarkBtn.disabled = disabled;
+  if (noteInput) noteInput.disabled = disabled;
+  if (saveBtn) saveBtn.disabled = disabled;
+  for (const tag of LIVE_NOTE_QUICK_TAGS) {
+    const chip = document.getElementById(tag.elementId) as HTMLButtonElement | null;
+    if (chip) chip.disabled = disabled;
+  }
+}
+
 async function togglePauseRecording(wantPaused: boolean): Promise<void> {
   if (pauseBusy || stopping) return;
   pauseBusy = true;
@@ -3210,18 +3265,24 @@ async function togglePauseRecording(wantPaused: boolean): Promise<void> {
     pauseBtn.textContent = wantPaused ? T.pausing : T.resuming;
   }
   if (stopBtn) stopBtn.disabled = true;
+  syncLiveNoteControlsDisabled();
   let reply: PauseReply | null = null;
+  let beforeScope: ActiveAccountScope | null = null;
   try {
+    beforeScope = await readActiveAccountScope();
     reply = (await chrome.runtime.sendMessage({ type: wantPaused ? 'pause' : 'resume' })) as PauseReply;
   } catch {
     reply = null;
   } finally {
     pauseBusy = false;
   }
-  if (!reply || !reply.ok) {
-    notice = reply && !reply.ok && reply.reason === 'idle' ? T.recordingIdle : wantPaused ? T.pauseFailed : T.resumeFailed;
-  } else if (notice === T.pauseFailed || notice === T.resumeFailed) {
-    notice = '';
+  const afterScope = await readActiveAccountScope();
+  if (sameActiveAccountScope(beforeScope, afterScope)) {
+    if (!reply || !reply.ok) {
+      notice = reply && !reply.ok && reply.reason === 'idle' ? T.recordingIdle : wantPaused ? T.pauseFailed : T.resumeFailed;
+    } else if (notice === T.pauseFailed || notice === T.resumeFailed) {
+      notice = '';
+    }
   }
   await mountShellAfterStorageRead();
   await render();
@@ -3235,25 +3296,33 @@ async function stopRecording(): Promise<void> {
   const stopBtn = document.getElementById('stop-recording') as HTMLButtonElement | null;
   if (pauseBtn) pauseBtn.disabled = true;
   if (stopBtn) stopBtn.disabled = true;
+  syncLiveNoteControlsDisabled();
   const existingNotice = document.getElementById('popup-notice');
   if (existingNotice) existingNotice.replaceChildren(notice);
   else root.append(h('p', { class: 'alert-banner', id: 'popup-notice', role: 'alert' }, notice));
   let reply: StopReply | null = null;
+  let beforeScope: ActiveAccountScope | null = null;
   try {
+    beforeScope = await readActiveAccountScope();
     reply = (await chrome.runtime.sendMessage({ type: 'stop' })) as StopReply;
   } catch {
     reply = null;
   } finally {
     stopping = false;
   }
-  notice =
-    !reply || (!reply.ok && reply.reason === 'error')
-      ? T.stopFailed
-      : !reply.ok
-        ? T.recordingIdle
-        : reply.uploaded
-          ? T.uploaded
-          : T.uploadFailed;
+  const afterScope = await readActiveAccountScope();
+  if (sameActiveAccountScope(beforeScope, afterScope)) {
+    notice =
+      !reply || (!reply.ok && reply.reason === 'error')
+        ? T.stopFailed
+        : !reply.ok
+          ? T.recordingIdle
+          : reply.uploaded
+            ? T.uploaded
+            : T.uploadFailed;
+  } else if (notice === T.uploading) {
+    notice = '';
+  }
   if (reply?.ok || (reply && !reply.ok && reply.reason === 'idle')) {
     resetLiveNoteState();
     await clearSessionLiveNotes(chrome.storage.session);
@@ -3354,7 +3423,7 @@ async function verifyLegacyPending(candidates: RecordingMeta[], state: State, me
 }
 
 async function confirmDiscardRecording(client: ReturnType<typeof createClient>, meta: RecordingMeta): Promise<void> {
-  if (discardBusyId === meta.id) return;
+  if (discardBusyId === meta.id || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
   discardBusyId = meta.id;
   await render();
   try {
@@ -3367,6 +3436,69 @@ async function confirmDiscardRecording(client: ReturnType<typeof createClient>, 
     if (discardBusyId === meta.id) discardBusyId = null;
     if (confirmDiscardId === meta.id) confirmDiscardId = null;
     await render();
+  }
+}
+
+async function retryPendingRecording(
+  state: State,
+  me: Me,
+  client: ReturnType<typeof createClient>,
+  meta: RecordingMeta,
+): Promise<void> {
+  if (retryBusyId !== null || discardBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
+  const opSeq = ++retryOpSeq;
+  retryBusyId = meta.id;
+  inFlightRetryIds.add(meta.id);
+  if (confirmDiscardId === meta.id) confirmDiscardId = null;
+  await render();
+  let uploadedOk = false;
+  try {
+    const { uploads } = await client
+      .config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) })
+      .catch(() => ({ uploads: 'direct' as const }));
+    const done = await uploadSaved({ store }, client, uploads, meta);
+    uploadedOk = done.ok;
+    if (uploadedOk) {
+      await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
+    }
+  } catch {
+    uploadedOk = false;
+  } finally {
+    const latestState = await loadState(area).catch(() => null);
+    const currentAcc = latestState ? latestState.accounts[me.orgId] : undefined;
+    const stillSignedIn =
+      latestState !== null &&
+      currentAcc !== undefined &&
+      latestState.appAddress === state.appAddress &&
+      latestState.apiAddress === state.apiAddress &&
+      (currentAcc.tokenId === undefined || currentAcc.tokenId === me.tokenId);
+    if (uploadedOk && stillSignedIn) {
+      const recentKey = recentMeetingsAccountKey({
+        appAddress: state.appAddress,
+        apiAddress: state.apiAddress,
+        orgId: me.orgId,
+        tokenId: me.tokenId,
+      });
+      if (recentKey) {
+        await recordRecentMeeting(area, recentKey, {
+          meetingId: meta.meetingId,
+          title: meta.title,
+          recordedAtMs: Date.now(),
+          lengthSeconds: Math.max(0, Math.round(meta.elapsedMs / 1000)),
+          status: 'uploaded',
+        }).catch(() => undefined);
+      }
+    }
+    const sameActiveOrg =
+      latestState !== null && stillSignedIn && activeAccount(latestState)?.orgId === me.orgId;
+    if (opSeq === retryOpSeq && sameActiveOrg) {
+      notice = uploadedOk ? T.uploaded : T.uploadFailed;
+    }
+    inFlightRetryIds.delete(meta.id);
+    if (opSeq === retryOpSeq && retryBusyId === meta.id) retryBusyId = null;
+    if (opSeq === retryOpSeq || sameActiveOrg) {
+      await render();
+    }
   }
 }
 
@@ -3413,7 +3545,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
       h('h2', {}, T.pending),
       ...idle.map((meta) => {
         const isConfirming = confirmDiscardId === meta.id;
-        const isBusy = discardBusyId === meta.id;
+        const isBusy = discardBusyId === meta.id || retryBusyId === meta.id || inFlightRetryIds.has(meta.id);
         const actions = isConfirming
           ? h(
               'div',
@@ -3454,39 +3586,9 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                 'button',
                 {
                   class: 'btn-secondary btn-sm',
-                  disabled: isBusy,
-                  onclick: () =>
-                    void (async () => {
-                      const { uploads } = await client.config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) }).catch(() => ({ uploads: 'direct' as const }));
-                      const done = await uploadSaved({ store }, client, uploads, meta);
-                      if (done.ok) {
-                        await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
-                        const latestState = await loadState(area).catch(() => null);
-                        const currentAcc = latestState ? latestState.accounts[me.orgId] : undefined;
-                        const stillSignedIn =
-                          currentAcc !== undefined &&
-                          (currentAcc.tokenId === undefined || currentAcc.tokenId === me.tokenId);
-                        const recentKey = stillSignedIn
-                          ? recentMeetingsAccountKey({
-                              appAddress: state.appAddress,
-                              apiAddress: state.apiAddress,
-                              orgId: me.orgId,
-                              tokenId: me.tokenId,
-                            })
-                          : null;
-                        if (recentKey) {
-                          await recordRecentMeeting(area, recentKey, {
-                            meetingId: meta.meetingId,
-                            title: meta.title,
-                            recordedAtMs: Date.now(),
-                            lengthSeconds: Math.max(0, Math.round(meta.elapsedMs / 1000)),
-                            status: 'uploaded',
-                          }).catch(() => undefined);
-                        }
-                      }
-                      notice = done.ok ? T.uploaded : T.uploadFailed;
-                      await render();
-                    })(),
+                  id: `pending-retry-${meta.id}`,
+                  disabled: isBusy || retryBusyId !== null,
+                  onclick: () => void retryPendingRecording(state, me, client, meta),
                 },
                 T.retry,
               ),
@@ -3497,6 +3599,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                   id: `pending-discard-${meta.id}`,
                   disabled: isBusy,
                   onclick: () => {
+                    if (discardBusyId === meta.id || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
                     confirmDiscardId = meta.id;
                     void render().then(() => document.getElementById(`pending-confirm-cancel-${meta.id}`)?.focus());
                   },
