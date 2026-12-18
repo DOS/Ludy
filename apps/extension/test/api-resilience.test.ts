@@ -245,6 +245,7 @@ describe('Retry-After, abortable retryWhileBusy, and presigned grant/upload vali
     ['missing uploadId', () => Response.json({ url: 'https://bucket.example/stage', fields: { key: 'k' } })],
     ['blank uploadId', () => Response.json({ uploadId: '  ', url: 'https://bucket.example/stage', fields: {} })],
     ['missing url', () => Response.json({ uploadId: 'u1', fields: {} })],
+    ['unparseable url', () => Response.json({ uploadId: 'u1', url: 'not-a-url', fields: {} })],
     ['null fields', () => Response.json({ uploadId: 'u1', url: 'https://bucket.example/stage', fields: null })],
     ['array fields', () => Response.json({ uploadId: 'u1', url: 'https://bucket.example/stage', fields: ['k'] })],
     ['non-string field value', () => Response.json({ uploadId: 'u1', url: 'https://bucket.example/stage', fields: { key: 123 } })],
@@ -380,10 +381,45 @@ describe('bounded default request and upload timeouts (#9971)', () => {
     expect(err).toBeDefined();
     // Timeout on S3 upload aborts cleanly rather than being swallowed into STORAGE_UPLOAD_FAILED.
     expect(err).not.toBeInstanceOf(LudyError);
+
+    // Presigned completion (/api/meetings/:id/media) uses uploadTimeoutMs (not requestTimeoutMs) because the kernel seals and probes the staged file.
+    const slowFinalizeClient = createClient(
+      'https://api.ludy.vn',
+      'crx_tok',
+      (input, init) => {
+        if (input.endsWith('/api/files/uploads')) {
+          return Promise.resolve(Response.json({ uploadId: 'u1', url: 'https://bucket.example/stage', fields: { key: 'k' } }));
+        }
+        if (input === 'https://bucket.example/stage') {
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(Response.json({ fileId: 'file-sealed-1' })), 40);
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(init.signal?.reason ?? new Error('aborted'));
+            },
+            { once: true },
+          );
+        });
+      },
+      { requestTimeoutMs: 15, uploadTimeoutMs: 250 },
+    );
+    await expect(
+      slowFinalizeClient.uploadMedia({
+        meetingId: MEETING_ID,
+        kind: 'audio',
+        file: new File(['a'], 'a.webm', { type: 'audio/webm' }),
+        lengthSeconds: 10,
+        uploads: 'presigned',
+      }),
+    ).resolves.toEqual({ fileId: 'file-sealed-1' });
   });
 
   it('falls back cleanly when AbortSignal.any is unavailable', async () => {
-    const origAny = AbortSignal.any;
+    const origAnyDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
     Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
     try {
       const client = createClient('https://api.ludy.vn', 'crx_tok', hangingFetch, { requestTimeoutMs: 25 });
@@ -398,7 +434,11 @@ describe('bounded default request and upload timeouts (#9971)', () => {
       caller2.abort(custom);
       await expectation;
     } finally {
-      Object.defineProperty(AbortSignal, 'any', { value: origAny, configurable: true, writable: true });
+      if (origAnyDescriptor) {
+        Object.defineProperty(AbortSignal, 'any', origAnyDescriptor);
+      } else {
+        delete (AbortSignal as { any?: unknown }).any;
+      }
     }
   });
 });

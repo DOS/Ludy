@@ -136,6 +136,11 @@ function readUploadGrant(raw: unknown): UploadGrant {
   ) {
     throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
   }
+  try {
+    new URL(url);
+  } catch {
+    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  }
   const validatedFields = Object.create(null) as Record<string, string>;
   for (const [key, value] of Object.entries(fields)) {
     if (typeof value !== 'string') {
@@ -338,8 +343,12 @@ export interface Client {
   uploadMedia(input: { meetingId: string; kind: 'audio' | 'video'; file: File; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason; signal?: AbortSignal }): Promise<Uploaded>;
 }
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 function resolveTimeout(value: number | undefined, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.min(MAX_TIMER_DELAY_MS, Math.ceil(value))
+    : fallback;
 }
 
 export function createClient(
@@ -613,6 +622,8 @@ export function createClient(
                 ...json({ uploadId: grant.uploadId, kind, lengthSeconds, ...(stopReason ? { stopReason } : {}) }),
                 ...(signal ? { signal } : {}),
               },
+              true,
+              uploadTimeoutMs,
             ),
           signal,
         );
