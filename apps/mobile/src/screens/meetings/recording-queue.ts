@@ -434,7 +434,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     typeof obj.serverFileId === 'string' && UUID_SHAPE_RE.test(obj.serverFileId)
       ? obj.serverFileId.toLowerCase()
       : null;
-  const mediaUploaded = obj.mediaUploaded === true;
+  const mediaUploaded = serverMeetingId !== null && obj.mediaUploaded === true;
   const projectId =
     typeof obj.projectId === 'string' && UUID_SHAPE_RE.test(obj.projectId)
       ? obj.projectId.toLowerCase()

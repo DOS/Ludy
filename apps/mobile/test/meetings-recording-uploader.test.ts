@@ -13,6 +13,7 @@ import {
   MAX_RECORDING_QUEUE_ITEMS,
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
+  type RecordingQueueWriteOptions,
 } from '../src/screens/meetings/recording-queue.ts';
 import {
   createMeetingRecordingController,
@@ -2486,15 +2487,19 @@ describe('recording uploader retry passes, clearAll ordering, notesAppend classi
         pendingNotes: [{ elapsedSeconds: 10, text: 'Ghi chú quan trọng' }],
       },
     ]);
-    const origUpdate = store.update.bind(store);
+    const origUpdate = store.update;
     let updateCallIndex = 0;
-    store.update = async (scope, updater, opts) => {
+    store.update = async <R = void>(
+      scope: MeetingRecordingScope,
+      updater: (current: QueuedMeetingRecording[]) => { items: QueuedMeetingRecording[]; write: boolean; result: R },
+      opts?: RecordingQueueWriteOptions,
+    ) => {
       updateCallIndex += 1;
       // Call 1: mark uploading; Call 2: onMeetingCreated; Call 3: onPendingNoteFlushed; Call 4: applyRes.
       if (updateCallIndex === 2 || updateCallIndex === 3) {
         throw new Error('Transient local keystore I/O error');
       }
-      return origUpdate(scope, updater, opts);
+      return origUpdate<R>(scope, updater, opts);
     };
 
     const controller = createMeetingRecordingController({

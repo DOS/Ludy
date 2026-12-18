@@ -597,7 +597,8 @@ export async function uploadMeetingRecordingToServer(
 
   const pendingAgendaId = isValidUuid(input.item.agendaId) ? input.item.agendaId.toLowerCase() : null;
   let fileId = isValidUuid(input.item.serverFileId) ? input.item.serverFileId.toLowerCase() : null;
-  const mediaAlreadyUploaded = fileId !== null || input.item.mediaUploaded === true;
+  const mediaAlreadyUploaded =
+    Boolean(input.item.serverMeetingId) && (fileId !== null || input.item.mediaUploaded === true);
   const useStreamUri = !input.memoryBytes && canStreamLocalAudioUri(input.item, deps.streamLocalFileInFormData);
   let audioBytes: Uint8Array | null = null;
   let audioSizeBytes = input.item.sizeBytes;
@@ -671,6 +672,9 @@ export async function uploadMeetingRecordingToServer(
       } catch (error) {
         const classified = classifyRpcError(error, deps.onKernelError);
         if (classified.kind === 'permanent' && (classified.code === 'NOTES_TOO_LONG' || classified.code === 'VALIDATION')) {
+          if (input.isActive && !input.isActive()) {
+            return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+          }
           remainingNotes = [];
           await runBestEffortCheckpoint(onPendingNoteFlushed ? () => onPendingNoteFlushed(remainingNotes) : undefined);
           break;
@@ -1333,7 +1337,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           if (pendingRedrain.has(key) && (res.stoppedReason === 'completed' || res.stoppedReason === 'offline')) {
             const followUp = pendingRedrain.get(key);
             pendingRedrain.delete(key);
-            return drain(scope, { ...options, force: Boolean(options?.force || followUp?.force) });
+            return drain(scope, { force: followUp?.force === true });
           }
           const chained = activeDrains.get(key);
           if (chained && (res.stoppedReason === 'completed' || res.stoppedReason === 'offline')) {
@@ -1344,11 +1348,16 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       }
       return existing;
     }
-    const promise = drainInternal(scope, options).finally(() => {
-      if (activeDrains.get(key) === promise) {
-        activeDrains.delete(key);
-      }
-    });
+    const promise = drainInternal(scope, options)
+      .catch((error: unknown) => {
+        pendingRedrain.delete(key);
+        throw error;
+      })
+      .finally(() => {
+        if (activeDrains.get(key) === promise) {
+          activeDrains.delete(key);
+        }
+      });
     activeDrains.set(key, promise);
     return promise;
   }
