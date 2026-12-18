@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { DealBookings } from './booking-deal.tsx';
 import { DealActivityTimeline } from './deal-activity-timeline.tsx';
 import { DyActionBundleSection } from './dy-action-bundle-card.tsx';
+import { PreMeetingBriefSection } from './pre-meeting-brief-card.tsx';
 import { HygieneRiskBanner, isCrmAiEnabled, readPartyHygieneResult } from './crm-hygiene-badge.tsx';
 import { DealForm, type Member } from './deal-form.tsx';
 import { DealQuotes } from './deal-quotes.tsx';
@@ -111,6 +112,7 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
               </TabsList>
 
               <TabsContent value="details" keepMounted className="space-y-6 pt-3">
+                <PreMeetingBriefSection slug={slug} dealId={deal.id} canEdit={canEdit} />
                 <DyActionBundleSection dealId={deal.id} canEdit={canEdit} />
                 {hygieneData && (
                   <HygieneRiskBanner

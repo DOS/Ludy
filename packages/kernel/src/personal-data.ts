@@ -213,6 +213,22 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "Pre-staged Dy action bundle items (deal note, reply draft, proposed task), which may name a person or carry personal details: cleared on contact erasure or redacted on text match (#9313)",
   },
+  // Wake-driven Dy pre-meeting brief drafts (#9751): summary, talking points, and structured facts snapshot may name a person; cleared for erased persons or redacted on free-text match.
+  'ludy_crm.pre_meeting_brief.summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Summary text of a wake-driven Dy pre-meeting brief draft that may name a person; cleared on contact erasure or redacted on free-text match (#9751)',
+  },
+  'ludy_crm.pre_meeting_brief.points': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Talking points array of a wake-driven Dy pre-meeting brief draft that may name a person; cleared on contact erasure or redacted on free-text match (#9751)',
+  },
+  'ludy_crm.pre_meeting_brief.facts': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Structured deal/activity facts snapshot of a wake-driven Dy pre-meeting brief draft that may name a person; cleared on contact erasure or redacted on free-text match (#9751)',
+  },
   // Partner pitch deck & company profile 3-column verifiable dossiers (#9552): uploaded filename and extracted/verified/gap JSON blobs may quote a person or contact details; cleared for an erased person or on free-text match.
   'ludy_crm.company_dossier.source_filename': { kind: 'free_text', handling: 'erase', reason: 'Uploaded filename of a CRM partner dossier, which may name a person; cleared for an erased person contact and redacted in place on free-text match' },
   'ludy_crm.company_dossier.deck_claims': { kind: 'free_text', handling: 'erase', reason: 'Self-reported deck claims extracted from a partner pitch deck, which may quote a person; cleared for an erased person contact or on free-text match' },
@@ -3635,7 +3651,9 @@ async function findPersonalData(
                 ? crmActivityAttendeesMatch(probe, ref)
                 : key === 'ludy_crm.company_dossier.deck_claims' ||
                     key === 'ludy_crm.company_dossier.public_verified' ||
-                    key === 'ludy_crm.company_dossier.unverified_and_questions'
+                    key === 'ludy_crm.company_dossier.unverified_and_questions' ||
+                    key === 'ludy_crm.pre_meeting_brief.points' ||
+                    key === 'ludy_crm.pre_meeting_brief.facts'
                   ? projectSavedViewFiltersMatch(probe, ref)
                   : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
@@ -3656,7 +3674,9 @@ async function findPersonalData(
     const signalVisibility =
       key === 'ludy_projects.roadmap_signal.quote_excerpt'
         ? sql`AND (t.source_type <> 'meetings.meeting' OR ${meetingSignalReadable('t')})`
-        : sql``;
+        : schema === 'ludy_crm' && table === 'pre_meeting_brief'
+          ? sql`AND (t.target_kind <> 'meeting' OR EXISTS (SELECT 1 FROM ludy_meetings.meeting m WHERE m.org_id = t.org_id AND m.id = t.target_id))`
+          : sql``;
     // A mail of a source in MAIL_SOURCES_LEFT_OUT (follow-up, weekly, summary-ready and morning meeting mails and the tracked-word alert, #4533, #4967, #5018, #4873) is found by its address but shown as its id, address, status and time only: its payload, subject and source id hold a meeting's text, link or per-member
     // counts, which an owner or admin who may not read an attendees-only meeting or private calendar count must not get through the finder. The row stays findable and erasable (the erasure works on the column, not on this view).
     const rowExpr =
@@ -4084,6 +4104,40 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  const seenBriefIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.pre_meeting_brief.') && m.rowId !== null).map((m) => m.rowId!));
+  const briefEntry = PERSONAL_DATA_COLUMNS['ludy_crm.pre_meeting_brief.summary'];
+  const erasedBriefPointsJsonFind = JSON.stringify([ERASED_TEXT_MARK]);
+  const linkedBriefs = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT DISTINCT ON (pb.created_at, pb.id)
+           pb.id,
+           pg_catalog.to_jsonb(pb) AS row
+      FROM ludy_crm.pre_meeting_brief pb
+      LEFT JOIN ludy_crm.deal dl ON dl.org_id = pb.org_id AND dl.id = pb.deal_id
+      JOIN ludy_kernel.party p
+        ON p.org_id = pb.org_id
+       AND (p.id = pb.party_id OR p.id = dl.party_id)
+     WHERE pb.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND (pb.target_kind <> 'meeting' OR EXISTS (SELECT 1 FROM ludy_meetings.meeting m WHERE m.org_id = pb.org_id AND m.id = pb.target_id))
+       AND (
+         pb.summary <> ${ERASED_TEXT_MARK}
+         OR pb.points <> ${erasedBriefPointsJsonFind}::jsonb
+         OR pb.facts <> '{}'::jsonb
+       )
+     ORDER BY pb.created_at DESC, pb.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedBriefs.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedBriefs.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenBriefIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_crm.pre_meeting_brief.summary',
+      handling: briefEntry.handling,
+      reason: 'A wake-driven Dy pre-meeting brief linked to a person the value matches: its summary, talking points, and facts snapshot are cleared with the person, by the link',
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   const seenTaskIds = new Set(matches.filter((m) => m.column.startsWith('ludy_kernel.task.') && m.rowId !== null).map((m) => m.rowId!));
   const activityTaskEntry = PERSONAL_DATA_COLUMNS['ludy_kernel.task.title'];
   const linkedActivityTasks = await sql<{ id: string; row: Record<string, unknown> }>`
@@ -4396,6 +4450,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.company_dossier.public_verified',
   'ludy_crm.company_dossier.unverified_and_questions',
   'ludy_crm.party_profile.target_notes',
+  'ludy_crm.pre_meeting_brief.summary',
+  'ludy_crm.pre_meeting_brief.points',
+  'ludy_crm.pre_meeting_brief.facts',
   'ludy_crm.rep_style_profile.default_sign_off',
   'ludy_email.subscription.operator_note',
 ]);
@@ -5187,6 +5244,53 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.company_dossier.deck_claims', erasedLinkedDossiers.filter((r) => r.deck_claims).length);
       add('ludy_crm.company_dossier.public_verified', erasedLinkedDossiers.filter((r) => r.public_verified).length);
       add('ludy_crm.company_dossier.unverified_and_questions', erasedLinkedDossiers.filter((r) => r.unverified_and_questions).length);
+
+      // Wake-driven Dy pre-meeting brief drafts for erased person parties (#9751): scrub text/facts and dismiss pending rows cleanly.
+      const erasedBriefPointsJson = JSON.stringify([ERASED_TEXT_MARK]);
+      const { rows: erasedLinkedBriefs } = await sql<{ summary: boolean; points: boolean; facts: boolean }>`
+        UPDATE ludy_crm.pre_meeting_brief pb
+           SET summary = ${ERASED_TEXT_MARK},
+               points = ${erasedBriefPointsJson}::jsonb,
+               facts = '{}'::jsonb,
+               status = CASE WHEN pb.status = 'pending' THEN 'dismissed' ELSE pb.status END,
+               decided_at = CASE WHEN pb.status = 'pending' THEN ${ctx.now} ELSE pb.decided_at END,
+               updated_at = ${ctx.now}
+          FROM ludy_crm.pre_meeting_brief o
+         WHERE o.org_id = pb.org_id
+           AND o.id = pb.id
+           AND pb.org_id = ${ctx.orgId}::uuid
+           AND (
+             pb.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                WHERE lp.org_id = pb.org_id
+                  AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                  AND lp.kind = 'person'
+             )
+             OR EXISTS (
+               SELECT 1
+                 FROM ludy_crm.deal dl
+                 JOIN ludy_kernel.party lp
+                   ON lp.org_id = dl.org_id
+                  AND lp.id = dl.party_id
+                WHERE dl.org_id = pb.org_id
+                  AND dl.id = pb.deal_id
+                  AND lp.id = ANY(${linkedPartyIds}::uuid[])
+                  AND lp.kind = 'person'
+             )
+           )
+           AND (
+             pb.summary <> ${ERASED_TEXT_MARK}
+             OR pb.points <> ${erasedBriefPointsJson}::jsonb
+             OR pb.facts <> '{}'::jsonb
+             OR pb.status = 'pending'
+           )
+         RETURNING (o.summary <> ${ERASED_TEXT_MARK}) AS summary,
+                   (o.points <> ${erasedBriefPointsJson}::jsonb) AS points,
+                   (o.facts <> '{}'::jsonb) AS facts`.execute(ctx.trx);
+      add('ludy_crm.pre_meeting_brief.summary', erasedLinkedBriefs.filter((r) => r.summary).length);
+      add('ludy_crm.pre_meeting_brief.points', erasedLinkedBriefs.filter((r) => r.points).length);
+      add('ludy_crm.pre_meeting_brief.facts', erasedLinkedBriefs.filter((r) => r.facts).length);
 
       // Clear any follow-up ludy_kernel.task rows created from those person-linked activities (#9550).
       const { rows: linkedActivityTaskRows } = await sql<{ linked_task_id: string }>`
@@ -7752,6 +7856,29 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.company_dossier.deck_claims', crmDossiers.filter((r) => r.deck_claims).length);
       add('ludy_crm.company_dossier.public_verified', crmDossiers.filter((r) => r.public_verified).length);
       add('ludy_crm.company_dossier.unverified_and_questions', crmDossiers.filter((r) => r.unverified_and_questions).length);
+
+      // Wake-driven Dy pre-meeting brief drafts quoting the probe in summary, points, or facts (#9751): redact inside !shortNumber.
+      const briefSummaryMatch = freeTextMatch(probe, sql.ref('pb.summary'));
+      const briefPointsMatch = projectSavedViewFiltersMatch(probe, sql.ref('pb.points'));
+      const briefFactsMatch = projectSavedViewFiltersMatch(probe, sql.ref('pb.facts'));
+      const redactedBriefPointsJson = JSON.stringify([REDACTED_MARK]);
+      const { rows: redactedBriefs } = await sql<{ summary: boolean; points: boolean; facts: boolean }>`
+        UPDATE ludy_crm.pre_meeting_brief pb
+           SET summary = CASE WHEN ${briefSummaryMatch} THEN ${REDACTED_MARK} ELSE pb.summary END,
+               points = CASE WHEN ${briefPointsMatch} THEN ${redactedBriefPointsJson}::jsonb ELSE pb.points END,
+               facts = CASE WHEN ${briefFactsMatch} THEN '{}'::jsonb ELSE pb.facts END,
+               updated_at = ${ctx.now}
+          FROM ludy_crm.pre_meeting_brief o
+         WHERE o.org_id = pb.org_id
+           AND o.id = pb.id
+           AND pb.org_id = ${ctx.orgId}::uuid
+           AND (${briefSummaryMatch} OR ${briefPointsMatch} OR ${briefFactsMatch})
+         RETURNING ${freeTextMatch(probe, sql.ref('o.summary'))} AS summary,
+                   ${projectSavedViewFiltersMatch(probe, sql.ref('o.points'))} AS points,
+                   ${projectSavedViewFiltersMatch(probe, sql.ref('o.facts'))} AS facts`.execute(ctx.trx);
+      add('ludy_crm.pre_meeting_brief.summary', redactedBriefs.filter((r) => r.summary).length);
+      add('ludy_crm.pre_meeting_brief.points', redactedBriefs.filter((r) => r.points).length);
+      add('ludy_crm.pre_meeting_brief.facts', redactedBriefs.filter((r) => r.facts).length);
 
       // CRM Target Account & Contact Lifecycle Stage free-text notes (#9551 Slice 2): redact direct mentions only when not a short number.
       const profileMentionPred = freeTextMatch(probe, sql.ref('pp.target_notes'));

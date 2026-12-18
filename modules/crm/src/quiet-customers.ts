@@ -17,16 +17,23 @@ import {
   ENGAGE_WAKE_PAGES_MAX,
   ENGAGE_WAKE_ROWS_MAX,
   QUIET_CUSTOMER_DAYS,
+  QUIET_CUSTOMER_DAYS_DEFAULT,
+  QUIET_CUSTOMER_DAYS_MAX,
+  QUIET_CUSTOMER_DAYS_MIN,
   vietnamDayOf,
+  zQuietCustomerSetting,
+  zQuietCustomerSettingSet,
   zQuietCustomersList,
   type QuietCustomerChannel,
+  type QuietCustomerSetting,
   type QuietCustomersList,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 
 // Owners and admins bypass per-channel access restrictions so `last_contact` always sees every conversation of a party
-// and never reports a false-positive 60-day quiet customer due to hidden channels.
+// and never reports a false-positive quiet customer due to hidden channels.
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const DAY_MS = 86_400_000;
 export const QUIET_CUSTOMERS_MAX = ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX;
@@ -59,10 +66,27 @@ export interface RawQuietRow {
 }
 
 export interface QuietCustomersQueryOptions {
-  limit?: number;
-  offset?: number;
-  now?: Date;
-  includeMailSuppression?: boolean;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  now?: Date | undefined;
+  includeMailSuppression?: boolean | undefined;
+  thresholdDays?: number | undefined;
+}
+
+function clampQuietDays(days: number | null | undefined): number {
+  if (typeof days !== 'number' || !Number.isInteger(days)) return QUIET_CUSTOMER_DAYS_DEFAULT;
+  return Math.min(QUIET_CUSTOMER_DAYS_MAX, Math.max(QUIET_CUSTOMER_DAYS_MIN, days));
+}
+
+// Reads the org's configured quiet-customer threshold (7..90 days, defaulting to 60 with zero setup; #9751).
+export async function quietCustomerDays(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<QuietCustomerSetting> {
+  const row = await ctx.trx
+    .selectFrom('ludy_crm.deal_setting')
+    .select('quiet_customer_days')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const days = clampQuietDays(row?.quiet_customer_days);
+  return { quietCustomerDays: days, isDefault: days === QUIET_CUSTOMER_DAYS_DEFAULT };
 }
 
 // Builds the single-pass quiet-customers SQL query (exported for EXPLAIN plan verification in DB tests, #8203).
@@ -73,7 +97,8 @@ export function quietCustomersSql(
   opts: QuietCustomersQueryOptions = {},
 ) {
   const now = opts.now ?? new Date();
-  const cutoff = new Date(now.getTime() - QUIET_CUSTOMER_DAYS * DAY_MS);
+  const thresholdDays = clampQuietDays(opts.thresholdDays ?? QUIET_CUSTOMER_DAYS);
+  const cutoff = new Date(now.getTime() - thresholdDays * DAY_MS);
   const limit = Math.min(Math.max(1, opts.limit ?? ENGAGE_WAKE_ROWS_MAX), QUIET_CUSTOMERS_MAX);
   const offset = Math.max(0, opts.offset ?? 0);
   const includeMailSuppression = opts.includeMailSuppression !== false;
@@ -291,12 +316,13 @@ export async function queryQuietCustomers(
   opts: QuietCustomersQueryOptions = {},
 ): Promise<QuietCustomerRow[]> {
   const now = opts.now ?? new Date();
-  const { rows } = await quietCustomersSql(ctx, { ...opts, now }).execute(ctx.trx);
+  const thresholdDays = clampQuietDays(opts.thresholdDays ?? QUIET_CUSTOMER_DAYS);
+  const { rows } = await quietCustomersSql(ctx, { ...opts, now, thresholdDays }).execute(ctx.trx);
 
   return rows.map((r) => {
     const wonAt = r.won_at instanceof Date ? r.won_at : new Date(r.won_at);
     const lastContactAt = r.last_contact_at instanceof Date ? r.last_contact_at : new Date(r.last_contact_at);
-    const daysQuiet = Math.max(QUIET_CUSTOMER_DAYS, Math.floor((now.getTime() - lastContactAt.getTime()) / DAY_MS));
+    const daysQuiet = Math.max(thresholdDays, Math.floor((now.getTime() - lastContactAt.getTime()) / DAY_MS));
     return {
       partyId: r.party_id,
       partyName: r.party_name,
@@ -313,7 +339,7 @@ export async function queryQuietCustomers(
   });
 }
 
-// Browser query for owners and admins on the CRM Deals -> Next Steps screen (#6831): works with AI off.
+// Browser query for owners and admins on the CRM Deals -> Next Steps screen (#6831, configurable in #9751): works with AI off.
 export const crmQuietCustomersList = defineQuery({
   name: 'crm.quiet_customers.list',
   input: z.strictObject({}),
@@ -322,9 +348,56 @@ export const crmQuietCustomersList = defineQuery({
     if (ctx.actor.type !== 'user' || ctx.actor.mcp) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được truy vấn này');
     }
-    const items = await queryQuietCustomers(ctx, { limit: ENGAGE_WAKE_ROWS_MAX, offset: 0 });
-    return zQuietCustomersList.parse({ items, thresholdDays: QUIET_CUSTOMER_DAYS });
+    const { quietCustomerDays: thresholdDays } = await quietCustomerDays(ctx);
+    const items = await queryQuietCustomers(ctx, { limit: ENGAGE_WAKE_ROWS_MAX, offset: 0, thresholdDays });
+    return zQuietCustomersList.parse({ items, thresholdDays });
   },
 });
 
-export const quietCustomerQueries = [crmQuietCustomersList];
+// Reads the org's quiet-customer threshold (7..90 days, default 60 with zero setup; #9751).
+export const crmQuietCustomerSettingGet = defineQuery({
+  name: 'crm.quiet_customer_setting.get',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (ctx): Promise<QuietCustomerSetting> => zQuietCustomerSetting.parse(await quietCustomerDays(ctx)),
+});
+
+// Owners and admins configure the org's quiet-customer reminder threshold (7..90 days, #9751).
+export const crmQuietCustomerSettingSet = defineCommand({
+  name: 'crm.quiet_customer_setting.set',
+  input: zQuietCustomerSettingSet,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<QuietCustomerSetting> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    }
+    const userId = ctx.actor.userId;
+    await ctx.trx
+      .insertInto('ludy_crm.deal_setting')
+      .values({
+        org_id: ctx.orgId,
+        quiet_customer_days: input.quietCustomerDays,
+        set_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .onConflict((oc) =>
+        oc.column('org_id').doUpdateSet({
+          quiet_customer_days: input.quietCustomerDays,
+          set_by: userId,
+          updated_at: ctx.now,
+        }),
+      )
+      .execute();
+    ctx.audit({ quietCustomerDays: input.quietCustomerDays });
+    return zQuietCustomerSetting.parse({
+      quietCustomerDays: input.quietCustomerDays,
+      isDefault: input.quietCustomerDays === QUIET_CUSTOMER_DAYS_DEFAULT,
+    });
+  },
+});
+
+export const quietCustomerCommands = [crmQuietCustomerSettingSet];
+export const quietCustomerQueries = [crmQuietCustomersList, crmQuietCustomerSettingGet];

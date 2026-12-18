@@ -17,7 +17,7 @@ export const crmManifest = defineModule({
       deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id', 'source_conversation_id', 'referred_by_party_id', 'referred_by_origin', 'referral_won_at'], { title: 'pii', lost_reason: 'pii' }),
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
-      deal_setting: columns(['org_id', 'id', 'stale_days', 'set_by', 'created_at', 'updated_at', 'booking_prep_on']),
+      deal_setting: columns(['org_id', 'id', 'stale_days', 'set_by', 'created_at', 'updated_at', 'booking_prep_on', 'quiet_customer_days']),
       dy_action_bundle: columns(['org_id', 'id', 'deal_id', 'party_id', 'conversation_id', 'source_kind', 'source_id', 'source_occurred_at', 'source_version', 'context_message_ids', 'idempotency_key', 'origin', 'coworker', 'tainted', 'ai_grant_id', 'agent_run_ref', 'wake_event_id', 'status', 'applied_items', 'edited_before_approve', 'decided_by', 'decided_at', 'expires_at', 'created_at', 'updated_at'], { items: 'pii' }),
       // BYO external enrichment connectors and human-reviewed external enrichment proposals (#9548):
       // connector API keys stay sealed in definer-only enrichment_connector_secret; external proposals stage tainted candidates.
@@ -35,6 +35,9 @@ export const crmManifest = defineModule({
       party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'updated_by', 'created_at', 'updated_at'], { target_notes: 'pii' }),
       party_zns_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       pipeline_stage: columns(['org_id', 'id', 'name', 'kind', 'position', 'win_probability', 'created_at', 'updated_at']),
+      // Wake-driven Dy pre-meeting brief drafts for upcoming confirmed customer bookings and org-visible CRM-linked meetings (#9751):
+      // summary, points, and facts may carry customer deal context and are classified pii for PDPL find/erase coverage.
+      pre_meeting_brief: columns(['org_id', 'id', 'target_kind', 'target_id', 'target_starts_at', 'party_id', 'deal_id', 'status', 'origin', 'tainted', 'quiet_days', 'quiet_threshold_days', 'decided_by', 'decided_at', 'expires_at', 'created_at', 'updated_at'], { summary: 'pii', points: 'pii', facts: 'pii' }),
       // The quote's free text is `remarks` (the API and the screens say notes): a column named `notes` is a personal-data fact of its own. Every text column is free text a
       // person typed and may name someone, so it is pii; the number, the status and the amounts are internal.
       quote: columns(['org_id', 'id', 'deal_id', 'party_id', 'number', 'revision', 'revises_id', 'status', 'valid_until', 'subtotal', 'vat_amount', 'total', 'sent_at', 'sent_via', 'first_viewed_at', 'decided_at', 'accepted_envelope_id', 'accepted_at', 'accepted_line_nos', 'accepted_idempotency_key', 'sent_pdf_sha256', 'issuer_entity_id', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'seller_logo_file_id', 'seller_logo_frozen', 'actor_origin', 'tainted'], { remarks: 'pii', terms: 'pii', decline_reason: 'pii', accepted_by_name: 'pii', accepted_note: 'pii', buyer_name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_address: 'contact', buyer_email: 'contact', seller_name: 'pii', seller_tax_code: 'national_id_if_individual', seller_address: 'contact', seller_phone: 'contact', seller_email: 'contact', seller_bank_note: 'payment' }),
@@ -71,6 +74,7 @@ export const crmManifest = defineModule({
     { type: 'crm.enrichment_external_proposal', table: 'enrichment_external_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.party_profile', table: 'party_profile', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.pre_meeting_brief', table: 'pre_meeting_brief', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote', table: 'quote', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.quote_preset', table: 'quote_preset', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.sales_order', table: 'sales_order', legalEntityScoped: false, audit: 'command' },

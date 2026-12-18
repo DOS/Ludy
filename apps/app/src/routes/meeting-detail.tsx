@@ -26,6 +26,7 @@ import { MeetingBotCard } from '../components/meeting-bot.tsx';
 import { MeetingLive } from '../components/meeting-live.tsx';
 import { MeetingAdherence } from '../components/meeting-adherence.tsx';
 import { MeetingBrief } from '../components/meeting-brief.tsx';
+import { PreMeetingBriefSection } from '../components/pre-meeting-brief-card.tsx';
 import { MeetingSeries } from '../components/meeting-series.tsx';
 import { MeetingContextHistory } from '../components/meeting-context-history.tsx';
 import { MeetingTitleSuggest } from '../components/meeting-title.tsx';
@@ -1089,6 +1090,9 @@ export function MeetingDetailPage() {
             <MeetingLive meetingId={id} liveNotes={meeting.liveNotes} isRecorder={meeting.isRecorder} />
             {/* What to bring to the next meeting of a series (#3543): the previous meeting's decisions, the open items, the linked customer's open deals, and Vy's few sentences on a click */}
             <MeetingBrief slug={slug} meetingId={id} />
+            {installedModules().includes('crm') && (
+              <PreMeetingBriefSection slug={slug} meetingId={id} canEdit={Boolean(orgQuery.data && orgQuery.data.role !== 'viewer')} />
+            )}
             <MeetingResults
               key={`results-${id}`}
               meetingId={id}
