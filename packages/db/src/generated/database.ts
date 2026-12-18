@@ -4093,6 +4093,7 @@ export interface HrChatChannelTable {
   saved_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  messenger_channel_id: string | null;
 }
 
 /** ludy_hr.chat_delivery */
