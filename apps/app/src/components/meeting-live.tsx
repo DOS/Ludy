@@ -145,7 +145,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
   const copySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const actionSeqRef = useRef(0);
-  const lastErrorSeqRef = useRef(0);
+  const lastErrorRef = useRef<{ seq: number; source: 'tick' | 'action' } | null>(null);
   const cursorRef = useRef<{ meetingId: string; lines: LiveLine[]; lastSeq: number | null }>({
     meetingId,
     lines: [],
@@ -159,18 +159,21 @@ function LivePane({ meetingId }: { meetingId: string }) {
   const startInFlightRef = useRef(false);
   const stopInFlightRef = useRef(false);
   const assembleInFlightRef = useRef(false);
+  const gateRef = useRef<ReturnType<typeof createTickGate> | null>(null);
+  const notesGateRef = useRef<ReturnType<typeof createTickGate> | null>(null);
 
-  const recordActionError = useCallback((err: unknown) => {
-    lastErrorSeqRef.current = ++actionSeqRef.current;
+  const recordActionError = useCallback((err: unknown, source: 'tick' | 'action') => {
+    lastErrorRef.current = { seq: ++actionSeqRef.current, source };
     setLastActionError(err);
   }, []);
   const clearActionError = useCallback(() => {
-    lastErrorSeqRef.current = 0;
+    lastErrorRef.current = null;
     setLastActionError(null);
   }, []);
-  const clearActionErrorStartedAt = useCallback((startedAtSeq: number) => {
-    if (lastErrorSeqRef.current > 0 && startedAtSeq >= lastErrorSeqRef.current) {
-      lastErrorSeqRef.current = 0;
+  const clearActionErrorStartedAt = useCallback((startedAtSeq: number, onlySource?: 'tick') => {
+    const current = lastErrorRef.current;
+    if (current !== null && startedAtSeq >= current.seq && (!onlySource || current.source === onlySource)) {
+      lastErrorRef.current = null;
       setLastActionError(null);
     }
   }, []);
@@ -178,8 +181,15 @@ function LivePane({ meetingId }: { meetingId: string }) {
   useEffect(() => {
     activeMeetingIdRef.current = meetingId;
     cursorRef.current = { meetingId, lines: [], lastSeq: null };
+    tickInFlightRef.current = false;
+    notesInFlightRef.current = false;
+    startInFlightRef.current = false;
+    stopInFlightRef.current = false;
+    assembleInFlightRef.current = false;
+    gateRef.current = null;
+    notesGateRef.current = null;
     actionSeqRef.current += 1;
-    lastErrorSeqRef.current = 0;
+    lastErrorRef.current = null;
     setLastActionError(null);
     setSearchQuery('');
     copySeqRef.current += 1;
@@ -222,7 +232,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
       const lastSeq = next.nextAfterSeq !== undefined ? next.nextAfterSeq : contiguousLiveSeq(lines, afterSeq);
       if (!signal.aborted && activeMeetingIdRef.current === meetingId) {
         cursorRef.current = { meetingId, lines, lastSeq };
-        clearActionErrorStartedAt(startedAtSeq);
+        clearActionErrorStartedAt(startedAtSeq, 'tick');
       }
       return { ...next, lines };
     },
@@ -231,38 +241,46 @@ function LivePane({ meetingId }: { meetingId: string }) {
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: orpc.meetings.liveStatus.key({ input: { meetingId } }) });
   }, [meetingId]);
-  const gateRef = useRef<ReturnType<typeof createTickGate> | null>(null);
   const tick = useMutation({
     mutationFn: async () => {
+      let ran = false;
       try {
-        return await (gateRef.current ??= createTickGate()).run(() => orpc.meetings.liveTick.call({ meetingId }));
-      } finally {
+        ran = await (gateRef.current ??= createTickGate()).run(() => orpc.meetings.liveTick.call({ meetingId }));
+        return ran;
+      } catch (err) {
         tickInFlightRef.current = false;
+        throw err;
+      } finally {
+        if (ran) tickInFlightRef.current = false;
       }
     },
     onSuccess: (ran) => {
       if (!ran) return;
       if (activeMeetingIdRef.current === meetingId) {
-        clearActionErrorStartedAt(tickStartedAtSeqRef.current);
+        clearActionErrorStartedAt(tickStartedAtSeqRef.current, 'tick');
       }
       refresh();
     },
     onError: (err) => {
       if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err);
+      recordActionError(err, 'tick');
     },
-    onSettled: () => {
-      tickInFlightRef.current = false;
+    onSettled: (ran, err) => {
+      if (err || ran) tickInFlightRef.current = false;
     },
   });
   // The running notes are a call of their own, one at a time like the tick: the draft they write shows in the meeting's results, so those are refetched too.
-  const notesGateRef = useRef<ReturnType<typeof createTickGate> | null>(null);
   const notes = useMutation({
     mutationFn: async () => {
+      let ran = false;
       try {
-        return await (notesGateRef.current ??= createTickGate()).run(() => orpc.meetings.liveNotes.call({ meetingId }));
-      } finally {
+        ran = await (notesGateRef.current ??= createTickGate()).run(() => orpc.meetings.liveNotes.call({ meetingId }));
+        return ran;
+      } catch (err) {
         notesInFlightRef.current = false;
+        throw err;
+      } finally {
+        if (ran) notesInFlightRef.current = false;
       }
     },
     onSuccess: (ran) => {
@@ -275,10 +293,10 @@ function LivePane({ meetingId }: { meetingId: string }) {
     },
     onError: (err) => {
       if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err);
+      recordActionError(err, 'action');
     },
-    onSettled: () => {
-      notesInFlightRef.current = false;
+    onSettled: (ran, err) => {
+      if (err || ran) notesInFlightRef.current = false;
     },
   });
   // The recorder's click joins the live pieces into the recording (#3126): the page then shows the recording, and the pane the result.
@@ -300,7 +318,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
     },
     onError: (err) => {
       if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err);
+      recordActionError(err, 'action');
     },
     onSettled: () => {
       assembleInFlightRef.current = false;
@@ -322,7 +340,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
     },
     onError: (err) => {
       if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err);
+      recordActionError(err, 'action');
     },
     onSettled: () => {
       startInFlightRef.current = false;
@@ -344,7 +362,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
     },
     onError: (err) => {
       if (activeMeetingIdRef.current !== meetingId) return;
-      recordActionError(err);
+      recordActionError(err, 'action');
     },
     onSettled: () => {
       stopInFlightRef.current = false;
@@ -496,7 +514,7 @@ function LivePane({ meetingId }: { meetingId: string }) {
             <p className="text-xs text-muted-foreground">{t('recordingContinues')}</p>
           </div>
         )}
-        {error && <ErrorText>{errorMessage(error)}</ErrorText>}
+        {error !== null && error !== undefined && <ErrorText>{errorMessage(error)}</ErrorText>}
         {data.enabled && <p className="text-xs text-muted-foreground" data-testid="live-page-open">{t('pageOpen')}</p>}
         {data.enabled && (
           <div className="flex flex-wrap gap-2">

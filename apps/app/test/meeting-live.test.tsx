@@ -263,7 +263,6 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
   }
 
   afterEach(async () => {
-    vi.useRealTimers();
     setActiveLocale('vi');
     state.client.clear();
     state.liveStatusCalls = [];
@@ -278,6 +277,7 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
     state.liveStopHandler = null;
     state.assembleLivePieces.mockReset();
     await domHarness.teardownScopedDom();
+    vi.useRealTimers();
   });
 
   it('merges incoming lines by seq in order without duplicates', () => {
@@ -601,7 +601,6 @@ describe('MeetingLive error recovery, mutation coalescing, cross-action locks, a
   }
 
   afterEach(async () => {
-    vi.useRealTimers();
     setActiveLocale('vi');
     state.client.clear();
     state.liveStatusCalls = [];
@@ -616,6 +615,7 @@ describe('MeetingLive error recovery, mutation coalescing, cross-action locks, a
     state.liveStopHandler = null;
     state.assembleLivePieces.mockReset();
     await domHarness.teardownScopedDom();
+    vi.useRealTimers();
   });
 
   it('renders live-pane with ErrorText and Retry when initial liveStatus rejects, and recovers on Retry click', async () => {
@@ -735,6 +735,7 @@ describe('MeetingLive error recovery, mutation coalescing, cross-action locks, a
       expect(notesBtn?.disabled).toBe(false);
     } finally {
       invalidateSpy.mockRestore();
+      await domHarness.teardownScopedDom();
       vi.useRealTimers();
     }
   });
@@ -798,6 +799,7 @@ describe('MeetingLive error recovery, mutation coalescing, cross-action locks, a
       expect(state.liveStopCalls).toEqual([{ meetingId: 'm-err' }]);
       expect(container.querySelector('[role="alert"]')).toBeNull();
     } finally {
+      await domHarness.teardownScopedDom();
       vi.useRealTimers();
     }
   });
