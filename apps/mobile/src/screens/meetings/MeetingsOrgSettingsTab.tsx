@@ -25,8 +25,8 @@ export function MeetingsOrgSettingsTab({
   isReadOnly: boolean;
   feedback?: { tone: 'info' | 'danger'; text: string } | null;
   onSaveSettings: (input: { audioRetentionDays: number; videoRetentionDays: number; textRetentionDays: number }) => Promise<void>;
-  onSaveConsent: (policy: MeetingConsentPolicyValue) => Promise<void>;
-  onSaveEsign: (enabled: boolean) => Promise<void>;
+  onSaveConsent: (policy: MeetingConsentPolicyValue) => Promise<boolean>;
+  onSaveEsign: (enabled: boolean) => Promise<boolean>;
 }) {
   const palette = usePalette();
   const [audio, setAudio] = useState<number | null>(null);
@@ -86,11 +86,7 @@ export function MeetingsOrgSettingsTab({
     }
   }
 
-  const settingsDirty =
-    query.data &&
-    (audio !== query.data.settings.audioRetentionDays ||
-      video !== query.data.settings.videoRetentionDays ||
-      text !== query.data.settings.textRetentionDays);
+
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 }]}>

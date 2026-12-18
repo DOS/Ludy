@@ -5990,7 +5990,7 @@ export async function setOrgSettings(deps: MeetingActionDeps, input: { role: Org
   }
 }
 
-export async function setOrgConsentPolicy(deps: MeetingActionDeps, input: { role: OrgRole; policy: 'standard' | 'strict' | 'lax' }): Promise<MeetingActionOutcome<{ policy: string }>> {
+export async function setOrgConsentPolicy(deps: MeetingActionDeps, input: { role: OrgRole; policy: MeetingConsentPolicyValue }): Promise<MeetingActionOutcome<{ policy: string }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
   try {
@@ -6012,7 +6012,7 @@ export async function setOrgMinutesEsign(deps: MeetingActionDeps, input: { role:
   }
 }
 
-export async function createOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; name: string; sections: any[] }): Promise<MeetingActionOutcome<{ templateId: string }>> {
+export async function createOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; name: string; sections: TemplateSectionInput[] }): Promise<MeetingActionOutcome<{ templateId: string }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
   try {
@@ -6023,7 +6023,7 @@ export async function createOrgTemplate(deps: MeetingActionDeps, input: { role: 
   }
 }
 
-export async function updateOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; templateId: string; name: string; sections: any[] }): Promise<MeetingActionOutcome<{ ok: true }>> {
+export async function updateOrgTemplate(deps: MeetingActionDeps, input: { role: OrgRole; templateId: string; name: string; sections: TemplateSectionInput[] }): Promise<MeetingActionOutcome<{ ok: true }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
   try {

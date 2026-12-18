@@ -342,7 +342,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
       }
       return outcome.value;
     },
-    enabled: queriesEnabled && activeTab === 'glossary',
+    enabled: queriesEnabled,
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
@@ -1423,7 +1423,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     } else {
                       setSettingsFeedback(null);
                       void qc.invalidateQueries({ queryKey: ['meetings', 'consent-policy', serverUrl, orgSlug] });
-                      void orgSettingsQuery.refetch();
+                      return true;
                     }
                   }}
 
@@ -1440,7 +1440,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     } else {
                       setSettingsFeedback(null);
                       void qc.invalidateQueries({ queryKey: ['meetings', 'minutes-esign', serverUrl, orgSlug] });
-                      void orgSettingsQuery.refetch();
+                      return true;
                     }
                   }}
                 />
