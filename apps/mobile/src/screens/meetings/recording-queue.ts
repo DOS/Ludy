@@ -87,6 +87,7 @@ export interface QueuedMeetingRecording {
   lastErrorCode: string | null;
   serverMeetingId: string | null;
   serverFileId: string | null;
+  mediaUploaded?: boolean;
   projectId?: string | null;
   partyId?: string | null;
   agendaId?: string | null;
@@ -433,6 +434,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     typeof obj.serverFileId === 'string' && UUID_SHAPE_RE.test(obj.serverFileId)
       ? obj.serverFileId.toLowerCase()
       : null;
+  const mediaUploaded = obj.mediaUploaded === true;
   const projectId =
     typeof obj.projectId === 'string' && UUID_SHAPE_RE.test(obj.projectId)
       ? obj.projectId.toLowerCase()
@@ -474,6 +476,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     lastErrorCode: typeof obj.lastErrorCode === 'string' && obj.lastErrorCode.trim() ? obj.lastErrorCode.trim().slice(0, 64) : null,
     serverMeetingId,
     serverFileId,
+    ...(mediaUploaded ? { mediaUploaded: true } : {}),
     ...(projectId ? { projectId } : {}),
     ...(partyId ? { partyId } : {}),
     ...(agendaId ? { agendaId } : {}),

@@ -553,6 +553,16 @@ async function createMeetingWithFallback(
   }
 }
 
+async function runBestEffortCheckpoint(fn: (() => Promise<void>) | undefined): Promise<void> {
+  if (!fn) return;
+  try {
+    await fn();
+  } catch {
+    // Local queue persistence is a best-effort checkpoint after the server RPC already committed;
+    // never misclassify a local store hiccup as a permanent RPC refusal.
+  }
+}
+
 export async function uploadMeetingRecordingToServer(
   deps: MeetingRecordingUploadDeps,
   input: {
@@ -587,10 +597,11 @@ export async function uploadMeetingRecordingToServer(
 
   const pendingAgendaId = isValidUuid(input.item.agendaId) ? input.item.agendaId.toLowerCase() : null;
   let fileId = isValidUuid(input.item.serverFileId) ? input.item.serverFileId.toLowerCase() : null;
+  const mediaAlreadyUploaded = fileId !== null || input.item.mediaUploaded === true;
   const useStreamUri = !input.memoryBytes && canStreamLocalAudioUri(input.item, deps.streamLocalFileInFormData);
   let audioBytes: Uint8Array | null = null;
   let audioSizeBytes = input.item.sizeBytes;
-  if (!fileId) {
+  if (!mediaAlreadyUploaded) {
     if (useStreamUri) {
       if (audioSizeBytes <= 0) {
         return { ok: false, kind: 'permanent', code: 'EMPTY_FILE', retryAfterSeconds: null };
@@ -619,18 +630,20 @@ export async function uploadMeetingRecordingToServer(
     if (input.isActive && !input.isActive()) {
       return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
     }
+    let created: { meetingId: string };
     try {
       const projectId = isValidUuid(input.item.projectId) ? input.item.projectId.toLowerCase() : null;
       const partyId = isValidUuid(input.item.partyId) ? input.item.partyId.toLowerCase() : null;
-      const created = await createMeetingWithFallback(client, input.item, projectId, partyId);
-      if (input.isActive && !input.isActive()) {
-        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
-      }
-      meetingId = created.meetingId;
-      await input.onMeetingCreated?.(meetingId);
+      created = await createMeetingWithFallback(client, input.item, projectId, partyId);
     } catch (error) {
       return classifyRpcError(error, deps.onKernelError);
     }
+    if (input.isActive && !input.isActive()) {
+      return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+    }
+    meetingId = created.meetingId;
+    const onMeetingCreated = input.onMeetingCreated;
+    await runBestEffortCheckpoint(onMeetingCreated ? () => onMeetingCreated(meetingId) : undefined);
   }
 
   if (!meetingId) {
@@ -642,6 +655,7 @@ export async function uploadMeetingRecordingToServer(
     if (typeof notesAppend !== 'function') {
       return { ok: false, kind: 'permanent', code: 'NOTES_APPEND_UNAVAILABLE', retryAfterSeconds: null };
     }
+    const onPendingNoteFlushed = input.onPendingNoteFlushed;
     while (remainingNotes.length > 0) {
       if (input.isActive && !input.isActive()) {
         return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
@@ -654,24 +668,27 @@ export async function uploadMeetingRecordingToServer(
           elapsedSeconds: note.elapsedSeconds,
           ...(note.text ? { text: note.text } : {}),
         });
-        remainingNotes = remainingNotes.slice(1);
-        await input.onPendingNoteFlushed?.(remainingNotes);
       } catch (error) {
         const classified = classifyRpcError(error, deps.onKernelError);
         if (classified.kind === 'permanent' && (classified.code === 'NOTES_TOO_LONG' || classified.code === 'VALIDATION')) {
           remainingNotes = [];
-          await input.onPendingNoteFlushed?.(remainingNotes);
+          await runBestEffortCheckpoint(onPendingNoteFlushed ? () => onPendingNoteFlushed(remainingNotes) : undefined);
           break;
         }
-        if (classified.kind === 'permanent' && (classified.code === 'COMMAND_NOT_FOUND' || classified.code === 'NOT_FOUND')) {
+        if (classified.kind === 'permanent' && classified.code === 'COMMAND_NOT_FOUND') {
           return { ok: false, kind: 'permanent', code: 'NOTES_APPEND_UNAVAILABLE', retryAfterSeconds: null };
         }
         return classified;
       }
+      if (input.isActive && !input.isActive()) {
+        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+      }
+      remainingNotes = remainingNotes.slice(1);
+      await runBestEffortCheckpoint(onPendingNoteFlushed ? () => onPendingNoteFlushed(remainingNotes) : undefined);
     }
   }
 
-  if (!fileId) {
+  if (!mediaAlreadyUploaded) {
     if (input.isActive && !input.isActive()) {
       return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
     }
@@ -745,20 +762,23 @@ export async function uploadMeetingRecordingToServer(
     }
 
     fileId = mediaOutcome.fileId;
-    await input.onMediaUploaded?.(meetingId, fileId);
+    const onMediaUploaded = input.onMediaUploaded;
+    await runBestEffortCheckpoint(onMediaUploaded ? () => onMediaUploaded(meetingId, fileId) : undefined);
   }
 
   // Link the calendar event only AFTER audio bytes have uploaded safely so failed/discarded
   // audio uploads never leave the calendar event attached to an audio-less empty meeting.
   if (pendingAgendaId) {
     const linkAgenda = client?.meetings?.agenda?.link;
+    const onAgendaLinked = input.onAgendaLinked;
     if (typeof linkAgenda === 'function') {
       if (input.isActive && !input.isActive()) {
         return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
       }
+      let linked = false;
       try {
         await linkAgenda({ agendaId: pendingAgendaId, meetingId });
-        await input.onAgendaLinked?.('linked');
+        linked = true;
       } catch (error) {
         const classified = classifyRpcError(error, deps.onKernelError);
         if (
@@ -770,10 +790,15 @@ export async function uploadMeetingRecordingToServer(
         ) {
           return classified;
         }
-        await input.onAgendaLinked?.('skipped');
       }
+      if (input.isActive && !input.isActive()) {
+        return { ok: false, kind: 'stale', code: 'STALE_SESSION', retryAfterSeconds: null };
+      }
+      await runBestEffortCheckpoint(
+        onAgendaLinked ? () => onAgendaLinked(linked ? 'linked' : 'skipped') : undefined,
+      );
     } else {
-      await input.onAgendaLinked?.('skipped');
+      await runBestEffortCheckpoint(onAgendaLinked ? () => onAgendaLinked('skipped') : undefined);
     }
   }
 
@@ -905,6 +930,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
     let initialItems = await deps.store.load(scope);
 
     if (!isActive(scope, startEpoch)) {
+      pendingRedrain.delete(key);
       deps.store.markScopeForRecovery(scope);
       return { items: [], uploadedCount: 0, failedCount: 0, remainingQueued: 0, stoppedReason: 'stale-session' };
     }
@@ -928,6 +954,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         writeOpts(scope, startEpoch),
       );
       if (!isActive(scope, startEpoch)) {
+        pendingRedrain.delete(key);
         deps.store.markScopeForRecovery(scope);
         return { items: [], uploadedCount: 0, failedCount: 0, remainingQueued: 0, stoppedReason: 'stale-session' };
       }
@@ -949,7 +976,18 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
     let forcePass = initialOptions?.force === true;
 
     for (let pass = 0; pass < MAX_DRAIN_PASSES; pass += 1) {
-      pendingRedrain.delete(key);
+      if (pass === 0) {
+        const queuedBeforeStart = pendingRedrain.get(key);
+        if (queuedBeforeStart) {
+          pendingRedrain.delete(key);
+          if (queuedBeforeStart.force) {
+            forcePass = true;
+          }
+        }
+      }
+      if (forcePass) {
+        attemptedIds.clear();
+      }
       const snapshot = await deps.store.load(scope);
       if (!isActive(scope, startEpoch)) {
         stoppedReason = 'stale-session';
@@ -1035,13 +1073,24 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
                 scope,
                 (current) => {
                   const target = current.find((i) => i.id === itemId);
-                  if (!target || (target.serverMeetingId === uploadedMeetingId && target.serverFileId === uploadedFileId)) {
+                  if (
+                    !target ||
+                    (target.serverMeetingId === uploadedMeetingId &&
+                      target.serverFileId === uploadedFileId &&
+                      target.mediaUploaded === true)
+                  ) {
                     return { items: current, write: false, result: undefined };
                   }
                   return {
                     items: current.map((i) =>
                       i.id === itemId
-                        ? { ...i, serverMeetingId: uploadedMeetingId, serverFileId: uploadedFileId, updatedAt: deps.now() }
+                        ? {
+                            ...i,
+                            serverMeetingId: uploadedMeetingId,
+                            serverFileId: uploadedFileId,
+                            mediaUploaded: true,
+                            updatedAt: deps.now(),
+                          }
                         : i,
                     ),
                     write: true,
@@ -1129,6 +1178,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
               const {
                 pendingNotes: _clearedNotes,
                 agendaId: _clearedAgenda,
+                mediaUploaded: _clearedMediaUploaded,
                 ...rest
               } = target;
               const updated: QueuedMeetingRecording = {
@@ -1240,16 +1290,23 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       }
 
       if (stoppedReason !== 'completed') break;
+      if (pass + 1 >= MAX_DRAIN_PASSES) break;
       const queuedRedrain = pendingRedrain.get(key);
       if (!queuedRedrain) break;
+      pendingRedrain.delete(key);
       forcePass = queuedRedrain.force;
     }
 
-    pendingRedrain.delete(key);
+    if (stoppedReason !== 'completed') {
+      pendingRedrain.delete(key);
+    }
     if (stoppedReason === 'stale-session') {
       deps.store.markScopeForRecovery(scope);
     }
     const finalItems = isActive(scope, startEpoch) ? await deps.store.load(scope) : [];
+    if (stoppedReason !== 'completed') {
+      pendingRedrain.delete(key);
+    }
     const remainingQueued = finalItems.filter((i) => i.status === 'queued').length;
     return {
       items: finalItems,
@@ -1270,13 +1327,17 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       if (!options?.isOffline && !options?.isReadOnly) {
         const prev = pendingRedrain.get(key);
         pendingRedrain.set(key, { force: Boolean(prev?.force || options?.force) });
-        // If our follow-up request arrived while store.load or an offline pass was finishing,
+        // If our follow-up request arrived while store.load, an offline pass, or pass 3 was finishing,
         // chain a fresh drain pass once the active promise settles.
         return existing.then((res) => {
           if (pendingRedrain.has(key) && (res.stoppedReason === 'completed' || res.stoppedReason === 'offline')) {
             const followUp = pendingRedrain.get(key);
             pendingRedrain.delete(key);
             return drain(scope, { ...options, force: Boolean(options?.force || followUp?.force) });
+          }
+          const chained = activeDrains.get(key);
+          if (chained && (res.stoppedReason === 'completed' || res.stoppedReason === 'offline')) {
+            return chained;
           }
           return res;
         });
@@ -1297,9 +1358,18 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
     const startOver =
       (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) ||
       (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
-    const { agendaLinkFailed: _resetFailed, ...baseTarget } = target;
+    // On an explicit retry after NOTES_APPEND_UNAVAILABLE, drop unsupported pendingNotes so audio upload succeeds instead of looping forever.
+    const dropUnavailableNotes = target.lastErrorCode === 'NOTES_APPEND_UNAVAILABLE';
+    const {
+      agendaLinkFailed: _resetFailed,
+      pendingNotes: existingNotes,
+      mediaUploaded: existingMediaUploaded,
+      ...baseTarget
+    } = target;
     return {
       ...baseTarget,
+      ...(!dropUnavailableNotes && existingNotes && existingNotes.length > 0 ? { pendingNotes: existingNotes } : {}),
+      ...(!startOver && existingMediaUploaded === true ? { mediaUploaded: true } : {}),
       ...(startOver ? { serverMeetingId: null, serverFileId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
       status: 'queued',
       attempts: 0,
@@ -1585,20 +1655,24 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
 
     async clearAll() {
       pendingRedrain.clear();
-      if (deps.deleteLocalFile) {
+      const deleteLocalFile = deps.deleteLocalFile;
+      const uris = new Set<string>();
+      if (deleteLocalFile) {
         const scopes = await deps.store.listScopes();
-        const uris = new Set<string>();
         for (const scope of scopes) {
           const items = await deps.store.load(scope);
           for (const item of items) {
             if (item.uri) uris.add(item.uri);
           }
         }
-        await Promise.all(
-          Array.from(uris, (uri) => deps.deleteLocalFile!(uri).catch(() => undefined)),
-        );
       }
       await deps.store.clear();
+      pendingRedrain.clear();
+      if (deleteLocalFile && uris.size > 0) {
+        await Promise.all(
+          Array.from(uris, (uri) => deleteLocalFile(uri).catch(() => undefined)),
+        );
+      }
       emit();
     },
   };
