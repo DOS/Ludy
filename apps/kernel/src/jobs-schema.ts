@@ -65,7 +65,7 @@ export const QUEUES = {
   crmOrderZnsAuto: 'crm-order-zns-auto',
   // Created by the stale queued ZNS migration (20270522000000): settles Zalo ZNS booking reminders and order notices that stayed queued past their timeout as unknown (#8201, #8428).
   crmZnsStale: 'crm-zns-stale',
-  // Created by the WhatsApp outbound templates migration (20270601110000, #9795): sends one fixed approved WhatsApp Business template message and sweeps stale queued sends.
+  // Created by the WhatsApp outbound templates migration (20270601120000, #9795): sends one fixed approved WhatsApp Business template message and sweeps stale queued sends.
   crmWhatsAppTemplateSend: 'crm-whatsapp-template-send',
   crmWhatsAppTemplateStale: 'crm-whatsapp-template-stale',
   // Created by the GHN shipping migration (20270509030000), tracking migration (20270516040000), and stale-settlement migration (20270525040000): quotes a GHN shipping fee, creates a GHN shipment, polls open GHN tracking status, and settles stale quoting/queued shipments (#6823, #8176, #8428).
