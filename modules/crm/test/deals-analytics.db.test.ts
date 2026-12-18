@@ -22,8 +22,10 @@ suite('crm.deal.analytics on PostgreSQL (#9084)', () => {
   let adminUrl = '';
   let adminPool: PoolHandle;
   let appPool: PoolHandle;
+  let workerPool: PoolHandle;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string) => ({
     type: 'user' as const,
@@ -77,9 +79,19 @@ suite('crm.deal.analytics on PostgreSQL (#9084)', () => {
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
     });
+    const worker = new URL(adminUrl);
+    worker.username = 'ludy_worker';
+    worker.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: worker.toString(), max: 2 });
+    const workerDb = createDb(workerPool);
+    workerRt = new Runtime(workerDb, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
+    });
   });
 
   afterAll(async () => {
+    await workerPool?.end();
     await appPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
@@ -223,7 +235,7 @@ suite('crm.deal.analytics on PostgreSQL (#9084)', () => {
        VALUES ($1, $2, $3, 'lead', 'lead-th-1', $4, $5, 'new')`,
       [o.orgId, convId, connId, identId, party.partyId],
     );
-    const leadDeal = await rt.execute<{ dealId: string; created: boolean }>(
+    const leadDeal = await workerRt.execute<{ dealId: string; created: boolean }>(
       'crm.deal.create_from_lead',
       { conversationId: convId, partyId: party.partyId, formName: 'Lead Form A' },
       { actor: { type: 'system', component: 'test.lead' }, orgId: o.orgId },

@@ -21,6 +21,7 @@ import {
 import {
   DEAL_UPDATE_ACTIVITY_KIND,
   DY_BUNDLE_DEBOUNCE_MINUTES,
+  DY_BUNDLE_ERASED_SOURCE_ID,
   DY_BUNDLE_ITEM_KINDS,
   DY_BUNDLE_SENTINEL_ITEMS_JSON,
   DY_BUNDLE_SOURCE_KINDS,
@@ -1333,6 +1334,9 @@ export const dyBundleApprove = defineCommand({
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại gốc của gói hành động này');
     }
     if (preRow.source_kind === 'meeting_published') {
+      if (preRow.source_id === DY_BUNDLE_ERASED_SOURCE_ID && preRow.status !== 'pending') {
+        throw new DomainError('BUNDLE_NOT_PENDING', 409, 'Gợi ý hành động này đã được xử lý trước đó');
+      }
       const pairKey = `${preRow.source_id}:${preRow.deal_id}`;
       const { visibleKeys, versionsByKey } = await visibleMeetingPairs(ctx, [
         { meetingId: preRow.source_id, dealId: preRow.deal_id, requireDealLink: preRow.origin !== 'mcp' },
@@ -1421,6 +1425,9 @@ export const dyBundleApprove = defineCommand({
       FOR UPDATE`.execute(ctx.trx);
     const row = rowRes.rows[0];
     if (!row) throw new DomainError('BUNDLE_NOT_FOUND', 404, 'Không tìm thấy gói hành động này');
+    if (row.source_kind === 'meeting_published' && row.source_id === DY_BUNDLE_ERASED_SOURCE_ID && row.status !== 'pending') {
+      throw new DomainError('BUNDLE_NOT_PENDING', 409, 'Gợi ý hành động này đã được xử lý trước đó');
+    }
     if (row.source_kind === 'deal_inbound' && !row.conversation_id) {
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại gốc của gói hành động này');
     }
@@ -1646,6 +1653,9 @@ export const dyBundleDismiss = defineCommand({
         changedVersionText: 'Tin nhắn khách hàng đã thay đổi; không thể trả về gợi ý cũ',
       });
     } else if (preRow.source_kind === 'meeting_published') {
+      if (preRow.source_id === DY_BUNDLE_ERASED_SOURCE_ID && preRow.status !== 'pending') {
+        throw new DomainError('BUNDLE_NOT_PENDING', 409, 'Gợi ý hành động này đã được xử lý trước đó');
+      }
       const preItems = zDyBundleItems.parse(preRow.items);
       const dismissConvId = preRow.conversation_id ?? preItems.replyDraft?.conversationId ?? null;
       if (dismissConvId && meetingBundleNeedsConversationAcl(preRow.origin, preItems)) {
@@ -1695,6 +1705,9 @@ export const dyBundleDismiss = defineCommand({
       FOR UPDATE`.execute(ctx.trx);
     const row = rowRes.rows[0];
     if (!row) throw new DomainError('BUNDLE_NOT_FOUND', 404, 'Không tìm thấy gói hành động này');
+    if (row.source_kind === 'meeting_published' && row.source_id === DY_BUNDLE_ERASED_SOURCE_ID && row.status !== 'pending') {
+      throw new DomainError('BUNDLE_NOT_PENDING', 409, 'Gợi ý hành động này đã được xử lý trước đó');
+    }
     if (
       row.deal_id !== preRow.deal_id ||
       row.conversation_id !== preRow.conversation_id ||
