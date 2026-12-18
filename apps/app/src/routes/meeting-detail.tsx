@@ -76,6 +76,7 @@ import { applyRate, readStoredRate, seekPlayers, storeRate, type PlaybackRate } 
 import { toast } from '../lib/toast.ts';
 import type { TranscriptFocus } from '../lib/transcript-focus.ts';
 import { createVideoTicketPlayer, videoStreamUrl, type VideoTicketPlayer } from '../lib/video-ticket.ts';
+import { startSafeViewTransition } from '../lib/view-transition.ts';
 import '../styles/meetings-detail-ux.css';
 
 const LG_DESKTOP_QUERY = '(min-width: 64rem)';
@@ -308,7 +309,7 @@ export function MeetingTitleRename({
 export function MeetingDetailSkeleton({ label }: { label: string }) {
   return (
     <PageCanvas variant="wide" className="min-w-0 space-y-0">
-      <div data-testid="meeting-detail-skeleton" aria-busy="true" className="meetings-detail-root min-w-0 space-y-6">
+      <div data-testid="meeting-detail-skeleton" aria-busy="true" className="meetings-detail-root meetings-shimmer min-w-0 space-y-6">
         <span className="sr-only">{label}</span>
         <div className="mb-3">
           <Skeleton className="h-5 w-32" />
@@ -631,8 +632,11 @@ export function MeetingDetailPage() {
   });
   const selectTab = (next: string) => {
     if (!isMeetingDetailTab(next)) return;
-    setActiveTab(next);
     syncMeetingDetailTabUrl(next);
+    if (next === activeTab) return;
+    startSafeViewTransition(() => {
+      setActiveTab(next);
+    });
   };
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
@@ -936,7 +940,7 @@ export function MeetingDetailPage() {
           <span aria-hidden="true">&larr;</span> {t('detail.back')}
         </Link>
       </div>
-      <Tabs value={activeTab} onValueChange={selectTab} className="meetings-detail-root min-w-0 gap-0">
+      <Tabs value={activeTab} onValueChange={selectTab} className="meetings-detail-root meetings-detail-loaded min-w-0 gap-0">
         <EntityHeaderBar
           className="static z-auto mb-6 max-w-full rounded-xl border border-border px-4 py-2.5 md:px-6 [&>div:first-child]:max-w-full [&>div:first-child]:flex-wrap [&>div:first-child>div]:min-w-0 [&>div:first-child>div]:max-w-full [&>div:first-child>div]:shrink"
           title={meeting.title}

@@ -5,14 +5,20 @@
 // trigger for Vy (`meetings.pay_promise`) to check relative expressions such as "thứ Sáu tuần sau". Nothing changes until
 // the recorder explicitly clicks to call `finance.customer_collection.set` with `pausedUntil` only (preserving termsDays).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  copyHandoffText,
+  describePayPromisePauseEffect,
+  formatPayPromisePlainText,
+} from '../lib/meeting-handoffs-workbench.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 const READ_ONCE = { staleTime: 2 * 60_000, refetchOnWindowFocus: false } as const;
 
@@ -80,21 +86,33 @@ export function MeetingPayPromise({ meetingId }: { meetingId: string }) {
     retry: false,
   });
   const vy = useMutation({
-    mutationFn: () => orpc.meetings.payPromise.vy.call({ meetingId }),
+    mutationFn: (targetMeetingId: string) => orpc.meetings.payPromise.vy.call({ meetingId: targetMeetingId }),
   });
+  const prevMeetingIdRef = useRef(meetingId);
+  const resetVyRef = useRef(vy.reset);
+  resetVyRef.current = vy.reset;
+
+  useEffect(() => {
+    if (prevMeetingIdRef.current === meetingId) return;
+    prevMeetingIdRef.current = meetingId;
+    resetVyRef.current();
+  }, [meetingId]);
 
   if (!on || !data || data.parties.length === 0) return null;
 
   if (data.proposal !== null) {
-    return <PayPromiseCard meetingId={meetingId} parties={data.parties} proposal={data.proposal} />;
+    return <PayPromiseCard key={meetingId} meetingId={meetingId} parties={data.parties} proposal={data.proposal} />;
   }
 
   if (!status.data?.enabled) return null;
 
-  const vyAnswer = vy.data;
-  if (vyAnswer?.state === 'found' && vyAnswer.proposal !== null && !vy.isPending) {
+  const vyScoped = vy.variables === meetingId;
+  const vyPending = vyScoped && vy.isPending;
+  const vyError = vyScoped ? vy.error : null;
+  const vyAnswer = vyScoped ? vy.data : undefined;
+  if (vyAnswer?.state === 'found' && vyAnswer.proposal !== null && !vyPending) {
     const resolvedParties = data.parties.length > 0 ? data.parties : vyAnswer.parties;
-    return <PayPromiseCard meetingId={meetingId} parties={resolvedParties} proposal={vyAnswer.proposal} />;
+    return <PayPromiseCard key={meetingId} meetingId={meetingId} parties={resolvedParties} proposal={vyAnswer.proposal} />;
   }
 
   return (
@@ -109,23 +127,23 @@ export function MeetingPayPromise({ meetingId }: { meetingId: string }) {
         size="sm"
         variant="outline"
         className="min-h-11 sm:min-h-9"
-        loading={vy.isPending}
-        disabled={vy.isPending}
-        onClick={() => vy.mutate()}
+        loading={vyPending}
+        disabled={vyPending}
+        onClick={() => vy.mutate(meetingId)}
         data-testid="meeting-pay-promise-vy"
       >
         {vyAnswer ? t('askVyRetry') : t('askVy')}
       </AiActionButton>
       <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
-        {vy.isPending && <p className="text-xs text-muted-foreground">{t('vyRunning')}</p>}
-        {vyAnswer?.state === 'none' && !vy.isPending && (
+        {vyPending && <p className="text-xs text-muted-foreground">{t('vyRunning')}</p>}
+        {vyAnswer?.state === 'none' && !vyPending && (
           <p className="text-xs text-muted-foreground" data-testid="meeting-pay-promise-vy-none">
             {t(payPromiseNoneKey(vyAnswer.dropped))}
           </p>
         )}
       </div>
-      {vy.error && <ErrorText>{errorMessage(vy.error)}</ErrorText>}
-      {vyAnswer?.state === 'failed' && !vy.isPending && (
+      {vyError && <ErrorText>{errorMessage(vyError)}</ErrorText>}
+      {vyAnswer?.state === 'failed' && !vyPending && (
         <ErrorText data-testid="meeting-pay-promise-vy-failed">
           {`${t('vyFailed')} ${t(`codes.${payPromiseRunCodeOf(vyAnswer.errorCode)}`)}`}
         </ErrorText>
@@ -147,17 +165,28 @@ function PayPromiseCard({
   const partyFieldId = useId();
   const [pickedPartyId, setPickedPartyId] = useState<string>('');
   const [savedNotice, setSavedNotice] = useState<{ partyName: string; date: string; alreadyLonger: boolean } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const copy = useCopyFeedback(copyHandoffText);
 
   const party = parties.length === 1 ? parties[0] : parties.find((p) => p.partyId === pickedPartyId);
   const promisedLabel = dayText(proposal.promisedOn);
-  const alreadyPaused = party !== undefined && party.pausedUntil !== null && party.pausedUntil >= proposal.promisedOn;
+  const pauseEffect = describePayPromisePauseEffect(party, proposal.promisedOn);
+  const alreadyPaused = pauseEffect.kind === 'already_covered';
 
   const pauseMutation = useMutation(
     orpc.paymentReminders.customer.set.mutationOptions({
       onSuccess: (res, vars) => {
-        const matched = parties.find((p) => p.partyId === vars.partyId);
-        if (matched) {
-          setSavedNotice(resolvePayPromiseNotice(matched.name, vars.pausedUntil, res.pausedUntil));
+        if (mountedRef.current) {
+          const matched = parties.find((p) => p.partyId === vars.partyId);
+          if (matched) {
+            setSavedNotice(resolvePayPromiseNotice(matched.name, vars.pausedUntil, res.pausedUntil));
+          }
         }
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.payPromise.check.key({ input: { meetingId } }) });
         void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.customer.get.key({ input: { partyId: vars.partyId } }) });
@@ -175,6 +204,30 @@ function PayPromiseCard({
     setSavedNotice(null);
     pauseMutation.mutate(buildPayPromisePauseInput(party.partyId, proposal.promisedOn));
   };
+
+  const copyMemo = () => {
+    const plainText = formatPayPromisePlainText({
+      customerName: party?.name ?? null,
+      promisedOn: proposal.promisedOn,
+      citedLine: proposal.citedLine,
+      labels: {
+        heading: t('title'),
+        customer: t('copyCustomer'),
+        promisedDate: t('copyPromisedDate'),
+        cited: t('citedLabel'),
+      },
+    });
+    copy.run(plainText);
+  };
+
+  const previewText =
+    pauseEffect.kind === 'new_pause' && party
+      ? t('previewNew', { name: party.name, date: promisedLabel })
+      : pauseEffect.kind === 'extends_pause' && party && pauseEffect.currentPausedUntil
+        ? t('previewExtend', { name: party.name, current: dayText(pauseEffect.currentPausedUntil), date: promisedLabel })
+        : pauseEffect.kind === 'already_covered' && pauseEffect.currentPausedUntil
+          ? t('previewCovered', { date: dayText(pauseEffect.currentPausedUntil) })
+          : t('previewPickCustomer');
 
   return (
     <section className="space-y-3 rounded-lg border border-border p-3" data-testid="meeting-pay-promise">
@@ -199,6 +252,7 @@ function PayPromiseCard({
           </label>
           <NativeSelect
             id={partyFieldId}
+            className="w-full max-md:min-h-11"
             value={pickedPartyId}
             onChange={(e) => {
               setPickedPartyId(e.target.value);
@@ -210,13 +264,26 @@ function PayPromiseCard({
             <NativeSelectOption value="" disabled>
               {t('pickCustomer')}
             </NativeSelectOption>
-            {parties.map((p) => (
-              <NativeSelectOption key={p.partyId} value={p.partyId}>
-                {p.name}
-              </NativeSelectOption>
-            ))}
+            {parties.map((p) => {
+              const optionLabel =
+                p.pausedUntil !== null && p.pausedUntil >= proposal.promisedOn
+                  ? `${p.name} (${t('optionAlreadyPaused', { date: dayText(p.pausedUntil) })})`
+                  : p.pausedUntil !== null
+                    ? `${p.name} (${t('optionPausedUntil', { date: dayText(p.pausedUntil) })})`
+                    : p.name;
+              return (
+                <NativeSelectOption key={p.partyId} value={p.partyId}>
+                  {optionLabel}
+                </NativeSelectOption>
+              );
+            })}
           </NativeSelect>
         </div>
+      )}
+      {!savedNotice && (
+        <p className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground" data-testid="meeting-pay-promise-preview" data-pause-effect={pauseEffect.kind}>
+          {previewText}
+        </p>
       )}
       {!savedNotice && alreadyPaused && party?.pausedUntil && (
         <p className="text-xs text-muted-foreground" role="status" data-testid="meeting-pay-promise-already-paused">
@@ -245,7 +312,20 @@ function PayPromiseCard({
         >
           {t('apply', { date: promisedLabel })}
         </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          onClick={copyMemo}
+          data-testid="meeting-pay-promise-copy"
+        >
+          {t('copy')}
+        </Button>
       </div>
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="meeting-pay-promise-copy-status">
+        {copy.state === 'copied' ? t('copied') : copy.state === 'failed' ? t('copyFailed') : ''}
+      </p>
     </section>
   );
 }

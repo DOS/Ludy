@@ -55,12 +55,50 @@ export const CONVERSATION_POSTS_MAX = 20;
 export const CONVERSATION_POST_COUNTS_MAX = 200;
 // A message shown in a list is cut to this many characters.
 export const CONVERSATION_PREVIEW_CHARS = 140;
-// A customer's image stored with its message (CV5c, #2357): at most this many a message, this many bytes each, and only these types (read
-// from the bytes, never from what the platform said). Anything else stays the placeholder the message was stored with.
+// A customer's media attachment stored with its message (CV5c #2357, #9833): at most this many per message, per-kind size caps,
+// and only types verified from leading bytes (never from what the platform or sender declared).
 export const CONVERSATION_ATTACHMENTS_MAX = 5;
+export const CONVERSATION_ATTACHMENT_KINDS = ['image', 'audio', 'video', 'file'] as const;
+export type ConversationAttachmentKind = (typeof CONVERSATION_ATTACHMENT_KINDS)[number];
 export const CONVERSATION_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const CONVERSATION_AUDIO_MAX_BYTES = 10 * 1024 * 1024;
+export const CONVERSATION_FILE_MAX_BYTES = 15 * 1024 * 1024;
+export const CONVERSATION_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+const CONVERSATION_ATTACHMENT_MAX_BYTES = CONVERSATION_VIDEO_MAX_BYTES;
 export const CONVERSATION_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const;
 export type ConversationImageType = (typeof CONVERSATION_IMAGE_TYPES)[number];
+export const CONVERSATION_AUDIO_TYPES = ['audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/wav', 'audio/webm', 'audio/amr'] as const;
+export type ConversationAudioType = (typeof CONVERSATION_AUDIO_TYPES)[number];
+export const CONVERSATION_VIDEO_TYPES = ['video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp'] as const;
+export type ConversationVideoType = (typeof CONVERSATION_VIDEO_TYPES)[number];
+export const CONVERSATION_FILE_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+] as const;
+export type ConversationFileType = (typeof CONVERSATION_FILE_TYPES)[number];
+export const CONVERSATION_ATTACHMENT_TYPES = [
+  ...CONVERSATION_IMAGE_TYPES,
+  ...CONVERSATION_AUDIO_TYPES,
+  ...CONVERSATION_VIDEO_TYPES,
+  ...CONVERSATION_FILE_TYPES,
+] as const;
+export type ConversationAttachmentType = (typeof CONVERSATION_ATTACHMENT_TYPES)[number];
+
+export function conversationAttachmentMaxBytes(kind: ConversationAttachmentKind): number {
+  if (kind === 'image') return CONVERSATION_IMAGE_MAX_BYTES;
+  if (kind === 'audio') return CONVERSATION_AUDIO_MAX_BYTES;
+  if (kind === 'file') return CONVERSATION_FILE_MAX_BYTES;
+  return CONVERSATION_VIDEO_MAX_BYTES;
+}
+
+export function conversationAttachmentKindOfType(contentType: ConversationAttachmentType): ConversationAttachmentKind {
+  if ((CONVERSATION_IMAGE_TYPES as readonly string[]).includes(contentType)) return 'image';
+  if ((CONVERSATION_AUDIO_TYPES as readonly string[]).includes(contentType)) return 'audio';
+  if ((CONVERSATION_VIDEO_TYPES as readonly string[]).includes(contentType)) return 'video';
+  return 'file';
+}
 // The calls a reply or a hide makes are a person's, so a stale started call (a worker that died mid-call) is settled by them.
 export const CONVERSATION_CALL_STALE_MS = 10 * 60_000;
 
@@ -144,23 +182,36 @@ export const zConversationKind = z.enum(CONVERSATION_KINDS);
 export const zConversationStatus = z.enum(CONVERSATION_STATUSES);
 export const zConversationIntent = z.enum(CONVERSATION_INTENTS);
 
-// An image the platform says a customer's message carries, by the address it can be fetched from (personal data: kept only until fetched,
-// at most six days, and never in an audit row, an event, a log or a job). https only; the fetch itself is limited to the platform's media hosts.
-const zConversationEventImageUrl = z.strictObject({
-  kind: z.literal('image'),
+// A media attachment the platform says a customer's message carries, by the address it can be fetched from (personal data: kept only
+// until fetched, at most six days, and never in an audit row, an event, a log or a job). https only; the fetch itself is limited to
+// the platform's media hosts and verified from the bytes.
+const zAttachmentFileName = z.string().trim().min(1).max(255).refine(noNul, 'NUL character');
+const zAttachmentDuration = z.number().int().min(1).max(86_400);
+const zConversationEventAttachmentUrl = z.strictObject({
+  kind: z.enum(CONVERSATION_ATTACHMENT_KINDS),
   url: z.string().min(1).max(2000).refine(noNul, 'NUL character').refine((value) => value.startsWith('https://'), 'https only'),
+  fileName: zAttachmentFileName.optional(),
+  durationSeconds: zAttachmentDuration.optional(),
 });
-// An image whose bytes need the connection's token (WhatsApp's media id, Telegram's file_id; #3131, plan docs/plan/conversations-channels.md section 4.1): a
-// provider-scoped reference that is not a URL and holds no token. Exactly one of `url` and `mediaRef` (the union of two strict objects). The reference is
-// personal data like the address: it travels in the parked notice and the ingest event only until the pending row is made, lives in the row's `source_ref`
-// (class pii) until the bytes are stored, and the fetch job turns it into bytes with the sealed credential. Never in a job, an emitted event, an audit row or
-// a log, and no token-bearing address is ever stored.
+// A media attachment whose bytes need the connection's token (WhatsApp's media id, Telegram's file_id; #3131, #9833): a
+// provider-scoped reference that is not a URL and holds no token. Exactly one of `url` and `mediaRef` (the union of two strict objects).
+// Personal data: lives in `source_ref` (class pii) only until the bytes are stored or permanently refused, never in a job or audit row.
 export const CONVERSATION_MEDIA_REF_PATTERN = /^[A-Za-z0-9._:=-]{1,300}$/;
-const zConversationEventImageRef = z.strictObject({
-  kind: z.literal('image'),
+const zConversationEventAttachmentRef = z.strictObject({
+  kind: z.enum(CONVERSATION_ATTACHMENT_KINDS),
   mediaRef: z.string().regex(CONVERSATION_MEDIA_REF_PATTERN),
+  fileName: zAttachmentFileName.optional(),
+  durationSeconds: zAttachmentDuration.optional(),
 });
-export const zConversationEventImage = z.union([zConversationEventImageUrl, zConversationEventImageRef]);
+export const zConversationEventImage = z.union([zConversationEventAttachmentUrl, zConversationEventAttachmentRef]);
+export type ConversationEventAttachment = z.infer<typeof zConversationEventImage>;
+
+const zMailAttachmentSpec = z.strictObject({
+  mediaKind: z.enum(CONVERSATION_ATTACHMENT_KINDS),
+  fileName: zAttachmentFileName.optional(),
+  durationSeconds: zAttachmentDuration.optional(),
+  failureCode: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/).optional(),
+});
 
 // Opaque Meta Click-to-Message referral ad id (#6825): trimmed ASCII alphanumeric, underscore, or hyphen, capped at 64 chars.
 export const REFERRAL_AD_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -202,11 +253,13 @@ export const zConversationEvent = z.strictObject({
   // Email only: the mail server that received it vouched for the sender's domain (SPF, DKIM or DMARC pass, read from its Authentication-Results). A mail
   // that is not verified does not join a thread by its References and brings no contact link with it.
   verified: z.boolean().optional(),
-  // Email only (#2758): how many images the worker found in the mail (it read their type from the bytes and held each to the size cap). The core reserves
-  // a row with a blob key for each and hands the keys back; the worker writes the bytes, which never travel in an event.
+  // Email only (#2758, #9833): how many attachments the worker found in the mail (bytes verified and held to per-kind caps). The core
+  // reserves a row with a blob key for each storable attachment and hands the keys back; the worker writes the bytes outside the event.
   mailImages: z.number().int().min(1).max(CONVERSATION_ATTACHMENTS_MAX).optional(),
-  // Email only: the total bytes of those images, counted in the org's day of attachment bytes (the same metric as the invoice reader's, checked at a quarter of its limit).
-  mailImageBytes: z.number().int().min(1).max(CONVERSATION_ATTACHMENTS_MAX * CONVERSATION_IMAGE_MAX_BYTES).optional(),
+  // Email only (#9833): optional per-attachment metadata (mediaKind, fileName, durationSeconds, or immediate failureCode for refusals).
+  mailAttachments: z.array(zMailAttachmentSpec).min(1).max(CONVERSATION_ATTACHMENTS_MAX).optional(),
+  // Email only: the total bytes of those attachments, counted in the org's day of attachment bytes (checked at a quarter of its limit).
+  mailImageBytes: z.number().int().min(1).max(CONVERSATION_ATTACHMENTS_MAX * CONVERSATION_ATTACHMENT_MAX_BYTES).optional(),
   // Meta Click-to-Message referral ad id (#6825): opaque validated id, inbound-only, never sent back to Meta.
   referralAdId: z.string().regex(REFERRAL_AD_ID).optional(),
   // Whether the platform marked this inbound sender/message as a bot or app (#6830): prevents away auto-reply loops.
@@ -453,12 +506,19 @@ export const zConversationSummary = z.strictObject({
 });
 export type ConversationSummary = z.infer<typeof zConversationSummary>;
 
-// A stored image of a message: read through its own route (an authenticated GET of the id), never as HTML.
+// A stored or permanently refused media attachment of a message (#2357, #9833): stored bytes are read through the authenticated
+// attachment route, never rendered inline as HTML.
 export const zConversationAttachmentView = z.strictObject({
   id: zId,
-  contentType: z.enum(CONVERSATION_IMAGE_TYPES),
+  mediaKind: z.enum(CONVERSATION_ATTACHMENT_KINDS),
+  state: z.enum(['stored', 'failed']),
+  contentType: z.enum(CONVERSATION_ATTACHMENT_TYPES).nullable(),
+  fileName: z.string().nullable(),
+  sizeBytes: z.number().int().nullable(),
   width: z.number().int().nullable(),
   height: z.number().int().nullable(),
+  durationSeconds: z.number().int().nullable(),
+  failureCode: z.string().nullable(),
 });
 export type ConversationAttachmentView = z.infer<typeof zConversationAttachmentView>;
 
@@ -1110,20 +1170,39 @@ export const zConversationProfileApply = z.strictObject({
 // message keeps its placeholder.
 export const zConversationAttachmentRequest = z.strictObject({ attachmentId: zId });
 export const zConversationAttachmentSource = z.strictObject({ attachmentId: zId });
-export const zConversationAttachmentRecord = z.discriminatedUnion('outcome', [
-  z.strictObject({
-    outcome: z.literal('stored'),
-    attachmentId: zId,
-    sha256: z.string().regex(/^[0-9a-f]{64}$/),
-    sizeBytes: z.number().int().min(1).max(CONVERSATION_IMAGE_MAX_BYTES),
-    contentType: z.enum(CONVERSATION_IMAGE_TYPES),
-    generation: z.string().min(1).max(1100),
-    width: z.number().int().min(1).max(100_000).nullable(),
-    height: z.number().int().min(1).max(100_000).nullable(),
-  }),
-  // retry: asking again may succeed (a timeout, a server error); else the image is dropped. `code` is a short code, never a platform's words.
-  z.strictObject({ outcome: z.literal('failed'), attachmentId: zId, retry: z.boolean(), code: z.string().regex(/^[A-Za-z0-9_.:-]{1,60}$/) }),
-]);
+export const zConversationAttachmentRecord = z
+  .discriminatedUnion('outcome', [
+    z.strictObject({
+      outcome: z.literal('stored'),
+      attachmentId: zId,
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      sizeBytes: z.number().int().min(1).max(CONVERSATION_ATTACHMENT_MAX_BYTES),
+      contentType: z.enum(CONVERSATION_ATTACHMENT_TYPES),
+      mediaKind: z.enum(CONVERSATION_ATTACHMENT_KINDS).optional(),
+      fileName: zAttachmentFileName.nullable().optional(),
+      durationSeconds: zAttachmentDuration.nullable().optional(),
+      generation: z.string().min(1).max(1100),
+      width: z.number().int().min(1).max(100_000).nullable(),
+      height: z.number().int().min(1).max(100_000).nullable(),
+    }),
+    // retry: asking again may succeed (a timeout, a server error); else dropped or marked failed (keepRefusal=true) for user-visible refusals.
+    z.strictObject({
+      outcome: z.literal('failed'),
+      attachmentId: zId,
+      retry: z.boolean(),
+      code: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),
+      keepRefusal: z.boolean().optional(),
+    }),
+  ])
+  .refine(
+    (v) => {
+      if (v.outcome !== 'stored') return true;
+      const inferredKind = conversationAttachmentKindOfType(v.contentType);
+      if (v.mediaKind !== undefined && v.mediaKind !== inferredKind) return false;
+      return v.sizeBytes <= conversationAttachmentMaxBytes(inferredKind);
+    },
+    { message: 'attachment size or kind disagrees with verified contentType' },
+  );
 export const zConversationAttachmentGet = z.strictObject({ attachmentId: zId });
 export const zConversationSandboxQueued = z.strictObject({ queued: z.literal(true) });
 

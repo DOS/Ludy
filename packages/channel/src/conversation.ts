@@ -7,6 +7,15 @@ import { randomBytes } from 'node:crypto';
 import type { WhatsAppTemplateSendInput, WhatsAppTemplateSendResult } from './whatsapp-conversation.ts';
 
 export type ConversationKindId = 'comment_thread' | 'direct' | 'email' | 'lead';
+export type ConversationAttachmentKind = 'image' | 'audio' | 'video' | 'file';
+
+export type InboundConversationAttachment = (
+  | { kind: ConversationAttachmentKind; url: string }
+  | { kind: ConversationAttachmentKind; mediaRef: string }
+) & {
+  fileName?: string | undefined;
+  durationSeconds?: number | undefined;
+};
 
 // A Meta Lead Ads webhook reference (#8175): ids and timestamp only; zero form answers travel in the webhook or job payload.
 export interface InboundLeadRef {
@@ -40,7 +49,7 @@ export interface InboundConversationEvent {
   // The images the message carries (CV5c, #2357): by the platform's address, or, where the bytes need the connection's token (WhatsApp's media id,
   // #3131), by a provider-scoped reference that is not a URL and holds no token (exactly one of `url` and `mediaRef`). Either is personal data the worker
   // uses once and the core clears, so it is never logged, never put in a job and never kept past the fetch (six days at the most).
-  attachments?: Array<{ kind: 'image'; url: string } | { kind: 'image'; mediaRef: string }> | undefined;
+  attachments?: InboundConversationAttachment[] | undefined;
   // The platform says a message the org sent did not reach the customer (WhatsApp's status `failed`, #3131): the stored outbound message with this id is
   // marked failed with this short code. Carries no text and never creates a message.
   deliveryFailed?: { code: string } | undefined;

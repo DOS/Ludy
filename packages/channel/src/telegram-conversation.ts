@@ -175,6 +175,49 @@ function photoOf(m: TelegramMessage): Array<{ kind: 'image'; mediaRef: string }>
   return best ? [{ kind: 'image', mediaRef: best.id }] : [];
 }
 
+const FILE_NAME_MAX = 255;
+const DURATION_SECONDS_MAX = 86_400;
+
+function tgFileNameOf(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = clean(value).replaceAll(/[\r\n\t/\\]/g, ' ').replaceAll(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g, '').trim().slice(0, FILE_NAME_MAX);
+  return cleaned !== '' ? cleaned : undefined;
+}
+
+function tgDurationOf(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
+  const seconds = Math.round(value);
+  return seconds > 0 && seconds <= DURATION_SECONDS_MAX ? seconds : undefined;
+}
+
+type TgAttachment = { kind: 'image' | 'audio' | 'video' | 'file'; mediaRef: string; fileName?: string; durationSeconds?: number };
+
+// Media of a customer's message as the attachments the core will fetch: a photo picks the largest PhotoSize under the 5 MiB cap;
+// voice, audio, video, video_note and document carry their single file_id (plus optional fileName and durationSeconds).
+function attachmentsOf(m: TelegramMessage): { items: TgAttachment[]; hasPhoto: boolean } {
+  const photo = photoOf(m);
+  if (photo.length > 0) return { items: photo, hasPhoto: true };
+  for (const [field, kind] of [
+    ['voice', 'audio'],
+    ['audio', 'audio'],
+    ['video', 'video'],
+    ['video_note', 'video'],
+    ['document', 'file'],
+  ] as const) {
+    const media = objectOf(m[field]);
+    if (!media) continue;
+    const id = typeof media.file_id === 'string' && FILE_ID.test(media.file_id) ? media.file_id : null;
+    if (!id) return { items: [], hasPhoto: false };
+    const fileName = kind === 'file' || field === 'audio' || field === 'video' ? tgFileNameOf(media.file_name) : undefined;
+    const durationSeconds = kind === 'audio' || kind === 'video' ? tgDurationOf(media.duration) : undefined;
+    return {
+      items: [{ kind, mediaRef: id, ...(fileName ? { fileName } : {}), ...(durationSeconds !== undefined ? { durationSeconds } : {}) }],
+      hasPhoto: false,
+    };
+  }
+  return { items: [], hasPhoto: false };
+}
+
 // What the message says: its words, with a placeholder naming an attachment the customer sent (or, for the account's own side, that was sent). A photo that is
 // fetched as an image says its caption alone (as a WhatsApp image does): its words, or the placeholder when it has none; a fetch that fails leaves those words.
 function bodyOf(m: TelegramMessage, own: boolean, withImage = false): string | null {
@@ -201,23 +244,23 @@ function messageEvent(m: TelegramMessage, businessId: string | null, edited: boo
   if (fromId && fromId.length > ID_MAX) return null;
   if (businessId === null) {
     if (!fromId || m.from?.is_bot === true) return null;
-    // A customer's photo is an image to fetch (an edit brings none: the message keeps the images of its first arrival, so an edit says its words the way the
-    // first arrival did, with no placeholder line beside the image).
-    const photo = photoOf(m);
-    const images = edited ? [] : photo;
-    const text = bodyOf(m, false, photo.length > 0);
+    // A customer's media is fetched (an edit brings none: the message keeps the attachments of its first arrival, so an edit says its words the way the
+    // first arrival did, with no placeholder line beside a photo).
+    const media = attachmentsOf(m);
+    const attachments = edited ? [] : media.items;
+    const text = bodyOf(m, false, media.hasPhoto);
     if (text === null) return null;
     const name = nameOf(m.from);
-    return { kind: 'direct', threadId: thread, messageId: messageKey(thread, messageId), direction: 'in', contact: { id: fromId, ...(name ? { name } : {}) }, text, at, ...(images.length > 0 ? { attachments: images } : {}) };
+    return { kind: 'direct', threadId: thread, messageId: messageKey(thread, messageId), direction: 'in', contact: { id: fromId, ...(name ? { name } : {}) }, text, at, ...(attachments.length > 0 ? { attachments } : {}) };
   }
   const fromCustomer = fromId === chatId;
   // An account's own message edited is not news: the core changes only a stored customer body, so it would only create a message.
   if (edited && !fromCustomer) return null;
   if (fromCustomer && m.from?.is_bot === true) return null;
-  // Only the customer's photos are fetched: what the account itself sent stays a placeholder line, and an edit brings no images.
-  const photo = fromCustomer ? photoOf(m) : [];
-  const images = edited ? [] : photo;
-  const text = bodyOf(m, !fromCustomer, photo.length > 0);
+  // Only the customer's media is fetched: what the account itself sent stays a placeholder line, and an edit brings no attachments.
+  const media = fromCustomer ? attachmentsOf(m) : { items: [], hasPhoto: false };
+  const attachments = edited ? [] : media.items;
+  const text = bodyOf(m, !fromCustomer, media.hasPhoto);
   if (text === null) return null;
   // The customer is the chat's other party: `Chat.first_name`, `last_name` and `username` are theirs in a private chat [O].
   const name = nameOf(fromCustomer ? m.from : (m.chat as TelegramUser | undefined));
@@ -231,7 +274,7 @@ function messageEvent(m: TelegramMessage, businessId: string | null, edited: boo
     at,
     ...(edited ? { edited: true } : {}),
     ...(fromCustomer ? { replyWindowHours: TELEGRAM_BUSINESS_WINDOW_HOURS } : {}),
-    ...(images.length > 0 ? { attachments: images } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
   };
 }
 

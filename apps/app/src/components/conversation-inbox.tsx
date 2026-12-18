@@ -8,7 +8,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type Re
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -29,7 +29,7 @@ import {
   markConversationFullRefresh,
   nextConversationExpiryMs,
 } from '../lib/conversation-detail-incremental.ts';
-import { client, errorMessage, fetchConversationImage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
@@ -40,6 +40,7 @@ import { handleInlineEscape, isFocusLost, useInlineDisclosureFocus, usePendingSt
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { toast } from '../lib/toast.ts';
 import { ConversationAvatar } from './conversation-avatar.tsx';
+import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
@@ -2656,32 +2657,6 @@ function ResolveButton({ conversation, userId = null }: { conversation: Conversa
   );
 }
 
-// A customer's image, fetched with the member's own session (the route answers 404 to one who may not read the thread) and drawn as an image
-// from an object URL: never as HTML. While it loads, or when it cannot be read, nothing is drawn and the message's placeholder text stands.
-function MessageImage({ attachment, enabled = true }: { attachment: ConversationAttachmentView; enabled?: boolean }) {
-  const t = useTranslations('conversations');
-  const blob = useQuery({ queryKey: ['conversation-image', attachment.id], queryFn: () => fetchConversationImage(attachment.id), enabled, staleTime: Infinity, retry: false });
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!blob.data) return;
-    const next = URL.createObjectURL(blob.data);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [blob.data]);
-  if (!url) return null;
-  return (
-    <img
-      src={url}
-      alt={t('imageAlt')}
-      width={attachment.width ?? undefined}
-      height={attachment.height ?? undefined}
-      loading="lazy"
-      className="h-auto max-h-72 w-auto max-w-full rounded-md border border-border"
-      data-testid="conversation-image"
-    />
-  );
-}
-
 export function PrivateReplyForm({
   messageId,
   provider,
@@ -2842,7 +2817,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               {showQuoted && <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-muted-foreground" data-testid="conversation-quoted">{email.quoted}</p>}
             </>
           )}
-          {!m.removed && m.attachments.map((a) => <MessageImage key={a.id} attachment={a} enabled={imageEnabled} />)}
+          {!m.removed && m.attachments.map((a) => <MessageAttachment key={a.id} attachment={a} enabled={imageEnabled} />)}
         </div>
         <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-muted-foreground', mine && 'justify-end')}>
           <span className="tabular-nums">

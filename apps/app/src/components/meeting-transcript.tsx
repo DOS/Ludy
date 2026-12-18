@@ -311,7 +311,7 @@ export const TranscriptLine = memo(function Line({
                 ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-primary/10 px-2 py-2 text-sm'
                 : onShow
                   ? 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent bg-accent/50 px-2 py-2 text-sm'
-                  : 'meetings-transcript-line space-y-1 border-s-2 border-transparent px-2 py-2 text-sm'
+                  : 'meetings-transcript-line space-y-1 rounded-md border-s-2 border-transparent px-2 py-2 text-sm'
       }
       data-testid="transcript-line"
       {...(focused ? { 'aria-current': 'location' as const, 'data-focused': 'true' } : {})}
@@ -1078,7 +1078,7 @@ const SKELETON_ROWS = [
 
 function TranscriptSkeleton({ label }: { label: string }) {
   return (
-    <Card aria-busy="true" data-testid="meeting-transcript-skeleton">
+    <Card aria-busy="true" className="meetings-shimmer" data-testid="meeting-transcript-skeleton">
       <span className="sr-only">{label}</span>
       <CardHeader className="space-y-2">
         <Skeleton className="h-5 w-40" />
