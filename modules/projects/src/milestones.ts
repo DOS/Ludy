@@ -285,7 +285,7 @@ export async function validateProjectMilestone(
   return row;
 }
 
-async function nextMilestoneSortKey(
+export async function nextMilestoneSortKey(
   ctx: CommandContext,
   projectId: string,
   existing: ReadonlyArray<{ id: string; sort_key: string }>,

@@ -4387,3 +4387,38 @@ export const zProjectRetainerStatusResult = z.object({
   cycles: z.array(zProjectRetainerCycleHistoryItem),
 });
 export type ProjectRetainerStatusResult = z.infer<typeof zProjectRetainerStatusResult>;
+
+// Wave 29D Slice 2 (#9792, Refs #9790): Idempotent Retainer Cycle Rollover contract.
+const PROJECT_RETAINER_ROLLOVER_REASONS = [
+  'created',
+  'already_exists',
+  'renewal_expired',
+  'not_due',
+  'auto_disabled',
+  'project_inactive',
+  'cadence_unset',
+] as const;
+
+export const zProjectRetainerRolloverCycleInput = z.strictObject({
+  projectId: zId,
+  targetDateOn: zRetainerLocalDate.optional(),
+  spawnTasks: z.boolean().optional(),
+});
+
+export const zProjectRetainerRolloverCycleResult = z.object({
+  projectId: zId,
+  created: z.boolean(),
+  reason: z.enum(PROJECT_RETAINER_ROLLOVER_REASONS),
+  periodKey: z.string().nullable(),
+  startOn: zLocalDate.nullable(),
+  endOn: zLocalDate.nullable(),
+  nextCycleOn: zLocalDate.nullable(),
+  milestoneId: zId.nullable(),
+  hoursCapSnapshot: z.string().nullable(),
+  carryInHours: z.string().nullable(),
+  billableAmount: z.string().nullable(),
+  billingCurrency: zProjectBudgetCurrency.nullable(),
+  tasksCreated: z.number().int().nonnegative(),
+  notified: z.number().int().nonnegative(),
+});
+export type ProjectRetainerRolloverCycleResult = z.infer<typeof zProjectRetainerRolloverCycleResult>;

@@ -11716,6 +11716,7 @@ export function createRpcHandler(
       retainer: {
         getStatus: os.projects.retainer.getStatus.handler(projectsQuery('projects.retainer.status')),
         updateConfig: os.projects.retainer.updateConfig.handler(projectsCommand('projects.retainer.update_config')),
+        rolloverCycle: os.projects.retainer.rolloverCycle.handler(projectsCommand('projects.retainer.rollover_cycle')),
       },
       expenses: {
         list: os.projects.expenses.list.handler(projectsQuery('projects.expense.list')),

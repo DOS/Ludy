@@ -30,6 +30,7 @@ import { archiveSource, expandArchive, recordArchiveFailure, type ArchiveSource 
 import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.ts';
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
+import { PROJECTS_RETAINER_SWEEP_MS, sweepProjectsRetainerCycles } from './projects-retainer-worker.ts';
 import { PROJECTS_COMMS_SCHEDULED_SWEEP_MS, sweepProjectsCommsScheduled } from './projects-comms-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
 import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
@@ -4065,6 +4066,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     : null;
   void projectsRecurringSweep();
 
+  // Opt-in retainer cycle rollovers (#9792, Refs #9790): every 15 minutes, generate due billable cycle milestones.
+  let projectsRetainer = false;
+  const projectsRetainerSweep = async () => {
+    if (projectsRetainer || !deps.runtime.installed('projects')) return;
+    projectsRetainer = true;
+    try {
+      const created = await sweepProjectsRetainerCycles({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (created > 0) console.log(`[projects-retainer] created ${created}`);
+    } catch (error) {
+      console.error('[projects-retainer] sweep', error instanceof Error ? error.name : 'error');
+    } finally {
+      projectsRetainer = false;
+    }
+  };
+  const projectsRetainerTimer = deps.runtime.installed('projects')
+    ? setInterval(() => void projectsRetainerSweep(), PROJECTS_RETAINER_SWEEP_MS)
+    : null;
+  void projectsRetainerSweep();
+
   // Scheduled project comms messages (Refs #8340): every minute, publish due async messages.
   let projectsCommsScheduled = false;
   const projectsCommsScheduledSweep = async () => {
@@ -6504,6 +6524,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (evergreenTimer) clearInterval(evergreenTimer);
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);
+    if (projectsRetainerTimer) clearInterval(projectsRetainerTimer);
     if (projectsCommsScheduledTimer) clearInterval(projectsCommsScheduledTimer);
     if (reminderTimer) clearInterval(reminderTimer);
     if (queueLowTimer) clearInterval(queueLowTimer);

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Wave 29D Slice 1 (#9791, Refs #9790): Project Retainer Settings Drawer, Current Cycle Burn Meter,
-// and Materialized Cycle History table (linked with Wave 28A Milestone billing status badges).
-// Enforces #9293 lazy-mount drawer, #9331/#9364 org & cache-epoch guards, >= 44px mobile touch targets,
+// Wave 29D Slice 1 (#9791, Refs #9790) & Slice 2 (#9792, Refs #9790): Project Retainer Settings Drawer,
+// Current Cycle Burn Meter, Manual Cycle Rollover Preview Dialog, and Materialized Cycle History table
+// with direct Wave 28A <MilestoneBillingDrawer /> handoff.
+// Enforces #9293 lazy-mount dialogs/drawers, #9331/#9364 org & cache-epoch guards, >= 44px mobile touch targets,
 // semantic @ludy/ui tokens, and String(...) on numeric use-intl parameters.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
@@ -10,14 +11,22 @@ import {
   PROJECT_RETAINER_ROLLOVER_MODES,
   PROJECT_RETAINER_TEMPLATE_IDS_MAX,
   type ProjectBudgetCurrency,
+  type ProjectMilestone,
   type ProjectRetainerBurnStatus,
   type ProjectRetainerCadence,
   type ProjectRetainerConfig,
+  type ProjectRetainerCycleHistoryItem,
   type ProjectRetainerRenewalStatus,
   type ProjectRetainerRolloverMode,
   type ProjectRetainerStatusResult,
 } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import {
+  Decimal,
+  computeRetainerCarryInHours,
+  money,
+  resolveRetainerPeriodWindow,
+  type RetainerPeriodWindow,
+} from '@ludy/l10n-vn';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -25,6 +34,14 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -39,12 +56,15 @@ import {
 } from '@ludy/ui/components/sheet';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
+import type { ProjectAcceptanceCompletedTask } from '../project-acceptance-sign-handoff.tsx';
+import { MilestoneBillingUpdateDialog } from '../project-milestones-panel.tsx';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { MILESTONE_BILLING_STATUS_VARIANT } from '../../lib/projects.ts';
 import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
+import { MilestoneBillingDrawer, type MilestoneBillingDrawerProject } from './milestone-billing-drawer.tsx';
 
 const RETAINER_HOURS_PATTERN = /^\d{1,8}(\.\d{1,2})?$/;
 const RETAINER_FEE_PATTERN = /^\d{1,14}(\.\d{1,4})?$/;
@@ -100,6 +120,146 @@ function renewalBadgeVariant(status: ProjectRetainerRenewalStatus): 'destructive
   if (status === 'expired') return 'destructive';
   if (status === 'urgent_7' || status === 'upcoming_30') return 'warning';
   return 'outline';
+}
+
+function addOneCalendarDay(isoDate: string): string {
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const dt = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) + 1));
+  const y = String(dt.getUTCFullYear()).padStart(4, '0');
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export interface RetainerRolloverPreview {
+  window: RetainerPeriodWindow;
+  hoursCap: string | null;
+  carryInHours: string;
+  feeAmount: string | null;
+  feeCurrency: ProjectBudgetCurrency | null;
+  templateCount: number;
+  alreadyExists: boolean;
+  renewalBlocked: boolean;
+}
+
+/** Resolves the default target date for manual 1-click cycle rollover. */
+export function resolveDefaultRolloverTargetDate(status: ProjectRetainerStatusResult): string {
+  if (status.currentCycle && status.currentCycle.milestoneId === null) {
+    return status.currentCycle.startOn;
+  }
+  if (status.config.nextCycleOn) {
+    return status.config.nextCycleOn;
+  }
+  if (status.currentCycle) {
+    return status.currentCycle.nextCycleOn;
+  }
+  const nowVn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const y = String(nowVn.getUTCFullYear()).padStart(4, '0');
+  const m = String(nowVn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(nowVn.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Pure decimal.js rollover preview used by the manual "Tạo kỳ mới" dialog. */
+export function buildRetainerRolloverPreview(
+  status: ProjectRetainerStatusResult,
+  targetDateOn: string,
+): RetainerRolloverPreview | null {
+  const cadence = status.config.cadence;
+  if (!cadence || !targetDateOn.trim()) return null;
+  let window: RetainerPeriodWindow;
+  try {
+    window = resolveRetainerPeriodWindow(targetDateOn, cadence);
+  } catch {
+    return null;
+  }
+
+  let carryInHours = '0.00';
+  if (status.config.rolloverMode === 'carry_unused') {
+    if (status.currentCycle && status.currentCycle.periodKey === window.periodKey) {
+      carryInHours = status.currentCycle.carryInHours;
+    } else if (status.currentCycle && addOneCalendarDay(status.currentCycle.endOn) === window.startOn) {
+      carryInHours = computeRetainerCarryInHours({
+        rolloverMode: status.config.rolloverMode,
+        previousEffectiveCapHours: status.currentCycle.effectiveCapHours,
+        previousUsedHours: status.currentCycle.usedBillableHours,
+        rolloverCapHours: status.config.rolloverCapHours,
+      });
+    } else {
+      const priorCycle = status.cycles.find(
+        (c) => c.endOn !== null && addOneCalendarDay(c.endOn) === window.startOn,
+      );
+      if (priorCycle) {
+        const priorBaseCap = priorCycle.hoursCapSnapshot ?? status.config.hoursCap;
+        if (priorBaseCap !== null) {
+          const priorEffectiveCap = money(priorBaseCap)
+            .plus(priorCycle.carryInHours !== null ? money(priorCycle.carryInHours) : ZERO)
+            .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+            .toFixed(2);
+          carryInHours = computeRetainerCarryInHours({
+            rolloverMode: status.config.rolloverMode,
+            previousEffectiveCapHours: priorEffectiveCap,
+            previousUsedHours: priorCycle.usedBillableHours,
+            rolloverCapHours: status.config.rolloverCapHours,
+          });
+        }
+      }
+    }
+  }
+
+  const alreadyExists = status.cycles.some((c) => c.periodKey === window.periodKey);
+  const renewalBlocked = status.config.renewalOn !== null && window.startOn > status.config.renewalOn;
+
+  return {
+    window,
+    hoursCap: status.config.hoursCap,
+    carryInHours,
+    feeAmount: status.config.feeAmount,
+    feeCurrency: status.config.feeCurrency,
+    templateCount: status.config.templateIds.length,
+    alreadyExists,
+    renewalBlocked,
+  };
+}
+
+function synthesizeMilestoneFromCycle(
+  projectId: string,
+  cycle: ProjectRetainerCycleHistoryItem,
+): ProjectMilestone {
+  const nowIso = new Date().toISOString();
+  return {
+    id: cycle.milestoneId,
+    projectId,
+    name: cycle.name,
+    description: null,
+    targetOn: cycle.endOn,
+    status: cycle.status,
+    sortKey: 'a0',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    taskCount: cycle.taskCount,
+    doneTaskCount: cycle.doneTaskCount,
+    billableAmount: cycle.billableAmount,
+    billingCurrency: cycle.billingCurrency,
+    billingStatus: cycle.billingStatus,
+    billingDueOn: cycle.billingDueOn,
+    acceptanceEnvelopeId: null,
+    acceptanceCertificateCode: null,
+    acceptedAt: null,
+    billingProposalId: null,
+    financeDraftId: null,
+    paymentIntentId: null,
+    invoiceRef: cycle.invoiceRef,
+    billedAmount: cycle.billedAmount,
+    billedAt: null,
+    collectedAmount: cycle.collectedAmount,
+    collectedAt: null,
+    retainerPeriodKey: cycle.periodKey,
+    retainerPeriodStartOn: cycle.startOn,
+    retainerPeriodEndOn: cycle.endOn,
+    retainerHoursCapSnapshot: cycle.hoursCapSnapshot,
+    retainerCarryInHours: cycle.carryInHours,
+  };
 }
 
 interface RetainerConfigDraft {
@@ -536,17 +696,334 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
   );
 }
 
+interface RetainerRolloverDialogProps {
+  projectId: string;
+  status: ProjectRetainerStatusResult;
+  onClose: () => void;
+  onRolledOver: (notice: { kind: 'created' | 'already_exists'; periodKey: string; tasksCreated: number }) => void;
+}
+
+/** Lazy-mounted manual cycle rollover preview dialog (#9293, #9792). */
+function RetainerRolloverDialogContent({
+  projectId,
+  status,
+  onClose,
+  onRolledOver,
+}: RetainerRolloverDialogProps) {
+  const t = useTranslations('projects.budget');
+  const tc = useTranslations('common');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const idPrefix = useId();
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+
+  const [targetDateOn, setTargetDateOn] = useState(() => resolveDefaultRolloverTargetDate(status));
+  const [spawnTasks, setSpawnTasks] = useState(status.config.templateIds.length > 0);
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
+
+  const preview = buildRetainerRolloverPreview(status, targetDateOn);
+
+  const rollover = useMutation(
+    orpc.projects.retainer.rolloverCycle.mutationOptions({
+      onMutate: () => ({
+        originOrg: captureCurrentOrg(),
+        originProjectId: projectIdRef.current,
+        originEpoch: getCacheEpoch(queryClient),
+      }),
+      onSuccess: async (res, _vars, context) => {
+        if (
+          !isSameOrgContext(context?.originOrg) ||
+          context?.originProjectId !== projectIdRef.current ||
+          context?.originEpoch !== getCacheEpoch(queryClient)
+        ) {
+          return;
+        }
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: orpc.projects.retainer.getStatus.key() }),
+          queryClient.invalidateQueries({ queryKey: orpc.projects.milestones.list.key() }),
+          queryClient.invalidateQueries({ queryKey: orpc.projects.key() }),
+        ]);
+        if (
+          !isSameOrgContext(context?.originOrg) ||
+          context?.originProjectId !== projectIdRef.current ||
+          context?.originEpoch !== getCacheEpoch(queryClient)
+        ) {
+          return;
+        }
+        if (res.reason === 'renewal_expired') {
+          setInlineNotice(
+            t('retainerRolloverRenewalBlocked', { date: status.config.renewalOn ?? targetDateOn }),
+          );
+          return;
+        }
+        if (res.reason === 'already_exists' && res.periodKey) {
+          onRolledOver({ kind: 'already_exists', periodKey: res.periodKey, tasksCreated: 0 });
+          onClose();
+          return;
+        }
+        if (res.created && res.periodKey) {
+          onRolledOver({ kind: 'created', periodKey: res.periodKey, tasksCreated: res.tasksCreated });
+          onClose();
+        }
+      },
+    }),
+  );
+
+  const handleConfirm = (e: FormEvent) => {
+    e.preventDefault();
+    if (rollover.isPending || !preview || preview.renewalBlocked) return;
+    setInlineNotice(null);
+    rollover.mutate({
+      projectId,
+      targetDateOn,
+      spawnTasks,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  return (
+    <Dialog open onOpenChange={(nextOpen) => !nextOpen && onClose()}>
+      <DialogContent closeLabel={tc('close')} className="sm:max-w-md" data-testid="retainer-rollover-dialog">
+        <DialogHeader>
+          <DialogTitle>{t('retainerRolloverDialogTitle')}</DialogTitle>
+          <DialogDescription>{t('retainerRolloverDialogDesc')}</DialogDescription>
+        </DialogHeader>
+
+        <form onSubmit={handleConfirm} noValidate className="space-y-4">
+          {rollover.error && <ErrorText>{errorMessage(rollover.error)}</ErrorText>}
+          {inlineNotice && (
+            <Alert className="border-warning/40 bg-warning/10" data-testid="retainer-rollover-inline-notice">
+              <AlertDescription className="text-xs text-foreground">{inlineNotice}</AlertDescription>
+            </Alert>
+          )}
+
+          <div className="space-y-1.5">
+            <Label htmlFor={`${idPrefix}-target-date`} className="text-xs">
+              {t('retainerRolloverTargetDateLabel')}
+            </Label>
+            <Input
+              id={`${idPrefix}-target-date`}
+              type="date"
+              disabled={rollover.isPending}
+              value={targetDateOn}
+              onChange={(e) => {
+                setTargetDateOn(e.target.value);
+                setInlineNotice(null);
+              }}
+              className="min-h-11 tabular-nums"
+              data-testid="retainer-rollover-target-date-input"
+            />
+          </div>
+
+          {preview && (
+            <div
+              className="space-y-2 rounded-lg border border-border/60 bg-muted/25 p-3 text-xs"
+              data-testid="retainer-rollover-preview"
+            >
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
+                <div>
+                  <dt className="text-muted-foreground">{t('retainerRolloverPreviewPeriod')}</dt>
+                  <dd className="font-semibold text-foreground tabular-nums" data-testid="retainer-rollover-preview-period">
+                    {preview.window.periodKey}
+                  </dd>
+                  <dd className="text-muted-foreground tabular-nums">
+                    {t('retainerRolloverPreviewRange', {
+                      startOn: preview.window.startOn,
+                      endOn: preview.window.endOn,
+                    })}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t('retainerRolloverPreviewFee')}</dt>
+                  <dd className="font-semibold text-foreground tabular-nums" data-testid="retainer-rollover-preview-fee">
+                    {preview.feeAmount && preview.feeCurrency
+                      ? `${formatDecimalMoney(preview.feeAmount, locale)} ${preview.feeCurrency}`
+                      : t('retainerRolloverPreviewFeeUnset')}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t('retainerRolloverPreviewHoursCap')}</dt>
+                  <dd className="text-foreground tabular-nums">
+                    {preview.hoursCap !== null
+                      ? `${formatDecimalHours(preview.hoursCap, locale)} h`
+                      : t('retainerRolloverPreviewHoursUnset')}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t('retainerRolloverPreviewCarryIn')}</dt>
+                  <dd className="text-foreground tabular-nums" data-testid="retainer-rollover-preview-carry-in">
+                    +{formatDecimalHours(preview.carryInHours, locale)} h
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="border-t border-border/60 pt-2">
+                {preview.templateCount > 0 ? (
+                  <label
+                    htmlFor={`${idPrefix}-spawn-tasks`}
+                    className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground"
+                  >
+                    <Checkbox
+                      id={`${idPrefix}-spawn-tasks`}
+                      checked={spawnTasks}
+                      disabled={rollover.isPending}
+                      onCheckedChange={(checked) => setSpawnTasks(checked === true)}
+                      data-testid="retainer-rollover-spawn-tasks-checkbox"
+                    />
+                    <span>
+                      {t('retainerRolloverPreviewTemplates', { count: String(preview.templateCount) })}
+                    </span>
+                  </label>
+                ) : (
+                  <p className="text-muted-foreground">{t('retainerRolloverPreviewTemplatesNone')}</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {preview?.renewalBlocked && status.config.renewalOn && (
+            <Alert className="border-destructive/40 bg-destructive/10" data-testid="retainer-rollover-renewal-warning">
+              <AlertDescription className="text-xs text-destructive">
+                {t('retainerRolloverRenewalBlocked', { date: status.config.renewalOn })}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {preview?.alreadyExists && !preview.renewalBlocked && (
+            <Alert className="border-warning/40 bg-warning/10" data-testid="retainer-rollover-exists-warning">
+              <AlertDescription className="text-xs text-foreground">
+                {t('retainerRolloverAlreadyExists', { periodKey: preview.window.periodKey })}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={rollover.isPending}
+              onClick={onClose}
+              className="min-h-11"
+            >
+              {t('retainerCancelBtn')}
+            </Button>
+            <Button
+              type="submit"
+              disabled={!preview || preview.renewalBlocked}
+              loading={rollover.isPending}
+              className="min-h-11"
+              data-testid="retainer-rollover-confirm-btn"
+            >
+              {t('retainerRolloverConfirmBtn')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface RetainerCycleBillingDrawerHostProps {
+  projectId: string;
+  slug: string;
+  project: MilestoneBillingDrawerProject;
+  cycle: ProjectRetainerCycleHistoryItem;
+  completedTasks: readonly ProjectAcceptanceCompletedTask[];
+  canManage: boolean;
+  onClose: () => void;
+  onUpdated: () => Promise<void>;
+}
+
+/** Lazy-mounted host connecting a retainer cycle directly to Wave 28A <MilestoneBillingDrawer /> (#9293, #9792). */
+function RetainerCycleBillingDrawerHost({
+  projectId,
+  slug,
+  project,
+  cycle,
+  completedTasks,
+  canManage,
+  onClose,
+  onUpdated,
+}: RetainerCycleBillingDrawerHostProps) {
+  const [manualBillingMilestone, setManualBillingMilestone] = useState<ProjectMilestone | null>(null);
+  const milestonesQuery = useQuery(
+    orpc.projects.milestones.list.queryOptions({
+      input: { projectId },
+    }),
+  );
+
+  const liveMilestone =
+    milestonesQuery.data?.milestones.find((m) => m.id === cycle.milestoneId) ??
+    synthesizeMilestoneFromCycle(projectId, cycle);
+
+  const handleUpdated = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.projects.retainer.getStatus.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.projects.milestones.list.key() }),
+      onUpdated(),
+    ]);
+  };
+
+  return (
+    <>
+      <MilestoneBillingDrawer
+        open={manualBillingMilestone === null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) onClose();
+        }}
+        project={project}
+        slug={slug}
+        milestone={liveMilestone}
+        completedTasks={completedTasks}
+        canManage={canManage}
+        onUpdated={handleUpdated}
+        onOpenManualBilling={(ms) => setManualBillingMilestone(ms)}
+      />
+
+      {manualBillingMilestone !== null && (
+        <MilestoneBillingUpdateDialog
+          projectId={projectId}
+          slug={slug}
+          milestone={manualBillingMilestone}
+          onClose={() => {
+            setManualBillingMilestone(null);
+            onClose();
+          }}
+          onSaved={handleUpdated}
+        />
+      )}
+    </>
+  );
+}
+
 export interface ProjectRetainerPanelProps {
   projectId: string;
+  slug?: string | undefined;
+  project?: MilestoneBillingDrawerProject | undefined;
+  completedTasks?: readonly ProjectAcceptanceCompletedTask[] | undefined;
   canManage: boolean;
   initialStatus?: ProjectRetainerStatusResult | undefined;
 }
 
-export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: ProjectRetainerPanelProps) {
+export function ProjectRetainerPanel({
+  projectId,
+  slug,
+  project,
+  completedTasks,
+  canManage,
+  initialStatus,
+}: ProjectRetainerPanelProps) {
   const t = useTranslations('projects.budget');
   const tm = useTranslations('projects.softwareMeta');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [rolloverDialogOpen, setRolloverDialogOpen] = useState(false);
+  const [billingCycleId, setBillingCycleId] = useState<string | null>(null);
+  const [rolloverNotice, setRolloverNotice] = useState<{
+    kind: 'created' | 'already_exists';
+    periodKey: string;
+    tasksCreated: number;
+  } | null>(null);
 
   const statusQuery = useQuery({
     ...orpc.projects.retainer.getStatus.queryOptions({
@@ -557,7 +1034,20 @@ export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: Pr
 
   const data = statusQuery.data;
   const allowManage = canManage && (data?.canManage ?? true);
+  const isArchivedProject = project?.status === 'archived';
+  const canRollover = allowManage && !isArchivedProject && data !== undefined && data.config.cadence !== null;
   const currentCycle = data?.currentCycle ?? null;
+  const selectedBillingCycle =
+    billingCycleId !== null ? (data?.cycles.find((c) => c.milestoneId === billingCycleId) ?? null) : null;
+  const resolvedProject: MilestoneBillingDrawerProject | null = data
+    ? (project ?? {
+        id: projectId,
+        name: data.projectName,
+        status: 'active',
+        visibility: 'org',
+        clientPartyId: null,
+      })
+    : null;
   const hasCarryIn = currentCycle !== null && money(currentCycle.carryInHours).greaterThan(ZERO);
   const hasNonBillable = currentCycle !== null && currentCycle.nonBillableMinutes > 0;
   const hasOverage = currentCycle !== null && money(currentCycle.overageHours).greaterThan(ZERO);
@@ -611,18 +1101,55 @@ export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: Pr
         </div>
 
         {allowManage && data && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setDrawerOpen(true)}
-            className="min-h-11 text-xs md:min-h-9"
-            data-testid="retainer-edit-config-btn"
-          >
-            {data.configured ? t('retainerEditConfigBtn') : t('retainerConfigureBtn')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {canRollover && (
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                onClick={() => {
+                  setRolloverNotice(null);
+                  setRolloverDialogOpen(true);
+                }}
+                className="min-h-11 text-xs md:min-h-9"
+                data-testid="retainer-rollover-open-btn"
+              >
+                {t('retainerRolloverBtn')}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setDrawerOpen(true)}
+              className="min-h-11 text-xs md:min-h-9"
+              data-testid="retainer-edit-config-btn"
+            >
+              {data.configured ? t('retainerEditConfigBtn') : t('retainerConfigureBtn')}
+            </Button>
+          </div>
         )}
       </div>
+
+      {rolloverNotice && (
+        <Alert
+          className={
+            rolloverNotice.kind === 'created'
+              ? 'border-primary/40 bg-primary/10'
+              : 'border-warning/40 bg-warning/10'
+          }
+          data-testid="retainer-rollover-feedback"
+        >
+          <AlertDescription className="text-xs text-foreground">
+            {rolloverNotice.kind === 'created'
+              ? t('retainerRolloverCreatedNotice', {
+                  periodKey: rolloverNotice.periodKey,
+                  tasks: String(rolloverNotice.tasksCreated),
+                })
+              : t('retainerRolloverAlreadyExists', { periodKey: rolloverNotice.periodKey })}
+          </AlertDescription>
+        </Alert>
+      )}
 
       {statusQuery.isPending && !data ? (
         <RowsSkeleton rows={3} />
@@ -810,6 +1337,20 @@ export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: Pr
                             </dd>
                           </div>
                         </dl>
+                        {allowManage && (
+                          <div className="pt-1">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setBillingCycleId(cycle.milestoneId)}
+                              className="min-h-11 w-full text-xs"
+                              data-testid={`retainer-cycle-mobile-billing-open-btn-${cycle.periodKey}`}
+                            >
+                              {t('retainerCycleAcceptanceBillingBtn')}
+                            </Button>
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -829,6 +1370,11 @@ export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: Pr
                         <TableHead scope="col" className="text-right">
                           {t('retainerHistoryColBilling')}
                         </TableHead>
+                        {allowManage && (
+                          <TableHead scope="col" className="text-right">
+                            {t('retainerHistoryColActions')}
+                          </TableHead>
+                        )}
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -878,6 +1424,20 @@ export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: Pr
                                 <span className="text-xs text-muted-foreground">{t('retainerHistoryRedacted')}</span>
                               )}
                             </TableCell>
+                            {allowManage && (
+                              <TableCell className="text-right">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setBillingCycleId(cycle.milestoneId)}
+                                  className="min-h-11 text-xs md:min-h-8"
+                                  data-testid={`retainer-cycle-billing-open-btn-${cycle.periodKey}`}
+                                >
+                                  {t('retainerCycleAcceptanceBillingBtn')}
+                                </Button>
+                              </TableCell>
+                            )}
                           </TableRow>
                         );
                       })}
@@ -896,6 +1456,32 @@ export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: Pr
           projectId={projectId}
           config={data.config}
           onClose={() => setDrawerOpen(false)}
+        />
+      )}
+
+      {rolloverDialogOpen && canRollover && data && (
+        <RetainerRolloverDialogContent
+          key={projectId}
+          projectId={projectId}
+          status={data}
+          onClose={() => setRolloverDialogOpen(false)}
+          onRolledOver={(notice) => setRolloverNotice(notice)}
+        />
+      )}
+
+      {selectedBillingCycle && allowManage && resolvedProject && (
+        <RetainerCycleBillingDrawerHost
+          key={selectedBillingCycle.milestoneId}
+          projectId={projectId}
+          slug={slug ?? ''}
+          project={resolvedProject}
+          cycle={selectedBillingCycle}
+          completedTasks={completedTasks ?? []}
+          canManage={allowManage}
+          onClose={() => setBillingCycleId(null)}
+          onUpdated={async () => {
+            await statusQuery.refetch();
+          }}
         />
       )}
     </Card>

@@ -170,6 +170,16 @@ export function ProjectMilestonesStrip({
             }`}
           >
             <span className="max-w-44 truncate">{ms.name}</span>
+            {ms.retainerPeriodKey && (
+              <Badge
+                variant="outline"
+                aria-label={t('softwareMeta.milestoneRetainerPeriodBadge', { periodKey: ms.retainerPeriodKey })}
+                className="px-1.5 py-0 text-xs tabular-nums"
+                data-testid={`milestone-strip-retainer-period-${ms.id}`}
+              >
+                {ms.retainerPeriodKey}
+              </Badge>
+            )}
             <span className="tabular-nums text-muted-foreground">
               {t('softwareMeta.milestoneProgress', {
                 done: String(ms.doneTaskCount),
@@ -814,6 +824,18 @@ export function ProjectMilestonesDialog({
                             <div className="min-w-0 flex-1 space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-medium text-foreground">{ms.name}</span>
+                                {ms.retainerPeriodKey && (
+                                  <Badge
+                                    variant="outline"
+                                    aria-label={t('softwareMeta.milestoneRetainerPeriodBadge', {
+                                      periodKey: ms.retainerPeriodKey,
+                                    })}
+                                    className="text-xs tabular-nums"
+                                    data-testid={`milestone-retainer-period-badge-${ms.id}`}
+                                  >
+                                    {ms.retainerPeriodKey}
+                                  </Badge>
+                                )}
                                 <Badge variant={MILESTONE_STATUS_VARIANT[ms.status]}>
                                   {t(`softwareMeta.milestoneStatuses.${ms.status}`)}
                                 </Badge>

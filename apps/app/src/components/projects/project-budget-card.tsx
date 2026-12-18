@@ -31,6 +31,8 @@ import {
   formatSignedDecimalMoney,
   isValidCostRateInput,
 } from '../../lib/projects-time.ts';
+import type { ProjectAcceptanceCompletedTask } from '../project-acceptance-sign-handoff.tsx';
+import type { MilestoneBillingDrawerProject } from './milestone-billing-drawer.tsx';
 import { ProjectBudgetHealthBriefDialog } from './project-budget-health-brief-dialog.tsx';
 import { ProjectRetainerPanel } from './project-retainer-panel.tsx';
 import { ProjectRetainerRolloverCard } from './project-retainer-rollover-card.tsx';
@@ -802,6 +804,8 @@ function draftFromSummary(
 export function ProjectBudgetSection({
   projectId,
   slug,
+  project,
+  completedTasks,
   timeZone,
   summary,
   marginSummary,
@@ -812,6 +816,8 @@ export function ProjectBudgetSection({
 }: {
   projectId: string;
   slug?: string | undefined;
+  project?: MilestoneBillingDrawerProject | undefined;
+  completedTasks?: readonly ProjectAcceptanceCompletedTask[] | undefined;
   timeZone?: string | undefined;
   summary: ProjectBudgetSummary | undefined;
   marginSummary?: ProjectMarginSummary | undefined;
@@ -954,7 +960,13 @@ export function ProjectBudgetSection({
         />
         {summary.hasBudget && summary.billingMode === 'retainer' && (
           <>
-            <ProjectRetainerPanel projectId={projectId} canManage={canManage} />
+            <ProjectRetainerPanel
+              projectId={projectId}
+              slug={slug}
+              project={project}
+              completedTasks={completedTasks}
+              canManage={canManage}
+            />
             <ProjectRetainerRolloverCard projectId={projectId} timeZone={timeZone} />
           </>
         )}

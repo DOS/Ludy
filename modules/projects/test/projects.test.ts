@@ -323,6 +323,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.set_status',
       'projects.project.update',
       'projects.recurring.advance',
+      'projects.retainer.rollover_cycle',
       'projects.retainer.update_config',
       'projects.roadmap.announcement.create',
       'projects.roadmap.announcement.delete',
