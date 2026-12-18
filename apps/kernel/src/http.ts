@@ -74,6 +74,7 @@ import {
   type VoucherType,
   zEmailPreviewTicketInput,
   zMeetingTranscriptImport,
+  DOCUMENT_REQUEST_TOKEN_PATTERN,
 } from '@ludy/kernel-contract';
 import {
   BlobConflictError,
@@ -269,6 +270,16 @@ import { mountMcp, mountOauthProvider } from './mcp-endpoint.ts';
 import type { OauthServer } from './oauth-server.ts';
 import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
 import { minutesView, MINUTES_VIEWS_PER_MINUTE } from './minutes-link.ts';
+import {
+  DOCUMENT_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
+  DOCUMENT_REQUEST_TOKEN_VIEWS_PER_MINUTE,
+  DOCUMENT_REQUEST_UPLOAD_MAX_BYTES,
+  DOCUMENT_REQUEST_UPLOAD_MAX_CONCURRENT,
+  DOCUMENT_REQUEST_UPLOADS_PER_MINUTE,
+  DOCUMENT_REQUEST_VIEWS_PER_MINUTE,
+  documentRequestPublicUpload,
+  documentRequestPublicView,
+} from './document-request-link.ts';
 import {
   CAREERS_CV_MAX_BYTES,
   CAREERS_JSON_MAX_BYTES,
@@ -849,6 +860,14 @@ export interface HttpDeps {
     preboardingViews: RateLimiter;
     preboardingSubmits: RateLimiter;
     preboardingOcr: RateLimiter;
+  }>;
+  // Per-IP, per-token-hash, and upload concurrency limiters for Finance public document-request upload links (#9725).
+  documentRequestLinkLimits?: Partial<{
+    views: RateLimiter;
+    tokenViews: RateLimiter;
+    uploads: RateLimiter;
+    tokenUploads: RateLimiter;
+    uploadSemaphore: ConcurrencySemaphore;
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
@@ -2924,6 +2943,160 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+  }
+
+  // Orgless public Finance document-request upload links (#9725, Wave 4B Step 2-1):
+  // 256-bit capability token in POST body (never query string), uniform opaque 404 on invalid/expired/revoked/
+  // cancelled/completed/unentitled tokens, per-IP + per-token-hash rate limits, bounded upload concurrency,
+  // 10 MiB cap, magic-byte sniffing, and no-store/no-referrer/nosniff/noindex headers.
+  if (runtime.installed('finance')) {
+    const docReqViewLimit = deps.documentRequestLinkLimits?.views ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_VIEWS_PER_MINUTE });
+    const docReqTokenViewLimit = deps.documentRequestLinkLimits?.tokenViews ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_TOKEN_VIEWS_PER_MINUTE });
+    const docReqUploadLimit = deps.documentRequestLinkLimits?.uploads ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_UPLOADS_PER_MINUTE });
+    const docReqTokenUploadLimit = deps.documentRequestLinkLimits?.tokenUploads ?? new RateLimiter({ perMinute: DOCUMENT_REQUEST_TOKEN_UPLOADS_PER_MINUTE });
+    const docReqUploadSemaphore =
+      deps.documentRequestLinkLimits?.uploadSemaphore ??
+      new ConcurrencySemaphore({ maxConcurrent: DOCUMENT_REQUEST_UPLOAD_MAX_CONCURRENT });
+
+    const setDocReqSecurityHeaders = (c: Context) => {
+      c.header('referrer-policy', 'no-referrer');
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex, nofollow');
+    };
+
+    const docReqOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'DOCUMENT_REQUEST_LINK_INVALID',
+          message: 'Liên kết gửi chứng từ không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    const docReqRateLimited = (c: Context, retryAfterSeconds: number) => {
+      c.header('retry-after', String(retryAfterSeconds));
+      return c.json(
+        {
+          code: 'RATE_LIMITED',
+          message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+          retryAfterSeconds,
+        },
+        429,
+      );
+    };
+
+    const docReqEdgeGuard = (ipLimit: RateLimiter, preTokenLimit?: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setDocReqSecurityHeaders(c);
+      if (c.req.query('token') !== undefined) {
+        return docReqOpaqueInvalid(c);
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        return docReqRateLimited(c, decision.retryAfterSeconds);
+      }
+      if (preTokenLimit) {
+        const headerToken = c.req.header('x-document-request-token')?.trim() ?? '';
+        if (DOCUMENT_REQUEST_TOKEN_PATTERN.test(headerToken)) {
+          const tokenDecision = preTokenLimit.take(sha256Hex(headerToken));
+          if (!tokenDecision.allowed) {
+            return docReqRateLimited(c, tokenDecision.retryAfterSeconds);
+          }
+        }
+      }
+      await next();
+    };
+
+    const docReqBodyLimit = (maxSize: number, message: string) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setDocReqSecurityHeaders(c);
+          return c.json({ code: 'TOO_LARGE', message }, 413);
+        },
+      });
+
+    const docReqUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      let release: (() => void) | null = null;
+      try {
+        release = await docReqUploadSemaphore.acquire();
+      } catch (error) {
+        setDocReqSecurityHeaders(c);
+        if (error instanceof DomainError && error.status === 503) {
+          const retry = typeof error.details?.retryAfterSeconds === 'number' ? error.details.retryAfterSeconds : 2;
+          c.header('retry-after', String(retry));
+          return c.json({ code: 'BUSY', message: error.message }, 503);
+        }
+        return problem(c, error);
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    app.post(
+      '/api/finance/document-request/view',
+      docReqEdgeGuard(docReqViewLimit),
+      docReqBodyLimit(2048, 'Yêu cầu vượt quá dung lượng cho phép'),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await documentRequestPublicView(runtime, rawBody, (hash) => docReqTokenViewLimit.take(hash));
+          if (res.status === 'not_found') return docReqOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.view);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/finance/document-request/upload',
+      docReqEdgeGuard(docReqUploadLimit, docReqTokenUploadLimit),
+      docReqUploadConcurrencyGuard,
+      docReqBodyLimit(DOCUMENT_REQUEST_UPLOAD_MAX_BYTES + 256 * 1024, 'Tệp chứng từ vượt quá giới hạn 10 MB'),
+      async (c) => {
+        try {
+          const ct = (c.req.header('content-type') ?? '').toLowerCase();
+          if (!ct.includes('multipart/form-data')) {
+            return c.json({ code: 'UNSUPPORTED_TYPE', message: 'Yêu cầu phải sử dụng multipart/form-data' }, 415);
+          }
+          const form = await c.req.parseBody().catch(() => null);
+          if (!form) return docReqOpaqueInvalid(c);
+          const headerToken = c.req.header('x-document-request-token')?.trim() ?? '';
+          const headerTokenHash = DOCUMENT_REQUEST_TOKEN_PATTERN.test(headerToken) ? sha256Hex(headerToken) : null;
+          const token = typeof form.token === 'string' && form.token.length > 0 ? form.token : headerToken;
+          const itemId = form.itemId;
+          const file = form.file;
+          let filename: unknown = null;
+          let bytes: Uint8Array | null = null;
+          let oversize = false;
+          if (file instanceof File) {
+            filename = file.name;
+            if (file.size > DOCUMENT_REQUEST_UPLOAD_MAX_BYTES) {
+              oversize = true;
+            } else {
+              bytes = new Uint8Array(await file.arrayBuffer());
+            }
+          }
+          const res = await documentRequestPublicUpload(
+            runtime,
+            store,
+            { token, itemId, filename, bytes, oversize },
+            (hash) => (headerTokenHash && hash === headerTokenHash ? { allowed: true, retryAfterSeconds: 0 } : docReqTokenUploadLimit.take(hash)),
+          );
+          if (res.status === 'not_found') return docReqOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return docReqRateLimited(c, res.retryAfterSeconds);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // Orgless public eSign link endpoints (#3324, docs/plan/esign.md): credentials stay out of query strings,

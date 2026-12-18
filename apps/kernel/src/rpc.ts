@@ -7501,6 +7501,12 @@ export function createRpcHandler(
       remind: os.financeDocumentRequests.remind.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.remind', input, { actor, orgId })),
       ),
+      linkRotate: os.financeDocumentRequests.linkRotate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.link_rotate', input, { actor, orgId })),
+      ),
+      linkRevoke: os.financeDocumentRequests.linkRevoke.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.link_revoke', input, { actor, orgId })),
+      ),
       list: os.financeDocumentRequests.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.document_request.list', input, { actor, orgId })),
       ),
