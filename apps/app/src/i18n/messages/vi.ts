@@ -13226,6 +13226,13 @@ export const vi = {
         not_html: 'Địa chỉ này không trả về trang HTML; {sales} chỉ dùng thông tin ở trên.',
         failed: 'Không đọc được trang web lúc này; {sales} chỉ dùng thông tin ở trên.',
       },
+      workbench: {
+        copyBrief: 'Sao chép tóm tắt',
+        copiedBrief: 'Đã sao chép bản tóm tắt vào bộ nhớ tạm.',
+        copyFailed: 'Chưa sao chép được. Hãy chọn nội dung và sao chép thủ công.',
+        charCount: '{count} / {max}',
+        saveShortcutHint: 'Nhấn Ctrl+Enter hoặc Cmd+Enter để lưu.',
+      },
     },
     adherence: {
       title: 'Cuộc họp đã bàn đủ chưa?',
@@ -13791,6 +13798,15 @@ export const vi = {
       detachConfirmText: 'Gỡ bản sao biên bản khỏi hồ sơ nhân sự tương ứng? Bản sao ở HR cũng sẽ bị xóa.',
       detachConfirmButton: 'Xác nhận gỡ',
       detachedToast: 'Đã gỡ biên bản khỏi hồ sơ nhân sự.',
+      workbench: {
+        searchLabel: 'Lọc hồ sơ nhân sự',
+        searchPlaceholder: 'Tìm ứng viên hoặc nhân viên...',
+        noSearchMatch: 'Không có hồ sơ nhân sự khớp với từ khóa tìm kiếm.',
+        matchCount: 'Đang hiện {matched} / {total} hồ sơ',
+        copyNotice: 'Sao chép thông báo',
+        copiedNotice: 'Đã sao chép thông báo đồng ý PDPL.',
+        copyFailed: 'Chưa sao chép được. Hãy chọn thông báo ở trên và sao chép thủ công.',
+      },
     },
     // "Chia sẻ biên bản" (#4822): liên kết chỉ đọc tới biên bản đã xuất bản cho người ngoài tổ chức, ở trang cuộc họp của người ghi.
     minutesLink: {
@@ -15871,6 +15887,12 @@ export const vi = {
         declined: 'Từ chối / Đã hủy',
         voided: 'Từ chối / Đã hủy',
         expired: 'Hết hạn',
+      },
+      workbench: {
+        staleNotice: 'Biên bản chia sẻ đã thay đổi sau khi tạo hồ sơ ký này. Hãy tạo hồ sơ eSign mới cho bản mới nhất.',
+        signerReadinessEmail: '{total, plural, other {# người ký nội bộ sẵn sàng}} ({withEmail} qua email)',
+        signerReadinessMixed: '{total, plural, other {# người ký nội bộ sẵn sàng}} ({withEmail} qua email, {linkOnly} qua liên kết ký)',
+        signerReadinessCapped: '(tối đa {max} người ký)',
       },
     },
     results: {
@@ -26281,6 +26303,18 @@ export const vi = {
       deleted: 'Đã xóa cuộc họp cùng âm thanh, video và chữ của nó.',
       next: 'Trang sau',
       first: 'Về trang đầu',
+      workbench: {
+        previous: 'Trang trước',
+        pageIndicator: 'Trang {page}',
+        emptiedPage: 'Trang {page} không còn cuộc họp nào. Hãy dùng Trang trước hoặc Về trang đầu để xem các dòng trước.',
+        visibilityFilterLabel: 'Lọc trang hiện tại theo quyền xem',
+        filterEmpty: 'Không có cuộc họp nào trên trang này khớp bộ lọc quyền xem đã chọn.',
+        filter: {
+          all: 'Tất cả ({count})',
+          attendees: 'Chỉ người tham dự ({count})',
+          org: 'Cả tổ chức ({count})',
+        },
+      },
     },
   },
   audit: {

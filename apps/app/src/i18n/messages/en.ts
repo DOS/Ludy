@@ -13206,6 +13206,13 @@ export const en = {
         not_html: 'The address did not return an HTML page; {sales} used only the facts above.',
         failed: 'Could not read the website right now; {sales} used only the facts above.',
       },
+      workbench: {
+        copyBrief: 'Copy brief',
+        copiedBrief: 'Brief copied to clipboard.',
+        copyFailed: 'Could not copy. Select the text and copy it manually.',
+        charCount: '{count} / {max}',
+        saveShortcutHint: 'Press Ctrl+Enter or Cmd+Enter to save.',
+      },
     },
     adherence: {
       title: 'Did the meeting cover what it was meant to?',
@@ -13770,6 +13777,15 @@ export const en = {
       detachConfirmText: 'Detach this meeting from its HR record? The copy in HR will also be deleted.',
       detachConfirmButton: 'Confirm detach',
       detachedToast: 'Detached from HR record.',
+      workbench: {
+        searchLabel: 'Filter HR records',
+        searchPlaceholder: 'Search candidate or employee...',
+        noSearchMatch: 'No HR records match your search.',
+        matchCount: 'Showing {matched} of {total} records',
+        copyNotice: 'Copy notice',
+        copiedNotice: 'PDPL consent notice copied.',
+        copyFailed: 'Could not copy. Select the notice above and copy it manually.',
+      },
     },
     // "Share the minutes" (#4822): a read-only link to the published minutes for people outside the organization, on the recorder's meeting page.
     minutesLink: {
@@ -15850,6 +15866,12 @@ export const en = {
         declined: 'Declined / Voided',
         voided: 'Declined / Voided',
         expired: 'Expired',
+      },
+      workbench: {
+        staleNotice: 'Shared minutes changed after this signing envelope was created. Start a new eSign envelope for the latest version.',
+        signerReadinessEmail: '{total, plural, one {# internal signer ready} other {# internal signers ready}} ({withEmail} by email)',
+        signerReadinessMixed: '{total, plural, one {# internal signer ready} other {# internal signers ready}} ({withEmail} by email, {linkOnly} by signing link)',
+        signerReadinessCapped: '(capped at {max} signers)',
       },
     },
     results: {
@@ -26261,6 +26283,18 @@ export const en = {
       deleted: 'The meeting, its audio, video and text are deleted.',
       next: 'Next page',
       first: 'Back to the first page',
+      workbench: {
+        previous: 'Previous page',
+        pageIndicator: 'Page {page}',
+        emptiedPage: 'Page {page} now has no meetings left. Use Previous page or Back to the first page to view earlier rows.',
+        visibilityFilterLabel: 'Filter current page by visibility',
+        filterEmpty: 'No meetings on this page match the selected visibility filter.',
+        filter: {
+          all: 'All ({count})',
+          attendees: 'Attendees only ({count})',
+          org: 'Whole organization ({count})',
+        },
+      },
     },
   },
   audit: {
