@@ -5,19 +5,28 @@
 // All reads execute under caller RLS (private_project_scope + le_scope) and redact feeAmount,
 // feeCurrency, and milestone billing fields to null for non-managers (Wave 25 / 28A parity).
 import { sql } from 'kysely';
+import { z } from 'zod';
 import { notifyMembers, ownersAndAdmins } from '@ludy/kernel';
 import {
   DEFAULT_TIME_ZONE,
+  PROJECT_LIST_LIMIT,
   PROJECT_MILESTONES_ACTIVE_MAX,
+  PROJECT_RETAINER_ADVISOR_PROJECTS_MAX,
   PROJECT_RETAINER_TEMPLATE_IDS_MAX,
   tableWrite,
   todoDueInstant,
+  vietnamToday,
+  zId,
   zProjectRetainerRolloverCycleInput,
   zProjectRetainerStatusInput,
   zProjectRetainerUpdateConfigInput,
   type ProjectBudgetCurrency,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
+  type ProjectPortfolioRetainerSummary,
+  type ProjectRetainerAdvisorCounts,
+  type ProjectRetainerAdvisorProjectFact,
+  type ProjectRetainerAdvisorRiskKind,
   type ProjectRetainerCadence,
   type ProjectRetainerCurrentCycle,
   type ProjectRetainerCycleHistoryItem,
@@ -33,6 +42,7 @@ import {
   computeRetainerCycleBurnSummary,
   money,
   resolveRetainerPeriodWindow,
+  type RetainerCycleBurnSummary,
 } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
@@ -1117,5 +1127,448 @@ export const projectRetainerRolloverCycle = defineCommand({
   },
 });
 
+export interface ActiveRetainerProjectRef {
+  id: string;
+  retainer_cadence: ProjectRetainerCadence | null;
+  retainer_hours_cap: string | null;
+  retainer_fee_amount?: string | null | undefined;
+  retainer_fee_currency?: ProjectBudgetCurrency | null | undefined;
+  retainer_rollover_mode: ProjectRetainerRolloverMode;
+  retainer_rollover_cap_hours: string | null;
+  retainer_auto_rollover?: boolean | undefined;
+  retainer_renewal_on: string | null;
+}
+
+export interface ActiveRetainerHealthEntry {
+  cadence: ProjectRetainerCadence;
+  periodKey: string;
+  startOn: string;
+  endOn: string;
+  milestoneId: string | null;
+  burn: RetainerCycleBurnSummary;
+}
+
+/**
+ * Batched zero-N+1 retainer cycle burn and renewal evaluator (2 SQL queries total, caller RLS).
+ * Shared by projects.today, projects.portfolio.overview, and projects.retainer.advisor_inputs.
+ */
+export async function loadActiveRetainerHealthBatch(
+  trx: Trx,
+  orgId: string,
+  projects: readonly ActiveRetainerProjectRef[],
+  todayVn: string,
+): Promise<Map<string, ActiveRetainerHealthEntry>> {
+  const result = new Map<string, ActiveRetainerHealthEntry>();
+  if (projects.length === 0) return result;
+
+  const projectIds = projects.map((p) => p.id);
+  const monthlyWindow = resolveRetainerPeriodWindow(todayVn, 'monthly');
+  const quarterlyWindow = resolveRetainerPeriodWindow(todayVn, 'quarterly');
+  const priorMonthlyEndOn = subtractOneIsoDay(monthlyWindow.startOn);
+  const priorQuarterlyEndOn = subtractOneIsoDay(quarterlyWindow.startOn);
+
+  const cycleRows = await trx
+    .selectFrom('ludy_projects.project_milestone')
+    .select([
+      'id',
+      'project_id',
+      'retainer_period_key',
+      'retainer_period_start_on',
+      'retainer_period_end_on',
+      'retainer_hours_cap_snapshot',
+      'retainer_carry_in_hours',
+    ])
+    .where('org_id', '=', orgId)
+    .where('project_id', 'in', projectIds)
+    .where('status', '<>', 'archived')
+    .where('retainer_period_key', 'is not', null)
+    .where((eb) =>
+      eb.or([
+        eb('retainer_period_key', 'in', [monthlyWindow.periodKey, quarterlyWindow.periodKey]),
+        eb('retainer_period_end_on', 'in', [priorMonthlyEndOn, priorQuarterlyEndOn]),
+      ]),
+    )
+    .execute();
+
+  let minStartOn =
+    monthlyWindow.startOn < quarterlyWindow.startOn ? monthlyWindow.startOn : quarterlyWindow.startOn;
+  let maxEndOn = monthlyWindow.endOn > quarterlyWindow.endOn ? monthlyWindow.endOn : quarterlyWindow.endOn;
+
+  const cyclesByProject = new Map<string, typeof cycleRows>();
+  for (const row of cycleRows) {
+    const list = cyclesByProject.get(row.project_id) ?? [];
+    list.push(row);
+    cyclesByProject.set(row.project_id, list);
+    if (row.retainer_period_start_on !== null && row.retainer_period_start_on < minStartOn) {
+      minStartOn = row.retainer_period_start_on;
+    }
+    if (row.retainer_period_end_on !== null && row.retainer_period_end_on > maxEndOn) {
+      maxEndOn = row.retainer_period_end_on;
+    }
+  }
+
+  const windowStartIso = `${minStartOn}T00:00:00+07:00`;
+  const windowEndExclusiveIso = `${addOneIsoDay(maxEndOn)}T00:00:00+07:00`;
+
+  const { rows: dailyRows } = await sql<{
+    project_id: string;
+    work_date: string;
+    billable_minutes: number;
+    non_billable_minutes: number;
+  }>`
+    SELECT
+      te.project_id,
+      (te.started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS work_date,
+      COALESCE(pg_catalog.sum(CASE WHEN te.billable THEN te.duration_minutes ELSE 0 END), 0)::int AS billable_minutes,
+      COALESCE(pg_catalog.sum(CASE WHEN NOT te.billable THEN te.duration_minutes ELSE 0 END), 0)::int AS non_billable_minutes
+    FROM ludy_projects.time_entry te
+    WHERE te.org_id = ${orgId}::uuid
+      AND te.project_id = ANY(${projectIds}::uuid[])
+      AND te.ended_at IS NOT NULL
+      AND te.duration_minutes IS NOT NULL
+      AND te.started_at >= ${windowStartIso}::timestamptz
+      AND te.started_at < ${windowEndExclusiveIso}::timestamptz
+      AND (
+        te.task_id IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_kernel.task t
+          WHERE t.org_id = te.org_id
+            AND t.id = te.task_id
+        )
+      )
+    GROUP BY 1, 2`.execute(trx);
+
+  const dailyByProject = new Map<string, DailyTimeRow[]>();
+  for (const row of dailyRows) {
+    const list = dailyByProject.get(row.project_id) ?? [];
+    list.push({
+      work_date: row.work_date,
+      billable_minutes: Number(row.billable_minutes ?? 0),
+      non_billable_minutes: Number(row.non_billable_minutes ?? 0),
+    });
+    dailyByProject.set(row.project_id, list);
+  }
+
+  for (const project of projects) {
+    const cadence: ProjectRetainerCadence = project.retainer_cadence ?? 'monthly';
+    const currentWindow = cadence === 'quarterly' ? quarterlyWindow : monthlyWindow;
+    const projectCycles = cyclesByProject.get(project.id) ?? [];
+    const currentRow = projectCycles.find((r) => r.retainer_period_key === currentWindow.periodKey) ?? null;
+    const projectBuckets = dailyByProject.get(project.id) ?? [];
+
+    const hoursCap = currentRow?.retainer_hours_cap_snapshot ?? project.retainer_hours_cap;
+    let carryInHours = '0.00';
+    if (currentRow?.retainer_carry_in_hours !== null && currentRow?.retainer_carry_in_hours !== undefined) {
+      carryInHours = formatRetainerHoursOutput(currentRow.retainer_carry_in_hours) ?? '0.00';
+    } else if (project.retainer_rollover_mode === 'carry_unused') {
+      const priorEnd = subtractOneIsoDay(currentWindow.startOn);
+      const priorRow = projectCycles.find((r) => r.retainer_period_end_on === priorEnd) ?? null;
+      if (priorRow && priorRow.retainer_period_start_on !== null && priorRow.retainer_period_end_on !== null) {
+        const priorBaseCap = priorRow.retainer_hours_cap_snapshot ?? project.retainer_hours_cap;
+        if (priorBaseCap !== null) {
+          const priorCarry = formatRetainerHoursOutput(priorRow.retainer_carry_in_hours);
+          const priorEffectiveCap = money(priorBaseCap)
+            .plus(priorCarry !== null ? money(priorCarry) : new Decimal(0))
+            .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+            .toFixed(2);
+          const priorMinutes = sumWindowMinutes(
+            projectBuckets,
+            priorRow.retainer_period_start_on,
+            priorRow.retainer_period_end_on,
+          );
+          carryInHours = computeRetainerCarryInHours({
+            rolloverMode: project.retainer_rollover_mode,
+            previousEffectiveCapHours: priorEffectiveCap,
+            previousUsedHours: minutesToHoursString(priorMinutes.billableMinutes),
+            rolloverCapHours: project.retainer_rollover_cap_hours,
+          });
+        }
+      }
+    }
+
+    const currentMinutes = sumWindowMinutes(projectBuckets, currentWindow.startOn, currentWindow.endOn);
+    const burn = computeRetainerCycleBurnSummary({
+      hoursCap,
+      carryInHours,
+      billableMinutes: currentMinutes.billableMinutes,
+      nonBillableMinutes: currentMinutes.nonBillableMinutes,
+      renewalOn: project.retainer_renewal_on,
+      todayVn,
+    });
+
+    result.set(project.id, {
+      cadence,
+      periodKey: currentWindow.periodKey,
+      startOn: currentWindow.startOn,
+      endOn: currentWindow.endOn,
+      milestoneId: currentRow?.id ?? null,
+      burn,
+    });
+  }
+
+  return result;
+}
+
+export function buildPortfolioRetainerSummary(
+  project: ActiveRetainerProjectRef,
+  entry: ActiveRetainerHealthEntry,
+): ProjectPortfolioRetainerSummary {
+  return {
+    cadence: entry.cadence,
+    periodKey: entry.periodKey,
+    hoursCap: entry.burn.hoursCap,
+    carryInHours: entry.burn.carryInHours,
+    effectiveCapHours: entry.burn.effectiveCapHours,
+    usedBillableHours: entry.burn.usedBillableHours,
+    overageHours: entry.burn.overageHours,
+    burnPct: entry.burn.burnPct,
+    burnStatus: entry.burn.burnStatus,
+    feeAmount: formatRetainerFeeOutput(project.retainer_fee_amount ?? null),
+    feeCurrency: (project.retainer_fee_currency ?? null) as ProjectBudgetCurrency | null,
+    renewalOn: entry.burn.renewalOn,
+    daysUntilRenewal: entry.burn.daysUntilRenewal,
+    renewalStatus: entry.burn.renewalStatus,
+    autoRollover: Boolean(project.retainer_auto_rollover),
+  };
+}
+
+export interface ProjectRetainerAdvisorInputs {
+  asOfDate: string;
+  counts: ProjectRetainerAdvisorCounts;
+  projects: ProjectRetainerAdvisorProjectFact[];
+  includesPrivateProjects: boolean;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  truncated: boolean;
+}
+
+const zProjectRetainerAdvisorInputsQueryInput = z.strictObject({
+  projectId: zId.optional(),
+});
+
+function retainerAdvisorRiskPriority(kinds: readonly ProjectRetainerAdvisorRiskKind[]): number {
+  if (kinds.includes('hours_cap_over')) return 6;
+  if (kinds.includes('renewal_expired')) return 5;
+  if (kinds.includes('renewal_urgent')) return 4;
+  if (kinds.includes('hours_cap_warning')) return 3;
+  if (kinds.includes('renewal_upcoming')) return 2;
+  if (kinds.includes('cycle_unmaterialized')) return 1;
+  return 0;
+}
+
+export const projectRetainerAdvisorInputs = defineQuery({
+  name: 'projects.retainer.advisor_inputs',
+  input: zProjectRetainerAdvisorInputsQueryInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectRetainerAdvisorInputs> => {
+    const userId = userOf(ctx.actor);
+
+    const { rows: metaRows } = await sql<{
+      today_vn: string;
+      ai_stopped: boolean;
+      budget_spent: boolean;
+    }>`
+      SELECT
+        pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS today_vn,
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+             WHERE k.org_id = ${ctx.orgId}::uuid
+               AND k.released_at IS NULL
+               AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'projects'))
+          )
+        ) AS ai_stopped,
+        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'projects', NULL::uuid) AS budget_spent`.execute(ctx.trx);
+
+    const meta = metaRows[0];
+    const asOfDate = meta?.today_vn ?? vietnamToday(new Date());
+    const aiAllowed = ctx.role !== null && ctx.role !== 'viewer';
+    const aiStopped = meta?.ai_stopped === true;
+    const aiBudgetSpent = meta?.budget_spent === true;
+
+    let projectQuery = ctx.trx
+      .selectFrom('ludy_projects.project as p')
+      .select([
+        'p.id',
+        'p.name',
+        'p.visibility',
+        'p.owner_user_id',
+        'p.retainer_cadence',
+        'p.retainer_hours_cap',
+        'p.retainer_fee_amount',
+        'p.retainer_fee_currency',
+        'p.retainer_rollover_mode',
+        'p.retainer_rollover_cap_hours',
+        'p.retainer_auto_rollover',
+        'p.retainer_renewal_on',
+      ])
+      .where('p.org_id', '=', ctx.orgId)
+      .where('p.is_template', '=', false)
+      .where('p.status', '=', 'active')
+      .where('p.billing_mode', '=', 'retainer');
+
+    if (input.projectId !== undefined) {
+      projectQuery = projectQuery.where('p.id', '=', input.projectId);
+    }
+
+    const rawRows = await projectQuery
+      .orderBy('p.updated_at', 'desc')
+      .orderBy('p.id', 'asc')
+      .limit(PROJECT_LIST_LIMIT + 1)
+      .execute();
+
+    const listTruncated = rawRows.length > PROJECT_LIST_LIMIT;
+    const projectRows = listTruncated ? rawRows.slice(0, PROJECT_LIST_LIMIT) : rawRows;
+
+    if (projectRows.length === 0) {
+      return {
+        asOfDate,
+        counts: {
+          activeRetainerProjects: 0,
+          flaggedProjects: 0,
+          overCapCount: 0,
+          warningCapCount: 0,
+          renewalDueCount: 0,
+          renewalExpiredCount: 0,
+          unmaterializedCycleCount: 0,
+        },
+        projects: [],
+        includesPrivateProjects: false,
+        aiAllowed,
+        aiStopped,
+        aiBudgetSpent,
+        truncated: false,
+      };
+    }
+
+    const healthMap = await loadActiveRetainerHealthBatch(
+      ctx.trx,
+      ctx.orgId,
+      projectRows.map((r) => ({
+        id: r.id,
+        retainer_cadence: r.retainer_cadence as ProjectRetainerCadence | null,
+        retainer_hours_cap: r.retainer_hours_cap,
+        retainer_fee_amount: r.retainer_fee_amount,
+        retainer_fee_currency: r.retainer_fee_currency as ProjectBudgetCurrency | null,
+        retainer_rollover_mode: r.retainer_rollover_mode as ProjectRetainerRolloverMode,
+        retainer_rollover_cap_hours: r.retainer_rollover_cap_hours,
+        retainer_auto_rollover: r.retainer_auto_rollover,
+        retainer_renewal_on: r.retainer_renewal_on,
+      })),
+      asOfDate,
+    );
+
+    let flaggedProjects = 0;
+    let overCapCount = 0;
+    let warningCapCount = 0;
+    let renewalDueCount = 0;
+    let renewalExpiredCount = 0;
+    let unmaterializedCycleCount = 0;
+
+    const allFacts: ProjectRetainerAdvisorProjectFact[] = [];
+    const visibilityById = new Map<string, string>();
+
+    for (const row of projectRows) {
+      const entry = healthMap.get(row.id);
+      if (!entry) continue;
+      visibilityById.set(row.id, row.visibility);
+
+      const isManager = canManageProject(ctx.role, userId, row.owner_user_id);
+      const riskKinds: ProjectRetainerAdvisorRiskKind[] = [];
+      if (entry.burn.burnStatus === 'over_100') {
+        riskKinds.push('hours_cap_over');
+        overCapCount += 1;
+      } else if (entry.burn.burnStatus === 'warning_80') {
+        riskKinds.push('hours_cap_warning');
+        warningCapCount += 1;
+      }
+      if (entry.burn.renewalStatus === 'expired') {
+        riskKinds.push('renewal_expired');
+        renewalDueCount += 1;
+        renewalExpiredCount += 1;
+      } else if (entry.burn.renewalStatus === 'urgent_7') {
+        riskKinds.push('renewal_urgent');
+        renewalDueCount += 1;
+      } else if (entry.burn.renewalStatus === 'upcoming_30') {
+        riskKinds.push('renewal_upcoming');
+        renewalDueCount += 1;
+      }
+      if (entry.milestoneId === null) {
+        riskKinds.push('cycle_unmaterialized');
+        unmaterializedCycleCount += 1;
+      }
+      if (riskKinds.length > 0) {
+        flaggedProjects += 1;
+      }
+
+      allFacts.push({
+        projectId: row.id,
+        name: row.name,
+        canManage: isManager,
+        cadence: entry.cadence,
+        periodKey: entry.periodKey,
+        startOn: entry.startOn,
+        endOn: entry.endOn,
+        milestoneMaterialized: entry.milestoneId !== null,
+        hoursCap: entry.burn.hoursCap,
+        carryInHours: entry.burn.carryInHours,
+        effectiveCapHours: entry.burn.effectiveCapHours,
+        usedBillableHours: entry.burn.usedBillableHours,
+        remainingHours: entry.burn.remainingHours,
+        overageHours: entry.burn.overageHours,
+        burnPct: entry.burn.burnPct,
+        burnStatus: entry.burn.burnStatus,
+        // Manager-only financial redaction: non-managers never receive feeAmount or feeCurrency.
+        feeAmount: isManager ? formatRetainerFeeOutput(row.retainer_fee_amount) : null,
+        feeCurrency: isManager ? (row.retainer_fee_currency as ProjectBudgetCurrency) : null,
+        rolloverMode: row.retainer_rollover_mode as ProjectRetainerRolloverMode,
+        autoRollover: row.retainer_auto_rollover,
+        renewalOn: entry.burn.renewalOn,
+        daysUntilRenewal: entry.burn.daysUntilRenewal,
+        renewalStatus: entry.burn.renewalStatus,
+        riskKinds,
+      });
+    }
+
+    allFacts.sort((a, b) => {
+      const pDiff = retainerAdvisorRiskPriority(b.riskKinds) - retainerAdvisorRiskPriority(a.riskKinds);
+      if (pDiff !== 0) return pDiff;
+      const aBurn = a.burnPct !== null ? money(a.burnPct) : new Decimal(-1);
+      const bBurn = b.burnPct !== null ? money(b.burnPct) : new Decimal(-1);
+      const burnDiff = bBurn.comparedTo(aBurn);
+      if (burnDiff !== 0) return burnDiff;
+      const aDays = a.daysUntilRenewal ?? Number.POSITIVE_INFINITY;
+      const bDays = b.daysUntilRenewal ?? Number.POSITIVE_INFINITY;
+      if (aDays !== bDays) return aDays - bDays;
+      return a.name.localeCompare(b.name) || a.projectId.localeCompare(b.projectId);
+    });
+
+    const cappedProjects = allFacts.slice(0, PROJECT_RETAINER_ADVISOR_PROJECTS_MAX);
+    const includesPrivateProjects = projectRows.some((p) => visibilityById.get(p.id) === 'private');
+
+    return {
+      asOfDate,
+      counts: {
+        activeRetainerProjects: allFacts.length,
+        flaggedProjects,
+        overCapCount,
+        warningCapCount,
+        renewalDueCount,
+        renewalExpiredCount,
+        unmaterializedCycleCount,
+      },
+      projects: cappedProjects,
+      includesPrivateProjects,
+      aiAllowed,
+      aiStopped,
+      aiBudgetSpent,
+      truncated: listTruncated || allFacts.length > PROJECT_RETAINER_ADVISOR_PROJECTS_MAX,
+    };
+  },
+});
+
 export const projectRetainerCommands = [projectRetainerUpdateConfig, projectRetainerRolloverCycle] as const;
-export const projectRetainerQueries = [projectRetainerStatus] as const;
+export const projectRetainerQueries = [projectRetainerStatus, projectRetainerAdvisorInputs] as const;

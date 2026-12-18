@@ -57,6 +57,7 @@ import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 import { ProjectPortfolioBriefDialog } from './project-portfolio-brief-dialog.tsx';
 import { ProjectCashGapBriefDialog } from './project-cash-gap-brief-dialog.tsx';
+import { ProjectRetainerAdvisorDialog } from './project-retainer-advisor-dialog.tsx';
 import { ProjectHrOkrBadge } from './project-hr-okr-field.tsx';
 
 export type PortfolioHealthFilter = 'all' | ProjectHealthStatus | 'unset';
@@ -319,11 +320,13 @@ export function ProjectPortfolioView({
   const t = useTranslations('projects');
   const tp = useTranslations('projects.portfolio');
   const tcg = useTranslations('projects.cashGap');
+  const tra = useTranslations('projects.retainerAdvisor');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [savingProjectId, setSavingProjectId] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
   const [cashGapOpen, setCashGapOpen] = useState(false);
+  const [retainerAdvisorOpen, setRetainerAdvisorOpen] = useState(false);
   const [summaryExpanded, setSummaryExpanded] = useState(initialSummaryExpanded);
 
   const updateProject = useMutation(orpc.projects.update.mutationOptions());
@@ -563,6 +566,19 @@ export function ProjectPortfolioView({
             >
               <ProjectIcon name="sparkles" />
               {tcg('triggerBtn')}
+            </Button>
+          )}
+          {hasManageableProjects && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:min-h-9"
+              onClick={() => setRetainerAdvisorOpen(true)}
+              data-testid="portfolio-retainer-advisor-vy-trigger"
+            >
+              <ProjectIcon name="sparkles" />
+              {tra('triggerBtn')}
             </Button>
           )}
           <Button
@@ -946,9 +962,83 @@ export function ProjectPortfolioView({
                                     <p className="text-xs text-muted-foreground">{budgetCell.secondary}</p>
                                   )}
                                 </div>
-                              ) : !project.canManage || !project.milestoneBillingSummary?.hasBillableMilestones ? (
+                              ) : !project.canManage ||
+                                (!project.milestoneBillingSummary?.hasBillableMilestones &&
+                                  !project.retainerSummary) ? (
                                 <span className="text-xs text-muted-foreground">-</span>
                               ) : null}
+                              {project.canManage && project.retainerSummary && (
+                                <div
+                                  className="flex flex-wrap items-center gap-1"
+                                  data-testid={`portfolio-retainer-row-${project.id}`}
+                                >
+                                  {project.retainerSummary.burnPct !== null ? (
+                                    <Badge
+                                      variant={
+                                        project.retainerSummary.burnStatus === 'over_100'
+                                          ? 'destructive'
+                                          : project.retainerSummary.burnStatus === 'warning_80'
+                                            ? 'warning'
+                                            : project.retainerSummary.burnStatus === 'healthy'
+                                              ? 'success'
+                                              : 'outline'
+                                      }
+                                      className="text-xs tabular-nums"
+                                      data-testid={`portfolio-retainer-burn-chip-${project.id}`}
+                                    >
+                                      {project.retainerSummary.burnStatus === 'over_100'
+                                        ? tra('rowChipBurnOver', {
+                                            pct:
+                                              locale === 'vi'
+                                                ? project.retainerSummary.burnPct.replace('.', ',')
+                                                : project.retainerSummary.burnPct,
+                                          })
+                                        : tra('rowChipBurnPct', {
+                                            pct:
+                                              locale === 'vi'
+                                                ? project.retainerSummary.burnPct.replace('.', ',')
+                                                : project.retainerSummary.burnPct,
+                                          })}
+                                    </Badge>
+                                  ) : (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-xs tabular-nums"
+                                      data-testid={`portfolio-retainer-burn-chip-${project.id}`}
+                                    >
+                                      {tra('rowChipNoCap', {
+                                        hours: formatDecimalHours(
+                                          project.retainerSummary.usedBillableHours,
+                                          locale,
+                                        ),
+                                      })}
+                                    </Badge>
+                                  )}
+                                  {project.retainerSummary.renewalStatus !== 'none' && (
+                                    <Badge
+                                      variant={
+                                        project.retainerSummary.renewalStatus === 'expired'
+                                          ? 'destructive'
+                                          : 'warning'
+                                      }
+                                      className="text-xs tabular-nums"
+                                      data-testid={`portfolio-retainer-renewal-chip-${project.id}`}
+                                    >
+                                      {project.retainerSummary.renewalStatus === 'expired'
+                                        ? tra('rowChipRenewalExpired')
+                                        : project.retainerSummary.daysUntilRenewal === 0
+                                          ? tra('rowChipRenewalToday')
+                                          : project.retainerSummary.renewalStatus === 'urgent_7'
+                                            ? tra('rowChipRenewalUrgent', {
+                                                days: String(project.retainerSummary.daysUntilRenewal ?? 0),
+                                              })
+                                            : tra('rowChipRenewalUpcoming', {
+                                                days: String(project.retainerSummary.daysUntilRenewal ?? 0),
+                                              })}
+                                    </Badge>
+                                  )}
+                                </div>
+                              )}
                               {project.canManage && project.milestoneBillingSummary?.hasBillableMilestones && (
                                 <div
                                   className="flex flex-wrap items-center gap-1"
@@ -1175,6 +1265,11 @@ export function ProjectPortfolioView({
         open={cashGapOpen}
         onOpenChange={setCashGapOpen}
         includeArchived={includeArchived}
+      />
+      <ProjectRetainerAdvisorDialog
+        slug={slug}
+        open={retainerAdvisorOpen}
+        onOpenChange={setRetainerAdvisorOpen}
       />
     </div>
   );

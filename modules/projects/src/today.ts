@@ -17,6 +17,10 @@ import {
   type ProjectHealthStatus,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
+  type ProjectRetainerBurnStatus,
+  type ProjectRetainerCadence,
+  type ProjectRetainerRenewalStatus,
+  type ProjectRetainerRolloverMode,
   type TodayItem,
   type TodayTitle,
 } from '@ludy/kernel-contract';
@@ -29,6 +33,7 @@ import {
 } from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { fetchHrOkrAlignment, hrModuleAvailable } from './okr-bridge.ts';
+import { loadActiveRetainerHealthBatch } from './retainer.ts';
 import { canManageProject } from './shared.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -38,9 +43,17 @@ const PROJECT_TODAY_ROW_LIMIT = 500;
 const PROJECT_TODAY_BUDGET_LIMIT = 200;
 const PROJECT_TODAY_OKR_LIMIT = 200;
 const PROJECT_TODAY_MILESTONE_BILLING_LIMIT = 500;
+const PROJECT_TODAY_RETAINER_LIMIT = 200;
 const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
+
+
+export interface ProjectTodayRetainerRow {
+  projectId: string;
+  burnStatus: ProjectRetainerBurnStatus;
+  renewalStatus: ProjectRetainerRenewalStatus;
+}
 
 export interface ProjectTodayMilestoneBillingRow {
   milestoneId: string;
@@ -147,6 +160,7 @@ export function projectsTodayItemsOf(
     budgetRows?: readonly ProjectTodayBudgetRow[] | undefined;
     okrSlipRows?: readonly ProjectTodayOkrSlipRow[] | undefined;
     milestoneBillingRows?: readonly ProjectTodayMilestoneBillingRow[] | undefined;
+    retainerRows?: readonly ProjectTodayRetainerRow[] | undefined;
   },
 ): TodayItem[] {
   const { userId, role, now } = options;
@@ -302,6 +316,78 @@ export function projectsTodayItemsOf(
 
   // Deterministic 0-LLM Company OKR slipping-project alerts for managers/project owners (Wave 27 Slice 3, #9638).
   // Carries objective UUID in id/href and numeric slipping count only (zero project or OKR text).
+
+  // Deterministic 0-LLM PII-free Retainer burn & renewal alerts for org managers only (owner/admin; Wave 29D Slice 3, #9793).
+  // Members and viewers receive zero retainer Today alerts. Emits numeric counts only (zero project/client free text).
+  if (role === 'owner' || role === 'admin') {
+    let retainerCapOverCount = 0;
+    let retainerCapWarningCount = 0;
+    let retainerRenewalDueCount = 0;
+
+    for (const r of options.retainerRows ?? []) {
+      if (r.burnStatus === 'over_100') {
+        retainerCapOverCount++;
+      } else if (r.burnStatus === 'warning_80') {
+        retainerCapWarningCount++;
+      }
+      if (r.renewalStatus === 'expired' || r.renewalStatus === 'urgent_7' || r.renewalStatus === 'upcoming_30') {
+        retainerRenewalDueCount++;
+      }
+    }
+
+    if (retainerCapOverCount > 0) {
+      prioritized.push({
+        priority: 0,
+        sortMs: -70,
+        dedupeKey: `retainer_cap_over`,
+        taskId: '',
+        projectId: '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: `retainer-cap-over`,
+          title: { key: 'projects.retainerHoursCapOver', params: { count: retainerCapOverCount } },
+          severity: 'block',
+          href: '/projects?tab=projects',
+        },
+      });
+    } else if (retainerCapWarningCount > 0) {
+      prioritized.push({
+        priority: 1,
+        sortMs: -69,
+        dedupeKey: `retainer_cap_warn`,
+        taskId: '',
+        projectId: '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: `retainer-cap-warn`,
+          title: { key: 'projects.retainerHoursCapWarning', params: { count: retainerCapWarningCount } },
+          severity: 'warn',
+          href: '/projects?tab=projects',
+        },
+      });
+    }
+
+    if (retainerRenewalDueCount > 0) {
+      prioritized.push({
+        priority: 0,
+        sortMs: -71,
+        dedupeKey: `retainer_renewal_due`,
+        taskId: '',
+        projectId: '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: `retainer-renewal-due`,
+          title: { key: 'projects.retainerRenewalDue', params: { count: retainerRenewalDueCount } },
+          severity: 'block',
+          href: '/projects?tab=projects',
+        },
+      });
+    }
+  }
+
   const slippingProjectsByOkr = new Map<string, Set<string>>();
   for (const okrRow of options.okrSlipRows ?? []) {
     if (!canManageProject(role, userId, okrRow.ownerUserId)) continue;
@@ -694,7 +780,7 @@ export const projectsToday = defineQuery({
         : sql<boolean>`p.owner_user_id = ${userId}`;
     const acceptedStaleCutoff = new Date(now.getTime() - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS);
 
-    const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes] = await Promise.all([
+    const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes, retainerRows] = await Promise.all([
       base
         .select([
           't.id as taskId',
@@ -984,6 +1070,55 @@ export const projectsToday = defineQuery({
           )
         ORDER BY pm.billing_due_on ASC NULLS LAST, pm.id ASC
         LIMIT ${PROJECT_TODAY_MILESTONE_BILLING_LIMIT}`.execute(ctx.trx),
+
+      // Strictly org-manager-only (owner/admin) & caller RLS retainer aggregate (Wave 29D Slice 3, #9793).
+      // Private projects invisible to the caller never enter this read; members and viewers receive [].
+      (async (): Promise<ProjectTodayRetainerRow[]> => {
+        if (ctx.role !== 'owner' && ctx.role !== 'admin') return [];
+        const activeRetainers = await ctx.trx
+          .selectFrom('ludy_projects.project as p')
+          .select([
+            'p.id',
+            'p.retainer_cadence',
+            'p.retainer_hours_cap',
+            'p.retainer_rollover_mode',
+            'p.retainer_rollover_cap_hours',
+            'p.retainer_renewal_on',
+          ])
+          .where('p.org_id', '=', ctx.orgId)
+          .where('p.is_template', '=', false)
+          .where('p.status', '=', 'active')
+          .where('p.billing_mode', '=', 'retainer')
+          .orderBy('p.updated_at', 'desc')
+          .orderBy('p.id', 'asc')
+          .limit(PROJECT_TODAY_RETAINER_LIMIT)
+          .execute();
+        if (activeRetainers.length === 0) return [];
+        const healthMap = await loadActiveRetainerHealthBatch(
+          ctx.trx,
+          ctx.orgId,
+          activeRetainers.map((r) => ({
+            id: r.id,
+            retainer_cadence: r.retainer_cadence as ProjectRetainerCadence | null,
+            retainer_hours_cap: r.retainer_hours_cap,
+            retainer_rollover_mode: r.retainer_rollover_mode as ProjectRetainerRolloverMode,
+            retainer_rollover_cap_hours: r.retainer_rollover_cap_hours,
+            retainer_renewal_on: r.retainer_renewal_on,
+          })),
+          todayVn,
+        );
+        const out: ProjectTodayRetainerRow[] = [];
+        for (const r of activeRetainers) {
+          const entry = healthMap.get(r.id);
+          if (!entry) continue;
+          out.push({
+            projectId: r.id,
+            burnStatus: entry.burn.burnStatus,
+            renewalStatus: entry.burn.renewalStatus,
+          });
+        }
+        return out;
+      })(),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -1065,6 +1200,7 @@ export const projectsToday = defineQuery({
       budgetRows,
       okrSlipRows,
       milestoneBillingRows,
+      retainerRows,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },
