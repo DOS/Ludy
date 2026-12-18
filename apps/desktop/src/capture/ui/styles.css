@@ -976,6 +976,60 @@ input[type='text'].pill-note-input {
   font-weight: 500;
 }
 
+.window-title-fill-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  min-width: 0;
+}
+
+.window-title-fill-btn {
+  flex-shrink: 0;
+  min-height: 30px;
+  padding: 0 10px;
+  border-color: var(--focus-ring);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.window-title-fill-btn:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.window-title-preview {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.start-readiness-hint {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--muted-fg);
+  font-size: 12px;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+.start-readiness-hint:empty {
+  display: none;
+}
+
+#copy-status.is-error {
+  color: var(--danger);
+  font-weight: 500;
+}
+
 .success-box {
   padding: 10px 12px;
   border-radius: var(--radius-control);
@@ -1426,6 +1480,22 @@ input[type='text'].pill-note-input {
   min-width: 0;
 }
 
+.home-prep-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.home-prep-counts {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .home-prep-body {
   interpolate-size: allow-keywords;
   overflow: clip;
@@ -1488,11 +1558,29 @@ input[type='text'].pill-note-input {
   word-break: break-word;
 }
 
+.home-prep-due-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.home-prep-overdue-badge {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
 .home-prep-due {
   flex-shrink: 0;
   font-size: 11px;
   color: var(--subtle-fg);
   font-variant-numeric: tabular-nums;
+}
+
+.home-prep-row[data-overdue='true'] .home-prep-due {
+  color: var(--danger);
+  font-weight: 500;
 }
 
 .home-prep-open {

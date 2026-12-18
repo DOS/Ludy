@@ -20,6 +20,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export interface HomeAgendaPrepActionItem {
   title: string;
   dueDate: string | null;
+  overdue?: boolean | undefined;
 }
 
 export interface HomeAgendaPrep {
@@ -173,6 +174,59 @@ const PRIMARY_ORDER: readonly TrayItemId[] = [
 ];
 
 const MINUTE_MS = 60_000;
+const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Returns the YYYY-MM-DD calendar date in Vietnam time (UTC+7, no DST) for a UTC timestamp (#9717). */
+export function vietnamDateKey(nowMs: number): string | null {
+  if (!Number.isFinite(nowMs)) return null;
+  const vn = new Date(nowMs + VIETNAM_UTC_OFFSET_MS);
+  if (Number.isNaN(vn.getTime())) return null;
+  const y = vn.getUTCFullYear();
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vn.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Reports whether a prep action due date is strictly before today's date in Vietnam time (UTC+7, #9717). */
+export function isPrepActionOverdue(dueDate: string | null | undefined, nowMs: number | undefined): boolean {
+  if (!dueDate || nowMs === undefined || !Number.isFinite(nowMs)) return false;
+  const todayKey = vietnamDateKey(nowMs);
+  if (!todayKey) return false;
+  const trimmed = dueDate.trim();
+  if (!trimmed) return false;
+
+  const ymd = ISO_DATE_ONLY_RE.exec(trimmed);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    const probe = new Date(Date.UTC(year, month - 1, day));
+    if (
+      probe.getUTCFullYear() !== year ||
+      probe.getUTCMonth() !== month - 1 ||
+      probe.getUTCDate() !== day
+    ) {
+      return false;
+    }
+    return trimmed < todayKey;
+  }
+
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return false;
+  const dueKey = vietnamDateKey(parsedMs);
+  return dueKey !== null && dueKey < todayKey;
+}
+
+/** Formats compact Vietnamese summary counts (e.g. "2 việc · 1 quyết định") for a collapsed prep card header (#9717). */
+export function formatPrepSummaryCounts(prep: Pick<HomeAgendaPrep, 'openActions' | 'decisions'>): string {
+  const actionCount = Math.min(prep.openActions.length, MAX_PREP_ACTIONS);
+  const decisionCount = Math.min(prep.decisions.length, MAX_PREP_DECISIONS);
+  const parts: string[] = [];
+  if (actionCount > 0) parts.push(`${actionCount} việc`);
+  if (decisionCount > 0) parts.push(`${decisionCount} quyết định`);
+  return parts.join(' · ');
+}
 
 function isImminent(startsAt: string, nowMs: number | undefined): boolean {
   if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return false;
@@ -266,7 +320,10 @@ export function filterHomeRecentMeetings<T extends Pick<HomeRecentMeeting, 'stat
   return meetings.filter((item) => categorizeHomeRecentStatus(item.status) === filter);
 }
 
-function sanitizeAgendaPrep(items: readonly HomeAgendaPrep[] | undefined): Map<string, HomeAgendaPrep> {
+function sanitizeAgendaPrep(
+  items: readonly HomeAgendaPrep[] | undefined,
+  nowMs: number | undefined,
+): Map<string, HomeAgendaPrep> {
   const out = new Map<string, HomeAgendaPrep>();
   if (!items || items.length === 0) return out;
   for (const item of items) {
@@ -295,7 +352,8 @@ function sanitizeAgendaPrep(items: readonly HomeAgendaPrep[] | undefined): Map<s
         const title = [...a.title.trim()].slice(0, MAX_PREP_TEXT_CHARS).join('').trim();
         if (title === '') return [];
         const dueDate = typeof a.dueDate === 'string' && a.dueDate.trim() !== '' ? a.dueDate.trim().slice(0, 32) : null;
-        return [{ title, dueDate }];
+        const overdue = nowMs !== undefined ? isPrepActionOverdue(dueDate, nowMs) : a.overdue === true;
+        return [{ title, dueDate, ...(overdue ? { overdue: true } : {}) }];
       })
       .slice(0, MAX_PREP_ACTIONS);
     if (decisions.length === 0 && openActions.length === 0) continue;
@@ -401,7 +459,9 @@ export function buildHomeViewState(spec: TraySpec, context: HomeViewContext = {}
   }
 
   const agendaEnabled = Boolean(context.agendaEnabled);
-  const prepByAgendaId = agendaEnabled ? sanitizeAgendaPrep(context.agendaPrep) : new Map<string, HomeAgendaPrep>();
+  const prepByAgendaId = agendaEnabled
+    ? sanitizeAgendaPrep(context.agendaPrep, context.nowMs)
+    : new Map<string, HomeAgendaPrep>();
   const upcomingEvents = agendaEnabled ? sanitizeUpcomingEvents(context.upcomingEvents, context.nowMs, prepByAgendaId) : [];
   const recentMeetings = spec.icon === 'signed-out' ? [] : sanitizeRecentMeetings(context.recentMeetings);
   const recentRefreshing = spec.icon === 'signed-out' ? false : Boolean(context.recentRefreshing);

@@ -19,9 +19,12 @@ import {
   categorizeHomeRecentStatus,
   countHomeRecentMeetings,
   filterHomeRecentMeetings,
+  formatPrepSummaryCounts,
   formatUpcomingCountdown,
+  isPrepActionOverdue,
+  vietnamDateKey,
 } from '../src/capture/ui/home-model.ts';
-import { createHomeApplier, visibleHomeStatusLines } from '../src/capture/ui/home-ui.ts';
+import { buildPrepCard, createHomeApplier, visibleHomeStatusLines } from '../src/capture/ui/home-ui.ts';
 import { CAPTURE_UI_SPECS } from '../src/capture/desktop-capture.ts';
 import { resolveUiBundleFile } from '../src/capture/ui-bundle.ts';
 import { describeTray, type ShellModel } from '../src/tray-model.ts';
@@ -1203,5 +1206,273 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(homeHtml).not.toContain('\u2014');
     expect(homeUiSrc).not.toContain('\u2014');
     expect(homeModelSrc).not.toContain('\u2014');
+  });
+
+  it('evaluates Vietnam UTC+7 prep overdue boundaries and compact prep summary counts deterministically (#9717)', () => {
+    // 2026-12-17T16:59:59Z === 2026-12-17 23:59:59 ICT (UTC+7): Dec 17 is due today, Dec 16 is overdue.
+    const beforeVnMidnight = Date.parse('2026-12-17T16:59:59.000Z');
+    expect(vietnamDateKey(beforeVnMidnight)).toBe('2026-12-17');
+    expect(isPrepActionOverdue('2026-12-16', beforeVnMidnight)).toBe(true);
+    expect(isPrepActionOverdue('2026-12-17', beforeVnMidnight)).toBe(false);
+    expect(isPrepActionOverdue('2026-12-18', beforeVnMidnight)).toBe(false);
+
+    // 1 second later: 2026-12-17T17:00:00Z === 2026-12-18 00:00:00 ICT (UTC+7): Dec 17 becomes overdue!
+    const atVnMidnight = Date.parse('2026-12-17T17:00:00.000Z');
+    expect(vietnamDateKey(atVnMidnight)).toBe('2026-12-18');
+    expect(isPrepActionOverdue('2026-12-17', atVnMidnight)).toBe(true);
+    expect(isPrepActionOverdue('2026-12-17T02:00:00.000Z', atVnMidnight)).toBe(true);
+    expect(isPrepActionOverdue('2026-12-18', atVnMidnight)).toBe(false);
+
+    // Invalid / missing dates or clocks never falsely flag overdue.
+    expect(vietnamDateKey(Number.NaN)).toBeNull();
+    expect(isPrepActionOverdue(null, atVnMidnight)).toBe(false);
+    expect(isPrepActionOverdue('', atVnMidnight)).toBe(false);
+    expect(isPrepActionOverdue('2026-02-31', atVnMidnight)).toBe(false);
+    expect(isPrepActionOverdue('not-a-date', atVnMidnight)).toBe(false);
+    expect(isPrepActionOverdue('2026-12-16', undefined)).toBe(false);
+
+    // Compact Vietnamese collapsed summary counts.
+    expect(
+      formatPrepSummaryCounts({
+        openActions: [
+          { title: 'A', dueDate: '2026-12-16' },
+          { title: 'B', dueDate: null },
+        ],
+        decisions: ['D1'],
+      }),
+    ).toBe('2 việc · 1 quyết định');
+    expect(formatPrepSummaryCounts({ openActions: [{ title: 'A', dueDate: null }], decisions: [] })).toBe('1 việc');
+    expect(formatPrepSummaryCounts({ openActions: [], decisions: ['D1', 'D2'] })).toBe('2 quyết định');
+    expect(formatPrepSummaryCounts({ openActions: [], decisions: [] })).toBe('');
+
+    // buildHomeViewState annotates overdue: true when nowMs is provided.
+    const agendaId = '11111111-1111-4111-8111-111111111111';
+    const prevMeetingId = '22222222-2222-4222-8222-222222222222';
+    const signedInSpec = describeTray(
+      baseModel({
+        auth: { kind: 'signed-in', orgSlug: 'dos', online: true, persisted: true },
+        capture: {
+          enabled: true,
+          reconnectNeeded: false,
+          agendaEnabled: true,
+          phase: 'idle',
+          meetingTitle: null,
+          elapsedMs: 0,
+          detectedApp: null,
+          warning: null,
+        },
+      }),
+    );
+    const view = buildHomeViewState(signedInSpec, {
+      agendaEnabled: true,
+      nowMs: atVnMidnight,
+      upcomingEvents: [
+        {
+          id: agendaId,
+          title: 'Họp giao ban',
+          startsAt: '2026-12-18T02:00:00.000Z',
+          endsAt: '2026-12-18T02:30:00.000Z',
+          joinHost: 'meet.google.com',
+        },
+      ],
+      agendaPrep: [
+        {
+          agendaId,
+          previousMeetingId: prevMeetingId,
+          previousMeetingTitle: 'Họp tuần trước',
+          previousMeetingDate: '2026-12-11T02:00:00.000Z',
+          decisions: ['Chốt giá quý 1'],
+          openActions: [
+            { title: 'Gửi hợp đồng', dueDate: '2026-12-17' },
+            { title: 'Chuẩn bị slide', dueDate: '2026-12-18' },
+          ],
+        },
+      ],
+    });
+    expect(view.upcomingEvents[0]?.prep?.openActions[0]?.overdue).toBe(true);
+    expect(view.upcomingEvents[0]?.prep?.openActions[1]?.overdue).toBeUndefined();
+  });
+
+  it('renders Quá hạn overdue badges and collapsed item/decision counts in buildPrepCard and updates across Vietnam midnight (#9717)', () => {
+    interface FakeEl {
+      tagName: string;
+      type: string;
+      disabled: boolean;
+      className: string;
+      dataset: Record<string, string | undefined>;
+      attrs: Record<string, string>;
+      children: FakeEl[];
+      listeners: Record<string, Array<() => void>>;
+      hidden: boolean;
+      textContent: string;
+      setAttribute(name: string, value: string): void;
+      classList: { toggle(name: string, force?: boolean): void };
+      appendChild(child: FakeEl): FakeEl;
+      contains(node: unknown): boolean;
+      addEventListener(event: string, fn: () => void): void;
+      focus(): void;
+    }
+
+    const fakeDoc: { activeElement: FakeEl | null; createElement(tag: string): FakeEl } = {
+      activeElement: null,
+      createElement(tag: string): FakeEl {
+        let text = '';
+        const el: FakeEl = {
+          tagName: tag.toUpperCase(),
+          type: '',
+          disabled: false,
+          className: '',
+          dataset: {},
+          attrs: {},
+          children: [],
+          listeners: {},
+          hidden: false,
+          get textContent(): string {
+            return text;
+          },
+          set textContent(v: string) {
+            text = v;
+            if (v === '') el.children = [];
+          },
+          setAttribute(name: string, value: string) {
+            el.attrs[name] = value;
+          },
+          classList: {
+            toggle(name: string, force?: boolean) {
+              if (name === 'hidden') el.hidden = Boolean(force);
+            },
+          },
+          appendChild(child: FakeEl) {
+            el.children.push(child);
+            return child;
+          },
+          contains(node: unknown) {
+            return el === node || el.children.some((c) => c.contains(node));
+          },
+          addEventListener(event: string, fn: () => void) {
+            (el.listeners[event] ??= []).push(fn);
+          },
+          focus() {
+            fakeDoc.activeElement = el;
+          },
+        };
+        return el;
+      },
+    };
+
+    const walk = (node: FakeEl): FakeEl[] => [node, ...node.children.flatMap(walk)];
+    const agendaId = '11111111-1111-4111-8111-111111111111';
+    const prevMeetingId = '22222222-2222-4222-8222-222222222222';
+    const prep = {
+      agendaId,
+      previousMeetingId: prevMeetingId,
+      previousMeetingTitle: 'Họp tuần trước',
+      previousMeetingDate: '2026-12-11T02:00:00.000Z',
+      decisions: ['Chốt giá quý 1'],
+      openActions: [
+        { title: 'Gửi hợp đồng', dueDate: '2026-12-17' },
+        { title: 'Chuẩn bị slide', dueDate: '2026-12-18' },
+      ],
+    };
+
+    // Direct buildPrepCard test at VN 2026-12-18 00:00:00 (2026-12-17T17:00:00Z).
+    const collapsed = new Set<string>();
+    const card = buildPrepCard(
+      prep,
+      collapsed,
+      undefined,
+      fakeDoc as unknown as Pick<Document, 'createElement' | 'activeElement'>,
+      Date.parse('2026-12-17T17:00:00.000Z'),
+    ) as unknown as FakeEl;
+
+    const nodes = walk(card);
+    const actionRows = nodes.filter((n) => n.className === 'home-prep-row');
+    expect(actionRows[0]?.dataset.overdue).toBe('true');
+    expect(actionRows[1]?.dataset.overdue).toBeUndefined();
+    const row0Texts = walk(actionRows[0]!).map((n) => n.textContent).filter(Boolean);
+    expect(row0Texts).toContain('Quá hạn');
+    expect(row0Texts).toContain('Hạn 17/12');
+    const row1Texts = walk(actionRows[1]!).map((n) => n.textContent).filter(Boolean);
+    expect(row1Texts).not.toContain('Quá hạn');
+    expect(row1Texts).toContain('Hạn 18/12');
+
+    // Expanded initially: prevMeta visible, collapsed summary hidden.
+    const toggleBtn = nodes.find((n) => n.className === 'home-prep-toggle')!;
+    const prevMeta = nodes.find((n) => n.className === 'home-prep-meta')!;
+    const summaryWrap = nodes.find((n) => n.className === 'home-prep-summary')!;
+    const countsSpan = nodes.find((n) => n.className === 'home-prep-counts')!;
+    const collapsedOverdue = nodes.find((n) => n.className.includes('home-prep-collapsed-overdue'))!;
+    expect(prevMeta.hidden).toBe(false);
+    expect(summaryWrap.hidden).toBe(true);
+    expect(countsSpan.textContent).toBe('2 việc · 1 quyết định');
+    expect(collapsedOverdue.textContent).toBe('1 quá hạn');
+
+    // Collapsing swaps disclosure header to compact counts + overdue badge; re-expanding restores prevMeta.
+    toggleBtn.listeners.click?.[0]?.();
+    expect(toggleBtn.attrs['aria-expanded']).toBe('false');
+    expect(prevMeta.hidden).toBe(true);
+    expect(summaryWrap.hidden).toBe(false);
+    toggleBtn.listeners.click?.[0]?.();
+    expect(toggleBtn.attrs['aria-expanded']).toBe('true');
+    expect(prevMeta.hidden).toBe(false);
+    expect(summaryWrap.hidden).toBe(true);
+
+    // createHomeApplier with injectable clock re-renders prep overdue cleanly when crossing Vietnam UTC+7 midnight.
+    let currentNowMs = Date.parse('2026-12-17T16:59:59.000Z');
+    const upcomingSection = fakeDoc.createElement('section');
+    const upcomingList = fakeDoc.createElement('ul');
+    const upcomingEmpty = fakeDoc.createElement('p');
+    const apply = createHomeApplier(
+      {
+        dot: null,
+        statusSection: null,
+        statusList: fakeDoc.createElement('ul') as unknown as HTMLElement,
+        primaryBox: fakeDoc.createElement('section') as unknown as HTMLElement,
+        secondaryBox: fakeDoc.createElement('section') as unknown as HTMLElement,
+        upcomingSection: upcomingSection as unknown as HTMLElement,
+        upcomingList: upcomingList as unknown as HTMLElement,
+        upcomingEmpty: upcomingEmpty as unknown as HTMLElement,
+      },
+      { onAction: () => undefined },
+      fakeDoc as unknown as Pick<Document, 'createElement' | 'activeElement'>,
+      () => currentNowMs,
+    );
+
+    const idleSpec = describeTray(
+      baseModel({
+        auth: { kind: 'signed-in', orgSlug: 'dos', online: true, persisted: true },
+        capture: {
+          enabled: true,
+          reconnectNeeded: false,
+          agendaEnabled: true,
+          phase: 'idle',
+          meetingTitle: null,
+          elapsedMs: 0,
+          detectedApp: null,
+          warning: null,
+        },
+      }),
+    );
+    const state = buildHomeViewState(idleSpec, {
+      agendaEnabled: true,
+      upcomingEvents: [
+        {
+          id: agendaId,
+          title: 'Họp giao ban',
+          startsAt: '2026-12-18T02:00:00.000Z',
+          endsAt: '2026-12-18T02:30:00.000Z',
+          joinHost: 'meet.google.com',
+        },
+      ],
+      agendaPrep: [prep],
+    });
+
+    apply(state);
+    expect(walk(upcomingList).some((n) => n.textContent === 'Quá hạn')).toBe(false);
+
+    // Cross Vietnam UTC+7 midnight -> Dec 17 due item becomes Quá hạn.
+    currentNowMs = Date.parse('2026-12-17T17:00:00.000Z');
+    apply(state);
+    expect(walk(upcomingList).some((n) => n.textContent === 'Quá hạn')).toBe(true);
   });
 });
