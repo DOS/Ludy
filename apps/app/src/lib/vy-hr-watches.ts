@@ -54,10 +54,19 @@ export interface HrWatchLabels {
   openStep: string;
 }
 
+export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): string | null {
+  const base = safeHrHref(item.href);
+  if (base === null) return null;
+  if (base === '/hr/attendance' && item.tabHint === 'shifts') {
+    return safeHrHref('/hr/attendance?tab=shifts');
+  }
+  return base;
+}
+
 export function hrWatchesToTasks(items: readonly HrActionFeedItem[], labels: HrWatchLabels): TaskItem[] {
   const tasks: TaskItem[] = [];
   for (const item of items) {
-    const href = safeHrHref(item.href);
+    const href = hrWatchHref(item);
     if (href === null) continue;
     tasks.push({
       id: `${HR_WATCH_ID_PREFIX}${item.id}`,
