@@ -87,7 +87,16 @@ interface PendingNoIdempotency {
   expires: string;
 }
 // #9409 (Wave 23 Slice 2): projects.calendar_feed.rotate and projects.calendar_feed.upsert graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'finance.balance_confirmation.create': {
+    reason: 'returns one-time plaintext public balance confirmation token (#9888)',
+    expires: '2027-01-31',
+  },
+  'finance.balance_confirmation.link_rotate': {
+    reason: 'returns one-time plaintext rotated public balance confirmation token (#9888)',
+    expires: '2027-01-31',
+  },
+};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
