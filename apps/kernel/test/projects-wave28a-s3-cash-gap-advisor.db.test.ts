@@ -238,7 +238,6 @@ suite('Projects Wave 28A Slice 3: Cash-Gap Today Alerts, Portfolio Cash-Loop & @
       projectId: secretProjId,
       milestoneId: msD.milestone.id,
       billingStatus: 'accepted',
-      acceptanceCertificateCode: 'NT-2026-01',
     });
     // Backdate accepted_at > 7 days in the past relative to DB clock so the 7-day stale unbilled rule triggers on any date.
     await adminPool.query(
