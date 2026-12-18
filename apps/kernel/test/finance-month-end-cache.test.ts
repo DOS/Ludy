@@ -102,27 +102,31 @@ describe('MonthEndReportCache', () => {
     expect(denyAccess).toHaveBeenCalledTimes(1);
   });
 
-  it('caches tax_calendar_hub entries by scope and invalidates them on org month invalidation (#9985)', async () => {
+  it('caches tax_calendar_hub entries by scope and invalidates them scoped by org and legalEntityId (#9985)', async () => {
     const cache = new MonthEndReportCache({ ttlMs: 15_000 });
     const computeOrg1 = vi.fn(async (tag: string) => ({ tag }));
     const computeOrg2 = vi.fn(async () => ({ tag: 'org-2' }));
 
-    const org1Hub90d = { kind: 'tax_calendar_hub' as const, orgId: 'org-1', userId: 'u-1', legalEntityId: 'e-1', month: '90d::per_occurrence' };
-    const org1HubYear = { kind: 'tax_calendar_hub' as const, orgId: 'org-1', userId: 'u-1', legalEntityId: 'e-1', month: 'year:2026:monthly' };
-    const org2Hub90d = { kind: 'tax_calendar_hub' as const, orgId: 'org-2', userId: 'u-2', legalEntityId: 'e-2', month: '90d::per_occurrence' };
+    const org1E1Hub90d = { kind: 'tax_calendar_hub' as const, orgId: 'org-1', userId: 'u-1', legalEntityId: 'e-1', month: '90d::per_occurrence' };
+    const org1E2Hub90d = { kind: 'tax_calendar_hub' as const, orgId: 'org-1', userId: 'u-1', legalEntityId: 'e-2', month: '90d::per_occurrence' };
+    const org1DefaultHub = { kind: 'tax_calendar_hub' as const, orgId: 'org-1', userId: 'u-1', legalEntityId: undefined, month: 'year:2026:monthly' };
+    const org2Hub90d = { kind: 'tax_calendar_hub' as const, orgId: 'org-2', userId: 'u-2', legalEntityId: 'e-1', month: '90d::per_occurrence' };
 
-    expect(await cache.getOrCompute(org1Hub90d, () => computeOrg1('90d'))).toEqual({ tag: '90d' });
-    expect(await cache.getOrCompute(org1Hub90d, () => computeOrg1('90d-again'))).toEqual({ tag: '90d' });
-    expect(await cache.getOrCompute(org1HubYear, () => computeOrg1('year'))).toEqual({ tag: 'year' });
-    expect(await cache.getOrCompute(org2Hub90d, computeOrg2)).toEqual({ tag: 'org-2' });
-    expect(computeOrg1).toHaveBeenCalledTimes(2);
-    expect(computeOrg2).toHaveBeenCalledTimes(1);
-
-    // Invalidating a specific month for org-1 also invalidates org-1's tax_calendar_hub entries without touching org-2.
-    cache.invalidate('org-1', '2026-10');
-    expect(await cache.getOrCompute(org1Hub90d, () => computeOrg1('90d-refreshed'))).toEqual({ tag: '90d-refreshed' });
+    expect(await cache.getOrCompute(org1E1Hub90d, () => computeOrg1('e1'))).toEqual({ tag: 'e1' });
+    expect(await cache.getOrCompute(org1E1Hub90d, () => computeOrg1('e1-again'))).toEqual({ tag: 'e1' });
+    expect(await cache.getOrCompute(org1E2Hub90d, () => computeOrg1('e2'))).toEqual({ tag: 'e2' });
+    expect(await cache.getOrCompute(org1DefaultHub, () => computeOrg1('default'))).toEqual({ tag: 'default' });
     expect(await cache.getOrCompute(org2Hub90d, computeOrg2)).toEqual({ tag: 'org-2' });
     expect(computeOrg1).toHaveBeenCalledTimes(3);
+    expect(computeOrg2).toHaveBeenCalledTimes(1);
+
+    // Entity-scoped invalidation for (org-1, 2026-10, e-1) evicts e-1 and default ('') entries, while preserving e-2 and org-2.
+    cache.invalidate('org-1', '2026-10', 'e-1');
+    expect(await cache.getOrCompute(org1E1Hub90d, () => computeOrg1('e1-refreshed'))).toEqual({ tag: 'e1-refreshed' });
+    expect(await cache.getOrCompute(org1DefaultHub, () => computeOrg1('default-refreshed'))).toEqual({ tag: 'default-refreshed' });
+    expect(await cache.getOrCompute(org1E2Hub90d, () => computeOrg1('e2-should-not-run'))).toEqual({ tag: 'e2' });
+    expect(await cache.getOrCompute(org2Hub90d, computeOrg2)).toEqual({ tag: 'org-2' });
+    expect(computeOrg1).toHaveBeenCalledTimes(5);
     expect(computeOrg2).toHaveBeenCalledTimes(1);
   });
 });

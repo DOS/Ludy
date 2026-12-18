@@ -500,7 +500,7 @@ import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -2870,7 +2870,7 @@ export function createRpcHandler(
       taxProfile: os.org.taxProfile.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.tax_profile.get', {}, { actor, orgId }))),
       setTaxProfile: os.org.setTaxProfile.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
-          const result = await runtime.execute('kernel.tax_profile.save', input, { actor, orgId });
+          const result = await runtime.execute<TaxProfile & { since: string | null }>('kernel.tax_profile.save', input, { actor, orgId });
           monthEndReportCache.invalidate(orgId);
           return result;
         }),
@@ -2889,12 +2889,12 @@ export function createRpcHandler(
               { period: mark.period, done, ...(mark.legalEntityId !== undefined ? { legalEntityId: mark.legalEntityId } : {}) },
               { actor, orgId },
             );
-            monthEndReportCache.invalidate(orgId);
+            monthEndReportCache.invalidate(orgId, undefined, mark.legalEntityId);
             return { ...mark, done };
           }
-          const result = await runtime.execute(done ? 'kernel.tax_obligation.done' : 'kernel.tax_obligation.undo', mark, { actor, orgId });
-          monthEndReportCache.invalidate(orgId);
-          return result;
+          await runtime.execute(done ? 'kernel.tax_obligation.done' : 'kernel.tax_obligation.undo', mark, { actor, orgId });
+          monthEndReportCache.invalidate(orgId, undefined, mark.legalEntityId);
+          return { ...mark, done };
         }),
       ),
       audit: os.org.audit.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.audit.list', input, { actor, orgId }))),
@@ -8126,7 +8126,7 @@ export function createRpcHandler(
         record: os.financeMonthEnd.taxFilingReceipts.record.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const result = await runtime.execute<TaxFilingReceiptRecordResult>('finance.tax_filing_receipt.record', input, { actor, orgId });
-            monthEndReportCache.invalidate(orgId, input.period);
+            monthEndReportCache.invalidate(orgId, input.period, input.legalEntityId);
             return result;
           }),
         ),
@@ -8541,7 +8541,7 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           const result = await runtime.execute<FctAssessmentViewContract>('finance.fct.upsert', rest, { actor, orgId, idempotencyKey });
-          monthEndReportCache.invalidate(orgId);
+          monthEndReportCache.invalidate(orgId, undefined, result.legalEntityId);
           return result;
         }),
       ),
@@ -8549,7 +8549,7 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           const result = await runtime.execute<FctVoidResultContract>('finance.fct.void', rest, { actor, orgId, idempotencyKey });
-          monthEndReportCache.invalidate(orgId);
+          monthEndReportCache.invalidate(orgId, undefined, input.legalEntityId);
           return result;
         }),
       ),
