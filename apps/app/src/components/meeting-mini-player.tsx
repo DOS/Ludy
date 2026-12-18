@@ -536,6 +536,10 @@ export interface MeetingMiniPlayerProps {
   onRateChange: (rate: PlaybackRate) => void;
 }
 
+function isActivelyPlaying(el: HTMLMediaElement): boolean {
+  return el.paused === false && el.ended !== true;
+}
+
 export function MeetingMiniPlayer({
   audioRef,
   videoRef,
@@ -563,6 +567,7 @@ export function MeetingMiniPlayer({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const sectionRef = useRef<HTMLElement | null>(null);
   const activeElementRef = useRef<HTMLMediaElement | null>(null);
+  const throttlerRef = useRef<TimeUpdateThrottler | null>(null);
   const onTimeChangeRef = useRef(onTimeChange);
   onTimeChangeRef.current = onTimeChange;
   const onPlayingChangeRef = useRef(onPlayingChange);
@@ -603,11 +608,23 @@ export function MeetingMiniPlayer({
     [playableChapters, displayCurrent],
   );
 
+  const getLiveDriver = (): HTMLMediaElement | null => {
+    const elements = [audioRef.current, videoRef.current].filter((el): el is HTMLMediaElement => el !== null);
+    const playing = elements.find(isActivelyPlaying);
+    if (playing) return playing;
+    if (activeElementRef.current && elements.includes(activeElementRef.current)) {
+      return activeElementRef.current;
+    }
+    return audioRef.current ?? videoRef.current ?? null;
+  };
+
   const togglePlayback = () => {
     const elements = [audioRef.current, videoRef.current].filter((el): el is HTMLMediaElement => el !== null);
-    const playing = elements.find((el) => el.paused === false);
-    if (playing) {
-      playing.pause();
+    const playing = elements.filter(isActivelyPlaying);
+    if (playing.length > 0) {
+      for (const el of playing) {
+        el.pause();
+      }
       return;
     }
     const preferred =
@@ -620,22 +637,39 @@ export function MeetingMiniPlayer({
   };
 
   const getBaseSeconds = () => {
-    const active = activeElementRef.current ?? audioRef.current ?? videoRef.current;
-    if (currentTimeSeconds !== null) return currentTimeSeconds;
-    if (active && Number.isFinite(active.currentTime)) return active.currentTime;
+    const active = getLiveDriver();
+    if (
+      active &&
+      Number.isFinite(active.currentTime) &&
+      active.currentTime >= 0 &&
+      (active.readyState > 0 || active.currentTime > 0)
+    ) {
+      return active.currentTime;
+    }
+    if (currentTimeSeconds !== null && Number.isFinite(currentTimeSeconds) && currentTimeSeconds >= 0) {
+      return currentTimeSeconds;
+    }
+    if (active && Number.isFinite(active.currentTime) && active.currentTime >= 0) {
+      return active.currentTime;
+    }
     return 0;
   };
 
+  const applySeek = (targetSeconds: number) => {
+    const clamped = clampSeekSeconds(targetSeconds, hasDuration ? durationSeconds : undefined);
+    onSeekSeconds(clamped);
+    throttlerRef.current?.flush(clamped);
+    return clamped;
+  };
+
   const stepBy = (delta: number) => {
-    const next = clampSeekSeconds(getBaseSeconds() + delta, hasDuration ? durationSeconds : undefined);
-    onSeekSeconds(next);
+    applySeek(getBaseSeconds() + delta);
   };
 
   const stepChapter = (direction: 'prev' | 'next', retainFocusAtBoundary = false) => {
     const target = resolveChapterStepTarget(playableChapters, getBaseSeconds(), direction);
     if (!target) return;
-    const clampedTarget = clampSeekSeconds(target.startSeconds, hasDuration ? durationSeconds : undefined);
-    onSeekSeconds(clampedTarget);
+    const clampedTarget = applySeek(target.startSeconds);
     if (retainFocusAtBoundary && resolveChapterStepTarget(playableChapters, clampedTarget, direction) === null) {
       sectionRef.current?.focus({ preventScroll: true });
     }
@@ -740,9 +774,10 @@ export function MeetingMiniPlayer({
     const throttler = createTimeUpdateThrottler((seconds) => {
       onTimeChangeRef.current(seconds);
     }, TIME_UPDATE_THROTTLE_MS);
+    throttlerRef.current = throttler;
 
     const pickDriver = (preferred?: HTMLMediaElement | null): HTMLMediaElement | undefined => {
-      const playing = elements.find((el) => el.paused === false);
+      const playing = elements.find(isActivelyPlaying);
       if (playing) return playing;
       if (activeElementRef.current && elements.includes(activeElementRef.current)) {
         return activeElementRef.current;
@@ -759,6 +794,11 @@ export function MeetingMiniPlayer({
 
     const handlePlay = (el: HTMLMediaElement) => {
       activeElementRef.current = el;
+      for (const sibling of elements) {
+        if (sibling !== el && isActivelyPlaying(sibling)) {
+          sibling.pause();
+        }
+      }
       syncDuration(el);
       onPlayingChangeRef.current(true);
       if (Number.isFinite(el.currentTime) && el.currentTime >= 0) {
@@ -767,7 +807,7 @@ export function MeetingMiniPlayer({
     };
 
     const handlePauseOrEnded = (el: HTMLMediaElement) => {
-      const anyPlaying = elements.some((item) => item.paused === false && item.ended !== true);
+      const anyPlaying = elements.some(isActivelyPlaying);
       onPlayingChangeRef.current(anyPlaying);
       const driver = pickDriver(el);
       if (driver && Number.isFinite(driver.currentTime) && driver.currentTime >= 0) {
@@ -831,6 +871,9 @@ export function MeetingMiniPlayer({
 
     return () => {
       throttler.cancel();
+      if (throttlerRef.current === throttler) {
+        throttlerRef.current = null;
+      }
       for (const cleanup of cleanups) cleanup();
     };
   }, [audioRef, videoRef, hasAudioSource, hasVideoSource]);
@@ -990,8 +1033,7 @@ export function MeetingMiniPlayer({
             style={sliderStyle}
             className="meetings-mini-player-slider"
             onChange={(e) => {
-              const next = clampSeekSeconds(Number(e.target.value), hasDuration ? durationSeconds : undefined);
-              onSeekSeconds(next);
+              applySeek(Number(e.target.value));
             }}
             data-testid="mini-player-seek"
           />
@@ -1017,7 +1059,7 @@ export function MeetingMiniPlayer({
                     data-testid="mini-player-chapter-marker"
                     data-chapter-id={marker.id}
                     data-active={isMarkerActive ? 'true' : undefined}
-                    onClick={() => onSeekSeconds(clampSeekSeconds(marker.startSeconds, durationSeconds))}
+                    onClick={() => applySeek(marker.startSeconds)}
                   >
                     <span className="meetings-mini-player-chapter-tick" aria-hidden="true" />
                   </button>

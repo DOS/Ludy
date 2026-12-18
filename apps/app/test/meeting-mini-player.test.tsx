@@ -218,12 +218,13 @@ function seedQueries(meeting: MeetingDetail, chapters?: Chapters): void {
   }
 }
 
-function attachFakeAudio(node: FakeDomNode, duration = 200) {
+function attachFakeAudio(node: FakeDomNode, duration = 200, readyState = 4) {
   const playCalls: number[] = [];
   const pauseCalls: number[] = [];
   const audio = node as unknown as FakeDomNode & {
     paused: boolean;
     ended: boolean;
+    readyState: number;
     duration: number;
     currentTime: number;
     play: () => Promise<void>;
@@ -231,11 +232,13 @@ function attachFakeAudio(node: FakeDomNode, duration = 200) {
   };
   audio.paused = true;
   audio.ended = false;
+  audio.readyState = readyState;
   audio.duration = duration;
   audio.currentTime = 0;
   audio.play = async () => {
     playCalls.push(1);
     audio.paused = false;
+    audio.ended = false;
     audio.dispatchEvent({ type: 'play', bubbles: false });
   };
   audio.pause = () => {
@@ -802,6 +805,238 @@ describe('MeetingMiniPlayer mounted chapter markers, readout, stepping, and shor
       if (savedLocation !== undefined) (globalThis as { location?: unknown }).location = savedLocation;
       else delete (globalThis as { location?: unknown }).location;
     }
+  });
+});
+
+describe('MeetingMiniPlayer dual-media sync, ended handling, and live rapid skips (#9958)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await domHarness.teardownScopedDom();
+  });
+
+  it('pauses both audio and video on Pause, pauses sibling on Play, and lets ended media restart cleanly', async () => {
+    const body = domHarness.installScopedDom();
+    const timeChanges: number[] = [];
+    const playingChanges: boolean[] = [];
+
+    function DualMediaHarness() {
+      const audioRef = useRef<HTMLAudioElement | null>(null);
+      const videoRef = useRef<HTMLVideoElement | null>(null);
+      const [currentTime, setCurrentTime] = useState<number | null>(0);
+      const [isPlaying, setIsPlaying] = useState(false);
+
+      return (
+        <div>
+          <audio ref={audioRef} data-testid="dual-audio" src="blob:audio" />
+          <video ref={videoRef} data-testid="dual-video" src="/api/meetings/m1/video/stream?ticket=t1" />
+          <MeetingMiniPlayer
+            audioRef={audioRef}
+            videoRef={videoRef}
+            hasAudioSource
+            hasVideoSource
+            currentTimeSeconds={currentTime}
+            autoFollow
+            isPlaying={isPlaying}
+            rate={1}
+            onTimeChange={(sec) => {
+              timeChanges.push(sec);
+              setCurrentTime(sec);
+            }}
+            onPlayingChange={(playing) => {
+              playingChanges.push(playing);
+              setIsPlaying(playing);
+            }}
+            onSeekSeconds={(sec) => {
+              if (audioRef.current) audioRef.current.currentTime = sec;
+              if (videoRef.current) videoRef.current.currentTime = sec;
+              setCurrentTime(sec);
+            }}
+            onAutoFollowChange={() => undefined}
+            onRateChange={() => undefined}
+          />
+        </div>
+      );
+    }
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <DualMediaHarness />
+        </IntlProvider>,
+      );
+    });
+
+    const { audio, playCalls: audioPlays, pauseCalls: audioPauses } = attachFakeAudio(
+      container.querySelector('[data-testid="dual-audio"]')!,
+      200,
+    );
+    const { audio: video, playCalls: videoPlays, pauseCalls: videoPauses } = attachFakeAudio(
+      container.querySelector('[data-testid="dual-video"]')!,
+      200,
+    );
+
+    await act(async () => {
+      audio.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+      video.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+    });
+
+    // Starting audio plays audio; starting video natively auto-pauses sibling audio.
+    await act(async () => {
+      await audio.play();
+    });
+    expect(audio.paused).toBe(false);
+    expect(video.paused).toBe(true);
+    expect(audioPauses).toHaveLength(0);
+
+    await act(async () => {
+      await video.play();
+    });
+    expect(audioPauses).toHaveLength(1);
+    expect(audio.paused).toBe(true);
+    expect(video.paused).toBe(false);
+    expect(playingChanges.at(-1)).toBe(true);
+
+    // If both audio and video are playing simultaneously, Pause in the mini-player pauses BOTH.
+    audio.paused = false;
+    audio.ended = false;
+    video.paused = false;
+    video.ended = false;
+    const playToggle = container.querySelector('[data-testid="mini-player-play-toggle"]')!;
+    await act(async () => {
+      playToggle.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(audio.paused).toBe(true);
+    expect(video.paused).toBe(true);
+    expect(audioPauses).toHaveLength(2);
+    expect(videoPauses).toHaveLength(1);
+    expect(playingChanges.at(-1)).toBe(false);
+
+    // An element in ended === true && paused === false state never blocks Play and is excluded from pickDriver.
+    audio.paused = false;
+    audio.ended = true;
+    audio.currentTime = 200;
+    video.paused = false;
+    video.ended = false;
+    video.currentTime = 77;
+    await act(async () => {
+      video.dispatchEvent({ type: 'timeupdate', bubbles: false });
+    });
+    expect(timeChanges.at(-1)).toBe(77);
+
+    // When both are non-playing (video paused, audio ended with paused === false), clicking Play starts playback.
+    video.paused = true;
+    const videoPlaysBefore = videoPlays.length;
+    const audioPlaysBefore = audioPlays.length;
+    const audioPausesBefore = audioPauses.length;
+    await act(async () => {
+      playToggle.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(audioPauses).toHaveLength(audioPausesBefore);
+    expect(videoPlays.length + audioPlays.length).toBe(videoPlaysBefore + audioPlaysBefore + 1);
+  });
+
+  it('advances rapid consecutive skips cumulatively from live currentTime and flushes stale throttled updates', async () => {
+    vi.useFakeTimers();
+    const body = domHarness.installScopedDom();
+    const seekCalls: number[] = [];
+    const timeChanges: number[] = [];
+
+    function RapidSkipHarness({ staleTimeProp }: { staleTimeProp: number }) {
+      const audioRef = useRef<HTMLAudioElement | null>(null);
+      const videoRef = useRef<HTMLVideoElement | null>(null);
+
+      return (
+        <div>
+          <audio ref={audioRef} data-testid="skip-audio" src="blob:audio" />
+          <MeetingMiniPlayer
+            audioRef={audioRef}
+            videoRef={videoRef}
+            hasAudioSource
+            hasVideoSource={false}
+            currentTimeSeconds={staleTimeProp}
+            autoFollow
+            isPlaying
+            rate={1}
+            onTimeChange={(sec) => {
+              timeChanges.push(sec);
+            }}
+            onPlayingChange={() => undefined}
+            onSeekSeconds={(sec) => {
+              seekCalls.push(sec);
+              if (audioRef.current) audioRef.current.currentTime = sec;
+            }}
+            onAutoFollowChange={() => undefined}
+            onRateChange={() => undefined}
+          />
+        </div>
+      );
+    }
+
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <RapidSkipHarness staleTimeProp={10} />
+        </IntlProvider>,
+      );
+    });
+
+    const { audio } = attachFakeAudio(container.querySelector('[data-testid="skip-audio"]')!, 200, 4);
+    await act(async () => {
+      audio.dispatchEvent({ type: 'loadedmetadata', bubbles: false });
+    });
+
+    // Emit initial timeupdate at 10s, then a throttled timeupdate at 12s 50ms later (pending in throttler).
+    audio.paused = false;
+    audio.currentTime = 10;
+    await act(async () => {
+      audio.dispatchEvent({ type: 'timeupdate', bubbles: false });
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    audio.currentTime = 12;
+    await act(async () => {
+      audio.dispatchEvent({ type: 'timeupdate', bubbles: false });
+    });
+
+    // Even though currentTimeSeconds prop is still throttled at 10, two rapid +10s taps advance cumulatively from live 12 -> 22 -> 32.
+    const forwardBtn = container.querySelector('[data-testid="mini-player-forward"]')!;
+    const rewindBtn = container.querySelector('[data-testid="mini-player-rewind"]')!;
+    await act(async () => {
+      forwardBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      forwardBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(seekCalls).toEqual([22, 32]);
+    expect(audio.currentTime).toBe(32);
+
+    // Pending stale throttled timeupdate (12s) must have been flushed/cancelled and never overwrite 32s.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(timeChanges.at(-1)).toBe(32);
+
+    // Two rapid -10s taps step back cumulatively 32 -> 22 -> 12.
+    await act(async () => {
+      rewindBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      rewindBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(seekCalls).toEqual([22, 32, 22, 12]);
+
+    // When metadata is not loaded (readyState === 0) and live currentTime is 0, fall back to currentTimeSeconds prop.
+    audio.readyState = 0;
+    audio.currentTime = 0;
+    await act(async () => {
+      forwardBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(seekCalls.at(-1)).toBe(20);
   });
 });
 
