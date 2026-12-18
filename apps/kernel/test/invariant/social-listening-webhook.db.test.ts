@@ -27,7 +27,6 @@ import {
   ListeningDeliveryReplayCache,
   listeningHookKeyHash,
 } from '../../src/social-listening-webhook.ts';
-import { contextToken } from './fixtures/context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
@@ -36,10 +35,10 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 
 const WORKER_ONLY_FNS = [
-  'ludy_social.listening_source_secret_reseal_due(text, integer)',
+  'ludy_social.listening_source_secret_reseal_due(text, integer, timestamp with time zone, uuid)',
   'ludy_social.listening_source_secret_key_counts()',
   'ludy_social.listening_source_secret_reseal_get(uuid, uuid)',
-  'ludy_social.listening_source_secret_reseal(uuid, uuid, text, text, bytea)',
+  'ludy_social.listening_source_secret_reseal(uuid, uuid, text, text, text, bytea)',
   'ludy_social.listening_sources_due(text, integer)',
   'ludy_social.listening_items_purge_expired(integer, integer)',
 ] as const;
@@ -60,6 +59,7 @@ suite('BYO social listening webhook, secret definer, reseal & retention invarian
   let appDb: Db;
   let workerDb: Db;
   let api: Runtime;
+  let workerRuntime: Runtime;
 
   const keyA = parseVaultKey(randomBytes(32).toString('base64'));
   const keyB = parseVaultKey(randomBytes(32).toString('base64'));
@@ -141,28 +141,28 @@ suite('BYO social listening webhook, secret definer, reseal & retention invarian
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
 
-    const m = new pg.Client({ connectionString: adminUrl });
-    await m.connect();
-    await migrate(m, MIGRATIONS);
-    dbIds = await resolveDbIdentifiers(m);
-    await setActiveRolePasswords(m, dbIds, { app: 'test-app-pw', worker: 'test-worker-pw' });
-    await m.end();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds.roleName('ludy_app');
     appUrl.password = 'test-app-pw';
-    appPool = createDbPool({ connectionString: appUrl.toString() }, dbIds);
+    appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
     appDb = createDb(appPool);
 
     const workerUrl = new URL(adminUrl);
     workerUrl.username = dbIds.roleName('ludy_worker');
     workerUrl.password = 'test-worker-pw';
-    workerPool = createDbPool({ connectionString: workerUrl.toString() }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 2 }, dbIds);
     workerDb = createDb(workerPool);
 
-    api = new Runtime({ db: appDb, manifests: TEST_MANIFESTS, contextToken });
-    for (const c of [...kernelCommands, ...socialCommands]) api.registerCommand(c);
-    for (const q of [...kernelQueries({ inboundDomain: 'in.test' }), ...socialQueries]) api.registerQuery(q);
+    const registry = {
+      commands: [...kernelCommands, ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries],
+    };
+    api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
   }, 60_000);
 
   afterAll(async () => {
@@ -189,10 +189,13 @@ suite('BYO social listening webhook, secret definer, reseal & retention invarian
         expect(meta?.prosecdef, `${fn} must be SECURITY DEFINER`).toBe(true);
         expect(meta?.proconfig, `${fn} must pin search_path = pg_catalog, pg_temp`).toContain('search_path=pg_catalog, pg_temp');
 
+        const tenantRole = dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant';
+        const appRole = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+        const workerRole = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
         const pub = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege('PUBLIC', $1, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok;
-        const tenant = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege('ludy_tenant', $1, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok;
-        const app = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege('ludy_app', $1, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok;
-        const worker = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege('ludy_worker', $1, 'EXECUTE') AS ok`, [fn])).rows[0]?.ok;
+        const tenant = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege($2, $1, 'EXECUTE') AS ok`, [fn, tenantRole])).rows[0]?.ok;
+        const app = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege($2, $1, 'EXECUTE') AS ok`, [fn, appRole])).rows[0]?.ok;
+        const worker = (await c.query<{ ok: boolean }>(`SELECT pg_catalog.has_function_privilege($2, $1, 'EXECUTE') AS ok`, [fn, workerRole])).rows[0]?.ok;
         expect(pub, `${fn}: PUBLIC`).toBe(false);
         expect(tenant, `${fn}: ludy_tenant`).toBe(false);
         if ((WORKER_ONLY_FNS as readonly string[]).includes(fn)) {
@@ -313,25 +316,32 @@ suite('BYO social listening webhook, secret definer, reseal & retention invarian
         { external_id: 'rev-2', tainted: true, actor_origin: 'webhook', sentiment: 'negative' },
       ]);
       const outbox = (
-        await c.query<{ event_type: string }>(
-          `SELECT event_type FROM ludy_kernel.outbox_event WHERE org_id = $1 AND event_type = 'social.listening.urgent_alert'`,
+        await c.query<{ type: string; payload: Record<string, unknown> }>(
+          `SELECT type, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'social.listening.urgent_alert' ORDER BY created_at`,
           [orgA],
         )
       ).rows;
-      expect(outbox.length).toBeGreaterThanOrEqual(2);
+      expect(outbox).toHaveLength(2);
+      expect(outbox[1]?.payload).toMatchObject({
+        source_id: sourceId,
+        sentiment: 'negative',
+        spiked: true,
+        spike_count: 2,
+        spike_threshold: 2,
+      });
+      expect(typeof outbox[1]?.payload.item_id).toBe('string');
     });
 
-    // 5. Cross-org source_id mismatch in SQL definer returns zero rows (refused).
+    // 5. Cross-org source_id mismatch in SQL definer raises LISTENING_SOURCE_INACTIVE.
     await withRole('ludy_app', async (c) => {
-      const cross = (
-        await c.query(
+      await expect(
+        c.query(
           `SELECT * FROM ludy_social.listening_webhook_ingest(
             $1::uuid, $2::uuid, 'cross-1', 'web', 'mention', NULL, NULL, NULL, 'Cross org attempt', NULL, NULL, now(), 'neutral', '{}'::text[]
           )`,
           [orgB, sourceId],
-        )
-      ).rows;
-      expect(cross).toEqual([]);
+        ),
+      ).rejects.toThrow(/LISTENING_SOURCE_INACTIVE/);
     });
 
     // 6. Billing entitlement removed -> opaque 404.
@@ -349,7 +359,7 @@ suite('BYO social listening webhook, secret definer, reseal & retention invarian
     entitledOrgs = new Set([orgA, orgB]);
 
     // 7. Social app switched off -> opaque 404 (in SQL lookup and edge appOn).
-    await admin((c) => c.query(`UPDATE ludy_kernel.org_app SET enabled = false WHERE org_id = $1 AND app = 'social'`, [orgA]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['social']::text[] WHERE org_id = $1`, [orgA]));
     const appOff = await acceptSocialListeningWebhook(
       api,
       vaultA,
@@ -360,7 +370,7 @@ suite('BYO social listening webhook, secret definer, reseal & retention invarian
       () => nowMs,
     );
     expect(appOff).toEqual({ status: 404 });
-    await admin((c) => c.query(`UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app = 'social'`, [orgA]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1`, [orgA]));
 
     // 8. Disabled source -> opaque 404.
     await api.execute('social.listening.source.update', { id: sourceId, enabled: false }, { actor: asUser(ownerA), orgId: orgA });
@@ -390,9 +400,9 @@ suite('BYO social listening webhook, secret definer, reseal & retention invarian
     expect(beforeKey).toBe(keyA.id);
 
     const outcome = await resealCredentials({
-      db: workerDb,
+      runtime: workerRuntime,
       broker: vaultAB,
-      installed: (m) => m === 'kernel' || m === 'social',
+      workerDb,
     });
     expect(outcome.failed).toBe(0);
     expect(outcome.resealed).toBeGreaterThanOrEqual(1);
@@ -414,10 +424,11 @@ suite('BYO social listening webhook, secret definer, reseal & retention invarian
     expect(opened).toBe(signingSecret);
 
     await withRole('ludy_worker', async (c) => {
+      const staleSha = createHash('sha256').update(afterRow!.envelope).digest('hex');
       const badCas = (
         await c.query<{ ok: boolean }>(
-          `SELECT ludy_social.listening_source_secret_reseal($1::uuid, $2::uuid, 'k1-wrong', $3, $4) AS ok`,
-          [orgId, sourceId, keyB.id, Buffer.from('00', 'hex')],
+          `SELECT ludy_social.listening_source_secret_reseal($1::uuid, $2::uuid, 'k1-wrong', $3, $4, $5) AS ok`,
+          [orgId, sourceId, staleSha, keyB.id, Buffer.from('00', 'hex')],
         )
       ).rows[0]?.ok;
       expect(badCas).toBe(false);

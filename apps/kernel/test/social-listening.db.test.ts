@@ -17,7 +17,6 @@ import {
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { listeningHookKeyHash } from '../src/social-listening-webhook.ts';
-import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -69,21 +68,19 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
 
-    const m = new pg.Client({ connectionString: adminUrl });
-    await m.connect();
-    await migrate(m, MIGRATIONS);
-    await setRolePasswords(m, { app: 'test-app-pw', worker: 'test-worker-pw' });
-    await m.end();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
-    appPool = createPool(appUrl.toString());
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
     appDb = createDb(appPool);
 
-    api = new Runtime({ db: appDb, manifests: TEST_MANIFESTS, contextToken });
-    for (const c of [...kernelCommands, ...socialCommands]) api.registerCommand(c);
-    for (const q of [...kernelQueries({ inboundDomain: 'in.test' }), ...socialQueries]) api.registerQuery(q);
+    api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...socialCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries],
+    });
   }, 60_000);
 
   afterAll(async () => {
@@ -176,8 +173,8 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
     const outboxAlerts = await admin(
       async (c) =>
         (
-          await c.query<{ event_type: string }>(
-            `SELECT event_type FROM ludy_kernel.outbox_event WHERE org_id = $1 AND event_type = 'social.listening.urgent_alert'`,
+          await c.query<{ type: string }>(
+            `SELECT type FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'social.listening.urgent_alert'`,
             [orgId],
           )
         ).rows,
@@ -186,21 +183,21 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
 
     // 4. List & summary queries.
     const list = await api.query<{ items: SocialListeningItem[]; nextCursor: string | null }>(
-      'social.listening.items.list',
+      'social.listening.item.list',
       { status: 'open', limit: 20 },
       { actor: asUser(viewer), orgId },
     );
     expect(list.items.some((i) => i.id === testRes.itemId)).toBe(true);
 
     const summary = await api.query<SocialListeningItemsSummary>(
-      'social.listening.items.summary',
+      'social.listening.item.summary',
       {},
       { actor: asUser(viewer), orgId },
     );
     expect(summary.openCount).toBeGreaterThanOrEqual(1);
     expect(summary.urgentCount).toBeGreaterThanOrEqual(1);
 
-    // 5. Viewer cannot triage; member can triage.
+    // 5. Viewer cannot triage; member can triage (and status-preserving note edits keep decided_by intact).
     await expect(
       api.execute('social.listening.item.triage', { id: testRes.itemId, status: 'acknowledged' }, { actor: asUser(viewer), orgId }),
     ).rejects.toThrow();
@@ -214,18 +211,27 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
     expect(triaged.item.triageSource).toBe('human');
     expect(triaged.item.decidedBy).toBe(member);
 
+    const noteUpdated = await api.execute<{ item: SocialListeningItem }>(
+      'social.listening.item.triage',
+      { id: testRes.itemId, triageNote: 'Da lien he lan 2' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(noteUpdated.item.status).toBe('acknowledged');
+    expect(noteUpdated.item.decidedBy).toBe(member);
+    expect(noteUpdated.item.triageNote).toBe('Da lien he lan 2');
+
     // 6. Link CRM party and create follow-up task.
-    const party = await api.execute<{ id: string }>(
+    const party = await api.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'person', name: 'Nguyen Van Khach', email: 'khach.listen@example.com', phone: '0901234567' },
       { actor: asUser(owner), orgId },
     );
     const linked = await api.execute<{ item: SocialListeningItem }>(
       'social.listening.item.link_party',
-      { id: testRes.itemId, partyId: party.id },
+      { id: testRes.itemId, partyId: party.partyId },
       { actor: asUser(member), orgId },
     );
-    expect(linked.item.partyId).toBe(party.id);
+    expect(linked.item.partyId).toBe(party.partyId);
 
     const followup = await api.execute<{ item: SocialListeningItem; taskId: string }>(
       'social.listening.item.create_followup_task',
@@ -263,7 +269,7 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
 
     // Insert a listening item containing an email + linked person, then run PDPL find & erase.
     const targetEmail = 'pdpl.reviewer@example.com';
-    const party = await api.execute<{ id: string }>(
+    const party = await api.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'person', name: 'Tran Thi Review', email: targetEmail },
       { actor: asUser(owner), orgId },
@@ -281,7 +287,7 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
             'Tran Thi Review', '@tranthireview', 'Phan hoi don hang', $4, 'https://example.com/rev/99', now(), 'negative',
             'Lien he qua email pdpl.reviewer@example.com', 'Khach phan nan giao cham', 'Xin loi chi Tran Thi Review',
             'acknowledged', $5, now(), $6, true, 'user', $5)`,
-        [orgId, itemId, `pdpl-${itemId}`, `Xin ho tro don hang cho ${targetEmail}`, owner, party.id],
+        [orgId, itemId, `pdpl-${itemId}`, `Xin ho tro don hang cho ${targetEmail}`, owner, party.partyId],
       ),
     );
 
@@ -294,7 +300,7 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
 
     await api.execute(
       'kernel.personal_data.erase',
-      { value: targetEmail, reason: 'PDPL subject request' },
+      { value: targetEmail },
       { actor: asMfa(owner), orgId },
     );
 

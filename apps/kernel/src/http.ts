@@ -2440,7 +2440,12 @@ export function createHttpApp(deps: HttpDeps) {
         async (c) => {
           try {
             const rawBytes = new Uint8Array(await c.req.arrayBuffer());
-            const rawBody = new TextDecoder().decode(rawBytes);
+            let rawBody: string;
+            try {
+              rawBody = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+            } catch {
+              return c.json({ code: 'WEBHOOK_MALFORMED' }, 400);
+            }
             const outcome = await acceptSocialListeningWebhook(
               runtime,
               listeningBroker,

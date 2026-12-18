@@ -283,7 +283,7 @@ export const listeningSourceCreate = defineCommand({
       kind: z.enum(SOCIAL_LISTENING_SOURCE_KINDS),
       name: z.string().trim().min(1).max(120),
       hookKeyHash: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
-      secretHint: z.string().min(1).max(32).nullable().optional(),
+      secretHint: z.string().min(1).max(16).nullable().optional(),
       sealedSecret: zSealedSecret.optional(),
       feedUrl: zHttpUrl.nullable().optional(),
       connectionIds: z.array(zId).max(20).optional(),
@@ -417,7 +417,7 @@ export const listeningSourceRotateSecret = defineCommand({
   input: z.strictObject({
     id: zId,
     hookKeyHash: z.string().regex(/^[0-9a-f]{64}$/),
-    secretHint: z.string().min(1).max(32),
+    secretHint: z.string().min(1).max(16),
     sealedSecret: zSealedSecret,
   }),
   risk: 'R1',
@@ -575,7 +575,10 @@ export const listeningSourceTestEvent = defineCommand({
         AND sentiment IN ('negative', 'urgent_complaint')
         AND created_at >= ${ctx.now}::timestamptz - interval '24 hours'`.execute(ctx.trx);
     const negative24h = negRows[0]?.n ?? 0;
-    const spiked = classified.isNegativeOrUrgent && isListeningSpike(negative24h, source.spike_threshold);
+    const spiked =
+      classified.isNegativeOrUrgent &&
+      isListeningSpike(negative24h, source.spike_threshold) &&
+      negative24h === source.spike_threshold;
     if (classified.isUrgent || spiked) {
       await ctx.emit('social.listening.urgent_alert', {
         item_id: itemId,
@@ -742,8 +745,9 @@ export const listeningItemTriage = defineCommand({
     if (!existing) throw new DomainError('LISTENING_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục theo dõi này');
 
     const nextStatus = input.status ?? existing.status;
-    const nextDecidedBy = nextStatus === 'open' ? null : userId;
-    const nextDecidedAt = nextStatus === 'open' ? null : ctx.now;
+    const statusChanged = nextStatus !== existing.status;
+    const nextDecidedBy = !statusChanged ? existing.decided_by : nextStatus === 'open' ? null : userId;
+    const nextDecidedAt = !statusChanged ? existing.decided_at : nextStatus === 'open' ? null : ctx.now;
 
     const updated = await ctx.trx
       .updateTable('ludy_social.listening_item')
@@ -868,6 +872,7 @@ export const listeningItemCreateFollowupTask = defineCommand({
       .select(['id', 'title', 'body', 'platform', 'author_name', 'external_url', 'task_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forUpdate()
       .executeTakeFirst();
     if (!existing) throw new DomainError('LISTENING_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục theo dõi này');
     if (existing.task_id) {
@@ -943,9 +948,9 @@ export const mcpListeningIngest = defineCommand({
         external_id: input.externalId,
         platform: input.platform,
         item_kind: input.itemKind,
-        author_name: input.authorName ?? null,
-        author_handle: input.authorHandle ?? null,
-        title: input.title ?? null,
+        author_name: input.authorName?.trim() || null,
+        author_handle: input.authorHandle?.trim() || null,
+        title: input.title?.trim() || null,
         body: input.body,
         external_url: externalUrl,
         rating: input.rating ?? null,

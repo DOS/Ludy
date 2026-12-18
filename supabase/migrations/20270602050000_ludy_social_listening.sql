@@ -730,7 +730,12 @@ BEGIN
          OR NEW.ai_reply_draft IS NOT NULL
          OR NEW.ai_reason IS NOT NULL
          OR NEW.ai_triaged_at IS NOT NULL
-         OR NEW.ai_suggest_crm_followup IS NOT FALSE THEN
+         OR NEW.ai_suggest_crm_followup IS NOT FALSE
+         OR NEW.conversation_id IS NOT NULL
+         OR NEW.party_id IS NOT NULL
+         OR NEW.task_id IS NOT NULL
+         OR NEW.triage_note IS NOT NULL
+         OR NEW.matched_keywords IS DISTINCT FROM ARRAY[]::text[] THEN
         RAISE EXCEPTION 'LISTENING_ITEM_FORBIDDEN' USING ERRCODE = '42501';
       END IF;
       RETURN NEW;
@@ -933,7 +938,7 @@ BEGIN
     AND s.paused IS FALSE
     AND t.status = 'active'
     AND ludy_kernel.org_app_on(s.org_id, 'social')
-  FOR SHARE;
+  FOR NO KEY UPDATE;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'LISTENING_SOURCE_INACTIVE' USING ERRCODE = 'P0002';
@@ -1026,7 +1031,7 @@ BEGIN
       AND i.source_id = p_source_id
       AND i.sentiment IN ('negative', 'urgent_complaint')
       AND i.created_at >= v_now - interval '24 hours';
-    v_spiked := v_neg_count >= v_source.spike_threshold;
+    v_spiked := (v_neg_count = v_source.spike_threshold);
   END IF;
 
   v_urgent := (p_sentiment = 'urgent_complaint' OR v_spiked);
@@ -1074,13 +1079,14 @@ BEGIN
       p_org_id,
       'social.listening.urgent_alert',
       pg_catalog.jsonb_build_object(
-        'itemId', v_item_id,
-        'sourceId', p_source_id,
+        'item_id', v_item_id,
+        'source_id', p_source_id,
         'platform', p_platform,
-        'itemKind', p_item_kind,
+        'item_kind', p_item_kind,
         'sentiment', p_sentiment,
         'spiked', v_spiked,
-        'negativeCount', v_neg_count
+        'spike_count', v_neg_count,
+        'spike_threshold', v_source.spike_threshold
       ),
       'system'
     )
@@ -1445,6 +1451,11 @@ BEGIN
         AND p_new ->> 'ai_reason' IS NULL
         AND p_new ->> 'ai_triaged_at' IS NULL
         AND p_new ->> 'ai_suggest_crm_followup' = 'false'
+        AND p_new ->> 'conversation_id' IS NULL
+        AND p_new ->> 'party_id' IS NULL
+        AND p_new ->> 'task_id' IS NULL
+        AND p_new ->> 'triage_note' IS NULL
+        AND p_new -> 'matched_keywords' = '[]'::jsonb
         AND p_new ->> 'created_by' = p_grantor::text
       ELSE false
     END;

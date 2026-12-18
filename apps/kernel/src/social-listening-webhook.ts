@@ -230,11 +230,6 @@ export async function acceptSocialListeningWebhook(
   const appEnabled = await runtime.appOn(found.org_id, 'social', { fresh: true });
   if (!appEnabled) return { status: 404 };
 
-  const turn = sourceBudget.take(found.source_id);
-  if (!turn.allowed) {
-    return { status: 429, retryAfterSeconds: turn.retryAfterSeconds };
-  }
-
   let secret: string;
   try {
     secret = broker.open(
@@ -250,6 +245,12 @@ export async function acceptSocialListeningWebhook(
   secret = '';
   if (!validSig) {
     return { status: 401, code: 'WEBHOOK_UNAUTHORIZED' };
+  }
+
+  // Charge per-source budget only after signature verification so a leaked hookKey cannot DoS valid signed deliveries.
+  const turn = sourceBudget.take(found.source_id);
+  if (!turn.allowed) {
+    return { status: 429, retryAfterSeconds: turn.retryAfterSeconds };
   }
 
   const replayKey = `${found.source_id}:${hdr.deliveryId}`;
@@ -301,9 +302,9 @@ export async function acceptSocialListeningWebhook(
             ${item.externalId},
             ${item.platform},
             ${item.itemKind},
-            ${item.authorName ?? null},
-            ${item.authorHandle ?? null},
-            ${item.title ?? null},
+            ${item.authorName?.trim() || null},
+            ${item.authorHandle?.trim() || null},
+            ${item.title?.trim() || null},
             ${item.body},
             ${safeUrl},
             ${item.rating ?? null}::smallint,
@@ -313,12 +314,20 @@ export async function acceptSocialListeningWebhook(
           )`.execute(db);
         return rows[0] ?? null;
       });
-      if (!result) return { status: 404 };
+      if (!result) {
+        if (accepted > 0 || deduplicated > 0) {
+          return { status: 202, accepted, deduplicated, urgentAlerts, replayed: false };
+        }
+        return { status: 404 };
+      }
       if (result.inserted) accepted += 1;
       else deduplicated += 1;
       if (result.urgent) urgentAlerts += 1;
     } catch (error) {
       if (error instanceof Error && error.message.includes('LISTENING_SOURCE_INACTIVE')) {
+        if (accepted > 0 || deduplicated > 0) {
+          return { status: 202, accepted, deduplicated, urgentAlerts, replayed: false };
+        }
         return { status: 404 };
       }
       throw error;

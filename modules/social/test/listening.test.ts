@@ -62,6 +62,7 @@ describe('social listening deterministic classifier (#9894)', () => {
 
   it('sanitizes external URLs to http/https only and masks secret hints', () => {
     expect(sanitizeListeningUrl('https://example.com/review/1')).toBe('https://example.com/review/1');
+    expect(sanitizeListeningUrl('https://example.com/review 1')).toBeNull();
     expect(sanitizeListeningUrl('javascript:alert(1)')).toBeNull();
     expect(sanitizeListeningUrl('data:text/html,hi')).toBeNull();
     expect(sanitizeListeningUrl('   ')).toBeNull();

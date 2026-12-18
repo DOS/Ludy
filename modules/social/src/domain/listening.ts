@@ -54,6 +54,10 @@ const NEGATIVE_TERMS: readonly string[] = [
   'hang gia',
   'hang nhai',
   'dich vu te',
+  'khong tot',
+  'khong hai long',
+  'chua hai long',
+  'khong dang tien',
   'khong bao gio quay lai',
   'terrible',
   'horrible',
@@ -92,9 +96,50 @@ const POSITIVE_TERMS: readonly string[] = [
   'wonderful',
 ];
 
+const NEGATION_TOKENS = new Set([
+  'khong',
+  'chua',
+  'chang',
+  'not',
+  'never',
+  'no',
+  'dont',
+  'doesnt',
+  'didnt',
+  'isnt',
+  'arent',
+  'wasnt',
+  'werent',
+  'cant',
+  'cannot',
+  'hardly',
+  'barely',
+]);
+
 function containsPhrase(foldedHaystack: string, foldedNeedle: string): boolean {
   if (!foldedNeedle) return false;
   return ` ${foldedHaystack} `.includes(` ${foldedNeedle} `);
+}
+
+function matchPositivePhrase(foldedHaystack: string, foldedNeedle: string): 'none' | 'positive' | 'negated' {
+  if (!foldedNeedle) return 'none';
+  const padded = ` ${foldedHaystack} `;
+  const target = ` ${foldedNeedle} `;
+  let pos = padded.indexOf(target);
+  if (pos === -1) return 'none';
+  let sawNegated = false;
+  let sawPositive = false;
+  while (pos !== -1) {
+    const before = padded.slice(0, pos).trim();
+    const prevWords = before ? before.split(' ').slice(-2) : [];
+    if (prevWords.some((w) => NEGATION_TOKENS.has(w))) {
+      sawNegated = true;
+    } else {
+      sawPositive = true;
+    }
+    pos = padded.indexOf(target, pos + target.length - 1);
+  }
+  return sawNegated ? 'negated' : sawPositive ? 'positive' : 'none';
 }
 
 export interface ListeningClassifyInput {
@@ -147,12 +192,14 @@ export function classifyListeningItem(input: ListeningClassifyInput): ListeningC
 
   let positiveHits = 0;
   for (const term of POSITIVE_TERMS) {
-    if (containsPhrase(folded, term)) positiveHits++;
+    const hit = matchPositivePhrase(folded, term);
+    if (hit === 'positive') positiveHits++;
+    else if (hit === 'negated') negativeHits++;
   }
 
   const rating = input.rating ?? null;
   let sentiment: SocialListeningSentiment;
-  if (crisisHits > 0 || rating === 1 || (rating === 2 && (matchedNegativeCustom.length > 0 || negativeHits > 0))) {
+  if (crisisHits > 0 || rating === 1) {
     sentiment = 'urgent_complaint';
   } else if (matchedNegativeCustom.length > 0 || (rating !== null && rating <= 2) || (negativeHits > 0 && negativeHits >= positiveHits)) {
     sentiment = 'negative';
@@ -177,7 +224,7 @@ export function maskSecretHint(secret: string): string {
 export function sanitizeListeningUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (trimmed.length < 8 || trimmed.length > 2000) return null;
+  if (trimmed.length < 8 || trimmed.length > 2000 || /\s/.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;

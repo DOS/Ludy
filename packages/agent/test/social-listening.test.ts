@@ -7,8 +7,10 @@ import {
   buildSocialListeningTriagePrompt,
   triageSocialListeningWithUy,
   validateSocialListeningAiTriage,
+  withAiScope,
+  type AiCall,
   type AiConfig,
-  type AiUsageRecord,
+  type AiUsage,
 } from '../src/index.ts';
 
 const STUB_CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:1/v1', apiKey: null, model: 'stub-uy', maxRetries: 0 };
@@ -95,36 +97,52 @@ describe('social.listening_triage (Uy operational coworker)', () => {
   });
 
   it('meters usage through social.listening_triage and validates generator output', async () => {
-    const usageEvents: AiUsageRecord[] = [];
-    const res = await triageSocialListeningWithUy(
-      STUB_CONFIG,
+    const recordedCalls: Array<{ call: AiCall; used: AiUsage }> = [];
+    const sinkUsage: AiUsage[] = [];
+    const res = await withAiScope(
       {
-        language: 'vi',
-        sourceLabel: 'Shopee Reviews',
-        platform: 'shopee',
-        itemKind: 'review',
-        body: 'Hàng đẹp, đóng gói cẩn thận, giao nhanh.',
-        rating: 5,
-      },
-      {
-        onUsage: (rec) => {
-          usageEvents.push(rec);
-        },
-        generator: async () => ({
-          output: {
-            sentiment: 'positive',
-            reason: 'Khách hàng hài lòng với chất lượng đóng gói và tốc độ giao hàng.',
-            suggestedReply: 'Cảm ơn anh chị đã tin tưởng và ủng hộ shop ạ.',
-            suggestCrmFollowup: false,
+        orgId: '00000000-0000-4000-8000-000000000001',
+        meter: {
+          admit: async () => undefined,
+          record: async (call, used) => {
+            recordedCalls.push({ call, used });
           },
-          usage: { inputTokens: 120, outputTokens: 45 },
-        }),
+          release: async () => {},
+        },
       },
+      () =>
+        triageSocialListeningWithUy(
+          STUB_CONFIG,
+          {
+            language: 'vi',
+            sourceLabel: 'Shopee Reviews',
+            platform: 'shopee',
+            itemKind: 'review',
+            body: 'Hàng đẹp, đóng gói cẩn thận, giao nhanh.',
+            rating: 5,
+          },
+          {
+            onUsage: (rec) => {
+              sinkUsage.push(rec);
+            },
+            generator: async () => ({
+              output: {
+                sentiment: 'positive',
+                reason: 'Khách hàng hài lòng với chất lượng đóng gói và tốc độ giao hàng.',
+                suggestedReply: 'Cảm ơn anh chị đã tin tưởng và ủng hộ shop ạ.',
+                suggestCrmFollowup: false,
+              },
+              usage: { inputTokens: 120, outputTokens: 45 },
+            }),
+          },
+        ),
     );
     expect(res.kind).toBe('ok');
-    expect(usageEvents).toHaveLength(1);
-    expect(usageEvents[0]?.feature).toBe('social.listening_triage');
-    expect(usageEvents[0]?.inputTokens).toBe(120);
-    expect(usageEvents[0]?.outputTokens).toBe(45);
+    expect(recordedCalls).toHaveLength(1);
+    expect(recordedCalls[0]?.call.feature).toBe('social.listening_triage');
+    expect(recordedCalls[0]?.call.module).toBe('social');
+    expect(recordedCalls[0]?.used.inputTokens).toBe(120);
+    expect(recordedCalls[0]?.used.outputTokens).toBe(45);
+    expect(sinkUsage).toEqual([{ inputTokens: 120, outputTokens: 45 }]);
   });
 });

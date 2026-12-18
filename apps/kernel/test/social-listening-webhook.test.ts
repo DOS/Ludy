@@ -112,16 +112,17 @@ describe('social-listening-webhook helpers (#9894)', () => {
     const secret = 's'.repeat(64);
     const body = '{"externalId":"1","platform":"web","body":"hi"}';
     const sig = computeListeningWebhookSignature(secret, nowSec, body);
-    expect(verifyListeningWebhookSignature(secret, nowSec, body, sig)).toBe(true);
-    expect(verifyListeningWebhookSignature(secret, nowSec, body + ' ', sig)).toBe(false);
-    expect(verifyListeningWebhookSignature('x'.repeat(64), nowSec, body, sig)).toBe(false);
-    expect(verifyListeningWebhookSignature(secret, nowSec, body, 'sha256=deadbeef')).toBe(false);
+    const sigHex = sig.slice('sha256='.length);
+    expect(verifyListeningWebhookSignature(secret, nowSec, body, sigHex)).toBe(true);
+    expect(verifyListeningWebhookSignature(secret, nowSec, body + ' ', sigHex)).toBe(false);
+    expect(verifyListeningWebhookSignature('x'.repeat(64), nowSec, body, sigHex)).toBe(false);
+    expect(verifyListeningWebhookSignature(secret, nowSec, body, 'deadbeef')).toBe(false);
   });
 
   it('deduplicates delivery ids within TTL and expires them afterwards', () => {
     const cache = new ListeningDeliveryReplayCache({ ttlMs: 60_000, maxEntries: 10 });
     expect(cache.seen('src-1:del-1', nowMs)).toBe(false);
-    cache.remember('src-1:del-1', nowMs);
+    cache.mark('src-1:del-1', nowMs);
     expect(cache.seen('src-1:del-1', nowMs + 10_000)).toBe(true);
     expect(cache.seen('src-2:del-1', nowMs + 10_000)).toBe(false);
     expect(cache.seen('src-1:del-1', nowMs + 61_000)).toBe(false);
@@ -208,7 +209,7 @@ describe('runSocialListeningAiTriage orchestrator (#9894)', () => {
       actor,
       itemId: item.id,
       triager: null,
-      budget: new DraftBudget({ perOrgPerMinute: 10, perUserPerMinute: 10, concurrentPerOrg: 2 }),
+      budget: new DraftBudget({ perOrgPerMinute: 10, perUserPerMinute: 10 }),
     });
     expect(out.state).toBe('off');
     expect(out.item).toEqual(item);
@@ -217,7 +218,7 @@ describe('runSocialListeningAiTriage orchestrator (#9894)', () => {
   it('returns paused or budget when org AI kill switch or budget cap blocks triage', async () => {
     const item = sampleItem();
     const triager = vi.fn();
-    const budget = new DraftBudget({ perOrgPerMinute: 10, perUserPerMinute: 10, concurrentPerOrg: 2 });
+    const budget = new DraftBudget({ perOrgPerMinute: 10, perUserPerMinute: 10 });
 
     const pausedRt = {
       query: vi.fn(async () => ({ item, aiStopped: true, aiBudgetSpent: false })),
@@ -239,7 +240,7 @@ describe('runSocialListeningAiTriage orchestrator (#9894)', () => {
       query: vi.fn(async () => ({ item, aiStopped: false, aiBudgetSpent: false })),
       execute: vi.fn(),
     } as unknown as Runtime;
-    const triager = vi.fn(async () => ({ kind: 'refused' as const, reason: 'injection' }));
+    const triager = vi.fn(async () => ({ kind: 'refused' as const, code: 'AI_OUTPUT_UNSAFE' as const }));
 
     const out = await runSocialListeningAiTriage({
       runtime,
@@ -247,7 +248,7 @@ describe('runSocialListeningAiTriage orchestrator (#9894)', () => {
       actor,
       itemId: item.id,
       triager,
-      budget: new DraftBudget({ perOrgPerMinute: 10, perUserPerMinute: 10, concurrentPerOrg: 2 }),
+      budget: new DraftBudget({ perOrgPerMinute: 10, perUserPerMinute: 10 }),
     });
     expect(out.state).toBe('refused');
     expect(runtime.execute).not.toHaveBeenCalled();
@@ -284,7 +285,7 @@ describe('runSocialListeningAiTriage orchestrator (#9894)', () => {
       actor,
       itemId: item.id,
       triager,
-      budget: new DraftBudget({ perOrgPerMinute: 10, perUserPerMinute: 10, concurrentPerOrg: 2 }),
+      budget: new DraftBudget({ perOrgPerMinute: 10, perUserPerMinute: 10 }),
     });
     expect(out.state).toBe('ok');
     expect(out.item.sentiment).toBe('urgent_complaint');
@@ -294,9 +295,9 @@ describe('runSocialListeningAiTriage orchestrator (#9894)', () => {
       {
         id: item.id,
         sentiment: 'urgent_complaint',
-        aiReason: saved.aiReason,
-        aiReplyDraft: saved.aiReplyDraft,
-        aiSuggestCrmFollowup: true,
+        reason: saved.aiReason,
+        suggestedReply: saved.aiReplyDraft,
+        suggestCrmFollowup: true,
       },
       { actor, orgId },
     );
