@@ -6,7 +6,7 @@ import { ENGLISH, T } from './strings.ts';
 import { activeAccount, createCaptureDraftStore, loadState, saveState, scopeAddressMatches, withAccount, withFeature, withoutAccount, type State } from './state.ts';
 import { MEETINGS_CORE_PERMISSIONS, originsToRemove, permissionsToRemove, visibleFeatures, FEATURES, type Me } from './features.ts';
 import { MEETINGS_OPTIONAL_HOST_PERMISSIONS, MEETINGS_OPTIONAL_PERMISSIONS } from './manifest-policy.ts';
-import { cleanExtractedRoomTitle, detectActiveMeetingTab, extractLiveMeetingTitle, meetingPlatformLabel, type DetectedMeeting } from './meeting-detect.ts';
+import { cleanExtractedRoomTitle, detectActiveMeetingTab, diagnoseActiveTabCapture, extractLiveMeetingTitle, meetingPlatformLabel, type DetectedMeeting } from './meeting-detect.ts';
 import {
   AGENDA_SCOPE,
   agendaLine,
@@ -71,6 +71,7 @@ import {
   loadLastSummaryTemplate,
   quickMeetingTitle,
   resolveLiveBannerDetail,
+  resolveRedetectTitle,
   saveLastConsentMethod,
   saveLastSummaryTemplate,
   suggestMeetingTitle,
@@ -144,7 +145,11 @@ let draft = {
 let titleAutoFilled = false;
 let titleEditedByUser = false;
 let titleAutoFilledFallback = false;
-let cachedRoomTitle: { key: string; title: string } | null = null;
+let cachedRoomTitle: { key: string; title: string | null } | null = null;
+let redetectBusy = false;
+let redetectStatus = '';
+let redetectStatusTone: 'ok' | 'info' | 'warn' = 'info';
+let redetectOpSeq = 0;
 let consentMethodLoaded = false;
 let summaryTemplateLoaded = false;
 let summaryTemplatePicked = false;
@@ -256,12 +261,36 @@ function resetMeetingFormPreferences(): void {
   draft.visibility = DEFAULT_MEETING_VISIBILITY;
 }
 
+function resetRedetectState(): void {
+  redetectBusy = false;
+  redetectStatus = '';
+  redetectStatusTone = 'info';
+  redetectOpSeq += 1;
+}
+
+type MicReadiness = 'granted' | 'prompt' | 'denied' | 'unknown';
+
+async function queryMicReadiness(): Promise<MicReadiness> {
+  try {
+    const permissions = typeof navigator === 'undefined' ? undefined : navigator.permissions;
+    if (typeof permissions?.query !== 'function') return 'unknown';
+    const status = await permissions.query({ name: 'microphone' as PermissionName });
+    if (status?.state === 'granted' || status?.state === 'prompt' || status?.state === 'denied') {
+      return status.state;
+    }
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 function resetMeetingDraftIsolation(): void {
   draft.title = '';
   draft.consentMethod = '';
   draft.consentAgreed = false;
   agendaNote = '';
   cachedRoomTitle = null;
+  resetRedetectState();
   resetMeetingFormPreferences();
 }
 const activeTab = createActiveTabTracker();
@@ -672,6 +701,32 @@ function recordingBanner(
     ticker = id;
   });
   const label = scopeMatch === 'same' ? recording.title : scopeMatch === 'unverified' ? T.recordingVerifying : T.recordingOtherOrg;
+  const hasActiveVideo = recording.keepVideo && recording.videoMissing !== true;
+  const captureModePills: Node[] =
+    scopeMatch === 'same'
+      ? [
+          h(
+            'div',
+            { class: 'rec-mode-pills', id: 'rec-mode-pills', role: 'group', 'aria-label': T.recModeGroupLabel },
+            h(
+              'span',
+              {
+                class: recording.micMissing ? 'rec-mode-pill rec-mode-pill--warn' : 'rec-mode-pill rec-mode-pill--ok',
+                id: 'rec-mode-audio',
+              },
+              recording.micMissing ? T.recModeTabOnly : T.recModeTabAndMic,
+            ),
+            h(
+              'span',
+              {
+                class: hasActiveVideo ? 'rec-mode-pill rec-mode-pill--info' : 'rec-mode-pill rec-mode-pill--neutral',
+                id: 'rec-mode-media',
+              },
+              hasActiveVideo ? T.recModeWithVideo : T.recModeAudioOnly,
+            ),
+          ),
+        ]
+      : [];
   return [
     h(
       'div',
@@ -684,6 +739,7 @@ function recordingBanner(
         ...(isPaused ? [h('span', { class: 'badge badge-warn rec-paused-badge', id: 'rec-paused-badge' }, T.pausedBadge)] : []),
         h('span', { class: 'rec-title' }, label),
       ),
+      ...captureModePills,
       ...(scopeMatch === 'same' && recording.micMissing ? [h('p', { class: 'error' }, T.micMissing)] : []),
       ...(scopeMatch === 'same' && recording.videoMissing ? [h('p', { class: 'error', id: 'rec-video-missing' }, T.videoMissing)] : []),
       ...liveNotesNodes,
@@ -856,6 +912,7 @@ async function render(): Promise<void> {
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetLiveNoteState();
+      resetRedetectState();
       resetMeetingFormPreferences();
       await clearSessionLiveNotes(chrome.storage.session);
       if (notice !== T.signingIn) notice = '';
@@ -986,6 +1043,7 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetDiscardState();
+      resetRedetectState();
       await saveState(area, next);
       notice = '';
     }
@@ -1695,25 +1753,62 @@ async function meetingsView(
     return out;
   }
 
-  const autoDetectGranted = await chrome.permissions
-    .contains({
-      permissions: [...MEETINGS_OPTIONAL_PERMISSIONS],
-      origins: [...MEETINGS_OPTIONAL_HOST_PERMISSIONS],
-    })
-    .catch(() => false);
+  const [autoDetectGranted, micReadiness] = await Promise.all([
+    chrome.permissions
+      .contains({
+        permissions: [...MEETINGS_OPTIONAL_PERMISSIONS],
+        origins: [...MEETINGS_OPTIONAL_HOST_PERMISSIONS],
+      })
+      .catch(() => false),
+    queryMicReadiness(),
+  ]);
 
   const { currentTab, detectedTab, extractedRoomTitle } = liveCall;
+  const tabCaptureStatus = diagnoseActiveTabCapture(currentTab);
   if (detectedTab) {
     const detail = resolveLiveBannerDetail(detectedTab, currentTab?.title, extractedRoomTitle);
     const platformName = meetingPlatformLabel(detectedTab.platform);
     const bannerBase = T.liveCallBanner.replace('{platform}', platformName);
     const bannerText = detail ? `${bannerBase} · ${detail}` : bannerBase;
+    const statusClass =
+      redetectStatusTone === 'ok'
+        ? 'note live-redetect-status is-ok'
+        : redetectStatusTone === 'warn'
+          ? 'note live-redetect-status is-warn'
+          : 'note live-redetect-status';
     out.push(
       h(
         'div',
-        { class: 'live-call-banner', id: 'live-call-banner', role: 'status' },
-        h('span', { class: 'live-call-dot', 'aria-hidden': 'true' }),
-        h('span', { class: 'live-call-text', title: bannerText }, bannerText),
+        { class: 'live-call-stack' },
+        h(
+          'div',
+          { class: 'live-call-banner', id: 'live-call-banner' },
+          h('span', { class: 'live-call-dot', 'aria-hidden': 'true' }),
+          h('span', { class: 'live-call-text', id: 'live-call-text', title: bannerText }, bannerText),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'live-call-redetect',
+              id: 'live-redetect',
+              'aria-label': T.liveRedetectLabel,
+              ...(redetectBusy ? { disabled: true, 'aria-busy': 'true' } : {}),
+              onclick: () => void redetectMeetingTitle(),
+            },
+            redetectBusy ? T.liveRedetecting : T.liveRedetect,
+          ),
+        ),
+        h(
+          'p',
+          {
+            id: 'live-redetect-status',
+            class: statusClass,
+            role: 'status',
+            'aria-live': 'polite',
+            hidden: !redetectStatus,
+          },
+          redetectStatus,
+        ),
       ),
     );
   }
@@ -1807,11 +1902,21 @@ async function meetingsView(
     }
   };
 
+  const clearInlineRedetectStatus = () => {
+    if (!redetectStatus) return;
+    redetectStatus = '';
+    const statusEl = document.getElementById('live-redetect-status');
+    if (statusEl) {
+      statusEl.textContent = '';
+      statusEl.hidden = true;
+    }
+  };
   const title = h('input', { type: 'text', id: 'title', value: draft.title, maxlength: '200', placeholder: T.meetingTitlePlaceholder });
   title.addEventListener('input', () => {
     draft.title = title.value;
     titleEditedByUser = true;
     titleAutoFilledFallback = false;
+    clearInlineRedetectStatus();
     syncStartDisabled();
   });
   const quickTitleBtn = h(
@@ -1826,6 +1931,7 @@ async function meetingsView(
         titleEditedByUser = true;
         titleAutoFilledFallback = false;
         title.value = draft.title;
+        clearInlineRedetectStatus();
         syncStartDisabled();
         title.focus();
       },
@@ -2005,6 +2111,54 @@ async function meetingsView(
     optionsExpanded = (optionsDetails as HTMLDetailsElement).open;
   });
 
+  const readinessRows: Node[] = [];
+  if (micReadiness !== 'unknown') {
+    const micPillClass =
+      micReadiness === 'granted'
+        ? 'readiness-pill readiness-pill--ok'
+        : micReadiness === 'prompt'
+          ? 'readiness-pill readiness-pill--warn'
+          : 'readiness-pill readiness-pill--danger';
+    const micPillText =
+      micReadiness === 'granted'
+        ? T.readinessMicReady
+        : micReadiness === 'prompt'
+          ? T.readinessMicPrompt
+          : T.readinessMicBlocked;
+    readinessRows.push(
+      h(
+        'div',
+        { class: 'readiness-row' },
+        h('span', { class: micPillClass, id: 'readiness-mic-pill', 'data-state': micReadiness }, micPillText),
+        micReadiness === 'prompt'
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn-secondary readiness-action',
+                id: 'readiness-mic-allow',
+                onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('mic.html') }).catch(() => undefined),
+              },
+              T.readinessMicAllow,
+            )
+          : null,
+      ),
+    );
+  }
+  if (tabCaptureStatus === 'restricted') {
+    readinessRows.push(
+      h('p', { class: 'readiness-tab-warning', id: 'readiness-tab-warning', role: 'status' }, T.readinessTabRestricted),
+    );
+  }
+  const readinessStrip =
+    readinessRows.length > 0
+      ? h(
+          'div',
+          { class: 'readiness-strip', id: 'readiness-strip', role: 'region', 'aria-label': T.readinessLabel },
+          ...readinessRows,
+        )
+      : null;
+
   out.push(
     h(
       'div',
@@ -2032,6 +2186,7 @@ async function meetingsView(
         ),
         h('p', { class: 'note note-compact' }, T.liveNotesHint),
       ),
+      readinessStrip,
       startHint,
       takeNoticeBanner(),
       startBtn,
@@ -2700,6 +2855,7 @@ async function fillTitle(title: string): Promise<void> {
   titleAutoFilled = true;
   titleEditedByUser = true;
   titleAutoFilledFallback = false;
+  resetRedetectState();
   // A new meeting is a new notice: the member confirms it again, whatever they ticked for an earlier one.
   draft.consentAgreed = false;
   agendaNote = T.agendaFilled;
@@ -2762,6 +2918,61 @@ async function turnOn(): Promise<void> {
   await render();
 }
 
+async function redetectMeetingTitle(): Promise<void> {
+  if (redetectBusy) return;
+  const seq = ++redetectOpSeq;
+  redetectBusy = true;
+  redetectStatus = '';
+  const btn = document.getElementById('live-redetect') as HTMLButtonElement | null;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = T.liveRedetecting;
+    btn.setAttribute('aria-busy', 'true');
+  }
+  cachedRoomTitle = null;
+  try {
+    const tabs = (await chrome.tabs?.query?.({ active: true, currentWindow: true }).catch(() => [])) ?? [];
+    if (seq !== redetectOpSeq) return;
+    const tab = tabs[0];
+    const extracted = await extractLiveMeetingTitle(tab, {
+      permissions: chrome.permissions,
+      scripting: chrome.scripting,
+    });
+    if (seq !== redetectOpSeq) return;
+    const detected = detectActiveMeetingTab(tab);
+    if (detected && tab?.id !== undefined && tab.url) {
+      cachedRoomTitle = { key: `${tab.id}\0${tab.url}`, title: extracted };
+    }
+    const outcome = resolveRedetectTitle({
+      currentTitle: draft.title,
+      titleEditedByUser,
+      extractedRoomTitle: extracted,
+      tab,
+      now: new Date(),
+      lang: popupLang(),
+    });
+    if (outcome.status === 'updated') {
+      draft.title = outcome.title;
+      titleAutoFilled = true;
+      titleEditedByUser = false;
+      titleAutoFilledFallback = outcome.isFallback;
+      redetectStatus = T.liveRedetectUpdated.replace('{title}', () => outcome.title);
+      redetectStatusTone = 'ok';
+    } else if (outcome.status === 'kept_manual') {
+      redetectStatus = T.liveRedetectKeptManual.replace('{title}', () => outcome.detectedTitle);
+      redetectStatusTone = 'info';
+    } else {
+      redetectStatus = T.liveRedetectNotFound;
+      redetectStatusTone = 'warn';
+    }
+  } finally {
+    if (seq === redetectOpSeq) {
+      redetectBusy = false;
+      await render();
+    }
+  }
+}
+
 async function enableAutoDetect(): Promise<void> {
   notice = '';
   const granted = await chrome.permissions
@@ -2772,6 +2983,9 @@ async function enableAutoDetect(): Promise<void> {
     .catch(() => false);
   if (!granted) {
     notice = T.autoDetectPermissionDenied;
+  } else {
+    cachedRoomTitle = null;
+    resetRedetectState();
   }
   await render();
 }
@@ -2793,6 +3007,7 @@ async function turnOff(): Promise<void> {
   }
   await activeTab.onPermissionsRemoved(remove, chrome.permissions);
   cachedRoomTitle = null;
+  resetRedetectState();
   resetMeetingFormPreferences();
   draft.consentMethod = '';
   await clearLastConsentMethod(area).catch(() => undefined);
@@ -2805,6 +3020,7 @@ async function startRecording(): Promise<void> {
   if (starting) return;
   const opSeq = ++startOpSeq;
   starting = true;
+  resetRedetectState();
   notice = '';
   const startBtn = document.getElementById('start') as HTMLButtonElement | null;
   if (startBtn) {
@@ -2892,6 +3108,7 @@ async function startRecording(): Promise<void> {
       };
       resetLiveNoteState();
       await clearSessionLiveNotes(chrome.storage.session);
+      resetRedetectState();
       resetMeetingFormPreferences();
       agendaNote = '';
       if (isConsentMethod(usedMethod)) await saveLastConsentMethod(area, usedMethod).catch(() => undefined);

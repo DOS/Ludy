@@ -17,6 +17,7 @@ import { MEETINGS_OPTIONAL_HOST_PERMISSIONS, MEETINGS_OPTIONAL_PERMISSIONS } fro
 import {
   cleanExtractedRoomTitle,
   detectActiveMeetingTab,
+  diagnoseActiveTabCapture,
   extractLiveMeetingTitle,
   meetingPlatformLabel,
   scrapeLiveMeetingTitle,
@@ -121,12 +122,33 @@ describe('detectActiveMeetingTab & platform labels', () => {
 describe('room title sanitization, DOM scraping & banner detail', () => {
   it('sanitizes platform noise, clock prefixes, raw codes, control characters, and caps at 200 chars', () => {
     expect(cleanExtractedRoomTitle('google_meet', '7:59 PM | BD Meeting')).toBe('BD Meeting');
+    expect(cleanExtractedRoomTitle('google_meet', '7:59 PM \u00b7 BD Meeting')).toBe('BD Meeting');
+    expect(cleanExtractedRoomTitle('google_meet', '19:59 \u2022 Q4 Sync')).toBe('Q4 Sync');
+    expect(cleanExtractedRoomTitle('google_meet', '14:30 - Họp tuần')).toBe('Họp tuần');
+    expect(cleanExtractedRoomTitle('google_meet', '10:15 SA \u2014 Họp giao ban')).toBe('Họp giao ban');
+    expect(cleanExtractedRoomTitle('google_meet', '10:30 - 11:00')).toBeNull();
+    expect(cleanExtractedRoomTitle('google_meet', '7:59 PM')).toBeNull();
     expect(cleanExtractedRoomTitle('google_meet', '7:59 PM |')).toBeNull();
     expect(cleanExtractedRoomTitle('google_meet', '19:59 |   BD\u0000\u001f   Meeting  ')).toBe('BD Meeting');
     expect(cleanExtractedRoomTitle('google_meet', 'Meet - upq-uhaz-ibm')).toBeNull();
     expect(cleanExtractedRoomTitle('google_meet', '7:59 PM | upq-uhaz-ibm')).toBeNull();
     expect(cleanExtractedRoomTitle('google_meet', 'Google Meet')).toBeNull();
     expect(cleanExtractedRoomTitle('google_meet', 'Ready to join?')).toBeNull();
+    for (const generic of [
+      'Đang tham gia...',
+      'Đang chuẩn bị...',
+      'Bạn đã rời khỏi cuộc họp',
+      'Cuộc họp tức thì',
+      'Sẵn sàng tham gia?',
+      'Thông tin chi tiết về cuộc họp',
+      'Đang yêu cầu tham gia\u2026',
+      'Chưa có ai khác ở đây',
+      'Instant meeting',
+      'Asking to be let in...',
+      'No one else is here',
+    ]) {
+      expect(cleanExtractedRoomTitle('google_meet', generic)).toBeNull();
+    }
     expect(cleanExtractedRoomTitle('google_meet', 'A'.repeat(250))).toHaveLength(200);
     expect(cleanExtractedRoomTitle('zoom', 'Product Weekly - Zoom Workplace')).toBe('Product Weekly');
     expect(cleanExtractedRoomTitle('zoom', 'Zoom')).toBeNull();
@@ -247,6 +269,195 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
       'Microsoft Teams',
     );
     expect(scrapeLiveMeetingTitle('teams')).toBe('Q1 Planning');
+  });
+
+  it('extracts Google Meet titles on >1,500-node DOMs via footer/tail scans, sibling clock+title pairs, and pre-join lobby headings (#9840)', () => {
+    interface RichMockEl {
+      tagName: string;
+      textContent: string;
+      children: RichMockEl[];
+      nextElementSibling?: RichMockEl | null;
+      attrs: Record<string, string>;
+      hidden: boolean;
+      noise: boolean;
+      rect?: { left: number; top: number; bottom: number; width: number; height: number };
+      innerNodes?: RichMockEl[];
+      getAttribute(name: string): string | null;
+      closest(selector: string): RichMockEl | null;
+      querySelector(selector: string): RichMockEl | null;
+      querySelectorAll(selector: string): RichMockEl[];
+      getBoundingClientRect(): { left: number; top: number; bottom: number; width: number; height: number };
+    }
+    const makeRich = (opts: {
+      tagName?: string;
+      text?: string;
+      children?: RichMockEl[];
+      nextElementSibling?: RichMockEl | null;
+      attrs?: Record<string, string>;
+      hidden?: boolean;
+      noise?: boolean;
+      rect?: { left: number; top: number; bottom: number; width: number; height: number };
+      innerNodes?: RichMockEl[];
+    }): RichMockEl => ({
+      tagName: opts.tagName ?? 'DIV',
+      textContent: opts.text ?? '',
+      children: opts.children ?? [],
+      nextElementSibling: opts.nextElementSibling ?? null,
+      attrs: opts.attrs ?? {},
+      hidden: opts.hidden ?? false,
+      noise: opts.noise ?? false,
+      ...(opts.rect ? { rect: opts.rect } : {}),
+      ...(opts.innerNodes ? { innerNodes: opts.innerNodes } : {}),
+      getAttribute(name: string) {
+        return Object.hasOwn(this.attrs, name) ? this.attrs[name]! : null;
+      },
+      closest(selector: string) {
+        if (selector.includes('[role="log"]') && this.noise) return this;
+        if (selector.includes('[hidden]') && this.hidden) return this;
+        return null;
+      },
+      querySelector(selector: string) {
+        if (selector.includes('button')) {
+          return this.children.find((c) => c.tagName === 'BUTTON' || c.attrs.role === 'button') ?? null;
+        }
+        return null;
+      },
+      querySelectorAll() {
+        return this.innerNodes ?? [];
+      },
+      getBoundingClientRect() {
+        return this.rect ?? { left: 24, top: 740, bottom: 780, width: 200, height: 40 };
+      },
+    });
+
+    vi.stubGlobal('window', { innerWidth: 1280, innerHeight: 800 });
+    const installDoc = (bySelector: Record<string, RichMockEl[]>, title = 'Meet - upq-uhaz-ibm') => {
+      vi.stubGlobal('document', {
+        title,
+        querySelectorAll: (sel: string) => bySelector[sel] ?? [],
+      });
+    };
+
+    // 1. Large 1,500+ node DOM: bottom bar sits at the tail beyond the first 600 nodes.
+    const filler = Array.from({ length: 1_500 }, (_, i) => makeRich({ text: `Tile ${i}`, rect: { left: 100, top: 300, bottom: 400, width: 200, height: 100 } }));
+    installDoc({
+      'span, div, p, button': [...filler, makeRich({ tagName: 'SPAN', text: '14:05 \u00b7 Sprint Planning' })],
+    });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('Sprint Planning');
+
+    // 2. Targeted footer/bottom-bar scan finds title even in a huge DOM.
+    installDoc({
+      'footer, [role="contentinfo"], [role="toolbar"], [data-call-controls]': [
+        makeRich({
+          tagName: 'FOOTER',
+          innerNodes: [makeRich({ tagName: 'SPAN', text: '9:30 SA \u2022 Họp giao ban tuần' })],
+        }),
+      ],
+      'span, div, p, button': filler,
+    });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('Họp giao ban tuần');
+
+    // 3. Adjacent sibling clock + divider + title inside a compact bottom-bar container.
+    installDoc({
+      'span, div, p, button': [
+        makeRich({
+          text: '10:30 AM|Client Kickoff',
+          children: [
+            makeRich({ tagName: 'SPAN', text: '10:30 AM' }),
+            makeRich({ tagName: 'SPAN', text: '|' }),
+            makeRich({ tagName: 'SPAN', text: 'Client Kickoff' }),
+          ],
+        }),
+      ],
+    });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('Client Kickoff');
+
+    // 3b. Google Meet aria-hidden decorative divider between clock and title vs Meet room code.
+    const makeAriaHiddenDividerContainer = (rightText: string): RichMockEl => {
+      const clockChild = makeRich({ tagName: 'SPAN', text: '14:05' });
+      const dividerChild = {
+        ...makeRich({ tagName: 'SPAN', text: '|', hidden: true }),
+        matches: (selector: string) => selector.includes('aria-hidden'),
+      };
+      const titleChild = makeRich({ tagName: 'SPAN', text: rightText });
+      return {
+        ...makeRich({
+          text: `14:05|${rightText}`,
+          children: [clockChild, dividerChild, titleChild],
+        }),
+        childNodes: [
+          { nodeType: 1, childNodes: [{ nodeType: 3, textContent: '14:05' }] },
+          {
+            nodeType: 1,
+            matches: (selector: string) => selector.includes('aria-hidden'),
+            childNodes: [{ nodeType: 3, textContent: '|' }],
+          },
+          { nodeType: 1, childNodes: [{ nodeType: 3, textContent: rightText }] },
+        ],
+      } as unknown as RichMockEl;
+    };
+    installDoc({ 'span, div, p, button': [makeAriaHiddenDividerContainer('BD Meeting')] });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('BD Meeting');
+    installDoc({ 'span, div, p, button': [makeAriaHiddenDividerContainer('upq-uhaz-ibm')] });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBeNull();
+
+    // 3c. Compact bare time range (10:30-11:00) is never treated as a meeting title.
+    expect(cleanExtractedRoomTitle('google_meet', '10:30-11:00')).toBeNull();
+    installDoc({ 'h1, h2, [role="heading"]': [makeRich({ tagName: 'H1', text: '10:30-11:00' })] });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBeNull();
+
+    // 4. Leaf clock node with nextElementSibling chain (and never leaks adjacent <button> controls).
+    const titleSib = makeRich({ tagName: 'SPAN', text: 'Họp sản phẩm Q4' });
+    const sepSib = makeRich({ tagName: 'SPAN', text: '\u00b7', nextElementSibling: titleSib });
+    const clockLeaf = makeRich({ tagName: 'SPAN', text: '14:00 CH', nextElementSibling: sepSib });
+    installDoc({ 'span, div, p, button': [clockLeaf] });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('Họp sản phẩm Q4');
+
+    const muteBtn = makeRich({ tagName: 'BUTTON', text: 'Turn off microphone' });
+    const clockNearBtn = makeRich({ tagName: 'SPAN', text: '14:00', nextElementSibling: muteBtn });
+    installDoc({ 'span, div, p, button': [clockNearBtn] });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBeNull();
+
+    // 5. Pre-join lobby heading in the middle/right panel works while noise and VI boilerplate are rejected.
+    installDoc({
+      'h1, h2, [role="heading"]': [
+        makeRich({ tagName: 'H1', text: 'Sẵn sàng tham gia?', rect: { left: 820, top: 260, bottom: 300, width: 280, height: 40 } }),
+        makeRich({ tagName: 'H1', text: 'Thông tin chi tiết về cuộc họp', rect: { left: 820, top: 260, bottom: 300, width: 280, height: 40 } }),
+        makeRich({ tagName: 'H2', text: 'Private Chat Heading', noise: true, rect: { left: 900, top: 200, bottom: 240, width: 220, height: 40 } }),
+        makeRich({ tagName: 'H1', text: 'Q3 Roadmap Review', rect: { left: 840, top: 320, bottom: 360, width: 300, height: 40 } }),
+      ],
+    });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('Q3 Roadmap Review');
+  });
+
+  it('diagnoseActiveTabCapture classifies meeting, capturable, restricted, and unknown tabs accurately (#9840)', () => {
+    expect(diagnoseActiveTabCapture({ url: 'https://meet.google.com/upq-uhaz-ibm' })).toBe('meeting');
+    expect(diagnoseActiveTabCapture({ url: 'https://us02web.zoom.us/wc/81234567890/join' })).toBe('meeting');
+    expect(diagnoseActiveTabCapture({ url: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_1/0' })).toBe('meeting');
+
+    expect(diagnoseActiveTabCapture({ url: 'https://meet.google.com/' })).toBe('capturable');
+    expect(diagnoseActiveTabCapture({ url: 'https://app.example.com/call' })).toBe('capturable');
+    expect(diagnoseActiveTabCapture({ url: 'http://localhost:3000/room' })).toBe('capturable');
+    expect(diagnoseActiveTabCapture({ url: 'https://chrome.google.com/docs' })).toBe('capturable');
+
+    for (const restricted of [
+      'chrome://extensions',
+      'chrome://newtab/',
+      'edge://settings/profiles',
+      'about:blank',
+      'chrome-extension://abcdefghijklmnop/popup.html',
+      'https://chromewebstore.google.com/detail/ludy/abcdef',
+      'https://chrome.google.com/webstore/category/extensions',
+      'https://chrome.google.com/webstore',
+    ]) {
+      expect(diagnoseActiveTabCapture({ url: restricted })).toBe('restricted');
+    }
+
+    expect(diagnoseActiveTabCapture(undefined)).toBe('unknown');
+    expect(diagnoseActiveTabCapture(null)).toBe('unknown');
+    expect(diagnoseActiveTabCapture({})).toBe('unknown');
+    expect(diagnoseActiveTabCapture({ url: '' })).toBe('unknown');
+    expect(diagnoseActiveTabCapture({ url: 'not-a-url' })).toBe('unknown');
   });
 
   it('extractLiveMeetingTitle requires both scripting and pinned meeting host permissions and sanitizes output', async () => {
@@ -752,6 +963,7 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     initialOrigins: string[];
     getTab: () => { id: number; url?: string; title?: string };
     extractedTitle?: string | null;
+    getExtractedTitle?: () => string | null;
     agendaOff?: boolean;
     twoOrgs?: boolean;
     expireFirstOrgOnNextMe?: () => boolean;
@@ -893,7 +1105,8 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
       scripting: {
         executeScript: async () => {
           executeScriptCalls += 1;
-          return [{ result: opts.extractedTitle ?? null }];
+          const result = opts.getExtractedTitle ? opts.getExtractedTitle() : (opts.extractedTitle ?? null);
+          return [{ result }];
         },
       },
     });
@@ -915,7 +1128,8 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     });
 
     expect(ui.callOrder.indexOf('tabs.query')).toBeLessThan(ui.callOrder.indexOf('me'));
-    expect(ui.idMap.get('live-call-banner')?.textContentValue()).toBe('Đang trong cuộc họp Google Meet · BD Meeting');
+    expect(ui.idMap.get('live-call-text')?.textContentValue()).toBe('Đang trong cuộc họp Google Meet · BD Meeting');
+    expect(ui.idMap.get('live-redetect')?.textContentValue()).toBe(VIETNAMESE.liveRedetect);
     expect(ui.idMap.get('agenda-off')).toBeUndefined();
     expect(ui.idMap.get('enable-auto-detect')).toBeUndefined();
     expect(ui.idMap.get('title')?.value).toBe('BD Meeting');
@@ -1031,6 +1245,56 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     });
     expect(ui.requestedPerms[0]?.permissions?.sort()).toEqual([...MEETINGS_OPTIONAL_PERMISSIONS].sort());
     expect(ui.requestedPerms[0]?.origins?.sort()).toEqual([...MEETINGS_OPTIONAL_HOST_PERMISSIONS].sort());
-    expect(ui.idMap.get('live-call-banner')?.textContentValue()).toBe('Đang trong cuộc họp Google Meet · BD Meeting');
+    expect(ui.idMap.get('live-call-text')?.textContentValue()).toBe('Đang trong cuộc họp Google Meet · BD Meeting');
+  });
+
+  it('supports 1-click Re-detect clearing cachedRoomTitle, updating auto-filled titles, preserving manual edits, and showing status feedback (#9840)', async () => {
+    let dynamicTitle: string | null = null;
+    const ui = await mountPopup({
+      initialPermissions: [...MEETINGS_OPTIONAL_PERMISSIONS],
+      initialOrigins: [...MEETINGS_OPTIONAL_HOST_PERMISSIONS],
+      getTab: () => ({ id: 1, url: 'https://meet.google.com/upq-uhaz-ibm', title: 'Meet - upq-uhaz-ibm' }),
+      getExtractedTitle: () => dynamicTitle,
+    });
+
+    // Initial load had no room title yet -> fallback title filled, banner shows room code.
+    expect(ui.idMap.get('title')?.value).toMatch(/^Họp Google Meet \d{2}:\d{2} \d{2}\/\d{2}$/);
+    expect(ui.idMap.get('live-call-text')?.textContentValue()).toBe('Đang trong cuộc họp Google Meet · upq-uhaz-ibm');
+    expect(ui.getExecuteScriptCalls()).toBe(1);
+
+    // 1. Click Re-detect after Meet renders the room title -> updates input, banner, and role="status" feedback with 1 script call.
+    dynamicTitle = 'Q4 Product Sync';
+    ui.idMap.get('live-redetect')!.click();
+    await vi.waitFor(() => {
+      expect(ui.idMap.get('title')?.value).toBe('Q4 Product Sync');
+    });
+    expect(ui.getExecuteScriptCalls()).toBe(2);
+    expect(ui.idMap.get('live-call-text')?.textContentValue()).toBe('Đang trong cuộc họp Google Meet · Q4 Product Sync');
+    const statusEl = ui.idMap.get('live-redetect-status');
+    expect(statusEl?.attributes.role).toBe('status');
+    expect(statusEl?.hidden).toBe(false);
+    expect(statusEl?.textContentValue()).toBe(VIETNAMESE.liveRedetectUpdated.replace('{title}', 'Q4 Product Sync'));
+
+    // 2. User edits title manually -> Re-detect refreshes banner and reports detected room without clobbering manual title.
+    ui.idMap.get('title')!.setValue('Họp riêng khách hàng');
+    dynamicTitle = 'Updated Room Title';
+    ui.idMap.get('live-redetect')!.click();
+    await vi.waitFor(() => {
+      expect(ui.idMap.get('live-call-text')?.textContentValue()).toBe('Đang trong cuộc họp Google Meet · Updated Room Title');
+    });
+    expect(ui.getExecuteScriptCalls()).toBe(3);
+    expect(ui.idMap.get('title')?.value).toBe('Họp riêng khách hàng');
+    expect(ui.idMap.get('live-redetect-status')?.textContentValue()).toBe(
+      VIETNAMESE.liveRedetectKeptManual.replace('{title}', 'Updated Room Title'),
+    );
+
+    // 3. Re-detect when no room title is found keeps manual title and shows not-found status without double-executing script.
+    dynamicTitle = null;
+    ui.idMap.get('live-redetect')!.click();
+    await vi.waitFor(() => {
+      expect(ui.idMap.get('live-redetect-status')?.textContentValue()).toBe(VIETNAMESE.liveRedetectNotFound);
+    });
+    expect(ui.getExecuteScriptCalls()).toBe(4);
+    expect(ui.idMap.get('title')?.value).toBe('Họp riêng khách hàng');
   });
 });

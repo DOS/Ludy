@@ -90,7 +90,7 @@
   box-sizing: border-box;
 }
 
-[hidden]:not(.start-hint, .rec-note-status, .alert-banner) {
+[hidden]:not(.start-hint, .rec-note-status, .live-redetect-status, .alert-banner) {
   display: none !important;
 }
 
@@ -609,11 +609,17 @@ textarea {
 }
 
 /* Live meeting detection banner */
+.live-call-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .live-call-banner {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 8px;
+  padding: 4px 6px 4px 8px;
   border-radius: var(--radius-card);
   background: var(--live-green-soft);
   border: 1px solid var(--live-green-border);
@@ -637,6 +643,109 @@ textarea {
   white-space: nowrap;
   min-width: 0;
   flex: 1 1 auto;
+}
+
+button.live-call-redetect {
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--live-green);
+  background: var(--card);
+  border: 1px solid var(--live-green-border);
+  border-radius: var(--radius-control);
+}
+
+button.live-call-redetect:hover:not(:disabled) {
+  background: var(--live-green-soft);
+  color: var(--live-green);
+  box-shadow: none;
+}
+
+.live-redetect-status {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted-fg);
+}
+
+.live-redetect-status.is-ok {
+  color: var(--success);
+}
+
+.live-redetect-status.is-warn {
+  color: var(--warning);
+}
+
+/* Pre-recording mic and tab readiness diagnostics */
+.readiness-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.readiness-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.readiness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+
+.readiness-pill--ok {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.readiness-pill--warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-color: var(--warning);
+}
+
+.readiness-pill--danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+button.readiness-action {
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.readiness-tab-warning {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: var(--radius-control);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning);
+  color: var(--warning);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
 }
 
 .auto-detect-bar {
@@ -969,6 +1078,48 @@ textarea {
   white-space: nowrap;
   flex: 1;
   min-width: 0;
+}
+
+.rec-mode-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.rec-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  border: 1px solid transparent;
+}
+
+.rec-mode-pill--ok {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.rec-mode-pill--warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-color: var(--warning);
+}
+
+.rec-mode-pill--info {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.rec-mode-pill--neutral {
+  background: var(--card);
+  color: var(--muted-fg);
+  border-color: var(--border);
 }
 
 .rec-notes {
@@ -1675,6 +1826,7 @@ button.recent-copy-link {
 /* Smooth entry/exit for status notices, feedback banners, and revealed panels (@starting-style + allow-discrete). */
 .start-hint,
 .rec-note-status,
+.live-redetect-status,
 .alert-banner {
   opacity: 1;
   transition-property: opacity, display;
@@ -1685,6 +1837,7 @@ button.recent-copy-link {
 
 .start-hint[hidden],
 .rec-note-status[hidden],
+.live-redetect-status[hidden],
 .alert-banner[hidden] {
   display: none;
   opacity: 0;
@@ -1707,6 +1860,8 @@ button.recent-copy-link {
 .card,
 .signin-card,
 .rec-card,
+.rec-mode-pills,
+.readiness-strip,
 .live-call-banner,
 .lost,
 .agenda {
@@ -1719,6 +1874,7 @@ button.recent-copy-link {
 @starting-style {
   .start-hint,
   .rec-note-status,
+  .live-redetect-status,
   .alert-banner,
   #notes-status,
   #copy-note,
@@ -1730,6 +1886,8 @@ button.recent-copy-link {
   .card,
   .signin-card,
   .rec-card,
+  .rec-mode-pills,
+  .readiness-strip,
   .live-call-banner,
   .lost,
   .agenda {
@@ -1826,6 +1984,7 @@ button.recent-copy-link {
 
   .start-hint,
   .rec-note-status,
+  .live-redetect-status,
   .alert-banner,
   #notes-status,
   #copy-note,
@@ -1846,6 +2005,7 @@ button.recent-copy-link {
 
   .start-hint[hidden],
   .rec-note-status[hidden],
+  .live-redetect-status[hidden],
   .alert-banner[hidden] {
     translate: 0 -4px;
   }
@@ -1853,6 +2013,7 @@ button.recent-copy-link {
   @starting-style {
     .start-hint,
     .rec-note-status,
+    .live-redetect-status,
     .alert-banner,
     #notes-status,
     #copy-note,
@@ -1868,6 +2029,7 @@ button.recent-copy-link {
 @media (prefers-reduced-motion: reduce) {
   .start-hint,
   .rec-note-status,
+  .live-redetect-status,
   .alert-banner,
   #notes-status,
   #copy-note,
@@ -1880,6 +2042,8 @@ button.recent-copy-link {
   .card,
   .signin-card,
   .rec-card,
+  .rec-mode-pills,
+  .readiness-strip,
   .live-call-banner,
   .lost,
   .agenda {
