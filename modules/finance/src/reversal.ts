@@ -21,7 +21,7 @@ import { assertUsableAccounts } from './accounts.ts';
 import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
 import { REVERSAL_SOURCE_TYPE } from './domain/ledger.ts';
-import { activeFxSettlementVoucherId } from './fx-settlement.ts';
+import { activeFxSettlementVoucherId, lockFxDocument, lockFxPartyBalance } from './fx-settlement.ts';
 import { postJournalEntry } from './ledger.ts';
 import { marketplaceReversalNotes } from './marketplace-reversal-guard.ts';
 import { chartChangeRefused } from './purchase-regime.ts';
@@ -164,16 +164,26 @@ async function refuseFxSettledDocumentReversal(ctx: QueryContext, entry: { sourc
   }
 }
 
-// The direction of the document an entry records (a purchase or a sale, #313), or null for an entry with no document.
-async function documentDirection(ctx: CommandContext, entry: { source_type: string; source_id: string }): Promise<DocumentDirection | null> {
+// The direction and party group of the document an entry records (a purchase or a sale, #313), or null for an entry with no document.
+async function documentLockInfo(
+  ctx: CommandContext,
+  entry: { source_type: string; source_id: string },
+): Promise<{ direction: DocumentDirection; partyGroupId: string | null } | null> {
   if (entry.source_type !== PURCHASE_SOURCE) return null;
-  const document = await ctx.trx
-    .selectFrom('ludy_finance.purchase_document')
-    .select('direction')
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', entry.source_id)
-    .executeTakeFirst();
-  return document?.direction ?? 'purchase';
+  const { rows } = await sql<{ direction: DocumentDirection | null; party_group_id: string | null }>`
+    SELECT d.direction,
+           coalesce(p.duplicate_of, p.id, d.party_id)::text AS party_group_id
+      FROM ludy_finance.purchase_document d
+      LEFT JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+     WHERE d.org_id = ${ctx.orgId}::uuid
+       AND d.id = ${entry.source_id}::uuid`.execute(ctx.trx);
+  const row = rows[0];
+  return { direction: row?.direction ?? 'purchase', partyGroupId: row?.party_group_id ?? null };
+}
+
+async function documentDirection(ctx: CommandContext, entry: { source_type: string; source_id: string }): Promise<DocumentDirection | null> {
+  const info = await documentLockInfo(ctx, entry);
+  return info ? info.direction : null;
 }
 
 const VOID_LABELS: Record<DocumentDirection, string> = { purchase: 'hủy chứng từ mua', sale: 'hủy chứng từ bán' };
@@ -240,6 +250,15 @@ export async function postReversal(
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
   // Under the entity's lock and the books of the day of the mirror, for every poster of a reversal (the approval of one and a replacement invoice).
   await refuseRegimeChange(ctx, entry, entryDate);
+  // Serialize document voiding against concurrent voucher FX settlements, invoice allocations, and supplier payments
+  // using the exact same lock order as cash-voucher.ts and supplier-payment.ts: lockBooks -> lockFxPartyBalance -> lockFxDocument (#9825).
+  const docInfo = await documentLockInfo(ctx, entry);
+  if (docInfo) {
+    if (docInfo.partyGroupId) {
+      await lockFxPartyBalance(ctx, entry.legal_entity_id, docInfo.direction, docInfo.partyGroupId);
+    }
+    await lockFxDocument(ctx, entry.source_id);
+  }
   await refuseFxSettledDocumentReversal(ctx, entry, entryDate);
   const lines = await ctx.trx
     .selectFrom('ludy_finance.journal_line')
@@ -299,7 +318,7 @@ export async function postReversal(
       })
       .execute();
     // The event keeps its name for sales too (finance.purchase_document holds both directions) and says which it was.
-    const direction = (await documentDirection(ctx, entry)) ?? 'purchase';
+    const direction = docInfo?.direction ?? 'purchase';
     const voided = direction === 'sale' ? 'Hủy chứng từ bán do đảo bút toán' : 'Hủy chứng từ mua do đảo bút toán';
     await ctx.activity('finance.purchase_document', voidedDocumentId, direction === 'sale' ? 'sale.voided' : 'purchase.voided', voided);
     await ctx.emit('finance.purchase.voided', { documentId: voidedDocumentId, reversalEntryId: journalEntryId, direction });
