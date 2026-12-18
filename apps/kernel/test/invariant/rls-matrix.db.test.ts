@@ -167,6 +167,8 @@ const PENDING_TABLES = new Set<string>([
   // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
   // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
   // #9314 Step 0 (#9697) -> Step 1: ludy_crm.rep_style_profile graduated to active RLS checks.
+  // #9751 (Step 0): wake-driven Dy pre-meeting brief drafts (PRIMARY KEY (org_id, id), apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, system-only insert, DELETE revoked). Lands before its migration.
+  'ludy_crm.pre_meeting_brief',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -288,6 +290,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_crm.enrichment_connector', () => 'false'], // CRM BYO external enrichment connectors (#9548); read in user and system contexts only, agent contexts read none.
   ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
+  ['ludy_crm.pre_meeting_brief', () => 'false'], // Wake-driven Dy pre-meeting brief drafts (#9751): closed to member_vy via member_vy_sealed_closed; read in user and system contexts only.
   ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
@@ -2479,6 +2482,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A stage of the CRM pipeline (#2225): open stages only here, since an org has one won and one lost stage at most.
   'ludy_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },
+  // #9751 (Step 0): wake-driven Dy pre-meeting brief drafts (PRIMARY KEY (org_id, id), UNIQUE (org_id, target_kind, target_id, target_starts_at),
+  // apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, INSERT by system worker only, UPDATE by owner/admin/member or system, DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.pre_meeting_brief': {
+    noInsertControl: 'only the system worker stages wake-driven pre-meeting briefs; a user context is refused (crm-pre-meeting-brief.db.test.ts tests it)',
+    make: (o) => {
+      const startsAt = new Date(Date.now() + 4 * 3_600_000).toISOString();
+      const expiresAt = new Date(Date.now() + 28 * 3_600_000).toISOString();
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          target_kind: 'booking',
+          target_id: randomUUID(),
+          target_starts_at: startsAt,
+          party_id: o.party,
+          status: 'pending',
+          origin: 'fallback',
+          tainted: 'false',
+          summary: 'RLS matrix pre-meeting brief summary',
+          points: JSON.stringify(['Review deal history and open next steps']),
+          facts: JSON.stringify({ openDealsCount: 0, openNextStepsCount: 0 }),
+          quiet_threshold_days: 60,
+          expires_at: expiresAt,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
+  },
   // A quote of a deal (Q1 of docs/plan/crm-quotes.md, #2693): a draft of the org's, for a deal and its party, with the money columns at their zero defaults.
   // Tenant roles update the mutable columns only (a column grant), so the update probes assign the remarks to themselves. Who may write is the command's access
   // (owners, admins and members); a viewer never reaches the table.
