@@ -265,7 +265,7 @@ describe('session live notes hardening (#10018)', () => {
     });
     expect(out[0]?.elapsedSeconds).toBe(0);
     expect(out[0]?.stamp).toBe('[00: 09]');
-    expect(noLoneSurrogate(out[0]?.text)).toBe(true);
+    expect(noLoneSurrogate(out[0]?.text ?? '')).toBe(true);
     expect(Array.from(out[0]?.text ?? '')).toHaveLength(LIVE_NOTE_TEXT_MAX);
   });
 
