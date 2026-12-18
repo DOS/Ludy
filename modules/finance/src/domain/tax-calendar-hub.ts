@@ -22,7 +22,7 @@ import {
   type TaxProfileSettings,
   type VatFilingPeriod,
 } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 import { daysBetween } from './payment-reminder.ts';
 
@@ -384,7 +384,7 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
     assessmentIds: string[];
     draftCount: number;
     postedCount: number;
-    totalTax: Decimal;
+    totalTax: DecimalValue;
     receipt: TaxCalendarReceiptRef | null;
   }
   const fctGroups = new Map<string, FctGroup>();
@@ -601,7 +601,7 @@ export function deriveFctCashForecastEstimates(
   horizonDays: number = TAX_CALENDAR_HORIZON_90D,
 ): { estimates: CashForecastTaxEstimate[]; markers: CashForecastTaxMarker[]; truncated: boolean } {
   const last = addCalendarDays(today, horizonDays);
-  const grouped = new Map<string, { period: string; dueDate: string; amount: Decimal }>();
+  const grouped = new Map<string, { period: string; dueDate: string; amount: DecimalValue }>();
 
   for (const a of assessments) {
     if (a.status === 'voided') continue;

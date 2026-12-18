@@ -26,7 +26,7 @@ import {
   type VatFilingPeriod,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { financeCitEstimate } from './cit-estimate.ts';
 import { canonical } from './domain/money.ts';
 import {
@@ -217,7 +217,7 @@ async function loadPit3335ByMonth(
   legalEntityId: string,
   from: string,
   to: string,
-): Promise<Map<string, Decimal>> {
+): Promise<Map<string, DecimalValue>> {
   const { rows } = await sql<{ ym: string; accrued_payable: string }>`
     SELECT pg_catalog.to_char(e.entry_date, 'YYYY-MM') AS ym,
            coalesce(pg_catalog.sum(l.credit), 0)::text AS accrued_payable
@@ -237,7 +237,7 @@ async function loadPit3335ByMonth(
      GROUP BY pg_catalog.to_char(e.entry_date, 'YYYY-MM')
   `.execute(ctx.trx);
 
-  const map = new Map<string, Decimal>();
+  const map = new Map<string, DecimalValue>();
   for (const r of rows) {
     map.set(r.ym, new Decimal(r.accrued_payable));
   }

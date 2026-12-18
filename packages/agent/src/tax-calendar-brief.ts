@@ -98,7 +98,7 @@ const VI_HEDGE = /(?<![\p{L}])(?:nên|cần\s+(?:xem|rà|kiểm|ưu\s+tiên|xử
 const EN_HEDGE = /(?<![\p{L}])(?:consider|may|recommend|recommended|suggest|suggested|should|worth|prioritize|review)(?![\p{L}])/iu;
 
 function collectGroundedNumbers(facts: TaxCalendarBriefFacts): Set<string> {
-  const nums = new Set<string>(['0', '1', '2', '3', '7', '10', '20', '30', '90', '103', '126', '252']);
+  const nums = new Set<string>(['0', '01', '03', '05', '1', '2', '3', '7', '10', '20', '30', '90', '103', '126', '252']);
   const addNum = (val: number | string | null | undefined) => {
     if (val === null || val === undefined) return;
     const str = String(val).trim();
@@ -134,7 +134,7 @@ function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
     const normalized = raw.replace(',', '.');
     if (grounded.has(normalized)) continue;
     const asInt = Number.parseInt(normalized, 10);
-    if (Number.isFinite(asInt) && String(asInt) === normalized && grounded.has(String(asInt))) {
+    if (Number.isFinite(asInt) && /^\d+$/.test(normalized) && grounded.has(String(asInt))) {
       continue;
     }
     return true;

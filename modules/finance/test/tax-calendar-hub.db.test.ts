@@ -160,7 +160,7 @@ suite('Unified Tax Calendar Hub & Cash Forecast FCT (Wave 5A-1, #9886)', () => {
           cit_taxable_vnd, cit_amount_vnd, vat_taxable_vnd, vat_amount_vnd,
           deductible_vat, status, journal_entry_id, created_by)
        VALUES
-         ($1::uuid, $2::uuid, $3::uuid, $4, 'net', 'services', 'USD',
+         ($1::uuid, $2::uuid, $3::uuid, $4, 'net', 'services_saas', 'USD',
           '1000', '25000', '25000000', '0.05', '0.05',
           '26315789', '1315789', '27700831', '1385042',
           true, 'posted', $5::uuid, $6::uuid)`,
