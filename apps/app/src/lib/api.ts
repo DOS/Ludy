@@ -324,7 +324,12 @@ async function sendWithProgress(input: {
       if (contentType) headers.set('content-type', contentType);
       const retryAfter = xhr.getResponseHeader('retry-after');
       if (retryAfter) headers.set('retry-after', retryAfter);
-      const response = new Response(xhr.responseText, { status: status || 500, headers });
+      const requestId = xhr.getResponseHeader('x-request-id');
+      if (requestId) headers.set('x-request-id', requestId);
+      const responseStatus = status || 500;
+      // 204/205/304 are null-body statuses (S3 presigned POST returns 204): passing "" throws TypeError in Response().
+      const isNullBody = responseStatus === 204 || responseStatus === 205 || responseStatus === 304;
+      const response = new Response(isNullBody ? null : xhr.responseText, { status: responseStatus, headers });
       resolve({ ok, status, json, response });
     };
     xhr.onerror = () => {

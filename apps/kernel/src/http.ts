@@ -1024,9 +1024,7 @@ function held(bytes: Uint8Array, release: () => void): ReadableStream<Uint8Array
 }
 
 // Streams verified blob chunks directly to an HTTP response while holding the large-transfer slot until EOF or cancel (#414).
-function heldStream(chunks: AsyncIterable<Uint8Array>, release: () => void): ReadableStream<Uint8Array> {
-  const timer = setTimeout(release, 15 * 60_000);
-  timer.unref();
+function heldStream(chunks: AsyncIterable<Uint8Array>, release: () => void, close?: () => Promise<void>): ReadableStream<Uint8Array> {
   let released = false;
   const done = () => {
     if (released) return;
@@ -1034,6 +1032,8 @@ function heldStream(chunks: AsyncIterable<Uint8Array>, release: () => void): Rea
     clearTimeout(timer);
     release();
   };
+  const timer = setTimeout(done, 15 * 60_000);
+  timer.unref();
   const iterator = chunks[Symbol.asyncIterator]();
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -1041,18 +1041,21 @@ function heldStream(chunks: AsyncIterable<Uint8Array>, release: () => void): Rea
         const step = await iterator.next();
         if (step.done) {
           controller.close();
+          await close?.().catch(() => undefined);
           done();
           return;
         }
         controller.enqueue(step.value);
       } catch (error) {
         await iterator.return?.().catch(() => undefined);
+        await close?.().catch(() => undefined);
         done();
         controller.error(error);
       }
     },
     async cancel() {
       await iterator.return?.().catch(() => undefined);
+      await close?.().catch(() => undefined);
       done();
     },
   });
@@ -7110,13 +7113,15 @@ export function createHttpApp(deps: HttpDeps) {
       };
       // A file larger than a document (a Social video, #414) verifies its sha256 while streaming and streams directly
       // to the response without buffering the whole blob in RAM, holding a large slot until the stream finishes.
-      if (Number(file.size_bytes) > MAX_UPLOAD_BYTES) {
+      const recordedSize = Number(file.size_bytes);
+      if (recordedSize > MAX_UPLOAD_BYTES) {
         const releaseLarge = large.tryAcquire(user.userId);
         if (!releaseLarge) throw busy(c);
         try {
-          const verified = await openVerified(store, ref);
+          const cap = Number.isSafeInteger(recordedSize) && recordedSize >= 0 ? recordedSize : undefined;
+          const verified = await openVerified(store, ref, cap);
           responseHeaders['content-length'] = String(verified.size);
-          return new Response(heldStream(verified.chunks, releaseLarge), { headers: responseHeaders });
+          return new Response(heldStream(verified.chunks, releaseLarge, verified.close), { headers: responseHeaders });
         } catch (error) {
           releaseLarge();
           throw error;

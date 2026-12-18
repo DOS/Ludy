@@ -28,6 +28,54 @@ export interface BlobDeleteOptions {
 export interface BlobStream {
   size?: number | undefined;
   chunks: AsyncIterable<Uint8Array>;
+  // Closes the underlying file handle or network body even if chunks was never iterated (#414).
+  close?: (() => Promise<void>) | undefined;
+}
+
+// Wraps an async chunk producer so calling iterator.return() BEFORE the first next() still invokes onClose
+// (in JS, calling .return() on an unstarted async generator skips its finally block).
+function closableChunks(
+  producer: () => AsyncGenerator<Uint8Array>,
+  onClose: () => Promise<void>,
+): AsyncIterable<Uint8Array> {
+  return {
+    [Symbol.asyncIterator]() {
+      const inner = producer();
+      let closed = false;
+      const closeOnce = async () => {
+        if (closed) return;
+        closed = true;
+        await onClose().catch(() => undefined);
+      };
+      return {
+        async next() {
+          try {
+            const step = await inner.next();
+            if (step.done) await closeOnce();
+            return step;
+          } catch (error) {
+            await closeOnce();
+            throw error;
+          }
+        },
+        async return(value?: unknown) {
+          try {
+            await inner.return(value as never);
+          } finally {
+            await closeOnce();
+          }
+          return { done: true as const, value: undefined };
+        },
+        async throw(err?: unknown) {
+          try {
+            return await inner.throw(err);
+          } finally {
+            await closeOnce();
+          }
+        },
+      };
+    },
+  };
 }
 
 export interface BlobStore {
@@ -307,16 +355,21 @@ export async function verifyBlobStream(store: BlobStore, ref: BlobRef, maxBytes?
   }
   const opened = await store.open(ref.key, ref.generation, maxBytes);
   if (maxBytes !== undefined && opened.size !== undefined && opened.size > maxBytes) {
+    await opened.close?.().catch(() => undefined);
     const it = opened.chunks[Symbol.asyncIterator]();
     await it.return?.().catch(() => undefined);
     throw new BlobTooLargeError(ref.key, maxBytes);
   }
   const hash = createHash('sha256');
   let size = 0;
-  for await (const chunk of opened.chunks) {
-    size += chunk.byteLength;
-    if (maxBytes !== undefined && size > maxBytes) throw new BlobTooLargeError(ref.key, maxBytes);
-    hash.update(chunk);
+  try {
+    for await (const chunk of opened.chunks) {
+      size += chunk.byteLength;
+      if (maxBytes !== undefined && size > maxBytes) throw new BlobTooLargeError(ref.key, maxBytes);
+      hash.update(chunk);
+    }
+  } finally {
+    await opened.close?.().catch(() => undefined);
   }
   if (hash.digest('hex') !== ref.sha256) throw new BlobIntegrityError(ref);
   return { size };
@@ -324,27 +377,51 @@ export async function verifyBlobStream(store: BlobStore, ref: BlobRef, maxBytes?
 
 // Opens a stored blob as a verified stream (#414): hashes the full object while streaming first so tampered or oversized
 // blobs fail closed (BlobIntegrityError / BlobTooLargeError) BEFORE a single byte is yielded to HTTP responses or
-// third-party publishers, then streams chunks with a second running sha256 check to catch any concurrent swap on an
+// third-party publishers. The second stream is opened lazily on the first next() call so closing before reading never
+// leaks a file descriptor or S3 socket, and runs a second running sha256 check to catch any concurrent swap on an
 // unversioned store. Memory stays O(chunkSize) regardless of file size.
 export async function openVerified(
   store: BlobStore,
   ref: BlobRef,
   maxBytes?: number,
-): Promise<{ size: number; chunks: AsyncIterable<Uint8Array> }> {
+): Promise<{ size: number; chunks: AsyncIterable<Uint8Array>; close: () => Promise<void> }> {
   assertReadCap(maxBytes);
   if (!store.open) {
     const bytes = await readVerified(store, ref, maxBytes);
     async function* single(): AsyncGenerator<Uint8Array> {
       if (bytes.byteLength > 0) yield bytes;
     }
-    return { size: bytes.byteLength, chunks: single() };
+    return { size: bytes.byteLength, chunks: single(), close: async () => undefined };
   }
+  const openStore = store.open.bind(store);
   const { size } = await verifyBlobStream(store, ref, maxBytes);
-  const opened = await store.open(ref.key, ref.generation, maxBytes);
+  let activeStream: BlobStream | null = null;
+  let activeIterator: AsyncIterator<Uint8Array> | null = null;
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    const it = activeIterator;
+    const st = activeStream;
+    activeIterator = null;
+    activeStream = null;
+    await it?.return?.().catch(() => undefined);
+    await st?.close?.().catch(() => undefined);
+  };
   async function* verifiedChunks(): AsyncGenerator<Uint8Array> {
+    if (closed) return;
+    const opened = await openStore(ref.key, ref.generation, maxBytes);
+    if (closed) {
+      await opened.close?.().catch(() => undefined);
+      const it = opened.chunks[Symbol.asyncIterator]();
+      await it.return?.().catch(() => undefined);
+      return;
+    }
+    activeStream = opened;
+    const iterator = opened.chunks[Symbol.asyncIterator]();
+    activeIterator = iterator;
     const hash = createHash('sha256');
     let seen = 0;
-    const iterator = opened.chunks[Symbol.asyncIterator]();
     try {
       for (;;) {
         const step = await iterator.next();
@@ -358,10 +435,10 @@ export async function openVerified(
       }
       if (seen !== size || hash.digest('hex') !== ref.sha256) throw new BlobIntegrityError(ref);
     } finally {
-      await iterator.return?.().catch(() => undefined);
+      await close();
     }
   }
-  return { size, chunks: verifiedChunks() };
+  return { size, chunks: closableChunks(verifiedChunks, close), close };
 }
 
 // A read cap is a whole number of bytes, 0 or more; undefined reads uncapped. Each store checks it as well as
@@ -840,7 +917,8 @@ export class LocalDiskStore implements BlobStore {
   }
 
   // Streams a stored file in 64 KiB pieces without holding it whole in memory (#414). Refuses a file over maxBytes
-  // both from its initial stat() and while reading, and closes the file descriptor on completion, error, or early exit.
+  // both from its initial stat() and while reading, and closes the file descriptor on completion, error, or early close
+  // (including when closed before the first chunk is read).
   async open(key: string, _generation?: string | null, maxBytes?: number): Promise<BlobStream> {
     assertReadCap(maxBytes);
     const target = this.path(key);
@@ -861,11 +939,18 @@ export class LocalDiskStore implements BlobStore {
       if (errorCode(error) === 'ENOENT') throw new BlobNotFoundError(key);
       throw error;
     }
+    let closed = false;
+    const closeHandle = async () => {
+      if (closed) return;
+      closed = true;
+      await handle.close().catch(() => undefined);
+    };
     const CHUNK_BYTES = 64 * 1024;
     async function* chunks(): AsyncGenerator<Uint8Array> {
       let seen = 0;
       try {
         for (;;) {
+          if (closed) return;
           const buf = Buffer.allocUnsafe(CHUNK_BYTES);
           const { bytesRead } = await handle.read(buf, 0, CHUNK_BYTES, null);
           if (bytesRead === 0) return;
@@ -874,10 +959,10 @@ export class LocalDiskStore implements BlobStore {
           yield new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
         }
       } finally {
-        await handle.close().catch(() => undefined);
+        await closeHandle();
       }
     }
-    return { size: fileSize, chunks: chunks() };
+    return { size: fileSize, chunks: closableChunks(chunks, closeHandle), close: closeHandle };
   }
 
   async getRange(key: string, start: number, end: number, _generation?: string | null, maxBytes?: number): Promise<Uint8Array> {

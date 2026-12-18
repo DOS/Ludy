@@ -797,6 +797,7 @@ export class S3BlobStore implements BlobStore {
   }
 
   // Streams a stored object (pinned to its recorded version when versioned) without buffering it whole in memory (#414).
+  // Calling close() or iterator.return() before the first next() immediately cancels the S3 body stream to avoid socket leaks.
   async open(key: string, generation?: string | null, maxBytes?: number): Promise<BlobStream> {
     assertStorageKey(key);
     assertReadCap(maxBytes);
@@ -817,22 +818,49 @@ export class S3BlobStore implements BlobStore {
       await stream.cancel().catch(() => undefined);
       throw new BlobTooLargeError(key, maxBytes);
     }
-    async function* chunks(): AsyncGenerator<Uint8Array> {
-      const reader = stream.getReader();
-      let seen = 0;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) return;
-          seen += value.byteLength;
-          if (maxBytes !== undefined && seen > maxBytes) throw new BlobTooLargeError(key, maxBytes);
-          yield value;
-        }
-      } finally {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let closed = false;
+    const closeStream = async () => {
+      if (closed) return;
+      closed = true;
+      if (reader) {
         await reader.cancel().catch(() => undefined);
+      } else {
+        await stream.cancel().catch(() => undefined);
       }
-    }
-    return { ...(out.ContentLength !== undefined ? { size: out.ContentLength } : {}), chunks: chunks() };
+    };
+    const chunks: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]() {
+        let seen = 0;
+        return {
+          async next() {
+            if (closed) return { done: true as const, value: undefined };
+            if (!reader) reader = stream.getReader();
+            try {
+              const { done, value } = await reader.read();
+              if (done) {
+                await closeStream();
+                return { done: true as const, value: undefined };
+              }
+              seen += value.byteLength;
+              if (maxBytes !== undefined && seen > maxBytes) {
+                await closeStream();
+                throw new BlobTooLargeError(key, maxBytes);
+              }
+              return { done: false as const, value };
+            } catch (error) {
+              await closeStream();
+              throw error;
+            }
+          },
+          async return() {
+            await closeStream();
+            return { done: true as const, value: undefined };
+          },
+        };
+      },
+    };
+    return { ...(out.ContentLength !== undefined ? { size: out.ContentLength } : {}), chunks, close: closeStream };
   }
 
   // Reads a byte slice [start, end] (inclusive) via S3 GetObject with Range header.
@@ -1239,22 +1267,49 @@ export class S3BlobStore implements BlobStore {
       await stream.cancel().catch(() => undefined);
       throw new BlobTooLargeError(key, maxBytes);
     }
-    async function* chunks(): AsyncGenerator<Uint8Array> {
-      const reader = stream.getReader();
-      let size = 0;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) return;
-          size += value.byteLength;
-          if (size > maxBytes) throw new BlobTooLargeError(key, maxBytes);
-          yield value;
-        }
-      } finally {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let closed = false;
+    const closeStream = async () => {
+      if (closed) return;
+      closed = true;
+      if (reader) {
         await reader.cancel().catch(() => undefined);
+      } else {
+        await stream.cancel().catch(() => undefined);
       }
-    }
-    return { size: out.ContentLength, chunks: chunks() };
+    };
+    const chunks: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]() {
+        let size = 0;
+        return {
+          async next() {
+            if (closed) return { done: true as const, value: undefined };
+            if (!reader) reader = stream.getReader();
+            try {
+              const { done, value } = await reader.read();
+              if (done) {
+                await closeStream();
+                return { done: true as const, value: undefined };
+              }
+              size += value.byteLength;
+              if (size > maxBytes) {
+                await closeStream();
+                throw new BlobTooLargeError(key, maxBytes);
+              }
+              return { done: false as const, value };
+            } catch (error) {
+              await closeStream();
+              throw error;
+            }
+          },
+          async return() {
+            await closeStream();
+            return { done: true as const, value: undefined };
+          },
+        };
+      },
+    };
+    return { size: out.ContentLength, chunks };
   }
 
   // Streams the staged object through sha256 and a byte count, and stops reading as soon as it passes maxBytes.

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import {
+  FacebookPagePublisher,
   InstagramPublisher,
   LinkedInPublisher,
-  MetaPagePublisher,
   TikTokPublisher,
   XPublisher,
   YouTubePublisher,
@@ -78,10 +78,10 @@ describe('streaming social publishers via openMedia (#414)', () => {
       throw new Error(`unexpected ${init?.method} ${u}`);
     };
     const size = 9 * 1024 * 1024;
-    const publisher = new YouTubePublisher({ clientId: 'cid', clientSecret: 'sec', redirectUri: 'https://app.test/cb' }, fetchImpl);
+    const publisher = new YouTubePublisher({ clientId: '1234567890-abcdef123456.apps.googleusercontent.com', clientSecret: 'sec' }, fetchImpl);
     const input: PublishInput = {
       externalAccountId: 'UC1234567890123456789012',
-      secret: JSON.stringify({ accessToken: 'yt-token' }),
+      secret: JSON.stringify({ accessToken: 'yt-token', refreshToken: 'yt-ref' }),
       content: { title: 'Video lớn', body: 'Mô tả', linkUrl: null, media: [{ fileId: 'f-1', mime: 'video/mp4', sizeBytes: size, altText: null }] },
       readMedia: noReadMedia,
       openMedia: async () => streamFrom(size, 1024 * 1024),
@@ -113,10 +113,10 @@ describe('streaming social publishers via openMedia (#414)', () => {
       throw new Error(`unexpected ${init?.method} ${u}`);
     };
     const size = 34 * 1024 * 1024;
-    const publisher = new TikTokPublisher({ clientKey: 'ck', clientSecret: 'cs', redirectUri: 'https://app.test/cb', inbox: true }, fetchImpl);
+    const publisher = new TikTokPublisher({ clientKey: 'clientkey1234', clientSecret: 'cs', inbox: true }, fetchImpl);
     const result = await publisher.publish({
       externalAccountId: 'open-1',
-      secret: JSON.stringify({ accessToken: 'act.1' }),
+      secret: JSON.stringify({ accessToken: 'act.1', refreshToken: 'rt.1' }),
       content: { title: null, body: 'TikTok clip', linkUrl: null, media: [{ fileId: 'f-1', mime: 'video/mp4', sizeBytes: size, altText: null }] },
       readMedia: noReadMedia,
       openMedia: async () => streamFrom(size, 2 * 1024 * 1024),
@@ -141,15 +141,15 @@ describe('streaming social publishers via openMedia (#414)', () => {
               video: 'urn:li:video:12345',
               uploadToken: 'tok',
               uploadInstructions: [
-                { uploadUrl: 'https://upload.linkedin.test/p1', firstByte: 0, lastByte: 3_999_999 },
-                { uploadUrl: 'https://upload.linkedin.test/p2', firstByte: 4_000_000, lastByte: 4_999_999 },
+                { uploadUrl: 'https://api.linkedin.com/mediaUpload/p1', firstByte: 0, lastByte: 3_999_999 },
+                { uploadUrl: 'https://api.linkedin.com/mediaUpload/p2', firstByte: 4_000_000, lastByte: 4_999_999 },
               ],
             },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
-      if (u.startsWith('https://upload.linkedin.test/')) {
+      if (u.startsWith('https://api.linkedin.com/mediaUpload/')) {
         const len = init?.body instanceof Blob ? init.body.size : init?.body instanceof Uint8Array ? init.body.byteLength : 0;
         liUploadedSizes.push(len);
         return new Response(null, { status: 200, headers: { etag: `"etag-${liUploadedSizes.length}"` } });
@@ -159,9 +159,9 @@ describe('streaming social publishers via openMedia (#414)', () => {
       if (u.includes('/rest/posts')) return new Response(null, { status: 201, headers: { 'x-restli-id': 'urn:li:share:999' } });
       throw new Error(`unexpected ${u}`);
     };
-    const li = new LinkedInPublisher({ clientId: 'c', clientSecret: 's', redirectUri: 'https://app.test/cb' }, liFetch);
+    const li = new LinkedInPublisher({}, liFetch);
     const liOut = await li.publish({
-      externalAccountId: 'urn:li:person:abc',
+      externalAccountId: 'abc',
       secret: JSON.stringify({ accessToken: 'li-tok' }),
       content: { title: null, body: 'Hello LI', linkUrl: null, media: [{ fileId: 'f-1', mime: 'video/mp4', sizeBytes: 5_000_000, altText: null }] },
       readMedia: noReadMedia,
@@ -181,16 +181,16 @@ describe('streaming social publishers via openMedia (#414)', () => {
       if (u.includes('/append')) {
         const form = init?.body;
         xAppends.push(form instanceof FormData ? Number(form.get('segment_index')) : -1);
-        return new Response(JSON.stringify({}), { status: 204 });
+        return new Response(null, { status: 204 });
       }
       if (u.includes('/finalize')) return new Response(JSON.stringify({ data: { processing_info: { state: 'succeeded' } } }), { status: 200 });
       if (u.includes('/2/tweets')) return new Response(JSON.stringify({ data: { id: '888' } }), { status: 201 });
       throw new Error(`unexpected ${u}`);
     };
-    const x = new XPublisher({ clientId: 'c', clientSecret: 's', redirectUri: 'https://app.test/cb' }, xFetch);
+    const x = new XPublisher({ clientId: 'client_id_12345678', clientSecret: 's' }, xFetch);
     const xOut = await x.publish({
       externalAccountId: '12345',
-      secret: JSON.stringify({ accessToken: 'x-tok' }),
+      secret: JSON.stringify({ accessToken: 'x-tok', refreshToken: 'x-ref' }),
       content: { title: null, body: 'Hello X', linkUrl: null, media: [{ fileId: 'f-1', mime: 'video/mp4', sizeBytes: 5 * 1024 * 1024, altText: null }] },
       readMedia: noReadMedia,
       openMedia: async () => streamFrom(5 * 1024 * 1024, 1024 * 1024),
@@ -223,7 +223,7 @@ describe('streaming social publishers via openMedia (#414)', () => {
       if (phase === 'finish') return new Response(JSON.stringify({ success: true }), { status: 200 });
       throw new Error(`unexpected phase ${phase}`);
     };
-    const fb = new MetaPagePublisher({ appId: 'a', appSecret: 's', redirectUri: 'https://app.test/cb' }, fbFetch);
+    const fb = new FacebookPagePublisher({ appSecret: 's' }, fbFetch);
     const fbRes = await fb.publish({
       externalAccountId: '123456',
       secret: JSON.stringify({ accessToken: 'fb-tok' }),
@@ -258,10 +258,10 @@ describe('streaming social publishers via openMedia (#414)', () => {
       if (u.includes('4444')) return new Response(JSON.stringify({ status_code: 'FINISHED' }), { status: 200 });
       return new Response(JSON.stringify({ permalink: 'https://instagram.com/reel/5555' }), { status: 200 });
     };
-    const ig = new InstagramPublisher({ appId: 'a', appSecret: 's', redirectUri: 'https://app.test/cb' }, igFetch, { pollMs: 1, waitMs: 5_000 });
+    const ig = new InstagramPublisher({ appSecret: 's' }, igFetch, { pollMs: 1, waitMs: 5_000 });
     const igRes = await ig.publish({
       externalAccountId: '99999',
-      secret: JSON.stringify({ accessToken: 'ig-tok' }),
+      secret: JSON.stringify({ accessToken: 'ig-tok', pageId: '111' }),
       content: { title: null, body: 'Reel!', linkUrl: null, media: [{ fileId: 'f-1', mime: 'video/mp4', sizeBytes: 1024, altText: null }] },
       readMedia: noReadMedia,
       openMedia: async () => streamFrom(1024, 256),

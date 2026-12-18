@@ -795,6 +795,7 @@ export class FacebookPagePublisher implements Publisher {
       }
       return out;
     };
+    let finishing = false;
     try {
       const started = await this.graph.call<{ upload_session_id?: unknown; video_id?: unknown; start_offset?: unknown; end_offset?: unknown }>('POST', `${page}/videos`, {
         token,
@@ -844,6 +845,8 @@ export class FacebookPagePublisher implements Publisher {
         const type = coverImageType(thumb);
         finishForm.set('thumb', new Blob([new Uint8Array(thumb)], { type }), type === 'image/png' ? 'cover.png' : 'cover.jpg');
       }
+      // Nothing is published on Facebook until upload_phase=finish is sent.
+      finishing = true;
       const finished = await this.graph.call<{ success?: unknown }>('POST', `${page}/videos`, {
         token,
         multipart: finishForm,
@@ -853,9 +856,13 @@ export class FacebookPagePublisher implements Publisher {
       if (finished.success !== true) return { kind: 'unknown', code: 'NO_VIDEO_ID' };
       return { kind: 'accepted', externalId: `${page}_${videoId}`, url: `https://www.facebook.com/${page}/videos/${videoId}` };
     } catch (error) {
-      return graphPublishResult(error);
+      const result = graphPublishResult(error);
+      if (finishing) return result;
+      if (!(error instanceof GraphError)) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
+      return result.kind === 'rejected' ? result : { kind: 'rejected', error: 'transient', ...(result.code ? { code: result.code } : {}) };
     } finally {
       await iterator.return?.().catch(() => undefined);
+      await closeMediaStream(stream);
     }
   }
 

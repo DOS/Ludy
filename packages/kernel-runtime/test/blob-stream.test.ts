@@ -137,4 +137,50 @@ describe('BlobStore streaming reads and openVerified (#414)', () => {
     const stream = await undeclaredStore.open(key, 's3:v1', 50_000);
     await expect(collect(stream.chunks)).rejects.toBeInstanceOf(BlobTooLargeError);
   });
+
+  it('closes S3 streams and defers second openVerified read when closed before iterating (no socket/FD leak)', async () => {
+    const orgId = randomUUID();
+    const payload = randomBytes(16_384);
+    const sha = sha256Hex(payload);
+    const key = fileKey(orgId, sha);
+
+    let opens = 0;
+    let cancels = 0;
+    const client = {
+      send: async () => {
+        opens += 1;
+        return {
+          ContentLength: payload.byteLength,
+          VersionId: 'v1',
+          Body: {
+            transformToWebStream: () =>
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(payload);
+                  controller.close();
+                },
+                cancel() {
+                  cancels += 1;
+                },
+              }),
+            transformToByteArray: async () => payload,
+          },
+        };
+      },
+    } as unknown as S3Sender;
+
+    const store = new S3BlobStore(client, 'test-bucket', { versioning: 'required' });
+    // Direct store.open() closed via return() before first next() must cancel the underlying Web stream.
+    const raw = await store.open(key, 's3:v1');
+    const it = raw.chunks[Symbol.asyncIterator]();
+    await it.return?.();
+    expect(cancels).toBe(1);
+
+    // openVerified() closed before iterating must NOT open a second S3 GetObject stream at all.
+    opens = 0;
+    const verified = await openVerified(store, { key, generation: 's3:v1', sha256: sha });
+    expect(opens).toBe(1);
+    await verified.close();
+    expect(opens).toBe(1);
+  });
 });

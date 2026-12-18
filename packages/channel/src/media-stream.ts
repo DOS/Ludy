@@ -6,6 +6,7 @@
 export interface MediaStream {
   size: number;
   chunks: AsyncIterable<Uint8Array>;
+  close?: (() => Promise<void>) | undefined;
 }
 
 // Yields exact fixed-size chunks (last chunk 1..chunkSize bytes) from an arbitrary async chunk stream, holding at most
@@ -44,13 +45,15 @@ export async function* fixedMediaChunks(chunks: AsyncIterable<Uint8Array>, chunk
 }
 
 // Yields contiguous slices of exact requested byte lengths in order (for TikTok chunks with larger final chunk or
-// LinkedIn uploadInstructions parts), holding at most one part buffer in memory at a time.
+// LinkedIn uploadInstructions parts), holding at most one part buffer in memory at a time. Drains to EOF BEFORE
+// yielding the final part so any trailing integrity check (openVerified) runs before the final part leaves the worker.
 export async function* rangedMediaChunks(chunks: AsyncIterable<Uint8Array>, partSizes: readonly number[]): AsyncGenerator<Uint8Array> {
   const iterator = chunks[Symbol.asyncIterator]();
   let current: Uint8Array | null = null;
   let currentOffset = 0;
   try {
-    for (const partSize of partSizes) {
+    for (let i = 0; i < partSizes.length; i += 1) {
+      const partSize = partSizes[i] as number;
       if (!Number.isSafeInteger(partSize) || partSize < 1) {
         throw new RangeError('part size must be a positive safe integer');
       }
@@ -71,18 +74,20 @@ export async function* rangedMediaChunks(chunks: AsyncIterable<Uint8Array>, part
         written += take;
         currentOffset += take;
       }
-      yield out;
-    }
-    // Drain to EOF so any trailing integrity check in openVerified runs and completes cleanly.
-    if (current && currentOffset < current.byteLength) {
-      throw new Error('media stream had trailing bytes past declared part sizes');
-    }
-    for (;;) {
-      const step = await iterator.next();
-      if (step.done) break;
-      if (step.value.byteLength > 0) {
-        throw new Error('media stream had trailing bytes past declared part sizes');
+      // On the final part, drain to EOF before yielding so any trailing sha256 check fails before upload completes.
+      if (i === partSizes.length - 1) {
+        if (current && currentOffset < current.byteLength) {
+          throw new Error('media stream had trailing bytes past declared part sizes');
+        }
+        for (;;) {
+          const step = await iterator.next();
+          if (step.done) break;
+          if (step.value.byteLength > 0) {
+            throw new Error('media stream had trailing bytes past declared part sizes');
+          }
+        }
       }
+      yield out;
     }
   } finally {
     await iterator.return?.().catch(() => undefined);
@@ -145,6 +150,7 @@ export function mediaChunksToReadableStream(chunks: AsyncIterable<Uint8Array>): 
 // Closes an unopened or partially consumed MediaStream cleanly.
 export async function closeMediaStream(media: MediaStream | null | undefined): Promise<void> {
   if (!media) return;
+  await media.close?.().catch(() => undefined);
   const iterator = media.chunks[Symbol.asyncIterator]();
   await iterator.return?.().catch(() => undefined);
 }

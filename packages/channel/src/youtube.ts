@@ -500,13 +500,26 @@ export class YouTubePublisher implements Publisher {
       let uploadedBody: { id?: unknown } | null = null;
       if (stream) {
         let offset = 0;
-        for await (const chunk of fixedMediaChunks(stream.chunks, YOUTUBE_RESUMABLE_CHUNK)) {
-          const step = await this.client.putChunk<{ id?: unknown }>(session, s.accessToken, chunk, offset, stream.size, video.mime, UPLOAD_TIMEOUT_MS);
-          offset += chunk.byteLength;
-          if (step.complete) {
-            uploadedBody = step.body;
-            break;
+        const chunkIter = fixedMediaChunks(stream.chunks, YOUTUBE_RESUMABLE_CHUNK);
+        try {
+          for (;;) {
+            const next = await chunkIter.next();
+            if (next.done) break;
+            const chunk = next.value;
+            const step = await this.client.putChunk<{ id?: unknown }>(session, s.accessToken, chunk, offset, stream.size, video.mime, UPLOAD_TIMEOUT_MS);
+            offset += chunk.byteLength;
+            if (step.complete) {
+              uploadedBody = step.body;
+              // Drain to EOF on exact chunk-size multiples so openVerified's trailing sha256 check completes.
+              const tail = await chunkIter.next();
+              if (!tail.done || offset !== stream.size) {
+                return { kind: 'unknown', code: 'UPLOAD_SIZE_MISMATCH' };
+              }
+              break;
+            }
           }
+        } finally {
+          await chunkIter.return(undefined).catch(() => undefined);
         }
       } else {
         const uploaded = await this.client.call<{ id?: unknown }>('PUT', session, s.accessToken, { bytes: { data: bytes as Uint8Array, type: video.mime }, timeoutMs: UPLOAD_TIMEOUT_MS });

@@ -103,11 +103,14 @@ describe('createVideoStreamProbe (#414)', () => {
 });
 
 describe('isMediaUpload route timeout matching (#414)', () => {
-  it('allows raw Social video streaming uploads on POST /api/files?purpose=social while keeping bare /api/files bounded', () => {
-    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social&filename=clip.mp4' })).toBe(true);
-    expect(isMediaUpload({ method: 'POST', url: '/api/files?filename=clip.mp4&purpose=social' })).toBe(true);
-    expect(isMediaUpload({ method: 'POST', url: '/api/files' })).toBe(false);
-    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=document' })).toBe(false);
-    expect(isMediaUpload({ method: 'GET', url: '/api/files?purpose=social' })).toBe(false);
+  it('allows only raw Social video streaming uploads on POST /api/files?purpose=social while keeping multipart and bare /api/files bounded', () => {
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social&filename=clip.mp4', headers: { 'content-type': 'video/mp4' } })).toBe(true);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?filename=clip.mov&purpose=social', headers: { 'content-type': 'video/quicktime' } })).toBe(true);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social&filename=clip.mp4', headers: { 'content-type': 'application/octet-stream' } })).toBe(true);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social', headers: { 'content-type': 'multipart/form-data; boundary=abc' } })).toBe(false);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social' })).toBe(false);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files', headers: { 'content-type': 'video/mp4' } })).toBe(false);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=document', headers: { 'content-type': 'video/mp4' } })).toBe(false);
+    expect(isMediaUpload({ method: 'GET', url: '/api/files?purpose=social', headers: { 'content-type': 'video/mp4' } })).toBe(false);
   });
 });

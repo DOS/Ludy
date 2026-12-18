@@ -229,13 +229,34 @@ async function provide(deps: PublishDeps, orgId: string, publisher: Publisher, w
   };
   // Verified streaming read for large videos (#414): checks sha256 while streaming before yielding chunks so
   // publishers can send > 100 MB videos in bounded chunks without holding the full file in RAM.
-  const openMedia = async (fileId: string): Promise<{ size: number; chunks: AsyncIterable<Uint8Array> }> => {
+  const openMedia = async (fileId: string): Promise<{ size: number; chunks: AsyncIterable<Uint8Array>; close: () => Promise<void> }> => {
     if (!deps.store) throw new Error('media storage not available');
     const file = await mediaFile(fileId);
-    return openVerified(deps.store, { key: file.storageKey, generation: file.generation, sha256: file.sha256 }).catch((error: unknown) => {
+    const opened = await openVerified(deps.store, { key: file.storageKey, generation: file.generation, sha256: file.sha256 }).catch((error: unknown) => {
       if (error instanceof BlobIntegrityError) deps.integrityAlert?.(INTEGRITY_ALERT, error);
       throw error;
     });
+    const chunks: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]() {
+        const inner = opened.chunks[Symbol.asyncIterator]();
+        return {
+          async next() {
+            try {
+              return await inner.next();
+            } catch (error) {
+              if (error instanceof BlobIntegrityError) deps.integrityAlert?.(INTEGRITY_ALERT, error);
+              throw error;
+            }
+          },
+          async return() {
+            await inner.return?.().catch(() => undefined);
+            await opened.close().catch(() => undefined);
+            return { done: true as const, value: undefined };
+          },
+        };
+      },
+    };
+    return { size: opened.size, chunks, close: opened.close };
   };
   // The name a file was uploaded under (a LinkedIn document's default title, #1119).
   const mediaName = async (fileId: string): Promise<string | null> => (await mediaFile(fileId)).filename || null;

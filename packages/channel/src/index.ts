@@ -176,7 +176,7 @@ export interface PublishInput {
   // A verified streaming reader for one of content.media (#414), so video adapters can upload files over 100 MB in
   // fixed-size chunks or streams without buffering the entire video in memory. Optional for unit tests that only stub
   // readMedia; adapters fall back to readMedia when omitted.
-  openMedia?(fileId: string): Promise<{ size: number; chunks: AsyncIterable<Uint8Array> }>;
+  openMedia?(fileId: string): Promise<{ size: number; chunks: AsyncIterable<Uint8Array>; close?: () => Promise<void> }>;
   // A short-lived public URL for one of content.media, for platforms that fetch images themselves (Instagram); null
   // when the deployment's storage cannot hand one out (local disk) or when pinnedOnly is set on an unpinned store.
   mediaUrl(fileId: string, options?: MediaUrlOptions): Promise<string | null>;
