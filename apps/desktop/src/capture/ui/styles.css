@@ -985,6 +985,13 @@ input[type='text'].pill-note-input {
   gap: 10px;
 }
 
+/* Written-consent controls revealed only under a strict org policy (#9907); same rhythm as the card. */
+.consent-strict-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .link-targets-group {
   display: flex;
   flex-direction: column;

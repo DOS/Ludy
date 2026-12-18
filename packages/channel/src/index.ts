@@ -92,6 +92,10 @@ export function isChannelProvider(value: string): value is ChannelProviderId {
 // (ADR-0040), whose ids end in `_ads` and whose connections the Social screens leave out.
 export type ConnectorProviderId = ChannelProviderId | `${string}_ads`;
 
+// Structured billing/account-status warning codes surfaced during ad account OAuth selection (#9890).
+export const CONNECTED_ACCOUNT_BILLING_WARNINGS = ['missing_payment_method', 'payment_unsettled', 'account_disabled'] as const;
+export type ConnectedAccountBillingWarning = (typeof CONNECTED_ACCOUNT_BILLING_WARNINGS)[number];
+
 // An account a provider connected, with the tokens the kernel seals. `secret` never leaves the server: the
 // caller seals it with the credential broker and drops it.
 export interface ConnectedAccount {
@@ -109,6 +113,11 @@ export interface ConnectedAccount {
   placeId?: string;
   // Optional profile picture CDN URL returned during OAuth exchange (#9013), fetched via SSRF guard by kernel.
   avatarUrl?: string;
+  // Whether an ad account has an active payment source configured at the platform (#9890).
+  // Absent for non-ad providers or when the platform/hub did not report billing metadata.
+  hasPaymentMethod?: boolean;
+  // Structured billing warning code for ad account selection (#9890); never raw payment details.
+  billingWarning?: ConnectedAccountBillingWarning;
 }
 
 // The offline sandbox (Social plan §3.5): no network, so the whole flow runs on a laptop and in tests. Its token is

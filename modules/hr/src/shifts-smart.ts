@@ -18,7 +18,7 @@ import {
   type HrShiftRosterPublishResult,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
-import { userOf } from './employees.ts';
+import { resolveWorkLocation, userOf } from './employees.ts';
 import { loadHolidayOverrides } from './holidays.ts';
 import { STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
@@ -55,6 +55,7 @@ export const shiftRosterCopyWeek = defineCommand({
       'legal_entity_id',
       'employee_id',
       'department_id',
+      'work_location_id',
       'shift_template_id',
       'work_date',
       'note',
@@ -67,11 +68,19 @@ export const shiftRosterCopyWeek = defineCommand({
   ],
   handler: async (ctx, input: HrShiftRosterCopyWeek): Promise<HrShiftRosterCopyWeekResult> => {
     const parsed = zHrShiftRosterCopyWeek.parse(input);
-    const { callerUserId, isAdmin, legalEntityId, managedDeptIds } = await resolveManagerScope(
+    const { callerUserId, isAdmin, legalEntityId, managedDeptIds, managedLocationIds } = await resolveManagerScope(
       ctx,
       parsed.legalEntityId,
       parsed.departmentId,
+      { allowLocationManagers: true, requestedWorkLocationId: parsed.workLocationId },
     );
+
+    if (parsed.workLocationId) {
+      await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId);
+    }
+
+    const deptList = [...managedDeptIds];
+    const locList = [...managedLocationIds];
 
     const sourceWeekEnd = addDaysLocalDate(parsed.sourceWeekStart, 6);
     const createdWeeks = Array.from({ length: parsed.repeatWeeks }, (_, idx) =>
@@ -97,7 +106,7 @@ export const shiftRosterCopyWeek = defineCommand({
 
     let sourceQ = ctx.trx
       .selectFrom('ludy_hr.shift_assignment')
-      .select(['id', 'employee_id', 'department_id', 'shift_template_id', 'work_date', 'note'])
+      .select(['id', 'employee_id', 'department_id', 'work_location_id', 'shift_template_id', 'work_date', 'note'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('work_date', '>=', parsed.sourceWeekStart)
@@ -106,8 +115,20 @@ export const shiftRosterCopyWeek = defineCommand({
       .orderBy('employee_id', 'asc');
     if (parsed.departmentId) {
       sourceQ = sourceQ.where('department_id', '=', parsed.departmentId);
-    } else if (!isAdmin) {
-      sourceQ = sourceQ.where('department_id', 'in', [...managedDeptIds]);
+    }
+    if (parsed.workLocationId) {
+      sourceQ = sourceQ.where('work_location_id', '=', parsed.workLocationId);
+    }
+    if (!isAdmin && !parsed.departmentId && !parsed.workLocationId) {
+      if (deptList.length > 0 && locList.length > 0) {
+        sourceQ = sourceQ.where((eb) =>
+          eb.or([eb('department_id', 'in', deptList), eb('work_location_id', 'in', locList)]),
+        );
+      } else if (deptList.length > 0) {
+        sourceQ = sourceQ.where('department_id', 'in', deptList);
+      } else {
+        sourceQ = sourceQ.where('work_location_id', 'in', locList);
+      }
     }
     const sourceRows = await sourceQ.execute();
 
@@ -145,10 +166,24 @@ export const shiftRosterCopyWeek = defineCommand({
       `.execute(ctx.trx);
       const emp = rows[0];
       if (!emp || emp.is_erased || emp.status !== 'active') continue;
-      if (!isAdmin && (!emp.department_id || !managedDeptIds.has(emp.department_id))) continue;
+      if (!isAdmin && managedLocationIds.size === 0 && (!emp.department_id || !managedDeptIds.has(emp.department_id))) continue;
       if (parsed.departmentId && emp.department_id !== parsed.departmentId) continue;
       activeEmpDeptMap.set(emp.id, emp.department_id);
     }
+
+    const sourceLocIds = [...new Set(sourceRows.map((r) => r.work_location_id).filter((id): id is string => id !== null))];
+    const activeLocRows =
+      sourceLocIds.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_hr.work_location')
+            .select(['id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('id', 'in', sourceLocIds)
+            .where('archived_at', 'is', null)
+            .execute()
+        : [];
+    const activeLocIds = new Set(activeLocRows.map((l) => l.id));
 
     const sourceTplIds = [...new Set(sourceRows.map((r) => r.shift_template_id))];
     const [tplRows, existingTargetRows, unavailRows, holidayOverrides] = await Promise.all([
@@ -190,6 +225,7 @@ export const shiftRosterCopyWeek = defineCommand({
       legal_entity_id: string;
       employee_id: string;
       department_id: string | null;
+      work_location_id: string | null;
       shift_template_id: string;
       work_date: string;
       note: string | null;
@@ -212,6 +248,16 @@ export const shiftRosterCopyWeek = defineCommand({
         if (!activeEmpDeptMap.has(src.employee_id)) {
           skippedReasons.inactiveEmployee += 1;
           continue;
+        }
+        const empDeptId = activeEmpDeptMap.get(src.employee_id) ?? null;
+        const rawTargetLocId = parsed.workLocationId ?? src.work_location_id;
+        const targetLocId = rawTargetLocId !== null && activeLocIds.has(rawTargetLocId) ? rawTargetLocId : null;
+        if (!isAdmin) {
+          const okDept = empDeptId !== null && managedDeptIds.has(empDeptId);
+          const okLoc = targetLocId !== null && managedLocationIds.has(targetLocId);
+          if (!okDept && !okLoc) {
+            continue;
+          }
         }
         const cellKey = `${src.employee_id}:${targetDate}`;
         if (occupiedCells.has(cellKey)) {
@@ -236,7 +282,8 @@ export const shiftRosterCopyWeek = defineCommand({
           org_id: ctx.orgId,
           legal_entity_id: legalEntityId,
           employee_id: src.employee_id,
-          department_id: activeEmpDeptMap.get(src.employee_id) ?? null,
+          department_id: empDeptId,
+          work_location_id: targetLocId,
           shift_template_id: src.shift_template_id,
           work_date: targetDate,
           note: src.note,
@@ -322,10 +369,11 @@ export const shiftRosterPublish = defineCommand({
   handler: async (ctx, input: HrShiftRosterPublish): Promise<HrShiftRosterPublishResult> => {
     userOf(ctx.actor);
     const parsed = zHrShiftRosterPublish.parse(input);
-    const { isAdmin, legalEntityId, managedDeptIds } = await resolveManagerScope(
+    const { isAdmin, legalEntityId, managedDeptIds, managedLocationIds } = await resolveManagerScope(
       ctx,
       parsed.legalEntityId,
       parsed.departmentId,
+      { allowLocationManagers: true, requestedWorkLocationId: parsed.workLocationId },
     );
 
     if (parsed.notifyChat && !isAdmin) {
@@ -337,6 +385,8 @@ export const shiftRosterPublish = defineCommand({
     }
 
     const weekEnd = addDaysLocalDate(parsed.weekStart, 6);
+    const deptList = [...managedDeptIds];
+    const locList = [...managedLocationIds];
 
     await sql`
       SELECT pg_catalog.pg_advisory_xact_lock(
@@ -353,8 +403,20 @@ export const shiftRosterPublish = defineCommand({
       .where('work_date', '<=', weekEnd);
     if (parsed.departmentId) {
       weekQ = weekQ.where('department_id', '=', parsed.departmentId);
-    } else if (!isAdmin) {
-      weekQ = weekQ.where('department_id', 'in', [...managedDeptIds]);
+    }
+    if (parsed.workLocationId) {
+      weekQ = weekQ.where('work_location_id', '=', parsed.workLocationId);
+    }
+    if (!isAdmin && !parsed.departmentId && !parsed.workLocationId) {
+      if (deptList.length > 0 && locList.length > 0) {
+        weekQ = weekQ.where((eb) =>
+          eb.or([eb('department_id', 'in', deptList), eb('work_location_id', 'in', locList)]),
+        );
+      } else if (deptList.length > 0) {
+        weekQ = weekQ.where('department_id', 'in', deptList);
+      } else {
+        weekQ = weekQ.where('work_location_id', 'in', locList);
+      }
     }
 
     const [weekRows, visibleEmps] = await Promise.all([

@@ -33,6 +33,7 @@ export const zHrShiftRosterCopyWeek = z
     targetWeekStart: zLocalDate,
     repeatWeeks: z.number().int().min(1).max(4).default(1),
     departmentId: zId.optional(),
+    workLocationId: zId.optional(),
     publishStatus: z.enum(HR_SHIFT_PUBLISH_STATUSES).default('draft'),
   })
   .refine((v) => v.sourceWeekStart !== v.targetWeekStart, {
@@ -65,6 +66,7 @@ export const zHrShiftRosterPublish = z.strictObject({
   legalEntityId: zId.optional(),
   weekStart: zLocalDate,
   departmentId: zId.optional(),
+  workLocationId: zId.optional(),
   notifyChat: z.boolean().default(false),
 });
 export type HrShiftRosterPublish = z.input<typeof zHrShiftRosterPublish>;

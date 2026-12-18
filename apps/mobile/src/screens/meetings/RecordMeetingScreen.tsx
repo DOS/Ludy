@@ -40,6 +40,7 @@ import {
   Body,
   CheckboxRow,
   ChoiceChip,
+  DangerButton,
   LinkButton,
   PrimaryButton,
   SecondaryButton,
@@ -59,12 +60,14 @@ import {
   type RecordMeetingPrefill,
 } from './model.ts';
 import {
+  acquireQueueItemLock,
   allowedConsentMethodsForPolicy,
   appendPendingRecordingNote,
   consentMethodLabelKey,
   countNotesBodyPoints,
   DEFAULT_SUMMARY_TEMPLATE,
   elapsedSecondsFromDurationMs,
+  formatHeldRecordingMetaLine,
   formatNoteTimestamp,
   formatQuickNoteLine,
   formatRecordingClock,
@@ -74,13 +77,18 @@ import {
   NOTES_APPEND_TEXT_MAX,
   NOTES_BODY_MAX,
   RECORDING_NOTICE_TEXT,
+  releaseQueueItemLock,
+  resolveOpenableUploadedMeetingId,
   resolveRecordPrefillDraft,
+  selectRetryableFailedIds,
+  shouldShowRetryAllFailed,
   summaryTemplateLabelKey,
   validatePreRecordingConsent,
   type BuiltInSummaryTemplate,
   type LiveConsentMethod,
   type MeetingConsentPolicy,
   type MeetingLanguage,
+  type QueueItemBusyAction,
 } from './recording-model.ts';
 import {
   failedRecordingDaysLeft,
@@ -104,6 +112,7 @@ export interface RecordMeetingScreenProps {
   onInitialPrefillConsumed?: () => void;
   onBack: () => void;
   onRecordingUploaded?: () => void;
+  onOpenMeeting?: (meetingId: string) => void;
   recorderPort?: AudioRecorderPort;
   controller?: MeetingRecordingController;
   activeStore?: ActiveRecordingStore;
@@ -148,6 +157,13 @@ function refusalText(reason: string): string {
   if (reason === 'empty') return t('meetings.record.error.emptyAudio');
   if (reason === 'viewer_forbidden') return t('meetings.record.error.forbidden');
   return t('meetings.record.held.session');
+}
+
+async function abortStartedRecording(recorderPort: AudioRecorderPort): Promise<void> {
+  const stopped = await recorderPort.stop().catch(() => null);
+  if (stopped && stopped.ok && stopped.asset.uri) {
+    await recorderPort.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
+  }
 }
 
 function LinkTargetPicker(props: {
@@ -239,6 +255,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     isReadOnly = false,
     onBack,
     onRecordingUploaded,
+    onOpenMeeting,
   } = props;
   const recorder = props.recorderPort ?? deviceAudioRecorder;
   const ctrl = props.controller ?? meetingRecordingController;
@@ -298,6 +315,34 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const activeRecording = useSyncExternalStore(activeStore.subscribe, activeStore.get);
   const heldRecording = useSyncExternalStore(heldStore.subscribe, heldStore.get);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const [confirmingQueueDiscardId, setConfirmingQueueDiscardId] = useState<string | null>(null);
+  const [queueLocks, setQueueLocks] = useState<Record<string, QueueItemBusyAction>>({});
+  const queueLocksRef = useRef<Record<string, QueueItemBusyAction>>({});
+  const [retryingAllFailed, setRetryingAllFailed] = useState(false);
+  const retryingAllRef = useRef(false);
+  const mountedRef = useRef(true);
+  const startLockRef = useRef(false);
+  const actionLockRef = useRef(false);
+  const uiResetGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setConfirmingDiscard(false);
+  }, [heldRecording]);
+
+  useEffect(() => {
+    if (!confirmingQueueDiscardId) return;
+    const target = items.find((i) => i.id === confirmingQueueDiscardId);
+    if (!target || target.status === 'uploading' || target.status === 'uploaded') {
+      setConfirmingQueueDiscardId(null);
+    }
+  }, [items, confirmingQueueDiscardId]);
   // The day this version first ran: a failed recording counts its days from it at the earliest. Unknown until read, and then no days are shown.
   const [expiryEpoch, setExpiryEpoch] = useState<number | null>(null);
   useEffect(() => {
@@ -333,18 +378,38 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const lastHandledPrefillRef = useRef<RecordMeetingPrefill | null | undefined>(props.initialPrefill);
   const consumedPrefillRef = useRef<RecordMeetingPrefill | null>(null);
   const tenantScopeKey = `${serverUrl}|${orgSlug}|${userId ?? ''}`;
+  const tenantScopeRef = useRef(tenantScopeKey);
+  tenantScopeRef.current = tenantScopeKey;
   const prevTenantScopeRef = useRef(tenantScopeKey);
+  const prevScopeKeyRef = useRef(scopeKey);
+
+  const resetScopedUiState = useCallback(() => {
+    uiResetGenRef.current += 1;
+    setConsentConfirmed(false);
+    setConsentMethod(null);
+    setFeedback(null);
+    setConfirmingDiscard(false);
+    setConfirmingQueueDiscardId(null);
+    queueLocksRef.current = {};
+    setQueueLocks({});
+    retryingAllRef.current = false;
+    setRetryingAllFailed(false);
+  }, []);
 
   useEffect(() => {
     if (prevTenantScopeRef.current !== tenantScopeKey) {
       prevTenantScopeRef.current = tenantScopeKey;
-      if (activeStore.get() === null) {
+      resetScopedUiState();
+      const liveActive = activeStore.get();
+      const liveActiveHere =
+        liveActive !== null && recordingBelongsTo(liveActive, { serverUrl, orgSlug, userId });
+      if (!liveActiveHere) {
         titleDirtyRef.current = false;
         setTitle('');
         setPendingAgendaId(null);
       }
     }
-  }, [tenantScopeKey, activeStore]);
+  }, [tenantScopeKey, serverUrl, orgSlug, userId, activeStore, resetScopedUiState]);
 
   useEffect(() => {
     if (!props.initialPrefill) {
@@ -468,12 +533,17 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     selectedPartyId && partyTargets.some((p) => p.id === selectedPartyId) ? selectedPartyId : null;
 
   useEffect(() => {
+    const prev = prevScopeKeyRef.current;
+    prevScopeKeyRef.current = scopeKey;
     setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
     setSelectedProjectId(null);
     setSelectedPartyId(null);
     setNoteDraft('');
     setNoteError(null);
-  }, [scopeKey]);
+    if (prev !== '' && prev !== scopeKey) {
+      resetScopedUiState();
+    }
+  }, [scopeKey, resetScopedUiState]);
 
   useEffect(() => {
     if (consentPolicy === 'strict' && consentMethod === 'told_at_start') {
@@ -563,7 +633,16 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   );
 
   async function handleStartRecording() {
-    if (busyAction || recorderAvailable !== true || !scope || (!isReadOnly && policyQuery.isPending)) return;
+    if (
+      startLockRef.current ||
+      actionLockRef.current ||
+      busyAction !== null ||
+      recorderAvailable !== true ||
+      !scope ||
+      (!isReadOnly && policyQuery.isPending)
+    ) {
+      return;
+    }
     setFeedback(null);
 
     // One held recording at a time, whichever org it came from: a second would have nothing to hold it.
@@ -571,42 +650,67 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       setFeedback({ tone: 'warn', text: t(heldHere ? 'meetings.record.held.blocksStart' : 'meetings.record.held.otherOrg') });
       return;
     }
-    // The queue is read again here: the list on the screen may be stale, or may never have loaded.
-    const current = await ctrl.load(scope).catch(() => null);
-    if (current !== null && !queueHasRoomForRecording(current)) {
-      setFeedback({ tone: 'danger', text: t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) }) });
-      return;
-    }
 
-    if (!consentCheck.ok) {
-      const msgKey =
-        consentCheck.reason === 'empty_title'
-          ? 'meetings.record.error.emptyTitle'
-          : consentCheck.reason === 'title_too_long'
-            ? 'meetings.record.error.titleTooLong'
-            : consentCheck.reason === 'strict_policy_requires_written'
-              ? 'meetings.record.error.strictPolicy'
-              : consentCheck.reason === 'viewer_forbidden'
-                ? 'meetings.record.error.forbidden'
-                : 'meetings.record.error.consentRequired';
-      setFeedback({
-        tone: 'danger',
-        text:
-          consentCheck.reason === 'title_too_long'
-            ? t('meetings.record.error.titleTooLong', { max: String(MEETING_TITLE_MAX) })
-            : t(msgKey),
-      });
-      return;
-    }
+    const targetScope = scope;
+    const keyBefore = scopeKeyRef.current;
+    const epochBefore = meetingRecordingQueueStore.epoch();
+    const isStale = () =>
+      !mountedRef.current ||
+      scopeKeyRef.current !== keyBefore ||
+      meetingRecordingQueueStore.epoch() !== epochBefore;
 
+    startLockRef.current = true;
+    actionLockRef.current = true;
     setBusyAction('starting');
     try {
+      // The queue is read again here: the list on the screen may be stale, or may never have loaded.
+      const current = await ctrl.load(targetScope).catch(() => null);
+      if (isStale()) return;
+
+      const liveHeld = heldStore.get();
+      if (liveHeld !== null) {
+        const liveHeldHere = recordingBelongsTo(liveHeld.meta, {
+          serverUrl: targetScope.serverUrl,
+          orgSlug: targetScope.orgSlug,
+          userId: targetScope.userId,
+        });
+        setFeedback({ tone: 'warn', text: t(liveHeldHere ? 'meetings.record.held.blocksStart' : 'meetings.record.held.otherOrg') });
+        return;
+      }
+
+      if (current !== null && !queueHasRoomForRecording(current)) {
+        setFeedback({ tone: 'danger', text: t('meetings.record.error.queueFull', { max: String(MAX_RECORDING_QUEUE_ITEMS) }) });
+        return;
+      }
+
+      if (!consentCheck.ok) {
+        const msgKey =
+          consentCheck.reason === 'empty_title'
+            ? 'meetings.record.error.emptyTitle'
+            : consentCheck.reason === 'title_too_long'
+              ? 'meetings.record.error.titleTooLong'
+              : consentCheck.reason === 'strict_policy_requires_written'
+                ? 'meetings.record.error.strictPolicy'
+                : consentCheck.reason === 'viewer_forbidden'
+                  ? 'meetings.record.error.forbidden'
+                  : 'meetings.record.error.consentRequired';
+        setFeedback({
+          tone: 'danger',
+          text:
+            consentCheck.reason === 'title_too_long'
+              ? t('meetings.record.error.titleTooLong', { max: String(MEETING_TITLE_MAX) })
+              : t(msgKey),
+        });
+        return;
+      }
+
       const started = await recorder.start({
         enableBackgroundRecording: true,
         lockScreenTitle: consentCheck.value.title,
         lockScreenSubtitle: orgName,
       });
       if (!started.ok) {
+        if (isStale()) return;
         if (started.reason === 'permission-denied') {
           setFeedback({ tone: 'danger', text: t('meetings.record.permissionDenied') });
         } else if (started.reason === 'unavailable') {
@@ -618,11 +722,22 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
+      if (isStale()) {
+        await abortStartedRecording(recorder);
+        return;
+      }
+
+      const status = await recorder.getStatus().catch(() => null);
+      if (isStale()) {
+        await abortStartedRecording(recorder);
+        return;
+      }
+
       activeStore.set({
-        serverUrl: scope.serverUrl,
-        orgId: scope.orgId,
-        orgSlug: scope.orgSlug,
-        userId: scope.userId,
+        serverUrl: targetScope.serverUrl,
+        orgId: targetScope.orgId,
+        orgSlug: targetScope.orgSlug,
+        userId: targetScope.userId,
         title: consentCheck.value.title,
         language: consentCheck.value.language,
         visibility: consentCheck.value.visibility,
@@ -636,25 +751,65 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       });
       setNoteDraft('');
       setNoteError(null);
-      const status = await recorder.getStatus();
-      setRecorderStatus(status);
+      setRecorderStatus(
+        status ?? {
+          state: 'recording',
+          durationMs: 0,
+          canPause: true,
+          backgroundEnabled: true,
+        },
+      );
+    } catch {
+      if (!isStale()) {
+        setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
+      }
     } finally {
-      setBusyAction(null);
+      startLockRef.current = false;
+      actionLockRef.current = false;
+      if (mountedRef.current) {
+        setBusyAction(null);
+      }
     }
   }
 
   async function handlePauseResume() {
-    if (busyAction) return;
+    if (busyAction !== null || actionLockRef.current) return;
+    const tenantBefore = tenantScopeRef.current;
+    const keyBefore = scopeKeyRef.current;
+    const epochBefore = meetingRecordingQueueStore.epoch();
+    const isStale = () =>
+      !mountedRef.current ||
+      tenantScopeRef.current !== tenantBefore ||
+      (keyBefore !== '' && scopeKeyRef.current !== keyBefore) ||
+      meetingRecordingQueueStore.epoch() !== epochBefore;
+
+    actionLockRef.current = true;
     setBusyAction('pausing');
+    setFeedback(null);
     try {
+      let ok = true;
       if (recorderStatus.state === 'recording') {
-        await recorder.pause();
+        const paused = await recorder.pause();
+        ok = paused.ok;
       } else if (recorderStatus.state === 'paused') {
-        await recorder.resume();
+        const resumed = await recorder.resume();
+        ok = resumed.ok;
       }
-      setRecorderStatus(await recorder.getStatus());
+      const nextStatus = await recorder.getStatus();
+      if (isStale()) return;
+      setRecorderStatus(nextStatus);
+      if (!ok) {
+        setFeedback({ tone: 'danger', text: t('meetings.record.error.pauseResumeFailed') });
+      }
+    } catch {
+      if (!isStale()) {
+        setFeedback({ tone: 'danger', text: t('meetings.record.error.pauseResumeFailed') });
+      }
     } finally {
-      setBusyAction(null);
+      actionLockRef.current = false;
+      if (mountedRef.current) {
+        setBusyAction(null);
+      }
     }
   }
 
@@ -671,34 +826,48 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   }
 
   async function handleStopAndSave() {
-    if (busyAction) return;
+    if (busyAction !== null || actionLockRef.current) return;
+    const tenantBefore = tenantScopeRef.current;
+    const keyBefore = scopeKeyRef.current;
+    const epochBefore = meetingRecordingQueueStore.epoch();
+    const sessionMoved = () =>
+      tenantScopeRef.current !== tenantBefore ||
+      (keyBefore !== '' && scopeKeyRef.current !== '' && scopeKeyRef.current !== keyBefore) ||
+      meetingRecordingQueueStore.epoch() !== epochBefore;
+    actionLockRef.current = true;
     setBusyAction('stopping');
     setFeedback(null);
     try {
       const stopped = await recorder.stop();
-      setRecorderStatus({ state: 'idle', durationMs: 0, canPause: false, backgroundEnabled: false });
+      if (mountedRef.current) {
+        setRecorderStatus({ state: 'idle', durationMs: 0, canPause: false, backgroundEnabled: false });
+      }
 
       const activeMeta = activeStore.get();
       activeStore.clear();
 
       if (!stopped.ok) {
-        setFeedback({
-          tone: 'danger',
-          text:
-            stopped.reason === 'empty'
-              ? t('meetings.record.error.emptyAudio')
-              : t('meetings.record.error.generic'),
-        });
+        if (mountedRef.current && !sessionMoved()) {
+          setFeedback({
+            tone: 'danger',
+            text:
+              stopped.reason === 'empty'
+                ? t('meetings.record.error.emptyAudio')
+                : t('meetings.record.error.generic'),
+          });
+        }
         return;
       }
 
-      // A recording of another account (the session moved on while it was made) cannot be saved here, and is not kept for the account that is now signed in.
-      if (!activeMeta || !recordingBelongsTo(activeMeta, { serverUrl, orgSlug, userId })) {
+      // A recording of another account or superseded session cannot be saved or held for the account that is now signed in.
+      if (sessionMoved() || !activeMeta || !recordingBelongsTo(activeMeta, { serverUrl, orgSlug, userId })) {
         if (stopped.asset.uri) {
           await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
         }
-        setPendingAgendaId(null);
-        setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
+        if (mountedRef.current && !sessionMoved()) {
+          setPendingAgendaId(null);
+          setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
+        }
         return;
       }
 
@@ -708,40 +877,64 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
 
-      const keyBefore = scopeKeyRef.current;
-      const epochBefore = meetingRecordingQueueStore.epoch();
       const enqueued = await enqueueSafely(scope, activeMeta, stopped.asset);
 
       if (!enqueued.ok) {
         // A sign-out or an org switch during the save wiped the queue (the epoch moved): the file belongs to a session that is gone.
-        const sessionMoved = scopeKeyRef.current !== keyBefore || meetingRecordingQueueStore.epoch() !== epochBefore;
-        if (routeRefusedRecording(enqueued.reason, sessionMoved) === 'hold') {
+        const moved = sessionMoved();
+        if (routeRefusedRecording(enqueued.reason, moved) === 'hold') {
           holdRecording(activeMeta, stopped.asset, enqueued.reason === 'queue_full' ? 'queue_full' : 'invalid_scope');
           return;
         }
         if (stopped.asset.uri) {
           await recorder.deleteLocalFile(stopped.asset.uri).catch(() => undefined);
         }
-        setFeedback({ tone: 'danger', text: refusalText(enqueued.reason) });
+        if (mountedRef.current && !moved) {
+          setFeedback({ tone: 'danger', text: refusalText(enqueued.reason) });
+        }
         return;
       }
 
-      resetFormAfterSave();
-      setFeedback({
-        tone: 'info',
-        text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
-      });
+      if (mountedRef.current && !sessionMoved()) {
+        resetFormAfterSave();
+        setFeedback({
+          tone: 'info',
+          text: isReadOnly ? t('meetings.record.savedOffline') : t('meetings.record.savedQueued'),
+        });
+      }
+    } catch {
+      if (mountedRef.current && !sessionMoved()) {
+        setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
+      }
     } finally {
-      setBusyAction(null);
+      actionLockRef.current = false;
+      if (mountedRef.current) {
+        setBusyAction(null);
+      }
     }
   }
 
   async function handleSaveHeld() {
-    if (busyAction || !scope || !heldHere) return;
+    if (busyAction !== null || actionLockRef.current || !scope || !heldHere) return;
+    const targetScope = scope;
+    const targetHeld = heldHere;
+    const keyBefore = scopeKeyRef.current;
+    const epochBefore = meetingRecordingQueueStore.epoch();
+    actionLockRef.current = true;
     setBusyAction('stopping');
     setFeedback(null);
     try {
-      const enqueued = await enqueueSafely(scope, heldHere.meta, heldHere.asset);
+      const enqueued = await enqueueSafely(targetScope, targetHeld.meta, targetHeld.asset);
+      const stale =
+        !mountedRef.current ||
+        scopeKeyRef.current !== keyBefore ||
+        meetingRecordingQueueStore.epoch() !== epochBefore;
+      if (stale) {
+        if (enqueued.ok && heldStore.get() === targetHeld) {
+          heldStore.clear();
+        }
+        return;
+      }
       if (enqueued.ok) {
         heldStore.clear();
         setConfirmingDiscard(false);
@@ -753,26 +946,35 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         return;
       }
       // Whatever the refusal, the audio stays held: only the member's own discard (or the end of the session) deletes it.
-      if (enqueued.reason === 'queue_full' || enqueued.reason === 'invalid_scope') {
-        heldStore.set({ ...heldHere, reason: enqueued.reason });
+      if (
+        (enqueued.reason === 'queue_full' || enqueued.reason === 'invalid_scope') &&
+        heldStore.get() === targetHeld
+      ) {
+        heldStore.set({ ...targetHeld, reason: enqueued.reason });
       }
       setFeedback({ tone: 'danger', text: refusalText(enqueued.reason) });
     } finally {
-      setBusyAction(null);
+      actionLockRef.current = false;
+      if (mountedRef.current) {
+        setBusyAction(null);
+      }
     }
   }
 
   async function handleDiscardHeld() {
-    if (!heldRecording) return;
+    if (!heldStore.get() || busyAction !== null || actionLockRef.current) return;
     if (!confirmingDiscard) {
       setConfirmingDiscard(true);
       return;
     }
-    const discardedAgendaId = heldRecording.meta.agendaId ?? null;
-    const uri = heldRecording.asset.uri;
+    const currentHeld = heldStore.get();
+    if (!currentHeld) return;
+    const belongsHere = recordingBelongsTo(currentHeld.meta, { serverUrl, orgSlug, userId });
+    const discardedAgendaId = currentHeld.meta.agendaId ?? null;
+    const uri = currentHeld.asset.uri;
     heldStore.clear();
     setConfirmingDiscard(false);
-    if (discardedAgendaId && pendingAgendaIdRef.current === discardedAgendaId) {
+    if (belongsHere && discardedAgendaId && pendingAgendaIdRef.current === discardedAgendaId) {
       setPendingAgendaId(null);
     }
     if (uri) await recorder.deleteLocalFile(uri).catch(() => undefined);
@@ -780,8 +982,94 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
   function holdRecording(meta: ActiveRecordingSessionMeta, asset: RecordedMeetingAudio, reason: 'queue_full' | 'invalid_scope') {
     heldStore.set({ meta, asset, reason });
-    setConfirmingDiscard(false);
-    setFeedback({ tone: 'danger', text: refusalText(reason) });
+    if (mountedRef.current) {
+      setConfirmingDiscard(false);
+      setFeedback({ tone: 'danger', text: refusalText(reason) });
+    }
+  }
+
+  async function handleRetryQueueItem(itemId: string) {
+    if (!scope || isReadOnly || retryingAllRef.current) return;
+    const lockAttempt = acquireQueueItemLock(queueLocksRef.current, itemId, 'retry');
+    if (!lockAttempt.acquired) return;
+    const targetScope = scope;
+    const keyBefore = scopeKeyRef.current;
+    const epochBefore = meetingRecordingQueueStore.epoch();
+    const genBefore = uiResetGenRef.current;
+    queueLocksRef.current = lockAttempt.next;
+    setQueueLocks(lockAttempt.next);
+    setConfirmingQueueDiscardId((prev) => (prev === itemId ? null : prev));
+    try {
+      await ctrl.retryItem(targetScope, itemId, { isOffline: isReadOnly, isReadOnly });
+    } catch {
+      if (mountedRef.current && scopeKeyRef.current === keyBefore && meetingRecordingQueueStore.epoch() === epochBefore) {
+        setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
+      }
+    } finally {
+      if (uiResetGenRef.current === genBefore) {
+        const released = releaseQueueItemLock(queueLocksRef.current, itemId);
+        queueLocksRef.current = released;
+        if (mountedRef.current) {
+          setQueueLocks(released);
+        }
+      }
+    }
+  }
+
+  async function handleConfirmDiscardQueueItem(itemId: string) {
+    if (!scope || retryingAllRef.current) return;
+    const lockAttempt = acquireQueueItemLock(queueLocksRef.current, itemId, 'discard');
+    if (!lockAttempt.acquired) return;
+    const targetScope = scope;
+    const keyBefore = scopeKeyRef.current;
+    const epochBefore = meetingRecordingQueueStore.epoch();
+    const genBefore = uiResetGenRef.current;
+    queueLocksRef.current = lockAttempt.next;
+    setQueueLocks(lockAttempt.next);
+    try {
+      await ctrl.removeItem(targetScope, itemId);
+      if (mountedRef.current && scopeKeyRef.current === keyBefore && meetingRecordingQueueStore.epoch() === epochBefore) {
+        setConfirmingQueueDiscardId((prev) => (prev === itemId ? null : prev));
+      }
+    } catch {
+      if (mountedRef.current && scopeKeyRef.current === keyBefore && meetingRecordingQueueStore.epoch() === epochBefore) {
+        setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
+      }
+    } finally {
+      if (uiResetGenRef.current === genBefore) {
+        const released = releaseQueueItemLock(queueLocksRef.current, itemId);
+        queueLocksRef.current = released;
+        if (mountedRef.current) {
+          setQueueLocks(released);
+        }
+      }
+    }
+  }
+
+  async function handleRetryAllFailed() {
+    if (!scope || isReadOnly || retryingAllRef.current) return;
+    if (Object.keys(queueLocksRef.current).length > 0) return;
+    const targetScope = scope;
+    const keyBefore = scopeKeyRef.current;
+    const epochBefore = meetingRecordingQueueStore.epoch();
+    const genBefore = uiResetGenRef.current;
+    retryingAllRef.current = true;
+    setRetryingAllFailed(true);
+    setConfirmingQueueDiscardId(null);
+    try {
+      await ctrl.retryAllFailed(targetScope, { isOffline: isReadOnly, isReadOnly });
+    } catch {
+      if (mountedRef.current && scopeKeyRef.current === keyBefore && meetingRecordingQueueStore.epoch() === epochBefore) {
+        setFeedback({ tone: 'danger', text: t('meetings.record.error.generic') });
+      }
+    } finally {
+      if (uiResetGenRef.current === genBefore) {
+        retryingAllRef.current = false;
+        if (mountedRef.current) {
+          setRetryingAllFailed(false);
+        }
+      }
+    }
   }
 
   // The queue is asked from one place; a throw (the secure store locked, say) is a refusal that may pass, never a lost recording.
@@ -821,6 +1109,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const pendingNotes = activeMetaHere?.pendingNotes ?? [];
   const notesPoints = countNotesBodyPoints(pendingNotes);
   const currentNoteTimestamp = formatNoteTimestamp(elapsedSecondsFromDurationMs(recorderStatus.durationMs));
+  const retryableFailedCount = selectRetryableFailedIds(items).length;
+  const showRetryAllFailed = shouldShowRetryAllFailed(items);
+  const hasBusyQueueItem = Object.keys(queueLocks).length > 0;
 
   function handleAddBookmark() {
     if (busyAction !== null || !activeMetaHere) return;
@@ -931,18 +1222,28 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
               : t('meetings.record.held.otherOrg')}
           </Body>
           <Text style={[styles.meta, { color: palette.muted }]}>
-            {[heldRecording.meta.title, formatFileSize(heldRecording.asset.sizeBytes)].join(' · ')}
+            {formatHeldRecordingMetaLine({
+              belongsToActiveScope: heldHere !== null,
+              title: heldHere ? heldHere.meta.title : '',
+              sizeLabel: formatFileSize(heldRecording.asset.sizeBytes),
+            })}
           </Text>
           {confirmingDiscard ? <Body tone="warning">{t('meetings.record.held.discardConfirm')}</Body> : null}
           <View style={styles.actionsRow}>
             <PrimaryButton
               label={t('meetings.record.held.saveButton')}
+              accessibilityLabel={t('meetings.record.held.saveButton')}
               busy={busyAction === 'stopping'}
-              disabled={busyAction !== null || heldHere === null}
+              disabled={busyAction !== null || heldHere === null || !scope}
               onPress={() => void handleSaveHeld()}
             />
             <SecondaryButton
               label={t('meetings.record.held.discardButton')}
+              accessibilityLabel={
+                confirmingDiscard
+                  ? t('meetings.record.held.discardConfirm')
+                  : t('meetings.record.held.discardButton')
+              }
               disabled={busyAction !== null}
               onPress={() => void handleDiscardHeld()}
             />
@@ -1261,12 +1562,25 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           <SectionHeading>
             {t('meetings.record.queueHeading', { count: String(items.length) })}
           </SectionHeading>
-          {items.some((i) => i.status === 'uploaded') && scope ? (
-            <SecondaryButton
-              label={t('meetings.record.clearCompleted')}
-              onPress={() => void ctrl.clearCompleted(scope)}
-            />
-          ) : null}
+          <View style={styles.actionsRow}>
+            {showRetryAllFailed && scope && !isReadOnly ? (
+              <SecondaryButton
+                label={t('meetings.record.retryAllFailed', { count: String(retryableFailedCount) })}
+                accessibilityLabel={t('meetings.record.retryAllFailedA11y', { count: String(retryableFailedCount) })}
+                busy={retryingAllFailed}
+                disabled={retryingAllFailed || hasBusyQueueItem}
+                onPress={() => void handleRetryAllFailed()}
+              />
+            ) : null}
+            {items.some((i) => i.status === 'uploaded') && scope ? (
+              <SecondaryButton
+                label={t('meetings.record.clearCompleted')}
+                accessibilityLabel={t('meetings.record.clearCompleted')}
+                disabled={retryingAllFailed}
+                onPress={() => void ctrl.clearCompleted(scope).catch(() => undefined)}
+              />
+            ) : null}
+          </View>
         </View>
 
         {loadingQueue ? (
@@ -1280,6 +1594,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             const daysLeft = expiryEpoch === null ? null : failedRecordingDaysLeft(item, Date.now(), expiryEpoch);
             const pendingNotesCount = item.pendingNotes?.length ?? 0;
             const templateLabel = t(summaryTemplateLabelKey(normalizeSummaryTemplate(item.summaryTemplate)));
+            const itemBusyAction = queueLocks[item.id] ?? null;
+            const itemBusy = itemBusyAction !== null;
+            const isConfirmingItemDiscard = confirmingQueueDiscardId === item.id;
+            const openableMeetingId = onOpenMeeting ? resolveOpenableUploadedMeetingId(item) : null;
             const metaLine = [
               templateLabel,
               formatFileSize(item.sizeBytes),
@@ -1316,20 +1634,57 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
 
                 {daysLeft !== null ? <Body tone="muted">{t('meetings.record.failedExpires', { days: String(daysLeft) })}</Body> : null}
 
-                {scope && item.status !== 'uploading' && item.status !== 'uploaded' ? (
+                {openableMeetingId && onOpenMeeting ? (
                   <View style={styles.actionsRow}>
-                    {item.status === 'failed' && item.retryable && !isReadOnly ? (
-                      <SecondaryButton
-                        label={t('meetings.record.retryButton')}
-                        accessibilityLabel={t('meetings.record.retryItemA11y', { title: item.title })}
-                        onPress={() => void ctrl.retryItem(scope, item.id, { isOffline: isReadOnly, isReadOnly })}
-                      />
-                    ) : null}
                     <SecondaryButton
-                      label={t('meetings.record.discardButton')}
-                      accessibilityLabel={t('meetings.record.discardItemA11y', { title: item.title })}
-                      onPress={() => void ctrl.removeItem(scope, item.id)}
+                      label={t('meetings.record.openMeetingButton')}
+                      accessibilityLabel={t('meetings.record.openMeetingA11y', { title: item.title })}
+                      disabled={isActiveRecording || activeMetaHere !== null || busyAction !== null}
+                      onPress={() => onOpenMeeting(openableMeetingId)}
                     />
+                  </View>
+                ) : null}
+
+                {scope && item.status !== 'uploading' && item.status !== 'uploaded' ? (
+                  <View style={{ gap: 8 }}>
+                    {isConfirmingItemDiscard ? (
+                      <Body tone="warning">{t('meetings.record.queueDiscardConfirm')}</Body>
+                    ) : null}
+                    <View style={styles.actionsRow}>
+                      {item.status === 'failed' && item.retryable && !isReadOnly ? (
+                        <SecondaryButton
+                          label={t('meetings.record.retryButton')}
+                          accessibilityLabel={t('meetings.record.retryItemA11y', { title: item.title })}
+                          busy={itemBusyAction === 'retry'}
+                          disabled={itemBusy || retryingAllFailed}
+                          onPress={() => void handleRetryQueueItem(item.id)}
+                        />
+                      ) : null}
+                      {isConfirmingItemDiscard ? (
+                        <>
+                          <DangerButton
+                            label={t('meetings.record.confirmDiscardButton')}
+                            accessibilityLabel={t('meetings.record.confirmDiscardItemA11y', { title: item.title })}
+                            busy={itemBusyAction === 'discard'}
+                            disabled={itemBusy || retryingAllFailed}
+                            onPress={() => void handleConfirmDiscardQueueItem(item.id)}
+                          />
+                          <SecondaryButton
+                            label={t('meetings.record.cancelDiscardButton')}
+                            accessibilityLabel={t('meetings.record.cancelDiscardItemA11y', { title: item.title })}
+                            disabled={itemBusy || retryingAllFailed}
+                            onPress={() => setConfirmingQueueDiscardId((prev) => (prev === item.id ? null : prev))}
+                          />
+                        </>
+                      ) : (
+                        <SecondaryButton
+                          label={t('meetings.record.discardButton')}
+                          accessibilityLabel={t('meetings.record.discardItemA11y', { title: item.title })}
+                          disabled={itemBusy || retryingAllFailed}
+                          onPress={() => setConfirmingQueueDiscardId(item.id)}
+                        />
+                      )}
+                    </View>
                   </View>
                 ) : null}
               </View>

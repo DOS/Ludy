@@ -1682,6 +1682,7 @@ export type ConversationMessageTable = Refine<
 // stored once its bytes are verified and written, or failed when permanently refused (oversize or unsupported type).
 export const ATTACHMENT_MEDIA_KINDS = ['image', 'audio', 'video', 'file'] as const;
 export const ATTACHMENT_STATES = ['pending', 'stored', 'failed'] as const;
+export const ATTACHMENT_AI_STATES = ['none', 'requested', 'ready', 'failed'] as const;
 export const ATTACHMENT_CONTENT_TYPES = [
   'image/jpeg',
   'image/png',
@@ -1743,6 +1744,7 @@ export type ConversationAttachmentTable = Refine<
     media_kind: Generated<(typeof ATTACHMENT_MEDIA_KINDS)[number]>;
     state: Generated<(typeof ATTACHMENT_STATES)[number]>;
     content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null;
+    ai_state: Generated<(typeof ATTACHMENT_AI_STATES)[number]>;
   }
 >;
 // Bookings of the public booking page (#1318, #8185): requested, then confirmed or refused by the worker; ended confirmed bookings may be marked no_show.
@@ -2997,6 +2999,20 @@ export type HrShiftOpenClaimTable = Refine<
   },
   'legal_entity_id'
 >;
+export type HrShiftStaffingTargetTable = Refine<
+  G.HrShiftStaffingTargetTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrWorkLocationTable = Refine<
+  G.HrWorkLocationTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export type HrShiftSwapRequestTable = Refine<
   G.HrShiftSwapRequestTable,
   {
@@ -4153,10 +4169,12 @@ type Refined = Tables<{
   'ludy_hr.shift_assignment': HrShiftAssignmentTable;
   'ludy_hr.shift_open_claim': HrShiftOpenClaimTable;
   'ludy_hr.shift_open_slot': HrShiftOpenSlotTable;
+  'ludy_hr.shift_staffing_target': HrShiftStaffingTargetTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
   'ludy_hr.timesheet_confirmation': HrTimesheetConfirmationTable;
   'ludy_hr.timesheet_period': HrTimesheetPeriodTable;
+  'ludy_hr.work_location': HrWorkLocationTable;
   'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
   'ludy_meetings.action_item': MeetingsActionItemTable;
   'ludy_meetings.capture_session': MeetingsCaptureSessionTable;

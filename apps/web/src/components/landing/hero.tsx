@@ -10,7 +10,7 @@ import { ButtonLink } from './ui';
 export function Hero({ dict }: { dict: Dictionary }) {
   const { hero } = dict;
   return (
-    <section aria-labelledby="hero-title" className="pt-3 pb-8 sm:pt-4 sm:pb-10 lg:pt-4 lg:pb-8">
+    <section aria-labelledby="hero-title" className="scroll-reveal pt-3 pb-8 sm:pt-4 sm:pb-10 lg:pt-4 lg:pb-8">
       <div className="wrap">
         <div className="mx-auto max-w-[820px] text-center">
           <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 py-0.5 text-xs font-medium text-muted">

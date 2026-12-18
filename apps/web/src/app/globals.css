@@ -107,6 +107,12 @@
   --specular-top: inset 0 1px 0 oklch(1 0 0 / 0.08);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+}
+
 ::view-transition {
   pointer-events: none;
 }
@@ -190,21 +196,14 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
+@keyframes reveal-entry {
+  from {
+    opacity: 0;
+    translate: 0 12px;
   }
-  *,
-  ::before,
-  ::after {
-    animation-duration: 1ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 1ms !important;
-  }
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
+  to {
+    opacity: 1;
+    translate: 0 0;
   }
 }
 
@@ -395,6 +394,17 @@
     transform: translateY(-4px);
   }
 }
+@keyframes reveal-entry {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
 @layer components {
   .travel-up {
     animation: ludy-travel-up 3.6s ease-in-out infinite;
@@ -438,8 +448,33 @@
   .engage-deal-glide {
     animation: engage-deal-glide 3.8s ease-in-out infinite;
   }
+
+  @supports (animation-timeline: view()) {
+    .scroll-reveal {
+      /* animation shorthand sets duration auto; must come before timeline */
+      animation: reveal-entry both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 35%;
+    }
+  }
 }
+
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+  
+  .scroll-reveal {
+    animation: none !important;
+    translate: 0 0 !important;
+    opacity: 1 !important;
+  }
+
   .travel-up {
     display: none;
   }

@@ -1128,7 +1128,8 @@ export function VouchersPage() {
         <Empty title={t('empty')} hint={t('emptyHint')} />
       ) : (
         <>
-          <DataTable
+          <div className="ludy-cv-section">
+            <DataTable
             stacked
             numeric={[5]}
             head={[t('columns.number'), t('columns.date'), t('columns.party'), t('columns.description'), t('columns.account'), t('columns.amount'), t('columns.status')]}
@@ -1188,7 +1189,8 @@ export function VouchersPage() {
                 </TableCell>
               </TableRow>
             ))}
-          </DataTable>
+            </DataTable>
+          </div>
           {/* A failed page or background refetch keeps the vouchers already shown; its error shows here, by Load more. */}
           {vouchers.error && (
             <div className="mt-3">

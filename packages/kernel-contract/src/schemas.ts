@@ -584,8 +584,8 @@ export const zChannelConnection = z.object({
 
 // Providers connected through an OAuth dialog (Social plan S6), and the attempt's state: 32 random bytes, base64url.
 export const OAUTH_CHANNEL_PROVIDERS = ['facebook_page', 'instagram', 'zalo_oa', 'threads', 'linkedin', 'youtube', 'tiktok', 'x', 'google_business', 'pinterest', 'linkedin_page'] as const;
-// Social OAuth providers where one user grant can cover multiple pages/locations and requires an explicit picker when > 1 (#9012).
-export const OAUTH_MULTI_ACCOUNT_PROVIDERS = ['facebook_page', 'instagram', 'linkedin_page', 'google_business'] as const;
+// Social and Meta Ads OAuth providers where one user grant can cover multiple pages/accounts and uses an explicit picker (#9012, #9890).
+export const OAUTH_MULTI_ACCOUNT_PROVIDERS = ['facebook_page', 'instagram', 'linkedin_page', 'google_business', 'meta_ads', 'metawrite_ads'] as const;
 export type OAuthMultiAccountProvider = (typeof OAUTH_MULTI_ACCOUNT_PROVIDERS)[number];
 export const zOAuthMultiAccountProvider = z.enum(OAUTH_MULTI_ACCOUNT_PROVIDERS);
 export function isOAuthMultiAccountProvider(provider: string): provider is OAuthMultiAccountProvider {
@@ -610,11 +610,17 @@ export const zOAuthFailedAccount = z.object({
   code: z.string(),
 });
 
+export const OAUTH_CANDIDATE_BILLING_WARNINGS = ['missing_payment_method', 'payment_unsettled', 'account_disabled'] as const;
+export type OAuthCandidateBillingWarning = (typeof OAUTH_CANDIDATE_BILLING_WARNINGS)[number];
+
 export const zOAuthSelectionCandidate = z.object({
   externalAccountId: z.string(),
   displayName: z.string(),
   alreadyConnected: z.boolean(),
+  hasPaymentMethod: z.boolean().optional(),
+  billingWarning: z.enum(OAUTH_CANDIDATE_BILLING_WARNINGS).optional(),
 });
+export type OAuthSelectionCandidate = z.infer<typeof zOAuthSelectionCandidate>;
 
 export const zOAuthFinishResult = z.discriminatedUnion('status', [
   z.object({
@@ -1131,6 +1137,7 @@ export const zEngageProposalAbout = z.object({
     'contactPhoneTrust',
     'threadLinkState',
     'fillEvidence',
+    'suppressionDetector',
   ]),
   value: z.string(),
 });
@@ -2733,8 +2740,11 @@ export const zSocialSnippetUpdate = z.strictObject({ snippetId: zId, ...zSnippet
 export const zSocialMemberFilter = z.union([z.literal('me'), zId]);
 // The Social home's tabs a saved view may open (#1300): the post lists, the calendar and the board.
 export const SOCIAL_VIEW_TABS = ['upcoming', 'calendar', 'board', 'review', 'attention', 'drafts', 'done', 'archived'] as const;
+// The Social calendar's view modes (#580, #9891): month grid, full week, and condensed 7-column week.
+export const SOCIAL_CALENDAR_VIEWS = ['month', 'week', 'week-condensed'] as const;
+export type SocialCalendarView = (typeof SOCIAL_CALENDAR_VIEWS)[number];
 // A saved view's filters (#1300), as the Social home's link carries them: the tab, the channel, the label, the text,
-// the list's days, whose posts (assignee, author) and the calendar's month or week. Never the calendar's date: a view
+// the list's days, whose posts (assignee, author) and the calendar's view mode. Never the calendar's date: a view
 // opens on today.
 export const zSocialViewFilters = z.strictObject({
   tab: z.enum(SOCIAL_VIEW_TABS).optional(),
@@ -2745,7 +2755,7 @@ export const zSocialViewFilters = z.strictObject({
   to: zLocalDate.optional(),
   assignee: zSocialMemberFilter.optional(),
   author: zSocialMemberFilter.optional(),
-  view: z.enum(['month', 'week']).optional(),
+  view: z.enum(SOCIAL_CALENDAR_VIEWS).optional(),
 });
 // A saved view of the posts (#1300): the viewer's own (mine) or one shared with the org by another member (ownerId);
 // canChange: the viewer may rename, change or delete it (their own, or a shared one for an owner or admin).

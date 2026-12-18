@@ -941,7 +941,7 @@ export function SocialPage() {
             search={{ ...search, tab }}
             members={members}
             canShare={canWrite}
-            canSave={filtered}
+            canSave={filtered || (tab === 'calendar' && Boolean(search.view))}
             onApply={(next) => void navigate({ to: '/$slug/social', params: { slug }, search: { tab: 'upcoming' as const, ...next }, replace: true })}
           />
         )}

@@ -60,7 +60,7 @@ export function ButtonLink({ href, children, variant = 'primary', className = ''
 
 export function Section({ id, labelledBy, children, tinted = false }: { id?: string; labelledBy: string; children: ReactNode; tinted?: boolean }) {
   return (
-    <section id={id} aria-labelledby={labelledBy} className={`py-16 sm:py-24 ${tinted ? 'border-y border-line bg-surface-2/40' : ''}`}>
+    <section id={id} aria-labelledby={labelledBy} className={`scroll-reveal py-16 sm:py-24 ${tinted ? 'border-y border-line bg-surface-2/40' : ''}`}>
       <div className="wrap">{children}</div>
     </section>
   );

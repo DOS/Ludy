@@ -7,6 +7,7 @@ import {
   AskBooksCoworker,
   ConversationWriter,
   DyBundleWriter,
+  EmailReplyOptOutWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
@@ -1337,10 +1338,17 @@ function createStubRuntime() {
         usage: zeroUsage,
       }),
     ),
-    conversation: new ConversationWriter(STUB_CONFIG, async () => ({
-      output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },
-      usage: zeroUsage,
-    })),
+    conversation: new ConversationWriter(
+      STUB_CONFIG,
+      async () => ({
+        output: { body: 'Da ben em mo cua tu sang som, moi anh chi ghe qua a.' },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: { summary: 'Tệp đơn đặt hàng mẫu gồm cà phê rang xay và bình pha trà. Mở tệp gốc để kiểm tra chi tiết số lượng và đơn giá.' },
+        usage: zeroUsage,
+      }),
+    ),
     ads: new AdsCampaignWriter(STUB_CONFIG, async () => ({
       output: {
         name: 'Quang ba ca phe rang xay',
@@ -1743,6 +1751,10 @@ function createStubRuntime() {
     }),
     signAcceptance: new SignAcceptanceReader(STUB_CONFIG, async () => ({
       output: { bullets: [{ text: 'Ban giao ma nguon trang chu cho Du an Website.', taskIds: ['task-1'] }] },
+      usage: zeroUsage,
+    })),
+    emailReplyOptOut: new EmailReplyOptOutWriter(STUB_CONFIG, async () => ({
+      output: { isOptOut: true, confidence: 'high' },
       usage: zeroUsage,
     })),
     memberPorts: bindPorts({ orgId: 'eval-org', memberUserId: 'eval-user' }, ports),

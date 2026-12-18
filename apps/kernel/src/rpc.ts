@@ -960,6 +960,8 @@ function sealPendingAccount(broker: CredentialBroker, orgId: string, account: Co
     ...(account.grantedByHash ? { grantedByHash: account.grantedByHash } : {}),
     ...(account.placeId ? { placeId: account.placeId } : {}),
     ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
+    ...(account.hasPaymentMethod !== undefined ? { hasPaymentMethod: account.hasPaymentMethod } : {}),
+    ...(account.billingWarning ? { billingWarning: account.billingWarning } : {}),
     ...(oauthHub ? { oauthHub } : {}),
   };
 }
@@ -976,6 +978,102 @@ function pendingChannelConnectInput(pending: SealedPendingAccount): ChannelConne
     ...(pending.placeId ? { placeId: pending.placeId } : {}),
     ...(pending.oauthHub ? { oauthHub: pending.oauthHub } : {}),
   };
+}
+
+async function connectAdEntries(
+  runtime: Runtime,
+  provider: string,
+  orgId: string,
+  actor: UserActor,
+  entries: readonly SealedPendingAccount[],
+  linkScopeKey: string,
+): Promise<{ connections: { connectionId: string; displayName: string; reconnected: boolean }[]; failed: { displayName: string; code: string }[] }> {
+  const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
+  const failed: { displayName: string; code: string }[] = [];
+  let firstError: DomainError | null = null;
+  // A write connection is made only for an account linked for reading with a read connection that is not closed:
+  // re-verify here so a read disconnect between oauthFinish and oauthSelect cannot slip through.
+  let writeReady: Set<string> | null = null;
+  if (isAdWriteProviderId(provider)) {
+    const ready = await runtime.query<string[]>(
+      'ads.account.write_ready',
+      { provider, externalAccountIds: entries.map((a) => a.externalAccountId) },
+      { actor, orgId },
+    );
+    writeReady = new Set(ready);
+    if (writeReady.size === 0) {
+      throw new DomainError('ADS_WRITE_NEEDS_READ', 409, 'Hãy kết nối tài khoản quảng cáo này để đọc số liệu trước, rồi mới kết nối để chạy quảng cáo');
+    }
+  }
+  for (const pending of entries) {
+    if (writeReady && !writeReady.has(pending.externalAccountId)) {
+      failed.push({ displayName: pending.displayName, code: 'ADS_WRITE_NEEDS_READ' });
+      continue;
+    }
+    if (isAdWriteProviderId(pending.provider) && pending.hasPaymentMethod === false) {
+      const billingError = new DomainError(
+        'ADS_MISSING_PAYMENT_METHOD',
+        422,
+        'Chưa có phương thức thanh toán cho tài khoản quảng cáo này. Hãy thêm phương thức thanh toán trong Meta Billing rồi kết nối lại để chạy quảng cáo',
+      );
+      firstError ??= billingError;
+      failed.push({ displayName: pending.displayName, code: billingError.code });
+      continue;
+    }
+    const command = pendingChannelConnectInput(pending);
+    try {
+      const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', command, { actor, orgId });
+      // An ad account is also linked to the org's books as it connects (the entity the member reads by default), so
+      // its first sync starts at once; a link that is refused closes the connection it just made, which no screen would
+      // list, and the account is reported as failed. An account connected again keeps its row, history and settings.
+      if (isAdWriteProviderId(pending.provider)) {
+        // A write connection hangs off the account the read connection linked, never an account of its own; one with no read
+        // link, or while the switch is off, is refused and the connection it just made is closed.
+        try {
+          await runtime.execute(
+            'ads.account.link_write',
+            { connectionId: done.connectionId, grantedByHash: pending.grantedByHash ?? null },
+            { actor, orgId, idempotencyKey: `oauth-ads-link-write:${linkScopeKey}:${done.connectionId}` },
+          );
+        } catch (linkError) {
+          await runtime.execute('kernel.channel.disconnect', { connectionId: done.connectionId }, { actor, orgId }).catch((closeError: unknown) => {
+            console.warn(`[ads] a write connection whose link was refused could not be closed: ${closeError instanceof DomainError ? closeError.code : 'unknown'}`);
+          });
+          throw linkError;
+        }
+      } else if (isAdProviderId(pending.provider)) {
+        try {
+          const linked = await runtime.execute<{ refused?: 'spend_scopes' }>(
+            'ads.account.link',
+            { connectionId: done.connectionId, grantedByHash: pending.grantedByHash ?? null },
+            { actor, orgId, idempotencyKey: `oauth-ads-link:${linkScopeKey}:${done.connectionId}` },
+          );
+          // The link closed the connection (running ads was switched off while the person was signing in, and the token can
+          // change campaigns); the closing is committed, so the person is told here.
+          if (linked.refused === 'spend_scopes') {
+            throw new DomainError('OAUTH_WRITE_PERMISSION', 422, 'Mã truy cập này còn quyền sửa quảng cáo mà việc chạy quảng cáo đã tắt nên chưa dùng để đọc báo cáo được. Hãy gỡ ứng dụng Meta trong Cài đặt Facebook (Tích hợp doanh nghiệp) rồi kết nối lại');
+          }
+        } catch (linkError) {
+          if (!done.reconnected) {
+            // A connection that stays with no ad account is listed nowhere: say so in the log, by code only.
+            await runtime.execute('kernel.channel.disconnect', { connectionId: done.connectionId }, { actor, orgId }).catch((closeError: unknown) => {
+              console.warn(`[ads] a connection whose link was refused could not be closed: ${closeError instanceof DomainError ? closeError.code : 'unknown'}`);
+            });
+          }
+          throw linkError;
+        }
+      }
+      connections.push({ connectionId: done.connectionId, displayName: pending.displayName, reconnected: done.reconnected });
+    } catch (error) {
+      // Only a refusal of this one account lets the others go on; a failure of the server (an outage, a bug)
+      // ends the request at once, so it is logged and no more transactions pile onto a failing database.
+      if (!(error instanceof DomainError) || error.status >= 500) throw error;
+      firstError ??= error;
+      failed.push({ displayName: pending.displayName, code: error.code });
+    }
+  }
+  if (connections.length === 0 && firstError) throw firstError;
+  return { connections, failed };
 }
 
 async function connectSocialEntries(
@@ -2883,6 +2981,13 @@ export function createRpcHandler(
         setManager: os.hr.departments.setManager.handler(hrCommand('hr.department.set_manager')),
         archive: os.hr.departments.archive.handler(hrCommand('hr.department.archive')),
       },
+      workLocations: {
+        list: os.hr.workLocations.list.handler(hrQuery('hr.workLocation.list')),
+        create: os.hr.workLocations.create.handler(hrCommand('hr.workLocation.create')),
+        update: os.hr.workLocations.update.handler(hrCommand('hr.workLocation.update')),
+        archive: os.hr.workLocations.archive.handler(hrCommand('hr.workLocation.archive')),
+        setManager: os.hr.workLocations.setManager.handler(hrCommand('hr.workLocation.setManager')),
+      },
       employee: {
         contractPdf: os.hr.employee.contractPdf.handler(hrQuery('hr.employee.contract_pdf')),
       },
@@ -3217,6 +3322,11 @@ export function createRpcHandler(
           list: os.hr.shifts.openClaims.list.handler(hrQuery('hr.shift.open_claim.list')),
           approve: os.hr.shifts.openClaims.approve.handler(hrCommand('hr.shift.open_claim.approve')),
           reject: os.hr.shifts.openClaims.reject.handler(hrCommand('hr.shift.open_claim.reject')),
+        },
+        staffingTargets: {
+          list: os.hr.shifts.staffingTargets.list.handler(hrQuery('hr.shift.staffingTarget.list')),
+          upsert: os.hr.shifts.staffingTargets.upsert.handler(hrCommand('hr.shift.staffingTarget.upsert')),
+          archive: os.hr.shifts.staffingTargets.archive.handler(hrCommand('hr.shift.staffingTarget.archive')),
         },
         aiScheduleCheck: os.hr.shifts.aiScheduleCheck.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
@@ -6642,10 +6752,45 @@ export function createRpcHandler(
           // more accounts than a request should connect one by one is cut, and the answer says how many were left.
           const taken = uniqueAccounts.slice(0, OAUTH_MAX_ACCOUNTS_PER_GRANT);
           const skipped = uniqueAccounts.length - taken.length;
-          if (multiAccount && taken.length > 1) {
-            const existing = await runtime.query<ChannelConnectionView[]>('kernel.channel.list', { provider: input.provider }, { actor, orgId });
-            const existingIds = new Set(existing.map((c) => c.externalAccountId));
-            const sealedAccounts = taken.map((account) => sealPendingAccount(broker, orgId, account));
+          // A write connection is made only for an account linked for reading with a read connection that is not closed:
+          // nothing is sealed for accounts that are not read-ready (an account an owner or admin disconnected stays closed).
+          let pickerPool = taken;
+          const skippedNotReadReady: { displayName: string; code: string }[] = [];
+          if (isAdWriteProviderId(input.provider)) {
+            const ready = await runtime.query<string[]>(
+              'ads.account.write_ready',
+              { provider: input.provider, externalAccountIds: taken.map((a) => a.externalAccountId) },
+              { actor, orgId },
+            );
+            const writeReady = new Set(ready);
+            if (writeReady.size === 0) {
+              throw new DomainError('ADS_WRITE_NEEDS_READ', 409, 'Hãy kết nối tài khoản quảng cáo này để đọc số liệu trước, rồi mới kết nối để chạy quảng cáo');
+            }
+            pickerPool = [];
+            for (const account of taken) {
+              if (writeReady.has(account.externalAccountId)) pickerPool.push(account);
+              else skippedNotReadReady.push({ displayName: account.displayName, code: 'ADS_WRITE_NEEDS_READ' });
+            }
+          }
+          const shouldSelect =
+            multiAccount &&
+            (pickerPool.length > 1 ||
+              (isAdProviderId(input.provider) &&
+                pickerPool.some((a) => a.hasPaymentMethod === false || a.billingWarning !== undefined)));
+          if (shouldSelect) {
+            let existingIds: Set<string>;
+            if (isAdProviderId(input.provider)) {
+              const existing = await runtime.query<string[]>(
+                'ads.account.connected_ids',
+                { provider: input.provider, externalAccountIds: pickerPool.map((a) => a.externalAccountId) },
+                { actor, orgId },
+              );
+              existingIds = new Set(existing);
+            } else {
+              const existing = await runtime.query<ChannelConnectionView[]>('kernel.channel.list', { provider: input.provider }, { actor, orgId });
+              existingIds = new Set(existing.map((c) => c.externalAccountId));
+            }
+            const sealedAccounts = pickerPool.map((account) => sealPendingAccount(broker, orgId, account));
             const { selectionId, expiresAt } = oauthPendingSelections.create({
               orgId,
               userId: actor.userId,
@@ -6660,14 +6805,16 @@ export function createRpcHandler(
                 externalAccountId: a.externalAccountId,
                 displayName: a.displayName,
                 alreadyConnected: existingIds.has(a.externalAccountId),
+                ...(a.hasPaymentMethod !== undefined ? { hasPaymentMethod: a.hasPaymentMethod } : {}),
+                ...(a.billingWarning ? { billingWarning: a.billingWarning } : {}),
               })),
               connections: [],
-              failed: [],
+              failed: skippedNotReadReady,
               skipped,
             };
           }
           if (!isAdProviderId(input.provider)) {
-            const entries = taken.map((account) => ({
+            const entries = pickerPool.map((account) => ({
               command: pendingChannelConnectInput(sealPendingAccount(broker, orgId, account)),
               accountForSubscribe: () => account,
               ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
@@ -6678,89 +6825,9 @@ export function createRpcHandler(
             });
             return { status: 'connected' as const, connections, failed, skipped };
           }
-          const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
-          const failed: { displayName: string; code: string }[] = [];
-          let firstError: DomainError | null = null;
-          // A write connection is made only for an account linked for reading with a read connection that is not closed: nothing is
-          // sealed for the others (an account an owner or admin disconnected stays closed), and when none of them is ready there is
-          // nothing to connect. The attaching command checks the same again.
-          let writeReady: Set<string> | null = null;
-          if (isAdWriteProviderId(input.provider)) {
-            const ready = await runtime.query<string[]>('ads.account.write_ready', { provider: input.provider, externalAccountIds: taken.map((a) => a.externalAccountId) }, { actor, orgId });
-            writeReady = new Set(ready);
-            if (writeReady.size === 0) {
-              throw new DomainError('ADS_WRITE_NEEDS_READ', 409, 'Hãy kết nối tài khoản quảng cáo này để đọc số liệu trước, rồi mới kết nối để chạy quảng cáo');
-            }
-          }
-          for (const account of taken) {
-            if (writeReady && !writeReady.has(account.externalAccountId)) {
-              failed.push({ displayName: account.displayName, code: 'ADS_WRITE_NEEDS_READ' });
-              continue;
-            }
-            const sealed = broker.seal(account.secret, { orgId, provider: account.provider, externalAccountId: account.externalAccountId });
-            const command: ChannelConnectInput = {
-              provider: account.provider,
-              externalAccountId: account.externalAccountId,
-              displayName: account.displayName,
-              scopes: account.scopes,
-              expiresAt: account.expiresAt?.toISOString() ?? null,
-              credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
-              ...(account.grantedByHash ? { grantedByHash: account.grantedByHash } : {}),
-              ...(account.placeId ? { placeId: account.placeId } : {}),
-            };
-            try {
-              const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', command, { actor, orgId });
-              // An ad account is also linked to the org's books as it connects (the entity the member reads by default), so
-              // its first sync starts at once; a link that is refused closes the connection it just made, which no screen would
-              // list, and the account is reported as failed. An account connected again keeps its row, history and settings.
-              if (isAdWriteProviderId(account.provider)) {
-                // A write connection hangs off the account the read connection linked, never an account of its own; one with no read
-                // link, or while the switch is off, is refused and the connection it just made is closed.
-                try {
-                  await runtime.execute(
-                    'ads.account.link_write',
-                    { connectionId: done.connectionId, grantedByHash: account.grantedByHash ?? null },
-                    { actor, orgId, idempotencyKey: `oauth-ads-link-write:${oauthStateHash(input.state)}:${done.connectionId}` },
-                  );
-                } catch (linkError) {
-                  await runtime.execute('kernel.channel.disconnect', { connectionId: done.connectionId }, { actor, orgId }).catch((closeError: unknown) => {
-                    console.warn(`[ads] a write connection whose link was refused could not be closed: ${closeError instanceof DomainError ? closeError.code : 'unknown'}`);
-                  });
-                  throw linkError;
-                }
-              } else if (isAdProviderId(account.provider)) {
-                try {
-                  const linked = await runtime.execute<{ refused?: 'spend_scopes' }>(
-                    'ads.account.link',
-                    { connectionId: done.connectionId, grantedByHash: account.grantedByHash ?? null },
-                    { actor, orgId, idempotencyKey: `oauth-ads-link:${oauthStateHash(input.state)}:${done.connectionId}` },
-                  );
-                  // The link closed the connection (running ads was switched off while the person was signing in, and the token can
-                  // change campaigns); the closing is committed, so the person is told here.
-                  if (linked.refused === 'spend_scopes') {
-                    throw new DomainError('OAUTH_WRITE_PERMISSION', 422, 'Mã truy cập này còn quyền sửa quảng cáo mà việc chạy quảng cáo đã tắt nên chưa dùng để đọc báo cáo được. Hãy gỡ ứng dụng Meta trong Cài đặt Facebook (Tích hợp doanh nghiệp) rồi kết nối lại');
-                  }
-                } catch (linkError) {
-                  if (!done.reconnected) {
-                    // A connection that stays with no ad account is listed nowhere: say so in the log, by code only.
-                    await runtime.execute('kernel.channel.disconnect', { connectionId: done.connectionId }, { actor, orgId }).catch((closeError: unknown) => {
-                      console.warn(`[ads] a connection whose link was refused could not be closed: ${closeError instanceof DomainError ? closeError.code : 'unknown'}`);
-                    });
-                  }
-                  throw linkError;
-                }
-              }
-              connections.push({ connectionId: done.connectionId, displayName: account.displayName, reconnected: done.reconnected });
-            } catch (error) {
-              // Only a refusal of this one account lets the others go on; a failure of the server (an outage, a bug)
-              // ends the request at once, so it is logged and no more transactions pile onto a failing database.
-              if (!(error instanceof DomainError) || error.status >= 500) throw error;
-              firstError ??= error;
-              failed.push({ displayName: account.displayName, code: error.code });
-            }
-          }
-          if (connections.length === 0 && firstError) throw firstError;
-          return { status: 'connected' as const, connections, failed, skipped };
+          const sealedEntries = pickerPool.map((account) => sealPendingAccount(broker, orgId, account));
+          const { connections, failed } = await connectAdEntries(runtime, input.provider, orgId, actor, sealedEntries, oauthStateHash(input.state));
+          return { status: 'connected' as const, connections, failed: [...skippedNotReadReady, ...failed], skipped };
         }),
       ),
       oauthSelect: os.channels.oauthSelect.handler(({ context, input }) =>
@@ -6776,6 +6843,10 @@ export function createRpcHandler(
             provider: input.provider,
             externalAccountIds: input.externalAccountIds,
           });
+          if (isAdProviderId(input.provider)) {
+            const { connections, failed } = await connectAdEntries(runtime, input.provider, orgId, actor, chosen, input.selectionId);
+            return { connections, failed, skipped: 0 };
+          }
           const entries = chosen.map((pending) => ({
             command: pendingChannelConnectInput(pending),
             accountForSubscribe: () => ({
@@ -7479,6 +7550,23 @@ export function createRpcHandler(
       draftOutcomes: os.conversations.draftOutcomes.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.draft_outcomes', input, { actor, orgId }))),
       autoDraft: os.conversations.autoDraft.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.auto_draft', {}, { actor, orgId }))),
       setAutoDraft: os.conversations.setAutoDraft.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.auto_draft_set', input, { actor, orgId }))),
+      attachmentAiRequest: os.conversations.attachmentAiRequest.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const ticket = drafts.take(orgId, actor.type === 'user' ? actor.userId : 'system');
+          if (!ticket.allowed) {
+            throw new DomainError('RATE_LIMITED', 429, ticket.reason === 'busy' ? 'Đang chờ AI trả lời, hãy đợi xong rồi thử tiếp' : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút', {
+              retryAfterSeconds: ticket.retryAfterSeconds,
+            });
+          }
+          try {
+            return await runtime.execute('kernel.conversation.attachment_ai_request', input, { actor, orgId });
+          } finally {
+            ticket.release();
+          }
+        }),
+      ),
+      autoAttachmentAi: os.conversations.autoAttachmentAi.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.auto_attachment_ai', {}, { actor, orgId }))),
+      setAutoAttachmentAi: os.conversations.setAutoAttachmentAi.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.auto_attachment_ai_set', input, { actor, orgId }))),
       awayReply: os.conversations.awayReply.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.away_reply', {}, { actor, orgId }))),
       setAwayReply: os.conversations.setAwayReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.away_reply_set', input, { actor, orgId }))),
       approveAwayReply: os.conversations.approveAwayReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.away_reply_approve', input, { actor, orgId }))),

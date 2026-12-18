@@ -30,6 +30,12 @@ describe('Social home address (#574)', () => {
   it('saves a view of every filter but the calendar day, and opens one through the same checks (#1300)', () => {
     const channel = '0190a000-0000-7000-8000-000000000001';
     expect(viewFiltersOf({ tab: 'calendar', channel, view: 'week', date: '2026-10-26', assignee: 'me' })).toEqual({ tab: 'calendar', channel, view: 'week', assignee: 'me' });
+    // Condensed week view (#9891) round-trips through URL search params and saved views, including legacy underscore alias.
+    expect(parseSocialSearch({ tab: 'calendar', view: 'week-condensed', date: '2026-10-26' })).toEqual({ tab: 'calendar', view: 'week-condensed', date: '2026-10-26' });
+    expect(parseSocialSearch({ tab: 'calendar', view: 'week_condensed' })).toEqual({ tab: 'calendar', view: 'week-condensed' });
+    expect(viewFiltersOf({ tab: 'calendar', view: 'week-condensed', date: '2026-10-26' })).toEqual({ tab: 'calendar', view: 'week-condensed' });
+    expect(searchOfView({ tab: 'calendar', view: 'week-condensed' })).toEqual({ tab: 'calendar', view: 'week-condensed' });
+    expect(sameViewFilters({ tab: 'calendar', view: 'week-condensed' }, { tab: 'calendar', view: 'week' })).toBe(false);
     // The metrics and the library are no view of the posts.
     expect(viewFiltersOf({ tab: 'metrics', label: channel })).toEqual({ label: channel });
     expect(sameViewFilters({ tab: 'board', author: 'me' }, { author: 'me', tab: 'board' })).toBe(true);

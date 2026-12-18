@@ -37,6 +37,22 @@ export const READ_PROVIDER_OF_WRITE: Readonly<Record<AdWriteProviderId, string>>
 // The permissions that can change campaigns or the business behind them: a connection whose recorded scopes hold one is spend-capable.
 export const ADS_SPEND_SCOPES = ['ads_management', 'business_management'] as const;
 
+// Safe Meta Ads Manager billing link helper (#9890): accepts only strictly 1..32 ASCII digits
+// (with an optional `act_` prefix) so malformed account IDs or URL/script payloads can never become a link.
+export const META_ADS_BILLING_URL_BASE = 'https://adsmanager.facebook.com/ads/manager/account_settings/account_billing/';
+const META_AD_ACCOUNT_DIGITS = /^(?:act_)?(\d{1,32})$/;
+
+export function metaAdAccountNumericId(externalAccountId: string): string | null {
+  const match = META_AD_ACCOUNT_DIGITS.exec(externalAccountId.trim());
+  return match?.[1] ?? null;
+}
+
+export function metaAdAccountBillingUrl(externalAccountId: string): string | null {
+  const digits = metaAdAccountNumericId(externalAccountId);
+  if (!digits) return null;
+  return `${META_ADS_BILLING_URL_BASE}?act=${digits}`;
+}
+
 // Months of history a first sync reads and the app keeps (plan section 2, owner answer Q4 of #2214).
 export const ADS_BACKFILL_MONTHS = 13;
 // The most rows one sync command takes, and so the most a job hands it per call (a month or so of a large account).

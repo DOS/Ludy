@@ -64,7 +64,10 @@ interface DesktopBridge {
   onConsentState(cb: (state: ConsentView) => void): () => void;
 }
 
-const ALLOWED_CONSENT_METHODS = ['told_at_start', 'in_call_chat', 'in_invite', 'in_writing'] as const;
+/** Methods a strict org accepts: written notice only, never `told_at_start` (#9907). */
+const WRITTEN_CONSENT_METHODS = ['in_call_chat', 'in_invite', 'in_writing'] as const;
+/** What a standard (default) org sends on a 1-click start: the Terms of Service cover the participant notice (#9907). */
+export const STANDARD_CONSENT_METHOD = 'told_at_start';
 const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
 const DEFAULT_SUMMARY_TEMPLATE: BuiltInSummaryTemplate = 'general';
 const ALLOWED_MEETING_LANGUAGES = ['vi', 'en'] as const;
@@ -220,23 +223,22 @@ export function consentStartBlocker(input: {
       message: 'Còn thiếu: liên kết cuộc họp phải bắt đầu bằng https:// hoặc để trống.',
     };
   }
-  const strict = Boolean(input.strictConsentPolicy);
-  if (
-    !(ALLOWED_CONSENT_METHODS as readonly string[]).includes(input.consentMethod) ||
-    (strict && input.consentMethod === 'told_at_start')
-  ) {
-    return {
-      kind: 'consentMethod',
-      message: strict
-        ? 'Còn thiếu: chọn cách báo trước bằng khung chat, thư mời hoặc văn bản.'
-        : 'Còn thiếu: chọn cách đã báo cho người tham gia.',
-    };
-  }
-  if (!input.consentAgreed) {
-    return {
-      kind: 'consentAgreed',
-      message: 'Còn thiếu: đánh dấu xác nhận đã thông báo và người tham gia đồng ý ghi âm.',
-    };
+  // Standard org policy (the default, 2026-12-18 owner decision, #9907): the Terms of Service cover the notice, so the
+  // hidden method picker and checkbox never block a 1-click start. Only a strict org (known after the server's
+  // fail-closed 422 CONSENT_METHOD_NOT_ALLOWED) needs a written method and an explicit confirmation.
+  if (input.strictConsentPolicy) {
+    if (!(WRITTEN_CONSENT_METHODS as readonly string[]).includes(input.consentMethod)) {
+      return {
+        kind: 'consentMethod',
+        message: 'Còn thiếu: chọn cách báo trước bằng khung chat, thư mời hoặc văn bản.',
+      };
+    }
+    if (!input.consentAgreed) {
+      return {
+        kind: 'consentAgreed',
+        message: 'Còn thiếu: đánh dấu xác nhận đã thông báo và người tham gia đồng ý ghi âm.',
+      };
+    }
   }
   if (input.systemFallbackRequired && !input.isMicOnly && !input.fallbackConfirmed) {
     return {
@@ -405,6 +407,8 @@ export function bootConsentUi(): void {
   const copyBtn = document.getElementById('copy-notice') as HTMLButtonElement;
   const copyStatus = document.getElementById('copy-status')!;
   const consentAgreed = document.getElementById('consent-agreed') as HTMLInputElement;
+  const consentStrictWrap = document.getElementById('consent-strict-wrap') as HTMLElement | null;
+  let strictRevealed = false;
   const liveNotes = document.getElementById('live-notes') as HTMLInputElement;
   const fallbackBox = document.getElementById('fallback-box')!;
   const fallbackText = document.getElementById('fallback-text')!;
@@ -606,6 +610,16 @@ export function bootConsentUi(): void {
     lastAudioSource = windowSelect.value;
 
     const strict = Boolean(state.strictConsentPolicy);
+    if (consentStrictWrap) {
+      if (strict) consentStrictWrap.classList.remove('hidden');
+      else consentStrictWrap.classList.add('hidden');
+    }
+    const justRevealed = strict && !strictRevealed;
+    strictRevealed = strict;
+    if (justRevealed) {
+      // A strict org needs a fresh, explicit confirmation of a written notice: never carry a tick over.
+      consentAgreed.checked = false;
+    }
     if (toldAtStartOption) {
       if (strict) {
         toldAtStartOption.hidden = true;
@@ -627,6 +641,10 @@ export function bootConsentUi(): void {
       }
     } else if (strict && consentMethod.value === 'told_at_start') {
       consentMethod.value = '';
+    }
+    if (justRevealed) {
+      // Move keyboard focus to the newly shown written-consent picker so the next step is obvious.
+      consentMethod.focus?.();
     }
 
     if (state.agendaEnabled) {
@@ -877,6 +895,8 @@ export function bootConsentUi(): void {
 
   const resetPickers = () => {
     summaryTemplateUserChanged = false;
+    // Each meeting needs its own confirmation under a strict policy: never carry the tick to the next start (#9907).
+    consentAgreed.checked = false;
     if (meetingLangVi) meetingLangVi.checked = true;
     if (meetingLangEn) meetingLangEn.checked = false;
     if (meetingVisAttendees) meetingVisAttendees.checked = true;
@@ -919,20 +939,24 @@ export function bootConsentUi(): void {
       return;
     }
 
+    // Standard org (default): 1-click start with `told_at_start`, the hidden controls are ignored (#9907).
+    // Strict org: a written method and an explicit tick are required; the server stays the fail-closed authority.
     const strict = Boolean(current?.strictConsentPolicy);
-    if (!(ALLOWED_CONSENT_METHODS as readonly string[]).includes(consentMethod.value) || (strict && consentMethod.value === 'told_at_start')) {
+    if (strict && !(WRITTEN_CONSENT_METHODS as readonly string[]).includes(consentMethod.value)) {
       setFieldInvalid(consentMethod, true);
       showError('Vui lòng chọn cách bạn đã báo cho người tham gia.');
       consentMethod.focus?.();
       return;
     }
 
-    if (!consentAgreed.checked) {
+    if (strict && !consentAgreed.checked) {
       setFieldInvalid(consentAgreed, true);
       showError('Bạn cần xác nhận đã thông báo và người tham gia đồng ý ghi âm.');
       consentAgreed.focus?.();
       return;
     }
+    const submittedConsentMethod = strict ? consentMethod.value : STANDARD_CONSENT_METHOD;
+    const submittedConsentAgreed = strict ? consentAgreed.checked : true;
 
     const chosen = windowSelect.value;
     const isMicOnly = chosen === 'mic-only';
@@ -947,8 +971,8 @@ export function bootConsentUi(): void {
         title: titleInput.value,
         language: selectedMeetingLanguage(),
         visibility: selectedMeetingVisibility(),
-        consentMethod: consentMethod.value,
-        consentAgreed: consentAgreed.checked,
+        consentMethod: submittedConsentMethod,
+        consentAgreed: submittedConsentAgreed,
         noticeLanguage: noticeLang,
         liveNotes: liveNotes.checked,
         summaryTemplate,

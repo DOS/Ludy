@@ -123,6 +123,8 @@ const POLICIES: Record<string, CommandPolicy> = {
   'finance.supplier_payment.record': SUPPLIER_PAYMENT,
   // The proposal-only twins of the Engage commands (E4 #3863): the list is ENGAGE_PROPOSALS, which the database's policy function must name too (a test compares the two).
   ...Object.fromEntries(ENGAGE_PROPOSALS.map((p) => [p.command, ENGAGE])),
+  // Worker-raised (non-MCP) campaign reply opt-out suppression twin (#9834): approved by an owner or admin under the same live four-eyes Engage rule.
+  'email.reply.suppress_approved': ENGAGE,
 };
 
 // Whether the command has an approval policy that names someone who may approve it (#3858 slice d): a command with none has no approver, so a proposal of it would wait for nobody. An MCP call to a
@@ -179,7 +181,8 @@ export function liveApprovalCommands(): string[] {
 // 34: the proposal-only twin that sends a double opt-in invitation email for a chat contact (email.contact.invite_approved, #8187, in ENGAGE_PROPOSALS) was given its approval policy.
 // 35: the proposal-only twin that fills a contact's missing email or phone from an Inbox conversation after human confirmation (kernel.party.fill_contact_approved, #8311, in ENGAGE_PROPOSALS) was given its approval policy.
 // 36: the proposal-only twin that sends one fixed approved WhatsApp Business outbound template notice within the monthly VND cap and proven PDPL consent (crm.whatsapp.template_send_approved, #9795, in ENGAGE_PROPOSALS) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 36;
+// 37: the proposal-only twin that suppresses an opted-out campaign reply sender after human confirmation (email.reply.suppress_approved, #9834) was given its approval policy.
+export const APPROVAL_POLICY_VERSION = 37;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

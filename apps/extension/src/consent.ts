@@ -8,6 +8,15 @@ import { startBlocker } from '@ludy/meeting-recorder';
 // `in_call_chat`: the recorder pasted the recording notice in the call's chat (A1, #3159).
 export const CONSENT_METHODS = ['told_at_start', 'in_invite', 'in_writing', 'in_call_chat'] as const;
 export type ConsentMethod = (typeof CONSENT_METHODS)[number];
+// Default 1-click consent method under standard org policy (owner decision 2026-12-18, #9906).
+export const DEFAULT_STANDARD_CONSENT_METHOD: ConsentMethod = 'told_at_start';
+// Written methods accepted under strict org policy (A2, #3160).
+export const WRITTEN_CONSENT_METHODS = ['in_invite', 'in_writing', 'in_call_chat'] as const satisfies readonly ConsentMethod[];
+export type WrittenConsentMethod = (typeof WRITTEN_CONSENT_METHODS)[number];
+
+export function isWrittenConsentMethod(value: unknown): value is WrittenConsentMethod {
+  return typeof value === 'string' && (WRITTEN_CONSENT_METHODS as readonly string[]).includes(value);
+}
 
 export const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
 export type BuiltInSummaryTemplate = (typeof BUILT_IN_SUMMARY_TEMPLATES)[number];
@@ -57,4 +66,27 @@ export type ConsentBlocker = ReturnType<typeof startBlocker>;
 export function consentBlocker(input: ConsentInput): ConsentBlocker {
   const method = (CONSENT_METHODS as readonly string[]).includes(input.consentMethod) ? input.consentMethod : '';
   return startBlocker({ title: input.title, consentMethod: method, consentAgreed: input.consentAgreed });
+}
+
+// Resolve the consent payload sent on start: standard orgs default to 1-click ToS/verbal consent; strict orgs require
+// an explicit written consent method and confirmation checkbox (#9906).
+export function resolveStartConsent(input: ConsentInput, strictOrg: boolean): ConsentInput {
+  if (!strictOrg) {
+    return {
+      title: input.title,
+      consentMethod: DEFAULT_STANDARD_CONSENT_METHOD,
+      consentAgreed: true,
+    };
+  }
+  return {
+    title: input.title,
+    consentMethod: isWrittenConsentMethod(input.consentMethod) ? input.consentMethod : '',
+    consentAgreed: input.consentAgreed,
+  };
+}
+
+// Popup start gate: standard orgs block only on missing title (1-click recording); strict orgs block until a written
+// method is chosen and the consent confirmation checkbox is ticked.
+export function startFormBlocker(input: ConsentInput, strictOrg: boolean): ConsentBlocker {
+  return consentBlocker(resolveStartConsent(input, strictOrg));
 }

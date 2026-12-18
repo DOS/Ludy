@@ -197,6 +197,7 @@ export const zHrShiftRosterGet = z.strictObject({
   legalEntityId: zId.optional(),
   weekStart: zLocalDate.optional(),
   departmentId: zId.optional(),
+  workLocationId: zId.optional(),
 });
 export type HrShiftRosterGet = z.input<typeof zHrShiftRosterGet>;
 
@@ -215,6 +216,9 @@ export const zHrShiftAssignmentView = z.object({
   employeeName: z.string(),
   departmentId: zId.nullable(),
   departmentName: z.string().nullable(),
+  workLocationId: zId.nullable().optional(),
+  workLocationCode: z.string().nullable().optional(),
+  workLocationName: z.string().nullable().optional(),
   shiftTemplateId: zId,
   shiftCode: z.string(),
   shiftName: z.string(),
@@ -238,6 +242,7 @@ export const zHrShiftRosterResult = z.object({
   weekEnd: zLocalDate,
   canManageOrgRoster: z.boolean(),
   manageableDepartmentIds: z.array(zId),
+  manageableLocationIds: z.array(zId).optional(),
   templates: z.array(zHrShiftTemplateView),
   employees: z.array(zHrShiftRosterEmployee),
   assignments: z.array(zHrShiftAssignmentView),
@@ -252,6 +257,7 @@ export const zHrShiftAssignmentUpsert = z.strictObject({
   employeeId: zId,
   shiftTemplateId: zId,
   workDate: zLocalDate,
+  workLocationId: zId.nullable().optional(),
   note: z.string().trim().max(HR_SHIFT_NOTE_MAX).nullable().optional(),
   publishStatus: z.enum(HR_SHIFT_PUBLISH_STATUSES).optional(),
 });

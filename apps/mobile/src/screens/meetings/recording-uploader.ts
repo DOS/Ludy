@@ -31,6 +31,7 @@ import {
   MAX_MEETING_AUDIO_BYTES,
   normalizeSummaryTemplate,
   sanitizePendingRecordingNotes,
+  selectRetryableFailedIds,
   validatePreRecordingConsent,
   validateRecordedAudioAsset,
   type AudioAssetValidationReason,
@@ -769,6 +770,10 @@ export interface MeetingRecordingController {
     itemId: string,
     options?: { isOffline?: boolean; isReadOnly?: boolean },
   ): Promise<QueuedMeetingRecording[]>;
+  retryAllFailed(
+    scope: MeetingRecordingScope,
+    options?: { isOffline?: boolean; isReadOnly?: boolean },
+  ): Promise<{ items: QueuedMeetingRecording[]; retriedCount: number }>;
   removeItem(scope: MeetingRecordingScope, itemId: string): Promise<QueuedMeetingRecording[]>;
   clearCompleted(scope: MeetingRecordingScope): Promise<QueuedMeetingRecording[]>;
   clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
@@ -1225,6 +1230,24 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
     return promise;
   }
 
+  function resetRecordingForRetry(target: QueuedMeetingRecording, nowMs: number): QueuedMeetingRecording {
+    // After "the meeting is gone", the retry starts over: no meeting id, no uploaded file id, and a new create key (the old one would return the same erased meeting for 7 days).
+    const startOver =
+      (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) ||
+      (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
+    const { agendaLinkFailed: _resetFailed, ...baseTarget } = target;
+    return {
+      ...baseTarget,
+      ...(startOver ? { serverMeetingId: null, serverFileId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
+      status: 'queued',
+      attempts: 0,
+      nextRetryAt: null,
+      retryable: true,
+      lastErrorCode: null,
+      updatedAt: nowMs,
+    };
+  }
+
   return {
     subscribe(listener) {
       listeners.add(listener);
@@ -1366,19 +1389,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
           if (!target || target.status === 'uploaded' || target.status === 'uploading') {
             return { items: current, write: false, result: undefined };
           }
-          // After "the meeting is gone", the retry starts over: no meeting id, no uploaded file id, and a new create key (the old one would return the same erased meeting for 7 days).
-          const startOver = (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) || (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
-          const { agendaLinkFailed: _resetFailed, ...baseTarget } = target;
-          const updated: QueuedMeetingRecording = {
-            ...baseTarget,
-            ...(startOver ? { serverMeetingId: null, serverFileId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
-            status: 'queued',
-            attempts: 0,
-            nextRetryAt: null,
-            retryable: true,
-            lastErrorCode: null,
-            updatedAt: deps.now(),
-          };
+          const updated = resetRecordingForRetry(target, deps.now());
           return {
             items: current.map((i) => (i.id === itemId ? updated : i)),
             write: true,
@@ -1392,6 +1403,34 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
         void drain(scope, { force: true });
       }
       return res.items;
+    },
+
+    async retryAllFailed(scope, options) {
+      const startEpoch = deps.store.epoch();
+      const res = await deps.store.update<number>(
+        scope,
+        (current) => {
+          const retryableIds = new Set(selectRetryableFailedIds(current));
+          if (retryableIds.size === 0) {
+            return { items: current, write: false, result: 0 };
+          }
+          const nowMs = deps.now();
+          return {
+            items: current.map((i) => (retryableIds.has(i.id) ? resetRecordingForRetry(i, nowMs) : i)),
+            write: true,
+            result: retryableIds.size,
+          };
+        },
+        writeOpts(scope, startEpoch),
+      );
+      if (res.saved && res.result > 0) {
+        emit();
+        if (!options?.isOffline && !options?.isReadOnly) {
+          void drain(scope, { force: true });
+        }
+        return { items: res.items, retriedCount: res.result };
+      }
+      return { items: res.items, retriedCount: 0 };
     },
 
     async removeItem(scope, itemId) {

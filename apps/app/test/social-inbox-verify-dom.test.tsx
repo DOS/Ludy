@@ -384,7 +384,7 @@ function sampleDetail(conversationId: string, body: string, attachmentId: string
         hideRequest: null,
         hideErrorCode: null,
         privateReplyConversationId: null,
-        attachments: [{ id: attachmentId, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: 1024, width: 120, height: 80, durationSeconds: null, failureCode: null }],
+        attachments: [{ id: attachmentId, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: 1024, width: 120, height: 80, durationSeconds: null, failureCode: null, aiState: 'none', aiNote: null, aiTainted: false, aiErrorCode: null }],
       },
     ],
     notes: [],

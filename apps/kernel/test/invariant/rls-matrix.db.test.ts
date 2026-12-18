@@ -178,6 +178,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #9888 (Wave 5B-1, Step 0): online balance confirmation request table. Lands before its table.
+  'ludy_finance.balance_confirmation_request',
   // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
@@ -200,9 +202,7 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
-  // Stage 38A HR (#9861, Step 0): multi-branch work locations and shift staffing headcount targets. Lands before their tables.
-  'ludy_hr.shift_staffing_target',
-  'ludy_hr.work_location',
+  // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
@@ -3478,6 +3478,33 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #9888 (Wave 5B-1): Online balance confirmation request (131/331) with frozen snapshot and optional public link.
+  'ludy_finance.balance_confirmation_request': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          direction: '131',
+          from_date: '2026-10-01',
+          as_of_date: '2026-10-31',
+          currency: 'VND',
+          entity_name: 'RLS Matrix Entity',
+          party_name: `RLS matrix party ${tag()}`,
+          opening_balance: '0',
+          period_debit: '0',
+          period_credit: '0',
+          closing_balance: '0',
+          unlinked_balance: '0',
+          status: 'draft',
+        },
+      };
+    },
+  },
   // The number of a bank account (#2183): the digits a statement file names, recorded on a bank account of an entity (the
   // org's default, by its trigger) so a statement matches without a bank feed. One number per org (a unique key), so every
   // row gets its own. Written and removed whole by owners' and admins' commands: tenant roles read, insert and delete.
@@ -6200,7 +6227,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #9861 (Stage 38A, Step 0): shift staffing headcount target per legal entity, optional work location/department, shift template, and optional day of week (owner/admin and branch-manager scope in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  // #9861 (Stage 38A S38A-1): shift staffing headcount target per legal entity, optional work location/department, shift template, and optional day of week (owner/admin and branch-manager scope in a user context; closed to system and agent contexts).
   'ludy_hr.shift_staffing_target': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -6322,7 +6349,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #9861 (Stage 38A, Step 0): multi-branch work location per legal entity (owner/admin management and branch/employee reads in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  // #9861 (Stage 38A S38A-1): multi-branch work location per legal entity (owner/admin management and branch/employee reads in a user context; closed to system and agent contexts).
   'ludy_hr.work_location': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
