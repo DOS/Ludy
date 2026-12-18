@@ -154,9 +154,9 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #9725 (Wave 4B Step 2-1): public Finance document-request upload link view and upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_* definers -> opaque 404.
   '/api/finance/document-request/view': { app: 'finance', gate: 'sql', why: '#9725 (Wave 4B Step 2-1 public document-request upload link view gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_view -> opaque 404)' },
   '/api/finance/document-request/upload': { app: 'finance', gate: 'sql', why: '#9725 (Wave 4B Step 2-1 public document-request upload link file upload gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + document_request_public_preflight -> opaque 404)' },
-  // #9888 (Wave 5B-1 Step 0): public Finance online balance confirmation link view and respond pending Slice 1.
-  '/api/finance/balance-confirm/view': { app: 'finance', gate: 'pending', why: '#9888 (Wave 5B-1 Step 0: public balance confirmation view gated via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_view -> opaque 404)' },
-  '/api/finance/balance-confirm/respond': { app: 'finance', gate: 'pending', why: '#9888 (Wave 5B-1 Step 0: public balance confirmation respond gated via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_respond -> opaque 404)' },
+  // #9888 (Wave 5B-1): public Finance online balance confirmation link view and respond gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_* definers -> opaque 404.
+  '/api/finance/balance-confirm/view': { app: 'finance', gate: 'sql', why: '#9888 (Wave 5B-1: public balance confirmation view gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_view -> opaque 404)' },
+  '/api/finance/balance-confirm/respond': { app: 'finance', gate: 'sql', why: '#9888 (Wave 5B-1: public balance confirmation respond gated in SQL via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_respond -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
