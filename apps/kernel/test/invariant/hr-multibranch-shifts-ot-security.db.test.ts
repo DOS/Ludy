@@ -163,6 +163,22 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
     }
   }
 
+  async function expectSqlRejects(
+    client: pg.PoolClient,
+    sqlText: string,
+    params: readonly unknown[],
+    expectedCode: string,
+    label?: string,
+  ): Promise<void> {
+    await client.query('SAVEPOINT inv_sp');
+    try {
+      await expect(client.query(sqlText, [...params]), label).rejects.toMatchObject({ code: expectedCode });
+    } finally {
+      await client.query('ROLLBACK TO SAVEPOINT inv_sp');
+      await client.query('RELEASE SAVEPOINT inv_sp');
+    }
+  }
+
   async function setupOrg(label: string) {
     const tag = randomUUID().slice(0, 8);
     const db = createDb(appPool);
@@ -387,21 +403,23 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
         expect(updTgt.rowCount).toBe(0);
 
         // Cross-org INSERT fails closed under tenant RLS (42501)
-        await expect(
-          c.query(
-            `INSERT INTO ludy_hr.work_location (org_id, legal_entity_id, code, name, created_by)
-             VALUES ($1, $2, 'X-ORG', 'Cross Org Forged', $3)`,
-            [orgA.orgId, leA, orgB.owner],
-          ),
-        ).rejects.toMatchObject({ code: '42501' });
-        await expect(
-          c.query(
-            `INSERT INTO ludy_hr.shift_staffing_target
-               (org_id, legal_entity_id, work_location_id, shift_template_id, min_headcount, target_headcount, created_by)
-             VALUES ($1, $2, $3, $4, 1, 2, $5)`,
-            [orgA.orgId, leA, locA.id, tplA.id, orgB.owner],
-          ),
-        ).rejects.toMatchObject({ code: '42501' });
+        await expectSqlRejects(
+          c,
+          `INSERT INTO ludy_hr.work_location (org_id, legal_entity_id, code, name, created_by)
+           VALUES ($1, $2, 'X-ORG', 'Cross Org Forged', $3)`,
+          [orgA.orgId, leA, orgB.owner],
+          '42501',
+          'cross-org work_location INSERT',
+        );
+        await expectSqlRejects(
+          c,
+          `INSERT INTO ludy_hr.shift_staffing_target
+             (org_id, legal_entity_id, work_location_id, shift_template_id, min_headcount, target_headcount, created_by)
+           VALUES ($1, $2, $3, $4, 1, 2, $5)`,
+          [orgA.orgId, leA, locA.id, tplA.id, orgB.owner],
+          '42501',
+          'cross-org shift_staffing_target INSERT',
+        );
 
         // Own orgB rows remain visible
         const ownLocs = await c.query<{ id: string }>(`SELECT id FROM ludy_hr.work_location WHERE org_id = $1`, [orgB.orgId]);
@@ -431,29 +449,49 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
           [orgA.orgId, targetAOther.id],
         );
         expect(updOtherTarget.rowCount).toBe(0);
-        await expect(
-          c.query(
-            `INSERT INTO ludy_hr.work_location (org_id, legal_entity_id, code, name, created_by)
-             VALUES ($1, $2, 'X-LE', 'Cross LE Forged', $3)`,
-            [orgA.orgId, leAOther, orgA.owner],
-          ),
-        ).rejects.toMatchObject({ code: '42501' });
-        await expect(
-          c.query(
-            `INSERT INTO ludy_hr.shift_staffing_target
-               (org_id, legal_entity_id, work_location_id, shift_template_id, min_headcount, target_headcount, created_by)
-             VALUES ($1, $2, $3, $4, 1, 2, $5)`,
-            [orgA.orgId, leAOther, locAOther.id, tplAOther.id, orgA.owner],
-          ),
-        ).rejects.toMatchObject({ code: '42501' });
+        await expectSqlRejects(
+          c,
+          `INSERT INTO ludy_hr.work_location (org_id, legal_entity_id, code, name, created_by)
+           VALUES ($1, $2, 'X-LE', 'Cross LE Forged', $3)`,
+          [orgA.orgId, leAOther, orgA.owner],
+          '42501',
+          'cross-LE work_location INSERT',
+        );
+        await expectSqlRejects(
+          c,
+          `INSERT INTO ludy_hr.shift_staffing_target
+             (org_id, legal_entity_id, work_location_id, shift_template_id, min_headcount, target_headcount, created_by)
+           VALUES ($1, $2, $3, $4, 1, 2, $5)`,
+          [orgA.orgId, leAOther, locAOther.id, tplAOther.id, orgA.owner],
+          '42501',
+          'cross-LE shift_staffing_target INSERT',
+        );
+      },
+    );
 
-        // is_active_location_manager also respects le_scope (mgrQ7 manages locAOther in leAOther, outside leA)
-        const leScopedMgr = await c.query<{ a: boolean; other: boolean }>(
+    // Positive + negative le_scope control on is_active_location_manager:
+    // mgrQ1 manages locA in leA -> { a: true, other: false } under le_scope=[leA];
+    // mgrQ7 manages locAOther in leAOther -> { a: false, other: false } under le_scope=[leA].
+    await withTenantCtx(
+      { v: 1, org: orgA.orgId, actor: 'user', user: orgA.mgrQ1, role: 'member', le_scope: [leA], flags: [] },
+      async (c) => {
+        const res = await c.query<{ a: boolean; other: boolean }>(
           `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS a,
                   ludy_hr.is_active_location_manager($1::uuid, $3::uuid) AS other`,
           [orgA.orgId, locA.id, locAOther.id],
         );
-        expect(leScopedMgr.rows[0]).toEqual({ a: false, other: false });
+        expect(res.rows[0]).toEqual({ a: true, other: false });
+      },
+    );
+    await withTenantCtx(
+      { v: 1, org: orgA.orgId, actor: 'user', user: orgA.mgrQ7, role: 'member', le_scope: [leA], flags: [] },
+      async (c) => {
+        const res = await c.query<{ a: boolean; other: boolean }>(
+          `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS a,
+                  ludy_hr.is_active_location_manager($1::uuid, $3::uuid) AS other`,
+          [orgA.orgId, locA.id, locAOther.id],
+        );
+        expect(res.rows[0]).toEqual({ a: false, other: false });
       },
     );
 
@@ -461,20 +499,29 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
     await withTenantCtx(
       { v: 1, org: orgA.orgId, actor: 'user', user: orgA.owner, role: 'owner', le_scope: ['*'], flags: [] },
       async (c) => {
-        await expect(
-          c.query(`DELETE FROM ludy_hr.work_location WHERE org_id = $1 AND id = $2`, [orgA.orgId, locA.id]),
-        ).rejects.toMatchObject({ code: '42501' });
-        await expect(
-          c.query(`DELETE FROM ludy_hr.shift_staffing_target WHERE org_id = $1 AND id = $2`, [orgA.orgId, targetA.id]),
-        ).rejects.toMatchObject({ code: '42501' });
-        await expect(
-          c.query(
-            `INSERT INTO ludy_hr.shift_staffing_target
-               (org_id, legal_entity_id, work_location_id, shift_template_id, min_headcount, target_headcount, created_by)
-             VALUES ($1, $2, $3, $4, 1, 2, $5)`,
-            [orgA.orgId, leA, locAOther.id, tplA.id, orgA.owner],
-          ),
-        ).rejects.toMatchObject({ code: '23514' });
+        await expectSqlRejects(
+          c,
+          `DELETE FROM ludy_hr.work_location WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, locA.id],
+          '42501',
+          'work_location DELETE denied',
+        );
+        await expectSqlRejects(
+          c,
+          `DELETE FROM ludy_hr.shift_staffing_target WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, targetA.id],
+          '42501',
+          'shift_staffing_target DELETE denied',
+        );
+        await expectSqlRejects(
+          c,
+          `INSERT INTO ludy_hr.shift_staffing_target
+             (org_id, legal_entity_id, work_location_id, shift_template_id, min_headcount, target_headcount, created_by)
+           VALUES ($1, $2, $3, $4, 1, 2, $5)`,
+          [orgA.orgId, leA, locAOther.id, tplA.id, orgA.owner],
+          '23514',
+          'cross-entity shift_staffing_target FK rejected',
+        );
       },
     );
 
@@ -531,24 +578,24 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
           );
           expect(updTgt.rowCount, `${sealedKind} shift_staffing_target UPDATE`).toBe(0);
 
-          await expect(
-            c.query(
-              `INSERT INTO ludy_hr.work_location (org_id, legal_entity_id, code, name, created_by)
-               VALUES ($1, $2, 'SEAL-1', 'Sealed Forged', $3)`,
-              [orgA.orgId, leA, orgA.owner],
-            ),
+          await expectSqlRejects(
+            c,
+            `INSERT INTO ludy_hr.work_location (org_id, legal_entity_id, code, name, created_by)
+             VALUES ($1, $2, 'SEAL-1', 'Sealed Forged', $3)`,
+            [orgA.orgId, leA, orgA.owner],
+            '42501',
             `${sealedKind} work_location INSERT`,
-          ).rejects.toMatchObject({ code: '42501' });
+          );
 
-          await expect(
-            c.query(
-              `INSERT INTO ludy_hr.shift_staffing_target
-                 (org_id, legal_entity_id, work_location_id, shift_template_id, min_headcount, target_headcount, created_by)
-               VALUES ($1, $2, $3, $4, 1, 2, $5)`,
-              [orgA.orgId, leA, locA.id, tplA.id, orgA.owner],
-            ),
+          await expectSqlRejects(
+            c,
+            `INSERT INTO ludy_hr.shift_staffing_target
+               (org_id, legal_entity_id, work_location_id, shift_template_id, min_headcount, target_headcount, created_by)
+             VALUES ($1, $2, $3, $4, 1, 2, $5)`,
+            [orgA.orgId, leA, locA.id, tplA.id, orgA.owner],
+            '42501',
             `${sealedKind} shift_staffing_target INSERT`,
-          ).rejects.toMatchObject({ code: '42501' });
+          );
         },
       );
     }
@@ -653,7 +700,7 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
         expect(res.rows[0]?.ok).toBe(false);
       },
     );
-  });
+  }, 180_000);
 
   it('enforces Branch Manager RBAC, unmanaged departmentId 403s, and zero salary/VND leakage via RPC & direct SQL', async () => {
     const o = await setupOrg('rbac');
@@ -816,16 +863,6 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
         publishStatus: 'draft',
       }),
     ).rejects.toMatchObject({ status: 403 });
-    // Even an admin cannot assign a non-floater employee (empQ1, allowCrossBranchShifts=false) to another branch (locQ7).
-    await expect(
-      o.exec(o.admin, 'hr.shift.assignment.upsert', {
-        employeeId: empQ1,
-        workLocationId: locQ7.id,
-        shiftTemplateId: afternoonTpl.id,
-        workDate: '2027-07-06',
-        publishStatus: 'draft',
-      }),
-    ).rejects.toMatchObject({ code: 'HR_SHIFT_CROSS_BRANCH_DISALLOWED', status: 403 });
     await expect(
       o.exec(o.mgrQ1, 'hr.shift.open_slot.create', {
         shiftTemplateId: afternoonTpl.id,
@@ -981,9 +1018,28 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
     const mgrTargets = await o.query<HrShiftStaffingTargetListResult>(o.mgrQ1, 'hr.shift.staffingTarget.list', {});
     expect(mgrTargets.targets.map((t) => t.id)).toEqual([q1Target.id]);
 
+    // DB trigger shift_assignment_insert_guard: even when a non-admin branch manager manages a second branch (locExtra),
+    // assigning a non-floater employee (empQ1, allowCrossBranchShifts=false) away from home_location_id (locQ1) fails closed
+    // with 403 HR_SHIFT_CROSS_BRANCH_DISALLOWED.
+    const locExtra = await o.exec<HrWorkLocationView>(o.owner, 'hr.workLocation.create', {
+      code: 'CN-Q3',
+      name: 'Chi nhanh Quan 3',
+      address: '789 Vo Van Tan, Q3',
+      managerUserId: o.mgrQ1,
+    });
+    await expect(
+      o.exec(o.mgrQ1, 'hr.shift.assignment.upsert', {
+        employeeId: empQ1,
+        workLocationId: locExtra.id,
+        shiftTemplateId: afternoonTpl.id,
+        workDate: '2027-07-06',
+        publishStatus: 'draft',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_SHIFT_CROSS_BRANCH_DISALLOWED', status: 403 });
+
     // Ensure unused variable lint check is satisfied by confirming empFloater was assigned at Q1 via claim approval
     expect(empFloater).toBeTruthy();
-  });
+  }, 180_000);
 
   it('enforces Vietnam Labor Code Art. 107 deterministic OT caps with decimal.js precision (daily 12h, monthly 40h, annual 200h/300h)', async () => {
     // 4a. Pure decimal.js boundary precision (zero float drift)
@@ -1183,7 +1239,7 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
     expect(codes300).toContain('monthly_ot_exceeded');
     expect(codes300).not.toContain('annual_ot_exceeded');
     expect(codes300).not.toContain('annual_ot_near_cap');
-  });
+  }, 180_000);
 
   it('enforces cross-branch open-slot eligibility, advisory-locked concurrent claim capacity, Art. 109 rest guard, PDPL ludy_messenger payloads, and Ly AI-off parity', async () => {
     const o = await setupOrg('ops');

@@ -29,6 +29,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const LE_ID = '00000000-0000-7000-8000-000000008801';
 const LOC_Q1_ID = '00000000-0000-7000-8000-000000008811';
+const LOC_Q7_ID = '00000000-0000-7000-8000-000000008812';
 const TPL_MORNING_ID = '00000000-0000-7000-8000-000000008821';
 const EMP_1_ID = '00000000-0000-7000-8000-000000008831';
 const ASSIGN_1_ID = '00000000-0000-7000-8000-000000008841';
@@ -239,7 +240,7 @@ function extractPlaceholders(text: string): string[] {
 }
 
 function buildBranchSummaryFixture(includesLaborCost: boolean): HrBranchSummaryResult {
-  const laborCost = {
+  const laborCostQ1 = {
     estimatedNormalCostVnd: '18500000',
     estimatedOvertimeCostVnd: '3200000',
     estimatedTotalLaborCostVnd: '21700000',
@@ -252,6 +253,36 @@ function buildBranchSummaryFixture(includesLaborCost: boolean): HrBranchSummaryR
       },
     ],
     employeesWithWageRateCount: 8,
+    employeesMissingWageRateCount: 0,
+  };
+  const laborCostQ7 = {
+    estimatedNormalCostVnd: '11500000',
+    estimatedOvertimeCostVnd: '1800000',
+    estimatedTotalLaborCostVnd: '13300000',
+    overtimeMultiplierRules: [
+      {
+        dayType: 'weekday' as const,
+        multiplierPercent: 150,
+        ruleId: 'overtime_multiples.normal_day',
+        status: 'commentary' as const,
+      },
+    ],
+    employeesWithWageRateCount: 5,
+    employeesMissingWageRateCount: 0,
+  };
+  const laborCostTotals = {
+    estimatedNormalCostVnd: '30000000',
+    estimatedOvertimeCostVnd: '5000000',
+    estimatedTotalLaborCostVnd: '35000000',
+    overtimeMultiplierRules: [
+      {
+        dayType: 'weekday' as const,
+        multiplierPercent: 150,
+        ruleId: 'overtime_multiples.normal_day',
+        status: 'commentary' as const,
+      },
+    ],
+    employeesWithWageRateCount: 13,
     employeesMissingWageRateCount: 0,
   };
   return {
@@ -279,25 +310,46 @@ function buildBranchSummaryFixture(includesLaborCost: boolean): HrBranchSummaryR
         otCapAlertCount: 1,
         floaterHoursLent: '4.00',
         floaterHoursBorrowed: '8.00',
-        ...(includesLaborCost ? { laborCost } : {}),
+        ...(includesLaborCost ? { laborCost: laborCostQ1 } : {}),
+      },
+      {
+        workLocationId: LOC_Q7_ID,
+        workLocationCode: 'CN-Q7',
+        workLocationName: 'Cửa hàng Quận 7',
+        managerUserId: null,
+        scheduledShifts: 14,
+        targetHeadcountTotal: 14,
+        coveragePercent: 100,
+        understaffedCount: 0,
+        criticalUnderstaffedCount: 0,
+        workedHours: '112.00',
+        lateCount: 0,
+        earlyLeaveCount: 0,
+        missingCheckoutCount: 0,
+        outOfZoneCount: 0,
+        overtimeHours: '6.00',
+        otCapAlertCount: 0,
+        floaterHoursLent: '8.00',
+        floaterHoursBorrowed: '4.00',
+        ...(includesLaborCost ? { laborCost: laborCostQ7 } : {}),
       },
     ],
     totals: {
-      scheduledShifts: 18,
-      targetHeadcountTotal: 21,
-      coveragePercent: 85.7,
+      scheduledShifts: 32,
+      targetHeadcountTotal: 35,
+      coveragePercent: 91.4,
       understaffedCount: 2,
       criticalUnderstaffedCount: 1,
-      workedHours: '142.50',
+      workedHours: '254.50',
       lateCount: 2,
       earlyLeaveCount: 0,
       missingCheckoutCount: 1,
       outOfZoneCount: 1,
-      overtimeHours: '12.00',
+      overtimeHours: '18.00',
       otCapAlertCount: 1,
-      floaterHoursLent: '4.00',
-      floaterHoursBorrowed: '8.00',
-      ...(includesLaborCost ? { laborCost } : {}),
+      floaterHoursLent: '12.00',
+      floaterHoursBorrowed: '12.00',
+      ...(includesLaborCost ? { laborCost: laborCostTotals } : {}),
     },
   };
 }
@@ -700,11 +752,16 @@ describe('HR Stage 38A S38A-5 Web cross-channel verification (#9865)', () => {
         );
         expect(mgrHtml).toContain('data-testid="hr-branch-summary-card"');
         expect(mgrHtml).toContain(`data-testid="hr-branch-summary-row-${LOC_Q1_ID}"`);
+        expect(mgrHtml).toContain(`data-testid="hr-branch-summary-row-${LOC_Q7_ID}"`);
+        expect(mgrHtml).toContain('data-testid="hr-branch-summary-totals-row"');
         expect(mgrHtml).not.toContain(`data-testid="hr-branch-summary-cost-${LOC_Q1_ID}"`);
+        expect(mgrHtml).not.toContain(`data-testid="hr-branch-summary-cost-${LOC_Q7_ID}"`);
         expect(mgrHtml).not.toContain('data-testid="hr-branch-summary-totals-cost"');
         expect(mgrHtml).not.toContain('data-testid="hr-branch-summary-cost-note"');
         expect(mgrHtml).not.toContain(msgs.hrAttendance.shifts.branchSummary.colEstimatedLaborCost);
-        expect(mgrHtml).not.toMatch(/21[.,]700[.,]000|18[.,]500[.,]000|3[.,]200[.,]000|21700000|18500000/);
+        expect(mgrHtml).not.toMatch(
+          /21[.,]700[.,]000|18[.,]500[.,]000|3[.,]200[.,]000|13[.,]300[.,]000|35[.,]000[.,]000|21700000|18500000|35000000/,
+        );
       }
 
       // Owner/admin sees VND labor cost column + Art. 98 commentary note
@@ -718,10 +775,12 @@ describe('HR Stage 38A S38A-5 Web cross-channel verification (#9865)', () => {
         locale,
       );
       expect(ownerHtml).toContain(`data-testid="hr-branch-summary-cost-${LOC_Q1_ID}"`);
+      expect(ownerHtml).toContain(`data-testid="hr-branch-summary-cost-${LOC_Q7_ID}"`);
       expect(ownerHtml).toContain('data-testid="hr-branch-summary-totals-cost"');
       expect(ownerHtml).toContain('data-testid="hr-branch-summary-cost-note"');
       expect(ownerHtml).toContain(msgs.hrAttendance.shifts.branchSummary.colEstimatedLaborCost);
       expect(ownerHtml).toMatch(/21[.,]700[.,]000/);
+      expect(ownerHtml).toMatch(/35[.,]000[.,]000/);
     }
   });
 
