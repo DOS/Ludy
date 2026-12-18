@@ -3953,7 +3953,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                           props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
                         }
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.currentTarget.value ?? '').trim()) {
                             if (isImeComposing(e)) return;
                             e.preventDefault();
                             advanceActiveFieldAfter([field.id]);
@@ -4087,7 +4087,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                             props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
                           }
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.currentTarget.value ?? '').trim()) {
                               if (isImeComposing(e)) return;
                               e.preventDefault();
                               advanceActiveFieldAfter([field.id]);

@@ -3300,8 +3300,7 @@ export function ReplyBox({
                 placeholder={t('notePlaceholder')}
                 className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
                 onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault();
                     if (noteText.trim() && !addNote.isPending) addNote.mutate();
                   }
@@ -3320,8 +3319,7 @@ export function ReplyBox({
                 onFocus={() => timerRef.current?.markActivity(Date.now())}
                 onKeyDown={(e) => {
                   timerRef.current?.markActivity(Date.now());
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault();
                     if (text.trim() && !send.isPending) send.mutate();
                   }

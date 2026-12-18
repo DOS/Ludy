@@ -10,6 +10,13 @@ body,
   height: 100%;
 }
 
+/* Suppress transitions during dark/light theme toggles so colors switch atomically without flicker and without inline <style> tags (CSP style-src 'self', #9898). */
+html.ludy-theme-switching *,
+html.ludy-theme-switching *::before,
+html.ludy-theme-switching *::after {
+  transition: none !important;
+}
+
 /* Progressive Same-Document View Transitions (#9199): pin persistent app shell chrome ONLY during an active route-change
    transition so idle pages keep zero extra stacking contexts (preserving z-50 skip links and non-portaled fixed overlays). */
 :root:active-view-transition-type(route-change) .app-shell-header {

@@ -155,7 +155,7 @@ export function filterHighlightsByScope<T extends { mine: boolean }>(
 
 /** Returns a shallow copy of highlights sorted chronologically by start second, then end second. */
 export function sortHighlightsChronologically<T extends HighlightRange>(highlights: readonly T[]): T[] {
-  return [...highlights].sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds);
+  return highlights.toSorted((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds);
 }
 
 /**
