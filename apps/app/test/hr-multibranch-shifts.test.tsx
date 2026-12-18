@@ -803,8 +803,12 @@ describe('HR Stage 38A S38A-3 Multi-Branch Shift Operations Web UI (#9863)', () 
     );
     const branchGapsWithDept: HrShiftCoverageBranchGapsResult = {
       legalEntityId: LE_ID,
-      weekStart: WEEK_START,
-      weekEnd: WEEK_END,
+      dateFrom: WEEK_START,
+      dateTo: WEEK_END,
+      criticalCount: 1,
+      warnCount: 0,
+      totalGaps: 1,
+      manageableLocationIds: [LOC_Q1_ID],
       gaps: [
         {
           targetId: TARGET_1_ID,
