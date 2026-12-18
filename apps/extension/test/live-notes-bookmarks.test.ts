@@ -249,10 +249,10 @@ describe('session live notes hardening (#10018)', () => {
     const emoji = '😀'.repeat(LIVE_NOTE_TEXT_MAX + 10);
     const cleaned = cleanQuickNoteText(emoji);
     expect(Array.from(cleaned)).toHaveLength(LIVE_NOTE_TEXT_MAX);
-    noLoneSurrogate(expect(cleaned)).toBe(true);
+    expect(noLoneSurrogate(cleaned)).toBe(true);
     const tagged = applyLiveNoteQuickTagPrefix(emoji, 'decision', 'en');
     expect(Array.from(tagged)).toHaveLength(LIVE_NOTE_TEXT_MAX);
-    noLoneSurrogate(expect(tagged)).toBe(true);
+    expect(noLoneSurrogate(tagged)).toBe(true);
   });
 
   it('persists sanitized entries on append', async () => {
@@ -265,7 +265,7 @@ describe('session live notes hardening (#10018)', () => {
     });
     expect(out[0]?.elapsedSeconds).toBe(0);
     expect(out[0]?.stamp).toBe('[00: 09]');
-    noLoneSurrogate(expect(out[0]?.text)).toBe(true);
+    expect(noLoneSurrogate(out[0]?.text)).toBe(true);
     expect(Array.from(out[0]?.text ?? '')).toHaveLength(LIVE_NOTE_TEXT_MAX);
   });
 
