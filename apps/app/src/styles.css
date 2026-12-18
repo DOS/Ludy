@@ -167,7 +167,7 @@ body,
     content-visibility: visible;
     contain: none;
   }
-  body:has(.balance-confirmation-sheet) #root,
+  body:has([data-slot='dialog-content'] .balance-confirmation-sheet) #root,
   body:has(.note-print-sheet) #root {
     display: none;
   }
@@ -187,6 +187,9 @@ body,
   }
   .balance-confirmation-sheet {
     page: balance-confirmation;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
   }
   .note-print-sheet {
     page: note-sheet;

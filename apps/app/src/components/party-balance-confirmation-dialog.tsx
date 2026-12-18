@@ -24,8 +24,9 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { balanceConfirmShareUrl, copyText } from '../lib/balance-confirm-link.ts';
+import { balanceConfirmShareUrl } from '../lib/balance-confirm-link.ts';
 import { balanceSide } from '../lib/ledger.ts';
+import { copyTextWithFallback } from '../lib/project-calendar-ics.ts';
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
@@ -56,6 +57,17 @@ function SignedBalance({ value, currency }: { value: string; currency: string })
         : t('balanceCredit', { amount: f.money(amount, currency) })}
     </>
   );
+}
+
+// Formats a reconciliation variance (bookClosingBalance - claimedAmount) strictly as a signed +/- amount,
+// never as a Debit/Credit balance side.
+function SignedVariance({ value, currency }: { value: string; currency: string }) {
+  const f = useFormat();
+  const trimmed = value.trim();
+  if (/^-?0(?:\.0+)?$/.test(trimmed)) return <>{f.money('0', currency)}</>;
+  const negative = trimmed.startsWith('-');
+  const abs = negative ? trimmed.slice(1) : trimmed;
+  return <>{`${negative ? '-' : '+'}${f.money(abs, currency)}`}</>;
 }
 
 export function balanceConfirmationStatusVariant(
@@ -205,7 +217,7 @@ export function BalanceConfirmationLyTriageCard({
         <div>
           <dt className="text-muted-foreground">{t('triageDelta')}</dt>
           <dd className="font-semibold tabular-nums text-destructive" data-testid="balance-confirmation-triage-delta">
-            {triage?.delta ? <SignedBalance value={triage.delta} currency={row.currency} /> : t('triageNotProvided')}
+            {triage?.delta ? <SignedVariance value={triage.delta} currency={row.currency} /> : t('triageNotProvided')}
           </dd>
         </div>
       </dl>
@@ -304,6 +316,7 @@ export function PartyBalanceConfirmationDialog({
   const orgSlug = params?.slug;
   const chosenEntity = useChosenEntity();
   const effectiveLegalEntityId = legalEntityId ?? chosenEntity.legalEntityId;
+  const entityReady = legalEntityId !== undefined || chosenEntity.ready !== false;
   const fallback = defaultYearRange();
   const fromDateId = useId();
   const asOfDateId = useId();
@@ -325,11 +338,35 @@ export function PartyBalanceConfirmationDialog({
   const rotateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const revokeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const cancelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const copiedLinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedMessageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didMountResetRef = useRef(false);
+  const fromDateRef = useRef(fromDate);
+  fromDateRef.current = fromDate;
+  const asOfDateRef = useRef(asOfDate);
+  asOfDateRef.current = asOfDate;
+  const accountCodeRef = useRef(accountCode);
+  accountCodeRef.current = accountCode;
+  const pendingAccountSyncRef = useRef(false);
+
+  const clearCopyTimers = () => {
+    if (copiedLinkTimerRef.current !== null) {
+      clearTimeout(copiedLinkTimerRef.current);
+      copiedLinkTimerRef.current = null;
+    }
+    if (copiedMessageTimerRef.current !== null) {
+      clearTimeout(copiedMessageTimerRef.current);
+      copiedMessageTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearCopyTimers(), []);
 
   const load = useMutation(orpc.parties.balanceConfirmation.mutationOptions());
   const mutateRef = useRef(load.mutate);
   mutateRef.current = load.mutate;
+  const resetLoadRef = useRef(load.reset);
+  resetLoadRef.current = load.reset;
 
   const historyQuery = useQuery({
     ...orpc.financeBalanceConfirmations.list.queryOptions({
@@ -340,16 +377,18 @@ export function PartyBalanceConfirmationDialog({
         limit: 20,
       },
     }),
-    enabled: open,
+    enabled: open && entityReady,
   });
 
-  // Reset transient online-link and confirm-dialog state cleanly whenever dialog opens/closes
-  // or the legal entity, party, or account changes (skip initial mount so initialActiveLink is preserved).
+  // Reset transient online-link, copy timers, statement preview, and confirm-dialog state cleanly whenever
+  // dialog opens/closes or the legal entity, party, or account changes (skip initial mount so initialActiveLink is preserved).
   useEffect(() => {
     if (!didMountResetRef.current) {
       didMountResetRef.current = true;
       return;
     }
+    clearCopyTimers();
+    resetLoadRef.current();
     setActiveLink(null);
     setCopiedLink(false);
     setCopiedMessage(false);
@@ -364,15 +403,31 @@ export function PartyBalanceConfirmationDialog({
     const nextTo = defaultAsOfDate ?? fallback.asOfDate;
     setFromDate(nextFrom);
     setAsOfDate(nextTo);
-    setAccountCode(defaultAccountCode);
+    fromDateRef.current = nextFrom;
+    asOfDateRef.current = nextTo;
+    if (accountCodeRef.current !== defaultAccountCode) {
+      pendingAccountSyncRef.current = true;
+      setAccountCode(defaultAccountCode);
+    }
+  }, [open, partyId, effectiveLegalEntityId, defaultAccountCode, defaultFromDate, defaultAsOfDate, fallback.fromDate, fallback.asOfDate]);
+
+  useEffect(() => {
+    if (pendingAccountSyncRef.current) {
+      pendingAccountSyncRef.current = false;
+      return;
+    }
+    if (!open || !entityReady) return;
+    const curFrom = fromDateRef.current;
+    const curTo = asOfDateRef.current;
+    if (curFrom > curTo) return;
     mutateRef.current({
       partyId,
-      accountCode: defaultAccountCode,
-      fromDate: nextFrom,
-      asOfDate: nextTo,
+      accountCode,
+      fromDate: curFrom,
+      asOfDate: curTo,
       ...(effectiveLegalEntityId ? { legalEntityId: effectiveLegalEntityId } : {}),
     });
-  }, [open, partyId, effectiveLegalEntityId, defaultAccountCode, defaultFromDate, defaultAsOfDate, fallback.fromDate, fallback.asOfDate]);
+  }, [open, partyId, effectiveLegalEntityId, accountCode, entityReady, defaultAccountCode, defaultFromDate, defaultAsOfDate]);
 
   useEffect(() => {
     if (activeLink && activeLinkBannerRef.current) {
@@ -404,6 +459,7 @@ export function PartyBalanceConfirmationDialog({
         direction: vars.direction,
         isDraft: true,
       });
+      clearCopyTimers();
       setCopiedLink(false);
       setCopiedMessage(false);
       toast(t('onlineLinkCreated'), 'success');
@@ -439,6 +495,7 @@ export function PartyBalanceConfirmationDialog({
         direction: row.direction,
         isDraft: row.status === 'draft',
       });
+      clearCopyTimers();
       setCopiedLink(false);
       setCopiedMessage(false);
       setConfirmRotateRow(null);
@@ -511,12 +568,14 @@ export function PartyBalanceConfirmationDialog({
 
   const handleCopyLink = async () => {
     if (!activeLink) return;
-    const ok = await copyText(activeLink.url, {
-      clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined,
-    });
+    const ok = await copyTextWithFallback(activeLink.url);
     if (ok) {
+      if (copiedLinkTimerRef.current !== null) clearTimeout(copiedLinkTimerRef.current);
       setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
+      copiedLinkTimerRef.current = setTimeout(() => {
+        copiedLinkTimerRef.current = null;
+        setCopiedLink(false);
+      }, 2000);
     } else {
       toast(tCommon('copy_failed'), 'error');
     }
@@ -524,12 +583,14 @@ export function PartyBalanceConfirmationDialog({
 
   const handleCopyMessage = async () => {
     if (!activeLink) return;
-    const ok = await copyText(buildShareMessage(activeLink), {
-      clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined,
-    });
+    const ok = await copyTextWithFallback(buildShareMessage(activeLink));
     if (ok) {
+      if (copiedMessageTimerRef.current !== null) clearTimeout(copiedMessageTimerRef.current);
       setCopiedMessage(true);
-      setTimeout(() => setCopiedMessage(false), 2000);
+      copiedMessageTimerRef.current = setTimeout(() => {
+        copiedMessageTimerRef.current = null;
+        setCopiedMessage(false);
+      }, 2000);
     } else {
       toast(tCommon('copy_failed'), 'error');
     }

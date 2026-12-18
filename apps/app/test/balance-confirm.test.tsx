@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public Finance online balance-confirmation page tests (#9889, Wave 5B-2): /-/balance-confirm#<token>.
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BalanceConfirmationPublicView } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
@@ -29,8 +34,10 @@ const {
 const {
   BALANCE_CONFIRM_TOKEN_HEADER,
   addNoindexMeta,
+  applyClaimedBalanceSide,
   balanceConfirmShareUrl,
   balanceConfirmTokenOfHash,
+  defaultClaimedBalanceSide,
   isValidClaimedDecimal,
   loadBalanceConfirmPublicView,
   submitBalanceConfirmResponse,
@@ -290,5 +297,95 @@ describe('public online balance-confirmation page (#9889)', () => {
     expect(disputedHtml).toContain('Đã ghi nhận phản hồi có chênh lệch');
     expect(disputedHtml).toContain('Đã thanh toán 5.000.000 ngày 20/12');
     expect(disputedHtml).not.toContain('data-testid="balance-confirm-form"');
+  });
+
+  it('converts TK 131/331 claimed balances to canonical debit-credit sign while preserving manual negatives (#9986)', () => {
+    expect(defaultClaimedBalanceSide('131')).toBe('debit');
+    expect(defaultClaimedBalanceSide('331')).toBe('credit');
+
+    expect(applyClaimedBalanceSide('15000000', 'debit')).toBe('15000000');
+    expect(applyClaimedBalanceSide('15000000', 'credit')).toBe('-15000000');
+    expect(applyClaimedBalanceSide('15000000.50', 'credit')).toBe('-15000000.50');
+    expect(applyClaimedBalanceSide('-15000000', 'credit')).toBe('-15000000');
+    expect(applyClaimedBalanceSide('-15000000', 'debit')).toBe('-15000000');
+    expect(applyClaimedBalanceSide('0', 'credit')).toBe('0');
+    expect(applyClaimedBalanceSide('-0', 'credit')).toBe('0');
+    expect(applyClaimedBalanceSide('0.00', 'credit')).toBe('0.00');
+  });
+
+  it('formats multi-currency open invoices in VND book currency with a reference currency badge (#9986)', () => {
+    const html = renderView(
+      {
+        state: {
+          kind: 'ok',
+          view: sampleView({
+            currency: 'VND',
+            openInvoices: [
+              {
+                series: '1C26USD',
+                number: '0000456',
+                date: '2026-12-05',
+                dueDate: '2026-12-25',
+                dueDateEstimated: false,
+                currency: 'USD',
+                total: '250000000',
+                settled: '50000000',
+                remaining: '200000000',
+              },
+            ],
+          }),
+        },
+      },
+      'vi',
+    );
+    expect(html).toContain('data-testid="balance-confirm-invoice-currency-badge"');
+    expect(html).toContain('>USD<');
+    expect(html).toMatch(/250[.,]000[.,]000/);
+    expect(html).not.toContain('$250');
+    expect(html).not.toContain('US$');
+
+    const vndOnlyHtml = renderView({ state: { kind: 'ok', view: sampleView() } }, 'vi');
+    expect(vndOnlyHtml).not.toContain('data-testid="balance-confirm-invoice-currency-badge"');
+  });
+
+  it('defaults TK 331 dispute form to credit side, links claimedAmountHint via aria-describedby, and sets aria-invalid (#9986)', () => {
+    const html331 = renderView(
+      {
+        state: { kind: 'ok', view: sampleView({ direction: '331' }) },
+        initialDecision: 'disputed',
+        invalidField: 'claimedAmount',
+      },
+      'vi',
+    );
+    expect(html331).toMatch(/aria-pressed="true"[^>]*data-testid="balance-confirm-claimed-side-credit"/);
+    expect(html331).toMatch(/aria-pressed="false"[^>]*data-testid="balance-confirm-claimed-side-debit"/);
+
+    const describedByMatch = /aria-describedby="([^"]+)"[^>]*data-testid="balance-confirm-claimed-amount"/.exec(html331);
+    expect(describedByMatch?.[1]).toBeTruthy();
+    expect(html331).toContain(`id="${describedByMatch?.[1]}"`);
+    expect(html331).toMatch(/aria-invalid="true"[^>]*data-testid="balance-confirm-claimed-amount"/);
+    expect(html331).toMatch(/aria-invalid="false"[^>]*data-testid="balance-confirm-responder-name"/);
+    expect(html331).toMatch(/aria-invalid="false"[^>]*data-testid="balance-confirm-dispute-note"/);
+
+    const html131 = renderView(
+      {
+        state: { kind: 'ok', view: sampleView({ direction: '131' }) },
+        initialDecision: 'disputed',
+      },
+      'en',
+    );
+    expect(html131).toMatch(/aria-pressed="true"[^>]*data-testid="balance-confirm-claimed-side-debit"/);
+    expect(html131).toMatch(/aria-pressed="false"[^>]*data-testid="balance-confirm-claimed-side-credit"/);
+    expect(Object.keys(viMessages.balanceConfirmPage).sort()).toEqual(Object.keys(en.balanceConfirmPage).sort());
+  });
+
+  it('scopes @media print #root hiding to dialog-portaled balance sheets and forces light print colors (#9986)', () => {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(resolve(testDir, '../src/styles.css'), 'utf8');
+    expect(css).toContain("body:has([data-slot='dialog-content'] .balance-confirmation-sheet) #root");
+    expect(css).not.toContain('body:has(.balance-confirmation-sheet) #root');
+    expect(css).toMatch(
+      /\.balance-confirmation-sheet\s*\{[^}]*color-scheme:\s*light;[^}]*background:\s*Canvas;[^}]*color:\s*CanvasText;/s,
+    );
   });
 });

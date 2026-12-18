@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Unified Tax Compliance Calendar & Filing Readiness Hub helpers, i18n parity,
 // and #1210 no-Ly-chat guard (Wave 5A-2, #9887).
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   TAX_OBLIGATIONS,
@@ -225,5 +228,12 @@ describe('tax-calendar-hub helpers (Wave 5A-2, #9887)', () => {
       .join('\n');
     expect(allStrings).not.toMatch(/hỏi\s+(?:ly|\{finance\})|ask\s+(?:ly|\{finance\})/i);
     expect(allStrings).not.toMatch(/assistant|trợ lý/i);
+  });
+
+  it('configures staleTime on hubQuery and responsive mobile KPI sizing in tax-calendar.tsx (#9986)', () => {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(resolve(testDir, '../src/routes/tax-calendar.tsx'), 'utf8');
+    expect(source).toMatch(/taxCalendarHub\.queryOptions[\s\S]*?staleTime:\s*60_000/);
+    expect(source).toContain('text-base sm:text-xl lg:text-2xl');
   });
 });

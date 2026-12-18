@@ -253,5 +253,9 @@ describe('CashForecastView', () => {
     expect(htmlEn).toContain('Foreign Contractor Tax (FCT) for 2026-12');
     expect(htmlEn).toContain('Provisional CIT for 2026-Q3');
     expect(htmlEn).toContain('3,500,000');
+
+    expect(viMessages.financeCashForecast.taxEstimates.toggleHint).toContain('FCT');
+    expect(en.financeCashForecast.taxEstimates.toggleHint).toContain('FCT');
+    expect(en.financeCashForecast.taxEstimates.lyNote).toContain('FCT');
   });
 });

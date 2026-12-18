@@ -254,4 +254,56 @@ describe('PartyBalanceConfirmationDialog & Ly Discrepancy Triage (#9889)', () =>
     expect(html).not.toContain('Ask Ly');
     expect(html).not.toContain('Hỏi Ly');
   });
+
+  it('renders triage.delta as a signed +/- variance instead of Debit/Credit balance labels (#9986)', () => {
+    setActiveLocale('vi');
+    const positiveHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <BalanceConfirmationLyTriageCard row={disputedRow} orgSlug="minh-khang" />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    const positiveDelta = /data-testid="balance-confirmation-triage-delta">([^<]+)</.exec(positiveHtml)?.[1] ?? '';
+    expect(positiveDelta).toMatch(/^\+5[.,]000[.,]000/);
+    expect(positiveDelta).not.toContain('Dư Nợ');
+    expect(positiveDelta).not.toContain('Dư Có');
+
+    const negativeRow: BalanceConfirmationRow = {
+      ...disputedRow,
+      direction: '331',
+      closingBalance: '-20000000',
+      disputeClaimedAmount: '-15000000',
+      triageResult: {
+        ...disputedRow.triageResult!,
+        bookClosingBalance: '-20000000',
+        claimedAmount: '-15000000',
+        delta: '-5000000',
+      },
+    };
+    const negativeHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <BalanceConfirmationLyTriageCard row={negativeRow} orgSlug="minh-khang" />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    const negativeDelta = /data-testid="balance-confirmation-triage-delta">([^<]+)</.exec(negativeHtml)?.[1] ?? '';
+    expect(negativeDelta).toMatch(/^-5[.,]000[.,]000/);
+    expect(negativeDelta).not.toContain('Dư Nợ');
+    expect(negativeDelta).not.toContain('Dư Có');
+
+    setActiveLocale('en');
+    const negativeEnHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <BalanceConfirmationLyTriageCard row={negativeRow} orgSlug="minh-khang" />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    const negativeEnDelta = /data-testid="balance-confirmation-triage-delta">([^<]+)</.exec(negativeEnHtml)?.[1] ?? '';
+    expect(negativeEnDelta).toMatch(/^-₫?5,000,000/);
+    expect(negativeEnDelta).not.toContain('Debit');
+    expect(negativeEnDelta).not.toContain('Credit');
+  });
 });

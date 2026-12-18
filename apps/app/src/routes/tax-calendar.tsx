@@ -4,7 +4,7 @@
 // (zero conversational chat drawer or "Ask Ly" buttons per #1210 / DESIGN.md 1.1). Humans confirm mark-done actions.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -129,6 +129,10 @@ export function TaxCalendarPage() {
   const [markNotice, setMarkNotice] = useState<string | null>(null);
   const [markingItemId, setMarkingItemId] = useState<string | null>(null);
 
+  const markNoticeRef = useRef<HTMLDivElement | null>(null);
+  const markErrorRef = useRef<HTMLDivElement | null>(null);
+  const receiptErrRef = useRef<HTMLDivElement | null>(null);
+
   const yearSelectId = useId();
   const horizonGroupId = useId();
   const cadenceGroupId = useId();
@@ -147,6 +151,7 @@ export function TaxCalendarPage() {
   const hubQuery = useQuery({
     ...orpc.financeTax.taxCalendarHub.queryOptions({ input: hubInput }),
     enabled: entity.ready,
+    staleTime: 60_000,
   });
 
   const briefInput = useMemo(
@@ -187,6 +192,36 @@ export function TaxCalendarPage() {
       setMarkingItemId(null);
     },
   });
+
+  const resetMarkDoneRef = useRef(markDoneMutation.reset);
+  resetMarkDoneRef.current = markDoneMutation.reset;
+
+  useEffect(() => {
+    setMarkNotice(null);
+    setReceiptDownloadErr(null);
+    resetMarkDoneRef.current();
+  }, [entity.legalEntityId, horizon, year, fctCadence]);
+
+  useEffect(() => {
+    if (markNotice && markNoticeRef.current) {
+      markNoticeRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      markNoticeRef.current.focus?.({ preventScroll: true });
+    }
+  }, [markNotice]);
+
+  useEffect(() => {
+    if (markDoneMutation.isError && markErrorRef.current) {
+      markErrorRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      markErrorRef.current.focus?.({ preventScroll: true });
+    }
+  }, [markDoneMutation.isError]);
+
+  useEffect(() => {
+    if (receiptDownloadErr && receiptErrRef.current) {
+      receiptErrRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      receiptErrRef.current.focus?.({ preventScroll: true });
+    }
+  }, [receiptDownloadErr]);
 
   const handleDownloadReceipt = async (receiptId: string) => {
     setReceiptDownloadErr(null);
@@ -361,17 +396,17 @@ export function TaxCalendarPage() {
       </Card>
 
       {markNotice && (
-        <div className="mb-4" role="status">
+        <div ref={markNoticeRef} tabIndex={-1} className="mb-4 outline-none" role="status">
           <Notice>{markNotice}</Notice>
         </div>
       )}
       {markDoneMutation.isError && (
-        <div className="mb-4">
+        <div ref={markErrorRef} tabIndex={-1} className="mb-4 outline-none" role="alert">
           <ErrorText>{errorMessage(markDoneMutation.error)}</ErrorText>
         </div>
       )}
       {receiptDownloadErr && (
-        <div className="mb-4">
+        <div ref={receiptErrRef} tabIndex={-1} className="mb-4 outline-none" role="alert">
           <ErrorText>{receiptDownloadErr}</ErrorText>
         </div>
       )}
@@ -414,12 +449,17 @@ export function TaxCalendarPage() {
             />
             <StatCard
               label={t('kpi.estimatedPayable')}
-              value={<MoneyText>{f.money(kpis.estimatedPayableVnd)}</MoneyText>}
+              value={
+                <MoneyText className="text-base sm:text-xl lg:text-2xl">
+                  {f.money(kpis.estimatedPayableVnd)}
+                </MoneyText>
+              }
               hint={
                 hub.summary.fctOpenCount > 0
                   ? t('kpi.estimatedPayableFctHint', { amount: f.money(hub.summary.estimatedFctOutflowVnd) })
                   : t('kpi.estimatedPayableHint')
               }
+              className="min-w-0"
               data-testid="tax-calendar-kpi-payable"
             />
             <StatCard

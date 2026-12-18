@@ -12,7 +12,7 @@ import {
 import { apiUrl } from './api-base.ts';
 import { apiErrorFromResponse } from './errors.ts';
 
-export { addNoindexMeta, copyText } from './minutes-link.ts';
+export { addNoindexMeta } from './minutes-link.ts';
 export { subscribeToHash } from './quote-hash.ts';
 
 export const BALANCE_CONFIRM_PATH = '/-/balance-confirm';
@@ -32,6 +32,21 @@ export const balanceConfirmShareUrl = (origin: string, token: string): string =>
 
 // Validates an already-normalized plain decimal string against the server contract (up to 4 decimal places).
 export const isValidClaimedDecimal = (value: string): boolean => CLAIMED_AMOUNT_PATTERN.test(value);
+
+export type BalanceClaimSide = 'debit' | 'credit';
+
+// Default ledger side for counterparty claimed balance: 131 (AR) is debit-normal, 331 (AP) is credit-normal.
+export const defaultClaimedBalanceSide = (direction: '131' | '331'): BalanceClaimSide =>
+  direction === '331' ? 'credit' : 'debit';
+
+// Converts a parsed decimal string into canonical ledger sign (debit - credit, i.e. negative for credit side).
+// Preserves explicit manual negative input without double-negating and normalizes negative zero to non-negative zero.
+export function applyClaimedBalanceSide(parsedDecimal: string, side: BalanceClaimSide): string {
+  const trimmed = parsedDecimal.trim();
+  if (/^-?0(?:\.0+)?$/.test(trimmed)) return trimmed.replace(/^-/, '');
+  if (trimmed.startsWith('-')) return trimmed;
+  return side === 'credit' ? `-${trimmed}` : trimmed;
+}
 
 // Loads the frozen balance-confirmation statement for a public token.
 // Returns null on 404 (opaque invalid/expired/revoked/cancelled/unentitled).
