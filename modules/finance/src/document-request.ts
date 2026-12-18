@@ -429,17 +429,11 @@ export const documentRequestRecordPublicUpload = defineCommand({
       throw linkInvalidError();
     }
 
-    const activeCreator = await ctx.trx
-      .selectFrom('ludy_kernel.tenant_member as tm')
-      .innerJoin('ludy_kernel.user_account as u', 'u.id', 'tm.user_id')
-      .select('tm.user_id')
-      .where('tm.org_id', '=', ctx.orgId)
-      .where('tm.user_id', '=', issuerUserId)
-      .where('tm.role', 'in', ['owner', 'admin', 'member'])
-      .where('u.disabled_at', 'is', null)
-      .executeTakeFirst();
+    const { rows: issuerRows } = await sql<{ active: boolean }>`
+      SELECT ludy_finance.document_request_link_issuer_active(${ctx.orgId}::uuid, ${issuerUserId}::uuid) AS active
+    `.execute(ctx.trx);
 
-    if (!activeCreator) {
+    if (!issuerRows[0]?.active) {
       throw linkInvalidError();
     }
 

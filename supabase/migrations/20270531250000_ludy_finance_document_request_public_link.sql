@@ -235,9 +235,34 @@ BEGIN
   );
 END $$;
 
+CREATE OR REPLACE FUNCTION ludy_finance.document_request_link_issuer_active(p_org uuid, p_user uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_org IS NULL OR p_user IS NULL OR ludy_kernel.ctx_org_id() IS DISTINCT FROM p_org THEN
+    RETURN false;
+  END IF;
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM ludy_kernel.tenant_member tm
+    JOIN ludy_kernel.user_account u
+      ON u.id = tm.user_id
+     AND u.disabled_at IS NULL
+    WHERE tm.org_id = p_org
+      AND tm.user_id = p_user
+      AND tm.role IN ('owner', 'admin', 'member')
+  );
+END $$;
+
 REVOKE ALL ON FUNCTION ludy_finance.public_page_org(text, text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 REVOKE ALL ON FUNCTION ludy_finance.document_request_public_view(text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 REVOKE ALL ON FUNCTION ludy_finance.document_request_public_preflight(text, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+REVOKE ALL ON FUNCTION ludy_finance.document_request_link_issuer_active(uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 DO $$
 DECLARE
   r record;
@@ -251,8 +276,10 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.public_page_org(text, text) FROM %I', r.rolname);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.document_request_public_view(text) FROM %I', r.rolname);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.document_request_public_preflight(text, uuid) FROM %I', r.rolname);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.document_request_link_issuer_active(uuid, uuid) FROM %I', r.rolname);
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_finance.public_page_org(text, text) TO ludy_app;
 GRANT EXECUTE ON FUNCTION ludy_finance.document_request_public_view(text) TO ludy_app;
 GRANT EXECUTE ON FUNCTION ludy_finance.document_request_public_preflight(text, uuid) TO ludy_app;
+GRANT EXECUTE ON FUNCTION ludy_finance.document_request_link_issuer_active(uuid, uuid) TO ludy_tenant;
