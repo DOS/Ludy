@@ -116,9 +116,17 @@ export function NotificationsPage() {
       await queryClient.cancelQueries({ queryKey: orpc.notifications.list.queryKey({ input: {} }) });
       const previous = queryClient.getQueryData(orpc.notifications.list.queryKey({ input: {} }));
       if (previous && 'ids' in input) {
-        queryClient.setQueryData(orpc.notifications.list.queryKey({ input: {} }), (old: any) => old ? old.map((n: any) => input.ids.includes(n.id) ? { ...n, readAt: new Date().toISOString() } : n) : old);
+        queryClient.setQueryData(orpc.notifications.list.queryKey({ input: {} }), (old: any) => {
+          if (!old) return old;
+          const readCount = old.items.filter((n: any) => input.ids.includes(n.id) && !n.readAt).length;
+          return {
+            ...old,
+            unread: Math.max(0, old.unread - readCount),
+            items: old.items.map((n: any) => input.ids.includes(n.id) ? { ...n, readAt: new Date().toISOString() } : n)
+          };
+        });
       } else if (previous && 'all' in input) {
-        queryClient.setQueryData(orpc.notifications.list.queryKey({ input: {} }), (old: any) => old ? old.map((n: any) => ({ ...n, readAt: new Date().toISOString() })) : old);
+        queryClient.setQueryData(orpc.notifications.list.queryKey({ input: {} }), (old: any) => old ? { ...old, unread: 0, items: old.items.map((n: any) => ({ ...n, readAt: new Date().toISOString() })) } : old);
       }
       return { previous };
     },
