@@ -195,6 +195,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/v1/sign/envelopes/:id/send':
+    'external eSign REST opt-in envelope send (#9929 Step 0 / #9930 Wave 34B): Bearer org API key hashed via SHA-256, enforces sign:send scope and org api_direct_send_enabled = true opt-in, org_app_on + entitlement opaque 404, tight per-key rate limit (10/min), and strict exclusion of hr_contract and meeting_minutes envelopes',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
