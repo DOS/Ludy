@@ -33353,7 +33353,7 @@ export const vi = {
       pinnedOldAt: 'Ghim trên video cũ · {time}',
       pinnedComment: 'Nội dung góp ý cho vị trí đã ghim (bắt buộc)',
       resolvedBadge: 'Đã xử lý',
-      publishedClosed: 'Bài đăng này đã được xuất bản và không còn nhận ý kiến mới.',
+      publishedClosed: 'Bài đăng này đã đóng hoặc đã xuất bản và không còn nhận ý kiến mới.',
     },
     activity: {
       title: 'Ghi chú nội bộ',

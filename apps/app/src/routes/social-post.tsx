@@ -4352,6 +4352,12 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
           />
   );
   const autoRepost = canWrite && !archived && p.recurrenceSourceId === null ? <AutoRepostPanel post={p} published={published} onDone={refresh} /> : null;
+  const pinMediaList = boardMedia(
+    p.media,
+    p.variants.map((v) => ({ variantId: v.id, channel: names.get(v.connectionId) ?? providerName(v.provider), ownMedia: v.ownMedia, media: v.media })),
+  );
+  const boardFileIds = new Set(pinMediaList.map((m) => m.fileId));
+  const clientPins = clientBoardPins(reviewLinksList.data?.feedback ?? [], boardFileIds);
 
   return (
     <MediaReplace.Provider value={fixEverywhere}>
@@ -4539,7 +4545,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
             canDecide={canDecide}
             canReply={canWrite}
             canCreate={p.variants.some((v) => !['published', 'removed', 'cancelled'].includes(v.status))}
-            boardFileIds={new Set(boardMedia(p.media, p.variants.map((v) => ({ variantId: v.id, channel: names.get(v.connectionId) ?? providerName(v.provider), ownMedia: v.ownMedia, media: v.media }))).map((m) => m.fileId))}
+            boardFileIds={boardFileIds}
           />
           {team && <AssignCard post={p} canEdit={canDecide || (canWrite && p.authorUserId !== null && p.authorUserId === userId)} />}
           {team && <PostVersions
@@ -4699,26 +4705,17 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
             />
           </section>
         )}
-        {(() => {
-          const pinMediaList = boardMedia(
-            p.media,
-            p.variants.map((v) => ({ variantId: v.id, channel: names.get(v.connectionId) ?? providerName(v.provider), ownMedia: v.ownMedia, media: v.media })),
-          );
-          const clientPins = clientBoardPins(reviewLinksList.data?.feedback ?? [], new Set(pinMediaList.map((m) => m.fileId)));
-          return (
-            <PostActivity
-              postId={p.id}
-              channels={p.variants.map((v) => ({ variantId: v.id, name: names.get(v.connectionId) ?? providerName(v.provider) }))}
-              canWrite={canWrite}
-              // An accepted suggestion (#1236) waits for the edits on this page to be saved or dropped.
-              suggestionsLocked={dirty || stale}
-              className="lg:col-span-2"
-              // The images and videos comments can be pinned to (#1180, #9796): the post's as saved, then each channel's own.
-              media={pinMediaList}
-              clientPins={clientPins}
-            />
-          );
-        })()}
+        <PostActivity
+          postId={p.id}
+          channels={p.variants.map((v) => ({ variantId: v.id, name: names.get(v.connectionId) ?? providerName(v.provider) }))}
+          canWrite={canWrite}
+          // An accepted suggestion (#1236) waits for the edits on this page to be saved or dropped.
+          suggestionsLocked={dirty || stale}
+          className="lg:col-span-2"
+          // The images and videos comments can be pinned to (#1180, #9796): the post's as saved, then each channel's own.
+          media={pinMediaList}
+          clientPins={clientPins}
+        />
       </div>
     </div>
     </PageCanvas>

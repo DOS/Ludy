@@ -33329,7 +33329,7 @@ export const en = {
       pinnedOldAt: 'Pinned on an earlier video · {time}',
       pinnedComment: 'Comment for the pinned spot (required)',
       resolvedBadge: 'Resolved',
-      publishedClosed: 'This post has already been published and no longer accepts new feedback.',
+      publishedClosed: 'This post is closed or has already been published and no longer accepts new feedback.',
     },
     activity: {
       title: 'Internal notes',

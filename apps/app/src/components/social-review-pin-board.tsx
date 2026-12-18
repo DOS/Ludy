@@ -19,13 +19,6 @@ export interface PublicMediaItem {
   type: string;
 }
 
-export interface PublicPinPayload {
-  mediaId: string;
-  x?: number;
-  y?: number;
-  timestampMs?: number;
-}
-
 export type PublicDraftPin =
   | { mediaId: string; x: number; y: number }
   | { mediaId: string; timestampMs: number };
@@ -139,7 +132,7 @@ function PublicMarker({
       tabIndex={pin ? undefined : -1}
       data-testid={pin ? 'public-pin-marker' : 'public-pin-draft'}
       className={cn(
-        'absolute flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-background text-xs font-semibold ring-offset-2 ring-offset-background focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+        "absolute flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-background text-xs font-semibold ring-offset-2 ring-offset-background focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:after:absolute max-md:after:-inset-2.5 max-md:after:content-['']",
         pin ? 'bg-primary text-primary-foreground' : 'bg-warning text-foreground',
         className,
       )}
@@ -254,8 +247,10 @@ function PublicImagePinCard({
                   min={0}
                   max={100}
                   step={1}
+                  className="max-md:min-h-11"
                   value={Math.round(mine.x * 100)}
                   onChange={(e) => {
+                    if (e.target.value.trim() === '') return;
                     const num = Number(e.target.value);
                     if (Number.isFinite(num)) onDraft({ mediaId: item.id, x: clampSpot(num / 100), y: mine.y });
                   }}
@@ -271,8 +266,10 @@ function PublicImagePinCard({
                   min={0}
                   max={100}
                   step={1}
+                  className="max-md:min-h-11"
                   value={Math.round(mine.y * 100)}
                   onChange={(e) => {
+                    if (e.target.value.trim() === '') return;
                     const num = Number(e.target.value);
                     if (Number.isFinite(num)) onDraft({ mediaId: item.id, x: mine.x, y: clampSpot(num / 100) });
                   }}
@@ -398,9 +395,11 @@ function PublicVideoPinCard({
               min={0}
               max={86400}
               step={1}
+              className="max-md:min-h-11"
               value={manualSeconds}
               onChange={(e) => {
                 setManualSeconds(e.target.value);
+                if (e.target.value.trim() === '') return;
                 const s = Number(e.target.value);
                 if (Number.isFinite(s) && s >= 0 && s <= 86400) {
                   onDraft({ mediaId: item.id, timestampMs: Math.round(s * 1000) });

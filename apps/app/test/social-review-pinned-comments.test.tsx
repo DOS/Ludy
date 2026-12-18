@@ -164,7 +164,7 @@ describe('public client review page pinned and resolvable comments (#9796)', () 
     qcHolder.current.setQueryData(['client-review-media', TOKEN], { channels: [[{ id: IMG_ID, type: 'image/jpeg' }]] });
     const html = render(<SocialReviewPage />, 'vi');
     expect(html).toContain('data-testid="review-closed-notice"');
-    expect(text(html)).toContain('Bài đăng này đã được xuất bản và không còn nhận ý kiến mới.');
+    expect(text(html)).toContain('Bài đăng này đã đóng hoặc đã xuất bản và không còn nhận ý kiến mới.');
     expect(text(html)).not.toContain('Chọn ghim trên ảnh này');
   });
 

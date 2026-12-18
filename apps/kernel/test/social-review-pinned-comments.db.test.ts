@@ -484,12 +484,15 @@ suite('social public review pinned and resolvable comments on PostgreSQL (#9796)
       AUTH_ISSUER: 'ludy-auth',
       AUTH_UPSTREAM_URL: 'http://127.0.0.1:9',
       TRUSTED_PROXY_HOPS: '1',
+      WEB_DIST: '/nonexistent',
     });
     const app = createHttpApp({
       config,
       runtime: rt,
       store: {} as BlobStore,
-      authenticate: async () => null,
+      authenticate: async () => {
+        throw new Error('public review test must not call authenticate');
+      },
       pool,
       aiEnabled: false,
       reviewLimits: {
