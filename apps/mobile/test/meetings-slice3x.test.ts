@@ -711,8 +711,10 @@ describe('Slice 3x: Cache eviction, source hygiene & VI/EN i18n parity (#9775)',
     const actionsSrc = readFileSync(join(MOBILE_ROOT, 'src/screens/meetings/actions.ts'), 'utf8');
 
     const forbiddenContractRef = ['@ludy', 'kernel-contract'].join('/');
+    const forbiddenTranslationCmd = /['"`]meetings\.translat(?:e|ion)\./;
     for (const src of [catchUpSrc, translationSrc, modalSrc, detailSrc, modelSrc, actionsSrc]) {
       expect(src).not.toContain(forbiddenContractRef);
+      expect(src).not.toMatch(forbiddenTranslationCmd);
       expect(src).not.toContain('\u2014');
       expect(src).not.toMatch(/Hỏi\s+(?:Ly|Uy|Dy|My|Ty)\b/);
     }

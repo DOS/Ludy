@@ -3,9 +3,9 @@
 // - Published Bilingual Minutes (`meetings.minutesVersion.get`, 100% AI-off): lets any non-viewer
 //   reader switch between original and published bilingual versions, 1-tap Copy/Share sanitized plain
 //   text (zero raw UUIDs), and open Web fallback for `.docx` export.
-// - Recorder Bilingual Publishing (`meetings.translation.source` + `meetings.minutesVersion.{publish,unpublish}`,
+// - Recorder Bilingual Publishing (translation source + `meetings.minutesVersion.{publish,unpublish}`,
 //   100% AI-off): opens `MinutesVersionPublishModal` or unpublishes with confirmation.
-// - Private Machine Translation (`meetings.translation.{get,status,translate}`): read-only stored
+// - Private Machine Translation (member translation status/get/translate RPCs): read-only stored
 //   translations work with AI off; opt-in Vy translation shows "Bản dịch máy" taint badge, stale
 //   warning, and per-segment warn/refused badges.
 

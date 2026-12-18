@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Recorder Bilingual Minutes Review & Publish modal (issue #9775, Refs #4889, Slice 3x):
-// Loads `meetings.translation.source` (100% AI-off), prefills editable per-segment inputs from
+// Loads published translation source segments (100% AI-off), prefills editable per-segment inputs from
 // fresh private translation or existing published version (or blank manual typing with 1-tap
 // "Copy original" per segment), validates completeness/hidden chars/size, and publishes via
 // `meetings.minutesVersion.publish`.
@@ -316,7 +316,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       return;
     }
 
-    const runId = activeFresh ? (runIdsByLanguage[selectedLang] ?? null) : null;
+    const runId = activeFresh ? (runIdsByLanguage[source.to] ?? null) : null;
     const precheck = buildMinutesVersionPublishPayload({
       meetingId,
       language: source.to,

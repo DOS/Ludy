@@ -13201,7 +13201,7 @@ export function canTranslateStage(options: {
   return true;
 }
 
-/** Builds a validated payload for `meetings.translation.{status,translate,source}`. */
+/** Builds a validated payload for translation status, translate, and source RPCs. */
 export function buildTranslationRefInput(input: {
   meetingId: string;
   stage: TranslationStage;
@@ -13227,7 +13227,7 @@ export function buildTranslationRefInput(input: {
   };
 }
 
-/** Sanitizes `meetings.translation.status` responses strictly. */
+/** Sanitizes translation status RPC responses strictly. */
 export function sanitizeTranslationStatus(
   raw: unknown,
   fallbackMeetingId: string,
@@ -13279,7 +13279,7 @@ function sanitizeMultilineSegmentText(raw: unknown): string {
     .slice(0, TRANSLATION_SEGMENT_TEXT_MAX);
 }
 
-/** Sanitizes `meetings.translation.get` responses strictly. */
+/** Sanitizes private translation list RPC responses strictly. */
 export function sanitizeTranslations(
   raw: unknown,
   fallbackMeetingId: string,
@@ -13349,7 +13349,7 @@ export function sanitizeTranslations(
   return { meetingId: id, translations };
 }
 
-/** Sanitizes `meetings.translation.translate` responses strictly. */
+/** Sanitizes translation run RPC responses strictly. */
 export function sanitizeTranslatedResult(
   raw: unknown,
   fallbackMeetingId: string,
@@ -13377,7 +13377,7 @@ export function sanitizeTranslatedResult(
   return { meetingId: id, stage, runId, state, errorCode };
 }
 
-/** Sanitizes `meetings.translation.source` responses strictly. */
+/** Sanitizes translation source RPC responses strictly. */
 export function sanitizeTranslationSource(raw: unknown): TranslationSource | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;

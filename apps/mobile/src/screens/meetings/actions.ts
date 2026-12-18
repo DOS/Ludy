@@ -5348,7 +5348,7 @@ export async function loadMeetingMinutesVersions(
 }
 
 /**
- * Loads the caller's previously saved private machine translations (`meetings.translation.get`).
+ * Loads the caller's previously saved private machine translations (translation.get RPC).
  * Read-only and works even when AI is turned off.
  */
 export async function loadMeetingTranslations(
@@ -5376,7 +5376,7 @@ export async function loadMeetingTranslations(
 }
 
 /**
- * Loads machine translation status, offered targets, and cost estimate (`meetings.translation.status`).
+ * Loads machine translation status, offered targets, and cost estimate (translation.status RPC).
  * Skips the RPC when `aiEnabled === false` and returns a safe local disabled status.
  */
 export async function loadMeetingTranslationStatus(
@@ -5443,7 +5443,7 @@ export async function loadMeetingTranslationStatus(
 }
 
 /**
- * Triggers a private machine translation run (`meetings.translation.translate`).
+ * Triggers a private machine translation run (translation.translate RPC).
  * Skips the RPC completely when `aiEnabled === false`.
  */
 export async function runMeetingTranslation(
@@ -5491,7 +5491,7 @@ export async function runMeetingTranslation(
 }
 
 /**
- * Loads the published original segments and hash (`meetings.translation.source`) for recorder
+ * Loads the published original segments and hash (translation.source RPC) for recorder
  * bilingual review & publishing. Works 100% with AI off.
  */
 export async function loadMeetingTranslationSource(
