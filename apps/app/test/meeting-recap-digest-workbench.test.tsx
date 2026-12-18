@@ -689,6 +689,7 @@ describe('Cross-Meeting Brief, Digest, Chat Recap, Quick-Share & Next-Meeting Wo
     });
     expect(container.querySelector('[data-testid="brief-cite-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="brief-cite-1"]')?.className).toContain('max-md:min-h-11');
+    expect(container.querySelector('[data-testid="brief-sentence"]')?.textContent).toContain('Căn cứ: 1, 3');
 
     // Switch filter to 'items' -> decisions section [1] is hidden.
     await act(async () => {

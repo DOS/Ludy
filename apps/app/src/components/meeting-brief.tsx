@@ -915,20 +915,22 @@ export function BriefResult({
               <p className="whitespace-pre-wrap text-sm">{sentence.text}</p>
               {onJumpToFact ? (
                 <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                  <span>{t('citesLabel')}</span>
+                  <span>{`${t('citesLabel')} `}</span>
                   {sentence.facts.map((factNumber, factIndex) => (
-                    <Button
-                      key={`${index}-${factIndex}-${factNumber}`}
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-6 min-w-6 px-1.5 text-xs max-md:min-h-11 max-md:min-w-11"
-                      aria-label={t('jumpToFact', { n: String(factNumber) })}
-                      data-testid={`brief-cite-${factNumber}`}
-                      onClick={() => onJumpToFact(factNumber)}
-                    >
-                      [{factNumber}]
-                    </Button>
+                    <span key={`${index}-${factIndex}-${factNumber}`} className="inline-flex items-center">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 min-w-6 px-1.5 text-xs max-md:min-h-11 max-md:min-w-11"
+                        aria-label={t('jumpToFact', { n: String(factNumber) })}
+                        data-testid={`brief-cite-${factNumber}`}
+                        onClick={() => onJumpToFact(factNumber)}
+                      >
+                        {String(factNumber)}
+                      </Button>
+                      {factIndex < sentence.facts.length - 1 && <span aria-hidden="true">{', '}</span>}
+                    </span>
                   ))}
                 </div>
               ) : (
