@@ -444,6 +444,7 @@ describe('pure pre-meeting prep copy, Vietnam UTC+7 overdue, counts, and collaps
     expect(vietnamTodayIso(Date.parse('2026-12-17T17:00:00.000Z'))).toBe('2026-12-18');
     expect(vietnamTodayIso(Number.NaN)).toBe('');
     expect(vietnamTodayIso(Number.POSITIVE_INFINITY)).toBe('');
+    expect(vietnamTodayIso(1e20)).toBe('');
 
     expect(isPrepActionOverdue('2026-12-17', '2026-12-18')).toBe(true);
     expect(isPrepActionOverdue('2026-12-18', '2026-12-18')).toBe(false);
@@ -612,8 +613,8 @@ describe('popup prep copy, overdue badges, #agenda-refresh, and collapsed option
       expect(overdueBadges).toHaveLength(1);
       expect(overdueBadges[0]?.textContent).toBe(VIETNAMESE.agendaPrepOverdue);
 
-      const copyBtn = allNodes.find((n) => n.className.includes('agenda-prep-copy'));
-      const copyStatus = allNodes.find((n) => n.className.includes('agenda-prep-copy-status'));
+      const copyBtn = allNodes.find((n) => n.tag === 'button' && n.className.split(/\s+/).includes('agenda-prep-copy'));
+      const copyStatus = allNodes.find((n) => n.className.split(/\s+/).includes('agenda-prep-copy-status'));
       expect(copyBtn?.textContent).toBe(VIETNAMESE.agendaPrepCopy);
       expect(copyStatus?.attributes.role).toBe('status');
       expect(copyStatus?.attributes['aria-live']).toBe('polite');
@@ -713,6 +714,7 @@ describe('popup prep copy, overdue badges, #agenda-refresh, and collapsed option
 
       const refreshBtn = idMap.get('agenda-refresh');
       expect(refreshBtn?.textContent).toBe(VIETNAMESE.agendaRefresh);
+      expect(refreshBtn?.attributes['aria-label']).toBe(`${VIETNAMESE.agendaRefresh}: ${VIETNAMESE.agendaTitle}`);
       refreshBtn!.click();
 
       await vi.waitFor(() => {

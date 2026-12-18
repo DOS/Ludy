@@ -117,6 +117,7 @@ function isValidYmd(raw: string): boolean {
 export function vietnamTodayIso(nowMs: number = Date.now()): string {
   if (!Number.isFinite(nowMs)) return '';
   const vn = new Date(nowMs + VIETNAM_UTC_OFFSET_MS);
+  if (Number.isNaN(vn.getTime())) return '';
   const y = String(vn.getUTCFullYear()).padStart(4, '0');
   const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
   const d = String(vn.getUTCDate()).padStart(2, '0');
@@ -155,6 +156,7 @@ export function formatPrepShortDate(raw: string): string {
   const parsedMs = Date.parse(trimmed);
   if (Number.isNaN(parsedMs)) return trimmed.slice(0, 16);
   const vn = new Date(parsedMs + VIETNAM_UTC_OFFSET_MS);
+  if (Number.isNaN(vn.getTime())) return trimmed.slice(0, 16);
   const day = String(vn.getUTCDate()).padStart(2, '0');
   const month = String(vn.getUTCMonth() + 1).padStart(2, '0');
   return `${day}/${month}`;
@@ -192,7 +194,7 @@ export function formatAgendaPrepForCopy(
 ): string {
   const actions = item.openActions
     .slice(0, MAX_PREP_ACTIONS)
-    .map((a) => ({ title: cleanSingleLine(a.title), dueDate: a.dueDate }))
+    .map((a) => ({ title: cleanSingleLine(a.title), dueDate: a.dueDate?.trim() || null }))
     .filter((a) => a.title !== '');
   const decisions = item.decisions
     .slice(0, MAX_PREP_DECISIONS)

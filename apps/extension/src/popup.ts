@@ -1736,7 +1736,7 @@ async function meetingsView(
     );
   }
 
-  const agenda = await agendaView(state, me, token, detectedTab !== null);
+  const agenda = await agendaView(state, me, token, onMount, detectedTab !== null);
   out.push(...agenda.beforeCard);
 
   if (!consentMethodLoaded) {
@@ -2133,7 +2133,6 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
     tokenId: me.tokenId,
   });
   if (!accountKey) return [];
-  activeRecentAccountKey = accountKey;
   const items = await loadRecentMeetings(area, accountKey).catch(() => [] as RecentMeetingEntry[]);
   if (items.length === 0) {
     recentFilter = 'all';
@@ -2144,6 +2143,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   }
 
   onMount.push(() => {
+    activeRecentAccountKey = accountKey;
     void refreshRecentMeetings(state, me, token, items, false);
     setRecentRefreshButtonState(recentRefreshingAccounts.has(accountKey));
   });
@@ -2354,6 +2354,7 @@ function renderAgendaPrepCard(
   openUrl: string | null,
   todayIso: string,
   agendaScopeKey: string,
+  initialOpen: boolean,
 ): Node {
   const prevDate = formatPrepShortDate(item.previousMeetingDate);
   const fromLine = T.agendaPrepFrom.replace('{title}', () => (prevDate ? `${item.previousMeetingTitle} (${prevDate})` : item.previousMeetingTitle));
@@ -2402,7 +2403,7 @@ function renderAgendaPrepCard(
     {
       class: 'agenda-prep',
       'data-agenda-id': item.agendaId,
-      open: !collapsedPrepIds.has(item.agendaId),
+      open: initialOpen,
     },
     h(
       'summary',
@@ -2431,12 +2432,13 @@ function renderAgendaPrepCard(
               'ul',
               { class: 'agenda-prep-list' },
               ...item.openActions.slice(0, 3).map((action) => {
-                const overdue = isPrepActionOverdue(action.dueDate, todayIso);
+                const dueDate = action.dueDate?.trim() || null;
+                const overdue = isPrepActionOverdue(dueDate, todayIso);
                 return h(
                   'li',
                   { class: overdue ? 'agenda-prep-row is-overdue' : 'agenda-prep-row' },
                   h('span', { class: 'agenda-prep-text' }, action.title),
-                  action.dueDate
+                  dueDate
                     ? h(
                         'span',
                         { class: 'agenda-prep-due-group' },
@@ -2444,7 +2446,7 @@ function renderAgendaPrepCard(
                         h(
                           'span',
                           { class: overdue ? 'agenda-prep-due is-overdue' : 'agenda-prep-due' },
-                          T.agendaPrepDue.replace('{date}', () => formatPrepShortDate(action.dueDate!)),
+                          T.agendaPrepDue.replace('{date}', () => formatPrepShortDate(dueDate)),
                         ),
                       )
                     : null,
@@ -2501,15 +2503,20 @@ function renderAgendaPrepCard(
   return details;
 }
 
+function setAgendaRefreshButtonState(refreshing: boolean): void {
+  const btn = document.getElementById('agenda-refresh') as HTMLButtonElement | null;
+  if (!btn) return;
+  btn.disabled = refreshing;
+  btn.textContent = refreshing ? T.agendaRefreshing : T.agendaRefresh;
+  if (refreshing) btn.setAttribute('aria-busy', 'true');
+  else btn.removeAttribute?.('aria-busy');
+}
+
 async function refreshAgenda(expectedToken: string, expectedScopeKey: string): Promise<void> {
   if (agendaRefreshing) return;
   const seq = ++agendaRefreshSeq;
   agendaRefreshing = true;
-  const btn = document.getElementById('agenda-refresh') as HTMLButtonElement | null;
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = T.agendaRefreshing;
-  }
+  setAgendaRefreshButtonState(true);
   agendaRead = null;
   agendaPrepRead = null;
   prepCopyOpSeq += 1;
@@ -2528,11 +2535,7 @@ async function refreshAgenda(expectedToken: string, expectedScopeKey: string): P
   } finally {
     if (seq === agendaRefreshSeq) {
       agendaRefreshing = false;
-      const latestBtn = document.getElementById('agenda-refresh') as HTMLButtonElement | null;
-      if (latestBtn) {
-        latestBtn.disabled = false;
-        latestBtn.textContent = T.agendaRefresh;
-      }
+      setAgendaRefreshButtonState(false);
     }
   }
 }
@@ -2543,6 +2546,7 @@ async function agendaView(
   state: State,
   me: Me,
   token: string,
+  onMount: Array<() => void>,
   liveCallDetected = false,
 ): Promise<{ beforeCard: Node[]; afterCard: Node[] }> {
   if (!me.scopes.includes(AGENDA_SCOPE)) {
@@ -2560,10 +2564,7 @@ async function agendaView(
   }
   if (me.features.agenda !== true) return { beforeCard: [], afterCard: [] };
   const agendaScopeKey = `${state.apiAddress}\0${me.orgId}\0${token}`;
-  if (activeAgendaScopeKey !== agendaScopeKey) {
-    collapsedPrepIds.clear();
-    activeAgendaScopeKey = agendaScopeKey;
-  }
+  const sameScope = activeAgendaScopeKey === agendaScopeKey;
   // Read once for each token while this popup is open: a redraw (a language toggle, a copied notice, a filled title) does not ask the server again, and each read is an audit row there.
   if (agendaRead?.token !== token) {
     agendaRead = { token, promise: createClient(state.apiAddress, token).agendaNext().catch(() => null) };
@@ -2594,6 +2595,13 @@ async function agendaView(
 
   const nowMs = Date.now();
   const todayIso = vietnamTodayIso(nowMs);
+  onMount.push(() => {
+    if (activeAgendaScopeKey !== agendaScopeKey) {
+      collapsedPrepIds.clear();
+      activeAgendaScopeKey = agendaScopeKey;
+    }
+    setAgendaRefreshButtonState(agendaRefreshing);
+  });
   const agendaToggle = h('button', {
     type: 'button',
     class: 'btn-ghost btn-xs disclosure-toggle',
@@ -2630,7 +2638,7 @@ async function agendaView(
               ),
               h('button', { class: 'agenda-record btn-secondary btn-sm', onclick: () => void fillTitle(event.title) }, T.agendaRecord),
             ),
-            prepItem ? renderAgendaPrepCard(prepItem, openUrl, todayIso, agendaScopeKey) : null,
+            prepItem ? renderAgendaPrepCard(prepItem, openUrl, todayIso, agendaScopeKey, !(sameScope && collapsedPrepIds.has(prepItem.agendaId))) : null,
           );
         }),
       ),
@@ -2669,7 +2677,8 @@ async function agendaView(
                 type: 'button',
                 class: 'btn-outline btn-sm',
                 id: 'agenda-refresh',
-                ...(agendaRefreshing ? { disabled: true } : {}),
+                'aria-label': `${T.agendaRefresh}: ${T.agendaTitle}`,
+                ...(agendaRefreshing ? { disabled: true, 'aria-busy': 'true' } : {}),
                 onclick: () => void refreshAgenda(token, agendaScopeKey),
               },
               agendaRefreshing ? T.agendaRefreshing : T.agendaRefresh,
