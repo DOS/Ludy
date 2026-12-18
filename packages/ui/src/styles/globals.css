@@ -669,7 +669,6 @@
     transition-duration: var(--motion-duration-fast);
     transition-timing-function: ease-out;
     transition-behavior: allow-discrete;
-    transition-behavior: allow-discrete;
 
     &[data-starting-style] {
       opacity: 0;
