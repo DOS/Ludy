@@ -1168,6 +1168,7 @@ export const vi = {
       toggleHint: 'Bật hoặc tắt khoản thuế GTGT và TNDN tạm nộp ước tính từ sổ sách.',
       vatPayable: 'Thuế GTGT phải nộp kỳ {period}',
       citProvisional: 'Thuế TNDN tạm nộp kỳ {period}',
+      fctPayable: 'Thuế nhà thầu (FCT) kỳ {period}',
       dueDate: 'Hạn nộp {date}',
       lyNote: '{finance} lưu ý: Dự báo đang tính các khoản thuế ước tính từ sổ vào đúng hạn nộp để bạn sớm thấy áp lực dòng tiền. Đây là ước tính, tách riêng với khoản bạn tự nhập.',
       hiddenNote: 'Đã tắt các khoản thuế ước tính từ sổ; dự báo hiện chỉ tính số dư sổ sách và các khoản bạn nhập.',

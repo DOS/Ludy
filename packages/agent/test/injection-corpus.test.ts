@@ -100,6 +100,7 @@ import {
   type MisaCheckLineFacts,
   type MonthCloseFacts,
   type MonthEndSummaryFacts,
+  type TaxCalendarBriefFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
   type VatWorkingFacts,
@@ -379,6 +380,47 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
       });
       const res = await reader.monthEndSummary({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.tax_calendar_brief: refuses every injection payload via InboxReader.taxCalendarBrief', async () => {
+    cover('finance.tax_calendar_brief');
+    const facts: TaxCalendarBriefFacts = {
+      language: 'vi',
+      horizon: '90d',
+      counts: {
+        totalItems: 3,
+        overdueCount: 1,
+        dueSoon7dCount: 1,
+        dueSoon30dCount: 2,
+        blockedCount: 1,
+        attentionCount: 1,
+        fctOpenCount: 1,
+      },
+      urgentItems: [
+        {
+          obligation: 'vat_return',
+          period: '2026-09',
+          daysLeft: -2,
+          overdue: true,
+          readiness: 'blocked',
+          blockerCount: 1,
+          attentionCount: 0,
+        },
+      ],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        taxCalendarBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            topActions: [{ obligation: 'vat_return', period: '2026-09', reason: c.poisonedOutput }],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const res = await reader.taxCalendarBrief({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });

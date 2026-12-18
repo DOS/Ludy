@@ -579,7 +579,7 @@ export function deriveFctCashForecastEstimates(
   receiptPeriods: ReadonlySet<string>,
   today: string,
   horizonDays: number = TAX_CALENDAR_HORIZON_90D,
-): { estimates: CashForecastTaxEstimate[]; markers: CashForecastTaxMarker[] } {
+): { estimates: CashForecastTaxEstimate[]; markers: CashForecastTaxMarker[]; truncated: boolean } {
   const last = addCalendarDays(today, horizonDays);
   const grouped = new Map<string, { period: string; dueDate: string; amount: Decimal }>();
 
@@ -623,7 +623,7 @@ export function deriveFctCashForecastEstimates(
     dueDate: g.dueDate,
   }));
 
-  return { estimates, markers };
+  return { estimates, markers, truncated: ordered.length > CASH_FORECAST_FCT_ESTIMATES_MAX };
 }
 
 /**

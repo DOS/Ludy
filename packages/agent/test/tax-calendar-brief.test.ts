@@ -139,6 +139,20 @@ describe('Ly finance.tax_calendar_brief validator and fallback (#9886)', () => {
     const cleanFallback = deterministicTaxCalendarBriefFallback(cleanFacts);
     expect(cleanFallback.topActions).toHaveLength(1);
     expect(cleanFallback.summary.length).toBeGreaterThan(20);
+    expect(checkTaxCalendarBrief(cleanFacts, cleanFallback).kind).toBe('brief');
+    // Reject arbitrary/empty periods when urgentItems is empty
+    expect(
+      checkTaxCalendarBrief(cleanFacts, {
+        summary: cleanFallback.summary,
+        topActions: [{ obligation: 'vat_return', period: '', reason: 'Nên theo dõi lịch thuế.' }],
+      }),
+    ).toEqual({ kind: 'none', code: 'ACTIONS' });
+    expect(
+      checkTaxCalendarBrief(cleanFacts, {
+        summary: cleanFallback.summary,
+        topActions: [{ obligation: 'vat_return', period: '<script>x</script>', reason: 'Nên theo dõi lịch thuế.' }],
+      }),
+    ).toEqual({ kind: 'none', code: 'ACTIONS' });
   });
 
   it('formats strictly PII-free facts text without currency amounts', () => {

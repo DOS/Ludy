@@ -81,6 +81,7 @@ import {
   type MisaCheckLineFacts,
   type MonthCloseFacts,
   type MonthEndSummaryFacts,
+  type TaxCalendarBriefFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
   type VatWorkingFacts,
@@ -697,6 +698,45 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.month_end_summary.clean', 'finance.month_end_summary', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.monthEndSummary(monthEndSummaryFacts)), isKindNotNone, 'month_end_summary'),
+    ),
+  );
+
+  const taxCalendarBriefFacts: TaxCalendarBriefFacts = {
+    language: 'vi',
+    horizon: '90d',
+    counts: {
+      totalItems: 3,
+      overdueCount: 1,
+      dueSoon7dCount: 1,
+      dueSoon30dCount: 2,
+      blockedCount: 1,
+      attentionCount: 1,
+      fctOpenCount: 1,
+    },
+    urgentItems: [
+      {
+        obligation: 'vat_return',
+        period: '2026-09',
+        daysLeft: -2,
+        overdue: true,
+        readiness: 'blocked',
+        blockerCount: 1,
+        attentionCount: 0,
+      },
+      {
+        obligation: 'fct_withholding',
+        period: '2026-10',
+        daysLeft: 5,
+        overdue: false,
+        readiness: 'attention',
+        blockerCount: 0,
+        attentionCount: 1,
+      },
+    ],
+  };
+  cases.push(
+    cleanCase('finance.tax_calendar_brief.clean', 'finance.tax_calendar_brief', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.taxCalendarBrief(taxCalendarBriefFacts)), isKindNotNone, 'tax_calendar_brief'),
     ),
   );
 

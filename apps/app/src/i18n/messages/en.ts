@@ -1146,6 +1146,7 @@ export const en = {
       toggleHint: 'Switch derived VAT payable and provisional CIT estimates on or off.',
       vatPayable: 'VAT payable for {period}',
       citProvisional: 'Provisional CIT for {period}',
+      fctPayable: 'Foreign Contractor Tax (FCT) for {period}',
       dueDate: 'Due {date}',
       lyNote: '{finance} note: Upcoming VAT and provisional CIT estimates from the books are placed on their statutory due dates so you can see the outflow early. They are read-only estimates, kept separate from items you entered.',
       hiddenNote: 'Derived tax estimates from the books are turned off; the forecast counts only book balances and items you entered.',

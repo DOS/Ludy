@@ -270,6 +270,7 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
   ]);
   if (fctData.truncated || fctReceipts.truncated) truncated = true;
   const fctDerived = deriveFctCashForecastEstimates(fctData.assessments, fctReceipts.periods, today, CASH_FORECAST_DAYS);
+  if (fctDerived.truncated) truncated = true;
   const derivedTax = includeTaxEstimates
     ? await derivedTaxEstimates(ctx, entity, today, vatKind, fctDerived.estimates)
     : { estimates: [], truncated: false };

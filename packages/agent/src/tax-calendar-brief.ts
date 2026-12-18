@@ -237,8 +237,15 @@ export function checkTaxCalendarBrief(
     if (!(TAX_CALENDAR_BRIEF_OBLIGATIONS as readonly string[]).includes(obligation)) {
       return { kind: 'none', code: 'ACTIONS' };
     }
+    if (period.length < 1 || period.length > 32) {
+      return { kind: 'none', code: 'ACTIONS' };
+    }
     const pairKey = `${obligation}:${period}`;
-    if (allowedPairs.size > 0 && !allowedPairs.has(pairKey)) {
+    if (allowedPairs.size > 0) {
+      if (!allowedPairs.has(pairKey)) {
+        return { kind: 'none', code: 'ACTIONS' };
+      }
+    } else if (obligation !== 'vat_return' || period !== 'upcoming') {
       return { kind: 'none', code: 'ACTIONS' };
     }
     if (seenPairs.has(pairKey)) {
@@ -286,13 +293,19 @@ export function deterministicTaxCalendarBriefFallback(facts: TaxCalendarBriefFac
   summary: string;
   topActions: TaxCalendarBriefTopAction[];
 } {
-  const topActions: TaxCalendarBriefTopAction[] = facts.urgentItems
-    .slice(0, TAX_CALENDAR_BRIEF_ACTIONS_MAX)
-    .map((item) => ({
+  const seenPairs = new Set<string>();
+  const topActions: TaxCalendarBriefTopAction[] = [];
+  for (const item of facts.urgentItems) {
+    if (topActions.length >= TAX_CALENDAR_BRIEF_ACTIONS_MAX) break;
+    const pairKey = `${item.obligation}:${item.period}`;
+    if (seenPairs.has(pairKey)) continue;
+    seenPairs.add(pairKey);
+    topActions.push({
       obligation: item.obligation,
       period: item.period,
       reason: deterministicActionReason(item, facts.language),
-    }));
+    });
+  }
 
   if (topActions.length === 0) {
     topActions.push({

@@ -1308,6 +1308,48 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const monthEndReportCache = new MonthEndReportCache();
+  const loadEnrichedTaxCalendarHub = async (
+    orgId: string,
+    actor: UserActor,
+    input: TaxCalendarHubInput,
+  ): Promise<TaxCalendarHubOut> => {
+    const hub = await runtime.query<TaxCalendarHubOut>('finance.tax_calendar.hub', input, { actor, orgId });
+    if (hub.entityKind === 'household') return hub;
+    const openMonths = [
+      ...new Set(
+        hub.items
+          .filter((item) => item.filingStatus === 'not_filed' && item.daysLeft <= 90 && /^\d{4}-\d{2}$/.test(item.period))
+          .map((item) => item.period),
+      ),
+    ].slice(0, 2);
+    if (openMonths.length === 0) return hub;
+    const verifyAccess = () =>
+      runtime.query('finance.explain.access', { legalEntityId: hub.legalEntityId }, { actor, orgId });
+    const riskByPeriod = new Map<string, TaxCalendarRiskPeriodCounts>();
+    const audits = await Promise.all(
+      openMonths.map(async (month) => {
+        try {
+          const audit = await monthEndReportCache.getOrCompute(
+            { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: hub.legalEntityId, month },
+            () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId: hub.legalEntityId }, { actor, orgId }),
+            verifyAccess,
+          );
+          return { month, audit };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    for (const entry of audits) {
+      if (!entry) continue;
+      const totalFindings = entry.audit.counts.high + entry.audit.counts.medium + entry.audit.counts.low;
+      riskByPeriod.set(entry.month, {
+        hardBlockers: entry.audit.counts.hardBlockers,
+        nonHardFindings: Math.max(0, totalFindings - entry.audit.counts.hardBlockers),
+      });
+    }
+    return applyRiskBlockersToHub(hub, riskByPeriod);
+  };
   // The finance coworker's note on the year-end checklist (#5283): the same reader and model, a budget of its own; told which items are open and can be done now, and no count or date.
   const financeYearEndAi = yearEndAi(conversationReader?.yearEndNote ? { yearEndNote: conversationReader.yearEndNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's plain-words explanation of the 02/CNKD-TNCN-QTT worksheet (#5293): the same reader and model, a budget of its own; told strictly non-PII worksheet facts.
@@ -8451,83 +8493,12 @@ export function createRpcHandler(
         }),
       ),
       taxCalendarHub: os.financeTax.taxCalendarHub.handler(({ context, input }) =>
-        inFinance(context, async (orgId, actor) => {
-          const hub = await runtime.query<TaxCalendarHubOut>('finance.tax_calendar.hub', input, { actor, orgId });
-          if (hub.entityKind === 'household') return hub;
-          const openMonths = [...new Set(
-            hub.items
-              .filter((item) => item.filingStatus === 'not_filed' && item.daysLeft <= 90 && /^\d{4}-\d{2}$/.test(item.period))
-              .map((item) => item.period),
-          )].slice(0, 2);
-          if (openMonths.length === 0) return hub;
-          const verifyAccess = () =>
-            runtime.query('finance.explain.access', { legalEntityId: hub.legalEntityId }, { actor, orgId });
-          const riskByPeriod = new Map<string, TaxCalendarRiskPeriodCounts>();
-          const audits = await Promise.all(
-            openMonths.map(async (month) => {
-              try {
-                const audit = await monthEndReportCache.getOrCompute(
-                  { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: hub.legalEntityId, month },
-                  () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId: hub.legalEntityId }, { actor, orgId }),
-                  verifyAccess,
-                );
-                return { month, audit };
-              } catch {
-                return null;
-              }
-            }),
-          );
-          for (const entry of audits) {
-            if (!entry) continue;
-            const totalFindings = entry.audit.counts.high + entry.audit.counts.medium + entry.audit.counts.low;
-            riskByPeriod.set(entry.month, {
-              hardBlockers: entry.audit.counts.hardBlockers,
-              nonHardFindings: Math.max(0, totalFindings - entry.audit.counts.hardBlockers),
-            });
-          }
-          return applyRiskBlockersToHub(hub, riskByPeriod);
-        }),
+        inFinance(context, (orgId, actor) => loadEnrichedTaxCalendarHub(orgId, actor, input)),
       ),
       taxCalendarBrief: os.financeTax.taxCalendarBrief.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...hubInput } = input;
-          const hub = await runtime.query<TaxCalendarHubOut>('finance.tax_calendar.hub', hubInput as TaxCalendarHubInput, { actor, orgId });
-          let enriched = hub;
-          if (hub.entityKind !== 'household') {
-            const openMonths = [...new Set(
-              hub.items
-                .filter((item) => item.filingStatus === 'not_filed' && item.daysLeft <= 90 && /^\d{4}-\d{2}$/.test(item.period))
-                .map((item) => item.period),
-            )].slice(0, 2);
-            if (openMonths.length > 0) {
-              const verifyAccess = () =>
-                runtime.query('finance.explain.access', { legalEntityId: hub.legalEntityId }, { actor, orgId });
-              const riskByPeriod = new Map<string, TaxCalendarRiskPeriodCounts>();
-              const audits = await Promise.all(
-                openMonths.map(async (month) => {
-                  try {
-                    const audit = await monthEndReportCache.getOrCompute(
-                      { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: hub.legalEntityId, month },
-                      () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId: hub.legalEntityId }, { actor, orgId }),
-                      verifyAccess,
-                    );
-                    return { month, audit };
-                  } catch {
-                    return null;
-                  }
-                }),
-              );
-              for (const entry of audits) {
-                if (!entry) continue;
-                const totalFindings = entry.audit.counts.high + entry.audit.counts.medium + entry.audit.counts.low;
-                riskByPeriod.set(entry.month, {
-                  hardBlockers: entry.audit.counts.hardBlockers,
-                  nonHardFindings: Math.max(0, totalFindings - entry.audit.counts.hardBlockers),
-                });
-              }
-              enriched = applyRiskBlockersToHub(hub, riskByPeriod);
-            }
-          }
+          const enriched = await loadEnrichedTaxCalendarHub(orgId, actor, hubInput as TaxCalendarHubInput);
           const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeTaxCalendarBriefAi);
           return explainTaxCalendarBrief(briefAi, orgId, actor.userId, enriched, lang ?? 'vi');
         }),
