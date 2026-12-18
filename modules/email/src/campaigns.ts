@@ -60,6 +60,7 @@ import {
   type EmailCampaignPauseReason,
   type EmailCampaignRecipientStatus,
   type EmailCampaignRecipientView,
+  type EmailCampaignReplyThread,
   type EmailCampaignSkipReason,
   type EmailCampaignStatus,
   type EmailCampaignTestSendResult,
@@ -919,6 +920,79 @@ async function computeCampaignAnalytics(
     lastClickedAt: l.last_clicked_at ? new Date(l.last_clicked_at).toISOString() : null,
   }));
 
+  const { rows: replyCountRows } = await sql<{ reply_cnt: string }>`
+    SELECT pg_catalog.count(*)::text AS reply_cnt
+      FROM ludy_kernel.conversation
+     WHERE org_id = ${ctx.orgId}::uuid
+       AND kind = 'email'
+       AND campaign_id = ${campaignId}::uuid`.execute(ctx.trx);
+
+  const { rows: replyRows } = await sql<{
+    conversation_id: string;
+    subject: string | null;
+    status: string;
+    last_inbound_at: Date | null;
+    contact_name: string | null;
+    contact_address: string | null;
+    preview: string | null;
+    suppression_proposal_id: string | null;
+    suppression_proposal_status: string | null;
+  }>`
+    SELECT
+      c.id AS conversation_id,
+      c.subject,
+      c.status,
+      c.last_inbound_at,
+      i.display_name AS contact_name,
+      i.external_user_id AS contact_address,
+      (
+        SELECT pg_catalog.left(m.body, 400)
+        FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = c.org_id
+          AND m.conversation_id = c.id
+          AND m.direction = 'in'
+          AND m.platform_removed_at IS NULL
+        ORDER BY m.seq DESC
+        LIMIT 1
+      ) AS preview,
+      sp.id AS suppression_proposal_id,
+      sp.status AS suppression_proposal_status
+    FROM ludy_kernel.conversation c
+    LEFT JOIN ludy_kernel.conversation_identity i
+      ON i.org_id = c.org_id
+     AND i.id = c.identity_id
+     AND i.erased_at IS NULL
+    LEFT JOIN LATERAL (
+      SELECT p.id, p.status
+      FROM ludy_kernel.proposal p
+      WHERE p.org_id = c.org_id
+        AND p.command = 'email.reply.suppress_approved'
+        AND p.payload ->> 'conversationId' = c.id::text
+      ORDER BY p.created_at DESC, p.id DESC
+      LIMIT 1
+    ) sp ON TRUE
+    WHERE c.org_id = ${ctx.orgId}::uuid
+      AND c.kind = 'email'
+      AND c.campaign_id = ${campaignId}::uuid
+    ORDER BY c.last_inbound_at DESC NULLS LAST, c.id DESC
+    LIMIT 50`.execute(ctx.trx);
+
+  const replies: EmailCampaignReplyThread[] = replyRows.map((r) => {
+    const flatPreview = (r.preview ?? '').replace(/\s+/g, ' ').trim();
+    const preview = flatPreview.length <= 200 ? flatPreview : `${flatPreview.slice(0, 199)}…`;
+    return {
+      conversationId: r.conversation_id,
+      contactName: r.contact_name,
+      contactEmail: r.contact_address,
+      subject: r.subject,
+      preview,
+      status: r.status === 'new' || r.status === 'pending' || r.status === 'resolved' ? r.status : 'new',
+      lastInboundAt: r.last_inbound_at ? new Date(r.last_inbound_at).toISOString() : null,
+      suppressionProposalId: r.suppression_proposal_id,
+      suppressionStatus: (r.suppression_proposal_status as EmailCampaignReplyThread['suppressionStatus']) ?? null,
+    };
+  });
+
   const ab = opts.abEnabled ? await computeAbVariantAnalytics(ctx, campaignId) : null;
 
   return {
@@ -929,6 +1003,8 @@ async function computeCampaignAnalytics(
     softBouncedCount: Number(agg?.soft_bounced_cnt ?? '0'),
     complainedCount: Number(agg?.complained_cnt ?? '0'),
     unsubscribedCount: Number(unsubRows[0]?.unsub_cnt ?? '0'),
+    replyCount: Number(replyCountRows[0]?.reply_cnt ?? '0'),
+    replies,
     clickTrackingEnabled: opts.clickTrackingEnabled,
     totalClicks: Number(clickTotalRows[0]?.total_clicks ?? '0'),
     openTrackingEnabled: opts.openTrackingEnabled,

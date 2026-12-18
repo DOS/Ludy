@@ -2,6 +2,7 @@
 export * from './blocks.ts';
 export * from './campaigns.ts';
 export * from './defaults.ts';
+export * from './opt-out.ts';
 export * from './render.ts';
 export * from './starter-templates.ts';
 export * from './utm.ts';

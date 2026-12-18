@@ -16,7 +16,7 @@ import { AdPlatformError, MetaAdsPlatform, SandboxAdActivator, SandboxAdManager,
 import { ConnectorError, type Fetch, type OAuthConnector } from '@ludy/channel';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { decideApproval, kernelCommands, kernelQueries } from '@ludy/kernel';
+import { APPROVAL_POLICY_VERSION, decideApproval, kernelCommands, kernelQueries } from '@ludy/kernel';
 import { zTodayItems, type AdAccountView, type AdsSummary, type AdsSyncRunView, type TodayItem } from '@ludy/kernel-contract';
 import { BlobNotFoundError, CredentialVault, DomainError, mintContextToken, parseVaultKey, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { addDays, addMonths, adsCommands, adsQueries, completePlan, planHash, todayIn } from '@ludy/mod-ads';
@@ -1793,7 +1793,7 @@ suite('ads on PostgreSQL (#2217)', () => {
           expect((await row<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.external_call WHERE org_id = $1`, [orgId]))[0]?.n).toBe('0');
           // The approval ran under the approval rules of version 4, judged on the people of the org now: two eligible people, so the approver is not the author.
           const approval = (await row<{ detail: { policy_version: number; eligible_approvers: number; self_approved: boolean; policy: Record<string, string> } }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' ORDER BY id DESC LIMIT 1`, [orgId]))[0]?.detail;
-          expect(approval?.policy_version).toBe(36);
+          expect(approval?.policy_version).toBe(APPROVAL_POLICY_VERSION);
           expect(approval).toMatchObject({ self_approved: false, policy: { P12: 'pass', P10: 'pass' } });
           expect(approval?.eligible_approvers).toBeGreaterThanOrEqual(2);
         });

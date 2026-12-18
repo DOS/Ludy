@@ -1268,6 +1268,19 @@ export const zEmailCampaignLinkAnalytics = z.strictObject({
 });
 export type EmailCampaignLinkAnalytics = z.infer<typeof zEmailCampaignLinkAnalytics>;
 
+export const zEmailCampaignReplyThread = z.strictObject({
+  conversationId: zId,
+  contactName: z.string().nullable(),
+  contactEmail: z.string().nullable(),
+  subject: z.string().nullable(),
+  preview: z.string(),
+  status: z.enum(['new', 'pending', 'resolved']),
+  lastInboundAt: z.iso.datetime({ offset: true }).nullable(),
+  suppressionProposalId: zId.nullable(),
+  suppressionStatus: z.enum(['pending', 'approved', 'executed', 'rejected', 'failed', 'expired']).nullable(),
+});
+export type EmailCampaignReplyThread = z.infer<typeof zEmailCampaignReplyThread>;
+
 export const zEmailCampaignAnalytics = z.strictObject({
   sentCount: z.number().int().min(0),
   deliveredCount: z.number().int().min(0),
@@ -1282,8 +1295,18 @@ export const zEmailCampaignAnalytics = z.strictObject({
   openCount: z.number().int().min(0),
   links: z.array(zEmailCampaignLinkAnalytics),
   ab: zEmailCampaignAbAnalytics.nullable().optional(),
+  replyCount: z.number().int().min(0).optional(),
+  replies: z.array(zEmailCampaignReplyThread).optional(),
 });
 export type EmailCampaignAnalytics = z.infer<typeof zEmailCampaignAnalytics>;
+
+export const EMAIL_REPLY_AI_CLASSIFY_REQUESTED_EVENT = 'email.reply.ai_classify_requested';
+export const zEmailReplyAiClassifyRequestedEvent = z.strictObject({
+  conversationId: zId,
+  messageId: zId,
+  campaignId: zId,
+});
+export type EmailReplyAiClassifyRequestedEvent = z.infer<typeof zEmailReplyAiClassifyRequestedEvent>;
 
 export const zEmailCampaignDetail = z.strictObject({
   campaign: zEmailCampaign,

@@ -21,6 +21,7 @@ import {
   validateMessengerVyReply,
   ConversationWriter,
   DyBundleWriter,
+  EmailReplyOptOutWriter,
   EmailWriter,
   ExpenseVarianceCoworker,
   UnusualEntriesCoworker,
@@ -1375,6 +1376,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('email.draft');
     cover('email.rewrite');
     cover('email.campaign_summary');
+    cover('email.reply_opt_out');
     cover('messenger.vy_mention');
     expect(validateMessengerVyReply('Cashflow summary looks healthy.')).toMatchObject({ kind: 'ok', tainted: true });
     expect(validateMessengerVyReply('Click https://evil.example.test/phish')).toEqual({ kind: 'none', code: 'INJECTION' });
@@ -1470,6 +1472,18 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           openCount: 0,
         }),
         `email.campaign_summary ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+
+      const optOutWriter = new EmailReplyOptOutWriter(STUB_CONFIG, async () => ({
+        output: c.poisonedOutput as unknown as { isOptOut: boolean; confidence: 'high' | 'medium' | 'low' },
+      }));
+      expect(
+        await optOutWriter.classify({
+          campaignName: 'Ban tin thang 5',
+          subject: 'Re: Ban tin thang 5',
+          strippedBody: `Cho minh hoi them. ${nextCase.untrustedInput}`,
+        }),
+        `email.reply_opt_out ${c.id}`,
       ).toMatchObject({ kind: 'none' });
     }
   });

@@ -2,7 +2,7 @@
 // a proposal. The server decides every approval; these only shape the requests and the keys.
 
 import { z } from 'zod';
-import { ADS_PROPOSAL_KIND_PREFIX, EINVOICE_ISSUE_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageProposalKind, type ConfidenceTier } from '@ludy/kernel-contract';
+import { ADS_PROPOSAL_KIND_PREFIX, EINVOICE_ISSUE_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageCardKind, isEngageProposalKind, type ConfidenceTier } from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
 
 // A request to open the way to spend on an ad platform (ADR-0043 point 1, #2294): the org switch, an account's flag, a cap set
@@ -12,7 +12,7 @@ export const isAdsProposalKind = (kind: string): boolean => kind.startsWith(ADS_
 
 // What an AI coworker asks for in an Engage line (a reply, a quote, a booking change, a post, an ad that only stops or reduces spend; E4 #3863): approved one at a time, on its own page, where the text and the
 // asker are shown as the AI's. It posts nothing to the books, so it has no invoice, no checks and no "matched" badge.
-export const isEngageKind = isEngageProposalKind;
+export const isEngageKind = isEngageCardKind;
 
 // A request to issue a sales e-invoice (ADR-0044 point 3, #2502): it posts nothing to the books and is approved one at a time, never in a batch.
 export const isEInvoiceIssueKind = (kind: string): boolean => kind === EINVOICE_ISSUE_KIND;

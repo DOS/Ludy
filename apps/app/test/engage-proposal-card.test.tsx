@@ -803,4 +803,47 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(vi).toContain('• Bài lạ [future_state]');
     expect(vi).toContain('• Bài prototype [toString]');
   });
+
+  it('renders Uy campaign reply suppression proposals with human-readable detector labels and hides raw UUID fields (#9834)', () => {
+    const convId = '11111111-1111-4111-8111-111111111111';
+    const msgId = '22222222-2222-4222-8222-222222222222';
+    const campId = '33333333-3333-4333-8333-333333333333';
+    const suppressView = (detector: 'keyword' | 'ai'): EngageProposalView => ({
+      command: 'email.reply.suppress_approved',
+      about: [
+        { label: 'contact', value: 'Chị Lan <lan@example.test>' },
+        { label: 'campaign', value: 'Chiến dịch Tết 2027' },
+        { label: 'customerMessage', value: 'Ngừng gửi email cho tôi' },
+        { label: 'suppressionDetector', value: detector },
+      ],
+      fields: [
+        { key: 'conversationId', value: convId, long: false },
+        { key: 'messageId', value: msgId, long: false },
+        { key: 'campaignId', value: campId, long: false },
+        { key: 'detector', value: detector, long: false },
+      ],
+    });
+    const renderSystem = (locale: 'vi' | 'en', detector: 'keyword' | 'ai') => {
+      setActiveLocale(locale);
+      return renderToStaticMarkup(
+        <I18nProvider>
+          <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+            <EngageProposalCard engage={suppressView(detector)} kind="email.reply_suppress" status="pending" client={null} slug="acme" />
+          </IntlProvider>
+        </I18nProvider>,
+      );
+    };
+    const viKw = renderSystem('vi', 'keyword');
+    expect(viKw).toContain('Ngừng gửi email tiếp thị tới địa chỉ này');
+    expect(viKw).toContain('Phát hiện từ khóa yêu cầu ngừng gửi trong phản hồi');
+    expect(viKw).toContain('Chiến dịch Tết 2027');
+    expect(viKw).not.toContain(convId);
+    expect(viKw).not.toContain(msgId);
+    expect(viKw).not.toContain(campId);
+
+    const enAi = renderSystem('en', 'ai');
+    expect(enAi).toContain('Suppress this address from future marketing emails');
+    expect(enAi).toContain('Flagged by AI opt-out check');
+    expect(enAi).not.toContain(convId);
+  });
 });

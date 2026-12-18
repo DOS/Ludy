@@ -149,6 +149,8 @@ const PROPOSAL_COMMANDS = new Set([
   'finance.supplier_payment.settle.record',
   // What an AI coworker proposes in the Engage lines (E4 #3863): the proposal-only twins of a reply, a quote, a booking change, a post and the ads that only reduce spend. Each runs its original as the approver.
   ...ENGAGE_PROPOSALS.map((p) => p.command),
+  // Campaign reply opt-out suppression proposed by Uy (#9834): runs kernel.mail.suppression.add as the approving owner or admin.
+  'email.reply.suppress_approved',
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;
@@ -750,6 +752,7 @@ export const requestProposal = defineCommand({
 const SYSTEM_PREPARERS = {
   'ads.campaign.launch': 'ads.autoboost.prepare_approval',
   'finance.voucher.record': 'finance.payment_collection.prepare_receipt',
+  'email.reply.suppress_approved': 'email.reply.prepare_suppression',
 } as const;
 
 // The system files a proposal on a person's behalf (never in their name): the request is authored by the system, so with no person among its authors any eligible owner or admin approves
@@ -757,7 +760,7 @@ const SYSTEM_PREPARERS = {
 // database's gate. A draft is asked once: the preparer refuses a draft that already has a request.
 export const requestSystemProposal = defineCommand({
   name: 'kernel.proposal.request_system',
-  input: z.strictObject({ command: z.enum(['ads.campaign.launch', 'finance.voucher.record']), input: z.record(z.string(), z.unknown()) }),
+  input: z.strictObject({ command: z.enum(['ads.campaign.launch', 'finance.voucher.record', 'email.reply.suppress_approved']), input: z.record(z.string(), z.unknown()) }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -778,10 +781,21 @@ export const requestSystemProposal = defineCommand({
         eligible_approvers: await eligibleApprovers(ctx.trx, ctx.orgId, draft.command),
         authors: JSON.stringify([actorRef(ctx.actor)]),
         request_input: JSON.stringify(input.input),
+        ...(draft.tainted ? { tainted: true } : {}),
         ...(entity ? { legal_entity_id: entity } : {}),
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    if (draft.command === 'email.reply.suppress_approved' && typeof draft.payload.conversationId === 'string') {
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_draft')
+        .set({ state: 'stale', body: null, decided_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('conversation_id', '=', draft.payload.conversationId)
+        .where('source', '=', 'auto')
+        .where('state', 'in', ['requested', 'live'])
+        .execute();
+    }
     ctx.audit({ proposal_id: proposal.id, proposal_command: draft.command, requested_by: 'system' });
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'Hệ thống tạo đề xuất');
     await ctx.emit('kernel.proposal.created', { proposalId: proposal.id, kind: draft.kind });

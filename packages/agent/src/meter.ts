@@ -454,6 +454,8 @@ export const AI_FEATURES = {
   'email.rewrite': 'email',
   // Uy post-send aggregate campaign performance summary (#9082): reads aggregate non-PII metrics only, grounded by summaryNumbersOutside.
   'email.campaign_summary': 'email',
+  // Uy campaign reply opt-out intent classifier (#9834): optional metered LLM fallback after deterministic keyword rules; creates a suppression proposal for human approval.
+  'email.reply_opt_out': 'email',
   // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
   'messenger.vy_mention': 'messenger',
 } as const satisfies Record<string, string>;
