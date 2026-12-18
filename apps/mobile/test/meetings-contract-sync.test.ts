@@ -3291,7 +3291,7 @@ describe('Slice 3x: Bilingual Minutes, Reader Catch-Up & Recorder Polish contrac
 
 describe('Slice 3z: Org Settings & Templates Governance contract sync (#9822)', () => {
   it('locks retention choices and settings constants', async () => {
-    const modelPath = pathToFileURL(join(process.cwd(), '../..', 'packages/kernel-contract/src/meetings.ts'));
+    const modelPath = pathToFileURL(join(REPO_ROOT, 'packages/kernel-contract/src/meetings.ts'));
     const { MEETING_AUDIO_RETENTION_CHOICES, MEETING_VIDEO_RETENTION_CHOICES, MEETING_TEXT_RETENTION_CHOICES, } = await import(modelPath.href);
     const m = await import('../src/screens/meetings/slice3z-model.ts');
     
@@ -3303,9 +3303,9 @@ describe('Slice 3z: Org Settings & Templates Governance contract sync (#9822)', 
   });
 
   it('locks template limits', async () => {
-    const modelPath = pathToFileURL(join(process.cwd(), '../..', 'packages/kernel-contract/src/meeting-minutes-templates.ts'));
+    const modelPath = pathToFileURL(join(REPO_ROOT, 'packages/kernel-contract/src/meeting-minutes-templates.ts'));
     const { TEMPLATE_NAME_MAX, SECTION_TITLE_MAX, SECTION_HINT_MAX, TEMPLATES_ACTIVE_MAX } = await import(modelPath.href);
-    const modelPath2 = pathToFileURL(join(process.cwd(), '../..', 'packages/kernel-contract/src/meeting-templates.ts'));
+    const modelPath2 = pathToFileURL(join(REPO_ROOT, 'packages/kernel-contract/src/meeting-templates.ts'));
     const { SECTIONS_MAX } = await import(modelPath2.href);
     const m = await import('../src/screens/meetings/slice3z-model.ts');
     

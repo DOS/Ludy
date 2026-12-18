@@ -57,7 +57,7 @@ describe('Slice 3z additional logic checks', () => {
     const mockClient = {
       meetings: {
         glossary: {
-          add: async () => ({ termId: 'uuid-123' })
+          add: async () => ({ termId: '123e4567-e89b-12d3-a456-426614174000' })
         }
       }
     };
