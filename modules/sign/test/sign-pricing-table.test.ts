@@ -3,6 +3,7 @@
 // tamper resistance, bounded value_text serialization, and downstream formula/condition integration (#7723).
 import { describe, expect, it } from 'vitest';
 import {
+  buildDefaultSignPricingTableSelection,
   evaluateSignFieldLogic,
   evaluateSignPricingTable,
   parseSignPricingTableComputed,
@@ -205,5 +206,206 @@ describe('sign pricing table config & Decimal evaluation (#7723)', () => {
     const parsed = parseSignPricingTableComputed(serialized);
     expect(parsed?.grandTotal).toBe('27500000');
     expect(parsed?.summaryText.length).toBeGreaterThan(0);
+  });
+
+  it('supports Wave 34A multi-select optional rows, mandatory enforcement, discount + VAT rounding, and tamper stripping (#9928)', () => {
+    const multiConfig: SignPricingTableConfig = {
+      currency: 'VND',
+      selectionMode: 'multi',
+      vatRate: '8',
+      discountPercent: '12.5',
+      packages: [
+        {
+          id: 'core',
+          name: 'Core Platform',
+          description: 'Mandatory setup',
+          unitLabel: 'tháng',
+          unitPrice: '10000000',
+          optional: false,
+        },
+        {
+          id: 'crm',
+          name: 'CRM Module',
+          description: 'Optional add-on tier',
+          unitLabel: 'tháng',
+          unitPrice: '4000000',
+          optional: true,
+          defaultSelected: true,
+        },
+        {
+          id: 'bi',
+          name: 'BI Analytics',
+          unitLabel: 'tháng',
+          unitPrice: '3000000',
+          optional: true,
+          defaultSelected: false,
+        },
+      ],
+      addons: [
+        {
+          id: 'seats',
+          name: 'Extra Seats',
+          description: 'Per active member',
+          unitLabel: 'user',
+          unitPrice: '500000',
+          allowQuantity: true,
+          minQty: 1,
+          maxQty: 10,
+          defaultQty: 2,
+        },
+      ],
+    };
+
+    expect(zSignPricingTableConfig.safeParse(multiConfig).success).toBe(true);
+
+    // Defaults: mandatory 'core' + defaultSelected 'crm' + addon seats defaultQty 2
+    const defaultSel = buildDefaultSignPricingTableSelection(multiConfig);
+    expect(defaultSel).toEqual({
+      packageId: 'core',
+      packageIds: ['core', 'crm'],
+      addons: { seats: 2 },
+    });
+
+    // Evaluate with tampered discount/totals stripped:
+    // Subtotal = 10,000,000 + 4,000,000 + 2 * 500,000 = 15,000,000
+    // Discount 12.5% = 1,875,000 -> Net = 13,125,000
+    // VAT 8% of 13,125,000 = 1,050,000 -> Grand Total = 14,175,000
+    const evaluated = evaluateSignPricingTable(
+      multiConfig,
+      {
+        packageIds: ['core', 'crm'],
+        addons: { seats: 2 },
+        discountPercent: '99',
+        discountAmount: '14999999',
+        netSubtotal: '1',
+        grandTotal: '1',
+      },
+      Decimal,
+    );
+    expect(evaluated.ok).toBe(true);
+    if (!evaluated.ok) return;
+    expect(evaluated.result.selectionMode).toBe('multi');
+    expect(evaluated.result.packages).toHaveLength(2);
+    expect(evaluated.result.subtotal).toBe('15000000');
+    expect(evaluated.result.discountPercent).toBe('12.5');
+    expect(evaluated.result.discountAmount).toBe('1875000');
+    expect(evaluated.result.netSubtotal).toBe('13125000');
+    expect(evaluated.result.vatAmount).toBe('1050000');
+    expect(evaluated.result.grandTotal).toBe('14175000');
+    expect(evaluated.result.summaryText).toContain('Discount 12.5%');
+
+    // Dropping mandatory row 'core' must fail
+    const droppedMandatory = evaluateSignPricingTable(
+      multiConfig,
+      { packageIds: ['crm'], addons: { seats: 2 } },
+      Decimal,
+    );
+    expect(droppedMandatory.ok).toBe(false);
+
+    // Violating addon minQty (0 < 1) must fail
+    const belowMinQty = evaluateSignPricingTable(
+      multiConfig,
+      { packageIds: ['core'], addons: {} },
+      Decimal,
+    );
+    expect(belowMinQty.ok).toBe(false);
+
+    // All-optional multi table: 0 items selected fails; 1 add-on selected succeeds
+    const allOptionalConfig: SignPricingTableConfig = {
+      currency: 'VND',
+      selectionMode: 'multi',
+      vatRate: '10',
+      packages: [{ id: 'opt_a', name: 'Opt A', unitPrice: '2000000', optional: true }],
+      addons: [{ id: 'opt_addon', name: 'Setup', unitPrice: '1000000', allowQuantity: false, minQty: 0, maxQty: 1 }],
+    };
+    expect(evaluateSignPricingTable(allOptionalConfig, { packageIds: [], addons: {} }, Decimal).ok).toBe(false);
+    const addonOnly = evaluateSignPricingTable(
+      allOptionalConfig,
+      { packageIds: [], addons: { opt_addon: 1 } },
+      Decimal,
+    );
+    expect(addonOnly.ok).toBe(true);
+    if (addonOnly.ok) {
+      expect(addonOnly.result.subtotal).toBe('1000000');
+      expect(addonOnly.result.grandTotal).toBe('1100000');
+    }
+
+    // Single mode rejects multiple packageIds
+    expect(
+      evaluateSignPricingTable(SAMPLE_CONFIG, { packageIds: ['basic', 'pro'], addons: {} }, Decimal).ok,
+    ).toBe(false);
+
+    // 100% discount results in 0 grandTotal
+    const freeRes = evaluateSignPricingTable(
+      { ...SAMPLE_CONFIG, discountPercent: '100' },
+      { packageId: 'basic', addons: {} },
+      Decimal,
+    );
+    expect(freeRes.ok).toBe(true);
+    if (freeRes.ok) {
+      expect(freeRes.result.discountAmount).toBe('5000000');
+      expect(freeRes.result.netSubtotal).toBe('0');
+      expect(freeRes.result.vatAmount).toBe('0');
+      expect(freeRes.result.grandTotal).toBe('0');
+    }
+
+    // Downstream formula inherits discounted grandTotal
+    const logicRes = evaluateSignFieldLogic({
+      fields: [
+        {
+          id: 'f-multi',
+          fieldKey: 'quote_multi',
+          fieldType: 'pricing_table',
+          required: true,
+          options: multiConfig,
+        },
+        {
+          id: 'f-dep',
+          fieldKey: 'dep_20',
+          fieldType: 'formula',
+          required: false,
+          formula: { expression: 'ROUND(quote_multi * 0.2, 0)', decimals: 0, currency: 'VND' },
+        },
+      ],
+      answers: {
+        'f-multi': { valueText: JSON.stringify({ packageIds: ['core', 'crm'], addons: { seats: 2 } }) },
+      },
+      Decimal,
+    });
+    expect(logicRes.pricingTableErrors).toEqual({});
+    expect(logicRes.computedPricingTables['f-multi']?.grandTotal).toBe('14175000');
+    expect(logicRes.computedFormulas['f-dep']).toBe('2835000');
+
+    // Fallback selection for server-side approval threshold & pulse valuation must never fail on
+    // 2+ mandatory multi-mode items or minQty >= 1 add-ons.
+    const twoMandatoryMulti: SignPricingTableConfig = {
+      currency: 'VND',
+      selectionMode: 'multi',
+      vatRate: '10',
+      packages: [
+        { id: 'm1', name: 'Mandatory 1', unitPrice: '6000000', optional: false },
+        { id: 'm2', name: 'Mandatory 2', unitPrice: '4000000', optional: false },
+        { id: 'o1', name: 'Optional 1', unitPrice: '2000000', optional: true },
+      ],
+      addons: [
+        { id: 'a1', name: 'Required Addon', unitPrice: '1000000', allowQuantity: true, minQty: 2, maxQty: 5 },
+      ],
+    };
+    const fallbackMulti = buildDefaultSignPricingTableSelection(twoMandatoryMulti, { fallbackToFirstPackage: true });
+    expect(fallbackMulti).toEqual({
+      packageId: 'm1',
+      packageIds: ['m1', 'm2'],
+      addons: { a1: 2 },
+    });
+    const evalFallbackMulti = evaluateSignPricingTable(twoMandatoryMulti, fallbackMulti, Decimal);
+    expect(evalFallbackMulti.ok).toBe(true);
+    if (evalFallbackMulti.ok) {
+      // (6,000,000 + 4,000,000 + 2,000,000) * 1.10 = 13,200,000
+      expect(evalFallbackMulti.result.grandTotal).toBe('13200000');
+    }
+
+    const fallbackAllOpt = buildDefaultSignPricingTableSelection(allOptionalConfig, { fallbackToFirstPackage: true });
+    expect(fallbackAllOpt).toEqual({ packageId: 'opt_a', packageIds: ['opt_a'], addons: {} });
+    expect(evaluateSignPricingTable(allOptionalConfig, fallbackAllOpt, Decimal).ok).toBe(true);
   });
 });
