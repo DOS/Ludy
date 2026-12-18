@@ -2,7 +2,6 @@
 
 import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
-import { ingestFileRow } from '@ludy/kernel';
 import {
   vietnamToday,
   zDocumentRequestCreateInput,
@@ -459,20 +458,16 @@ export const documentRequestRecordPublicUpload = defineCommand({
       }
     }
 
-    const filed = await ingestFileRow(
-      ctx,
-      {
-        filename: payload.filename,
-        contentType: payload.contentType,
-        sizeBytes: payload.sizeBytes,
-        sha256: payload.sha256,
-        storageKey: payload.storageKey,
-        generation: payload.generation,
-        source: 'upload',
-        legalEntityId: req.legal_entity_id,
-      },
-      null,
-    );
+    const filed = await ctx.run<{ fileId: string; duplicate: boolean }>('kernel.file.ingest', {
+      filename: payload.filename,
+      contentType: payload.contentType,
+      sizeBytes: payload.sizeBytes,
+      sha256: payload.sha256,
+      storageKey: payload.storageKey,
+      generation: payload.generation,
+      source: 'upload',
+      legalEntityId: req.legal_entity_id,
+    });
 
     if (lockedItem) {
       await ctx.trx

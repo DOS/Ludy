@@ -284,6 +284,19 @@ suite('finance document request public upload link (#9725)', () => {
     const { orgId, ownerId, legalEntityId } = await setupOrg('lifecycle');
     const bankLineIds = await seedBankLines(orgId, legalEntityId, 1);
 
+    const memberId = await upsertIdentity(db, {
+      issuer: ISSUER,
+      subject: randomUUID(),
+      email: `member-${randomUUID().slice(0, 8)}@test.local`,
+      name: 'Lifecycle Member',
+    });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+        [orgId, memberId],
+      );
+    });
+
     const created = await rt.execute<{ id: string; uploadToken?: string }>(
       'finance.document_request.create',
       {
@@ -292,7 +305,7 @@ suite('finance document request public upload link (#9725)', () => {
         recipientName: 'Vendor B',
         channel: 'link',
       },
-      { actor: asUser(ownerId), orgId },
+      { actor: asUser(memberId), orgId },
     );
     const token1 = created.uploadToken!;
 
@@ -326,11 +339,11 @@ suite('finance document request public upload link (#9725)', () => {
     expect(afterRevoke.status).toBe(404);
     expect((await afterRevoke.json()).code).toBe('DOCUMENT_REQUEST_LINK_INVALID');
 
-    // Rotate after revoke re-enables with token3
+    // Rotate after revoke re-enables with token3 (issued by memberId)
     const rotated2 = await rt.execute<{ uploadToken: string }>(
       'finance.document_request.link_rotate',
       { requestId: created.id },
-      { actor: asUser(ownerId), orgId },
+      { actor: asUser(memberId), orgId },
     );
     expect((await postView({ token: rotated2.uploadToken })).status).toBe(200);
 
@@ -343,26 +356,26 @@ suite('finance document request public upload link (#9725)', () => {
     });
     expect((await postView({ token: rotated2.uploadToken })).status).toBe(404);
 
-    // Restore expiry, then disable creator -> opaque 404
+    // Restore expiry, then disable issuer -> opaque 404
     await admin(async (c) => {
       await c.query(
         `UPDATE ludy_finance.document_request SET link_expires_at = pg_catalog.now() + interval '7 days' WHERE org_id = $1 AND id = $2`,
         [orgId, created.id],
       );
-      await c.query(`UPDATE ludy_kernel.user_account SET disabled_at = pg_catalog.now() WHERE id = $1`, [ownerId]);
+      await c.query(`UPDATE ludy_kernel.user_account SET disabled_at = pg_catalog.now() WHERE id = $1`, [memberId]);
     });
     expect((await postView({ token: rotated2.uploadToken })).status).toBe(404);
 
-    // Re-enable creator, then demote creator to viewer -> opaque 404
+    // Re-enable issuer, then demote issuer to viewer -> opaque 404
     await admin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [ownerId]);
-      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [orgId, ownerId]);
+      await c.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [memberId]);
+      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [orgId, memberId]);
     });
     expect((await postView({ token: rotated2.uploadToken })).status).toBe(404);
 
-    // Restore owner role, then cancel -> opaque 404
+    // Restore member role, then cancel -> opaque 404
     await admin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'owner' WHERE org_id = $1 AND user_id = $2`, [orgId, ownerId]);
+      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgId, memberId]);
     });
     expect((await postView({ token: rotated2.uploadToken })).status).toBe(200);
 
