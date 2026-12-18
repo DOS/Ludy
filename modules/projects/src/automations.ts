@@ -2840,6 +2840,9 @@ export const projectAutomationProposalApprove = defineCommand({
               .toFixed(2)
               .replace(/\.00$/, '');
             const intentDesc = `Thu tiền cột mốc ${milestone.name} - ${project.name}`.slice(0, 500);
+            // Issue #9733 explicitly scopes synchronous human-approved intent creation to 'sandbox',
+            // strictly honoring finance's assertCollectionProviderAllowed trust boundary (live Tingee
+            // intents require async server-side Tingee API provisioning in a separate follow-up slice).
             const createdIntent = await ctx.run<{ id: string }>(
               'finance.payment_collection.create_intent',
               {

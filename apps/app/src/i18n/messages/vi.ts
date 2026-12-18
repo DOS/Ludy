@@ -29646,11 +29646,11 @@ export const vi = {
       milestoneBillingProposalPendingHint: 'Duyệt chỉ tạo hóa đơn nháp ở trạng thái Nháp trong Ludy Kế toán, không tự động ghi sổ hay phát hành thuế.',
       milestoneBillingProposalVatLabel: 'Thuế suất GTGT (VAT)',
       milestoneBillingProposalInvoiceRefLabel: 'Mã tham chiếu hóa đơn (tùy chọn)',
-      milestoneBillingProposalCreateIntentLabel: 'Tạo kèm yêu cầu thu tiền (Payment Collection)',
+      milestoneBillingProposalCreateIntentLabel: 'Tạo kèm yêu cầu thu tiền sandbox (chế độ thử nghiệm)',
       milestoneBillingProposalRequestBtn: 'Tạo đề xuất hóa đơn nháp',
       milestoneBillingProposalApproveBtn: 'Duyệt & tạo hóa đơn nháp',
       milestoneBillingProposalRejectBtn: 'Từ chối đề xuất',
-      milestoneBillingProposalPaymentIntentYes: 'Có tạo yêu cầu thu tiền',
+      milestoneBillingProposalPaymentIntentYes: 'Có tạo yêu cầu thu tiền sandbox',
       milestoneBillingProposalPaymentIntentNo: 'Không tạo yêu cầu thu tiền',
       milestoneBillingManualUpdateBtn: 'Cập nhật thu tiền thủ công',
       milestoneBillingDraftStates: {

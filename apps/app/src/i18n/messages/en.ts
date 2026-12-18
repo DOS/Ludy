@@ -29623,11 +29623,11 @@ export const en = {
       milestoneBillingProposalPendingHint: 'Approval creates a Draft invoice in Ludy Finance only, with zero automatic ledger posting or tax issuance.',
       milestoneBillingProposalVatLabel: 'VAT rate',
       milestoneBillingProposalInvoiceRefLabel: 'Invoice reference (optional)',
-      milestoneBillingProposalCreateIntentLabel: 'Also create a payment collection intent',
+      milestoneBillingProposalCreateIntentLabel: 'Also create a sandbox payment collection intent',
       milestoneBillingProposalRequestBtn: 'Create invoice draft proposal',
       milestoneBillingProposalApproveBtn: 'Approve & create invoice draft',
       milestoneBillingProposalRejectBtn: 'Reject proposal',
-      milestoneBillingProposalPaymentIntentYes: 'Creates payment collection intent',
+      milestoneBillingProposalPaymentIntentYes: 'Creates sandbox payment collection intent',
       milestoneBillingProposalPaymentIntentNo: 'No payment collection intent',
       milestoneBillingManualUpdateBtn: 'Manual billing update',
       milestoneBillingDraftStates: {
