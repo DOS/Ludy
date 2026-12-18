@@ -92,8 +92,9 @@ import {
   type StopReply,
 } from './messages.ts';
 import { captureActiveTab, CLIP_BODY_MAX, CLIP_TITLE_MAX, NOTES_SCOPE, parseTagsInput, WEB_CLIPPER_PERMISSIONS } from './page-capture.ts';
-import { formatClock, createIndexedDbChunkStore, noticeToCopy, otherNoticeLanguage, RECORDING_NOTICE, type RecordingMeta, type RecordingNoticeLanguage } from '@ludy/meeting-recorder';
+import { assembleRecording, formatClock, createIndexedDbChunkStore, noticeToCopy, otherNoticeLanguage, RECORDING_NOTICE, type RecordingMeta, type RecordingNoticeLanguage } from '@ludy/meeting-recorder';
 import { reportEnded, uploadSaved } from './capture-run.ts';
+import { backupFileName, pendingMetaParts, retryAllSequentially } from './pending-recovery.ts';
 import { createActiveTabTracker, createPopupConcurrency } from './popup-guards.ts';
 import { createPopupDisclosureController } from './popup-disclosure.ts';
 import { CONNECTED_PAGE, isExtensionPageAddress, loadNotesExcluded, PENDING_KEY, rememberNotesExcluded, tabSignInCovers, type PendingSignIn } from './signin.ts';
@@ -167,6 +168,11 @@ function resetStartInFlight(): void {
 let activePanelTab: 'meetings' | 'notes' = 'meetings';
 let confirmDiscardId: string | null = null;
 let discardBusyId: string | null = null;
+// Per-row retry lock, the retry-all run and a monotonic sequence that an org switch or sign-out bumps, so a stale upload never writes back (#9856).
+let retryBusyId: string | null = null;
+let retryAllBusy = false;
+let retryAllStatus = '';
+let retryOpSeq = 0;
 let noticeExpanded = false;
 let optionsExpanded = false;
 let agendaExpanded = true;
@@ -299,6 +305,10 @@ const concurrency = createPopupConcurrency();
 function resetDiscardState(): void {
   confirmDiscardId = null;
   discardBusyId = null;
+  retryBusyId = null;
+  retryAllBusy = false;
+  retryAllStatus = '';
+  retryOpSeq += 1;
 }
 
 function clearTicker(): void {
@@ -395,6 +405,7 @@ function recordingBanner(
   scopeMatch: ScopeMatch,
   onMount: Array<() => void>,
   liveContext: LiveNoteContext | null = null,
+  openUrl: string | null = null,
 ): Node[] {
   const isPaused = recording.paused === true;
   const elapsedMsNow = (): number => recordingElapsedMs(recording, Date.now());
@@ -743,6 +754,20 @@ function recordingBanner(
       ...(scopeMatch === 'same' && recording.micMissing ? [h('p', { class: 'error' }, T.micMissing)] : []),
       ...(scopeMatch === 'same' && recording.videoMissing ? [h('p', { class: 'error', id: 'rec-video-missing' }, T.videoMissing)] : []),
       ...liveNotesNodes,
+      ...(scopeMatch === 'same' && openUrl !== null
+        ? [
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn-outline btn-sm',
+                id: 'rec-open-on-ludy',
+                onclick: () => void chrome.tabs.create({ url: openUrl }).catch(() => undefined),
+              },
+              T.openOnLudy,
+            ),
+          ]
+        : []),
       h(
         'div',
         { class: 'rec-controls' },
@@ -830,6 +855,7 @@ function buildRecoveryBanners(
         scopeMatch,
         onMount,
         canAppend ? { apiAddress: state.apiAddress, token: account.token } : null,
+        scopeMatch === 'same' && account !== null ? meetingWebUrl(state.appAddress, account.orgSlug, recording.meetingId) : null,
       ),
       hasRecording: true,
     };
@@ -3316,6 +3342,93 @@ async function confirmDiscardRecording(client: ReturnType<typeof createClient>, 
   }
 }
 
+function pendingMetaLine(meta: RecordingMeta): Child[] {
+  const parts = pendingMetaParts(meta);
+  return [
+    h('span', { class: 'badge' }, parts.kind === 'video' ? T.pendingVideo : T.pendingAudio),
+    ` ${[parts.duration, parts.recordedAt].filter(Boolean).join(' · ')}`,
+  ];
+}
+
+async function uploadOnePending(client: ReturnType<typeof createClient>, meta: RecordingMeta, state: State, me: Me): Promise<{ ok: true } | { ok: false; message: string }> {
+  const { uploads } = await client.config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) }).catch(() => ({ uploads: 'direct' as const }));
+  const done = await uploadSaved({ store }, client, uploads, meta);
+  if (!done.ok) return done;
+  await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
+  const latestState = await loadState(area).catch(() => null);
+  const currentAcc = latestState ? latestState.accounts[me.orgId] : undefined;
+  const stillSignedIn = currentAcc !== undefined && (currentAcc.tokenId === undefined || currentAcc.tokenId === me.tokenId);
+  const recentKey = stillSignedIn
+    ? recentMeetingsAccountKey({ appAddress: state.appAddress, apiAddress: state.apiAddress, orgId: me.orgId, tokenId: me.tokenId })
+    : null;
+  if (recentKey) {
+    await recordRecentMeeting(area, recentKey, {
+      meetingId: meta.meetingId,
+      title: meta.title,
+      recordedAtMs: Date.now(),
+      lengthSeconds: Math.max(0, Math.round(meta.elapsedMs / 1000)),
+      status: 'uploaded',
+    }).catch(() => undefined);
+  }
+  return done;
+}
+
+// One retry at a time per row, and none while a retry-all runs: a double click cannot start two uploads of the same recording (#9856).
+async function retryOne(client: ReturnType<typeof createClient>, meta: RecordingMeta, state: State, me: Me): Promise<void> {
+  if (retryBusyId !== null || retryAllBusy || discardBusyId === meta.id) return;
+  retryBusyId = meta.id;
+  const seq = retryOpSeq;
+  await render();
+  const done = await uploadOnePending(client, meta, state, me).catch((): { ok: false; message: string } => ({ ok: false, message: T.uploadFailed }));
+  if (seq !== retryOpSeq) return;
+  retryBusyId = null;
+  notice = done.ok ? T.uploaded : T.retryFailedReason.replace('{reason}', done.message);
+  await render();
+}
+
+async function retryAllPending(client: ReturnType<typeof createClient>, items: RecordingMeta[], state: State, me: Me): Promise<void> {
+  if (retryBusyId !== null || retryAllBusy || items.length < 2) return;
+  retryAllBusy = true;
+  const seq = retryOpSeq;
+  const result = await retryAllSequentially(
+    items,
+    (meta) => uploadOnePending(client, meta, state, me).catch((): { ok: false; message: string } => ({ ok: false, message: T.uploadFailed })),
+    () => seq !== retryOpSeq,
+    (n, total) => {
+      retryAllStatus = T.retryAllProgress.replace('{n}', String(n)).replace('{total}', String(total));
+      void render();
+    },
+  );
+  if (result.cancelled) return;
+  retryAllBusy = false;
+  retryAllStatus = T.retryAllSummary.replace('{n}', String(result.uploaded)).replace('{total}', String(result.total));
+  notice = result.failureMessage !== null ? T.retryFailedReason.replace('{reason}', result.failureMessage) : '';
+  await render();
+}
+
+// Hands the device copy to the browser as a .webm. No network, and the IndexedDB copy stays until an upload or an explicit discard.
+async function backupRecording(meta: RecordingMeta): Promise<void> {
+  try {
+    const recording = await assembleRecording(store, meta);
+    if (!recording) throw new Error('empty');
+    const url = URL.createObjectURL(recording.file);
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = backupFileName(meta.title, meta.startedAt);
+      link.rel = 'noopener';
+      document.body.append(link);
+      link.click();
+      link.remove();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+  } catch {
+    notice = T.backupFailed;
+    await render();
+  }
+}
+
 async function pendingView(state: State, me: Me, token: string): Promise<Node[]> {
   const left = await store.list(me.orgId).catch(() => [] as RecordingMeta[]);
   if (left.length === 0) return [];
@@ -3357,9 +3470,27 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
       'div',
       { class: 'card' },
       h('h2', {}, T.pending),
+      ...(idle.length >= 2
+        ? [
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn-secondary btn-sm',
+                id: 'pending-retry-all',
+                disabled: retryAllBusy || retryBusyId !== null,
+                'aria-busy': retryAllBusy ? 'true' : 'false',
+                onclick: () => void retryAllPending(client, idle, state, me),
+              },
+              T.retryAll,
+            ),
+          ]
+        : []),
+      ...(retryAllStatus ? [h('p', { class: 'note', id: 'pending-retry-all-status', role: 'status' }, retryAllStatus)] : []),
       ...idle.map((meta) => {
         const isConfirming = confirmDiscardId === meta.id;
         const isBusy = discardBusyId === meta.id;
+        const isRetrying = retryBusyId === meta.id;
         const actions = isConfirming
           ? h(
               'div',
@@ -3400,48 +3531,29 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                 'button',
                 {
                   class: 'btn-secondary btn-sm',
-                  disabled: isBusy,
-                  onclick: () =>
-                    void (async () => {
-                      const { uploads } = await client.config({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) }).catch(() => ({ uploads: 'direct' as const }));
-                      const done = await uploadSaved({ store }, client, uploads, meta);
-                      if (done.ok) {
-                        await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
-                        const latestState = await loadState(area).catch(() => null);
-                        const currentAcc = latestState ? latestState.accounts[me.orgId] : undefined;
-                        const stillSignedIn =
-                          currentAcc !== undefined &&
-                          (currentAcc.tokenId === undefined || currentAcc.tokenId === me.tokenId);
-                        const recentKey = stillSignedIn
-                          ? recentMeetingsAccountKey({
-                              appAddress: state.appAddress,
-                              apiAddress: state.apiAddress,
-                              orgId: me.orgId,
-                              tokenId: me.tokenId,
-                            })
-                          : null;
-                        if (recentKey) {
-                          await recordRecentMeeting(area, recentKey, {
-                            meetingId: meta.meetingId,
-                            title: meta.title,
-                            recordedAtMs: Date.now(),
-                            lengthSeconds: Math.max(0, Math.round(meta.elapsedMs / 1000)),
-                            status: 'uploaded',
-                          }).catch(() => undefined);
-                        }
-                      }
-                      notice = done.ok ? T.uploaded : T.uploadFailed;
-                      await render();
-                    })(),
+                  disabled: isBusy || isRetrying || retryAllBusy,
+                  'aria-busy': isRetrying ? 'true' : 'false',
+                  onclick: () => void retryOne(client, meta, state, me),
                 },
-                T.retry,
+                isRetrying ? T.retrying : T.retry,
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn-outline btn-sm',
+                  id: `pending-backup-${meta.id}`,
+                  disabled: isBusy || isRetrying,
+                  onclick: () => void backupRecording(meta),
+                },
+                T.backup,
               ),
               h(
                 'button',
                 {
                   class: 'btn-outline btn-sm',
                   id: `pending-discard-${meta.id}`,
-                  disabled: isBusy,
+                  disabled: isBusy || isRetrying || retryAllBusy,
                   onclick: () => {
                     confirmDiscardId = meta.id;
                     void render().then(() => document.getElementById(`pending-confirm-cancel-${meta.id}`)?.focus());
@@ -3452,8 +3564,9 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
             );
         return h(
           'div',
-          { class: 'pending-row' },
-          h('span', {}, `${meta.title} (${formatClock(meta.elapsedMs)})`),
+          { class: 'pending-row', 'data-recording-id': meta.id },
+          h('span', {}, meta.title),
+          h('span', { class: 'pending-meta' }, ...pendingMetaLine(meta)),
           actions,
         );
       }),

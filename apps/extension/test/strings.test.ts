@@ -160,3 +160,21 @@ describe('popup strings', () => {
     expect(chooseStrings(language)).toBe(expected);
   });
 });
+
+describe('pending recovery words (#9856)', () => {
+  it.each([
+    ['vi', VIETNAMESE],
+    ['en', ENGLISH],
+  ])('%s keeps the progress placeholders and a label for every new action', (_name, words) => {
+    expect(words.retryAllProgress).toContain('{n}');
+    expect(words.retryAllProgress).toContain('{total}');
+    expect(words.retryAllSummary).toContain('{n}');
+    expect(words.retryAllSummary).toContain('{total}');
+    expect(words.retryFailedReason).toContain('{reason}');
+    for (const label of [words.retrying, words.retryAll, words.backup, words.openOnLudy, words.pendingAudio, words.pendingVideo]) {
+      expect(label.length).toBeGreaterThan(0);
+      expect(label).not.toContain('\u2014');
+    }
+  });
+});
+
