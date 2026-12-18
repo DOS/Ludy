@@ -98,7 +98,7 @@ export function changedPaths() {
 
 // `reads` is a function giving the path prefixes the checkout's code reads (markdownReadsByCode): a file under one is not docs,
 // whether or not READ_BY_CODE lists it yet.
-export function decide(eventName, headRef, list = changedPaths, reads = () => markdownReadsByCode(process.cwd()).keys()) {
+export function decide(eventName, headRef, list = changedPaths, reads = () => [...markdownReadsByCode(process.cwd()).keys()]) {
   if (eventName !== 'pull_request') return { docsOnly: false, reason: `event ${eventName || '<none>'} always runs the full matrix` };
   if (typeof headRef !== 'string' || headRef === '' || PROTECTED_HEADS.has(headRef)) {
     return { docsOnly: false, reason: 'a pull request from a protected branch (or with no head branch) always runs the full matrix' };
