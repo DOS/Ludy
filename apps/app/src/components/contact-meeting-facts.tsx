@@ -5,7 +5,7 @@
 // Supports private per-member draft saving ("Keep as draft") and explicit second-click handoff to meeting notes.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MeetingBriefDraft, MeetingBriefTargetKind, MeetingFactsContact, MeetingResearchOutput, MeetingResearchWebsiteOutcome } from '@ludy/kernel-contract';
 import { Alert } from '@ludy/ui/components/alert';
@@ -19,10 +19,18 @@ import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { installedModules } from '../lib/org-modules.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import {
+  CONTACT_BRIEF_DRAFT_MAX_CHARS,
+  buildContactBriefCopyText,
+  copyPlainText,
+  getContactBriefCharBudget,
+  isSaveShortcutKey,
+  readInstalledModulesSafe,
+} from '../lib/meeting-governance-handoffs-workbench.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
-const DRAFT_MAX_CHARS = 8000;
+const DRAFT_MAX_CHARS = CONTACT_BRIEF_DRAFT_MAX_CHARS;
 
 export interface DraftFormatLabels {
   heading: string;
@@ -167,6 +175,25 @@ function ContactFactItem({
   const [research, setResearch] = useState<MeetingResearchOutput | null>(null);
   const [researchError, setResearchError] = useState<string | null>(null);
   const [localAiOff, setLocalAiOff] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const mountedRef = useRef(true);
+  const targetIdentity = `${targetKind}:${targetId}:${contact.partyId}`;
+  const activeTargetKeyRef = useRef(targetIdentity);
+  activeTargetKeyRef.current = targetIdentity;
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyEpochRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copyEpochRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const runResearch = useMutation({
     mutationFn: async (confirmWebsite: boolean): Promise<MeetingResearchOutput> =>
@@ -177,12 +204,15 @@ function ContactFactItem({
         readWebsite: confirmWebsite,
         ...(confirmWebsite && contact.websiteUrl ? { expectedWebsiteUrl: contact.websiteUrl } : {}),
       }),
-    onSuccess: (data) => {
+    onMutate: () => ({ reqTargetKey: activeTargetKeyRef.current }),
+    onSuccess: (data, _vars, context) => {
+      if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       setResearch(data);
       setResearchError(null);
       setLocalAiOff(data.ai === 'off');
     },
-    onError: () => {
+    onError: (_err, _vars, context) => {
+      if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       setResearchError(t('researchAiFailed'));
     },
   });
@@ -212,13 +242,17 @@ function ContactFactItem({
         // The draft this text was written over (null when there was none): a draft changed or removed since is refused, DRAFT_STALE (#5926).
         basedOn: editBaseRef.current === undefined ? (draft?.updatedAt ?? null) : editBaseRef.current,
       }),
-    onMutate: () => clearFeedback('save'),
-    onSuccess: (res) => {
+    onMutate: () => {
+      clearFeedback('save');
+      return { reqTargetKey: activeTargetKeyRef.current };
+    },
+    onSuccess: (res, _vars, context) => {
+      void invalidateDrafts();
+      if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       editBaseRef.current = res.draft.updatedAt;
       setEditedText(res.draft.body);
       setTruncatedNotice(false);
       setStatusMessage(t('draftSaved'));
-      void invalidateDrafts();
     },
   });
 
@@ -229,19 +263,24 @@ function ContactFactItem({
         targetId: d.targetId,
         partyId: contact.partyId,
       }),
-    onMutate: () => clearFeedback('remove'),
-    onSuccess: () => {
+    onMutate: () => {
+      clearFeedback('remove');
+      return { reqTargetKey: activeTargetKeyRef.current };
+    },
+    onSuccess: (_res, _vars, context) => {
+      void invalidateDrafts();
+      if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       editBaseRef.current = undefined;
       setEditedText(null);
       setTruncatedNotice(false);
       setStatusMessage(t('draftRemoved'));
-      void invalidateDrafts();
     },
   });
 
   const putToNotes = useMutation({
     mutationFn: async () => {
       if (!linkedMeetingId) return null;
+      const reqTargetKey = activeTargetKeyRef.current;
       const sourceKind = draft?.targetKind ?? targetKind;
       const sourceId = draft?.targetId ?? targetId;
       const trimmedEdit = editedText?.trim() ?? '';
@@ -253,6 +292,10 @@ function ContactFactItem({
           body: trimmedEdit,
           basedOn: editBaseRef.current === undefined ? draft.updatedAt : editBaseRef.current,
         });
+        if (!mountedRef.current || activeTargetKeyRef.current !== reqTargetKey) {
+          void invalidateDrafts();
+          return null;
+        }
       }
       return orpc.meetings.briefDraft.putToNotes.call({
         targetKind: sourceKind,
@@ -261,19 +304,21 @@ function ContactFactItem({
         meetingId: linkedMeetingId,
       });
     },
-    onMutate: () => clearFeedback('put'),
-    onSuccess: (res) => {
+    onMutate: () => {
+      clearFeedback('put');
+      return { reqTargetKey: activeTargetKeyRef.current };
+    },
+    onSuccess: (res, _vars, context) => {
       if (!res) return;
+      void invalidateDrafts();
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key({ input: { meetingId: res.meetingId } }) });
+      if (!mountedRef.current || context?.reqTargetKey !== activeTargetKeyRef.current) return;
       if (res.truncated) {
         setStatusMessage(null);
         setTruncatedNotice(true);
       } else {
         setTruncatedNotice(false);
         setStatusMessage(t('addedToNotes'));
-      }
-      void invalidateDrafts();
-      if (linkedMeetingId) {
-        void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key({ input: { meetingId: linkedMeetingId } }) });
       }
     },
   });
@@ -375,6 +420,28 @@ function ContactFactItem({
   const busy = saveDraft.isPending || removeDraft.isPending || putToNotes.isPending;
   const activeError = saveDraft.error ?? removeDraft.error ?? putToNotes.error;
   const overdueNonZero = contact.invoices !== null && isNonZeroDecimal(contact.invoices.overdueAmount);
+  const charBudget = getContactBriefCharBudget(currentBody, DRAFT_MAX_CHARS);
+
+  const handleCopyBrief = async () => {
+    const epoch = copyEpochRef.current + 1;
+    copyEpochRef.current = epoch;
+    const reqTargetKey = activeTargetKeyRef.current;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    const text = buildContactBriefCopyText(currentBody, builtDraft);
+    const copied = await copyPlainText(text);
+    if (!mountedRef.current || copyEpochRef.current !== epoch || activeTargetKeyRef.current !== reqTargetKey) {
+      return;
+    }
+    setCopyState(copied ? 'copied' : 'failed');
+    copyTimerRef.current = setTimeout(() => {
+      if (!mountedRef.current || copyEpochRef.current !== epoch) return;
+      setCopyState('idle');
+      copyTimerRef.current = null;
+    }, copied ? 2500 : 4000);
+  };
 
   return (
     <article className="space-y-3 rounded-lg border border-border bg-background/60 p-3" data-testid="contact-facts-item">
@@ -382,10 +449,27 @@ function ContactFactItem({
         <h3 className="min-w-0 break-words text-sm font-semibold text-foreground" data-testid="contact-facts-name">
           {contact.contactName}
         </h3>
-        <Link to="/$slug/contacts" params={{ slug }} className="inline-flex min-h-7 max-md:min-h-11 items-center text-xs font-medium text-link underline underline-offset-4">
-          {t('openContacts')}
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 md:min-h-9"
+            onClick={() => void handleCopyBrief()}
+            data-testid="contact-facts-copy-brief"
+          >
+            {t('workbench.copyBrief')}
+          </Button>
+          <Link to="/$slug/contacts" params={{ slug }} className="inline-flex min-h-7 max-md:min-h-11 items-center text-xs font-medium text-link underline underline-offset-4">
+            {t('openContacts')}
+          </Link>
+        </div>
       </div>
+      {copyState !== 'idle' && (
+        <p role="status" aria-live="polite" className="text-xs text-foreground" data-testid="contact-facts-copy-status">
+          {copyState === 'copied' ? t('workbench.copiedBrief') : t('workbench.copyFailed')}
+        </p>
+      )}
 
       <section className="space-y-1 text-sm" data-testid="contact-facts-deals">
         <h4 className="text-xs font-medium text-muted-foreground">{t('dealsTitle')}</h4>
@@ -556,9 +640,23 @@ function ContactFactItem({
             </div>
           ) : (
             <div className="space-y-2">
-              <Label htmlFor={inputId} className="text-xs font-medium text-foreground">
-                {t('draftLabel')}
-              </Label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor={inputId} className="text-xs font-medium text-foreground">
+                  {t('draftLabel')}
+                </Label>
+                <span
+                  className={
+                    charBudget.atLimit
+                      ? 'text-xs font-medium tabular-nums text-destructive'
+                      : charBudget.nearLimit
+                        ? 'text-xs font-medium tabular-nums text-warning'
+                        : 'text-xs tabular-nums text-muted-foreground'
+                  }
+                  data-testid="contact-facts-char-count"
+                >
+                  {t('workbench.charCount', { count: String(charBudget.used), max: String(charBudget.max) })}
+                </span>
+              </div>
               <Textarea
                 id={inputId}
                 rows={5}
@@ -569,12 +667,18 @@ function ContactFactItem({
                   if (editedText === null) editBaseRef.current = draft?.updatedAt ?? null;
                   setEditedText(e.target.value);
                 }}
+                onKeyDown={(e) => {
+                  if (isSaveShortcutKey(e) && dirty && currentBody.trim() !== '' && !busy) {
+                    e.preventDefault();
+                    saveDraft.mutate(currentBody.trim());
+                  }
+                }}
                 aria-describedby={hintId}
                 className="text-sm"
                 data-testid="contact-facts-draft-input"
               />
               <p id={hintId} className="text-xs text-muted-foreground">
-                {t('draftPrivateHint')}
+                {t('draftPrivateHint')} {t('workbench.saveShortcutHint')}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 {dirty && currentBody.trim() !== '' && (
@@ -667,8 +771,17 @@ export function ContactMeetingFacts({
   const t = useTranslations('meetings.briefFacts');
   const panelId = useId();
   const [open, setOpen] = useState(false);
+  const targetKey = `${targetKind}:${targetId}`;
+  const lastTargetKeyRef = useRef(targetKey);
 
-  const modules = installedModules();
+  useEffect(() => {
+    if (lastTargetKeyRef.current === targetKey) return;
+    lastTargetKeyRef.current = targetKey;
+    setOpen(false);
+  }, [targetKey]);
+
+  useModulesVersion();
+  const modules = readInstalledModulesSafe(installedModules);
   const crmOn = modules.includes('crm');
   const meetingsOn = modules.includes('meetings');
   const org = useQuery({
@@ -732,7 +845,7 @@ export function ContactMeetingFacts({
         <CardContent className="space-y-3">
           {facts.data.contacts.map((contact) => (
             <ContactFactItem
-              key={contact.partyId}
+              key={`${targetKind}:${targetId}:${contact.partyId}`}
               slug={slug}
               contact={contact}
               targetKind={targetKind}
@@ -785,7 +898,7 @@ export function ContactMeetingFacts({
             <div className="space-y-3">
               {facts.data.contacts.map((contact) => (
                 <ContactFactItem
-                  key={contact.partyId}
+                  key={`${targetKind}:${targetId}:${contact.partyId}`}
                   slug={slug}
                   contact={contact}
                   targetKind={targetKind}
