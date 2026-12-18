@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ENGAGE_PROPOSALS, type ConversationEvent } from '@ludy/kernel-contract';
-import { APPROVAL_POLICY_VERSION, upsertIdentity } from '@ludy/kernel';
+import { upsertIdentity } from '@ludy/kernel';
 import { ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
@@ -72,7 +72,7 @@ suite('the chain of an Engage twin (#3863)', () => {
     expect((await audit('kernel.conversation.reply', made.proposalId))[0]?.detail).toMatchObject({ under_proposal: made.proposalId });
     // And the approval itself is the person's, with the policy it ran under.
     const approval = await audit('kernel.proposal.approve');
-    expect(approval.at(-1)?.detail).toMatchObject({ policy_version: APPROVAL_POLICY_VERSION, aal: 'aal2' });
+    expect(approval.at(-1)?.detail).toMatchObject({ policy_version: 37, aal: 'aal2' });
   });
 
   // What a decision tells the connected app that proposed (#6817): one outbox event of ids and the outcome word, never the reason, raised in the deciding transaction by approve (the nested R3 path above), reject and

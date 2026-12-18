@@ -102,6 +102,10 @@ const OPT_OUT_RULES: ReadonlyArray<{ code: string; pattern: RegExp; guard?: RegE
     pattern: /\b(khong|ko|k)\s+muon\s+nhan\s+(them\s+)?(email|mail|thu|tin|quang\s+cao)\b/,
   },
   {
+    code: 'vi_no_more_emails_direct',
+    pattern: /\b(khong|ko|k)\s+nhan\s+(them\s+)?(email|mail|thu|tin|quang\s+cao)\s+(quang\s+cao\s+)?nua\b/,
+  },
+  {
     code: 'vi_remove_from_list',
     pattern: /\b(xoa|go|bo|loai)\s+(toi|minh|em|email|dia\s+chi|mail)?\s*(khoi|ra\s+khoi)\s+(danh\s+sach|list)\b/,
   },

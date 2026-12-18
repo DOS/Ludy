@@ -669,11 +669,11 @@ SUITE('campaign replies in Hộp thư and Uy opt-out suppression (#9834)', () =>
     expect(followUpRecipients).not.toContain('optout@customer.test');
     expect(followUpRecipients).toContain('question@customer.test');
 
-    // PDPL erasure of aioptout@customer.test sweeps its pending email.reply.suppress_approved proposal!
+    // PDPL erasure of aioptout@customer.test's conversation sweeps its pending email.reply.suppress_approved proposal.
     const aiProposal = proposals.find((p) => p.payload.detector === 'ai')!;
     await api.execute(
-      'kernel.personal_data.erase',
-      { value: 'aioptout@customer.test' },
+      'kernel.conversation.erase_contact',
+      { conversationId: aiThread!.id, confirm: true },
       { actor: asMfa(org.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     const aiProposalAfter = await admin<{ status: string; payload: Record<string, unknown>; decision_note: string | null }>(
@@ -682,6 +682,6 @@ SUITE('campaign replies in Hộp thư and Uy opt-out suppression (#9834)', () =>
     );
     expect(aiProposalAfter[0]?.status).toBe('rejected');
     expect(aiProposalAfter[0]?.payload).toEqual({ erased: true });
-    expect(aiProposalAfter[0]?.decision_note).toBe('party erased');
+    expect(aiProposalAfter[0]?.decision_note).toBe('conversation erased');
   });
 });

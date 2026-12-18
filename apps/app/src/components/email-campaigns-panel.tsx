@@ -2702,7 +2702,7 @@ export function EmailCampaignsPanel({
                               )}
                             </div>
                             <div className="flex shrink-0 flex-wrap items-center gap-2">
-                              {reply.suppressionProposalId && reply.suppressionStatus === 'pending' && orgSlug && (
+                              {canManage && reply.suppressionProposalId && reply.suppressionStatus === 'pending' && orgSlug && (
                                 <a
                                   href={`/${encodeURIComponent(orgSlug)}/inbox/${encodeURIComponent(reply.suppressionProposalId)}`}
                                   className="inline-flex min-h-11 items-center rounded-md border border-border px-2.5 text-xs font-medium text-link hover:bg-muted"

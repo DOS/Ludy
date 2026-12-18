@@ -155,7 +155,7 @@ export const QUEUES = {
   adsAutoboost: 'ads-autoboost',
   // Created by the email core migration (20270412070000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
   emailDomainCheck: 'email-domain-check',
-  // Created by the campaign replies migration (20270601200000): two-stage Uy opt-out classifier on campaign replies (#9834).
+  // Created by the campaign replies migration (20270601220000): two-stage Uy opt-out classifier on campaign replies (#9834).
   emailCampaignReplyEval: 'email-campaign-reply-eval',
   emailCampaignReplyAi: 'email-campaign-reply-ai',
   // Created by the conversations migration (20261118120000): a reply or a hide of the conversation core, ids only in its data (#2303).

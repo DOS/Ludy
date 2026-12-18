@@ -8,7 +8,7 @@
 --      `ludy_kernel.engage_proposal_erase_gone` whole from 20270601190000 adding `email.reply.suppress_approved`.
 --   4. Restate `ludy_kernel.conversation_draft_due` whole from 20270516080000 skipping threads
 --      with a pending, approved, or executed `email.reply.suppress_approved` proposal.
--- Concurrent indexes on `mail_message` and `proposal` live in 20270601200001_ludy_kernel_campaign_replies_idx.sql.
+-- Concurrent indexes on `mail_message` and `proposal` live in 20270601220001_ludy_kernel_campaign_replies_idx.sql.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
