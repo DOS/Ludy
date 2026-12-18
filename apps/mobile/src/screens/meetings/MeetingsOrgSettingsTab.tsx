@@ -36,27 +36,17 @@ export function MeetingsOrgSettingsTab({
   const [savingConsent, setSavingConsent] = useState(false);
   const [savingEsign, setSavingEsign] = useState(false);
 
-  const prevDataUpdatedAtRef = React.useRef(query.dataUpdatedAt);
+  const settingsDirty = !!query.data && (audio !== query.data.settings.audioRetentionDays || video !== query.data.settings.videoRetentionDays || text !== query.data.settings.textRetentionDays);
+
   useEffect(() => {
     if (query.data) {
-      // If we just loaded data for the first time, or if we saved (causing dataUpdatedAt to change)
-      // and we are NOT in a dirty state, sync the drafts.
-      // But actually the simplest is just to always sync if the user explicitly saved, 
-      // or if they switch tabs. To handle tab switching, we can just reset if it's a new fetch.
-      // To keep it simple, if prev was null, set it. 
-      // To fix the "dirty state stays when server changes", let's just do:
-      if (prevDataUpdatedAtRef.current !== query.dataUpdatedAt) {
-        prevDataUpdatedAtRef.current = query.dataUpdatedAt;
+      if (audio === null || video === null || text === null) {
         setAudio(query.data.settings.audioRetentionDays);
         setVideo(query.data.settings.videoRetentionDays);
         setText(query.data.settings.textRetentionDays);
-      } else {
-        setAudio((prev) => prev !== null ? prev : query.data.settings.audioRetentionDays);
-        setVideo((prev) => prev !== null ? prev : query.data.settings.videoRetentionDays);
-        setText((prev) => prev !== null ? prev : query.data.settings.textRetentionDays);
       }
     }
-  }, [query.data, query.dataUpdatedAt]);
+  }, [query.data, audio, video, text]);
 
   function handleAudioSelect(val: number) {
     setAudio(val);

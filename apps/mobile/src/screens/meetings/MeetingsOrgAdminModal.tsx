@@ -1394,7 +1394,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                   query={orgSettingsQuery}
                   isReadOnly={isReadOnly}
 
-                  onSaveSettings={async (input) => {
+                  onSaveSettings={async (input): Promise<boolean> => {
                     setSettingsFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
@@ -1410,7 +1410,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     }
                   }}
 
-                  onSaveConsent={async (policy) => {
+                  onSaveConsent={async (policy): Promise<boolean> => {
                     setSettingsFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
@@ -1427,7 +1427,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     }
                   }}
 
-                  onSaveEsign={async (enabled) => {
+                  onSaveEsign={async (enabled): Promise<boolean> => {
                     setSettingsFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();

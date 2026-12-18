@@ -169,7 +169,7 @@ const filtered = useMemo(() => {
         </View>
 
         {draftSections.map((section, idx) => (
-          <View key={idx} style={{ padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 8, gap: 8 }}>
+          <View key={section.key || `new-${idx}`} style={{ padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 8, gap: 8 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{t('meetings.admin.templates.section', { index: String(idx + 1) })}</Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>

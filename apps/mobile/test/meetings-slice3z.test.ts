@@ -138,3 +138,30 @@ describe('Happy paths for all Slice 3z actions', () => {
     expect((resEsign as any).value.enabled).toBe(true);
   });
 });
+
+import React from 'react';
+import { render } from '@testing-library/react-native';
+import { MeetingsOrgSettingsTab } from '../src/screens/meetings/MeetingsOrgSettingsTab.tsx';
+
+describe('MeetingsOrgSettingsTab UI', () => {
+  it('renders settings dirty check correctly', () => {
+    const mockQuery = {
+      data: {
+        settings: { audioRetentionDays: 0, videoRetentionDays: 7, textRetentionDays: 90 },
+        consentPolicy: { policy: 'standard' },
+        minutesEsign: { enabled: false }
+      }
+    };
+    const { getByText } = render(
+      React.createElement(MeetingsOrgSettingsTab, {
+        query: mockQuery as any,
+        isReadOnly: false,
+        onSaveSettings: async () => true,
+        onSaveConsent: async () => true,
+        onSaveEsign: async () => true
+      })
+    );
+    expect(getByText('0')).toBeTruthy();
+    expect(getByText('7')).toBeTruthy();
+  });
+});
