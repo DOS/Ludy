@@ -13,11 +13,50 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The docs-only fast path (#9454): a pull request that changes only Markdown no check reads (tools/ci/docs-only.mjs) skips every
+  # heavy job below, and the required gate job passes on that. A push, a PR from dev, main or release, a failed or empty diff, or one
+  # path that is not docs runs the full matrix (fail closed); a failure of this job itself fails the gate, never skips it into green.
+  changes:
+    name: Docs-only change
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its first parent (the base), as in docs-check.yml: the diff between them is what the PR changes.
+          fetch-depth: 2
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+
+      # The base branch's classifier (HEAD^1 is the base side of the merge commit), never the PR's own, as protected.yml does for
+      # its path detection: a PR cannot widen the fast path for itself. No copy on the base yet: the full matrix runs.
+      - name: Docs-only change (classifier from base)
+        id: docs
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ] && git cat-file -e 'HEAD^1:tools/ci/docs-only.mjs' 2>/dev/null; then
+            git show 'HEAD^1:tools/ci/docs-only.mjs' > "$RUNNER_TEMP/docs-only.mjs"
+            GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/docs-only.mjs"
+          else
+            echo "docs_only=false: not a pull request, or the base has no tools/ci/docs-only.mjs yet"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # The checks run in parallel jobs (#1041, #5169, #9387): lint, generated database types and web build run in `static`,
   # typecheck in `typecheck` across three parallel parts, unit tests in `unit` across three parallel shards, the database
   # tests in `db` split in eighteen balanced shards plus a heavy-files job, and `check` below, the required
   # "Lint, typecheck, test", passes only when every one of them passed.
   static:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Lint, generated types, build
     runs-on: ubuntu-latest
     # Lint, dependency rules, generated types and web build take about 2 minutes; typecheck runs in `typecheck` (#9387).
@@ -90,6 +129,8 @@ jobs:
   # tsc runs at a time on a 16 GB runner, and the kernel part still asserts peak tsc Max RSS < 5 GB via tools/ci/tsc-rss.mjs.
   # Together the three parts run exactly what the root `pnpm typecheck` script runs (tools/test/nightly-typecheck-concurrency.test.ts).
   typecheck:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Typecheck (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -133,6 +174,8 @@ jobs:
   # Unit tests split across three parallel shards (#5169, #9059) so they stay well under the 25-minute runner limit
   # without competing with the web app build or the typecheck parts. No PostgreSQL service is needed here; only S3 tests use MinIO.
   unit:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Unit tests (shard ${{ matrix.shard }} of 3)
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -188,6 +231,8 @@ jobs:
   # duration in its summary, and shard 1 warns before its tests when the times are stale or the shards are too full (#5833).
   # The shard count is DB_SHARD_COUNT in tools/ci/db-shards.mjs; a test checks the matrix below follows it.
   db:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Database tests (${{ matrix.part.name }})
     runs-on: ubuntu-latest
     # Eighteen balanced shards (#3756, #5833, #7352, #9059) keep every job well under the 30-minute limit: with fourteen,
@@ -335,6 +380,8 @@ jobs:
   # these two files) must hold there too, with temporary objects available. The one test that asserts the login roles have no
   # temporary schema is the owned database's property and is the one left out.
   shared-mode-invariants:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Core invariants in shared-database mode
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -375,6 +422,8 @@ jobs:
   # Unused files, exports and dependencies, and dependencies used but not listed (knip, G5, #1602), over every workspace
   # package, the marketing site included: its own job, with the whole workspace installed.
   knip:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Unused files, exports and dependencies (knip)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -405,6 +454,8 @@ jobs:
   # across three shards, so each part finishes in ~4 to 6 minutes instead of running 17 to 19+ minutes against the
   # 20-minute limit.
   web:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Marketing site (${{ matrix.part.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -558,6 +609,8 @@ jobs:
   # Chromium against a fake Ludy server with fake media devices. A release is the same build with `--version` from a
   # tag (`node scripts/build.mjs --version 1.2.3`); nothing is published from here.
   extension:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Browser extension (build, manifest permissions, Chromium)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -663,11 +716,13 @@ jobs:
     name: Lint, typecheck, test
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [static, typecheck, unit, knip, web, db, shared-mode-invariants, supabase-stack, kernel-image, extract-image, media-image, bot-image, split-stack, backup-drill, extension, mcp-conformance]
+    needs: [changes, static, typecheck, unit, knip, web, db, shared-mode-invariants, supabase-stack, kernel-image, extract-image, media-image, bot-image, split-stack, backup-drill, extension, mcp-conformance]
     if: always()
     steps:
       - name: Every part passed
         env:
+          CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           STATIC: ${{ needs.static.result }}
           TYPECHECK: ${{ needs.typecheck.result }}
           UNIT: ${{ needs.unit.result }}
@@ -685,6 +740,14 @@ jobs:
           BACKUP: ${{ needs.backup-drill.result }}
           MCP: ${{ needs.mcp-conformance.result }}
         run: |
+          set -euo pipefail
+          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}"
+          test "$CHANGES" = success
+          # A docs-only pull request (#9454) skipped every part below on purpose.
+          if [ "$DOCS_ONLY" = true ]; then
+            echo "Docs-only pull request: the heavy parts were skipped (tools/ci/docs-only.mjs)."
+            exit 0
+          fi
           echo "static: $STATIC, typecheck: $TYPECHECK, unit: $UNIT, knip: $KNIP, marketing site: $WEB, database tests: $DB, media: $MEDIA, extension: $EXTENSION"
           echo "shared-mode invariants: $SHARED, Supabase image: $SUPABASE, kernel image: $KERNEL, extract image: $EXTRACT, bot image: $BOT, split stack: $SPLIT, backup drill: $BACKUP, MCP conformance: $MCP"
           for result in "$STATIC" "$TYPECHECK" "$UNIT" "$KNIP" "$WEB" "$DB" "$MEDIA" "$EXTENSION" "$SHARED" "$SUPABASE" "$KERNEL" "$EXTRACT" "$BOT" "$SPLIT" "$BACKUP" "$MCP"; do
@@ -695,6 +758,8 @@ jobs:
   # hosted Supabase runs (issue #179): its extensions, its roles and the supautils hooks, with migrations run as
   # `postgres`, which is not a superuser there. Nothing here touches a hosted project.
   supabase-stack:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Migrations and hardening guard on the Supabase Postgres image
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -754,6 +819,8 @@ jobs:
   # The kernel image (External-tenant gate T12): it builds, every kernel module loads, the entry point starts, and
   # no PDF, XML or MIME parser package is anywhere in it.
   kernel-image:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Kernel image (boots, no parser packages)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -882,6 +949,8 @@ jobs:
   # container (the image's pnpm layout under the parser process's permission model), the service refuses an
   # environment outside its allowlist, and nothing inside it reaches the outside.
   extract-image:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: ludy-extract image (parse in the container, no egress)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -974,6 +1043,8 @@ jobs:
   # normalized, probed and split inside the container with ffmpeg, the service refuses an environment outside
   # its allowlist, and nothing inside it reaches the outside.
   media-image:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: ludy-media image (process in the container, no egress)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1067,6 +1138,8 @@ jobs:
   # and no credentials, and listens on no port. Each check runs the real image the way the run config does (docker run -i, read-only root, no capabilities, no network): a grant that is not valid stops it with exit 64, a valid grant
   # with no chunk endpoint wired stops it with exit 78 (SINK_NOT_WIRED) before any connection, nothing of the grant is ever printed, and the image has no database driver, no kernel code and no secret.
   bot-image:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: crove-bot image (stdin grant, read-only, no egress, no database)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1095,6 +1168,8 @@ jobs:
   # an uploaded e-invoice and an inbound email are both read by the worker into proposals, and every blob is in the
   # bucket, none on a local path.
   split-stack:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Split api and worker on S3 (end to end)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1162,6 +1237,8 @@ jobs:
   # executes, and a sample wake-up receiver. No secret and no model call: the signing key and cookie keys are made here, live for this job only and
   # are masked in the log; the account and org it signs up are in this job's throwaway database.
   mcp-conformance:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: MCP conformance against the compose stack
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -1225,6 +1302,8 @@ jobs:
   # checks the failure alerts, wipes the stack, restores the newest run onto a scratch stack with empty volumes and an
   # empty bucket, and checks the data through the API. It removes everything it made, even on failure.
   backup-drill:
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     name: Backup and restore drill
     runs-on: ubuntu-latest
     timeout-minutes: 30
