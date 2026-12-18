@@ -47,29 +47,8 @@ interface PendingEntry {
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 // #9888 (Wave 5B-1): ludy_finance.balance_confirmation_public_view and balance_confirmation_public_respond graduated to CHECKED.
+// #9930 (Wave 34B Slice 100): ludy_sign.api_key_send_envelope and public_embed_frame_ancestors graduated to CHECKED.
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_sign.api_key_send_envelope(text,uuid,text,text,text)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#9929 / #9930 (Wave 34B Step 0: opt-in sign:send REST envelope send definer)',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_sign.public_embed_frame_ancestors(text)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#9929 / #9930 (Wave 34B Step 0: embedded signing iframe CSP frame-ancestors definer)',
-    expires: '2027-01-31',
-  },
   {
     fn: 'ludy_social.listening_webhook_lookup(text)',
     app: 'social',
@@ -246,6 +225,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.api_key_envelope_file_source(text,uuid,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_templates_list(text,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_create_draft_from_template(text,uuid,text,text,text,timestamp with time zone,boolean,jsonb,jsonb,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.api_key_send_envelope(text,uuid,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_embed_frame_ancestors(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_view(text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_resolve_board(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_otp_request(text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },

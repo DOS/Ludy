@@ -361,9 +361,11 @@ import {
   SIGN_API_V1_IP_PER_MINUTE,
   SIGN_API_V1_KEY_DRAFT_PER_MINUTE,
   SIGN_API_V1_KEY_READ_PER_MINUTE,
+  SIGN_API_V1_KEY_SEND_PER_MINUTE,
   readSignApiV1ArtifactBytes,
   resolveSignApiV1FileSource,
   runSignApiV1EnvelopeGet,
+  runSignApiV1EnvelopeSend,
   runSignApiV1EnvelopesList,
   runSignApiV1FromTemplate,
   runSignApiV1TemplatesList,
@@ -461,6 +463,7 @@ import {
   runSignComment,
   runSignDecline,
   runSignDelegate,
+  resolveSignEmbedFrameAncestors,
   runSignDepositNotice,
   runSignOtpRequest,
   runSignOtpVerify,
@@ -835,6 +838,7 @@ export interface HttpDeps {
     ip: RateLimiter;
     keyRead: RateLimiter;
     keyDraft: RateLimiter;
+    keySend: RateLimiter;
     pdfReads: ConcurrencyLimiter;
   }>;
   // Per-client and per-email rate limiters for Projects Public Roadmap public routes (#4399).
@@ -1647,6 +1651,17 @@ export function createHttpApp(deps: HttpDeps) {
     if (csp.includes('frame-ancestors https://')) {
       c.res.headers.delete('x-frame-options');
       c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
+    }
+  });
+  // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930).
+  app.use('*', async (c, next) => {
+    await next();
+    if (c.req.path === SIGN_PAGE_PATH) {
+      const csp = c.res.headers.get('content-security-policy') ?? '';
+      if (csp.includes('frame-ancestors https://')) {
+        c.res.headers.delete('x-frame-options');
+        c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
+      }
     }
   });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));
@@ -4072,6 +4087,7 @@ export function createHttpApp(deps: HttpDeps) {
     const signApiV1IpLimit = deps.signApiV1Limits?.ip ?? new RateLimiter({ perMinute: SIGN_API_V1_IP_PER_MINUTE });
     const signApiV1KeyReadLimit = deps.signApiV1Limits?.keyRead ?? new RateLimiter({ perMinute: SIGN_API_V1_KEY_READ_PER_MINUTE });
     const signApiV1KeyDraftLimit = deps.signApiV1Limits?.keyDraft ?? new RateLimiter({ perMinute: SIGN_API_V1_KEY_DRAFT_PER_MINUTE });
+    const signApiV1KeySendLimit = deps.signApiV1Limits?.keySend ?? new RateLimiter({ perMinute: SIGN_API_V1_KEY_SEND_PER_MINUTE });
     const signApiV1PdfReads = deps.signApiV1Limits?.pdfReads ?? new ConcurrencyLimiter({ total: SIGN_PDF_READS_MAX });
     const tryAcquireApiV1SignPdfSlot = (orgId: string): (() => void) | null => {
       const releaseLimiter = signApiV1PdfReads.tryAcquire(orgId);
@@ -4138,7 +4154,13 @@ export function createHttpApp(deps: HttpDeps) {
       }
       if (res.status === 'not_found') return signOpaqueNotFound(c);
       if (res.status === 'forbidden') {
-        return c.json({ code: 'FORBIDDEN', message: `API key requires scope ${res.requiredScope}` }, 403);
+        return c.json(
+          {
+            code: res.code ?? 'FORBIDDEN',
+            message: res.message ?? `API key requires scope ${res.requiredScope}`,
+          },
+          403,
+        );
       }
       c.header('retry-after', String(res.retryAfterSeconds));
       return c.json(
@@ -4298,6 +4320,25 @@ export function createHttpApp(deps: HttpDeps) {
         );
         if (res.status !== 'ok') return replySignApiV1NonOk(c, res);
         return c.json(res.data, 201);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/sign/envelopes/:id/send', signApiV1Guard, signBodyLimit(8 * 1024), async (c) => {
+      try {
+        const res = await runSignApiV1EnvelopeSend(
+          runtime,
+          signBilling,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          appUrl(config),
+          signMeta(c),
+          (hash) => signApiV1KeySendLimit.take(hash),
+          (hash) => signApiV1KeySendLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySignApiV1NonOk(c, res);
+        return c.json(res.data, 200);
       } catch (error) {
         return problem(c, error);
       }
@@ -10352,7 +10393,12 @@ export function createHttpApp(deps: HttpDeps) {
         c.req.path.startsWith('/-/review/');
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
       let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage || isPublicNotePage ? signCsp : csp;
-      if (roadmapRoute) {
+      if (c.req.path === SIGN_PAGE_PATH && c.req.query('embed') === '1') {
+        const frameAncestors = await resolveSignEmbedFrameAncestors(runtime, roadmapBilling, c.req.query('org'));
+        if (frameAncestors && frameAncestors.length > 0) {
+          pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
+        }
+      } else if (roadmapRoute) {
         const frameAncestors =
           c.req.query('embed') === '1'
             ? await resolveRoadmapEmbedFrameAncestors(runtime, roadmapBilling, roadmapRoute.orgSlug, roadmapRoute.boardSlug)

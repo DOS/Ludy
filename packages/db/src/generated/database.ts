@@ -8689,6 +8689,9 @@ export interface SignBrandSettingsTable {
   updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  embed_enabled: Generated<boolean>;
+  embed_allowed_origins: Generated<string[]>;
+  api_direct_send_enabled: Generated<boolean>;
 }
 
 /** ludy_sign.bulk_send_recipient */
