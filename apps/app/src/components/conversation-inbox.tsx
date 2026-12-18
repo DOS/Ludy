@@ -2168,7 +2168,11 @@ export function ConversationThread({
   const detail = useQuery({
     ...detailOptions,
     enabled: active,
-    refetchInterval: conversationPollInterval({ active, streamLive, pageVisible, intervalMs: POLL_MS }),
+    refetchInterval: (query) => {
+      const pendingAi = Boolean(query.state.data?.messages.some((m) => m.attachments.some((a) => a.aiState === 'requested')));
+      if (pendingAi && active && pageVisible) return 2_000;
+      return conversationPollInterval({ active, streamLive, pageVisible, intervalMs: POLL_MS });
+    },
     refetchOnWindowFocus: active,
     refetchOnReconnect: active,
   });
@@ -2759,7 +2763,19 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               {showQuoted && <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-2 text-muted-foreground" data-testid="conversation-quoted">{email.quoted}</p>}
             </>
           )}
-          {!m.removed && m.attachments.map((a) => <MessageAttachment key={a.id} attachment={a} enabled={imageEnabled} />)}
+          {!m.removed &&
+            m.attachments.map((a) => (
+              <MessageAttachment
+                key={a.id}
+                attachment={a}
+                enabled={imageEnabled}
+                canWrite={canWrite}
+                onAiRequested={() => {
+                  markConversationFullRefresh(detail.conversation.id);
+                  refresh();
+                }}
+              />
+            ))}
         </div>
         <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-muted-foreground', mine && 'justify-end')}>
           <span className="tabular-nums">

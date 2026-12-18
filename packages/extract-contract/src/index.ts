@@ -13,13 +13,14 @@ import { z } from 'zod';
 // number above the lines and the lines come back read, cells as text, and the worker checks them again.
 // marketplace_orders: a Shopee, TikTok Shop or Lazada order report as .xlsx or CSV (#2515); only an allow-list of columns comes back (order, line, dates, status, SKU, product, quantity,
 // amounts): the buyer's columns are never read, so they never leave the sandbox.
-// docx_text: text from a .docx Word document attached to a note (#3561).
+// docx_text: text from a .docx Word document attached to a note (#3561) or inbox message (#9833).
+// xlsx_text: plain-text sheet summary from an .xlsx workbook attached to an inbox message (#9833).
 // pptx_pages_text: per-slide text and speaker notes of a .pptx deck, in the order the deck shows them (#9552).
 // docx_to_pdf: pure-JS conversion of a native .docx contract into a tagged A4 PDF for eSign (#4721).
 // docx_merge_to_pdf: merges validated {{var_key}} placeholders inside a .docx template and renders a tagged A4 PDF (#5436).
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'xlsx_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -130,6 +131,9 @@ export const EXTRACT_LIMITS = {
   maxDocxMergeTableRows: 100,
   maxDocxMergeTableCols: 20,
   maxDocxMergeRequestBytes: 15 * MiB,
+  // Customer .xlsx workbook text preview (#9833): matches CONVERSATION_FILE_MAX_BYTES.
+  maxXlsxTextBytes: 15 * MiB,
+  maxXlsxTextSheets: 5,
 } as const;
 
 export const DOCX_MERGE_VAR_KEY_PATTERN = /^(?:[a-z0-9_]{1,64}|[a-z0-9_]{1,32}\.[a-z0-9_]{1,32})$/;
@@ -178,6 +182,7 @@ export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'feed') return EXTRACT_LIMITS.maxFeedBytes;
   if (kind === 'hr_id_ocr') return EXTRACT_LIMITS.maxIdOcrBytes;
   if (kind === 'hr_receipt_ocr') return EXTRACT_LIMITS.maxReceiptOcrBytes;
+  if (kind === 'xlsx_text') return EXTRACT_LIMITS.maxXlsxTextBytes;
   return EXTRACT_LIMITS.maxFileBytes;
 }
 
@@ -1414,6 +1419,12 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     ok: z.literal(true),
+    kind: z.literal('xlsx_text'),
+    text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+    sheets: z.number().int().min(0).max(EXTRACT_LIMITS.maxXlsxTextSheets),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
     kind: z.literal('pptx_pages_text'),
     totalPages: z.number().int().min(0).max(EXTRACT_LIMITS.maxPages),
     pages: z
@@ -1511,6 +1522,9 @@ export const EXTRACT_TIMING = {
   bodyTimeoutMs: 3_000,
   // Sending the answer over the internal network.
   answerSlackMs: 4_000,
+  // Customer .xlsx workbook text preview (#9833): matches CONVERSATION_FILE_MAX_BYTES.
+  maxXlsxTextBytes: 15 * MiB,
+  maxXlsxTextSheets: 5,
 } as const;
 
 export interface ExtractTiming {

@@ -17178,6 +17178,21 @@ export const en = {
       refusedTooLarge: 'This attachment exceeds the allowed size limit and was not saved.',
       refusedUnsupported: 'This attachment format is not supported in the Inbox.',
       refusedGeneric: 'Could not save this attachment.',
+      transcribeAction: 'Transcribe audio',
+      summarizeAction: 'Summarize file',
+      transcriptTitle: 'Auto transcript',
+      summaryTitle: 'File summary',
+      aiTaintedBadge: 'AI generated · verify',
+      aiDisclaimer: 'AI-generated from the customer attachment. Listen or open the original file to verify key figures.',
+      transcriptPending: 'Transcribing voice note...',
+      summaryPending: 'Summarizing attachment...',
+      aiRetry: 'Retry',
+      aiErrorBudget: 'Monthly AI budget is exhausted; could not process this attachment.',
+      aiErrorOff: 'AI is turned off on this deployment.',
+      aiErrorEmptyAudio: 'No clear speech was detected in this voice note.',
+      aiErrorEmptyFile: 'This file has no readable text to summarize.',
+      aiErrorRefused: 'Could not produce a safe summary for this file. Open the original file.',
+      aiErrorGeneric: 'Could not process this attachment with AI right now.',
     },
     sendState: { queued: 'Waiting to send', sending: 'Sending', sent: 'Sent', failed: 'Could not send', unknown: 'Not clear whether it was sent' },
     sendError: {
@@ -17391,6 +17406,10 @@ export const en = {
     autoDraft: {
       label: 'Let {sales} read customers’ conversations to draft and suggest',
       hint: "The customer's messages and contact names go to the system's AI service to draft a reply when a new conversation arrives, to suggest an intent, to suggest a contact and to suggest the company a contact works at (the names of your contacts and companies are sent for that). Turn it off if you do not want that; a draft you ask for yourself still works.",
+    },
+    autoAttachmentAi: {
+      label: 'Auto-transcribe voice notes and summarize customer files',
+      hint: 'Voice notes and PDF/Office files in the Inbox are sent to AI for quick transcripts and summaries. Turn off to run only on demand.',
     },
     youtubeComments: {
       label: 'Also read and answer comments on this channel’s videos',

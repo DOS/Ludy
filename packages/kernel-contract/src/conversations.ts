@@ -499,6 +499,10 @@ export type ConversationSummary = z.infer<typeof zConversationSummary>;
 
 // A stored or permanently refused media attachment of a message (#2357, #9833): stored bytes are read through the authenticated
 // attachment route, never rendered inline as HTML.
+export const CONVERSATION_ATTACHMENT_AI_STATES = ['none', 'requested', 'ready', 'failed'] as const;
+export type ConversationAttachmentAiState = (typeof CONVERSATION_ATTACHMENT_AI_STATES)[number];
+export const CONVERSATION_ATTACHMENT_AI_NOTE_MAX = 8_000;
+
 export const zConversationAttachmentView = z.strictObject({
   id: zId,
   mediaKind: z.enum(CONVERSATION_ATTACHMENT_KINDS),
@@ -510,6 +514,10 @@ export const zConversationAttachmentView = z.strictObject({
   height: z.number().int().nullable(),
   durationSeconds: z.number().int().nullable(),
   failureCode: z.string().nullable(),
+  aiState: z.enum(CONVERSATION_ATTACHMENT_AI_STATES),
+  aiNote: z.string().nullable(),
+  aiTainted: z.boolean(),
+  aiErrorCode: z.string().nullable(),
 });
 export type ConversationAttachmentView = z.infer<typeof zConversationAttachmentView>;
 
@@ -1186,6 +1194,35 @@ export const zConversationAttachmentRecord = z
     { message: 'attachment size or kind disagrees with verified contentType' },
   );
 export const zConversationAttachmentGet = z.strictObject({ attachmentId: zId });
+// Dy voice-note transcript & PDF/Office file summary (#9833): a member asks on demand (`attachment_ai_request`), or the worker
+// enqueues automatically after storing an audio/file attachment when `auto_attachment_ai` is enabled (`attachment_ai_enqueue`).
+// The job claims the run (`attachment_ai_begin`), transcribes or extracts+summarizes outside the DB transaction, and records
+// a tainted note or short error code (`attachment_ai_record`).
+export const zConversationAttachmentAiRequest = z.strictObject({
+  attachmentId: zId,
+  retry: z.boolean().optional(),
+});
+export const zConversationAttachmentAiEnqueue = z.strictObject({ attachmentId: zId });
+export const zConversationAttachmentAiBegin = z.strictObject({
+  attachmentId: zId,
+  retry: z.boolean().optional(),
+});
+export const zConversationAttachmentAiRecord = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    outcome: z.literal('ready'),
+    attachmentId: zId,
+    note: z.string().trim().min(1).max(CONVERSATION_ATTACHMENT_AI_NOTE_MAX).refine(noNul, 'NUL character'),
+  }),
+  z.strictObject({
+    outcome: z.literal('failed'),
+    attachmentId: zId,
+    code: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),
+  }),
+  z.strictObject({
+    outcome: z.literal('reset'),
+    attachmentId: zId,
+  }),
+]);
 export const zConversationSandboxQueued = z.strictObject({ queued: z.literal(true) });
 
 // Retention (CV6, #2305): the months a thread is kept after its last message; null keeps it until a person deletes it. An org with
@@ -1509,6 +1546,10 @@ export type YoutubeCommentsStatus = z.infer<typeof zYoutubeCommentsStatus>;
 export const zConversationAutoDraft = z.strictObject({ autoDraft: z.boolean() });
 export const zConversationAutoDraftSet = z.strictObject({ autoDraft: z.boolean() });
 export type ConversationAutoDraft = z.infer<typeof zConversationAutoDraft>;
+
+export const zConversationAutoAttachmentAi = z.strictObject({ autoAttachmentAi: z.boolean() });
+export const zConversationAutoAttachmentAiSet = z.strictObject({ autoAttachmentAi: z.boolean() });
+export type ConversationAutoAttachmentAi = z.infer<typeof zConversationAutoAttachmentAi>;
 
 // One fixed away message outside working hours (#6830, owner decision 2026-12-06):
 // Messenger (facebook_page) and Zalo OA (zalo_oa) only; WhatsApp is explicitly excluded.

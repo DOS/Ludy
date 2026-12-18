@@ -261,8 +261,8 @@ export interface KernelAdapters {
   scheduler?: Pick<SchedulingReader, 'read'> | null;
   // Dy's event-driven pre-staged action bundle writer (#9313); null uses deterministic fallback bundles with zero model calls.
   dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
-  // Vy's reply drafts for the conversation core (CV8, #2310) through the same endpoint; null: no draft is made and "Vy soạn" says so.
-  conversationWriter?: Pick<ConversationWriter, 'draft'> | null;
+  // Vy's reply drafts for the conversation core (CV8, #2310) and Dy's attachment summaries (#9833) through the same endpoint; null runs without AI.
+  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment'>>) | null;
   // Vy's daily brief on Home (#2383) through the same endpoint; null: Home shows the plain template.
   today?: Pick<TodayWriter, 'brief'> | null;
   // Vy's "Tuần này" on Home (#3257) through the same endpoint; null: Home shows the template built from the figures.

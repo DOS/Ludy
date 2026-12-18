@@ -7479,6 +7479,23 @@ export function createRpcHandler(
       draftOutcomes: os.conversations.draftOutcomes.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.draft_outcomes', input, { actor, orgId }))),
       autoDraft: os.conversations.autoDraft.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.auto_draft', {}, { actor, orgId }))),
       setAutoDraft: os.conversations.setAutoDraft.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.auto_draft_set', input, { actor, orgId }))),
+      attachmentAiRequest: os.conversations.attachmentAiRequest.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const ticket = drafts.take(orgId, actor.type === 'user' ? actor.userId : 'system');
+          if (!ticket.allowed) {
+            throw new DomainError('RATE_LIMITED', 429, ticket.reason === 'busy' ? 'Đang chờ AI trả lời, hãy đợi xong rồi thử tiếp' : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút', {
+              retryAfterSeconds: ticket.retryAfterSeconds,
+            });
+          }
+          try {
+            return await runtime.execute('kernel.conversation.attachment_ai_request', input, { actor, orgId });
+          } finally {
+            ticket.release();
+          }
+        }),
+      ),
+      autoAttachmentAi: os.conversations.autoAttachmentAi.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.auto_attachment_ai', {}, { actor, orgId }))),
+      setAutoAttachmentAi: os.conversations.setAutoAttachmentAi.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.auto_attachment_ai_set', input, { actor, orgId }))),
       awayReply: os.conversations.awayReply.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.away_reply', {}, { actor, orgId }))),
       setAwayReply: os.conversations.setAwayReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.away_reply_set', input, { actor, orgId }))),
       approveAwayReply: os.conversations.approveAwayReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.away_reply_approve', input, { actor, orgId }))),

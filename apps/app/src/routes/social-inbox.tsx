@@ -8,7 +8,7 @@ import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
-import { AutoDraftControl, SavedRepliesPanel, useAutoDraftState, useSavedRepliesState } from '../components/conversation-drafts.tsx';
+import { AutoAttachmentAiControl, AutoDraftControl, SavedRepliesPanel, useAutoAttachmentAiState, useAutoDraftState, useSavedRepliesState } from '../components/conversation-drafts.tsx';
 import { EmailAddressCard } from '../components/conversation-email-address.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
 import { AvailabilityControl, InboxScreen } from '../components/conversation-inbox-screen.tsx';
@@ -100,6 +100,7 @@ function InboxSettingsDrawer({
   const t = useTranslations('conversations.inbox');
   const savedReplies = useSavedRepliesState();
   const autoDraft = useAutoDraftState();
+  const autoAttachmentAi = useAutoAttachmentAiState();
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
@@ -121,8 +122,9 @@ function InboxSettingsDrawer({
             <>
               <SavedRepliesPanel canWrite={canWrite} state={savedReplies} />
               {aiOn && (
-                <div className="border-t border-border pt-4 empty:hidden">
+                <div className="space-y-4 border-t border-border pt-4 empty:hidden">
                   <AutoDraftControl isAdmin={isAdmin} set={autoDraft} />
+                  <AutoAttachmentAiControl isAdmin={isAdmin} set={autoAttachmentAi} />
                 </div>
               )}
               <div className="border-t border-border pt-4 empty:hidden">

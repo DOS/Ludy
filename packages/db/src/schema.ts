@@ -1682,6 +1682,7 @@ export type ConversationMessageTable = Refine<
 // stored once its bytes are verified and written, or failed when permanently refused (oversize or unsupported type).
 export const ATTACHMENT_MEDIA_KINDS = ['image', 'audio', 'video', 'file'] as const;
 export const ATTACHMENT_STATES = ['pending', 'stored', 'failed'] as const;
+export const ATTACHMENT_AI_STATES = ['none', 'requested', 'ready', 'failed'] as const;
 export const ATTACHMENT_CONTENT_TYPES = [
   'image/jpeg',
   'image/png',
@@ -1743,6 +1744,7 @@ export type ConversationAttachmentTable = Refine<
     media_kind: Generated<(typeof ATTACHMENT_MEDIA_KINDS)[number]>;
     state: Generated<(typeof ATTACHMENT_STATES)[number]>;
     content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null;
+    ai_state: Generated<(typeof ATTACHMENT_AI_STATES)[number]>;
   }
 >;
 // Bookings of the public booking page (#1318, #8185): requested, then confirmed or refused by the worker; ended confirmed bookings may be marked no_show.

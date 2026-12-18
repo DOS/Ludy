@@ -33,6 +33,7 @@ const KERNEL_OWN = new Set([
   'projects.weekly_status.sent',
   'projects.comms.message.posted',
   'kernel.conversation.attachment_queued',
+  'kernel.conversation.attachment_ai_queued',
   'kernel.conversation.draft_queued',
   'kernel.conversation.hide_queued',
   'kernel.conversation.reply_queued',

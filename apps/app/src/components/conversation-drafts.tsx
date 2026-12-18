@@ -844,3 +844,48 @@ export function AutoDraftSetting({ isAdmin }: { isAdmin: boolean }) {
   const set = useAutoDraftState();
   return <AutoDraftControl isAdmin={isAdmin} set={set} />;
 }
+
+export function useAutoAttachmentAiState() {
+  return useMutation({
+    mutationFn: async (autoAttachmentAi: boolean) => {
+      const org = activeOrg();
+      await client.conversations.setAutoAttachmentAi({ autoAttachmentAi });
+      return { org, autoAttachmentAi };
+    },
+    onSuccess: async ({ org, autoAttachmentAi }) => {
+      if (activeOrg() !== org) return;
+      const key = orpc.conversations?.autoAttachmentAi?.queryOptions?.({ input: {} }).queryKey;
+      if (key) queryClient.setQueryData(key, { autoAttachmentAi });
+      void queryClient.invalidateQueries({ queryKey: orpc.conversations.autoAttachmentAi.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.conversations.get.key() });
+    },
+  });
+}
+
+// Whether voice notes and PDF/Office customer files are transcribed/summarized automatically on arrival (#9833).
+export function AutoAttachmentAiControl({ isAdmin, set }: { isAdmin: boolean; set: ReturnType<typeof useAutoAttachmentAiState> }) {
+  const t = useTranslations('conversations');
+  const aiOn = getConfig().aiEnabled === true;
+  const opts = orpc.conversations?.autoAttachmentAi?.queryOptions?.({ input: {} });
+  const current = useQuery({
+    ...(opts ?? { queryKey: ['conversations', 'autoAttachmentAi'] as const, queryFn: () => Promise.resolve(undefined as { autoAttachmentAi: boolean } | undefined) }),
+    enabled: aiOn,
+  });
+  if (!aiOn || !current.data) return null;
+  return (
+    <section className="space-y-1 text-sm" aria-label={t('autoAttachmentAi.label')} data-testid="auto-attachment-ai">
+      <label className="flex min-h-6 max-md:min-h-11 pointer-coarse:min-h-11 items-center gap-2">
+        <Checkbox
+          checked={current.data.autoAttachmentAi}
+          disabled={!isAdmin || set.isPending}
+          data-testid="auto-attachment-ai-toggle"
+          aria-label={t('autoAttachmentAi.label')}
+          onCheckedChange={(on) => set.mutate(on === true)}
+        />
+        <span className="font-medium text-foreground">{t('autoAttachmentAi.label')}</span>
+      </label>
+      <p className="text-xs text-subtle-foreground">{t('autoAttachmentAi.hint')}</p>
+      {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
+    </section>
+  );
+}

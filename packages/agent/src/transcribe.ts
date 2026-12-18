@@ -219,7 +219,18 @@ export function withoutTrailingSlashes(address: string): string {
   return address.slice(0, end);
 }
 
-const EXTENSIONS: Record<string, string> = { 'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/webm': 'webm', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/flac': 'flac' };
+const EXTENSIONS: Record<string, string> = {
+  'audio/ogg': 'ogg',
+  'audio/opus': 'opus',
+  'audio/webm': 'webm',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/aac': 'aac',
+  'audio/amr': 'amr',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/flac': 'flac',
+};
 
 // The file name the provider is sent (ADR-0047 point 5): `audio.<extension of the type>`, never a name from the meeting, the
 // recorder or the file. The provider gets the audio, the language hint and, only when there are names to send, the term list (#3499); never a file name of its own.
@@ -391,4 +402,47 @@ export async function transcribeChunks(config: TranscribeConfig, chunks: readonl
     done.push(segments);
   }
   return mergeChunkTranscripts(done);
+}
+
+// Maximum characters retained in a customer inbox voice-note transcript (#9833).
+export const CONVERSATION_VOICE_NOTE_TRANSCRIPT_MAX = 8_000;
+
+/** Formats parsed voice-note segments into one plain, stealth-stripped tainted transcript string bounded to maxChars. */
+export function formatVoiceNoteTranscript(segments: readonly TranscriptSegment[], maxChars = CONVERSATION_VOICE_NOTE_TRANSCRIPT_MAX): string {
+  const joined = segments
+    .map((segment) => tidy(segment.text))
+    .filter((line) => line !== '')
+    .join('\n')
+    .trim();
+  if (joined === '') return '';
+  return Array.from(joined).slice(0, maxChars).join('').trim();
+}
+
+/** Transcribes a single customer inbox voice note through the AI budget meter (`conversation.attachment_transcribe`, #9833). */
+export async function transcribeConversationAudio(config: TranscribeConfig, input: TranscribeInput, onUsage?: AiUsageSink): Promise<TranscriptSegment[]> {
+  const { segments } = await metered('conversation.attachment_transcribe', (sent) => transcribeAudio(config, input, sent), onUsage, {
+    inputTokens: 0,
+    outputTokens: 0,
+    audioSeconds: Math.max(0, input.lengthSeconds),
+  });
+  return segments;
+}
+
+export type ConversationAudioResult = {
+  transcript: string;
+  segments: TranscriptSegment[];
+};
+
+/** Dy's voice-note transcriber for Hộp thư (#9833). Name ends in `Reader` so job-egress classifies it as `provider:ai`. */
+export class ConversationAudioReader {
+  private readonly config: TranscribeConfig;
+
+  constructor(config: TranscribeConfig) {
+    this.config = config;
+  }
+
+  async transcribe(input: TranscribeInput, onUsage?: AiUsageSink): Promise<ConversationAudioResult> {
+    const segments = await transcribeConversationAudio(this.config, input, onUsage);
+    return { transcript: formatVoiceNoteTranscript(segments), segments };
+  }
 }

@@ -281,7 +281,7 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       // The message lists it, as the detail read shows it.
       const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, 'ok') }, { actor: asUser(o.owner), orgId: o.orgId });
       expect(detail.messages[0]?.attachments).toEqual([
-        { id: attachmentId, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: bytes.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null },
+        { id: attachmentId, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: bytes.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null, aiState: 'none', aiNote: null, aiTainted: false, aiErrorCode: null },
       ]);
       expect(detail.messages[0]?.body).toBe('[Khách gửi ảnh]');
       // A stored image never changes.
@@ -701,13 +701,13 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       const detail1 = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, '900800700600500_701') }, { actor: asUser(o.owner), orgId: o.orgId });
       expect(detail1.messages[0]?.body).toBe('[Khách gửi ảnh]');
       expect(detail1.messages[0]?.attachments).toEqual([
-        { id: first.id, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: bytes1.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null },
+        { id: first.id, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: bytes1.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null, aiState: 'none', aiNote: null, aiTainted: false, aiErrorCode: null },
       ]);
 
       const detail2 = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, '900800700600500_702') }, { actor: asUser(o.owner), orgId: o.orgId });
       expect(detail2.messages[0]?.body).toBe('Mình gửi ảnh mẫu này nhé');
       expect(detail2.messages[0]?.attachments).toEqual([
-        { id: second.id, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: bytes2.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null },
+        { id: second.id, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: bytes2.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null, aiState: 'none', aiNote: null, aiTainted: false, aiErrorCode: null },
       ]);
 
       // Zero rows in ludy_kernel.file and zero source URL leaks in audit_event / outbox_event.
@@ -760,7 +760,7 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: ig.orgId, connectionId: ig.connectionId, action: 'attachment', attachmentId: igPending!.id })).toBe('stored');
       const igDetail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(ig, '17900000000000801') }, { actor: asUser(ig.owner), orgId: ig.orgId });
       expect(igDetail.messages[0]?.attachments).toEqual([
-        { id: igPending!.id, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: igBytes.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null },
+        { id: igPending!.id, mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: igBytes.byteLength, width: 2, height: 3, durationSeconds: null, failureCode: null, aiState: 'none', aiNote: null, aiTainted: false, aiErrorCode: null },
       ]);
 
       // Disallowed hosts (including cdninstagram.com on facebook_page), redirect to disallowed host, SSRF to loopback, and SVG are all dropped.
@@ -1120,9 +1120,9 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
 
       const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: await threadOf(o, 'media-thread') }, { actor: asUser(o.owner), orgId: o.orgId });
       expect(detail.messages[0]?.attachments).toEqual([
-        { id: pending[0]!.id, mediaKind: 'audio', state: 'stored', contentType: 'audio/ogg', fileName: 'thoai-khach.ogg', sizeBytes: OGG_BYTES.byteLength, width: null, height: null, durationSeconds: 18, failureCode: null },
-        { id: pending[1]!.id, mediaKind: 'file', state: 'stored', contentType: 'application/pdf', fileName: 'bao-gia-don-hang.pdf', sizeBytes: PDF_BYTES.byteLength, width: null, height: null, durationSeconds: null, failureCode: null },
-        { id: pending[2]!.id, mediaKind: 'video', state: 'stored', contentType: 'video/mp4', fileName: 'quay-hang.mp4', sizeBytes: MP4_BYTES.byteLength, width: null, height: null, durationSeconds: 9, failureCode: null },
+        { id: pending[0]!.id, mediaKind: 'audio', state: 'stored', contentType: 'audio/ogg', fileName: 'thoai-khach.ogg', sizeBytes: OGG_BYTES.byteLength, width: null, height: null, durationSeconds: 18, failureCode: null, aiState: 'none', aiNote: null, aiTainted: false, aiErrorCode: null },
+        { id: pending[1]!.id, mediaKind: 'file', state: 'stored', contentType: 'application/pdf', fileName: 'bao-gia-don-hang.pdf', sizeBytes: PDF_BYTES.byteLength, width: null, height: null, durationSeconds: null, failureCode: null, aiState: 'none', aiNote: null, aiTainted: false, aiErrorCode: null },
+        { id: pending[2]!.id, mediaKind: 'video', state: 'stored', contentType: 'video/mp4', fileName: 'quay-hang.mp4', sizeBytes: MP4_BYTES.byteLength, width: null, height: null, durationSeconds: 9, failureCode: null, aiState: 'none', aiNote: null, aiTainted: false, aiErrorCode: null },
       ]);
 
       // PDF is always served as Content-Disposition: attachment (never inline), with nosniff + sandbox CSP and no Range bypass.

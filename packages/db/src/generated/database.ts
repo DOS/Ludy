@@ -5798,6 +5798,12 @@ export interface KernelConversationAttachmentTable {
   duration_seconds: number | null;
   failure_code: string | null;
   failed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ai_state: Generated<string>;
+  ai_note: string | null;
+  ai_tainted: Generated<boolean>;
+  ai_error_code: string | null;
+  ai_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ai_completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.conversation_composing */
@@ -5954,6 +5960,7 @@ export interface KernelConversationSettingTable {
   zalo_share_info_title: string | null;
   zalo_share_info_subtitle: string | null;
   wake_read_faults: ColumnType<unknown, string | undefined, string>;
+  auto_attachment_ai: Generated<boolean>;
 }
 
 /** ludy_kernel.conversation */

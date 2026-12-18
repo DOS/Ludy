@@ -17199,6 +17199,21 @@ export const vi = {
       refusedTooLarge: 'Tệp khách gửi vượt quá dung lượng cho phép nên không được lưu.',
       refusedUnsupported: 'Định dạng tệp khách gửi chưa được hỗ trợ trong Hộp thư.',
       refusedGeneric: 'Không thể lưu tệp đính kèm này.',
+      transcribeAction: 'Chép lời thoại',
+      summarizeAction: 'Tóm tắt tệp',
+      transcriptTitle: 'Lời thoại tự động',
+      summaryTitle: 'Tóm tắt tệp',
+      aiTaintedBadge: 'AI tạo · cần kiểm tra',
+      aiDisclaimer: 'Nội dung do AI tạo từ tệp khách gửi. Hãy nghe hoặc mở tệp gốc để kiểm tra số liệu quan trọng.',
+      transcriptPending: 'Đang chép lời thoại...',
+      summaryPending: 'Đang tóm tắt tệp...',
+      aiRetry: 'Thử lại',
+      aiErrorBudget: 'Hạn mức AI tháng này đã hết nên chưa thể xử lý tệp.',
+      aiErrorOff: 'Tính năng AI đang tắt trên hệ thống.',
+      aiErrorEmptyAudio: 'Không nghe thấy lời nói rõ ràng trong tin nhắn thoại này.',
+      aiErrorEmptyFile: 'Tệp này không có văn bản đọc được để tóm tắt.',
+      aiErrorRefused: 'Chưa tạo được bản tóm tắt an toàn cho tệp này. Hãy mở tệp gốc.',
+      aiErrorGeneric: 'Chưa thể xử lý tệp bằng AI lúc này.',
     },
     sendState: { queued: 'Đang chờ gửi', sending: 'Đang gửi', sent: 'Đã gửi', failed: 'Gửi không được', unknown: 'Chưa rõ đã gửi hay chưa' },
     sendError: {
@@ -17412,6 +17427,10 @@ export const vi = {
     autoDraft: {
       label: 'Cho {sales} đọc hội thoại của khách để soạn nháp và gợi ý',
       hint: 'Tin nhắn của khách và tên liên hệ được gửi tới dịch vụ AI của hệ thống để tự soạn nháp khi có hội thoại mới, gợi ý ý định, gợi ý liên hệ và gợi ý công ty một người liên hệ làm việc (tên các liên hệ và công ty của bạn được gửi đi để làm việc này). Tắt nếu bạn không muốn; bản nháp bạn tự nhờ thì vẫn có.',
+    },
+    autoAttachmentAi: {
+      label: 'Tự động chép lời thoại và tóm tắt tệp khách gửi',
+      hint: 'Tin nhắn thoại và tệp PDF/Office gửi về Hộp thư sẽ được chuyển tới AI để tạo bản nháp xem nhanh. Tắt nếu muốn tự bấm khi cần.',
     },
     youtubeComments: {
       label: 'Đọc và trả lời cả bình luận dưới video của kênh này',

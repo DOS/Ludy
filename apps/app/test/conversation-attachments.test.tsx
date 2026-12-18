@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Customer conversation attachments UI (#9833): audio player with duration, video player with poster,
 // PDF/Office file chip with name, size and 44 px download target (never inline), refusal states,
-// and zero "Hỏi Dy" chat buttons.
+// tainted Dy voice-note transcript & PDF/Office summary cards with AI-off fallback, and zero "Hỏi Dy" chat buttons.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,8 +9,16 @@ import type { ConversationAttachmentView } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 
 vi.mock('../src/lib/api.ts', () => ({
+  client: {
+    conversations: {
+      attachmentAiRequest: vi.fn().mockResolvedValue({ queued: true, aiState: 'requested' }),
+    },
+  },
   errorMessage: (e: unknown) => String(e),
   fetchConversationImage: () => Promise.reject(new Error('not called')),
+}));
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ aiEnabled: true }),
 }));
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: undefined, isError: false, isLoading: false }),
@@ -21,10 +29,16 @@ const { MessageAttachment, formatAttachmentDuration, attachmentFileTypeBadge, de
   '../src/components/conversation-attachments.tsx'
 );
 
-const render = (attachment: ConversationAttachmentView, locale: 'vi' | 'en' = 'vi') =>
+const AI_NONE = { aiState: 'none' as const, aiNote: null, aiTainted: false, aiErrorCode: null };
+
+const render = (
+  attachment: ConversationAttachmentView,
+  locale: 'vi' | 'en' = 'vi',
+  opts: { aiOn?: boolean; canWrite?: boolean } = {},
+) =>
   renderToStaticMarkup(
     <IntlProvider locale={locale} messages={catalog(locale)}>
-      <MessageAttachment attachment={attachment} enabled />
+      <MessageAttachment attachment={attachment} enabled aiOn={opts.aiOn} canWrite={opts.canWrite} />
     </IntlProvider>,
   );
 
@@ -41,6 +55,7 @@ describe('MessageAttachment (#9833)', () => {
       height: null,
       durationSeconds: 75,
       failureCode: null,
+      ...AI_NONE,
     });
     expect(html).toContain('data-testid="conversation-audio-card"');
     expect(html).toContain('thoai-khach.ogg');
@@ -63,6 +78,7 @@ describe('MessageAttachment (#9833)', () => {
       height: null,
       durationSeconds: 22,
       failureCode: null,
+      ...AI_NONE,
     });
     expect(html).toContain('data-testid="conversation-video-card"');
     expect(html).toContain('data:image/svg+xml');
@@ -85,6 +101,7 @@ describe('MessageAttachment (#9833)', () => {
       height: null,
       durationSeconds: null,
       failureCode: null,
+      ...AI_NONE,
     });
     expect(html).toContain('data-testid="conversation-file-chip"');
     expect(html).toContain('PDF');
@@ -95,6 +112,186 @@ describe('MessageAttachment (#9833)', () => {
     expect(html).not.toContain('<iframe');
     expect(html).not.toContain('<embed');
     expect(html).not.toContain('Hỏi Dy');
+  });
+
+  it('renders on-demand AI buttons when AI is on and user can write, and hides them when AI is off or viewer is read-only', () => {
+    const audio: ConversationAttachmentView = {
+      id: 'a-voice',
+      mediaKind: 'audio',
+      state: 'stored',
+      contentType: 'audio/ogg',
+      fileName: 'thoai.ogg',
+      sizeBytes: 12_000,
+      width: null,
+      height: null,
+      durationSeconds: 18,
+      failureCode: null,
+      ...AI_NONE,
+    };
+    const file: ConversationAttachmentView = {
+      id: 'a-doc',
+      mediaKind: 'file',
+      state: 'stored',
+      contentType: 'application/pdf',
+      fileName: 'hop-dong.pdf',
+      sizeBytes: 42_000,
+      width: null,
+      height: null,
+      durationSeconds: null,
+      failureCode: null,
+      ...AI_NONE,
+    };
+
+    const audioOn = render(audio, 'vi', { aiOn: true, canWrite: true });
+    expect(audioOn).toContain('data-testid="conversation-attachment-ai-request"');
+    expect(audioOn).toContain('Chép lời thoại');
+    expect(audioOn).toContain('max-sm:min-h-11');
+    expect(audioOn).not.toContain('Hỏi Dy');
+
+    const fileOn = render(file, 'vi', { aiOn: true, canWrite: true });
+    expect(fileOn).toContain('data-testid="conversation-attachment-ai-request"');
+    expect(fileOn).toContain('Tóm tắt tệp');
+    expect(fileOn).not.toContain('Hỏi Dy');
+
+    // Core playback and file download work cleanly with AI off and zero AI buttons.
+    const audioOff = render(audio, 'vi', { aiOn: false, canWrite: true });
+    expect(audioOff).toContain('data-testid="conversation-audio-card"');
+    expect(audioOff).toContain('data-testid="conversation-attachment-download"');
+    expect(audioOff).not.toContain('data-testid="conversation-attachment-ai-request"');
+
+    const fileOff = render(file, 'vi', { aiOn: false, canWrite: true });
+    expect(fileOff).toContain('data-testid="conversation-file-chip"');
+    expect(fileOff).toContain('data-testid="conversation-attachment-download"');
+    expect(fileOff).not.toContain('data-testid="conversation-attachment-ai-request"');
+
+    // Read-only viewer never sees write action button.
+    const viewerHtml = render(audio, 'vi', { aiOn: true, canWrite: false });
+    expect(viewerHtml).not.toContain('data-testid="conversation-attachment-ai-request"');
+  });
+
+  it('renders pending Skeleton state, ready tainted DisclosureCard in VI and EN, and failed retry card without raw <details>', () => {
+    const pendingHtml = render(
+      {
+        id: 'a-pending',
+        mediaKind: 'audio',
+        state: 'stored',
+        contentType: 'audio/ogg',
+        fileName: 'thoai.ogg',
+        sizeBytes: 8_000,
+        width: null,
+        height: null,
+        durationSeconds: 9,
+        failureCode: null,
+        aiState: 'requested',
+        aiNote: null,
+        aiTainted: false,
+        aiErrorCode: null,
+      },
+      'vi',
+      { aiOn: true, canWrite: true },
+    );
+    expect(pendingHtml).toContain('data-testid="conversation-attachment-ai-pending"');
+    expect(pendingHtml).toContain('aria-busy="true"');
+    expect(pendingHtml).toContain('Đang chép lời thoại');
+
+    const readyVi = render(
+      {
+        id: 'a-ready-audio',
+        mediaKind: 'audio',
+        state: 'stored',
+        contentType: 'audio/ogg',
+        fileName: 'thoai.ogg',
+        sizeBytes: 8_000,
+        width: null,
+        height: null,
+        durationSeconds: 9,
+        failureCode: null,
+        aiState: 'ready',
+        aiNote: 'Em hỏi báo giá gói 10 hộp cà phê rang xay.',
+        aiTainted: true,
+        aiErrorCode: null,
+      },
+      'vi',
+      { aiOn: false, canWrite: false },
+    );
+    expect(readyVi).toContain('data-testid="conversation-attachment-ai-card"');
+    expect(readyVi).toContain('data-testid="conversation-attachment-ai-badge"');
+    expect(readyVi).toContain('AI tạo · cần kiểm tra');
+    expect(readyVi).toContain('Lời chép thoại');
+    expect(readyVi).not.toContain('<details');
+    expect(readyVi).not.toContain('Hỏi Dy');
+
+    const readyEn = render(
+      {
+        id: 'a-ready-file',
+        mediaKind: 'file',
+        state: 'stored',
+        contentType: 'application/pdf',
+        fileName: 'quote.pdf',
+        sizeBytes: 18_000,
+        width: null,
+        height: null,
+        durationSeconds: null,
+        failureCode: null,
+        aiState: 'ready',
+        aiNote: 'Customer requests a quote for 10 boxes before Friday.',
+        aiTainted: true,
+        aiErrorCode: null,
+      },
+      'en',
+      { aiOn: true, canWrite: true },
+    );
+    expect(readyEn).toContain('data-testid="conversation-attachment-ai-card"');
+    expect(readyEn).toContain('File summary');
+    expect(readyEn).toContain('AI-generated · verify');
+
+    const failedBudget = render(
+      {
+        id: 'a-fail-budget',
+        mediaKind: 'file',
+        state: 'stored',
+        contentType: 'application/pdf',
+        fileName: 'quote.pdf',
+        sizeBytes: 18_000,
+        width: null,
+        height: null,
+        durationSeconds: null,
+        failureCode: null,
+        aiState: 'failed',
+        aiNote: null,
+        aiTainted: false,
+        aiErrorCode: 'AI_BUDGET',
+      },
+      'vi',
+      { aiOn: true, canWrite: true },
+    );
+    expect(failedBudget).toContain('data-testid="conversation-attachment-ai-failed"');
+    expect(failedBudget).toContain('data-ai-error-code="AI_BUDGET"');
+    expect(failedBudget).toContain('data-testid="conversation-attachment-ai-retry"');
+    expect(failedBudget).toContain('role="status"');
+
+    // When AI is off, an AI_OFF error banner is hidden so core playback/download stays clean.
+    const failedAiOff = render(
+      {
+        id: 'a-fail-off',
+        mediaKind: 'audio',
+        state: 'stored',
+        contentType: 'audio/ogg',
+        fileName: 'thoai.ogg',
+        sizeBytes: 8_000,
+        width: null,
+        height: null,
+        durationSeconds: 9,
+        failureCode: null,
+        aiState: 'failed',
+        aiNote: null,
+        aiTainted: false,
+        aiErrorCode: 'AI_OFF',
+      },
+      'vi',
+      { aiOn: false, canWrite: true },
+    );
+    expect(failedAiOff).not.toContain('data-testid="conversation-attachment-ai-failed"');
   });
 
   it('renders accessible refusal cards for TOO_LARGE and UNSUPPORTED_TYPE in Vietnamese and English', () => {
@@ -109,6 +306,7 @@ describe('MessageAttachment (#9833)', () => {
       height: null,
       durationSeconds: null,
       failureCode: 'TOO_LARGE',
+      ...AI_NONE,
     });
     expect(tooLargeVi).toContain('role="status"');
     expect(tooLargeVi).toContain('data-failure-code="TOO_LARGE"');
@@ -127,6 +325,7 @@ describe('MessageAttachment (#9833)', () => {
         height: null,
         durationSeconds: null,
         failureCode: 'UNSUPPORTED_TYPE',
+        ...AI_NONE,
       },
       'en',
     );
@@ -154,6 +353,7 @@ describe('MessageAttachment (#9833)', () => {
         height: null,
         durationSeconds: null,
         failureCode: null,
+        ...AI_NONE,
       }),
     ).toBe('bao-gia.html.pdf');
     expect(
@@ -168,6 +368,7 @@ describe('MessageAttachment (#9833)', () => {
         height: null,
         durationSeconds: null,
         failureCode: null,
+        ...AI_NONE,
       }),
     ).toBe('doc_ fdp.exe.pdf');
   });
