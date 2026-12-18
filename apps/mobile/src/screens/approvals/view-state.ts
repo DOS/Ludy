@@ -209,6 +209,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} cột mốc thanh toán đã quá hạn xuất hóa đơn hoặc thu tiền',
     en: '{count} billable milestone(s) are overdue for invoicing or collection',
   },
+  'projects.retainerHoursCapOver': {
+    vi: '{count} gói dịch vụ định kỳ đã chạm hoặc vượt 100% hạn mức giờ kỳ này',
+    en: '{count} retainer project(s) reached or exceeded 100% of this cycle hours cap',
+  },
+  'projects.retainerHoursCapWarning': {
+    vi: '{count} gói dịch vụ định kỳ đã dùng từ 80% hạn mức giờ kỳ này',
+    en: '{count} retainer project(s) used at least 80% of this cycle hours cap',
+  },
+  'projects.retainerRenewalDue': {
+    vi: '{count} gói dịch vụ định kỳ sắp đến hạn hoặc quá hạn gia hạn hợp đồng',
+    en: '{count} retainer project(s) due or overdue for contract renewal',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

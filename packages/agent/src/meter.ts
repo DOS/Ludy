@@ -257,6 +257,8 @@ export const AI_FEATURES = {
   'projects.okr_delivery_brief': 'projects',
   // Vy's on-demand Milestone Revenue-at-Risk & Cash-Gap brief (#9734, Wave 28A Slice 3): read-only, <<< >>> fenced project/milestone names, per-currency decimal.js totals, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
   'projects.cash_gap_brief': 'projects',
+  // Vy's on-demand Retainer Health & Renewal Advisor (#9793, Wave 29D Slice 3): read-only, <<< >>> fenced project names, decimal.js burn/renewal facts, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
+  'projects.retainer_advisor': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.
