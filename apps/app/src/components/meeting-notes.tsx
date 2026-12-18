@@ -3,7 +3,7 @@
 // transcript into the sections of the meeting's template (or one block); what comes back is read here first, the recorder's own lines in one style and every line Vy added in another, "Vy thêm
 // từ bản ghi", with the time of the transcript line it rests on, and only the recorder's own click copies it into their draft (where it stays Vy's text until the recorder has read it).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -14,10 +14,25 @@ import { ErrorText } from './ui.tsx';
 import { codeText, sectionHeadingText } from './meeting-results.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
+import {
+  NOTES_PREVIEW_FILTERS,
+  copyWorkbenchText,
+  countNotesPreviewLines,
+  filterNotesPreviewSections,
+  formatNotesPlainText,
+  formatNotesPreviewPlainText,
+  getNotesCharBudget,
+  type NotesPreviewFilter,
+} from '../lib/meeting-notes-focus-workbench.ts';
 
 // Reading the notes and the expansion are sensitive reads that leave an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const NOTES_MAX = NOTES_BODY_MAX;
+const COPY_FEEDBACK_MS = 4000;
+
+type CopyFeedbackState = 'idle' | 'copied' | 'failed';
+type NotesSaveVars = { meetingId: string; text: string; basedOn: string | null };
 
 export type NoteTimestampPart =
   | { kind: 'text'; text: string }
@@ -112,65 +127,208 @@ export function NotesPreviewPanel({
 }) {
   const t = useTranslations('meetings');
   const tr = useTranslations('meetings.results');
+  const previewKey = `${meetingId}:${runId}`;
+  const [filter, setFilter] = useState<NotesPreviewFilter>('all');
+  const [copyFeedback, setCopyFeedback] = useState<CopyFeedbackState>('idle');
+  const mountedRef = useRef(true);
+  const latestPreviewKeyRef = useRef(previewKey);
+  latestPreviewKeyRef.current = previewKey;
+  const lastPreviewKeyRef = useRef(previewKey);
+  const onCopiedRef = useRef(onCopied);
+  onCopiedRef.current = onCopied;
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const preview = useQuery({ ...orpc.meetings.results.enhancePreview.queryOptions({ input: { meetingId, runId } }), ...READ_ONCE });
   const copy = useMutation({
-    mutationFn: () => orpc.meetings.results.copySummary.call({ meetingId, runId }),
-    onSuccess: () => {
+    mutationFn: (vars: { meetingId: string; runId: string }) =>
+      orpc.meetings.results.copySummary.call({ meetingId: vars.meetingId, runId: vars.runId }),
+    onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
-      onCopied();
+      if (mountedRef.current && latestPreviewKeyRef.current === `${vars.meetingId}:${vars.runId}`) {
+        onCopiedRef.current();
+      }
     },
   });
+  const copyResetRef = useRef(copy.reset);
+  copyResetRef.current = copy.reset;
+
+  useEffect(() => {
+    if (lastPreviewKeyRef.current !== previewKey) {
+      lastPreviewKeyRef.current = previewKey;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setFilter('all');
+      setCopyFeedback('idle');
+      copyResetRef.current();
+    }
+  }, [previewKey]);
+
   if (preview.isPending) return null;
   if (preview.error) return <ErrorText>{errorMessage(preview.error)}</ErrorText>;
   const { enhanced, template, dropped } = preview.data;
+  const counts = countNotesPreviewLines(enhanced.sections);
+  const visibleSections = filterNotesPreviewSections(enhanced.sections, filter);
+  const copyMatches = copy.variables?.meetingId === meetingId && copy.variables?.runId === runId;
+  const copyPending = copy.isPending && copyMatches;
+  const copySuccess = copy.isSuccess && copyMatches;
+  const copyError = copyMatches ? copy.error : null;
+
+  const handleCopyPreview = () => {
+    const plain = formatNotesPreviewPlainText(enhanced.sections, {
+      filter,
+      sectionHeadingOf: (key) => sectionHeadingText(t as unknown as (key: never) => string, template, minutesTemplate, key),
+      addedTag: t('notes.workbench.addedTag'),
+      formatClock: clock,
+    });
+    if (plain === '') return;
+    const seq = (copySeqRef.current += 1);
+    const activeKey = previewKey;
+    void copyWorkbenchText(plain).then(
+      (ok) => {
+        if (!mountedRef.current || copySeqRef.current !== seq || latestPreviewKeyRef.current !== activeKey) return;
+        setCopyFeedback(ok ? 'copied' : 'failed');
+        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          if (mountedRef.current && copySeqRef.current === seq && latestPreviewKeyRef.current === activeKey) {
+            setCopyFeedback('idle');
+          }
+        }, COPY_FEEDBACK_MS);
+      },
+      () => {
+        if (!mountedRef.current || copySeqRef.current !== seq || latestPreviewKeyRef.current !== activeKey) return;
+        setCopyFeedback('failed');
+      },
+    );
+  };
+
   return (
     <div className="space-y-3 rounded-lg border p-3" data-testid="notes-preview">
       <p className="text-sm">{t('notes.ready')}</p>
-      {enhanced.sections.map((section) => (
-        <div key={section.key ?? 'all'} className="space-y-1">
-          {section.key !== null && <h3 className="text-xs font-medium text-muted-foreground">{sectionHeadingText(t as unknown as (key: never) => string, template, minutesTemplate, section.key)}</h3>}
-          <ul className="space-y-1 text-sm">
-            {section.lines.map((line, i) => (
-              <li key={`${i}-${line.text}`} className={line.own ? 'text-foreground' : 'rounded border border-dashed px-2 py-1 italic text-muted-foreground'} data-own={line.own ? 'true' : 'false'}>
-                {line.own ? (
-                  renderNoteLine(line.text, onSeek, (time) => t('notes.seekTo', { time }))
-                ) : (
-                  <span className="flex flex-wrap items-center gap-2">
-                    <Badge variant="outline">{t('notes.added')}</Badge>
-                    {renderNoteLine(line.text, onSeek, (time) => t('notes.seekTo', { time }))}
-                    {line.seconds !== null &&
-                      (onSeek ? (
-                        <button
-                          type="button"
-                          className="inline-flex items-center rounded bg-muted px-1.5 font-mono text-xs not-italic underline underline-offset-2 hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"
-                          aria-label={t('notes.seekTo', { time: clock(line.seconds) })}
-                          title={t('notes.chipTitle')}
-                          onClick={() => onSeek(line.seconds!)}
-                          data-testid="notes-chip-seek"
-                        >
-                          {clock(line.seconds)}
-                        </button>
-                      ) : (
-                        <span className="rounded bg-muted px-1.5 font-mono text-xs not-italic" title={t('notes.chipTitle')}>
-                          {clock(line.seconds)}
-                        </span>
-                      ))}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('notes.workbench.filterLabel')} data-testid="notes-preview-filters">
+        {NOTES_PREVIEW_FILTERS.map((kind) => {
+          const active = filter === kind;
+          const label =
+            kind === 'all'
+              ? t('notes.workbench.filterAll', { count: counts.all })
+              : kind === 'own'
+                ? t('notes.workbench.filterOwn', { count: counts.own })
+                : t('notes.workbench.filterAdded', { count: counts.added });
+          return (
+            <Button
+              key={kind}
+              type="button"
+              size="sm"
+              variant={active ? 'secondary' : 'outline'}
+              className="max-md:min-h-11"
+              aria-pressed={active}
+              onClick={() => setFilter(kind)}
+              data-testid={`notes-preview-filter-${kind}`}
+            >
+              {label}
+            </Button>
+          );
+        })}
+      </div>
+      {visibleSections.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="notes-preview-empty-filter">
+          {t('notes.workbench.filterEmpty')}
+        </p>
+      ) : (
+        visibleSections.map((section) => (
+          <div key={section.key ?? 'all'} className="space-y-1">
+            {section.key !== null && (
+              <h3 className="text-xs font-medium text-muted-foreground">
+                {sectionHeadingText(t as unknown as (key: never) => string, template, minutesTemplate, section.key)}
+              </h3>
+            )}
+            <ul className="space-y-1 text-sm">
+              {section.lines.map((line, i) => (
+                <li key={`${i}-${line.text}`} className={line.own ? 'text-foreground' : 'rounded border border-dashed px-2 py-1 italic text-muted-foreground'} data-own={line.own ? 'true' : 'false'}>
+                  {line.own ? (
+                    renderNoteLine(line.text, onSeek, (time) => t('notes.seekTo', { time }))
+                  ) : (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <Badge variant="outline">{t('notes.added')}</Badge>
+                      {renderNoteLine(line.text, onSeek, (time) => t('notes.seekTo', { time }))}
+                      {line.seconds !== null &&
+                        (onSeek ? (
+                          <button
+                            type="button"
+                            className="inline-flex items-center rounded bg-muted px-1.5 font-mono text-xs not-italic underline underline-offset-2 hover:opacity-80 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-md:min-h-11"
+                            aria-label={t('notes.seekTo', { time: clock(line.seconds) })}
+                            title={t('notes.chipTitle')}
+                            onClick={() => onSeek(line.seconds!)}
+                            data-testid="notes-chip-seek"
+                          >
+                            {clock(line.seconds)}
+                          </button>
+                        ) : (
+                          <span className="rounded bg-muted px-1.5 font-mono text-xs not-italic" title={t('notes.chipTitle')}>
+                            {clock(line.seconds)}
+                          </span>
+                        ))}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      )}
       {dropped > 0 && <p className="text-xs text-muted-foreground">{t('notes.dropped', { count: String(dropped) })}</p>}
       <p className="text-xs text-muted-foreground">{t('notes.copyReplaces')}</p>
-      {copy.error && <ErrorText>{errorMessage(copy.error)}</ErrorText>}
-      {copy.isSuccess ? <p role="status">{tr('vy.copied')}</p> : (
-        <Button size="sm" loading={copy.isPending} onClick={() => copy.mutate()}>
-          {tr('vy.copy')}
+      {copyError && <ErrorText>{errorMessage(copyError)}</ErrorText>}
+      <div className="flex flex-wrap items-center gap-2">
+        {copySuccess ? (
+          <p role="status">{tr('vy.copied')}</p>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            className="max-md:min-h-11"
+            loading={copyPending}
+            onClick={() => copy.mutate({ meetingId, runId })}
+          >
+            {tr('vy.copy')}
+          </Button>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          disabled={visibleSections.length === 0}
+          onClick={handleCopyPreview}
+          data-testid="notes-preview-copy"
+        >
+          {t('notes.workbench.copyPreview')}
         </Button>
-      )}
+      </div>
+      <p
+        role="status"
+        aria-live="polite"
+        className={copyFeedback === 'failed' ? 'text-xs text-destructive' : copyFeedback === 'copied' ? 'text-xs text-muted-foreground' : 'sr-only'}
+        data-testid="notes-preview-copy-status"
+      >
+        {copyFeedback === 'copied' ? t('notes.workbench.copied') : copyFeedback === 'failed' ? t('notes.workbench.copyFailed') : ''}
+      </p>
     </div>
   );
 }
@@ -188,40 +346,146 @@ export function MeetingNotes({
 }) {
   const t = useTranslations('meetings');
   const tr = useTranslations('meetings.results');
+  const charCountId = useId();
   const notes = useQuery({ ...orpc.meetings.results.notesGet.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const status = useQuery(orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }));
-  const [draft, setDraft] = useState<NotesDraft | null>(null);
+  const [draftState, setDraftState] = useState<{ meetingId: string; draft: NotesDraft } | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<CopyFeedbackState>('idle');
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  const mountedRef = useRef(true);
+  const latestMeetingIdRef = useRef(meetingId);
+  latestMeetingIdRef.current = meetingId;
+  const lastMeetingIdRef = useRef(meetingId);
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const activeDraft = draftState?.meetingId === meetingId ? draftState.draft : null;
   const saved = notes.data?.body ?? '';
-  const text = draft?.text ?? saved;
-  const dirty = draft !== null && draft.text.trim() !== saved.trim();
+  const text = activeDraft?.text ?? saved;
+  const dirty = activeDraft !== null && activeDraft.text.trim() !== saved.trim();
+  const budget = getNotesCharBudget(text, NOTES_MAX);
+
   const save = useMutation({
-    mutationFn: () => orpc.meetings.results.notesSave.call(notesSaveInput(meetingId, text, draft ? draft.basedOn : (notes.data?.updatedAt ?? null))),
-    onSuccess: (done) => {
+    mutationFn: (vars: NotesSaveVars) =>
+      orpc.meetings.results.notesSave.call(notesSaveInput(vars.meetingId, vars.text, vars.basedOn)),
+    onSuccess: (done, vars) => {
       // The saved text goes into the cache before the draft is let go, so a keystroke right after the save starts from what was saved, not from the text before it.
-      queryClient.setQueryData(orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }), { meetingId, body: done.saved ? text.trim() : '', updatedAt: done.updatedAt });
-      setDraft((d) => draftAfterSave(d, text, done.updatedAt));
+      queryClient.setQueryData(orpc.meetings.results.notesGet.queryKey({ input: { meetingId: vars.meetingId } }), {
+        meetingId: vars.meetingId,
+        body: done.saved ? vars.text.trim() : '',
+        updatedAt: done.updatedAt,
+      });
+      if (mountedRef.current && latestMeetingIdRef.current === vars.meetingId) {
+        setDraftState((prev) => {
+          if (prev === null || prev.meetingId !== vars.meetingId) return prev;
+          const next = draftAfterSave(prev.draft, vars.text, done.updatedAt);
+          return next === null ? null : { meetingId: vars.meetingId, draft: next };
+        });
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
     },
   });
-  // Notes that changed since they were opened (a brief put into them): the save was refused, and the box offers the latest text instead of a silent overwrite (#5786).
-  const stale = (save.error as { code?: string } | null)?.code === 'NOTES_STALE';
-  const enhance = useMutation({ mutationFn: () => orpc.meetings.results.enhance.call({ meetingId }) });
-  const lastEpochRef = useRef(redactedEpoch);
+
+  const enhance = useMutation({
+    mutationFn: (vars: { meetingId: string }) => orpc.meetings.results.enhance.call({ meetingId: vars.meetingId }),
+  });
+
+  const saveResetRef = useRef(save.reset);
+  saveResetRef.current = save.reset;
   const enhanceResetRef = useRef(enhance.reset);
   enhanceResetRef.current = enhance.reset;
+
+  useEffect(() => {
+    if (lastMeetingIdRef.current !== meetingId) {
+      lastMeetingIdRef.current = meetingId;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setDraftState(null);
+      setCopyFeedback('idle');
+      saveResetRef.current();
+      enhanceResetRef.current();
+    }
+  }, [meetingId]);
+
+  const lastEpochRef = useRef(redactedEpoch);
   useEffect(() => {
     if (redactedEpoch !== lastEpochRef.current) {
       lastEpochRef.current = redactedEpoch;
       enhanceResetRef.current();
     }
   }, [redactedEpoch]);
+
   if (notes.isPending || notes.error) return notes.error ? <ErrorText>{errorMessage(notes.error)}</ErrorText> : null;
-  const answer = enhance.data;
+
+  const saveMatches = save.variables?.meetingId === meetingId;
+  const savePending = save.isPending && saveMatches;
+  const saveError = saveMatches ? save.error : null;
+  // Notes that changed since they were opened (a brief put into them): the save was refused, and the box offers the latest text instead of a silent overwrite (#5786).
+  const stale = (saveError as { code?: string } | null)?.code === 'NOTES_STALE';
+
+  const enhanceMatches = enhance.variables?.meetingId === meetingId;
+  const enhancePending = enhance.isPending && enhanceMatches;
+  const enhanceError = enhanceMatches ? enhance.error : null;
+  const answer = enhanceMatches ? enhance.data : undefined;
   const canEnhance = status.data?.enabled === true;
   const timestampLines = onSeek ? text.split('\n').filter((line) => line.trim() !== '') : [];
   const hasTimestampTokens = onSeek !== undefined && timestampLines.some((line) => parseNoteTimestamps(line).some((part) => part.kind === 'timestamp'));
+  const copyableNotes = formatNotesPlainText(text);
+
+  const triggerSave = () => {
+    if (!dirty || savePending) return;
+    save.mutate({
+      meetingId,
+      text,
+      basedOn: activeDraft ? activeDraft.basedOn : (notes.data?.updatedAt ?? null),
+    });
+  };
+
+  const handleCopyNotes = () => {
+    if (copyableNotes === '') return;
+    const seq = (copySeqRef.current += 1);
+    const targetMeetingId = meetingId;
+    void copyWorkbenchText(copyableNotes).then(
+      (ok) => {
+        if (!mountedRef.current || copySeqRef.current !== seq || latestMeetingIdRef.current !== targetMeetingId) return;
+        setCopyFeedback(ok ? 'copied' : 'failed');
+        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          if (mountedRef.current && copySeqRef.current === seq && latestMeetingIdRef.current === targetMeetingId) {
+            setCopyFeedback('idle');
+          }
+        }, COPY_FEEDBACK_MS);
+      },
+      () => {
+        if (!mountedRef.current || copySeqRef.current !== seq || latestMeetingIdRef.current !== targetMeetingId) return;
+        setCopyFeedback('failed');
+      },
+    );
+  };
+
+  const budgetClass =
+    budget.atLimit
+      ? 'text-xs font-medium text-destructive tabular-nums'
+      : budget.nearLimit
+        ? 'text-xs font-medium text-warning tabular-nums'
+        : 'text-xs text-muted-foreground tabular-nums';
+
   return (
     <Card data-testid="meeting-notes">
       <CardHeader>
@@ -229,7 +493,41 @@ export function MeetingNotes({
         <CardDescription className="text-xs text-muted-foreground">{t('notes.private')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Textarea ref={areaRef} aria-label={t('notes.title')} placeholder={t('notes.placeholder')} value={text} maxLength={NOTES_MAX * 2} rows={6} onChange={(e) => withinNotesLimit(e.target.value) && setDraft((d) => editNotes(d, e.target.value, notes.data?.updatedAt ?? null))} />
+        <Textarea
+          ref={areaRef}
+          aria-label={t('notes.title')}
+          aria-describedby={charCountId}
+          placeholder={t('notes.placeholder')}
+          value={text}
+          maxLength={NOTES_MAX * 2}
+          rows={6}
+          onKeyDown={(e) => {
+            if (isImeComposing(e) || e.repeat) return;
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+              e.preventDefault();
+              triggerSave();
+            }
+          }}
+          onChange={(e) => {
+            const nextValue = e.target.value;
+            if (!withinNotesLimit(nextValue)) return;
+            setDraftState((prev) => ({
+              meetingId,
+              draft: editNotes(prev?.meetingId === meetingId ? prev.draft : null, nextValue, notes.data?.updatedAt ?? null),
+            }));
+          }}
+        />
+        <div id={charCountId} className="flex flex-wrap items-center justify-between gap-2" data-testid="meeting-notes-char-count" data-tone={budget.tone}>
+          <span className={budgetClass}>
+            {t('notes.workbench.charCount', { used: budget.used, max: budget.max })}
+            {budget.atLimit
+              ? ` · ${t('notes.workbench.limitReached')}`
+              : budget.nearLimit
+                ? ` · ${t('notes.workbench.nearLimit')}`
+                : ''}
+          </span>
+          <span className="text-xs text-muted-foreground">{t('notes.workbench.saveShortcut')}</span>
+        </div>
         {hasTimestampTokens && onSeek && (
           <div className="space-y-1 rounded-md border border-border bg-muted/30 p-3 text-sm" data-testid="meeting-notes-timestamps">
             <p className="text-xs font-medium text-muted-foreground">{t('notes.timestampsTitle')}</p>
@@ -242,13 +540,15 @@ export function MeetingNotes({
             </ul>
           </div>
         )}
-        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+        {saveError && <ErrorText>{errorMessage(saveError)}</ErrorText>}
         {stale && (
           <Button
+            type="button"
             size="sm"
             variant="outline"
+            className="max-md:min-h-11"
             onClick={() => {
-              setDraft(null);
+              setDraftState(null);
               save.reset();
               void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
               // The button goes away with the error: focus goes to the box, not to the page.
@@ -259,20 +559,80 @@ export function MeetingNotes({
           </Button>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" loading={save.isPending} disabled={!dirty} onClick={() => save.mutate()}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            loading={savePending}
+            disabled={!dirty || savePending}
+            onClick={triggerSave}
+          >
             {t('notes.save')}
           </Button>
+          {dirty && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="max-md:min-h-11"
+              disabled={savePending}
+              onClick={() => {
+                setDraftState(null);
+                save.reset();
+                areaRef.current?.focus();
+              }}
+              data-testid="meeting-notes-discard"
+            >
+              {t('notes.workbench.discard')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            disabled={copyableNotes === ''}
+            onClick={handleCopyNotes}
+            data-testid="meeting-notes-copy"
+          >
+            {t('notes.workbench.copyNotes')}
+          </Button>
           {canEnhance && (
-            <Button size="sm" loading={enhance.isPending} disabled={saved.trim() === '' || dirty} onClick={() => enhance.mutate()}>
+            <Button
+              type="button"
+              size="sm"
+              className="max-md:min-h-11"
+              loading={enhancePending}
+              disabled={saved.trim() === '' || dirty || enhancePending}
+              onClick={() => enhance.mutate({ meetingId })}
+            >
               {t('notes.enhance')}
             </Button>
           )}
         </div>
+        <p
+          role="status"
+          aria-live="polite"
+          className={copyFeedback === 'failed' ? 'text-xs text-destructive' : copyFeedback === 'copied' ? 'text-xs text-muted-foreground' : 'sr-only'}
+          data-testid="meeting-notes-copy-status"
+        >
+          {copyFeedback === 'copied' ? t('notes.workbench.copied') : copyFeedback === 'failed' ? t('notes.workbench.copyFailed') : ''}
+        </p>
         {canEnhance && <p className="text-xs text-muted-foreground">{dirty ? t('notes.saveFirst') : t('notes.enhanceHint')}</p>}
-        {enhance.isPending && <p role="status">{tr('vy.running')}</p>}
-        {enhance.error && <ErrorText>{errorMessage(enhance.error)}</ErrorText>}
+        {enhancePending && <p role="status">{tr('vy.running')}</p>}
+        {enhanceError && <ErrorText>{errorMessage(enhanceError)}</ErrorText>}
         {answer?.state === 'failed' && <ErrorText>{`${tr('vy.failed')} ${codeText(tr, answer.errorCode) ?? tr('vy.codes.default')}`}</ErrorText>}
-        {answer?.state === 'ready' && <NotesPreviewPanel key={answer.runId} meetingId={meetingId} runId={answer.runId} onCopied={() => enhance.reset()} minutesTemplate={minutesTemplate} {...(onSeek ? { onSeek } : {})} />}
+        {answer?.state === 'ready' && (
+          <NotesPreviewPanel
+            key={`${meetingId}:${answer.runId}`}
+            meetingId={meetingId}
+            runId={answer.runId}
+            onCopied={() => enhance.reset()}
+            minutesTemplate={minutesTemplate}
+            {...(onSeek ? { onSeek } : {})}
+          />
+        )}
       </CardContent>
     </Card>
   );
