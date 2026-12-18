@@ -2083,14 +2083,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
       const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.whatsapp.template_send_claim', { sendId }, { actor, orgId });
       if (!claim.claimed) return;
-      const result = await adapter.sendTemplate({
-        secret,
-        externalAccountId: payload.externalAccountId,
-        phone: payload.phone,
-        templateName: payload.templateName,
-        languageCode: payload.languageCode,
-        bodyParams: payload.bodyParams,
-      });
+      let result;
+      try {
+        result = await adapter.sendTemplate({
+          secret,
+          externalAccountId: payload.externalAccountId,
+          phone: payload.phone,
+          templateName: payload.templateName,
+          languageCode: payload.languageCode,
+          bodyParams: payload.bodyParams,
+        });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'WHATSAPP_NETWORK_ERROR';
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
       await deps.runtime.execute(
         'crm.whatsapp.template_send_settle',
         {

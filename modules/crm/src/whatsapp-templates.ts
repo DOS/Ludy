@@ -4,7 +4,7 @@
 //   Never arbitrary free-form customer blasting; parameter values come strictly from server-owned DB fields.
 // - Per-org master switch (default OFF) and monthly VND cap (default 0.00 VND) managed by owner/admin with fresh MFA.
 // - Atomic monthly VND spend reservation under org advisory lock inside Runtime.execute() using PostgreSQL NUMERIC(18,2)
-//   and @ludy/l10n-vn money() (decimal.js) — zero JS floating-point arithmetic.
+//   and @ludy/l10n-vn money() (decimal.js) - zero JS floating-point arithmetic.
 // - Permanent provider refusals settle as 'failed' (refunding the monthly VND cap); ambiguous/5xx/network/stale outcomes
 //   settle as 'unknown' (continuing to count toward the monthly VND cap).
 // - Explicit PDPL opt-in consent required + opt-out revocation suppression + erased party (erased_at IS NULL) refusal.
