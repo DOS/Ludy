@@ -411,16 +411,15 @@ describe('HR Stage 38A S38A-5 Web cross-channel verification (#9865)', () => {
       id: GEO_1_ID,
       legalEntityId: LE_ID,
       workLocationId: null,
-      workLocationCode: null,
-      workLocationName: null,
       name: 'Văn phòng chính',
-      latitude: 10.7769,
-      longitude: 106.7009,
+      latitude: '10.7769',
+      longitude: '106.7009',
       radiusMeters: 100,
-      allowedWifiBssids: [],
-      allowedWifiSsids: [],
-      archivedAt: null,
-      createdAt: '2026-12-18T00:00:00Z',
+      wifiBssid: null,
+      wifiSsid: null,
+      enforcementMode: 'advisory',
+      requireOnCheckout: false,
+      enabled: true,
       updatedAt: '2026-12-18T00:00:00Z',
     };
     const geoHtml = renderStatic(
@@ -434,6 +433,31 @@ describe('HR Stage 38A S38A-5 Web cross-channel verification (#9865)', () => {
     );
     expect(geoHtml).not.toContain('data-testid="hr-attendance-geofence-branch"');
     expect(geoHtml).not.toContain(`data-testid="hr-attendance-geofence-branch-badge-${GEO_1_ID}"`);
+
+    // Positive control: when workLocations is populated and geofence is linked, branch badge renders
+    const geoLinkedHtml = renderStatic(
+      <HrGeofencePanel
+        legalEntityId={LE_ID}
+        geofences={[{ ...sampleGeofence, workLocationId: LOC_Q1_ID }]}
+        workLocations={[
+          {
+            id: LOC_Q1_ID,
+            legalEntityId: LE_ID,
+            code: 'CN-Q1',
+            name: 'Cửa hàng Quận 1',
+            address: null,
+            managerUserId: null,
+            managerName: null,
+            archivedAt: null,
+            createdAt: '2026-12-18T00:00:00Z',
+            updatedAt: '2026-12-18T00:00:00Z',
+          },
+        ]}
+        onChanged={async () => undefined}
+      />,
+      'vi',
+    );
+    expect(geoLinkedHtml).toContain(`data-testid="hr-attendance-geofence-branch-badge-${GEO_1_ID}"`);
   });
 
   it('enforces Vy-only Q&A compliance across all Stage 38A Web components and AI-off Ly schedule panel', () => {
@@ -645,12 +669,13 @@ describe('HR Stage 38A S38A-5 Web cross-channel verification (#9865)', () => {
       );
     });
 
-    for (let i = 0; i < 20; i += 1) {
-      if ((containerViewer.textContent || '').includes(viMessages.vyWorkspace.tasksRail.empty)) break;
+    for (let i = 0; i < 30; i += 1) {
+      if (containerViewer.querySelector('[data-testid="coworker-chat-status"]') !== null) break;
       await act(async () => {
         await Promise.resolve();
       });
     }
+    expect(containerViewer.querySelector('[data-testid="coworker-chat-status"]')).not.toBeNull();
     expect(containerViewer.querySelectorAll('[data-testid="vy-rail-hr-watch"]')).toHaveLength(0);
   });
 

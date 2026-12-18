@@ -593,10 +593,31 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
       tenant_exec: true,
     });
 
-    // System actor and viewer fail closed on is_active_location_manager
+    // System actor, viewer role, wrong le_scope, archived location, and non-member fail closed on is_active_location_manager
     await withTenantCtx(
       { v: 1, org: orgA.orgId, actor: 'system', user: null, role: null, le_scope: ['*'], flags: [] },
       async (c) => {
+        const res = await c.query<{ ok: boolean }>(
+          `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS ok`,
+          [orgA.orgId, locA.id],
+        );
+        expect(res.rows[0]?.ok).toBe(false);
+      },
+    );
+    await withTenantCtx(
+      { v: 1, org: orgA.orgId, actor: 'user', user: orgA.mgrQ1, role: 'viewer', le_scope: ['*'], flags: [] },
+      async (c) => {
+        const res = await c.query<{ ok: boolean }>(
+          `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS ok`,
+          [orgA.orgId, locA.id],
+        );
+        expect(res.rows[0]?.ok).toBe(false);
+      },
+    );
+    await withTenantCtx(
+      { v: 1, org: orgA.orgId, actor: 'user', user: orgB.mgrQ1, role: 'member', le_scope: ['*'], flags: [] },
+      async (c) => {
+        // Non-member from orgB fails closed even with orgA context
         const res = await c.query<{ ok: boolean }>(
           `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS ok`,
           [orgA.orgId, locA.id],
@@ -611,6 +632,23 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
         const res = await c.query<{ ok: boolean }>(
           `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS ok`,
           [orgA.orgId, locA.id],
+        );
+        expect(res.rows[0]?.ok).toBe(false);
+      },
+    );
+    const archivedLoc = await orgA.exec<HrWorkLocationView>(orgA.owner, 'hr.workLocation.create', {
+      legalEntityId: leA,
+      code: 'CN-ARCH',
+      name: 'Chi nhanh Tam Ngung',
+      managerUserId: orgA.mgrQ1,
+    });
+    await orgA.exec(orgA.owner, 'hr.workLocation.archive', { locationId: archivedLoc.id });
+    await withTenantCtx(
+      { v: 1, org: orgA.orgId, actor: 'user', user: orgA.mgrQ1, role: 'member', le_scope: ['*'], flags: [] },
+      async (c) => {
+        const res = await c.query<{ ok: boolean }>(
+          `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS ok`,
+          [orgA.orgId, archivedLoc.id],
         );
         expect(res.rows[0]?.ok).toBe(false);
       },
@@ -758,6 +796,8 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
         targetHeadcount: 2,
       }),
     ).rejects.toMatchObject({ status: 403 });
+    // Cross-branch assignment targeting hidden non-floater empQ7 fails closed via lock_shift_employee_active (404),
+    // while targeting visible own-branch employee empQ1 at another branch locQ7 fails closed via scope guard (403).
     await expect(
       o.exec(o.mgrQ1, 'hr.shift.assignment.upsert', {
         employeeId: empQ7,
@@ -766,7 +806,26 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
         workDate: '2027-07-06',
         publishStatus: 'draft',
       }),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      o.exec(o.mgrQ1, 'hr.shift.assignment.upsert', {
+        employeeId: empQ1,
+        workLocationId: locQ7.id,
+        shiftTemplateId: afternoonTpl.id,
+        workDate: '2027-07-06',
+        publishStatus: 'draft',
+      }),
     ).rejects.toMatchObject({ status: 403 });
+    // Even an admin cannot assign a non-floater employee (empQ1, allowCrossBranchShifts=false) to another branch (locQ7).
+    await expect(
+      o.exec(o.admin, 'hr.shift.assignment.upsert', {
+        employeeId: empQ1,
+        workLocationId: locQ7.id,
+        shiftTemplateId: afternoonTpl.id,
+        workDate: '2027-07-06',
+        publishStatus: 'draft',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_SHIFT_CROSS_BRANCH_DISALLOWED', status: 403 });
     await expect(
       o.exec(o.mgrQ1, 'hr.shift.open_slot.create', {
         shiftTemplateId: afternoonTpl.id,
@@ -1070,20 +1129,30 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
       publishStatus: 'published',
     });
 
-    // Seed 164h of historical approved OT in earlier 2027 months (Jan-May) so YTD starts near 200h cap
-    const priorMonths = ['2027-01', '2027-02', '2027-03', '2027-04', '2027-05'];
-    for (const [mIdx, ym] of priorMonths.entries()) {
-      const hoursPerDay = mIdx < 4 ? '36' : '20'; // 4*36 + 20 = 164h
+    // Seed 164h of historical approved OT in earlier 2027 months (Jan-May) so YTD starts near 200h cap.
+    // Every row respects overtime_request CHECK (hours > 0 AND hours <= 24): Jan-Apr = 2 x 18h (36h/mo), May = 20h -> 164h.
+    const priorSeedRows: ReadonlyArray<{ ym: string; day: string; hours: string }> = [
+      { ym: '2027-01', day: '11', hours: '18' },
+      { ym: '2027-01', day: '12', hours: '18' },
+      { ym: '2027-02', day: '08', hours: '18' },
+      { ym: '2027-02', day: '09', hours: '18' },
+      { ym: '2027-03', day: '08', hours: '18' },
+      { ym: '2027-03', day: '09', hours: '18' },
+      { ym: '2027-04', day: '12', hours: '18' },
+      { ym: '2027-04', day: '13', hours: '18' },
+      { ym: '2027-05', day: '10', hours: '20' },
+    ];
+    for (const row of priorSeedRows) {
       await adminPool.query(
         `INSERT INTO ludy_hr.overtime_request
            (org_id, legal_entity_id, employee_id, month, work_date, hours, day_type, is_night, status, created_by)
          VALUES ($1, $2, $3, $4, $5::date, $6::numeric, 'weekday', false, 'approved', $7)`,
-        [o.orgId, o.leDefault, employeeId, ym, `${ym}-10`, hoursPerDay, o.staffQ1],
+        [o.orgId, o.leDefault, employeeId, row.ym, `${row.ym}-${row.day}`, row.hours, o.staffQ1],
       );
     }
 
-    // Seed 36h approved OT in 2027-08 (days 03..11 x 4h) -> month=36h (near 40h), year=200h (at 200h cap!)
-    for (const day of ['03', '04', '05', '06', '07', '08', '09', '10', '11']) {
+    // Seed 36h approved OT in 2027-08 across 9 actual weekdays (skipping Sat 08-07 & Sun 08-08) -> month=36h, year=200h
+    for (const day of ['03', '04', '05', '06', '09', '10', '11', '12', '13']) {
       const sub = await o.exec<HrSelfOvertimeSubmitResult>(o.staffQ1, 'hr.self.overtime.submit', {
         workDate: `2027-08-${day}`,
         hours: '4',

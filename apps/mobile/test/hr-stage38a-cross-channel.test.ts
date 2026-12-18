@@ -385,10 +385,12 @@ describe('Stage 38A S38A-5 Mobile Art. 109 rest guard, Art. 107 OT warnings & ac
       'annual_ot_exceeded',
     ]);
     const tVi = createTranslator('vi');
+    const shiftsViRecord = HR_SHIFTS_MESSAGES.vi as Record<string, string>;
+    const shiftsEnRecord = HR_SHIFTS_MESSAGES.en as Record<string, string>;
     for (const code of HR_OT_CAP_WARNING_CODES) {
       const key = otCapWarningMessageKey(code);
-      expect(HR_SHIFTS_MESSAGES.vi[key], `vi key ${key}`).toBeTruthy();
-      expect(HR_SHIFTS_MESSAGES.en[key], `en key ${key}`).toBeTruthy();
+      expect(shiftsViRecord[key], `vi key ${key}`).toBeTruthy();
+      expect(shiftsEnRecord[key], `en key ${key}`).toBeTruthy();
       const severity = code.includes('exceeded') ? 'critical' : 'warn';
       expect(otCapWarningTone(severity)).toBe(severity === 'critical' ? 'danger' : 'warn');
       const formattedVi = formatOtCapWarning(
