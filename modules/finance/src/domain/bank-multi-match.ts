@@ -41,10 +41,17 @@ export const EXACT_SUM_MAX = 4;
 // A voucher holds at most VOUCHER_MAX_LINES (20) lines; one is kept for a line's unallocated rest.
 export const ALLOCATIONS_PER_VOUCHER_MAX = 19;
 
+export interface OpenInvoicesResult {
+  invoices: MultiMatchOpenInvoice[];
+  // What of the party's balance was not yet covered by these invoices (still positive if older invoices may be open).
+  remainingBalance: string;
+}
+
 // Lay the party's open balance over its invoices newest first (the oldest are taken as paid first, as aging does): each
-// invoice is open for what the balance still covers of what was not already settled by name. Returns the invoices with something open, oldest first.
+// invoice is open for what the balance still covers of what was not already settled by name. Returns the invoices with
+// something open (oldest first) and any balance left uncovered.
 // `invoices` may be in any order; ties on date are broken by id so the result is deterministic.
-export function openInvoices(balance: string, invoices: readonly MultiMatchInvoiceRow[]): MultiMatchOpenInvoice[] {
+export function layOpenInvoices(balance: string, invoices: readonly MultiMatchInvoiceRow[]): OpenInvoicesResult {
   let left: D = Decimal.max(new Decimal(balance), 0);
   const newestFirst = [...invoices].sort((a, b) => (a.date === b.date ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.date < b.date ? 1 : -1));
   const out: MultiMatchOpenInvoice[] = [];
@@ -56,7 +63,11 @@ export function openInvoices(balance: string, invoices: readonly MultiMatchInvoi
     left = left.minus(open);
     out.push({ ...invoice, open: open.toFixed() });
   }
-  return out.reverse();
+  return { invoices: out.reverse(), remainingBalance: left.toFixed() };
+}
+
+export function openInvoices(balance: string, invoices: readonly MultiMatchInvoiceRow[]): MultiMatchOpenInvoice[] {
+  return layOpenInvoices(balance, invoices).invoices;
 }
 
 // The first set (oldest first, smallest first) of one to EXACT_SUM_MAX invoices whose open amounts add up to the amount.

@@ -23,19 +23,23 @@ import { namedReceiptsByDocument } from './named-receipts.ts';
 import {
   allocationProblems,
   fitOf,
-  openInvoices,
+  layOpenInvoices,
   suggestManyToOne,
   suggestOneToMany,
   unallocatedOf,
   voucherLinesFor,
   type MultiMatchInvoiceRow,
   type MultiMatchLine,
+  type MultiMatchOpenInvoice,
 } from './domain/bank-multi-match.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
-// The newest invoices of the party read to lay its balance over; past this the oldest open ones are not seen (truncated).
+// The newest invoices of the party read per page to lay its balance over; we page further while unallocated balance
+// remains, up to INVOICE_PAGES_MAX pages, so named/FX-settled newest invoices do not hide older open ones or falsely
+// report truncated: false.
 const INVOICE_ROWS = 500;
+const INVOICE_PAGES_MAX = 4;
 const DESCRIPTION_MAX = 300;
 
 export const bankMultiMatchCandidates = defineQuery({
@@ -93,39 +97,58 @@ export const bankMultiMatchCandidates = defineQuery({
     // Every currency is laid (the balance holds foreign-currency invoices at their book value too), and only the VND ones
     // are offered: a foreign-currency invoice settles through the voucher form's FX path (515/635). An invoice counts once
     // it is dated and its own entry is posted by the lines' date, the boundary the balance uses.
-    const rows = await ctx.trx
-      .selectFrom('ludy_finance.purchase_document as d')
-      .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.id', '=', 'd.party_id'))
-      .leftJoin('ludy_finance.purchase_document_void as v', (join) => join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'))
-      .select(['d.id', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date', 'd.total', 'd.currency'])
-      .where('d.org_id', '=', ctx.orgId)
-      .where('d.legal_entity_id', '=', legalEntityId)
-      .where(group)
-      .where('d.direction', '=', inflow ? 'sale' : 'purchase')
-      .where('d.total', '>', '0')
-      .where('d.invoice_date', '<=', asOf)
-      .where('v.document_id', 'is', null)
-      .where(
-        sql<boolean>`exists (select 1 from ludy_finance.journal_entry je where je.org_id = d.org_id and je.source_type = 'finance.purchase_document' and je.source_id = d.id and je.entry_date <= ${asOf}::date)`,
-      )
-      .orderBy('d.invoice_date', 'desc')
-      .orderBy('d.id', 'desc')
-      .limit(INVOICE_ROWS)
-      .execute();
-    const documentIds = rows.map((r) => r.id);
-    const fxSettled = await settledFxAmountsByDocument(ctx, documentIds, asOf);
-    // A receipt that names the invoice it pays (#6770) is taken off that invoice first; only sales are named that way.
-    const named = inflow ? await namedReceiptsByDocument(ctx, documentIds, asOf) : new Map<string, DecimalValue>();
+    let remainingBalance = Decimal.max(new Decimal(balance), 0).toFixed();
+    let exhausted = new Decimal(remainingBalance).lessThanOrEqualTo(0);
+    let cursor: { date: string; id: string } | null = null;
     const vnd = new Set<string>();
-    const invoiceRows: MultiMatchInvoiceRow[] = rows.map((r) => {
-      const key = r.id.toLowerCase();
-      if (r.currency.trim().toUpperCase() === 'VND') vnd.add(key);
-      const settled = new Decimal(0).plus(fxSettled.get(r.id)?.settledBookVnd ?? fxSettled.get(key)?.settledBookVnd ?? 0).plus(named.get(key) ?? 0);
-      return { id: r.id, series: r.invoice_series, number: r.invoice_number, date: r.invoice_date, total: new Decimal(r.total).toFixed(), settled: settled.toFixed() };
-    });
-    const laid = openInvoices(balance, invoiceRows);
-    // The balance reaches past the rows read: older open invoices exist that were not seen.
-    const readAll = rows.length < INVOICE_ROWS || laid.length < invoiceRows.length;
+    const pages: MultiMatchOpenInvoice[][] = [];
+    for (let page = 0; page < INVOICE_PAGES_MAX && !exhausted && new Decimal(remainingBalance).greaterThan(0); page++) {
+      let query = ctx.trx
+        .selectFrom('ludy_finance.purchase_document as d')
+        .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.id', '=', 'd.party_id'))
+        .leftJoin('ludy_finance.purchase_document_void as v', (join) => join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'))
+        .select(['d.id', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date', 'd.total', 'd.currency'])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.legal_entity_id', '=', legalEntityId)
+        .where(group)
+        .where('d.direction', '=', inflow ? 'sale' : 'purchase')
+        .where('d.total', '>', '0')
+        .where('d.invoice_date', '<=', asOf)
+        .where('v.document_id', 'is', null)
+        .where(
+          sql<boolean>`exists (select 1 from ludy_finance.journal_entry je where je.org_id = d.org_id and je.source_type = 'finance.purchase_document' and je.source_id = d.id and je.entry_date <= ${asOf}::date)`,
+        );
+      if (cursor) {
+        query = query.where(sql<boolean>`(d.invoice_date, d.id) < (${cursor.date}::date, ${cursor.id}::uuid)`);
+      }
+      const fetched = await query
+        .orderBy('d.invoice_date', 'desc')
+        .orderBy('d.id', 'desc')
+        .limit(INVOICE_ROWS + 1)
+        .execute();
+      const hasMore = fetched.length > INVOICE_ROWS;
+      const rows = hasMore ? fetched.slice(0, INVOICE_ROWS) : fetched;
+      if (!hasMore) exhausted = true;
+      if (rows.length === 0) break;
+      const last = rows[rows.length - 1]!;
+      cursor = { date: last.invoice_date, id: last.id };
+      const documentIds = rows.map((r) => r.id);
+      const fxSettled = await settledFxAmountsByDocument(ctx, documentIds, asOf);
+      // A receipt that names the invoice it pays (#6770) is taken off that invoice first; only sales are named that way.
+      const named = inflow ? await namedReceiptsByDocument(ctx, documentIds, asOf) : new Map<string, DecimalValue>();
+      const invoiceRows: MultiMatchInvoiceRow[] = rows.map((r) => {
+        const key = r.id.toLowerCase();
+        if (r.currency.trim().toUpperCase() === 'VND') vnd.add(key);
+        const settled = new Decimal(0).plus(fxSettled.get(r.id)?.settledBookVnd ?? fxSettled.get(key)?.settledBookVnd ?? 0).plus(named.get(key) ?? 0);
+        return { id: r.id, series: r.invoice_series, number: r.invoice_number, date: r.invoice_date, total: new Decimal(r.total).toFixed(), settled: settled.toFixed() };
+      });
+      const laidPage = layOpenInvoices(remainingBalance, invoiceRows);
+      remainingBalance = laidPage.remainingBalance;
+      if (laidPage.invoices.length > 0) pages.push(laidPage.invoices);
+    }
+    const laid = pages.reverse().flat();
+    // Every open invoice was seen only if no rows remain in the DB or the party's balance was fully laid.
+    const readAll = exhausted || new Decimal(remainingBalance).lessThanOrEqualTo(0);
     const allOpen = laid.filter((i) => vnd.has(i.id.toLowerCase())).map((i) => ({ id: i.id, series: i.series, number: i.number, date: i.date, total: i.total, open: i.open }));
     const invoices = allOpen.slice(0, BANK_MULTI_MATCH_INVOICES_MAX);
     const truncated = !readAll || allOpen.length > BANK_MULTI_MATCH_INVOICES_MAX;
