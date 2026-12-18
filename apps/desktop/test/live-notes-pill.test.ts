@@ -199,9 +199,18 @@ describe('in-memory live note retry queue (#8827)', () => {
 describe('capture controller live quick notes, pill height, and stop flush (#8827)', () => {
   it('resizes pill height when expanded/status shown, flushes deferred notes before final upload, and never logs note text', async () => {
     expect(pillWindowHeight({ warning: null, eventTitle: null })).toBe(68);
-    expect(pillWindowHeight({ warning: null, eventTitle: null, notesExpanded: true })).toBe(68 + 52);
-    expect(pillWindowHeight({ warning: null, eventTitle: null, notesExpanded: true, noteStatus: 'Đã lưu' })).toBe(68 + 52 + 24);
+    expect(pillWindowHeight({ warning: null, eventTitle: null, notesExpanded: true })).toBe(68 + 64);
+    expect(pillWindowHeight({ warning: null, eventTitle: null, notesExpanded: true, noteStatus: 'Đã lưu' })).toBe(68 + 64 + 24);
     expect(pillWindowHeight({ warning: null, eventTitle: null, noteStatus: 'Đã đánh dấu 00:10' })).toBe(68 + 24);
+    expect(
+      pillWindowHeight({
+        warning: null,
+        eventTitle: null,
+        audioHealth: { app: 'active', mic: 'active' },
+        notesExpanded: true,
+        noteStatus: 'Đã lưu',
+      }),
+    ).toBe(68 + 28 + 64 + 24);
 
     const root = await mkdtemp(join(tmpdir(), 'ludy-live-notes-'));
     try {

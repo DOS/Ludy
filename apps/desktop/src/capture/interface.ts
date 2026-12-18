@@ -12,6 +12,11 @@ export interface CapturePiece {
   data: Uint8Array;
 }
 
+export interface CaptureAudioHealth {
+  app: 'active' | 'silent' | 'off';
+  mic: 'active' | 'silent' | 'missing' | 'off';
+}
+
 export interface CaptureStartOptions {
   // Native target process id for Win32 WASAPI per-app loopback.
   targetPid?: number;
@@ -19,6 +24,8 @@ export interface CaptureStartOptions {
   allowSystemFallback?: boolean;
   onLiveChunk?: (piece: { bytes: Uint8Array; mimeType: string; durationMs: number }) => void;
   onSilentAlert?: (kind: 'silent-loopback' | 'silent-mic') => void;
+  onSilentRecovered?: (kind: 'silent-loopback' | 'silent-mic') => void;
+  onAudioHealth?: (health: CaptureAudioHealth) => void;
   onMicMissing?: () => void;
   onUnexpectedEnd?: (reason: 'device_lost' | 'unknown') => void;
   signal?: AbortSignal;
