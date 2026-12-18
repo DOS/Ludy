@@ -14520,6 +14520,20 @@ export const en = {
       followApply: 'Follow it',
       leave: 'Leave the series',
       inSeries: 'This meeting is part of a series.',
+      overdue: 'Overdue',
+      triageLabel: 'Filter open items',
+      triage: { all: 'All ({count})', mine: 'Mine ({count})', overdue: 'Overdue ({count})' },
+      triageEmpty: 'No item matches this filter.',
+      triageReset: 'Show all',
+      copyOpen: 'Copy open items',
+      copied: 'Copied.',
+      copyFailed: 'Could not copy. Select the text and copy it by hand.',
+      carryAll: 'Carry all to notes',
+      carryAllDone: '{count, plural, one {Added # item to your notes.} other {Added # items to your notes.}}',
+      carryAllNone: 'These items are already in your notes.',
+      carryAllFull: 'Your notes have no room for these items. Remove some lines and try again.',
+      followSearch: 'Search earlier meetings',
+      followSearchNone: 'No meeting matches.',
     },
     // Continuity across earlier readable meetings linked to the same project, customer or deal (#8698).
     contextHistory: {
@@ -14536,6 +14550,9 @@ export const en = {
       decisionsCut: 'Showing the first {count} decisions; open the meeting for more.',
       openItemsHeading: 'Still-open action items',
       moreAvailable: 'Showing the {count} newest earlier meetings with decisions or open items.',
+      copyContext: 'Copy prior context',
+      copied: 'Copied.',
+      copyFailed: 'Could not copy. Select the text and copy it by hand.',
     },
     // "My notes" and "Write it out in full" (Meetings A5, #3163).
     notes: {
