@@ -9951,14 +9951,14 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_social.link_preview': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), url: `https://example.com/rls-${tag()}`, url_sha256: hex64(), status: 'pending', requested_at: new Date().toISOString() } }),
   },
-  // #9894 (Step 0): tainted BYO social listening & review items (staged by webhook definer, worker RSS/owned-mention poll, users, or sealed mcp_engage_write; triaged by humans; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  // #9894 (Step 0): tainted BYO social listening & review items (staged by webhook definer, worker RSS/owned-mention poll, manual user entry, or sealed mcp_engage_write; triaged by humans; DELETE revoked). Lands in PENDING_TABLES before its migration.
   'ludy_social.listening_item': {
     make: (o) => ({
       row: {
         org_id: o.id,
         id: randomUUID(),
-        ingest_channel: 'webhook',
-        source_label: 'BYO Listening Webhook',
+        ingest_channel: 'manual',
+        source_label: 'Manual Listening Entry',
         external_id: `rls-${tag()}`,
         platform: 'web',
         item_kind: 'mention',
@@ -11555,6 +11555,17 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             return c.query(`DELETE FROM ${table} WHERE org_id = $1 AND id = $2`, [orgs.A.id, built.row.id]);
           });
           expect(expectRows(roundtrip, `${table}: member DELETE own inserted row`).rowCount).toBe(1);
+        });
+      }
+
+      if (table === 'ludy_social.listening_item') {
+        it('revokes DELETE from all non-definer runtime roles (#9894)', async () => {
+          factoryFor(table);
+          for (const actor of actors.filter((a) => a.role !== 'ludy_definer_tenant')) {
+            const who = `${actor.name} on ${table}`;
+            expect(can(table, actor.role, 'DELETE'), `${who}: holds DELETE`).toBe(false);
+            expectDenied(await probe(actor, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1`, [orgs.A.id])), PRIVILEGE_DENIED, `${who}: deleting its own rows`);
+          }
         });
       }
 

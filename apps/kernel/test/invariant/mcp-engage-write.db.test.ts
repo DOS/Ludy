@@ -993,7 +993,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     await q(
       `INSERT INTO ludy_social.listening_item
          (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
-       VALUES ($1, $2, NULL, 'webhook', 'BYO Listening Webhook', $3, 'web', 'mention', 'Existing mention', '2026-12-18T00:00:00Z', 'unclassified', true, 'user', NULL, 'open', $4)`,
+       VALUES ($1, $2, NULL, 'manual', 'Manual Listening Entry', $3, 'web', 'mention', 'Existing mention', '2026-12-18T00:00:00Z', 'unclassified', true, 'user', NULL, 'open', $4)`,
       [orgId, existingId, `existing-${existingId}`, users.owner],
     );
     try {
@@ -1089,6 +1089,15 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
             `INSERT INTO ludy_social.listening_item
                (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, decided_by, created_by)
              VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged decided_by', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'open', $5, $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        );
+        refused(
+          'forged sentiment',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged sentiment', '2026-12-18T01:00:00Z', 'positive', true, 'mcp', $4, 'open', $5)`,
             [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
           ),
         );

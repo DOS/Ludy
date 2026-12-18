@@ -89,7 +89,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'social-listening-webhook.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#9894 (BYO social listening signed webhook item ingest definer, Slice 1 PR pending)',
+    reason: '#9894 (BYO social listening signed webhook item ingest definer; Slice 1 PR must re-check (org_id, source_id) ownership, kind = webhook, and enabled = true in SQL and cover mismatched/disabled sources with an invariant DB test)',
     expires: '2027-07-31',
   },
 ];
