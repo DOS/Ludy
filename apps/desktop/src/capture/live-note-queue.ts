@@ -160,7 +160,7 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
       resolveOutcome = resolve;
     });
 
-    tail = tail.catch(() => undefined).then(async () => {
+    tail = tail.then(async () => {
       try {
         if (cleared) {
           resolveOutcome({ ok: false, elapsedSeconds: entry.elapsedSeconds, code: 'CANCELLED', transient: false });
@@ -188,6 +188,8 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
           deferred.push(entry);
         }
         resolveOutcome(outcome);
+      } catch {
+        resolveOutcome({ ok: false, elapsedSeconds: entry.elapsedSeconds, code: 'NETWORK_ERROR', transient: false });
       } finally {
         inFlightCount = Math.max(0, inFlightCount - 1);
       }
@@ -223,7 +225,7 @@ export function createLiveNoteQueue(options: LiveNoteQueueOptions): LiveNoteQueu
     combinedSignal.addEventListener('abort', onAbortWhileWaiting, { once: true });
 
     // Chain flush onto the serialized FIFO tail so flushes never race with in-flight or subsequent enqueues.
-    tail = tail.catch(() => undefined).then(async () => {
+    tail = tail.then(async () => {
       started = true;
       combinedSignal.removeEventListener('abort', onAbortWhileWaiting);
       if (settled || cleared || combinedSignal.aborted) {
