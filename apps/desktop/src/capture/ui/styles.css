@@ -265,6 +265,35 @@ details[open] > .disclosure-summary::after {
   rotate: 45deg;
 }
 
+.options-disclosure-summary {
+  align-items: center;
+}
+
+.options-summary-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.options-summary-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+  line-height: 1.3;
+}
+
+.options-summary {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted-fg);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .disclosure-content {
   padding: 0 10px 10px;
   display: flex;
@@ -510,6 +539,69 @@ h1[tabindex='-1']:focus-visible {
   font-size: 12px;
   border-radius: 7px;
   flex-shrink: 0;
+}
+
+.pill-audio-health {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pill-health-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--muted-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition-property: background-color, color, border-color;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: ease-out;
+}
+
+.pill-health-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.pill-health-badge[data-state='active'] {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: transparent;
+}
+
+.pill-health-badge[data-state='silent'] {
+  color: var(--warning);
+  background: var(--warning-bg);
+  border-color: transparent;
+}
+
+.pill-health-badge[data-state='missing'] {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: transparent;
+}
+
+.pill-health-badge[data-state='paused'] {
+  color: var(--muted-fg);
+  background: var(--secondary);
+  border-color: var(--border);
 }
 
 .pill-note-bar {
@@ -1789,6 +1881,9 @@ input[type='text'].pill-note-input {
   .home-recent-badge[data-status='processing']::before {
     animation: ludy-processing-pulse 1.8s ease-in-out infinite;
   }
+  .pill-health-badge[data-state='active']::before {
+    animation: ludy-processing-pulse 2s ease-in-out infinite;
+  }
   button,
   .disclosure-summary,
   .home-prep-toggle {
@@ -1911,6 +2006,7 @@ input[type='text'].pill-note-input {
   .home-card,
   .home-recent-badge,
   .home-filter-pill,
+  .pill-health-badge,
   .pill-tag-chip,
   .segmented-radios label,
   .pill-note-bar,

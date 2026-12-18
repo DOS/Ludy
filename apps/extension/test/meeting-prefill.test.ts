@@ -10,6 +10,7 @@ import {
   loadLastConsentMethod,
   quickMeetingTitle,
   readLastConsentMethod,
+  resolveRedetectTitle,
   saveLastConsentMethod,
   suggestMeetingTitle,
 } from '../src/meeting-prefill.ts';
@@ -118,5 +119,102 @@ describe('meeting prefill helpers (#7919)', () => {
 
     await clearLastConsentMethod(area);
     expect(await loadLastConsentMethod(area)).toBe('');
+  });
+
+  it('safely resolves manual 1-click Re-detect title updates without clobbering manual edits unexpectedly (#9840)', () => {
+    const meetTab = { url: 'https://meet.google.com/upq-uhaz-ibm', title: 'Meet - upq-uhaz-ibm' };
+
+    // Empty input gets extracted room title, or clean fallback when no room title is found.
+    expect(
+      resolveRedetectTitle({
+        currentTitle: '',
+        titleEditedByUser: false,
+        extractedRoomTitle: 'BD Meeting',
+        tab: meetTab,
+        now: fixedNow,
+        lang: 'vi',
+      }),
+    ).toEqual({ status: 'updated', title: 'BD Meeting', isFallback: false });
+
+    expect(
+      resolveRedetectTitle({
+        currentTitle: '   ',
+        titleEditedByUser: true,
+        extractedRoomTitle: null,
+        tab: meetTab,
+        now: fixedNow,
+        lang: 'vi',
+      }),
+    ).toEqual({ status: 'updated', title: 'Họp Google Meet 12:01 10/12', isFallback: true });
+
+    // Auto-filled fallback updates cleanly to newly detected room title; does not clobber on not-found.
+    expect(
+      resolveRedetectTitle({
+        currentTitle: 'Họp Google Meet 12:01 10/12',
+        titleEditedByUser: false,
+        extractedRoomTitle: 'Sprint Planning',
+        tab: meetTab,
+        now: fixedNow,
+        lang: 'en',
+      }),
+    ).toEqual({ status: 'updated', title: 'Sprint Planning', isFallback: false });
+
+    expect(
+      resolveRedetectTitle({
+        currentTitle: 'Họp Google Meet 12:01 10/12',
+        titleEditedByUser: false,
+        extractedRoomTitle: null,
+        tab: meetTab,
+        now: fixedNow,
+        lang: 'vi',
+      }),
+    ).toEqual({ status: 'not_found' });
+
+    // Manually edited title is preserved by default, explicitly replaced only with forceReplace, and never clobbered by fallback.
+    expect(
+      resolveRedetectTitle({
+        currentTitle: 'Họp riêng với khách',
+        titleEditedByUser: true,
+        extractedRoomTitle: 'BD Meeting',
+        tab: meetTab,
+        now: fixedNow,
+        lang: 'vi',
+      }),
+    ).toEqual({ status: 'kept_manual', detectedTitle: 'BD Meeting' });
+
+    expect(
+      resolveRedetectTitle({
+        currentTitle: 'Họp riêng với khách',
+        titleEditedByUser: true,
+        extractedRoomTitle: 'BD Meeting',
+        tab: meetTab,
+        now: fixedNow,
+        lang: 'vi',
+        forceReplace: true,
+      }),
+    ).toEqual({ status: 'updated', title: 'BD Meeting', isFallback: false });
+
+    expect(
+      resolveRedetectTitle({
+        currentTitle: 'Họp riêng với khách',
+        titleEditedByUser: true,
+        extractedRoomTitle: null,
+        tab: meetTab,
+        now: fixedNow,
+        lang: 'vi',
+      }),
+    ).toEqual({ status: 'not_found' });
+
+    // Non-meeting tab always returns not_found.
+    expect(
+      resolveRedetectTitle({
+        currentTitle: '',
+        titleEditedByUser: false,
+        extractedRoomTitle: 'Should Ignore',
+        tab: { url: 'https://app.example.com/notes', title: 'Notes' },
+        now: fixedNow,
+        lang: 'en',
+      }),
+    ).toEqual({ status: 'not_found' });
   });
 });

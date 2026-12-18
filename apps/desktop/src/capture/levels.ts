@@ -12,13 +12,17 @@ export interface SilenceMonitorOptions {
 }
 
 export type SilentAlertKind = 'silent-loopback' | 'silent-mic';
+type TrackAudioActivity = 'active' | 'silent';
 
 export interface SilenceSnapshot {
   loopbackSilent: boolean;
   micSilent: boolean;
+  loopbackActivity: TrackAudioActivity;
+  micActivity: TrackAudioActivity;
   loopbackRms: number;
   micRms: number;
   newlyTriggered: SilentAlertKind[];
+  newlyRecovered: SilentAlertKind[];
 }
 
 export function rmsInt16Interleaved(pcm: Uint8Array): number {
@@ -65,32 +69,42 @@ export function createSilenceMonitor(options: SilenceMonitorOptions) {
         return {
           loopbackSilent: false,
           micSilent: false,
+          loopbackActivity: 'active',
+          micActivity: 'active',
           loopbackRms,
           micRms,
           newlyTriggered: [],
+          newlyRecovered: [],
         };
       }
       const newlyTriggered: SilentAlertKind[] = [];
+      const newlyRecovered: SilentAlertKind[] = [];
       if (options.checkLoopback) {
-        if (loopbackRms <= threshold) {
+        if (!(loopbackRms > threshold)) {
           loopbackSilentTicks += 1;
           if (!loopbackAlerted && loopbackSilentTicks >= ticksBeforeAlert) {
             loopbackAlerted = true;
             newlyTriggered.push('silent-loopback');
           }
         } else {
+          if (loopbackAlerted) {
+            newlyRecovered.push('silent-loopback');
+          }
           loopbackSilentTicks = 0;
           loopbackAlerted = false;
         }
       }
       if (options.checkMic) {
-        if (micRms <= threshold) {
+        if (!(micRms > threshold)) {
           micSilentTicks += 1;
           if (!micAlerted && micSilentTicks >= ticksBeforeAlert) {
             micAlerted = true;
             newlyTriggered.push('silent-mic');
           }
         } else {
+          if (micAlerted) {
+            newlyRecovered.push('silent-mic');
+          }
           micSilentTicks = 0;
           micAlerted = false;
         }
@@ -98,9 +112,12 @@ export function createSilenceMonitor(options: SilenceMonitorOptions) {
       return {
         loopbackSilent: loopbackAlerted,
         micSilent: micAlerted,
+        loopbackActivity: loopbackAlerted ? 'silent' : 'active',
+        micActivity: micAlerted ? 'silent' : 'active',
         loopbackRms,
         micRms,
         newlyTriggered,
+        newlyRecovered,
       };
     },
     setPaused(nextPaused: boolean): void {

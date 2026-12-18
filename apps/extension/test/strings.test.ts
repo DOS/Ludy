@@ -109,6 +109,40 @@ describe('popup strings', () => {
     }
   });
 
+  it('includes 1-click re-detect, pre-recording readiness, and capture-mode pill strings with zero em dashes (#9840)', () => {
+    const titleKeys = ['liveRedetectUpdated', 'liveRedetectKeptManual'] as const;
+    const plainKeys = [
+      'liveRedetect',
+      'liveRedetecting',
+      'liveRedetectLabel',
+      'liveRedetectNotFound',
+      'readinessLabel',
+      'readinessMicReady',
+      'readinessMicPrompt',
+      'readinessMicAllow',
+      'readinessMicBlocked',
+      'readinessTabRestricted',
+      'recModeGroupLabel',
+      'recModeTabAndMic',
+      'recModeTabOnly',
+      'recModeWithVideo',
+      'recModeAudioOnly',
+    ] as const;
+    for (const key of [...titleKeys, ...plainKeys]) {
+      expect(ENGLISH[key]).not.toBe(VIETNAMESE[key]);
+    }
+    for (const strings of [ENGLISH, VIETNAMESE]) {
+      for (const key of titleKeys) {
+        expect(strings[key]).toContain('{title}');
+        expect(strings[key]).not.toContain('\u2014');
+      }
+      for (const key of plainKeys) {
+        expect(strings[key].trim().length).toBeGreaterThan(0);
+        expect(strings[key]).not.toContain('\u2014');
+      }
+    }
+  });
+
   it.each([
     ['en', ENGLISH],
     ['en-US', ENGLISH],

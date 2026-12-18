@@ -314,6 +314,48 @@ function isValidHttpsJoinUrl(raw: string): boolean {
   }
 }
 
+const SUMMARY_TEMPLATE_LABELS: Record<BuiltInSummaryTemplate, string> = {
+  general: 'Tóm tắt chung',
+  briefing: 'Họp giao ban',
+  customer: 'Họp khách hàng',
+  supplier: 'Họp với nhà cung cấp',
+  one_on_one: 'Họp 1:1',
+};
+
+const MEETING_LANGUAGE_LABELS: Record<MeetingLanguage, string> = {
+  vi: 'Tiếng Việt',
+  en: 'English',
+};
+
+const MEETING_VISIBILITY_LABELS: Record<MeetingVisibility, string> = {
+  attendees: 'Người dự họp',
+  org: 'Toàn công ty',
+};
+
+function cleanSingleLine(raw: string | null | undefined): string {
+  return typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+}
+
+/**
+ * Formats the live collapsed options summary shown in Consent's <details class="template-disclosure"> summary (#9839).
+ */
+export function formatConsentOptionsSummary(input: {
+  summaryTemplate: BuiltInSummaryTemplate | string;
+  language: MeetingLanguage | string;
+  visibility: MeetingVisibility | string;
+  projectName?: string | null;
+  partyName?: string | null;
+}): string {
+  const parts = [
+    SUMMARY_TEMPLATE_LABELS[normalizeSummaryTemplate(input.summaryTemplate)],
+    MEETING_LANGUAGE_LABELS[normalizeMeetingLanguage(input.language)],
+    MEETING_VISIBILITY_LABELS[normalizeMeetingVisibility(input.visibility)],
+    cleanSingleLine(input.projectName),
+    cleanSingleLine(input.partyName),
+  ].filter((part) => part !== '');
+  return parts.join(' · ');
+}
+
 export const CONSENT_UI_ORIGIN = 'ludy-desktop://ui';
 
 export function bootConsentUi(): void {
@@ -346,6 +388,7 @@ export function bootConsentUi(): void {
   const windowTitleFillBtn = document.getElementById('window-title-fill') as HTMLButtonElement | null;
   const windowTitlePreview = document.getElementById('window-title-preview');
   const summaryTemplateSelect = document.getElementById('summary-template-select') as HTMLSelectElement | null;
+  const optionsSummaryEl = document.getElementById('consent-options-summary');
   const meetingLangVi = document.getElementById('meeting-lang-vi') as HTMLInputElement | null;
   const meetingLangEn = document.getElementById('meeting-lang-en') as HTMLInputElement | null;
   const meetingVisAttendees = document.getElementById('meeting-vis-attendees') as HTMLInputElement | null;
@@ -501,7 +544,40 @@ export function bootConsentUi(): void {
     }
     renderSuggestion();
     syncWindowTitleFill();
+    syncOptionsSummary();
     syncStartReadiness();
+  };
+
+  const selectedMeetingLanguage = (): MeetingLanguage =>
+    normalizeMeetingLanguage(meetingLangEn?.checked ? 'en' : meetingLangVi?.checked ? 'vi' : DEFAULT_MEETING_LANGUAGE);
+
+  const selectedMeetingVisibility = (): MeetingVisibility =>
+    normalizeMeetingVisibility(meetingVisOrg?.checked ? 'org' : meetingVisAttendees?.checked ? 'attendees' : DEFAULT_MEETING_VISIBILITY);
+
+  const selectedLinkTargetName = (
+    select: HTMLSelectElement | null,
+    items: readonly LinkTargetOptionView[] | undefined,
+  ): string | null => {
+    if (!select || select.value === '') return null;
+    const fromState = items?.find((item) => item.id === select.value)?.name;
+    if (fromState) return fromState;
+    const fromDom = select.selectedOptions?.[0]?.textContent;
+    return fromDom && fromDom !== 'Không chọn' ? fromDom : null;
+  };
+
+  const syncOptionsSummary = () => {
+    if (!optionsSummaryEl) return;
+    const summaryText = formatConsentOptionsSummary({
+      summaryTemplate: summaryTemplateSelect ? summaryTemplateSelect.value : DEFAULT_SUMMARY_TEMPLATE,
+      language: selectedMeetingLanguage(),
+      visibility: selectedMeetingVisibility(),
+      projectName: selectedLinkTargetName(projectSelect, current?.linkTargets?.projects),
+      partyName: selectedLinkTargetName(partySelect, current?.linkTargets?.parties),
+    });
+    if (optionsSummaryEl.textContent !== summaryText) {
+      optionsSummaryEl.textContent = summaryText;
+      optionsSummaryEl.setAttribute?.('title', summaryText);
+    }
   };
 
   const renderState = (state: ConsentView) => {
@@ -663,6 +739,7 @@ export function bootConsentUi(): void {
       }
     }
     syncWindowTitleFill();
+    syncOptionsSummary();
     syncStartReadiness();
   };
 
@@ -681,6 +758,7 @@ export function bootConsentUi(): void {
       showError(null);
     }
     syncWindowTitleFill();
+    syncOptionsSummary();
     syncStartReadiness();
   };
   titleInput.addEventListener('input', handleTitleInput);
@@ -708,7 +786,14 @@ export function bootConsentUi(): void {
   });
   summaryTemplateSelect?.addEventListener('change', () => {
     summaryTemplateUserChanged = true;
+    syncOptionsSummary();
   });
+  meetingLangVi?.addEventListener('change', syncOptionsSummary);
+  meetingLangEn?.addEventListener('change', syncOptionsSummary);
+  meetingVisAttendees?.addEventListener('change', syncOptionsSummary);
+  meetingVisOrg?.addEventListener('change', syncOptionsSummary);
+  projectSelect?.addEventListener('change', syncOptionsSummary);
+  partySelect?.addEventListener('change', syncOptionsSummary);
   joinUrlInput.addEventListener('input', () => {
     setFieldInvalid(joinUrlInput, false);
     syncStartReadiness();
@@ -796,13 +881,8 @@ export function bootConsentUi(): void {
     if (meetingLangEn) meetingLangEn.checked = false;
     if (meetingVisAttendees) meetingVisAttendees.checked = true;
     if (meetingVisOrg) meetingVisOrg.checked = false;
+    syncOptionsSummary();
   };
-
-  const selectedMeetingLanguage = (): MeetingLanguage =>
-    normalizeMeetingLanguage(meetingLangEn?.checked ? 'en' : meetingLangVi?.checked ? 'vi' : DEFAULT_MEETING_LANGUAGE);
-
-  const selectedMeetingVisibility = (): MeetingVisibility =>
-    normalizeMeetingVisibility(meetingVisOrg?.checked ? 'org' : meetingVisAttendees?.checked ? 'attendees' : DEFAULT_MEETING_VISIBILITY);
 
   const cancelConsent = () => {
     fallbackConfirm.checked = false;

@@ -12,9 +12,11 @@ import {
   type ImportConsentMethod,
   type MeetingConsentPolicy,
   type MeetingPlatformErrorCode,
+  type MeetingPlatformProvider,
   type MeetingPlatformRecordingView,
   type TranscriptionMaker,
 } from '@ludy/kernel-contract';
+import { foldSearchText } from './meeting-series-workbench.ts';
 
 // The guide for the Microsoft 365 administrator of a Teams connection (the two steps in their own admin pages): the runbook of the repository, which is public.
 export const MEETINGS_TEAMS_GUIDE = 'https://github.com/DOS/Ludy/blob/main/docs/runbooks/meetings-teams.md';
@@ -129,4 +131,57 @@ export function platformTranscript(segments: ReadonlyArray<{ source: Transcripti
   const platform = segments.find((s) => s.source !== 'ludy')?.source;
   if (platform === undefined || platform === 'ludy') return null;
   return { platform, cut: segments.length >= TRANSCRIPT_SEGMENTS_MAX };
+}
+
+export const RECORDING_BUCKETS = ['ready', 'in_progress', 'imported', 'failed', 'blocked'] as const;
+export type RecordingBucket = (typeof RECORDING_BUCKETS)[number];
+export type RecordingBucketFilter = 'all' | RecordingBucket;
+export const RECORDINGS_SEARCH_THRESHOLD = 4;
+
+/** Classifies a recording row into its triage bucket. Dismissed rows return null so they appear only under All. */
+export function recordingBucket(row: MeetingPlatformRecordingView, allRows: readonly MeetingPlatformRecordingView[]): RecordingBucket | null {
+  if (isInFlight(row.status)) return 'in_progress';
+  if (row.status === 'imported') return 'imported';
+  if (row.status === 'failed') return 'failed';
+  if (row.status !== 'suggested') return null;
+  if (matchedSuggestion(row) !== null) return 'imported';
+  if (importBlock(row) !== null || pairTaken(allRows, row)) return 'blocked';
+  return 'ready';
+}
+
+export function recordingBucketCounts(rows: readonly MeetingPlatformRecordingView[]): Record<RecordingBucket, number> {
+  const counts: Record<RecordingBucket, number> = { ready: 0, in_progress: 0, imported: 0, failed: 0, blocked: 0 };
+  for (const row of rows) {
+    const bucket = recordingBucket(row, rows);
+    if (bucket !== null) counts[bucket] += 1;
+  }
+  return counts;
+}
+
+/** Distinct providers present in the current recordings list, preserving first-seen order. */
+export function recordingProviders(rows: readonly MeetingPlatformRecordingView[]): MeetingPlatformProvider[] {
+  const seen = new Set<MeetingPlatformProvider>();
+  const out: MeetingPlatformProvider[] = [];
+  for (const row of rows) {
+    if (!seen.has(row.provider)) {
+      seen.add(row.provider);
+      out.push(row.provider);
+    }
+  }
+  return out;
+}
+
+/** Filters platform recordings by triage bucket, provider, and diacritic-folded title search. */
+export function filterPlatformRecordings(
+  rows: readonly MeetingPlatformRecordingView[],
+  filter: { bucket: RecordingBucketFilter; provider: MeetingPlatformProvider | 'all'; query: string },
+): MeetingPlatformRecordingView[] {
+  const words = foldSearchText(filter.query).split(' ').filter((w) => w !== '');
+  return rows.filter((row) => {
+    if (filter.bucket !== 'all' && recordingBucket(row, rows) !== filter.bucket) return false;
+    if (filter.provider !== 'all' && row.provider !== filter.provider) return false;
+    if (words.length === 0) return true;
+    const hay = foldSearchText(row.title);
+    return words.every((w) => hay.includes(w));
+  });
 }
