@@ -3266,10 +3266,14 @@ export type ProjectsProjectCycleTaskHistoryTable = Refine<
 export const PORTAL_FEEDBACK_VERDICTS = ['approved', 'changes_requested', 'comment'] as const;
 export type PortalFeedbackVerdict = (typeof PORTAL_FEEDBACK_VERDICTS)[number];
 
+export const PORTAL_FEEDBACK_RESOLUTION_STATUSES = ['open', 'resolved'] as const;
+export type PortalFeedbackResolutionStatus = (typeof PORTAL_FEEDBACK_RESOLUTION_STATUSES)[number];
+
 export type ProjectsPortalFeedbackTable = Refine<
   G.ProjectsPortalFeedbackTable,
   {
     verdict: PortalFeedbackVerdict;
+    resolution_status: Generated<PortalFeedbackResolutionStatus>;
   }
 >;
 

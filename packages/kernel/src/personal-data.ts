@@ -68,8 +68,10 @@ import {
   PROJECT_MILESTONE_INVOICE_REF_MAX,
   PROJECT_MILESTONE_NAME_MAX,
   PROJECT_NAME_MAX,
+  PROJECT_PORTAL_BRAND_NAME_MAX,
   PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX,
   PROJECT_PORTAL_FEEDBACK_BODY_MAX,
+  PROJECT_PORTAL_FEEDBACK_RESOLUTION_NOTE_MAX,
   PROJECT_PORTAL_LABEL_MAX,
   PROJECT_PORTAL_TASK_SUMMARY_MAX,
   PROJECT_PORTAL_TASK_TITLE_MAX,
@@ -1355,6 +1357,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Client portal link label, which may name a person or carry an email or number; mentions are replaced with a redaction marker',
   },
+  'ludy_projects.portal_link.brand_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional custom brand display name on a project client portal link, which may name a person; mentions are replaced with a redaction marker',
+  },
   'ludy_projects.portal_link.allowed_emails': {
     kind: 'email_list',
     handling: 'erase',
@@ -1404,6 +1411,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Internal team reply text on project client portal feedback; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_feedback.resolution_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional internal resolution note on project client portal feedback, which may mention a person; mentions are replaced with a redaction marker',
   },
   'ludy_projects.portal_update.title': {
     kind: 'free_text',
@@ -4404,6 +4416,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_issue_template.body_template',
   'ludy_projects.task_attachment.filename',
   'ludy_projects.portal_link.label',
+  'ludy_projects.portal_link.brand_name',
   'ludy_projects.project_intake_form.title',
   'ludy_projects.project_intake_form.description',
   'ludy_projects.project_intake_form.custom_questions',
@@ -4412,6 +4425,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
+  'ludy_projects.portal_feedback.resolution_note',
   'ludy_projects.portal_update.title',
   'ludy_projects.portal_update.body_md',
   'ludy_finance.cash_forecast_item.label',
@@ -6452,7 +6466,13 @@ export const personalDataErase = defineCommand({
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
       const portalFbReplyMatch = freeTextMatch(probe, sql.ref('pf.reply_body'));
-      const { rows: portalFeedbackRows } = await sql<{ author_name: boolean; body: boolean; reply_body: boolean }>`
+      const portalFbResolutionNoteMatch = freeTextMatch(probe, sql.ref('pf.resolution_note'));
+      const { rows: portalFeedbackRows } = await sql<{
+        author_name: boolean;
+        body: boolean;
+        reply_body: boolean;
+        resolution_note: boolean;
+      }>`
         UPDATE ludy_projects.portal_feedback pf
            SET author_name = CASE
                                WHEN ${portalFbAuthorMatch}
@@ -6477,18 +6497,29 @@ export const personalDataErase = defineCommand({
                                   ${REDACTED_MARK}
                                 )
                               ELSE pf.reply_body
-                            END
+                            END,
+               resolution_note = CASE
+                                   WHEN pf.resolution_note IS NOT NULL AND ${portalFbResolutionNoteMatch}
+                                     THEN COALESCE(
+                                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pf.resolution_note'), REDACTED_MARK)}, ${PROJECT_PORTAL_FEEDBACK_RESOLUTION_NOTE_MAX}::int)), ''),
+                                       ${REDACTED_MARK}
+                                     )
+                                   ELSE pf.resolution_note
+                                 END
           FROM ludy_projects.portal_feedback o
          WHERE o.org_id = pf.org_id AND o.id = pf.id AND pf.org_id = ${ctx.orgId}::uuid
            AND (${portalFbAuthorMatch}
              OR (pf.body IS NOT NULL AND coalesce(${portalFbBodyMatch}, false))
-             OR (pf.reply_body IS NOT NULL AND coalesce(${portalFbReplyMatch}, false)))
+             OR (pf.reply_body IS NOT NULL AND coalesce(${portalFbReplyMatch}, false))
+             OR (pf.resolution_note IS NOT NULL AND coalesce(${portalFbResolutionNoteMatch}, false)))
          RETURNING ${freeTextMatch(probe, sql.ref('o.author_name'))} AS author_name,
                    (o.body IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.body'))}, false)) AS body,
-                   (o.reply_body IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.reply_body'))}, false)) AS reply_body`.execute(ctx.trx);
+                   (o.reply_body IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.reply_body'))}, false)) AS reply_body,
+                   (o.resolution_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.resolution_note'))}, false)) AS resolution_note`.execute(ctx.trx);
       add('ludy_projects.portal_feedback.author_name', portalFeedbackRows.filter((r) => r.author_name).length);
       add('ludy_projects.portal_feedback.body', portalFeedbackRows.filter((r) => r.body).length);
       add('ludy_projects.portal_feedback.reply_body', portalFeedbackRows.filter((r) => r.reply_body).length);
+      add('ludy_projects.portal_feedback.resolution_note', portalFeedbackRows.filter((r) => r.resolution_note).length);
 
       const portalUpdateTitleMatch = freeTextMatch(probe, sql.ref('pu.title'));
       const portalUpdateBodyMatch = freeTextMatch(probe, sql.ref('pu.body_md'));
@@ -6548,18 +6579,34 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.portal_task.client_summary', portalTasks.filter((r) => r.client_summary).length);
 
       const portalLinkLabelMatch = freeTextMatch(probe, sql.ref('pl.label'));
-      const { rows: portalLinks } = await sql<{ label: boolean }>`
+      const portalLinkBrandNameMatch = freeTextMatch(probe, sql.ref('pl.brand_name'));
+      const { rows: portalLinks } = await sql<{ label: boolean; brand_name: boolean }>`
         UPDATE ludy_projects.portal_link pl
-           SET label = COALESCE(
-                         NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pl.label'), REDACTED_MARK)}, ${PROJECT_PORTAL_LABEL_MAX}::int)), ''),
-                         ${REDACTED_MARK}
-                       ),
+           SET label = CASE
+                         WHEN ${portalLinkLabelMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pl.label'), REDACTED_MARK)}, ${PROJECT_PORTAL_LABEL_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE pl.label
+                       END,
+               brand_name = CASE
+                              WHEN pl.brand_name IS NOT NULL AND ${portalLinkBrandNameMatch}
+                                THEN COALESCE(
+                                  NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pl.brand_name'), REDACTED_MARK)}, ${PROJECT_PORTAL_BRAND_NAME_MAX}::int)), ''),
+                                  ${REDACTED_MARK}
+                                )
+                              ELSE pl.brand_name
+                            END,
                updated_at = ${ctx.now}
           FROM ludy_projects.portal_link o
          WHERE o.org_id = pl.org_id AND o.id = pl.id AND pl.org_id = ${ctx.orgId}::uuid
-           AND ${portalLinkLabelMatch}
-         RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
+           AND (${portalLinkLabelMatch}
+             OR (pl.brand_name IS NOT NULL AND coalesce(${portalLinkBrandNameMatch}, false)))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label,
+                   (o.brand_name IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.brand_name'))}, false)) AS brand_name`.execute(ctx.trx);
       add('ludy_projects.portal_link.label', portalLinks.filter((r) => r.label).length);
+      add('ludy_projects.portal_link.brand_name', portalLinks.filter((r) => r.brand_name).length);
 
       const intakeTitleMatch = freeTextMatch(probe, sql.ref('pif.title'));
       const intakeDescMatch = freeTextMatch(probe, sql.ref('pif.description'));

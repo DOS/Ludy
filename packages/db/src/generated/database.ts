@@ -7713,6 +7713,13 @@ export interface ProjectsPortalFeedbackTable {
   replied_by: string | null;
   replied_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  resolution_status: Generated<string>;
+  resolved_by: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  resolution_note: string | null;
+  linked_task_id: string | null;
+  reply_count: Generated<number>;
+  reply_updated_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.portal_link */
@@ -7730,6 +7737,10 @@ export interface ProjectsPortalLinkTable {
   created_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  brand_name: string | null;
+  brand_accent: string | null;
+  brand_logo: string | null;
+  hide_brand_footer: Generated<boolean>;
 }
 
 /** ludy_projects.portal_task */
@@ -7745,6 +7756,7 @@ export interface ProjectsPortalTaskTable {
   added_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  approval_required: Generated<boolean>;
 }
 
 /** ludy_projects.portal_update */

@@ -442,8 +442,11 @@ import {
   zProjectPortalFeedbackDigestResult,
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
+  zProjectPortalFeedbackReopenInput,
   zProjectPortalFeedbackReplyInput,
   zProjectPortalFeedbackReplyResult,
+  zProjectPortalFeedbackResolutionResult,
+  zProjectPortalFeedbackResolveInput,
   zProjectPortalFeedbackShareToCommsInput,
   zProjectPortalFeedbackShareToCommsResult,
   zProjectPortalLinkCreateInput,
@@ -1472,6 +1475,12 @@ export const projectsContract = {
       convertToTask: oc
         .input(zProjectPortalFeedbackConvertToTaskInput.extend({ idempotencyKey: zId }))
         .output(zProjectPortalFeedbackConvertToTaskResult),
+      resolve: oc
+        .input(zProjectPortalFeedbackResolveInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalFeedbackResolutionResult),
+      reopen: oc
+        .input(zProjectPortalFeedbackReopenInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalFeedbackResolutionResult),
       digest: oc
         .input(zProjectPortalFeedbackDigestInput)
         .output(zProjectPortalFeedbackDigestResult),
