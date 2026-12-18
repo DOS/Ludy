@@ -832,7 +832,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     const epochBefore = meetingRecordingQueueStore.epoch();
     const sessionMoved = () =>
       tenantScopeRef.current !== tenantBefore ||
-      (keyBefore !== '' && scopeKeyRef.current !== keyBefore) ||
+      (keyBefore !== '' && scopeKeyRef.current !== '' && scopeKeyRef.current !== keyBefore) ||
       meetingRecordingQueueStore.epoch() !== epochBefore;
     actionLockRef.current = true;
     setBusyAction('stopping');
