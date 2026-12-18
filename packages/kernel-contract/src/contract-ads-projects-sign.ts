@@ -216,6 +216,9 @@ import {
   PROJECT_EXPENSE_UPDATE_ISSUE,
   zProjectRetainerRolloverInput,
   zProjectRetainerRolloverResult,
+  zProjectRetainerStatusInput,
+  zProjectRetainerStatusResult,
+  zProjectRetainerUpdateConfigInput,
   zProjectBudgetHealthBriefInput,
   zProjectBudgetHealthBriefResult,
   zProjectTimeUpdateFields,
@@ -1346,6 +1349,12 @@ export const projectsContract = {
     .input(zProjectTimeUnmarkBilledInput.extend({ idempotencyKey: zId }))
     .output(zProjectTimeUnmarkBilledResult),
   retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
+  retainer: {
+    getStatus: oc.input(zProjectRetainerStatusInput).output(zProjectRetainerStatusResult),
+    updateConfig: oc
+      .input(zProjectRetainerUpdateConfigInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerStatusResult),
+  },
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
   expenses: {
     list: oc.input(zProjectExpenseListInput).output(zProjectExpenseListResult),

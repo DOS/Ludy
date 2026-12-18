@@ -60,6 +60,7 @@ import {
   projectExpenseQueries,
   projectExpenseUpdate,
 } from './expenses.ts';
+import { projectRetainerCommands, projectRetainerQueries } from './retainer.ts';
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
@@ -797,6 +798,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectAutomationCommands,
   ...projectCalendarFeedCommands,
   ...projectExpenseCommands,
+  ...projectRetainerCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -856,4 +858,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectAutomationQueries,
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
+  ...projectRetainerQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

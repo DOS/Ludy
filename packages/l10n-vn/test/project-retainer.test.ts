@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for pure decimal.js Retainer period window, carry-in rollover, and burn engine (Wave 29D Slice 1, Refs #9791).
+import { describe, expect, it } from 'vitest';
+import {
+  computeRetainerCarryInHours,
+  computeRetainerCycleBurnSummary,
+  resolveRetainerPeriodWindow,
+} from '../src/project-retainer.ts';
+
+describe('Wave 29D Slice 1: pure decimal.js retainer engine (#9791)', () => {
+  describe('resolveRetainerPeriodWindow', () => {
+    it('resolves monthly windows including leap-year February and December year rollover', () => {
+      expect(resolveRetainerPeriodWindow('2028-02-15', 'monthly')).toEqual({
+        cadence: 'monthly',
+        periodKey: '2028-02',
+        startOn: '2028-02-01',
+        endOn: '2028-02-29',
+        nextCycleOn: '2028-03-01',
+        windowStartIso: '2028-02-01T00:00:00+07:00',
+        windowEndExclusiveIso: '2028-03-01T00:00:00+07:00',
+      });
+
+      expect(resolveRetainerPeriodWindow('2027-02-10', 'monthly')).toEqual({
+        cadence: 'monthly',
+        periodKey: '2027-02',
+        startOn: '2027-02-01',
+        endOn: '2027-02-28',
+        nextCycleOn: '2027-03-01',
+        windowStartIso: '2027-02-01T00:00:00+07:00',
+        windowEndExclusiveIso: '2027-03-01T00:00:00+07:00',
+      });
+
+      expect(resolveRetainerPeriodWindow('2026-12-31', 'monthly')).toEqual({
+        cadence: 'monthly',
+        periodKey: '2026-12',
+        startOn: '2026-12-01',
+        endOn: '2026-12-31',
+        nextCycleOn: '2027-01-01',
+        windowStartIso: '2026-12-01T00:00:00+07:00',
+        windowEndExclusiveIso: '2027-01-01T00:00:00+07:00',
+      });
+    });
+
+    it('resolves all four quarterly windows including Q4 year rollover', () => {
+      expect(resolveRetainerPeriodWindow('2026-01-05', 'quarterly')).toMatchObject({
+        cadence: 'quarterly',
+        periodKey: '2026-Q1',
+        startOn: '2026-01-01',
+        endOn: '2026-03-31',
+        nextCycleOn: '2026-04-01',
+      });
+
+      expect(resolveRetainerPeriodWindow('2026-06-30', 'quarterly')).toMatchObject({
+        periodKey: '2026-Q2',
+        startOn: '2026-04-01',
+        endOn: '2026-06-30',
+        nextCycleOn: '2026-07-01',
+      });
+
+      expect(resolveRetainerPeriodWindow('2026-08-19', 'quarterly')).toMatchObject({
+        periodKey: '2026-Q3',
+        startOn: '2026-07-01',
+        endOn: '2026-09-30',
+        nextCycleOn: '2026-10-01',
+      });
+
+      expect(resolveRetainerPeriodWindow('2026-11-12', 'quarterly')).toEqual({
+        cadence: 'quarterly',
+        periodKey: '2026-Q4',
+        startOn: '2026-10-01',
+        endOn: '2026-12-31',
+        nextCycleOn: '2027-01-01',
+        windowStartIso: '2026-10-01T00:00:00+07:00',
+        windowEndExclusiveIso: '2027-01-01T00:00:00+07:00',
+      });
+    });
+
+    it('rejects malformed or impossible calendar dates', () => {
+      expect(() => resolveRetainerPeriodWindow('2026-02-29', 'monthly')).toThrow();
+      expect(() => resolveRetainerPeriodWindow('2026-13-01', 'quarterly')).toThrow();
+      expect(() => resolveRetainerPeriodWindow('not-a-date', 'monthly')).toThrow();
+    });
+  });
+
+  describe('computeRetainerCarryInHours', () => {
+    it('returns 0.00 when rolloverMode is none or previous cycle had overage', () => {
+      expect(
+        computeRetainerCarryInHours({
+          rolloverMode: 'none',
+          previousEffectiveCapHours: '40.00',
+          previousUsedHours: '25.00',
+          rolloverCapHours: '10.00',
+        }),
+      ).toBe('0.00');
+
+      expect(
+        computeRetainerCarryInHours({
+          rolloverMode: 'carry_unused',
+          previousEffectiveCapHours: '40.00',
+          previousUsedHours: '45.50',
+          rolloverCapHours: '10.00',
+        }),
+      ).toBe('0.00');
+    });
+
+    it('clamps unused hours to rolloverCapHours with exact decimal.js precision', () => {
+      expect(
+        computeRetainerCarryInHours({
+          rolloverMode: 'carry_unused',
+          previousEffectiveCapHours: '40.00',
+          previousUsedHours: '25.33',
+          rolloverCapHours: '10.00',
+        }),
+      ).toBe('10.00');
+
+      expect(
+        computeRetainerCarryInHours({
+          rolloverMode: 'carry_unused',
+          previousEffectiveCapHours: '40.00',
+          previousUsedHours: '34.67',
+          rolloverCapHours: '10.00',
+        }),
+      ).toBe('5.33');
+
+      expect(
+        computeRetainerCarryInHours({
+          rolloverMode: 'carry_unused',
+          previousEffectiveCapHours: '40.00',
+          previousUsedHours: '22.25',
+          rolloverCapHours: null,
+        }),
+      ).toBe('17.75');
+
+      expect(
+        computeRetainerCarryInHours({
+          rolloverMode: 'carry_unused',
+          previousEffectiveCapHours: '40.00',
+          previousUsedHours: '10.00',
+          rolloverCapHours: '0',
+        }),
+      ).toBe('0.00');
+    });
+  });
+
+  describe('computeRetainerCycleBurnSummary', () => {
+    it('computes exact burn thresholds (none, healthy, warning_80, over_100) including carry-in hours', () => {
+      // No hours cap -> burnStatus 'none'
+      const unset = computeRetainerCycleBurnSummary({
+        hoursCap: null,
+        billableMinutes: 120,
+        nonBillableMinutes: 30,
+      });
+      expect(unset.burnStatus).toBe('none');
+      expect(unset.effectiveCapHours).toBeNull();
+      expect(unset.usedBillableHours).toBe('2.00');
+      expect(unset.usedNonBillableHours).toBe('0.50');
+      expect(unset.burnPct).toBeNull();
+
+      // 40h cap + 10h carry-in = 50h effective cap; 39h used = 78.0% -> healthy
+      const healthy = computeRetainerCycleBurnSummary({
+        hoursCap: '40.00',
+        carryInHours: '10.00',
+        billableMinutes: 39 * 60,
+        nonBillableMinutes: 90,
+      });
+      expect(healthy.effectiveCapHours).toBe('50.00');
+      expect(healthy.remainingHours).toBe('11.00');
+      expect(healthy.overageHours).toBe('0.00');
+      expect(healthy.burnPct).toBe('78.0');
+      expect(healthy.burnStatus).toBe('healthy');
+
+      // Exactly 80.0% -> warning_80
+      const warning = computeRetainerCycleBurnSummary({
+        hoursCap: '40.00',
+        carryInHours: '10.00',
+        billableMinutes: 40 * 60,
+      });
+      expect(warning.burnPct).toBe('80.0');
+      expect(warning.burnStatus).toBe('warning_80');
+      expect(warning.remainingHours).toBe('10.00');
+      expect(warning.overageHours).toBe('0.00');
+
+      // Fractional minutes (100/3 hours = 33.33h) on 33.33h cap -> over_100 with exact decimal.js
+      const over = computeRetainerCycleBurnSummary({
+        hoursCap: '40.00',
+        carryInHours: '5.00',
+        billableMinutes: 46 * 60 + 20, // 46.3333...h -> 46.33h
+      });
+      expect(over.effectiveCapHours).toBe('45.00');
+      expect(over.usedBillableHours).toBe('46.33');
+      expect(over.remainingHours).toBe('-1.33');
+      expect(over.overageHours).toBe('1.33');
+      expect(over.burnPct).toBe('103.0');
+      expect(over.burnStatus).toBe('over_100');
+    });
+
+    it('computes exact renewal countdown statuses (none, upcoming_30, urgent_7, expired)', () => {
+      expect(
+        computeRetainerCycleBurnSummary({
+          hoursCap: '40',
+          billableMinutes: 0,
+          renewalOn: '2026-08-01',
+          todayVn: '2026-06-01',
+        }),
+      ).toMatchObject({ daysUntilRenewal: 61, renewalStatus: 'none' });
+
+      expect(
+        computeRetainerCycleBurnSummary({
+          hoursCap: '40',
+          billableMinutes: 0,
+          renewalOn: '2026-07-01',
+          todayVn: '2026-06-01',
+        }),
+      ).toMatchObject({ daysUntilRenewal: 30, renewalStatus: 'upcoming_30' });
+
+      expect(
+        computeRetainerCycleBurnSummary({
+          hoursCap: '40',
+          billableMinutes: 0,
+          renewalOn: '2026-06-08',
+          todayVn: '2026-06-01',
+        }),
+      ).toMatchObject({ daysUntilRenewal: 7, renewalStatus: 'urgent_7' });
+
+      expect(
+        computeRetainerCycleBurnSummary({
+          hoursCap: '40',
+          billableMinutes: 0,
+          renewalOn: '2026-06-01',
+          todayVn: '2026-06-01',
+        }),
+      ).toMatchObject({ daysUntilRenewal: 0, renewalStatus: 'urgent_7' });
+
+      expect(
+        computeRetainerCycleBurnSummary({
+          hoursCap: '40',
+          billableMinutes: 0,
+          renewalOn: '2026-05-31',
+          todayVn: '2026-06-01',
+        }),
+      ).toMatchObject({ daysUntilRenewal: -1, renewalStatus: 'expired' });
+    });
+  });
+});
