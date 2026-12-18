@@ -9,7 +9,6 @@ import {
   zDocumentRequestRemindInput,
   zDocumentRequestLinkRotateInput,
   zDocumentRequestLinkRevokeInput,
-  zDocumentRequestRecordPublicUploadInput,
   zDocumentRequestListInput,
   zDocumentRequestByBankLinesInput,
   type DocumentRequestByBankLineRow,
@@ -18,7 +17,6 @@ import {
   type DocumentRequestItemStatus,
   type DocumentRequestLinkRevokeResult,
   type DocumentRequestLinkRotateResult,
-  type DocumentRequestPublicUploadResult,
   type DocumentRequestRow,
   type DocumentRequestStatus,
 } from '@ludy/kernel-contract';
@@ -48,30 +46,6 @@ function conflictError(): DomainError {
     'document_request_conflict',
     409,
     'Some bank lines already have an active document request',
-  );
-}
-
-function linkInvalidError(): DomainError {
-  return new DomainError(
-    'DOCUMENT_REQUEST_LINK_INVALID',
-    404,
-    'Liên kết gửi chứng từ không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
-  );
-}
-
-function uploadLimitError(): DomainError {
-  return new DomainError(
-    'DOCUMENT_REQUEST_UPLOAD_LIMIT',
-    422,
-    'Liên kết gửi chứng từ đã đạt giới hạn số tệp tải lên',
-  );
-}
-
-function itemInvalidError(): DomainError {
-  return new DomainError(
-    'DOCUMENT_REQUEST_ITEM_INVALID',
-    422,
-    'Dòng sao kê không hợp lệ hoặc đã hoàn tất đối soát',
   );
 }
 
@@ -366,11 +340,14 @@ export const documentRequestLinkRevoke = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', payload.requestId)
+      .where('status', 'in', ['draft', 'sent', 'partially_received'])
+      .where('link_token_hash', 'is not', null)
+      .where('link_revoked_at', 'is', null)
       .returning(['id', 'legal_entity_id'])
       .executeTakeFirst();
 
     if (!req) {
-      throw new DomainError('not_found', 404, 'Yêu cầu không tồn tại');
+      throw new DomainError('not_found', 404, 'Không tìm thấy liên kết đang hoạt động để thu hồi');
     }
 
     ctx.audit({
@@ -382,141 +359,6 @@ export const documentRequestLinkRevoke = defineCommand({
       requestId: req.id,
       revoked: true,
       linkRevokedAt: now.toISOString(),
-    };
-  },
-});
-
-export const documentRequestRecordPublicUpload = defineCommand({
-  name: 'finance.document_request.record_public_upload',
-  input: zDocumentRequestRecordPublicUploadInput,
-  risk: 'R2',
-  sideEffect: 'external',
-  access: 'system',
-  async handler(ctx, payload): Promise<DocumentRequestPublicUploadResult> {
-    if (ctx.actor.type !== 'system') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới ghi nhận được tệp tải lên qua liên kết công khai');
-    }
-
-    const now = new Date();
-    const req = await ctx.trx
-      .selectFrom('ludy_finance.document_request')
-      .select([
-        'id',
-        'legal_entity_id',
-        'status',
-        'link_expires_at',
-        'link_revoked_at',
-        'link_issued_by',
-        'upload_count',
-        'max_uploads',
-        'created_by',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('link_token_hash', '=', payload.tokenHash)
-      .forUpdate()
-      .executeTakeFirst();
-
-    const issuerUserId = req?.link_issued_by ?? req?.created_by ?? null;
-    if (
-      !req ||
-      req.link_revoked_at !== null ||
-      req.link_expires_at === null ||
-      new Date(req.link_expires_at).getTime() <= now.getTime() ||
-      (req.status !== 'draft' && req.status !== 'sent' && req.status !== 'partially_received') ||
-      !issuerUserId
-    ) {
-      throw linkInvalidError();
-    }
-
-    const { rows: issuerRows } = await sql<{ active: boolean }>`
-      SELECT ludy_finance.document_request_link_issuer_active(${ctx.orgId}::uuid, ${issuerUserId}::uuid) AS active
-    `.execute(ctx.trx);
-
-    if (!issuerRows[0]?.active) {
-      throw linkInvalidError();
-    }
-
-    if (req.upload_count >= req.max_uploads) {
-      throw uploadLimitError();
-    }
-
-    const itemId = payload.itemId ?? null;
-    let lockedItem: { id: string; status: DocumentRequestItemStatus } | undefined;
-    if (itemId !== null) {
-      lockedItem = await ctx.trx
-        .selectFrom('ludy_finance.document_request_item')
-        .select(['id', 'status'])
-        .where('org_id', '=', ctx.orgId)
-        .where('request_id', '=', req.id)
-        .where('id', '=', itemId)
-        .where('status', 'in', ['pending', 'received'])
-        .forUpdate()
-        .executeTakeFirst();
-
-      if (!lockedItem) {
-        throw itemInvalidError();
-      }
-    }
-
-    const filed = await ctx.run<{ fileId: string; duplicate: boolean }>('kernel.file.ingest', {
-      filename: payload.filename,
-      contentType: payload.contentType,
-      sizeBytes: payload.sizeBytes,
-      sha256: payload.sha256,
-      storageKey: payload.storageKey,
-      generation: payload.generation,
-      source: 'upload',
-      legalEntityId: req.legal_entity_id,
-    });
-
-    if (lockedItem) {
-      await ctx.trx
-        .updateTable('ludy_finance.document_request_item')
-        .set({
-          received_file_ids: sql<string[]>`CASE WHEN ${filed.fileId}::uuid = ANY(received_file_ids) THEN received_file_ids ELSE array_append(received_file_ids, ${filed.fileId}::uuid) END`,
-          received_at: now,
-          status: lockedItem.status === 'pending' ? 'received' : lockedItem.status,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', lockedItem.id)
-        .execute();
-    }
-
-    const nextStatus: DocumentRequestStatus =
-      req.status === 'draft' || req.status === 'sent' ? 'partially_received' : req.status;
-
-    const updated = await ctx.trx
-      .updateTable('ludy_finance.document_request')
-      .set({
-        upload_count: sql<number>`upload_count + 1`,
-        status: nextStatus,
-        updated_at: now,
-        ...(lockedItem
-          ? {}
-          : {
-              general_file_ids: sql<string[]>`CASE WHEN ${filed.fileId}::uuid = ANY(general_file_ids) THEN general_file_ids ELSE array_append(general_file_ids, ${filed.fileId}::uuid) END`,
-            }),
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', req.id)
-      .returning(['upload_count', 'max_uploads'])
-      .executeTakeFirstOrThrow();
-
-    ctx.audit({
-      requestId: req.id,
-      legalEntityId: req.legal_entity_id,
-      itemId,
-      fileId: filed.fileId,
-      duplicate: filed.duplicate,
-      uploadCount: updated.upload_count,
-      maxUploads: updated.max_uploads,
-    });
-
-    return {
-      uploaded: true,
-      itemId,
-      uploadCount: updated.upload_count,
-      maxUploads: updated.max_uploads,
     };
   },
 });
@@ -653,7 +495,6 @@ export const documentRequestCommands = [
   documentRequestRemind,
   documentRequestLinkRotate,
   documentRequestLinkRevoke,
-  documentRequestRecordPublicUpload,
 ];
 
 export const documentRequestQueries = [

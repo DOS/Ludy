@@ -37932,7 +37932,6 @@ export const vi = {
         remind: 'Gửi nhắc nhở',
         link_rotate: 'Tạo lại liên kết gửi chứng từ',
         link_revoke: 'Thu hồi liên kết gửi chứng từ',
-        record_public_upload: 'Ghi nhận chứng từ tải lên qua liên kết công khai',
         list: 'Danh sách yêu cầu',
         by_bank_lines: 'Yêu cầu theo dòng sao kê',
       },

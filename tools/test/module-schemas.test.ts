@@ -244,7 +244,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/sign-worker.ts': { modules: ['sign'], why: 'the eSign PDF inspect/seal workers and sweeps, worked and scheduled only when sign is installed (worker.ts)' },
   'apps/kernel/src/document-request-link.ts': {
     modules: ['finance'],
-    why: 'orgless public Finance document-request upload link routes (#9725, Wave 4B Step 2-1): calls ludy_finance.document_request_public_view and document_request_public_preflight behind publicPageAllowed, registered only when finance is installed (http.ts)',
+    why: 'orgless public Finance document-request upload link routes (#9725, Wave 4B Step 2-1): calls ludy_finance.document_request_public_view, document_request_public_preflight, and document_request_public_record_upload behind publicPageAllowed, registered only when finance is installed (http.ts)',
   },
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {

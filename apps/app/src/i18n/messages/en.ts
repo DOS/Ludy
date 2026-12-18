@@ -37908,7 +37908,6 @@ export const en = {
         remind: 'Send reminder',
         link_rotate: 'Rotate document upload link',
         link_revoke: 'Revoke document upload link',
-        record_public_upload: 'Record public document upload',
         list: 'Document requests',
         by_bank_lines: 'Requests by bank lines',
       },

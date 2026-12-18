@@ -69,18 +69,6 @@ export const zDocumentRequestLinkRevokeResult = z.object({
 });
 export type DocumentRequestLinkRevokeResult = z.infer<typeof zDocumentRequestLinkRevokeResult>;
 
-export const zDocumentRequestRecordPublicUploadInput = z.object({
-  tokenHash: z.string().regex(/^[0-9a-f]{64}$/),
-  itemId: zId.nullable().optional(),
-  filename: z.string().min(1).max(255),
-  contentType: z.enum(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'application/xml']),
-  sizeBytes: z.number().int().positive().max(10 * 1024 * 1024),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  storageKey: z.string().min(1),
-  generation: z.string().min(1),
-});
-export type DocumentRequestRecordPublicUploadInput = z.infer<typeof zDocumentRequestRecordPublicUploadInput>;
-
 export const zDocumentRequestListInput = z.object({
   legalEntityId: zId,
   status: zDocumentRequestStatus.optional(),

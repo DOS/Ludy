@@ -260,6 +260,7 @@ DECLARE
   v_file_id uuid;
   v_existing_file record;
   v_duplicate boolean := false;
+  v_already_attached boolean := false;
   v_emit_ingested boolean := false;
   v_event_id uuid;
   v_next_status text;
@@ -276,6 +277,7 @@ BEGIN
     r.status,
     r.upload_count,
     r.max_uploads,
+    r.general_file_ids,
     r.link_expires_at,
     r.link_revoked_at,
     r.link_issued_by,
@@ -334,7 +336,7 @@ BEGIN
   END IF;
 
   IF p_item_id IS NOT NULL THEN
-    SELECT i.id, i.status
+    SELECT i.id, i.status, i.received_file_ids
     INTO v_item
     FROM ludy_finance.document_request_item i
     WHERE i.org_id = v_req.org_id
@@ -410,9 +412,18 @@ BEGIN
         AND id = v_file_id;
     END IF;
 
-    IF v_existing_file.source = 'social' AND NOT EXISTS (
-      SELECT 1 FROM ludy_kernel.extraction x WHERE x.org_id = v_req.org_id AND x.file_id = v_file_id
-    ) THEN
+    IF v_existing_file.source = 'social'
+       AND NOT EXISTS (
+         SELECT 1 FROM ludy_kernel.extraction x WHERE x.org_id = v_req.org_id AND x.file_id = v_file_id
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM ludy_kernel.activity a
+         WHERE a.org_id = v_req.org_id
+           AND a.record_type = 'kernel.file'
+           AND a.record_id = v_file_id
+           AND a.kind = 'file.received'
+       ) THEN
       v_emit_ingested := true;
     ELSE
       v_duplicate := true;
@@ -432,26 +443,29 @@ BEGIN
   END IF;
 
   IF p_item_id IS NOT NULL THEN
+    v_already_attached := (v_file_id = ANY(COALESCE(v_item.received_file_ids, '{}'::uuid[])));
     UPDATE ludy_finance.document_request_item
     SET received_file_ids = CASE
-          WHEN v_file_id = ANY(received_file_ids) THEN received_file_ids
+          WHEN v_already_attached THEN received_file_ids
           ELSE pg_catalog.array_append(received_file_ids, v_file_id)
         END,
         received_at = v_now,
         status = CASE WHEN status = 'pending' THEN 'received' ELSE status END
     WHERE org_id = v_req.org_id
       AND id = v_item.id;
+  ELSE
+    v_already_attached := (v_file_id = ANY(COALESCE(v_req.general_file_ids, '{}'::uuid[])));
   END IF;
 
   v_next_status := CASE WHEN v_req.status IN ('draft', 'sent') THEN 'partially_received' ELSE v_req.status END;
 
   UPDATE ludy_finance.document_request
-  SET upload_count = upload_count + 1,
+  SET upload_count = CASE WHEN v_already_attached THEN upload_count ELSE upload_count + 1 END,
       status = v_next_status,
       updated_at = v_now,
       general_file_ids = CASE
         WHEN p_item_id IS NOT NULL THEN general_file_ids
-        WHEN v_file_id = ANY(general_file_ids) THEN general_file_ids
+        WHEN v_already_attached THEN general_file_ids
         ELSE pg_catalog.array_append(general_file_ids, v_file_id)
       END
   WHERE org_id = v_req.org_id
@@ -473,7 +487,7 @@ BEGIN
   VALUES (
     v_req.org_id,
     'system',
-    'finance.document_request_link',
+    NULL,
     'finance.document_request.record_public_upload',
     ludy_kernel.uuid_v7(),
     'ok',
@@ -481,11 +495,13 @@ BEGIN
     v_req.id,
     p_sha256,
     pg_catalog.jsonb_build_object(
+      'actor', 'finance.document_request_link',
       'requestId', v_req.id,
       'legalEntityId', v_req.legal_entity_id,
       'itemId', p_item_id,
       'fileId', v_file_id,
       'duplicate', v_duplicate,
+      'alreadyAttached', v_already_attached,
       'uploadCount', v_new_count,
       'maxUploads', v_req.max_uploads
     )
@@ -499,35 +515,10 @@ BEGIN
   );
 END $$;
 
-CREATE OR REPLACE FUNCTION ludy_finance.document_request_link_issuer_active(p_org uuid, p_user uuid)
-RETURNS boolean
-LANGUAGE plpgsql
-STABLE
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-BEGIN
-  IF p_org IS NULL OR p_user IS NULL OR ludy_kernel.ctx_org_id() IS DISTINCT FROM p_org THEN
-    RETURN false;
-  END IF;
-
-  RETURN EXISTS (
-    SELECT 1
-    FROM ludy_kernel.tenant_member tm
-    JOIN ludy_kernel.user_account u
-      ON u.id = tm.user_id
-     AND u.disabled_at IS NULL
-    WHERE tm.org_id = p_org
-      AND tm.user_id = p_user
-      AND tm.role IN ('owner', 'admin', 'member')
-  );
-END $$;
-
 REVOKE ALL ON FUNCTION ludy_finance.public_page_org(text, text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 REVOKE ALL ON FUNCTION ludy_finance.document_request_public_view(text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 REVOKE ALL ON FUNCTION ludy_finance.document_request_public_preflight(text, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 REVOKE ALL ON FUNCTION ludy_finance.document_request_public_record_upload(text, uuid, text, text, integer, text, text, text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
-REVOKE ALL ON FUNCTION ludy_finance.document_request_link_issuer_active(uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 DO $$
 DECLARE
   r record;
@@ -542,11 +533,9 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.document_request_public_view(text) FROM %I', r.rolname);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.document_request_public_preflight(text, uuid) FROM %I', r.rolname);
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.document_request_public_record_upload(text, uuid, text, text, integer, text, text, text) FROM %I', r.rolname);
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.document_request_link_issuer_active(uuid, uuid) FROM %I', r.rolname);
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_finance.public_page_org(text, text) TO ludy_app;
 GRANT EXECUTE ON FUNCTION ludy_finance.document_request_public_view(text) TO ludy_app;
 GRANT EXECUTE ON FUNCTION ludy_finance.document_request_public_preflight(text, uuid) TO ludy_app;
 GRANT EXECUTE ON FUNCTION ludy_finance.document_request_public_record_upload(text, uuid, text, text, integer, text, text, text) TO ludy_app;
-GRANT EXECUTE ON FUNCTION ludy_finance.document_request_link_issuer_active(uuid, uuid) TO ludy_tenant;

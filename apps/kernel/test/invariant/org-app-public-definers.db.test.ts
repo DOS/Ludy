@@ -273,7 +273,6 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_email.dkim_key_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.domain_held_elsewhere(text)', 'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.opt_in_token_put(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
-  ['ludy_finance.document_request_link_issuer_active(uuid,uuid)', 'sealed-context definer (requires ctx_org_id matching p_org, granted only to ludy_tenant); checks that a document_request link issuer remains an active non-viewer member inside Runtime-gated finance.document_request.record_public_upload (#9725)'],
   ['ludy_email.personal_data_erase_opt_in_tokens(uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_email.personal_data_erase_unsubscribe_revocations(uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_email.unsubscribe_token_revoke(text,uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id or system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],

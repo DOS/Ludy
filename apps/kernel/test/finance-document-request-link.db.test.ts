@@ -477,6 +477,23 @@ suite('finance document request public upload link (#9725)', () => {
     expect(fileCheck.item!.received_file_ids).toContain(fileCheck.file!.id);
     expect(fileCheck.item!.received_at).not.toBeNull();
 
+    // 3b. Retrying the exact same file on the same item does NOT burn uploadCount
+    const upload1Retry = await postUpload({
+      token,
+      itemId: firstItemId,
+      fileBytes: PDF_BYTES,
+      filename: 'hoa-don-001.pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(upload1Retry.status).toBe(201);
+    const body1Retry = await upload1Retry.json();
+    expect(body1Retry).toEqual({
+      uploaded: true,
+      itemId: firstItemId,
+      uploadCount: 1,
+      maxUploads: 2,
+    });
+
     // 4. Valid XML general upload (no itemId) -> 201, appends to general_file_ids, reaches cap (2/2)
     const upload2 = await postUpload({
       token,
@@ -523,11 +540,14 @@ suite('finance document request public upload link (#9725)', () => {
     expect(finalReq.status).toBe('completed');
     expect(finalReq.itemStatuses).toEqual(['matched', 'matched']);
 
-    // Completed request link is now dead -> opaque 404
+    // Completed request link is now dead -> opaque 404, and link_revoke rejects with 404
     expect((await postView({ token })).status).toBe(404);
+    await expect(
+      rt.execute('finance.document_request.link_revoke', { requestId: created.id }, { actor: asUser(ownerId), orgId }),
+    ).rejects.toMatchObject({ status: 404 });
   });
 
-  it('enforces cross-org isolation, le_scope isolation, and system-only record_public_upload', async () => {
+  it('enforces cross-org isolation, le_scope isolation, link_revoke guards, and ludy_app-only upload definer', async () => {
     const orgA = await setupOrg('isoA');
     const orgB = await setupOrg('isoB');
     const linesA = await seedBankLines(orgA.orgId, orgA.legalEntityId, 1);
@@ -598,21 +618,60 @@ suite('finance document request public upload link (#9725)', () => {
       ),
     ).rejects.toMatchObject({ status: 404 });
 
-    // Regular user cannot call system-only record_public_upload
+    // Request without a link cannot be revoked (404)
+    const noLinkLines = await seedBankLines(orgA.orgId, orgA.legalEntityId, 1);
+    const emailReq = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      {
+        legalEntityId: orgA.legalEntityId,
+        bankLineIds: noLinkLines,
+        recipientName: 'Email Vendor',
+        recipientEmail: 'email-only@example.test',
+        channel: 'email',
+      },
+      { actor: asUser(orgA.ownerId), orgId: orgA.orgId },
+    );
     await expect(
       rt.execute(
-        'finance.document_request.record_public_upload',
-        {
-          tokenHash: sha256Hex(reqA.uploadToken!),
-          filename: 'a.pdf',
-          contentType: 'application/pdf',
-          sizeBytes: PDF_BYTES.byteLength,
-          sha256: sha256Hex(PDF_BYTES),
-          storageKey: `org/${orgA.orgId}/files/${sha256Hex(PDF_BYTES)}`,
-          generation: `content:${sha256Hex(PDF_BYTES)}`,
-        },
+        'finance.document_request.link_revoke',
+        { requestId: emailReq.id },
         { actor: asUser(orgA.ownerId), orgId: orgA.orgId },
       ),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 404 });
+
+    // Cancelled request cannot be revoked (404)
+    await rt.execute(
+      'finance.document_request.cancel',
+      { requestId: reqA.id },
+      { actor: asUser(orgA.ownerId), orgId: orgA.orgId },
+    );
+    await expect(
+      rt.execute(
+        'finance.document_request.link_revoke',
+        { requestId: reqA.id },
+        { actor: asUser(orgA.ownerId), orgId: orgA.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // ludy_tenant cannot execute the ludy_app-only upload SECURITY DEFINER directly
+    await expect(
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('SET LOCAL ROLE ludy_tenant');
+          await c.query(
+            `SELECT ludy_finance.document_request_public_record_upload($1, NULL, 'a.pdf', 'application/pdf', 10, $2, $3, $4)`,
+            [
+              sha256Hex(reqA.uploadToken!),
+              sha256Hex(PDF_BYTES),
+              `org/${orgA.orgId}/${sha256Hex(PDF_BYTES)}`,
+              `content:${sha256Hex(PDF_BYTES)}`,
+            ],
+          );
+        } finally {
+          await c.query('ROLLBACK');
+        }
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
   });
 });
