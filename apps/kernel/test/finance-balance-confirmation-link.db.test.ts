@@ -44,8 +44,10 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
   const dbName = `ludy_balconfirm_${randomUUID().slice(0, 8)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
   let store: MemoryStore;
   let app: ReturnType<typeof createHttpApp>;
 
@@ -151,7 +153,18 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
     pool = createPool({ connectionString: appUrl.toString(), max: 5 });
     db = createDb(pool);
 
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 5 });
+
     rt = new Runtime(db, {
+      manifests: TEST_MANIFESTS,
+    }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    workerRt = new Runtime(createDb(workerPool), {
       manifests: TEST_MANIFESTS,
     }).register({
       commands: [...kernelCommands, ...financeCommands],
@@ -181,6 +194,7 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
 
   afterAll(async () => {
     await pool?.end().catch(() => {});
+    await workerPool?.end().catch(() => {});
     if (ADMIN) {
       const root = new pg.Client({ connectionString: ADMIN });
       await root.connect();
@@ -352,7 +366,7 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
       return Number(r.rows[0]!.n);
     });
 
-    const triage = await rt.execute<{
+    const triage = await workerRt.execute<{
       delta: string | null;
       matches: Array<{ source: string; id: string; matchReason: string }>;
       deterministicSummary: string;
