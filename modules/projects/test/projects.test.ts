@@ -300,7 +300,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.milestone.update',
       'projects.milestone.update_billing',
       'projects.portal.feedback.convert_to_task',
+      'projects.portal.feedback.reopen',
       'projects.portal.feedback.reply',
+      'projects.portal.feedback.resolve',
       'projects.portal.feedback.share_to_comms',
       'projects.portal.link.create',
       'projects.portal.link.revoke',
@@ -514,7 +516,9 @@ describe('@ludy/mod-projects (#2591)', () => {
         (command.name.startsWith('projects.portal.') &&
           command.name !== 'projects.portal.otp_mail_data' &&
           command.name !== 'projects.portal.feedback.share_to_comms' &&
-          command.name !== 'projects.portal.feedback.convert_to_task')
+          command.name !== 'projects.portal.feedback.convert_to_task' &&
+          command.name !== 'projects.portal.feedback.resolve' &&
+          command.name !== 'projects.portal.feedback.reopen')
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('external');
