@@ -1270,14 +1270,17 @@ describe('Cross-meeting isolation and background refetch preservation (#9993)', 
 
     await renderMeeting('m1');
 
+    const translationTargetSelect = () =>
+      container.querySelector('[data-testid="translation-target"]')?.querySelector('select') ?? null;
+
     // 1. Pick Japanese translation target on Meeting A.
-    const targetSelect = container.querySelector('[data-testid="translation-target"] select');
+    const targetSelect = translationTargetSelect();
     expect(targetSelect).not.toBeNull();
     expect(targetSelect?.value).toBe('en');
     await act(async () => {
       if (targetSelect) pickSelectValue(targetSelect, 'ja');
     });
-    expect(container.querySelector('[data-testid="translation-target"] select')?.value).toBe('ja');
+    expect(translationTargetSelect()?.value).toBe('ja');
 
     // 2. Edit a word on Meeting A so WordFixOffer appears.
     const editBtn = container.querySelector(`button[aria-label="${en.meetings.transcript.editLine.replace('{time}', '0:00')}"]`);
@@ -1309,7 +1312,7 @@ describe('Cross-meeting isolation and background refetch preservation (#9993)', 
 
     // 4. Switch to Meeting B: translation target resets to default ('en'), WordFixOffer and mergeStatus clear.
     await renderMeeting('m2');
-    expect(container.querySelector('[data-testid="translation-target"] select')?.value).toBe('en');
+    expect(translationTargetSelect()?.value).toBe('en');
     expect(container.querySelector('[data-testid="word-fix"]')).toBeNull();
     expect(container.querySelector('[data-testid="transcript-merge-status"]')?.textContent).toBe('');
 
