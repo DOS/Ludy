@@ -4,7 +4,7 @@
 // the contact's timeline gets one line of fixed words, never the note), and the screen says so before the click, with the reminders a save closes (#7186). What the checks dropped of Vy's answer is said too. It works
 // with Vy off: the recorder types the same two fields. The day of the next step is only ever one the meeting wrote for an action item, shown, never typed.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { DEAL_UPDATE_NOTE_MAX, DEAL_UPDATE_STEP_MAX, type DealUpdateAnswer, type DealUpdateConfirmed, type DealUpdateStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -13,6 +13,13 @@ import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import {
+  copyHandoffText,
+  formatDealUpdatePlainText,
+  getCharLimitStatus,
+  type CharLimitStatus,
+} from '../lib/meeting-handoffs-workbench.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 const STATE = { used: 'state.used', none: 'state.none', off: 'state.off', busy: 'state.busy', budget: 'state.budget', failed: 'state.failed' } as const;
 const REASON = { off: 'state.off', forbidden: 'forbidden', paused: 'state.budget', budget: 'state.budget' } as const;
@@ -48,10 +55,16 @@ export function DroppedHint({ count }: { count: number }) {
   );
 }
 
+function charCounterClass(limit: CharLimitStatus): string {
+  if (limit.atLimit) return 'text-xs font-medium text-destructive tabular-nums';
+  if (limit.nearLimit) return 'text-xs font-medium text-warning tabular-nums';
+  return 'text-xs text-muted-foreground tabular-nums';
+}
+
 export function MeetingDealUpdate({ meetingId }: { meetingId: string }) {
   const status = useQuery({ ...orpc.meetings.dealUpdate.status.queryOptions({ input: { meetingId } }), ...FRESH });
   if (!status.data || !status.data.available || !status.data.deal || status.data.minutesKey === null) return null;
-  return <DealUpdateCard meetingId={meetingId} status={status.data} onStale={() => void status.refetch()} />;
+  return <DealUpdateCard key={meetingId} meetingId={meetingId} status={status.data} onStale={() => void status.refetch()} />;
 }
 
 function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; status: DealUpdateStatus; onStale: () => void }) {
@@ -74,14 +87,27 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   const [done, setDone] = useState<DealUpdateConfirmed | null>(null);
   // One key per version of the form: a double click or a retry of the same save is the same request, and any edit is a new one.
   const key = useRef<string>(crypto.randomUUID());
+  const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
+  const mountedRef = useRef(true);
+  const proposeEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const copy = useCopyFeedback(copyHandoffText);
   const touch = () => {
     key.current = crypto.randomUUID();
     setDone(null);
   };
 
   const propose = useMutation({
-    mutationFn: () => orpc.meetings.dealUpdate.propose.call({ meetingId }),
-    onSuccess: (answer: DealUpdateAnswer) => {
+    mutationFn: ({ targetMeetingId }: { targetMeetingId: string; epoch: number }) =>
+      orpc.meetings.dealUpdate.propose.call({ meetingId: targetMeetingId }),
+    onSuccess: (answer: DealUpdateAnswer, vars: { targetMeetingId: string; epoch: number }) => {
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current || vars.epoch !== proposeEpochRef.current) return;
       setState(answer.ai);
       if (answer.ai !== 'used' || answer.minutesKey === null) return;
       setStep(answer.nextStep?.text ?? '');
@@ -96,9 +122,9 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   });
 
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (targetMeetingId: string) =>
       orpc.meetings.dealUpdate.confirm.call({
-        meetingId,
+        meetingId: targetMeetingId,
         dealId: deal.id,
         minutesKey,
         nextStep: step.trim() === '' ? null : { text: step.trim(), dueOn },
@@ -106,7 +132,8 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
         ...(status.orgVisible ? {} : { orgVisibleAck: audienceOk }),
         idempotencyKey: key.current,
       }),
-    onError: (error: Error) => {
+    onError: (error: Error, targetMeetingId: string) => {
+      if (!mountedRef.current || targetMeetingId !== meetingIdRef.current) return;
       // The minutes changed since the text on screen was made: read the status again and drop the proposal's key, so a typed update can be saved against the new minutes.
       const code = (error as { code?: string } | null)?.code;
       // The audience changed since the card read it: read the status again so the tick box shows (#6109).
@@ -120,7 +147,8 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
         onStale();
       }
     },
-    onSuccess: (result: DealUpdateConfirmed) => {
+    onSuccess: (result: DealUpdateConfirmed, targetMeetingId: string) => {
+      if (!mountedRef.current || targetMeetingId !== meetingIdRef.current) return;
       setDone(result);
       setStep('');
       setNote('');
@@ -135,10 +163,49 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
     },
   });
 
+  const clearDraft = () => {
+    proposeEpochRef.current += 1;
+    setStep('');
+    setNote('');
+    setDueOn(null);
+    setDueItem(null);
+    setProposalKey(null);
+    setFromVy(false);
+    setReviewed(false);
+    setAudienceOk(false);
+    setState(null);
+    setDone(null);
+    propose.reset();
+    save.reset();
+    key.current = crypto.randomUUID();
+  };
+
+  const copyUpdate = () => {
+    const plainText = formatDealUpdatePlainText({
+      dealTitle: deal.title,
+      dealStage: deal.stage,
+      step,
+      dueOn,
+      dueItem,
+      note,
+      labels: {
+        heading: t('title'),
+        deal: t('copyDeal'),
+        step: t('step'),
+        due: t('copyDue'),
+        note: t('note'),
+      },
+    });
+    copy.run(plainText);
+  };
+
   const empty = step.trim() === '' && note.trim() === '';
+  const hasDraft = step !== '' || note !== '' || fromVy;
   const needAudience = !status.orgVisible && !audienceOk;
   const blocked = empty || (fromVy && !reviewed) || needAudience;
   const reasonKey = status.reason === null ? null : (REASON as Record<string, string>)[status.reason];
+  const stepLimit = getCharLimitStatus(step, DEAL_UPDATE_STEP_MAX);
+  const noteLimit = getCharLimitStatus(note, DEAL_UPDATE_NOTE_MAX);
   return (
     <section className="space-y-3 rounded-lg border p-3" data-testid="meeting-deal-update" aria-label={t('title')}>
       <div className="space-y-1">
@@ -146,7 +213,17 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
         <p className="text-xs text-muted-foreground">{t('desc', { deal: deal.title, stage: deal.stage })}</p>
       </div>
       {status.enabled ? (
-        <Button variant="outline" size="sm" loading={propose.isPending} onClick={() => propose.mutate()} data-testid="deal-update-ask">
+        <Button
+          variant="outline"
+          size="sm"
+          className="max-md:min-h-11"
+          loading={propose.isPending}
+          onClick={() => {
+            proposeEpochRef.current += 1;
+            propose.mutate({ targetMeetingId: meetingId, epoch: proposeEpochRef.current });
+          }}
+          data-testid="deal-update-ask"
+        >
           {propose.isPending ? t('asking') : t('ask')}
         </Button>
       ) : (
@@ -165,12 +242,19 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
       </p>
       {propose.error && <ErrorText>{errorMessage(propose.error)}</ErrorText>}
       <div className="space-y-1">
-        <Label htmlFor={`deal-update-step-${meetingId}`}>{t('step')}</Label>
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor={`deal-update-step-${meetingId}`}>{t('step')}</Label>
+          <span className={charCounterClass(stepLimit)} data-testid="deal-update-step-count">
+            {t('charCount', { used: String(stepLimit.used), max: String(stepLimit.max) })}
+          </span>
+        </div>
         <Input
           id={`deal-update-step-${meetingId}`}
+          className="max-md:min-h-11"
           value={step}
           maxLength={DEAL_UPDATE_STEP_MAX}
           placeholder={t('stepHint')}
+          data-testid="deal-update-step"
           onChange={(e) => {
             setStep(e.target.value);
             // The day belongs to the action item Vy pointed at: a rewritten step no longer has it.
@@ -188,13 +272,19 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
         )}
       </div>
       <div className="space-y-1">
-        <Label htmlFor={`deal-update-note-${meetingId}`}>{t('note')}</Label>
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor={`deal-update-note-${meetingId}`}>{t('note')}</Label>
+          <span className={charCounterClass(noteLimit)} data-testid="deal-update-note-count">
+            {t('charCount', { used: String(noteLimit.used), max: String(noteLimit.max) })}
+          </span>
+        </div>
         <Textarea
           id={`deal-update-note-${meetingId}`}
           rows={3}
           value={note}
           maxLength={DEAL_UPDATE_NOTE_MAX}
           placeholder={t('noteHint')}
+          data-testid="deal-update-note"
           onChange={(e) => {
             setNote(e.target.value);
             touch();
@@ -226,9 +316,22 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
           {empty ? t('needText') : fromVy && !reviewed ? t('needRead') : t('needAudience')}
         </p>
       )}
-      <Button size="sm" loading={save.isPending} disabled={blocked} aria-describedby={blocked ? `deal-update-why-${meetingId}` : undefined} onClick={() => save.mutate()} data-testid="deal-update-save">
-        {t('save')}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" className="max-md:min-h-11" loading={save.isPending} disabled={blocked} aria-describedby={blocked ? `deal-update-why-${meetingId}` : undefined} onClick={() => save.mutate(meetingId)} data-testid="deal-update-save">
+          {t('save')}
+        </Button>
+        <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={empty} onClick={copyUpdate} data-testid="deal-update-copy">
+          {t('copy')}
+        </Button>
+        {hasDraft && (
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" disabled={save.isPending} onClick={clearDraft} data-testid="deal-update-clear">
+            {t('clearDraft')}
+          </Button>
+        )}
+      </div>
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="deal-update-copy-status">
+        {copy.state === 'copied' ? t('copied') : copy.state === 'failed' ? t('copyFailed') : ''}
+      </p>
     </section>
   );
 }
