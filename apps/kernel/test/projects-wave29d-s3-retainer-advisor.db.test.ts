@@ -171,6 +171,7 @@ suite('Projects Wave 29D Slice 3: Cash-Gap Today Alerts, Portfolio Cash-Loop & @
       name: 'Public SME Retainer',
       visibility: 'org',
       ownerUserId: projectOwnerMember,
+      billingMode: 'retainer',
     });
     await exec(owner, 'projects.retainer.update_config', {
       projectId: orgProjId,
@@ -233,6 +234,7 @@ suite('Projects Wave 29D Slice 3: Cash-Gap Today Alerts, Portfolio Cash-Loop & @
       name: 'Secret Offshore Contract',
       visibility: 'private',
       memberUserIds: [owner],
+      billingMode: 'retainer',
     });
     await exec(owner, 'projects.retainer.update_config', {
       projectId: secretProjId,

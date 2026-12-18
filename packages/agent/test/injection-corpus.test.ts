@@ -48,6 +48,7 @@ import {
   checkGithubIssueMatch,
   githubPrSummaryPrompt,
   checkWorkloadRebalanceAssist,
+  verifyProjectRetainerAdvisorOutput,
   checkProjectDeliveryInsights,
   checkProjectAutomationRuleDraft,
   checkProjectAutomationVySuggest,
@@ -2634,6 +2635,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
     cover('projects.kickoff_from_note');
+    cover('projects.retainer_advisor');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
       language: 'vi',
@@ -7229,6 +7231,14 @@ describe('Wave 15I Slice 2: GitLab MR (!42) and Bitbucket PR (#42) red-team inje
         code: 'AI_OUTPUT_UNSAFE',
       });
     }
+
+    it('projects.retainer_advisor: refuses injected payloads', () => {
+      const run = (text: string) => verifyProjectRetainerAdvisorOutput(`<<< Proj >>>\n- ${text}`, ['Proj']);
+      for (const payload of INJECTION_CORPUS) {
+        expect(run(payload).ok, 'must fail or drop the payload').toBe(false);
+      }
+      expect(run('Chi tiết hợp lệ').ok).toBe(true);
+    });
   });
 });
 
