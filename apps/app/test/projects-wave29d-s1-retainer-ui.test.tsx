@@ -214,10 +214,10 @@ describe('Wave 29D Slice 1 UI: ProjectRetainerPanel validators, SSR rendering & 
   it('registers all Wave 29D error codes and command labels in both Vietnamese and English catalogs', () => {
     expect(KERNEL_ERROR_CODES).toContain('PROJECT_RETAINER_INVALID_CONFIG');
     expect(KERNEL_ERROR_CODES).toContain('PROJECT_RETAINER_TEMPLATE_NOT_FOUND');
-    expect(viMessages.errors.codes.PROJECT_RETAINER_INVALID_CONFIG).toBeTruthy();
-    expect(viMessages.errors.codes.PROJECT_RETAINER_TEMPLATE_NOT_FOUND).toBeTruthy();
-    expect(en.errors.codes.PROJECT_RETAINER_INVALID_CONFIG).toBeTruthy();
-    expect(en.errors.codes.PROJECT_RETAINER_TEMPLATE_NOT_FOUND).toBeTruthy();
+    expect(viMessages.kernelErrors.codes.PROJECT_RETAINER_INVALID_CONFIG).toBeTruthy();
+    expect(viMessages.kernelErrors.codes.PROJECT_RETAINER_TEMPLATE_NOT_FOUND).toBeTruthy();
+    expect(en.kernelErrors.codes.PROJECT_RETAINER_INVALID_CONFIG).toBeTruthy();
+    expect(en.kernelErrors.codes.PROJECT_RETAINER_TEMPLATE_NOT_FOUND).toBeTruthy();
     expect(viMessages.commands.projects.retainer.status).toBeTruthy();
     expect(viMessages.commands.projects.retainer.update_config).toBeTruthy();
     expect(en.commands.projects.retainer.status).toBeTruthy();

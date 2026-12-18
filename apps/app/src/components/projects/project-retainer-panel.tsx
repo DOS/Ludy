@@ -139,6 +139,7 @@ interface RetainerConfigDrawerProps {
 /** Lazy-mounted retainer configuration drawer (zero template queries while closed, #9293). */
 function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerConfigDrawerProps) {
   const t = useTranslations('projects.budget');
+  const tc = useTranslations('common');
   const idPrefix = useId();
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
@@ -235,7 +236,7 @@ function RetainerConfigDrawerContent({ projectId, config, onClose }: RetainerCon
 
   return (
     <Sheet open onOpenChange={(nextOpen) => !nextOpen && onClose()}>
-      <SheetContent side="right" className="w-full sm:max-w-lg" data-testid="retainer-config-drawer">
+      <SheetContent closeLabel={tc('close')} side="right" className="w-full sm:max-w-lg" data-testid="retainer-config-drawer">
         <SheetHeader>
           <SheetTitle>{t('retainerConfigDrawerTitle')}</SheetTitle>
           <SheetDescription>{t('retainerConfigDrawerDesc')}</SheetDescription>
@@ -543,7 +544,7 @@ export interface ProjectRetainerPanelProps {
 
 export function ProjectRetainerPanel({ projectId, canManage, initialStatus }: ProjectRetainerPanelProps) {
   const t = useTranslations('projects.budget');
-  const tm = useTranslations('projects.milestones');
+  const tm = useTranslations('projects.softwareMeta');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [drawerOpen, setDrawerOpen] = useState(false);
 
