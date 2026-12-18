@@ -8,13 +8,22 @@ import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { LOAD_SERIES_MIN_MEETINGS, LOAD_SERIES_WEEKS, LOAD_WEEKS_BACK_MAX, type LoadSeries, type LoadSignal } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { ErrorText } from './ui.tsx';
 import { memberLabel } from './meeting-results.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import {
+  LOAD_MEMBER_SORTS,
+  copyInsightsText,
+  formatWeeklyLoadSummary,
+  sortLoadMembers,
+  type LoadMemberSort,
+} from '../lib/meeting-insights-workbench.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -30,22 +39,33 @@ export function useDuration() {
   };
 }
 
-function SeriesReason({ series, signal }: { series: LoadSeries; signal: LoadSignal }) {
-  const t = useTranslations('meetings.load.signals');
+function formatSignalReason(
+  tSignals: ReturnType<typeof useTranslations<'meetings.load.signals'>>,
+  series: LoadSeries,
+  signal: LoadSignal,
+): string {
   switch (signal) {
     case 'few_people':
-      return <>{t('few_people', { solo: series.soloMeetings, meetings: series.meetings })}</>;
+      return tSignals('few_people', { solo: series.soloMeetings, meetings: series.meetings });
     case 'no_minutes':
-      return <>{t('no_minutes', { withMinutes: series.withMinutes, meetings: series.meetings })}</>;
+      return tSignals('no_minutes', { withMinutes: series.withMinutes, meetings: series.meetings });
     case 'items_piling':
-      return <>{t('items_piling', { latest: series.openItems[0] ?? 0, previous: series.openItems[1] ?? 0 })}</>;
+      return tSignals('items_piling', { latest: series.openItems[0] ?? 0, previous: series.openItems[1] ?? 0 });
   }
+}
+
+function SeriesReason({ series, signal }: { series: LoadSeries; signal: LoadSignal }) {
+  const t = useTranslations('meetings.load.signals');
+  return <>{formatSignalReason(t, series, signal)}</>;
 }
 
 export function MeetingLoad({ slug }: { slug: string }) {
   const t = useTranslations('meetings.load');
+  const tSignals = useTranslations('meetings.load.signals');
   const duration = useDuration();
   const [weeksBack, setWeeksBack] = useState(0);
+  const [sortBy, setSortBy] = useState<LoadMemberSort>('minutes');
+  const copy = useCopyFeedback(copyInsightsText);
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const role = orgQuery.data?.role;
   const allowed = role === 'owner' || role === 'admin';
@@ -56,6 +76,28 @@ export function MeetingLoad({ slug }: { slug: string }) {
   if (load.error && !data) return <ErrorText>{errorMessage(load.error)}</ErrorText>;
   if (!data) return null;
   const members = orgQuery.data?.members ?? [];
+  const memberNameOf = (userId: string) => memberLabel(members, userId, t('someone'));
+  const sortedMembers = sortLoadMembers(data.members, sortBy, memberNameOf);
+  const summaryText = formatWeeklyLoadSummary(data, {
+    sortBy,
+    memberNameOf,
+    formatDuration: duration,
+    formatSignal: (series, signal) => formatSignalReason(tSignals, series, signal),
+    labels: {
+      title: t('title'),
+      range: t('range', { from: data.weekStart, to: data.weekEnd }),
+      total: t('total'),
+      meetingsCount: (count) => t('memberMeetingsCount', { count }),
+      someone: t('someone'),
+      noMembers: t('noMembers'),
+      trimTitle: t('trim.title'),
+      trimNone: t('trim.none'),
+      trimCount: (series) => t('trim.count', { count: series.meetings, average: duration(series.averageMinutes) }),
+      seriesCut: t('trim.cut'),
+      readCut: t('trim.readCut'),
+    },
+  });
+
   return (
     <Card data-testid="meeting-load">
       <CardHeader>
@@ -76,10 +118,38 @@ export function MeetingLoad({ slug }: { slug: string }) {
       <CardContent className="space-y-4">
         {load.error && <ErrorText>{errorMessage(load.error)}</ErrorText>}
         <section className="space-y-2" aria-label={t('week')}>
-          <p className="text-xs text-muted-foreground" data-testid="load-range">
-            {t('range', { from: data.weekStart, to: data.weekEnd })}
-          </p>
-          {data.members.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground" data-testid="load-range">
+              {t('range', { from: data.weekStart, to: data.weekEnd })}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={summaryText === ''} onClick={() => copy.run(summaryText)} data-testid="load-copy-summary">
+                {copy.state === 'copied' ? t('copiedSummary') : t('copySummary')}
+              </Button>
+              <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="load-copy-status">
+                {copy.state === 'copied' ? t('copiedSummaryStatus') : copy.state === 'failed' ? t('copySummaryFailed') : null}
+              </span>
+            </div>
+          </div>
+          {data.members.length >= 2 && (
+            <div role="group" aria-label={t('sortLabel')} className="flex flex-wrap items-center gap-1.5" data-testid="load-member-sort">
+              {LOAD_MEMBER_SORTS.map((mode) => (
+                <Button
+                  key={mode}
+                  type="button"
+                  size="sm"
+                  variant={sortBy === mode ? 'default' : 'outline'}
+                  className="max-md:min-h-11"
+                  aria-pressed={sortBy === mode}
+                  onClick={() => setSortBy(mode)}
+                  data-testid={`load-sort-${mode}`}
+                >
+                  {mode === 'minutes' ? t('sortByMinutes') : t('sortByMeetings')}
+                </Button>
+              ))}
+            </div>
+          )}
+          {sortedMembers.length === 0 ? (
             <p className="text-sm text-muted-foreground" data-testid="load-empty">
               {t('noMembers')}
             </p>
@@ -93,19 +163,19 @@ export function MeetingLoad({ slug }: { slug: string }) {
                   <TableHead scope="col" className="py-1 pr-3 pl-0">
                     {t('member')}
                   </TableHead>
-                  <TableHead scope="col" className="py-1 pr-3 text-right">
+                  <TableHead scope="col" aria-sort={sortBy === 'meetings' ? 'descending' : 'none'} className="py-1 pr-3 text-right">
                     {t('meetings')}
                   </TableHead>
-                  <TableHead scope="col" className="py-1 pr-0 text-right">
+                  <TableHead scope="col" aria-sort={sortBy === 'minutes' ? 'descending' : 'none'} className="py-1 pr-0 text-right">
                     {t('time')}
                   </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {data.members.map((m) => (
+                {sortedMembers.map((m) => (
                   <TableRow key={m.userId} data-testid="load-member-row">
                     <TableHead scope="row" className="h-auto py-1.5 pr-3 pl-0 font-normal">
-                      {memberLabel(members, m.userId, t('someone'))}
+                      {memberNameOf(m.userId)}
                     </TableHead>
                     <TableCell className="py-1.5 pr-3 text-right tabular-nums">{m.meetings}</TableCell>
                     <TableCell className="py-1.5 pr-0 text-right tabular-nums">{duration(m.minutes)}</TableCell>

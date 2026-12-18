@@ -228,5 +228,37 @@ export function parseNativePushRoute(data: unknown): NativePushRoute | null {
   if (orgSlug && record.kind === 'kernel.conversation_new') {
     return subjectId ? { kind: 'conversation', orgSlug, conversationId: subjectId } : { kind: 'inbox', orgSlug };
   }
-  return routeFromPath(record.path);
+
+  const hasPath = record.path !== undefined && record.path !== null && record.path !== '';
+  if (hasPath) {
+    return routeFromPath(record.path);
+  }
+
+  if (orgSlug) {
+    switch (record.kind) {
+      case 'hr.approval_waiting':
+        return { kind: 'hr', orgSlug, tab: 'team' };
+      case 'hr.attendance_reminder':
+      case 'hr.shift_published':
+        return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'checkin' };
+      case 'hr.timesheet_published':
+        return {
+          kind: 'hr',
+          orgSlug,
+          tab: 'attendance',
+          attendanceSection: 'timesheet',
+          ...(subjectId ? { timesheetPeriodId: subjectId } : {}),
+        };
+      case 'hr.payslip_published':
+        return {
+          kind: 'hr',
+          orgSlug,
+          tab: 'payslips',
+          ...(subjectId ? { runId: subjectId } : {}),
+        };
+      default:
+        break;
+    }
+  }
+  return null;
 }
