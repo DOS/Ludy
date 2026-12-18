@@ -3,13 +3,23 @@
 // One click runs the recorder's own Vy once to extract what the customer needs, customer concerns, buying signals, and agreed next steps with owners, each backed by clickable line citations
 // jumping to the transcript line, plus code-computed customer talk-time share from mapped speakers. Nothing is saved or written back to the deal.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { SalesInsightAnswer, SalesInsightCitation, SalesInsightItem, SalesInsightNextStep, SalesInsightStatus } from '@ludy/kernel-contract';
+import type { SalesInsightAnswer, SalesInsightCitation, SalesInsightDeal, SalesInsightItem, SalesInsightNextStep, SalesInsightStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import {
+  SALES_INSIGHT_SECTION_FILTERS,
+  copyAnalysisText,
+  filterSalesInsightSections,
+  formatSalesBriefPlainText,
+  summarizeSalesInsight,
+  type SalesInsightSectionFilter,
+} from '../lib/meeting-analysis-workbench.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 const RUN_CODES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'SUMMARY_OFF', 'SALES_INSIGHT_TIMEOUT', 'SALES_INSIGHT_FAILED', 'SALES_INSIGHT_TOO_LONG', 'SALES_INSIGHT_NO_TRANSCRIPT', 'SALES_INSIGHT_BUSY'] as const;
 export const salesInsightRunCodeOf = (code: string | null): (typeof RUN_CODES)[number] | 'default' => RUN_CODES.find((c) => c === code) ?? 'default';
@@ -73,14 +83,25 @@ export function MeetingSalesInsight({ meetingId, isRecorder, hasTranscript, onJu
         </div>
 
         {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
-        {answer && !run.isPending && <SalesInsightResult answer={answer} onJump={onJump} />}
+        {answer && !run.isPending && <SalesInsightResult key={run.submittedAt} answer={answer} deal={deal} onJump={onJump} />}
       </CardContent>
     </Card>
   );
 }
 
-export function SalesInsightResult({ answer, onJump }: { answer: SalesInsightAnswer; onJump: (seconds: number) => void }) {
+export function SalesInsightResult({
+  answer,
+  deal,
+  onJump,
+}: {
+  answer: SalesInsightAnswer;
+  deal?: SalesInsightDeal | null;
+  onJump: (seconds: number) => void;
+}) {
   const t = useTranslations('meetings.salesInsight');
+  const [sectionFilter, setSectionFilter] = useState<SalesInsightSectionFilter>('all');
+  const copy = useCopyFeedback(copyAnalysisText);
+
   if (answer.state === 'off' || answer.state === 'paused' || answer.state === 'budget' || answer.state === 'failed') {
     return (
       <div data-testid="sales-insight-failed">
@@ -88,6 +109,38 @@ export function SalesInsightResult({ answer, onJump }: { answer: SalesInsightAns
       </div>
     );
   }
+
+  const counts = summarizeSalesInsight(answer);
+  const filtered = filterSalesInsightSections(answer, sectionFilter);
+  const visibleCount =
+    filtered.needs.length + filtered.concerns.length + filtered.buyingSignals.length + filtered.nextSteps.length;
+
+  const handleCopyBrief = () => {
+    const brief = formatSalesBriefPlainText(
+      answer,
+      sectionFilter,
+      clock,
+      {
+        title: t('title'),
+        dealLine: (dealTitle, stage) => t('workbench.briefDealLine', { deal: dealTitle, stage }),
+        stageFallback: t('stageFallback'),
+        talkShareMapped: (customer, internal) =>
+          t('talkShareMapped', { customer: String(customer), internal: String(internal) }),
+        talkShareSpeakers: (speakers, duration, total) =>
+          t('talkShareSpeakers', { speakers, duration, total }),
+        talkShareUnmapped: t('talkShareUnmapped'),
+        sections: {
+          needs: t('sections.needs'),
+          concerns: t('sections.concerns'),
+          buyingSignals: t('sections.buyingSignals'),
+          nextSteps: t('sections.nextSteps'),
+        },
+        ownerLabel: (owner) => t('ownerLabel', { owner }),
+      },
+      deal,
+    );
+    copy.run(brief);
+  };
 
   return (
     <div className="space-y-3 rounded-lg border border-border bg-card p-3" data-testid="sales-insight-answer">
@@ -118,12 +171,56 @@ export function SalesInsightResult({ answer, onJump }: { answer: SalesInsightAns
           {t('none')}
         </p>
       ) : (
-        <div className="space-y-3">
-          <InsightSection sectionKey="needs" items={answer.needs ?? []} onJump={onJump} />
-          <InsightSection sectionKey="concerns" items={answer.concerns} onJump={onJump} />
-          <InsightSection sectionKey="buyingSignals" items={answer.buyingSignals} onJump={onJump} />
-          <NextStepsSection items={answer.nextSteps} onJump={onJump} />
-        </div>
+        <>
+          <div className="space-y-2 border-b border-border pb-3" data-testid="sales-insight-workbench">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('workbench.filterLabel')}>
+                {SALES_INSIGHT_SECTION_FILTERS.map((key) => {
+                  const pressed = sectionFilter === key;
+                  return (
+                    <Button
+                      key={key}
+                      type="button"
+                      size="sm"
+                      variant={pressed ? 'default' : 'outline'}
+                      aria-pressed={pressed}
+                      className="max-md:min-h-11 tabular-nums focus-visible:ring-2"
+                      onClick={() => setSectionFilter(key)}
+                      data-testid={`sales-insight-filter-${key}`}
+                    >
+                      {t(`workbench.filters.${key}`, { count: String(counts[key]) })}
+                    </Button>
+                  );
+                })}
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="max-md:min-h-11 focus-visible:ring-2"
+                onClick={handleCopyBrief}
+                data-testid="sales-insight-copy-brief"
+              >
+                {t('workbench.copyBrief')}
+              </Button>
+            </div>
+            <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="sales-insight-copy-status">
+              {copy.state === 'copied' ? t('workbench.copied') : copy.state === 'failed' ? t('workbench.copyFailed') : ''}
+            </p>
+          </div>
+          {visibleCount === 0 ? (
+            <p className="text-sm text-muted-foreground" data-testid="sales-insight-empty-filter">
+              {t('workbench.emptyFilter')}
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <InsightSection sectionKey="needs" items={filtered.needs} onJump={onJump} />
+              <InsightSection sectionKey="concerns" items={filtered.concerns} onJump={onJump} />
+              <InsightSection sectionKey="buyingSignals" items={filtered.buyingSignals} onJump={onJump} />
+              <NextStepsSection items={filtered.nextSteps} onJump={onJump} />
+            </div>
+          )}
+        </>
       )}
 
       {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
