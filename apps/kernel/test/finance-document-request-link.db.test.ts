@@ -441,8 +441,8 @@ suite('finance document request public upload link (#9725)', () => {
       filename: 'hoa-don-001.pdf',
       mimeType: 'application/pdf',
     });
-    expect(upload1.status).toBe(201);
     const body1 = await upload1.json();
+    expect(upload1.status, JSON.stringify(body1)).toBe(201);
     expect(body1).toEqual({
       uploaded: true,
       itemId: firstItemId,
