@@ -340,6 +340,18 @@ describe('status mapping & extensionMeetingStatus API (#8684)', () => {
       state: 'not_found',
     });
     expect(await makeClient(404, { code: 'MEETING_NOT_FOUND' }).extensionMeetingOwned(ID_1)).toBe('not_owned');
+    expect(await makeClient(401, { code: 'UNAUTHORIZED' }).extensionMeetingStatus(ID_1)).toEqual({
+      state: 'unauthorized',
+    });
+    expect(await makeClient(401, { code: 'UNAUTHORIZED' }).extensionMeetingOwned(ID_1)).toBe('unknown');
+    expect(await createClient('https://api.ludy.vn', null, async () => new Response('{}', { status: 200 })).extensionMeetingStatus(ID_1)).toEqual({
+      state: 'unauthorized',
+    });
+    expect(await createClient('https://api.ludy.vn', null, async () => new Response('{}', { status: 200 })).extensionMeetingOwned(ID_1)).toBe('unknown');
+    expect(await makeClient(403, { code: 'FORBIDDEN' }).extensionMeetingStatus(ID_1)).toEqual({
+      state: 'unknown',
+    });
+    expect(await makeClient(403, { code: 'FORBIDDEN' }).extensionMeetingOwned(ID_1)).toBe('unknown');
     expect(await makeClient(503, { code: 'BUSY' }).extensionMeetingStatus(ID_1)).toEqual({ state: 'unknown' });
     expect(await makeClient(503, { code: 'BUSY' }).extensionMeetingOwned(ID_1)).toBe('unknown');
   });
@@ -406,10 +418,23 @@ describe('a finished meeting that was deleted or expired leaves the list (#8861)
     expect((await loadRecentMeetings(area, otherKey, NOW)).map((entry) => entry.title)).toEqual(['Họp của org khác']);
   });
 
-  it('keeps a finished entry when the answer is not a 404 (offline, server error, bad reply), and updates one that is found', async () => {
+  it('keeps a finished entry when the answer is not a 404 (unauthorized, 403, offline, server error, bad reply), and updates one that is found (#9971)', async () => {
     const area = await seed();
     expect(await applyRecentMeetingServerStatus(area, key, ID_1, { state: 'unknown' }, NOW)).toBe(false);
     expect(await applyRecentMeetingServerStatus(area, key, ID_2, { state: 'unknown' }, NOW)).toBe(false);
+    expect(await applyRecentMeetingServerStatus(area, key, ID_1, { state: 'unauthorized' }, NOW)).toBe(false);
+    expect(await applyRecentMeetingServerStatus(area, key, ID_2, { state: 'unauthorized' }, NOW)).toBe(false);
+    // End-to-end with createClient: transient 401 and 403 never wipe stored recent meetings.
+    const status401 = await createClient('https://api.ludy.vn', 'tok', async () =>
+      new Response(JSON.stringify({ code: 'UNAUTHORIZED' }), { status: 401 }),
+    ).extensionMeetingStatus(ID_1);
+    const status403 = await createClient('https://api.ludy.vn', 'tok', async () =>
+      new Response(JSON.stringify({ code: 'FORBIDDEN' }), { status: 403 }),
+    ).extensionMeetingStatus(ID_2);
+    expect(status401).toEqual({ state: 'unauthorized' });
+    expect(status403).toEqual({ state: 'unknown' });
+    expect(await applyRecentMeetingServerStatus(area, key, ID_1, status401, NOW)).toBe(false);
+    expect(await applyRecentMeetingServerStatus(area, key, ID_2, status403, NOW)).toBe(false);
     expect(await ids(area)).toEqual([ID_1, ID_2, ID_3, ID_4]);
     // Found and unchanged: nothing to write. Found with a new status or length: written.
     expect(await applyRecentMeetingServerStatus(area, key, ID_1, found('completed', 60), NOW)).toBe(false);
