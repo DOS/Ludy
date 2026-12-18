@@ -3,6 +3,7 @@
 import { sql } from 'kysely';
 import { kernelManifest } from '@ludy/kernel';
 import {
+  HR_APPROVAL_WAITING_EVENT,
   auditValue,
   HR_OVERTIME_ANNUAL_NEAR_CAP_PERCENT,
   HR_OVERTIME_COMMENTARY_RULES,
@@ -487,6 +488,12 @@ export const selfOvertimeSubmit = defineCommand({
       loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, emp.id, year),
     ]);
     const annualEval = evaluateAnnualOvertimeCap(ytdTotals.activeHours, settings.annualCapHours);
+
+    await ctx.emit(HR_APPROVAL_WAITING_EVENT, {
+      requestKind: 'overtime',
+      requestId: inserted.id,
+      legalEntityId: inserted.legal_entity_id,
+    });
 
     ctx.audit({
       requestId: inserted.id,

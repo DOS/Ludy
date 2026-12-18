@@ -3,6 +3,7 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  HR_APPROVAL_WAITING_EVENT,
   HR_ERASED_NAME,
   auditValue,
   tableWrite,
@@ -152,6 +153,12 @@ export const selfBusinessTripSubmit = defineCommand({
       })
       .returning(['id', 'status'])
       .executeTakeFirstOrThrow();
+
+    await ctx.emit(HR_APPROVAL_WAITING_EVENT, {
+      requestKind: 'business_trip',
+      requestId: inserted.id,
+      legalEntityId: record.legal_entity_id,
+    });
 
     ctx.audit({
       requestId: inserted.id,

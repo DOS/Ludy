@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 37 S37-1 (#9727): Strictly content-free, PDPL-safe native HR notifications (In-App, Web Push, and Mobile Push).
+// Zero VND amounts, zero employee names, and zero PII ever enter notification detail or push payloads.
+// All writes flow through Runtime.execute() -> notifyMembers(), and all reads in system context go through
+// worker-only SECURITY DEFINER helpers preserving ludy_hr.* user-only RLS.
+import { sql } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import { notifyMembers, outboxEvent } from '@ludy/kernel';
+import {
+  HR_APPROVAL_WAITING_EVENT,
+  HR_APPROVAL_WAITING_KIND,
+  HR_ATTENDANCE_REMINDER_EVENT,
+  HR_ATTENDANCE_REMINDER_KIND,
+  HR_CHAT_QUIET_END_HOUR_VN,
+  HR_CHAT_QUIET_START_HOUR_VN,
+  HR_NOTIFYING_EVENTS,
+  HR_PAYSLIP_PUBLISHED_EVENT,
+  HR_PAYSLIP_PUBLISHED_KIND,
+  HR_SHIFT_PUBLISHED_EVENT,
+  HR_SHIFT_PUBLISHED_KIND,
+  HR_TIMESHEET_PUBLISHED_EVENT,
+  HR_TIMESHEET_PUBLISHED_KIND,
+  isEffectiveHoliday,
+  isEffectiveWorkday,
+  zHrApprovalWaitingEventPayload,
+  zHrNotificationRemindersSweepInput,
+  zHrNotificationRemindersSweepResult,
+  zHrPayslipPublishedEventPayload,
+  zHrShiftPublishedEventPayload,
+  zHrTimesheetPublishedEventPayload,
+  zId,
+  type HrNotificationRemindersSweepInput,
+  type HrNotificationRemindersSweepResult,
+  type OrgHolidayOverrideEntry,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { isoDate } from './payroll-dates.ts';
+import { VN_OFFSET_MS } from './shifts.ts';
+
+export { HR_NOTIFYING_EVENTS };
+
+type Workweek = 'mon_fri' | 'mon_sat' | 'all_days';
+
+const DEFAULT_CHECKIN_REMINDER_MINUTE_VN = 9 * 60;
+const DEFAULT_CHECKOUT_REMINDER_MINUTE_VN = 17 * 60 + 30;
+
+interface VnClock {
+  evaluatedAtIso: string;
+  dateVn: string;
+  minuteOfDayVn: number;
+  quietHours: boolean;
+}
+
+interface HrNotificationRemindersSnapshot {
+  members: ReadonlyArray<{ user_id: string; role: MemberRole; le_scope: readonly string[] }>;
+  employees: ReadonlyArray<{
+    id: string;
+    legal_entity_id: string;
+    user_id: string;
+    status: string;
+    ended_on: string | Date | null;
+  }>;
+  holidays: ReadonlyArray<{
+    id: string;
+    legal_entity_id: string;
+    override_date: string | Date;
+    kind: string;
+  }>;
+  shiftAssignments: ReadonlyArray<{
+    employee_id: string;
+    start_minute: number;
+    end_minute: number;
+    grace_late_minutes: number;
+    grace_early_minutes: number;
+    crosses_midnight: boolean;
+  }>;
+  attendanceLogs: ReadonlyArray<{
+    employee_id: string;
+    checked_in_at: Date | string | null;
+    checked_out_at: Date | string | null;
+    status: string;
+  }>;
+  approvedLeaves: ReadonlyArray<{ employee_id: string }>;
+}
+
+function resolveVnClock(now: Date): VnClock {
+  const vnDate = new Date(now.getTime() + VN_OFFSET_MS);
+  const dateVn = vnDate.toISOString().slice(0, 10);
+  const hourVn = vnDate.getUTCHours();
+  const minuteVn = vnDate.getUTCMinutes();
+  const quietHours = hourVn >= HR_CHAT_QUIET_START_HOUR_VN || hourVn < HR_CHAT_QUIET_END_HOUR_VN;
+  return {
+    evaluatedAtIso: now.toISOString(),
+    dateVn,
+    minuteOfDayVn: hourVn * 60 + minuteVn,
+    quietHours,
+  };
+}
+
+function groupByLegalEntity(
+  rows: ReadonlyArray<{ user_id: string; legal_entity_id: string }>,
+): Map<string, string[]> {
+  const byLe = new Map<string, string[]>();
+  for (const row of rows) {
+    const list = byLe.get(row.legal_entity_id) ?? [];
+    list.push(row.user_id);
+    byLe.set(row.legal_entity_id, list);
+  }
+  return byLe;
+}
+
+export const hrNotificationDispatch = defineCommand({
+  name: 'hr.notification.dispatch',
+  input: z.strictObject({ eventId: zId }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  handler: async (ctx: CommandContext, input): Promise<{ sent: number }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only a system actor may dispatch HR notifications');
+    }
+
+    const event = await outboxEvent(ctx, input.eventId);
+    if (!event) return { sent: 0 };
+
+    // Attendance reminders are written atomically in hr.notification.reminders_sweep with event_id set so
+    // the notify handler can enqueue Web Push and Native Push for them without duplicating notification rows.
+    if (event.type === HR_ATTENDANCE_REMINDER_EVENT) {
+      return { sent: 0 };
+    }
+
+    if (event.type === HR_APPROVAL_WAITING_EVENT) {
+      const parsed = zHrApprovalWaitingEventPayload.safeParse(event.payload);
+      if (!parsed.success) return { sent: 0 };
+      const { requestKind, requestId } = parsed.data;
+
+      const { rows } = await sql<{ user_id: string; legal_entity_id: string }>`
+        SELECT user_id, legal_entity_id
+        FROM ludy_hr.notification_approval_recipients(${requestKind}::text, ${requestId}::uuid)
+      `.execute(ctx.trx);
+      if (rows.length === 0) return { sent: 0 };
+
+      let sent = 0;
+      for (const [legalEntityId, users] of groupByLegalEntity(rows)) {
+        sent += await notifyMembers(ctx, {
+          kind: HR_APPROVAL_WAITING_KIND,
+          users,
+          key: `hr_approval_waiting:${requestKind}:${requestId}`,
+          subject: { type: `hr.${requestKind}_request`, id: requestId },
+          legalEntityId,
+          detail: {},
+          eventId: event.id,
+          actor: event.actor,
+        });
+      }
+      return { sent };
+    }
+
+    if (event.type === HR_TIMESHEET_PUBLISHED_EVENT) {
+      const parsed = zHrTimesheetPublishedEventPayload.safeParse(event.payload);
+      if (!parsed.success) return { sent: 0 };
+      const { periodId } = parsed.data;
+
+      const { rows } = await sql<{ user_id: string; legal_entity_id: string }>`
+        SELECT user_id, legal_entity_id
+        FROM ludy_hr.notification_publish_recipients(
+          'timesheet_published'::text,
+          ${periodId}::uuid,
+          NULL::uuid,
+          NULL::date,
+          NULL::uuid
+        )
+      `.execute(ctx.trx);
+      if (rows.length === 0) return { sent: 0 };
+
+      let sent = 0;
+      for (const [legalEntityId, users] of groupByLegalEntity(rows)) {
+        sent += await notifyMembers(ctx, {
+          kind: HR_TIMESHEET_PUBLISHED_KIND,
+          users,
+          key: `hr_timesheet_published:${periodId}`,
+          subject: { type: 'hr.timesheet_period', id: periodId },
+          legalEntityId,
+          detail: {},
+          eventId: event.id,
+          actor: null,
+        });
+      }
+      return { sent };
+    }
+
+    if (event.type === HR_SHIFT_PUBLISHED_EVENT) {
+      const parsed = zHrShiftPublishedEventPayload.safeParse(event.payload);
+      if (!parsed.success) return { sent: 0 };
+      const { legalEntityId, weekStart } = parsed.data;
+      const departmentId = parsed.data.departmentId ?? null;
+
+      const { rows } = await sql<{ user_id: string; legal_entity_id: string }>`
+        SELECT user_id, legal_entity_id
+        FROM ludy_hr.notification_publish_recipients(
+          'shift_published'::text,
+          NULL::uuid,
+          ${legalEntityId}::uuid,
+          ${weekStart}::date,
+          ${departmentId}::uuid
+        )
+      `.execute(ctx.trx);
+      if (rows.length === 0) return { sent: 0 };
+
+      let sent = 0;
+      for (const [leId, users] of groupByLegalEntity(rows)) {
+        sent += await notifyMembers(ctx, {
+          kind: HR_SHIFT_PUBLISHED_KIND,
+          users,
+          key: `hr_shift_published:${legalEntityId}:${weekStart}:${departmentId ?? 'all'}`,
+          subject: null,
+          legalEntityId: leId,
+          detail: {},
+          eventId: event.id,
+          actor: null,
+        });
+      }
+      return { sent };
+    }
+
+    if (event.type === HR_PAYSLIP_PUBLISHED_EVENT) {
+      const parsed = zHrPayslipPublishedEventPayload.safeParse(event.payload);
+      if (!parsed.success) return { sent: 0 };
+      const { runId } = parsed.data;
+
+      const { rows } = await sql<{ user_id: string; legal_entity_id: string }>`
+        SELECT user_id, legal_entity_id
+        FROM ludy_hr.notification_publish_recipients(
+          'payslip_published'::text,
+          ${runId}::uuid,
+          NULL::uuid,
+          NULL::date,
+          NULL::uuid
+        )
+      `.execute(ctx.trx);
+      if (rows.length === 0) return { sent: 0 };
+
+      let sent = 0;
+      for (const [legalEntityId, users] of groupByLegalEntity(rows)) {
+        sent += await notifyMembers(ctx, {
+          kind: HR_PAYSLIP_PUBLISHED_KIND,
+          users,
+          key: `hr_payslip_published:${runId}`,
+          subject: { type: 'hr.payroll_run', id: runId },
+          legalEntityId,
+          detail: {},
+          eventId: event.id,
+          actor: null,
+        });
+      }
+      return { sent };
+    }
+
+    return { sent: 0 };
+  },
+});
+
+export const hrNotificationRemindersSweep = defineCommand({
+  name: 'hr.notification.reminders_sweep',
+  input: zHrNotificationRemindersSweepInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  handler: async (
+    ctx: CommandContext,
+    input: HrNotificationRemindersSweepInput,
+  ): Promise<HrNotificationRemindersSweepResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only a system actor may run HR notification reminders sweep');
+    }
+
+    const evaluatedAt = input.atIso ? new Date(input.atIso) : ctx.now;
+    const clock = resolveVnClock(evaluatedAt);
+    const workweek: Workweek = input.workweek ?? 'mon_sat';
+
+    if (clock.quietHours) {
+      return zHrNotificationRemindersSweepResult.parse({
+        evaluatedAt: clock.evaluatedAtIso,
+        dateVn: clock.dateVn,
+        quietHours: true,
+        workday: false,
+        candidates: 0,
+        notified: 0,
+        deduplicated: 0,
+      });
+    }
+
+    const { rows: snapRows } = await sql<{ snap: HrNotificationRemindersSnapshot | null }>`
+      SELECT ludy_hr.notification_reminders_snapshot(${clock.dateVn}::date) AS snap
+    `.execute(ctx.trx);
+    const snap = snapRows[0]?.snap ?? null;
+    if (!snap) {
+      return zHrNotificationRemindersSweepResult.parse({
+        evaluatedAt: clock.evaluatedAtIso,
+        dateVn: clock.dateVn,
+        quietHours: false,
+        workday: false,
+        candidates: 0,
+        notified: 0,
+        deduplicated: 0,
+      });
+    }
+
+    const roleByUserId = new Map<string, MemberRole>();
+    const leScopeByUserId = new Map<string, readonly string[]>();
+    for (const m of snap.members) {
+      roleByUserId.set(m.user_id, m.role);
+      leScopeByUserId.set(m.user_id, m.le_scope);
+    }
+    const inLeScope = (userId: string, legalEntityId: string): boolean => {
+      const scope = leScopeByUserId.get(userId);
+      if (!scope || scope.length === 0) return false;
+      return scope.includes('*') || scope.includes(legalEntityId);
+    };
+
+    const holidayByLe = new Map<string, OrgHolidayOverrideEntry[]>();
+    for (const h of snap.holidays) {
+      const arr = holidayByLe.get(h.legal_entity_id) ?? [];
+      arr.push({
+        id: h.id,
+        overrideDate: isoDate(h.override_date),
+        kind: h.kind as 'holiday' | 'compensatory_workday',
+        label: '',
+        note: null,
+      });
+      holidayByLe.set(h.legal_entity_id, arr);
+    }
+
+    const shiftByEmployee = new Map<
+      string,
+      {
+        startMinute: number;
+        endMinute: number;
+        graceLateMinutes: number;
+        graceEarlyMinutes: number;
+        crossesMidnight: boolean;
+      }
+    >();
+    for (const s of snap.shiftAssignments) {
+      if (!shiftByEmployee.has(s.employee_id)) {
+        shiftByEmployee.set(s.employee_id, {
+          startMinute: s.start_minute,
+          endMinute: s.end_minute,
+          graceLateMinutes: s.grace_late_minutes,
+          graceEarlyMinutes: s.grace_early_minutes,
+          crossesMidnight: s.crosses_midnight,
+        });
+      }
+    }
+
+    const attendanceByEmployee = new Map<
+      string,
+      { checkedInAt: Date | string | null; checkedOutAt: Date | string | null; status: string }
+    >();
+    for (const a of snap.attendanceLogs) {
+      attendanceByEmployee.set(a.employee_id, {
+        checkedInAt: a.checked_in_at,
+        checkedOutAt: a.checked_out_at,
+        status: a.status,
+      });
+    }
+    const onApprovedLeave = new Set(snap.approvedLeaves.map((l) => l.employee_id));
+
+    const eligibleEmployees = snap.employees.filter((emp) => {
+      const endedOn = emp.ended_on ? isoDate(emp.ended_on) : null;
+      const role = roleByUserId.get(emp.user_id);
+      return (
+        emp.status === 'active' &&
+        (!endedOn || endedOn >= clock.dateVn) &&
+        (role === 'owner' || role === 'admin' || role === 'member') &&
+        inLeScope(emp.user_id, emp.legal_entity_id)
+      );
+    });
+
+    let anyWorkday = isEffectiveWorkday(clock.dateVn, undefined, workweek);
+    if (eligibleEmployees.length > 0) {
+      anyWorkday = eligibleEmployees.some((emp) => {
+        const overrides = holidayByLe.get(emp.legal_entity_id);
+        if (isEffectiveHoliday(clock.dateVn, overrides)) return false;
+        return shiftByEmployee.has(emp.id) || isEffectiveWorkday(clock.dateVn, overrides, workweek);
+      });
+    } else if (snap.holidays.length > 0) {
+      const firstLeOverrides = holidayByLe.values().next().value;
+      anyWorkday = isEffectiveWorkday(clock.dateVn, firstLeOverrides, workweek);
+    }
+
+    const plannedGroups = new Map<string, { legalEntityId: string; phase: 'in' | 'out'; dedupeKey: string; users: Set<string> }>();
+    const candidatePairs: Array<{ userId: string; dedupeKey: string }> = [];
+
+    for (const emp of eligibleEmployees) {
+      const overrides = holidayByLe.get(emp.legal_entity_id);
+      if (isEffectiveHoliday(clock.dateVn, overrides)) continue;
+      const shift = shiftByEmployee.get(emp.id);
+      if (!shift && !isEffectiveWorkday(clock.dateVn, overrides, workweek)) continue;
+      if (onApprovedLeave.has(emp.id)) continue;
+
+      const inThreshold = shift
+        ? Math.min(20 * 60, Math.max(7 * 60, shift.startMinute + Math.max(shift.graceLateMinutes, 15)))
+        : DEFAULT_CHECKIN_REMINDER_MINUTE_VN;
+      const outThreshold = shift
+        ? shift.crossesMidnight
+          ? 23 * 60 + 59
+          : Math.min(20 * 60 + 59, Math.max(8 * 60, shift.endMinute + Math.max(shift.graceEarlyMinutes, 15)))
+        : DEFAULT_CHECKOUT_REMINDER_MINUTE_VN;
+
+      const log = attendanceByEmployee.get(emp.id);
+      let phase: 'in' | 'out' | null = null;
+      if (!log || (log.checkedInAt === null && log.checkedOutAt === null)) {
+        if (clock.minuteOfDayVn >= inThreshold) phase = 'in';
+      } else if (
+        (log.checkedInAt !== null && log.checkedOutAt === null) ||
+        log.status === 'missing_checkout'
+      ) {
+        if (clock.minuteOfDayVn >= outThreshold) phase = 'out';
+      }
+      if (!phase) continue;
+
+      const dedupeKey = `hr_att_reminder:${clock.dateVn}:${phase}`;
+      const groupKey = `${emp.legal_entity_id}:${phase}`;
+      let group = plannedGroups.get(groupKey);
+      if (!group) {
+        group = { legalEntityId: emp.legal_entity_id, phase, dedupeKey, users: new Set<string>() };
+        plannedGroups.set(groupKey, group);
+      }
+      if (!group.users.has(emp.user_id)) {
+        group.users.add(emp.user_id);
+        candidatePairs.push({ userId: emp.user_id, dedupeKey });
+      }
+    }
+
+    const candidates = candidatePairs.length;
+    if (candidates === 0) {
+      return zHrNotificationRemindersSweepResult.parse({
+        evaluatedAt: clock.evaluatedAtIso,
+        dateVn: clock.dateVn,
+        quietHours: false,
+        workday: anyWorkday,
+        candidates: 0,
+        notified: 0,
+        deduplicated: 0,
+      });
+    }
+
+    // Check which candidate users already received today's reminder or muted hr.attendance_reminder
+    // before emitting an outbox event so repeated sweeps write zero redundant outbox rows.
+    const candidateUserIds = [...new Set(candidatePairs.map((c) => c.userId))];
+    const dedupeKeys = [...new Set(candidatePairs.map((c) => c.dedupeKey))];
+    const [{ rows: existingRows }, { rows: mutedRows }] = await Promise.all([
+      sql<{ user_id: string; dedupe_key: string }>`
+        SELECT user_id, dedupe_key
+        FROM ludy_kernel.notification
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND user_id = ANY(${candidateUserIds}::uuid[])
+          AND dedupe_key = ANY(${dedupeKeys}::text[])
+      `.execute(ctx.trx),
+      sql<{ user_id: string }>`
+        SELECT user_id
+        FROM ludy_kernel.notification_mute
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND user_id = ANY(${candidateUserIds}::uuid[])
+          AND kind = ${HR_ATTENDANCE_REMINDER_KIND}
+      `.execute(ctx.trx),
+    ]);
+
+    const existingSet = new Set(existingRows.map((r) => `${r.user_id}:${r.dedupe_key}`));
+    const mutedSet = new Set(mutedRows.map((r) => r.user_id));
+
+    let hasFreshUnmuted = false;
+    for (const pair of candidatePairs) {
+      if (!mutedSet.has(pair.userId) && !existingSet.has(`${pair.userId}:${pair.dedupeKey}`)) {
+        hasFreshUnmuted = true;
+        break;
+      }
+    }
+
+    let notified = 0;
+    if (hasFreshUnmuted) {
+      const eventId = await ctx.emit(HR_ATTENDANCE_REMINDER_EVENT, { dateVn: clock.dateVn });
+      for (const group of plannedGroups.values()) {
+        const freshUsers = [...group.users].filter(
+          (uid) => !mutedSet.has(uid) && !existingSet.has(`${uid}:${group.dedupeKey}`),
+        );
+        if (freshUsers.length === 0) continue;
+        notified += await notifyMembers(ctx, {
+          kind: HR_ATTENDANCE_REMINDER_KIND,
+          users: freshUsers,
+          key: group.dedupeKey,
+          subject: null,
+          legalEntityId: group.legalEntityId,
+          detail: {},
+          eventId,
+          actor: null,
+        });
+      }
+    }
+
+    const deduplicated = Math.max(0, candidates - notified);
+    ctx.audit({
+      dateVn: clock.dateVn,
+      workday: anyWorkday,
+      candidates,
+      notified,
+      deduplicated,
+      source: 'worker_sweep',
+    });
+
+    return zHrNotificationRemindersSweepResult.parse({
+      evaluatedAt: clock.evaluatedAtIso,
+      dateVn: clock.dateVn,
+      quietHours: false,
+      workday: anyWorkday,
+      candidates,
+      notified,
+      deduplicated,
+    });
+  },
+});
+
+export const hrNotificationCommands = [hrNotificationDispatch, hrNotificationRemindersSweep] as const;

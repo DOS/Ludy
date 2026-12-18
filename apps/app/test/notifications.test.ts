@@ -60,12 +60,39 @@ describe('notificationKinds', () => {
       'sign.approval_changes_requested',
       'sign.scheduled_send_failed',
     ]);
+    // Stage 37 S37-1 (#9727): 5 content-free HR notification kinds belong to the HR module.
+    expect(notificationKinds(['hr']).slice(-5)).toEqual([
+      'hr.approval_waiting',
+      'hr.attendance_reminder',
+      'hr.timesheet_published',
+      'hr.shift_published',
+      'hr.payslip_published',
+    ]);
   });
 
   it('has a label for every kind in both languages', () => {
-    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings', 'sign'])) {
+    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings', 'sign', 'hr'])) {
       expect(vi.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
       expect(en.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
+    }
+    for (const hrKind of [
+      'hr.approval_waiting',
+      'hr.attendance_reminder',
+      'hr.timesheet_published',
+      'hr.shift_published',
+      'hr.payslip_published',
+    ] as const) {
+      expect(isKnownKind(hrKind)).toBe(true);
+      expect(notificationApp(hrKind)).toBe('hr');
+      const key = kindKey(hrKind);
+      expect(vi.notifications.detail.titles[key]).toBeTruthy();
+      expect(en.notifications.detail.titles[key]).toBeTruthy();
+      expect(vi.notifications.text[key]).toBeTruthy();
+      expect(en.notifications.text[key]).toBeTruthy();
+    }
+    for (const action of ['hrApprovals', 'hrCheckin', 'hrTimesheet', 'hrShifts', 'hrPayslips'] as const) {
+      expect(vi.notifications.detail.actions[action]).toBeTruthy();
+      expect(en.notifications.detail.actions[action]).toBeTruthy();
     }
     expect(isKnownKind('sign.approval_requested')).toBe(true);
     expect(isKnownKind('sign.approval_approved')).toBe(true);
@@ -169,6 +196,19 @@ describe('notificationTarget', () => {
       to: 'signEnvelope',
       id: 'env-1',
     });
+    expect(notificationTarget({ kind: 'hr.approval_waiting', subjectId: id, detail: {} })).toEqual({ to: 'hrApprovals' });
+    expect(notificationTarget({ kind: 'hr.attendance_reminder', subjectId: null, detail: {} })).toEqual({ to: 'hrCheckin' });
+    expect(notificationTarget({ kind: 'hr.timesheet_published', subjectId: id, detail: {} })).toEqual({
+      to: 'hrTimesheet',
+      timesheetPeriodId: id,
+    });
+    expect(notificationTarget({ kind: 'hr.timesheet_published', subjectId: null, detail: {} })).toEqual({ to: 'hrTimesheet' });
+    expect(notificationTarget({ kind: 'hr.shift_published', subjectId: null, detail: {} })).toEqual({ to: 'hrShifts' });
+    expect(notificationTarget({ kind: 'hr.payslip_published', subjectId: id, detail: {} })).toEqual({
+      to: 'hrPayslips',
+      runId: id,
+    });
+    expect(notificationTarget({ kind: 'hr.payslip_published', subjectId: null, detail: {} })).toEqual({ to: 'hrPayslips' });
     expect(notificationTarget({ kind: 'later.kind', subjectId: null, detail: {} })).toBeNull();
   });
 });

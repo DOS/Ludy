@@ -376,6 +376,8 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       if (tabParam === 'overview' || tabParam === 'attendance' || tabParam === 'pay' || tabParam === 'profile') {
         return tabParam;
       }
+      if (tabParam === 'checkin' || tabParam === 'timesheet' || tabParam === 'shifts') return 'attendance';
+      if (tabParam === 'payslips') return 'pay';
       if (qs.get('timesheetPeriodId')) return 'attendance';
       if (qs.get('runId')) return 'pay';
     }

@@ -3,6 +3,7 @@
 // and roster publish workflow with optional PDPL-safe link-only Chat / Zalo OA notifications.
 import { sql } from 'kysely';
 import {
+  HR_SHIFT_PUBLISHED_EVENT,
   buildHrDeepLinkPath,
   isEffectiveHoliday,
   tableWrite,
@@ -387,6 +388,13 @@ export const shiftRosterPublish = defineCommand({
     }
 
     const publishedCount = updatedRows.length;
+    if (publishedCount > 0 || (parsed.notifyChat && alreadyPublishedCount > 0)) {
+      await ctx.emit(HR_SHIFT_PUBLISHED_EVENT, {
+        legalEntityId,
+        weekStart: parsed.weekStart,
+        departmentId: parsed.departmentId ?? null,
+      });
+    }
     let queuedChatCount = 0;
     let deduplicatedChatCount = 0;
     let skippedNoOptInCount = 0;
