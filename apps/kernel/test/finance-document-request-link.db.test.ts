@@ -770,7 +770,11 @@ suite('finance document request public upload link (#9725)', () => {
       expect(store.blobs.has(key)).toBe(false);
     }
 
-    // 3. Uniform 201 on denylisted SHA-256 source conflict (no 422 existence oracle, no cross-attachment, audit_event logged)
+    // Fetch public view to get the item ID for item-level conflict oracle assertions
+    const initialView = await (await postView({ token })).json();
+    const r7ItemId = initialView.items[0].id as string;
+
+    // 3. Uniform 201 + uniform /view on denylisted SHA-256 source conflict (no 422 or /view existence oracle, no cross-attachment)
     const signPdfBytes = new Uint8Array([...PDF_BYTES, 0x0a, 0x25, 0x73, 0x69, 0x67, 0x6e]);
     const signSha = sha256Hex(signPdfBytes);
     const signFileId = await admin(async (c) => {
@@ -785,6 +789,7 @@ suite('finance document request public upload link (#9725)', () => {
 
     const sourceConflictRes = await postUpload({
       token,
+      itemId: r7ItemId,
       fileBytes: signPdfBytes,
       filename: 'probe.pdf',
       mimeType: 'application/pdf',
@@ -793,12 +798,16 @@ suite('finance document request public upload link (#9725)', () => {
     const sourceConflictBody = await sourceConflictRes.json();
     expect(sourceConflictBody).toEqual({
       uploaded: true,
-      itemId: null,
+      itemId: r7ItemId,
       uploadCount: 1,
       maxUploads: 10,
     });
+    const viewAfterSourceConflict = await (await postView({ token })).json();
+    expect(viewAfterSourceConflict.status).toBe('partially_received');
+    expect(viewAfterSourceConflict.uploadCount).toBe(1);
+    expect(viewAfterSourceConflict.items[0]).toMatchObject({ id: r7ItemId, status: 'received', receivedCount: 1 });
 
-    // 4. Uniform 201 on cross-entity SHA-256 conflict (upload_entity_id = le2Id != le1Id)
+    // 4. Uniform 201 + uniform /view on cross-entity SHA-256 conflict (upload_entity_id = le2Id != le1Id)
     const otherLePdfBytes = new Uint8Array([...PDF_BYTES, 0x0a, 0x25, 0x6c, 0x65, 0x32]);
     const otherLeSha = sha256Hex(otherLePdfBytes);
     const otherLeFileId = await admin(async (c) => {
@@ -813,6 +822,7 @@ suite('finance document request public upload link (#9725)', () => {
 
     const entityConflictRes = await postUpload({
       token,
+      itemId: r7ItemId,
       fileBytes: otherLePdfBytes,
       filename: 'probe-le2.pdf',
       mimeType: 'application/pdf',
@@ -820,16 +830,23 @@ suite('finance document request public upload link (#9725)', () => {
     expect(entityConflictRes.status).toBe(201);
     expect(await entityConflictRes.json()).toEqual({
       uploaded: true,
-      itemId: null,
+      itemId: r7ItemId,
       uploadCount: 2,
       maxUploads: 10,
     });
+    const viewAfterEntityConflict = await (await postView({ token })).json();
+    expect(viewAfterEntityConflict.uploadCount).toBe(2);
+    expect(viewAfterEntityConflict.items[0]).toMatchObject({ id: r7ItemId, status: 'received', receivedCount: 2 });
 
     // Verify neither conflicting file was attached and both skip reasons were audited
     const conflictAudit = await admin(async (c) => {
       const req = await c.query<{ general_file_ids: string[]; upload_count: number }>(
         `SELECT general_file_ids, upload_count FROM ludy_finance.document_request WHERE org_id = $1 AND id = $2`,
         [orgId, created.id],
+      );
+      const item = await c.query<{ received_file_ids: string[]; public_upload_count: number }>(
+        `SELECT received_file_ids, public_upload_count FROM ludy_finance.document_request_item WHERE org_id = $1 AND id = $2`,
+        [orgId, r7ItemId],
       );
       const audits = await c.query<{ skip_reason: string | null }>(
         `SELECT detail->>'skipReason' AS skip_reason
@@ -838,11 +855,13 @@ suite('finance document request public upload link (#9725)', () => {
          ORDER BY occurred_at ASC, id ASC`,
         [orgId, created.id],
       );
-      return { req: req.rows[0]!, skipReasons: audits.rows.map((r) => r.skip_reason) };
+      return { req: req.rows[0]!, item: item.rows[0]!, skipReasons: audits.rows.map((r) => r.skip_reason) };
     });
     expect(conflictAudit.req.upload_count).toBe(2);
     expect(conflictAudit.req.general_file_ids).not.toContain(signFileId);
     expect(conflictAudit.req.general_file_ids).not.toContain(otherLeFileId);
+    expect(conflictAudit.item.received_file_ids).toEqual([]);
+    expect(conflictAudit.item.public_upload_count).toBe(2);
     expect(conflictAudit.skipReasons).toEqual(['conflict_source_skipped', 'conflict_entity_skipped']);
 
     // 5. Resurrection of original_deleted_at IS NOT NULL updates S3 generation & clears original_deleted_at

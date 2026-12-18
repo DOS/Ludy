@@ -3071,13 +3071,13 @@ export function createHttpApp(deps: HttpDeps) {
       });
 
     const docReqUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      setDocReqSecurityHeaders(c);
       const ct = (c.req.header('content-type') ?? '').toLowerCase();
       if (!ct.includes('multipart/form-data')) {
         return c.json({ code: 'UNSUPPORTED_TYPE', message: 'Yêu cầu phải sử dụng multipart/form-data' }, 415);
       }
       const release = docReqUploadLimiter.tryAcquire(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
       if (!release) {
-        setDocReqSecurityHeaders(c);
         c.header('retry-after', '2');
         return c.json({ code: 'BUSY', message: 'Hệ thống đang bận xử lý chứng từ, vui lòng thử lại sau' }, 503);
       }

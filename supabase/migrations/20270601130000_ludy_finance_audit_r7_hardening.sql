@@ -6,6 +6,9 @@
 -- and add the missing partial index on ludy_finance.purchase_line (org_id, source_kind, source_id).
 SET LOCAL lock_timeout = '2s';
 
+ALTER TABLE ludy_finance.document_request_item
+  ADD COLUMN IF NOT EXISTS public_upload_count integer NOT NULL DEFAULT 0 CHECK (public_upload_count >= 0);
+
 -- migration-lint: cross-module allow SECURITY DEFINER resurrection of original_deleted_at to refresh generation on re-upload (#9824)
 CREATE OR REPLACE FUNCTION ludy_kernel.file_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -179,7 +182,7 @@ BEGIN
         'amount', bl.amount::text,
         'description', bl.description,
         'status', i.status,
-        'receivedCount', pg_catalog.cardinality(i.received_file_ids)
+        'receivedCount', pg_catalog.greatest(pg_catalog.cardinality(i.received_file_ids), i.public_upload_count)
       )
       ORDER BY bl.value_date ASC, bl.position ASC, i.id ASC
     ),
@@ -519,9 +522,23 @@ BEGIN
     END IF;
   END IF;
 
+  v_next_status := CASE WHEN v_req.status IN ('draft', 'sent') THEN 'partially_received' ELSE v_req.status END;
+
   IF v_skip_reason IS NOT NULL THEN
+    -- Keep public /view counters and statuses indistinguishable from a normal accepted upload
+    -- without attaching the conflicting file.id to received_file_ids or general_file_ids (#9824).
+    IF p_item_id IS NOT NULL THEN
+      UPDATE ludy_finance.document_request_item
+      SET public_upload_count = public_upload_count + 1,
+          received_at = v_now,
+          status = CASE WHEN status = 'pending' THEN 'received' ELSE status END
+      WHERE org_id = v_req.org_id
+        AND id = v_item.id;
+    END IF;
+
     UPDATE ludy_finance.document_request
     SET upload_count = upload_count + 1,
+        status = v_next_status,
         updated_at = v_now
     WHERE org_id = v_req.org_id
       AND id = v_req.id
@@ -590,6 +607,7 @@ BEGIN
           WHEN v_already_attached THEN received_file_ids
           ELSE pg_catalog.array_append(received_file_ids, v_file_id)
         END,
+        public_upload_count = public_upload_count + 1,
         received_at = v_now,
         status = CASE WHEN status = 'pending' THEN 'received' ELSE status END
     WHERE org_id = v_req.org_id
@@ -597,8 +615,6 @@ BEGIN
   ELSE
     v_already_attached := (v_file_id = ANY(COALESCE(v_req.general_file_ids, '{}'::uuid[])));
   END IF;
-
-  v_next_status := CASE WHEN v_req.status IN ('draft', 'sent') THEN 'partially_received' ELSE v_req.status END;
 
   -- Always increment upload_count on every accepted upload to prevent repeat-upload amplification & side-channels (#9824).
   UPDATE ludy_finance.document_request
