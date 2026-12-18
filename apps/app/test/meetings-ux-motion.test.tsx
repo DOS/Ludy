@@ -220,7 +220,7 @@ function makeSegment(id: string, startSeconds: number, endSeconds: number, text:
 
 function seedMeetingsHubQueries(items: MeetingListItem[]): void {
   state.client.setQueryData(['org', 'get'], { role: 'owner', name: 'Acme', members: [] });
-  state.client.setQueryData(['me', 'get'], { userId: RECORDER_ID });
+  state.client.setQueryData(['me', 'get'], { userId: RECORDER_ID, orgs: [{ slug: 'acme', role: 'owner' }] });
   state.client.setQueryData(['meetings', 'list', { limit: 200 }], items);
   state.client.setQueryData(['meetings', 'sample', 'status'], { dismissed: true });
   state.client.setQueryData(['meetings', 'today', 'facts'], { enabled: false, totalMinutes: 0, items: [] });
@@ -235,6 +235,7 @@ function seedMeetingsHubQueries(items: MeetingListItem[]): void {
 function seedMeetingDetailQueries(meeting: MeetingDetail, segments: Transcript['segments'] = []): void {
   state.meetingId = meeting.id;
   state.client.setQueryData(['meetings', 'get', { meetingId: meeting.id }], meeting);
+  state.client.setQueryData(['me', 'get'], { userId: RECORDER_ID, orgs: [{ slug: 'acme', role: 'member' }] });
   state.client.setQueryData(['org', 'get'], {
     role: 'member',
     name: 'Acme',
@@ -623,7 +624,7 @@ describe('Meetings skeleton shimmer, loaded reveal, and interactive classes (#98
   it('applies meetings-shimmer to Hub ListSkeleton, MeetingDetailSkeleton, MiniPlayer loading, and TranscriptSkeleton', () => {
     state.keepListPending = true;
     state.client.setQueryData(['org', 'get'], { role: 'owner', name: 'Acme', members: [] });
-    state.client.setQueryData(['me', 'get'], { userId: RECORDER_ID });
+    state.client.setQueryData(['me', 'get'], { userId: RECORDER_ID, orgs: [{ slug: 'acme', role: 'owner' }] });
     state.client.setQueryData(['meetingPlatform', 'recordings'], []);
 
     const hubPendingHtml = renderToStaticMarkup(

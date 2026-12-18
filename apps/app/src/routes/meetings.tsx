@@ -121,6 +121,7 @@ function isHiddenOrClosedOverlay(node: Element): boolean {
 }
 
 function hasVisibleOpenOverlay(): boolean {
+  if (typeof document === 'undefined') return false;
   const root = typeof document.querySelectorAll === 'function' ? document : document.body;
   if (!root || typeof root.querySelectorAll !== 'function') return false;
   for (const node of root.querySelectorAll(OVERLAY_SHORTCUT_GUARD_SELECTOR)) {
