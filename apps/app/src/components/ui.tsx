@@ -545,7 +545,7 @@ export function DataTable({ head, numeric = [], foot, stacked = false, stickyFir
             ))}
           </TableRow>
         </TableHeader>
-        <TableBody>{children}</TableBody>
+        <TableBody className="ludy-cv-section">{children}</TableBody>
         {foot && <TableFooter className={cn(TOTAL_RULE, '[&_tr]:hover:bg-transparent')}>{foot}</TableFooter>}
       </Table>
     </div>
