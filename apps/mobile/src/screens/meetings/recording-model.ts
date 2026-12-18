@@ -438,3 +438,72 @@ export function summaryTemplateLabelKey(
 ): `meetings.record.template.${BuiltInSummaryTemplate}` {
   return `meetings.record.template.${template}`;
 }
+
+/**
+ * Formats held-recording metadata safely: when a held recording belongs to another org or user,
+ * never expose its confidential meeting title on the active org's screen (show file size only).
+ */
+export function formatHeldRecordingMetaLine(input: {
+  belongsToActiveScope: boolean;
+  title: string;
+  sizeLabel: string;
+}): string {
+  if (!input.belongsToActiveScope) return input.sizeLabel;
+  const trimmedTitle = input.title.trim();
+  return trimmedTitle.length > 0 ? `${trimmedTitle} · ${input.sizeLabel}` : input.sizeLabel;
+}
+
+export interface RetryableQueueItemLike {
+  id: string;
+  status: 'queued' | 'uploading' | 'uploaded' | 'failed';
+  retryable: boolean;
+}
+
+export const MIN_RETRY_ALL_FAILED_COUNT = 2;
+
+export function selectRetryableFailedIds(items: readonly RetryableQueueItemLike[]): string[] {
+  const ids: string[] = [];
+  for (const item of items) {
+    if (item.status === 'failed' && item.retryable) {
+      ids.push(item.id);
+    }
+  }
+  return ids;
+}
+
+export function shouldShowRetryAllFailed(items: readonly RetryableQueueItemLike[]): boolean {
+  return selectRetryableFailedIds(items).length >= MIN_RETRY_ALL_FAILED_COUNT;
+}
+
+export interface OpenableQueueItemLike {
+  status: 'queued' | 'uploading' | 'uploaded' | 'failed';
+  serverMeetingId: string | null;
+}
+
+export function resolveOpenableUploadedMeetingId(item: OpenableQueueItemLike): string | null {
+  if (item.status !== 'uploaded') return null;
+  return isValidUuid(item.serverMeetingId) ? item.serverMeetingId.toLowerCase() : null;
+}
+
+export type QueueItemBusyAction = 'retry' | 'discard';
+
+export function acquireQueueItemLock(
+  locks: Readonly<Record<string, QueueItemBusyAction>>,
+  itemId: string,
+  action: QueueItemBusyAction,
+): { acquired: boolean; next: Record<string, QueueItemBusyAction> } {
+  if (!itemId || locks[itemId] !== undefined) {
+    return { acquired: false, next: { ...locks } };
+  }
+  return { acquired: true, next: { ...locks, [itemId]: action } };
+}
+
+export function releaseQueueItemLock(
+  locks: Readonly<Record<string, QueueItemBusyAction>>,
+  itemId: string,
+): Record<string, QueueItemBusyAction> {
+  if (locks[itemId] === undefined) return { ...locks };
+  const next = { ...locks };
+  delete next[itemId];
+  return next;
+}
