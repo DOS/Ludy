@@ -28,6 +28,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
+import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
@@ -52,6 +53,8 @@ import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfid
 import { canApproveProposals, countByConfidenceTier, type ConfidenceFilter } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { DocumentRequestDrawer } from '../components/document-request-drawer.tsx';
+import { copyText, documentRequestShareUrl } from '../lib/document-request-link.ts';
+import { toast } from '../lib/toast.ts';
 import { VoucherFormPanel } from './vouchers.tsx';
 import {
   MAX_STATEMENT_BYTES,
@@ -794,6 +797,68 @@ export function BankPage() {
   } | null>(null);
   const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(new Set());
   const [documentRequestDrawerOpen, setDocumentRequestDrawerOpen] = useState(false);
+  const [rotatedLink, setRotatedLink] = useState<{
+    requestId: string;
+    recipientName: string;
+    url: string;
+    expiresAt: string;
+  } | null>(null);
+  const [copiedRotatedLink, setCopiedRotatedLink] = useState(false);
+  const [confirmRotateRequest, setConfirmRotateRequest] = useState<DocumentRequestByBankLineRow | null>(null);
+  const [confirmRevokeRequest, setConfirmRevokeRequest] = useState<DocumentRequestByBankLineRow | null>(null);
+
+  const rotateLinkMutation = useMutation({
+    mutationFn: async (req: DocumentRequestByBankLineRow) => {
+      const res = await client.financeDocumentRequests.linkRotate({ requestId: req.request_id });
+      return { res, recipientName: req.recipient_name };
+    },
+    onSuccess: ({ res, recipientName }) => {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      setRotatedLink({
+        requestId: res.requestId,
+        recipientName,
+        url: documentRequestShareUrl(origin, res.uploadToken),
+        expiresAt: res.linkExpiresAt,
+      });
+      setCopiedRotatedLink(false);
+      setConfirmRotateRequest(null);
+      toast(t('doc_req_link_rotated'), 'success');
+      void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.byBankLines.key() });
+    },
+    onError: (err) => {
+      setConfirmRotateRequest(null);
+      toast(`${t('doc_req_link_action_failed')}: ${errorMessage(err)}`, 'error');
+    },
+  });
+
+  const revokeLinkMutation = useMutation({
+    mutationFn: async (req: DocumentRequestByBankLineRow) => {
+      return client.financeDocumentRequests.linkRevoke({ requestId: req.request_id });
+    },
+    onSuccess: (res) => {
+      if (rotatedLink?.requestId === res.requestId) {
+        setRotatedLink(null);
+      }
+      setConfirmRevokeRequest(null);
+      toast(t('doc_req_link_revoked'), 'success');
+      void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.byBankLines.key() });
+    },
+    onError: (err) => {
+      setConfirmRevokeRequest(null);
+      toast(`${t('doc_req_link_action_failed')}: ${errorMessage(err)}`, 'error');
+    },
+  });
+
+  const handleCopyRotatedLink = async () => {
+    if (!rotatedLink) return;
+    const ok = await copyText(rotatedLink.url, { clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined });
+    if (ok) {
+      setCopiedRotatedLink(true);
+      setTimeout(() => setCopiedRotatedLink(false), 2000);
+    } else {
+      toast(t('doc_req_copy_failed'), 'error');
+    }
+  };
   useEffect(() => {
     setSelectedLineIds(new Set());
   }, [account, month, entity.legalEntityId]);
@@ -1019,6 +1084,50 @@ export function BankPage() {
               </div>
             ) : lines.data ? (
               <div className="[&>div]:rounded-none [&>div]:border-0">
+                {rotatedLink && (
+                  <div
+                    className="space-y-2 border-b border-border bg-muted/40 p-4"
+                    role="status"
+                    data-testid="bank-rotated-link-banner"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-semibold text-foreground">
+                          {t('doc_req_rotated_link_title', { recipient: rotatedLink.recipientName })}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{t('upload_link_once_notice')}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {t('upload_link_expires', { date: f.date(vietnamToday(new Date(rotatedLink.expiresAt))) })}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11"
+                        onClick={() => setRotatedLink(null)}
+                      >
+                        {t('done')}
+                      </Button>
+                    </div>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Input
+                        readOnly
+                        value={rotatedLink.url}
+                        aria-label={t('upload_link_input_label')}
+                        className="min-h-11 font-mono text-xs"
+                        onFocus={(e) => e.currentTarget.select()}
+                      />
+                      <Button
+                        type="button"
+                        className="min-h-11 shrink-0"
+                        onClick={() => void handleCopyRotatedLink()}
+                      >
+                        {copiedRotatedLink ? t('copied') : t('copy_upload_link')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
                 {canImport &&
                   (() => {
                     const visibleOpenIds = visibleBankLines
@@ -1100,11 +1209,72 @@ export function BankPage() {
                       const req = requestsByLine.get(line.id);
                       if (!req) return null;
                       const isMatched = req.item_status === 'matched' || req.status === 'completed';
-                      const isOverdue = !isMatched && req.due_date < todayYmd;
+                      const isReceived = !isMatched && (req.item_status === 'received' || req.receivedCount > 0);
+                      const isOverdue = !isMatched && !isReceived && req.due_date < todayYmd;
+                      const canManageLink = canImport && req.status !== 'completed' && req.status !== 'cancelled';
                       return (
-                        <Badge variant={isMatched ? 'success' : isOverdue ? 'destructive' : 'warning'} className="ml-2">
-                          {isMatched ? t('doc_req_matched') : isOverdue ? t('doc_req_overdue') : t('doc_req_pending')}
-                        </Badge>
+                        <>
+                          <Badge
+                            variant={isMatched ? 'success' : isReceived ? 'secondary' : isOverdue ? 'destructive' : 'warning'}
+                            className="ml-2"
+                          >
+                            {isMatched
+                              ? t('doc_req_matched')
+                              : isReceived
+                                ? t('doc_req_received')
+                                : isOverdue
+                                  ? t('doc_req_overdue')
+                                  : t('doc_req_pending')}
+                          </Badge>
+                          {canManageLink && (
+                            <div
+                              className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                              data-testid="bank-line-doc-req-actions"
+                            >
+                              {req.hasActiveLink ? (
+                                <>
+                                  <span className="tabular-nums">
+                                    {t('doc_req_link_quota', {
+                                      uploaded: String(req.uploadCount),
+                                      max: String(req.maxUploads),
+                                    })}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="min-h-11"
+                                    disabled={rotateLinkMutation.isPending || revokeLinkMutation.isPending}
+                                    onClick={() => setConfirmRotateRequest(req)}
+                                  >
+                                    {t('doc_req_rotate_link')}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="min-h-11 text-destructive"
+                                    disabled={rotateLinkMutation.isPending || revokeLinkMutation.isPending}
+                                    onClick={() => setConfirmRevokeRequest(req)}
+                                  >
+                                    {t('doc_req_revoke_link')}
+                                  </Button>
+                                </>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="min-h-11"
+                                  disabled={rotateLinkMutation.isPending || revokeLinkMutation.isPending}
+                                  onClick={() => setConfirmRotateRequest(req)}
+                                >
+                                  {t('doc_req_generate_link')}
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                        </>
                       );
                     })()}
                     {line.ambiguous && (
@@ -1270,6 +1440,36 @@ export function BankPage() {
           </>
         );
       })()}
+      <ConfirmDialog
+        open={confirmRotateRequest !== null}
+        onOpenChange={(next) => {
+          if (!next) setConfirmRotateRequest(null);
+        }}
+        title={confirmRotateRequest?.hasActiveLink ? t('doc_req_rotate_confirm_title') : t('doc_req_generate_confirm_title')}
+        description={
+          confirmRotateRequest?.hasActiveLink
+            ? t('doc_req_rotate_confirm_desc', { recipient: confirmRotateRequest.recipient_name })
+            : t('doc_req_generate_confirm_desc', { recipient: confirmRotateRequest?.recipient_name ?? '' })
+        }
+        confirm={confirmRotateRequest?.hasActiveLink ? t('doc_req_rotate_link') : t('doc_req_generate_link')}
+        onConfirm={() => {
+          if (confirmRotateRequest) rotateLinkMutation.mutate(confirmRotateRequest);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmRevokeRequest !== null}
+        onOpenChange={(next) => {
+          if (!next) setConfirmRevokeRequest(null);
+        }}
+        destructive
+        title={t('doc_req_revoke_confirm_title')}
+        description={t('doc_req_revoke_confirm_desc', { recipient: confirmRevokeRequest?.recipient_name ?? '' })}
+        confirm={t('doc_req_revoke_link')}
+        onConfirm={() => {
+          if (confirmRevokeRequest) revokeLinkMutation.mutate(confirmRevokeRequest);
+        }}
+      />
     </PageCanvas>
   );
 }

@@ -129,6 +129,7 @@ const SocialFeedsPage = lazyRouteComponent(() => import('./routes/social-feeds.t
 const SocialReviewPage = lazyRouteComponent(() => import('./routes/social-review.tsx'), 'SocialReviewPage');
 const QuoteDocumentPage = lazyRouteComponent(() => import('./routes/quote-document.tsx'), 'QuoteDocumentPage');
 const MinutesPublicPage = lazyRouteComponent(() => import('./routes/minutes-page.tsx'), 'MinutesPublicPage');
+const DocumentRequestUploadPage = lazyRouteComponent(() => import('./routes/document-request-upload.tsx'), 'DocumentRequestUploadPage');
 const SocialReportPage = lazyRouteComponent(() => import('./routes/social-report.tsx'), 'SocialReportPage');
 const BookingPage = lazyRouteComponent(() => import('./routes/booking-page.tsx'), 'BookingPage');
 const SocialPlanPrintPage = lazyRouteComponent(() => import('./routes/social-plan-print.tsx'), 'SocialPlanPrintPage');
@@ -393,6 +394,14 @@ const minutesPageRoute = createRoute({
   path: MINUTES_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: MinutesPublicPage,
+});
+
+// Public Finance document-request upload page (#9726, Wave 4B Step 2-2): /-/doc-upload#<token>, no account.
+const publicDocUploadRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/-/doc-upload',
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: DocumentRequestUploadPage,
 });
 
 // Public signing ceremony (#3325): /-/sign#<token>, no account. Token stays strictly in the URL hash fragment.
@@ -1509,6 +1518,7 @@ const routeTree = rootRoute.addChildren([
   reportRoute,
   quoteDocumentRoute,
   minutesPageRoute,
+  publicDocUploadRoute,
   signCeremonyRoute,
   signDirectRoute,
   signPublicHubRoute,
