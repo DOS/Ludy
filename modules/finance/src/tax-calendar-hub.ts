@@ -206,7 +206,9 @@ export async function loadLatestTaxReceipts(
 }
 
 /**
- * Batch-reads grouped TK 3335 (PIT payable) net credit movement by YYYY-MM in one SQL query.
+ * Batch-reads grouped TK 3335 (PIT withholding) credit accruals by YYYY-MM in one SQL query.
+ * Sums credit lines only (excluding reversed/reversing entries) so paying a prior period's PIT
+ * (Dr 3335 / Cr 112) during the current month does not reduce the current month's withholding estimate.
  */
 async function loadPit3335ByMonth(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
@@ -214,9 +216,9 @@ async function loadPit3335ByMonth(
   from: string,
   to: string,
 ): Promise<Map<string, Decimal>> {
-  const { rows } = await sql<{ ym: string; net_payable: string }>`
+  const { rows } = await sql<{ ym: string; accrued_payable: string }>`
     SELECT pg_catalog.to_char(e.entry_date, 'YYYY-MM') AS ym,
-           coalesce(pg_catalog.sum(l.credit - l.debit), 0)::text AS net_payable
+           coalesce(pg_catalog.sum(l.credit), 0)::text AS accrued_payable
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
      WHERE l.org_id = ${ctx.orgId}::uuid
@@ -235,7 +237,7 @@ async function loadPit3335ByMonth(
 
   const map = new Map<string, Decimal>();
   for (const r of rows) {
-    map.set(r.ym, new Decimal(r.net_payable));
+    map.set(r.ym, new Decimal(r.accrued_payable));
   }
   return map;
 }
@@ -282,7 +284,7 @@ export async function financeTaxCalendarHub(
       .executeTakeFirst(),
     ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
-      .select(['id', 'kind'])
+      .select(['id', 'kind', 'is_default', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', legalEntityId)
       .executeTakeFirst(),
@@ -296,6 +298,8 @@ export async function financeTaxCalendarHub(
   );
   const profileSince = profileRow ? vietnamDay(profileRow.created_at) : null;
   const entityKind = entityRow?.kind ?? 'company';
+  const entityIsDefault = entityRow?.is_default ?? true;
+  const entityCreatedVnDate = entityRow ? vietnamDay(entityRow.created_at) : null;
 
   const profileSettings: TaxProfileSettings & { since: string | null } = {
     obligations: profileObligations,
@@ -441,6 +445,8 @@ export async function financeTaxCalendarHub(
   return buildTaxCalendarHub({
     legalEntityId,
     entityKind,
+    entityIsDefault,
+    entityCreatedVnDate,
     today,
     horizon,
     year: input.year,

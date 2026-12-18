@@ -268,9 +268,10 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     loadActiveFctAssessments(ctx, entity),
     loadLatestTaxReceipts(ctx, entity, 'fct_01_ntnn'),
   ]);
-  if (fctData.truncated || fctReceipts.truncated) truncated = true;
-  const fctDerived = deriveFctCashForecastEstimates(fctData.assessments, fctReceipts.periods, today, CASH_FORECAST_DAYS);
-  if (fctDerived.truncated) truncated = true;
+  const fctDerived = deriveFctCashForecastEstimates(fctData.assessments, fctReceipts.byKey, today, CASH_FORECAST_DAYS);
+  if (includeTaxEstimates && (fctData.truncated || fctReceipts.truncated || fctDerived.truncated)) {
+    truncated = true;
+  }
   const derivedTax = includeTaxEstimates
     ? await derivedTaxEstimates(ctx, entity, today, vatKind, fctDerived.estimates)
     : { estimates: [], truncated: false };

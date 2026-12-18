@@ -54,14 +54,9 @@ export async function explainTaxCalendarBrief(
   });
 
   if (!ai.reader) return asFallback('off');
-  // No open urgent obligations: return the deterministic all-clear brief without spending AI budget.
+  // No open urgent obligations: return the deterministic all-clear brief as 'quiet' without spending AI budget.
   if (facts.urgentItems.length === 0) {
-    return {
-      ai: 'used',
-      summary: fallbackResult.summary,
-      topActions: fallbackResult.topActions,
-      fallback: true,
-    };
+    return asFallback('quiet');
   }
 
   const key = `${orgId}\n${language}\n${factsDigest(facts)}`;

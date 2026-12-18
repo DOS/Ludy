@@ -236,6 +236,60 @@ describe('buildTaxCalendarHub unified timeline & readiness (#9886)', () => {
     expect(facts.urgentItems.length).toBeLessThanOrEqual(5);
   });
 
+  it('does not generate a year of false overdue VAT returns when tax_profile has never been saved (since === null)', () => {
+    const bounds = taxCalendarBounds(TODAY, '90d', undefined, null);
+    expect(bounds.recurringFrom).toBe(TODAY);
+
+    const hub = buildTaxCalendarHub({
+      legalEntityId: ENTITY,
+      entityKind: 'company',
+      today: TODAY,
+      horizon: '90d',
+      fctCadence: 'per_occurrence',
+      profile: {
+        obligations: [],
+        vatFilingPeriod: 'month',
+        pitFilingPeriod: null,
+        fiscalYearEndMonth: 12,
+        since: null,
+      },
+      doneKeys: new Set(),
+      receiptsByKey: new Map(),
+      canMarkObligation: () => true,
+      fctAssessments: [],
+    });
+
+    expect(hub.summary.overdueCount).toBe(0);
+    expect(hub.items.every((i) => i.dueDate >= TODAY)).toBe(true);
+  });
+
+  it('skips prior periods for a newly created non-default legal entity', () => {
+    const hub = buildTaxCalendarHub({
+      legalEntityId: ENTITY,
+      entityKind: 'company',
+      entityIsDefault: false,
+      entityCreatedVnDate: '2026-10-01',
+      today: TODAY,
+      horizon: '90d',
+      fctCadence: 'per_occurrence',
+      profile: {
+        obligations: [],
+        vatFilingPeriod: 'month',
+        pitFilingPeriod: null,
+        fiscalYearEndMonth: 12,
+        since: '2026-01-01',
+      },
+      doneKeys: new Set(),
+      receiptsByKey: new Map(),
+      canMarkObligation: () => true,
+      fctAssessments: [],
+    });
+
+    // 2026-09 ended 2026-09-30 < 2026-10-01 -> skipped for this non-default entity.
+    expect(hub.items.find((i) => i.period === '2026-09')).toBeUndefined();
+    expect(hub.items.find((i) => i.period === '2026-10')).toBeDefined();
+  });
+
   it('resolves readiness priority correctly', () => {
     expect(
       resolveTaxCalendarReadiness({ hasReceipt: true, doneMarked: false, blockerCount: 3, attentionCount: 1, overdue: true, daysLeft: -5 }),
@@ -264,38 +318,52 @@ describe('Cash Forecast FCT integration (#9886)', () => {
         status: 'posted',
         citAmountVnd: '3000000',
         vatAmountVnd: '2000000',
-        supplierPaymentDate: '2026-10-05', // due 2026-10-15
+        supplierPaymentDate: '2026-10-15', // later event after 2026-10-12 receipt -> stays OPEN (due 2026-10-26)
         journalEntryDate: null,
         invoiceDate: null,
-        createdAtVnDate: '2026-10-05',
+        createdAtVnDate: '2026-10-15',
       },
       {
         id: '0192f0aa-5555-7222-8333-944445555002',
-        period: '2026-09',
+        period: '2026-10',
         status: 'posted',
         citAmountVnd: '4000000',
         vatAmountVnd: '1000000',
-        supplierPaymentDate: '2026-10-06', // receipted -> skipped
+        supplierPaymentDate: '2026-10-06', // covered by 2026-10-12 receipt -> skipped
         journalEntryDate: null,
         invoiceDate: null,
         createdAtVnDate: '2026-10-06',
       },
     ];
 
-    const derived = deriveFctCashForecastEstimates(assessments, new Set(['2026-09']), TODAY, 90);
+    const receiptsByKey = new Map([
+      [
+        receiptKey('fct_01_ntnn', '2026-10'),
+        {
+          id: '0192f0aa-6666-7222-8333-944445555001',
+          fileId: '0192f0aa-7777-7222-8333-944445555001',
+          receiptNumber: 'TB-FCT-10',
+          submittedOn: '2026-10-12',
+        },
+      ],
+    ]);
+
+    const derived = deriveFctCashForecastEstimates(assessments, receiptsByKey, TODAY, 90);
+    // 2026-10-15 + 10d = 2026-10-25 (Sunday) -> shifted to Monday 2026-10-26
     expect(derived.estimates).toEqual([
       {
         kind: 'fct_payable',
         obligation: 'fct_withholding',
         period: '2026-10',
-        dueDate: '2026-10-15',
+        dueDate: '2026-10-26',
         amount: '5000000',
         source: 'derived_tax',
       },
     ]);
     expect(derived.markers).toEqual([
-      { obligation: 'fct_withholding', period: '2026-10', dueDate: '2026-10-15' },
+      { obligation: 'fct_withholding', period: '2026-10', dueDate: '2026-10-26' },
     ]);
+    expect(derived.truncated).toBe(false);
 
     const input: CashForecastInput = {
       legalEntityId: ENTITY,
@@ -320,9 +388,10 @@ describe('Cash Forecast FCT integration (#9886)', () => {
 
     const forecast = buildCashForecast(input);
     expect(forecast.taxEstimates).toHaveLength(3);
-    expect(forecast.taxEstimates[0]?.kind).toBe('fct_payable');
-    expect(forecast.series.find((d) => d.date === '2026-10-15')?.balance).toBe('45000000');
-    expect(forecast.series.find((d) => d.date === '2026-10-20')?.balance).toBe('35000000');
+    expect(forecast.taxEstimates[0]?.kind).toBe('vat_payable');
+    expect(forecast.taxEstimates[1]?.kind).toBe('fct_payable');
+    expect(forecast.series.find((d) => d.date === '2026-10-20')?.balance).toBe('40000000');
+    expect(forecast.series.find((d) => d.date === '2026-10-26')?.balance).toBe('35000000');
     expect(forecast.series.find((d) => d.date === '2026-11-02')?.balance).toBe('27000000');
   });
 });

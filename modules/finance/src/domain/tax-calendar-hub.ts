@@ -60,6 +60,8 @@ export interface TaxCalendarRiskPeriodCounts {
 export interface BuildTaxCalendarHubInput {
   legalEntityId: string;
   entityKind: string;
+  entityIsDefault?: boolean | undefined;
+  entityCreatedVnDate?: string | null | undefined;
   today: string;
   horizon: TaxCalendarHorizon;
   year?: number | undefined;
@@ -200,7 +202,9 @@ export function taxCalendarBounds(
   }
   const overdueFloor = addCalendarDays(today, -TAX_CALENDAR_OVERDUE_LOOKBACK_DAYS);
   const to = addCalendarDays(today, TAX_CALENDAR_HORIZON_90D);
-  let recurringFrom = overdueFloor;
+  // Mirror taxDuesOf (packages/kernel/src/tax-calendar.ts): without a saved tax_profile, start at today
+  // so an org with only vat_filing_period set is not shown a year of false overdue VAT returns.
+  let recurringFrom = today;
   if (profileSince) {
     const clamped = profileSince > overdueFloor ? profileSince : overdueFloor;
     recurringFrom = clamped < today ? clamped : today;
@@ -303,8 +307,14 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
   const items: TaxCalendarHubItem[] = [];
 
   // 1. Recurring statutory obligations from taxDues(settings, from, to)
+  const entityIsDefault = input.entityIsDefault ?? true;
+  const entityCreatedVnDate = input.entityCreatedVnDate ?? null;
   const dues = taxDues(input.profile, bounds.recurringFrom, bounds.to);
   for (const d of dues) {
+    // Non-default entities only owe periods ending on or after the day the entity was created (mirroring taxDuesOf).
+    if (!entityIsDefault && entityCreatedVnDate !== null && d.periodEnd < entityCreatedVnDate) {
+      continue;
+    }
     const returnKind = returnKindForObligation(d.obligation, input.entityKind);
     const receipt = returnKind ? (input.receiptsByKey.get(receiptKey(returnKind, d.period)) ?? null) : null;
     const doneMarked = input.doneKeys.has(obligationKey(d.obligation, d.period));
@@ -370,7 +380,7 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
     draftCount: number;
     postedCount: number;
     totalTax: Decimal;
-    sourcePeriods: Set<string>;
+    receipt: TaxCalendarReceiptRef | null;
   }
   const fctGroups = new Map<string, FctGroup>();
   const sourcePriority: readonly FctEventDateSource[] = [
@@ -380,6 +390,18 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
     'created_at',
   ];
 
+  // A receipt covers an FCT assessment only when submitted on or after its taxable event date,
+  // so an earlier receipt in the same month never hides a later taxable event's 10-day deadline.
+  const coveringFctReceipt = (period: string, groupPeriod: string, eventDate: string): TaxCalendarReceiptRef | null => {
+    const direct = input.receiptsByKey.get(receiptKey('fct_01_ntnn', period));
+    if (direct && direct.submittedOn >= eventDate) return direct;
+    if (groupPeriod !== period) {
+      const byGroup = input.receiptsByKey.get(receiptKey('fct_01_ntnn', groupPeriod));
+      if (byGroup && byGroup.submittedOn >= eventDate) return byGroup;
+    }
+    return null;
+  };
+
   for (const a of input.fctAssessments) {
     if (a.status === 'voided') continue;
     const anchor = resolveFctEventDate(a);
@@ -387,7 +409,9 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
     if (dueDate < bounds.from || dueDate > bounds.to) continue;
 
     const groupPeriod = input.fctCadence === 'monthly' ? anchor.eventDate.slice(0, 7) : a.period;
-    const groupKey = input.fctCadence === 'monthly' ? `${groupPeriod}:${dueDate}` : `${a.period}:${dueDate}`;
+    const receipt = coveringFctReceipt(a.period, groupPeriod, anchor.eventDate);
+    const receiptTag = receipt ? `rcpt:${receipt.id}` : 'open';
+    const groupKey = `${groupPeriod}:${dueDate}:${receiptTag}`;
     const taxVnd = new Decimal(a.citAmountVnd).plus(new Decimal(a.vatAmountVnd));
 
     const existing = fctGroups.get(groupKey);
@@ -401,7 +425,7 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
         draftCount: a.status === 'draft' ? 1 : 0,
         postedCount: a.status === 'posted' ? 1 : 0,
         totalTax: taxVnd,
-        sourcePeriods: new Set([a.period]),
+        receipt,
       });
     } else {
       if (
@@ -418,22 +442,11 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
       if (a.status === 'draft') existing.draftCount += 1;
       if (a.status === 'posted') existing.postedCount += 1;
       existing.totalTax = existing.totalTax.plus(taxVnd);
-      existing.sourcePeriods.add(a.period);
     }
   }
 
   for (const g of fctGroups.values()) {
-    let receipt: TaxCalendarReceiptRef | null =
-      input.receiptsByKey.get(receiptKey('fct_01_ntnn', g.period)) ?? null;
-    if (!receipt) {
-      for (const sp of g.sourcePeriods) {
-        const hit = input.receiptsByKey.get(receiptKey('fct_01_ntnn', sp));
-        if (hit) {
-          receipt = hit;
-          break;
-        }
-      }
-    }
+    const receipt = g.receipt;
     const daysLeft = daysBetween(input.today, g.dueDate);
     const isOpen = receipt === null;
     const overdue = isOpen && daysLeft < 0;
@@ -459,7 +472,7 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
     const mb = monthBounds(g.earliestEventDate.slice(0, 7));
 
     items.push({
-      id: `fct_withholding:${g.period}:${g.dueDate}`,
+      id: receipt ? `fct_withholding:${g.period}:${g.dueDate}:filed` : `fct_withholding:${g.period}:${g.dueDate}`,
       obligation: 'fct_withholding',
       period: g.period,
       periodStart: input.fctCadence === 'monthly' ? mb.start : g.earliestEventDate,
@@ -572,11 +585,11 @@ export function applyRiskBlockersToHub(
 
 /**
  * Derives conservative 10-day FCT cash-forecast estimates and markers for unpaid/unfiled active
- * fct_assessment rows (no fct_01_ntnn receipt for their period) with due dates within [today, today + horizonDays].
+ * fct_assessment rows (no covering fct_01_ntnn receipt submitted on/after eventDate) with due dates within [today, today + horizonDays].
  */
 export function deriveFctCashForecastEstimates(
   assessments: readonly FctAssessmentCalendarInput[],
-  receiptPeriods: ReadonlySet<string>,
+  fctReceiptsByKey: ReadonlyMap<string, TaxCalendarReceiptRef>,
   today: string,
   horizonDays: number = TAX_CALENDAR_HORIZON_90D,
 ): { estimates: CashForecastTaxEstimate[]; markers: CashForecastTaxMarker[]; truncated: boolean } {
@@ -585,8 +598,9 @@ export function deriveFctCashForecastEstimates(
 
   for (const a of assessments) {
     if (a.status === 'voided') continue;
-    if (receiptPeriods.has(a.period)) continue;
     const { eventDate } = resolveFctEventDate(a);
+    const receipt = fctReceiptsByKey.get(receiptKey('fct_01_ntnn', a.period));
+    if (receipt && receipt.submittedOn >= eventDate) continue;
     const dueDate = fctDueDate(eventDate, 'per_occurrence');
     if (dueDate < today || dueDate > last) continue;
 

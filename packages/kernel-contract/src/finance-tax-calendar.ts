@@ -149,7 +149,7 @@ export const zTaxCalendarBriefAction = z.object({
 export type TaxCalendarBriefAction = z.infer<typeof zTaxCalendarBriefAction>;
 
 export const zTaxCalendarBriefOut = z.object({
-  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed']),
+  ai: z.enum(['used', 'off', 'busy', 'budget', 'failed', 'quiet']),
   summary: z.string().min(1).max(500),
   topActions: z.array(zTaxCalendarBriefAction).min(1).max(3),
   fallback: z.boolean(),
