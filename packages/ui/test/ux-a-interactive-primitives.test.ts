@@ -125,7 +125,7 @@ describe('UX-A (#9227): Tabs, SegmentedControl, DisclosureCard, Sheet/Dialog, an
     const popoverSectionStart = css.indexOf("[data-slot='popover-content'],");
     expect(popoverSectionStart).toBeGreaterThan(-1);
     const popoverSection = css.slice(popoverSectionStart, css.indexOf('/* Tooltip popups'));
-    expect(popoverSection).toContain('transition-property: opacity;');
+    expect(popoverSection).toContain('transition-property: opacity, display, overlay;');
     expect(popoverSection).toContain('transition-duration: 0s;');
     expect(popoverSection).not.toContain('scale:');
     expect(popoverSection).not.toContain('translate:');

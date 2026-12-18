@@ -394,16 +394,6 @@
     transform: translateY(-4px);
   }
 }
-@keyframes reveal-entry {
-  from {
-    opacity: 0;
-    translate: 0 12px;
-  }
-  to {
-    opacity: 1;
-    translate: 0 0;
-  }
-}
 
 @layer components {
   .travel-up {
@@ -463,12 +453,19 @@
   html {
     scroll-behavior: auto;
   }
+  *,
+  ::before,
+  ::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
   ::view-transition-group(*),
   ::view-transition-old(*),
   ::view-transition-new(*) {
     animation: none !important;
   }
-  
+
   .scroll-reveal {
     animation: none !important;
     translate: 0 0 !important;
