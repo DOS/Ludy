@@ -221,7 +221,7 @@ describe('the app-level recorder', () => {
     await startRecording(input(memoryStore()));
     if (FakeRecorder.last) FakeRecorder.last.state = 'inactive';
     expect(() => stop()).not.toThrow();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1000);
     await flush();
     expect(getRecorderSnapshot().phase).toBe('idle');
   });
@@ -539,7 +539,7 @@ describe('teardown and recovery', () => {
     expect(getRecorderSnapshot().phase).toBe('idle');
   });
 
-  it('Stop on a recorder the browser already ended uploads and returns to idle without waiting for its stop event', async () => {
+  it('Stop on a recorder the browser already ended waits briefly for its stop event, then uploads and returns to idle', async () => {
     await startRecording(input(memoryStore()));
     const recorder = FakeRecorder.last!;
     recorder.ondataavailable?.({ data: new Blob(['audio']) });
@@ -547,6 +547,9 @@ describe('teardown and recovery', () => {
     recorder.onstop = null;
     stop();
     await settle();
+    expect(getRecorderSnapshot().phase).toBe('uploading');
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
     expect(track.stopped).toBe(true);
     expect(api.upload).toHaveBeenCalledTimes(1);
     expect(getRecorderSnapshot().phase).toBe('idle');

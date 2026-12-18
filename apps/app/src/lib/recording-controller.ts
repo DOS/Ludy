@@ -85,7 +85,12 @@ interface Live {
   captureEnded: boolean;
   // True once the end of this recording is being handled (onStopped runs once, whichever of stop, onstop or onerror comes first).
   stoppedHandled: boolean;
+  // The wait for a stop event the browser still owes (after an error, or Stop on a recorder it already ended); null otherwise.
+  stopFallback: ReturnType<typeof setTimeout> | null;
 }
+
+// How long an ended recorder's last chunk and stop event are waited for before the end is handled anyway.
+const STOP_EVENT_WAIT_MS = 1000;
 
 // The server is told the capture is alive, or over when the person stopped. Best effort: a beat that does not get through is only missed, and an answer of "not open" (another capture took the call over after a long
 // silence) never stops this recording.
@@ -147,6 +152,8 @@ let createdFor = '';
 let linkedMeetingId: string | null = null;
 // Recordings this tab wrote: shown in the recovery list at once; another tab's only once its heartbeat is stale.
 const ownIds = new Set<string>();
+// Recordings being uploaded right now: one recording is never uploaded twice at once.
+const inFlight = new Set<string>();
 // Whether Stop was pressed on the recorder screen (where the finished upload opens the meeting) or elsewhere (a toast with a button).
 let stoppedOnRecordScreen = true;
 // Set while the member is leaving (sign-out): the finished upload says nothing and goes nowhere, the member is on the way out.
@@ -261,6 +268,10 @@ function releaseDevices(l: Live | null, endRecorder: boolean): void {
   if (l.heartbeat !== null) {
     clearInterval(l.heartbeat);
     l.heartbeat = null;
+  }
+  if (l.stopFallback !== null) {
+    clearTimeout(l.stopFallback);
+    l.stopFallback = null;
   }
   if (endRecorder) l.liveCapture?.abandon();
   if (endRecorder && l.recorder.state !== 'inactive') {
@@ -403,7 +414,7 @@ export async function startRecording(input: StartInput): Promise<void> {
   const { stream, recorder, writer } = result;
   // A device that goes away mid-recording (microphone unplugged, permission taken back) ends its tracks: say why it stopped.
   for (const track of stream.getTracks()) track.addEventListener('ended', () => void writer.markStopped('mic_lost').catch(() => undefined));
-  const l: Live = { stream, recorder, writer, pending: new Set(), wakeLock: result.wakeLock, failed: false, liveCapture: null, ctx: { store, slug }, heartbeat: null, captureEnded: false, stoppedHandled: false };
+  const l: Live = { stream, recorder, writer, pending: new Set(), wakeLock: result.wakeLock, failed: false, liveCapture: null, ctx: { store, slug }, heartbeat: null, captureEnded: false, stoppedHandled: false, stopFallback: null };
   live = l;
   recorder.ondataavailable = (event) => {
     const write = writer.addChunk(event.data, clock.elapsedMs(Date.now())).catch(() => {
@@ -424,10 +435,7 @@ export async function startRecording(input: StartInput): Promise<void> {
   recorder.onerror = () => {
     if (live !== l || l.stoppedHandled) return;
     l.failed = true;
-    // A recorder the error already ended still fires its last chunk and then `stop` (separate tasks): wait for that stop
-    // event, so the last chunk is kept, with a fallback in case it never comes.
-    if (l.recorder.state === 'inactive') setTimeout(() => void onStopped(l), 1000);
-    else stopRecorder(l);
+    stopRecorder(l);
   };
   try {
     clock.start(Date.now());
@@ -506,18 +514,20 @@ export function stop(): void {
   stopRecorder(l);
 }
 
-// Stops the browser's recorder. One already ended, or one that throws on stop, may never fire its stop event: the end is then
-// handled here, so the recorder never waits on 'uploading' for ever (onStopped runs once either way).
+// Stops the browser's recorder, so the recorder never waits on 'uploading' for ever (onStopped runs once whichever comes first).
+// One the browser already ended (an error, a lost device) still fires its last chunk and then `stop` as separate tasks: that
+// event is waited for, so the last chunk is kept, with a fallback in case it never comes. One that throws on stop fires none.
 function stopRecorder(l: Live): void {
-  if (l.recorder.state !== 'inactive') {
-    try {
-      l.recorder.stop();
-      return;
-    } catch {
-      // fall through: handle the end now
-    }
+  if (l.stoppedHandled) return;
+  if (l.recorder.state === 'inactive') {
+    l.stopFallback ??= setTimeout(() => void onStopped(l), STOP_EVENT_WAIT_MS);
+    return;
   }
-  void onStopped(l);
+  try {
+    l.recorder.stop();
+  } catch {
+    void onStopped(l);
+  }
 }
 
 // The browser fires the last chunk before `stop`: wait for every write, then upload what the device holds. Runs once per
@@ -525,6 +535,10 @@ function stopRecorder(l: Live): void {
 async function onStopped(l: Live): Promise<void> {
   if (l.stoppedHandled) return;
   l.stoppedHandled = true;
+  if (l.stopFallback !== null) {
+    clearTimeout(l.stopFallback);
+    l.stopFallback = null;
+  }
   let meta: RecordingMeta;
   try {
     // However the recording ended, the capture of the call is over (a no-op after the person's own stop).
@@ -586,7 +600,8 @@ async function onStopped(l: Live): Promise<void> {
 export async function uploadRecording(store: ChunkStore, slug: string, meta: RecordingMeta, partial = false, justStopped = false): Promise<boolean> {
   // One upload at a time from the recovery list: a second Retry click while one runs sends nothing twice. The recording just
   // stopped always uploads (it is a new recording, and it alone brings the recorder back to 'idle').
-  if (state.busyId !== null && (!justStopped || state.busyId === meta.id)) return false;
+  if (inFlight.has(meta.id) || (!justStopped && state.busyId !== null)) return false;
+  inFlight.add(meta.id);
   patch({ busyId: meta.id });
   try {
     const recording = await assembleRecording(store, meta);
@@ -619,7 +634,10 @@ export async function uploadRecording(store: ChunkStore, slug: string, meta: Rec
     if (justStopped && !quiet) toast(message, 'error');
     return false;
   } finally {
-    patch({ busyId: null, ...(justStopped ? { phase: 'idle' as const, slug: null, meetingId: null, context: null } : {}) });
+    inFlight.delete(meta.id);
+    // Another upload still running keeps the list busy, so a Retry of it cannot start it twice.
+    const [stillBusy = null] = inFlight;
+    patch({ busyId: stillBusy, ...(justStopped ? { phase: 'idle' as const, slug: null, meetingId: null, context: null } : {}) });
     if (justStopped) quiet = false;
   }
 }
@@ -666,6 +684,7 @@ export function resetRecorderForTests(): void {
   quiet = false;
   abortStart = false;
   ownIds.clear();
+  inFlight.clear();
   title = '';
   state = IDLE;
   syncSideEffects();
