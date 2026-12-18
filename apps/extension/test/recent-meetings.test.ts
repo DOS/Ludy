@@ -480,6 +480,10 @@ describe('recent recordings triage status filters (#9708)', () => {
   function makeFakeDom() {
     const idMap = new Map<string, FakeNode>();
     const rootRef: { current: FakeNode | null } = { current: null };
+    const markConnected = (n: FakeNode, connected: boolean) => {
+      n.isConnected = connected;
+      for (const c of n.children) if (typeof c !== 'string') markConnected(c, connected);
+    };
     const rebuild = () => {
       idMap.clear();
       const visit = (n: FakeNode) => {
@@ -521,11 +525,15 @@ describe('recent recordings triage status filters (#9708)', () => {
           delete node.attributes[k];
         },
         append(...items) {
-          for (const item of items) node.children.push(item);
+          for (const item of items) {
+            node.children.push(item);
+            if (typeof item !== 'string') markConnected(item, node.isConnected);
+          }
         },
         replaceChildren(...items) {
+          for (const c of node.children) if (typeof c !== 'string') markConnected(c, false);
           node.children = [];
-          for (const item of items) node.children.push(item);
+          node.append(...items);
           rebuild();
         },
         addEventListener(event, cb) {
@@ -563,17 +571,20 @@ describe('recent recordings triage status filters (#9708)', () => {
   async function mountRecentPopup(opts: {
     recentByOrg: Record<string, RecentMeetingEntry[]>;
     agendaEvents?: Array<{ id: string; title: string; startsAt: string; endsAt: string; joinHost: string | null }>;
+    clipboardWriteText?: (text: string) => Promise<void>;
+    orgSlugs?: Record<string, string>;
   }) {
     vi.resetModules();
     const { root, idMap, makeNode } = makeFakeDom();
     const now = Date.now();
+    const copiedTexts: string[] = [];
     const accounts: Record<string, { orgId: string; orgSlug: string; orgName: string; token: string; tokenId: string; expiresAt: string }> = {};
     const recentAccounts: Record<string, RecentMeetingEntry[]> = {};
     for (const [orgId, list] of Object.entries(opts.recentByOrg)) {
       const tokenId = `tok-${orgId}`;
       accounts[orgId] = {
         orgId,
-        orgSlug: orgId,
+        orgSlug: opts.orgSlugs?.[orgId] ?? orgId,
         orgName: orgId.toUpperCase(),
         token: `crx_${orgId}_${'a'.repeat(35)}`,
         tokenId,
@@ -630,7 +641,16 @@ describe('recent recordings triage status filters (#9708)', () => {
         return openReq;
       },
     });
-    vi.stubGlobal('navigator', { language: 'vi', userAgent: 'Chrome', clipboard: { writeText: async () => undefined } });
+    vi.stubGlobal('navigator', {
+      language: 'vi',
+      userAgent: 'Chrome',
+      clipboard: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text);
+          if (opts.clipboardWriteText) return opts.clipboardWriteText(text);
+        },
+      },
+    });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       const auth = new Headers(init?.headers).get('authorization') ?? '';
       const matched = Object.values(accounts).find((acc) => auth === `Bearer ${acc.token}`) ?? Object.values(accounts)[0]!;
@@ -693,7 +713,7 @@ describe('recent recordings triage status filters (#9708)', () => {
     await vi.waitFor(() => {
       expect(idMap.get('recent-meetings')).toBeDefined();
     });
-    return { root, idMap };
+    return { root, idMap, copiedTexts };
   }
 
   const settleRecent = async (): Promise<void> => {
@@ -789,6 +809,102 @@ describe('recent recordings triage status filters (#9708)', () => {
       expect(multi.idMap.get('recent-filter-all')?.attributes['aria-pressed']).toBe('true');
       expect(multi.idMap.get('recent-filter-error')?.attributes['aria-pressed']).toBe('false');
       expect(findByClass(multi.root, 'recent-item')).toHaveLength(3);
+    } finally {
+      await settleRecent();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('copies validated meetingWebUrl on 1-click Copy link beside Open with aria-live status and stale-async/org-switch guards (#9716)', async () => {
+    let mode: 'ok' | 'fail' | 'defer' = 'ok';
+    let releaseClip: (() => void) | null = null;
+    try {
+      const ui = await mountRecentPopup({
+        recentByOrg: {
+          org1: [
+            { meetingId: ID_1, title: 'Họp chốt đơn', recordedAtMs: 10_000, lengthSeconds: 120, status: 'completed' },
+            { meetingId: ID_2, title: 'Họp tuần', recordedAtMs: 20_000, lengthSeconds: 90, status: 'processing' },
+          ],
+          org2: [
+            { meetingId: ID_4, title: 'Họp org 2', recordedAtMs: 10_000, lengthSeconds: 45, status: 'completed' },
+          ],
+        },
+        clipboardWriteText: async () => {
+          if (mode === 'fail') throw new Error('clipboard denied');
+          if (mode === 'defer') {
+            await new Promise<void>((resolve) => {
+              releaseClip = resolve;
+            });
+          }
+        },
+      });
+
+      const copyBtns = findByClass(ui.root, 'recent-copy-link');
+      const openBtns = findByClass(ui.root, 'recent-open');
+      expect(copyBtns).toHaveLength(2);
+      expect(openBtns).toHaveLength(2);
+      expect(copyBtns[0]?.textContent).toBe(VIETNAMESE.recentCopyLink);
+      expect(copyBtns[0]?.attributes['aria-label']).toBe(`${VIETNAMESE.recentCopyLink}: Họp chốt đơn`);
+
+      const statusEl = ui.idMap.get('recent-copy-status')!;
+      expect(statusEl.attributes.role).toBe('status');
+      expect(statusEl.attributes['aria-live']).toBe('polite');
+      expect(statusEl.hidden).toBe(true);
+
+      // 1. Copy succeeds and writes exact meetingWebUrl.
+      copyBtns[0]!.click();
+      await vi.waitFor(() => {
+        expect(statusEl.hidden).toBe(false);
+        expect(statusEl.textContent).toBe(VIETNAMESE.recentLinkCopied);
+      });
+      expect(ui.copiedTexts[0]).toBe(`https://app.ludy.vn/o/org1/meetings/${ID_1}`);
+
+      // 2. Copy failure announces error status.
+      mode = 'fail';
+      copyBtns[1]!.click();
+      await vi.waitFor(() => {
+        expect(statusEl.textContent).toBe(VIETNAMESE.recentLinkCopyFailed);
+        expect(statusEl.className).toContain('is-error');
+      });
+
+      // 3. Switching filter clears status.
+      ui.idMap.get('recent-filter-ready')!.click();
+      expect(statusEl.hidden).toBe(true);
+      expect(statusEl.textContent).toBe('');
+
+      // 4. Stale async guard on org switch: deferred copy from org1 must not leak status into org2.
+      mode = 'defer';
+      const filteredCopyBtns = findByClass(ui.root, 'recent-copy-link');
+      filteredCopyBtns[0]!.click();
+      await vi.waitFor(() => {
+        expect(releaseClip).not.toBeNull();
+      });
+      ui.idMap.get('org')!.selectOption('org2');
+      await vi.waitFor(() => {
+        const nextStatus = ui.idMap.get('recent-copy-status');
+        expect(nextStatus).toBeDefined();
+        expect(nextStatus).not.toBe(statusEl);
+      });
+      releaseClip!();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(statusEl.hidden).toBe(true);
+      expect(ui.idMap.get('recent-copy-status')?.hidden).toBe(true);
+    } finally {
+      await settleRecent();
+      vi.unstubAllGlobals();
+    }
+
+    // 5. Invalid org slug (meetingWebUrl -> null) hides both Copy link and Open buttons.
+    try {
+      const invalidSlugUi = await mountRecentPopup({
+        recentByOrg: {
+          org1: [{ meetingId: ID_1, title: 'Unsafe slug', recordedAtMs: 10_000, lengthSeconds: 60, status: 'completed' }],
+        },
+        orgSlugs: { org1: '../evil' },
+      });
+      expect(findByClass(invalidSlugUi.root, 'recent-copy-link')).toHaveLength(0);
+      expect(findByClass(invalidSlugUi.root, 'recent-open')).toHaveLength(0);
     } finally {
       await settleRecent();
       vi.unstubAllGlobals();

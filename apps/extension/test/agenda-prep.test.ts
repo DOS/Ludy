@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Popup rendering tests for the Extension "Sắp họp" Pre-Meeting Prep Card (#8914):
-// lazy fetch when agenda scope + upcoming events exist, safe DOM rendering (no innerHTML), and 1-click Ludy deep link.
+// Popup & unit tests for the Extension "Sắp họp" Pre-Meeting Prep Card (#8914, #9716):
+// lazy fetch, compact counts, Vietnam UTC+7 overdue badges, 1-click prep copy with stale-async/org-switch guards,
+// collapsed recording options summary strip, and 1-click #agenda-refresh.
 import { describe, expect, it, vi } from 'vitest';
+import {
+  formatAgendaPrepCounts,
+  formatAgendaPrepForCopy,
+  formatPrepShortDate,
+  formatRecordingOptionsSummary,
+  isPrepActionOverdue,
+  vietnamTodayIso,
+  type AgendaPrepItem,
+} from '../src/agenda.ts';
+import { ENGLISH, VIETNAMESE } from '../src/strings.ts';
 
 const AGENDA_ID = '11111111-1111-4111-8111-111111111111';
 const PREV_MEETING_ID = '22222222-2222-4222-8222-222222222222';
@@ -30,7 +41,26 @@ interface FakeNode {
   remove(): void;
   focus(): void;
   click(): void;
+  selectOption(next: string): void;
   textContent: string;
+}
+
+function markConnected(node: FakeNode, connected: boolean): void {
+  node.isConnected = connected;
+  for (const child of node.children) {
+    if (typeof child !== 'string') markConnected(child, connected);
+  }
+}
+
+function rebuildIds(root: FakeNode, idMap: Map<string, FakeNode>): void {
+  idMap.clear();
+  const visit = (n: FakeNode) => {
+    if (n.id) idMap.set(n.id, n);
+    for (const c of n.children) {
+      if (typeof c !== 'string') visit(c);
+    }
+  };
+  visit(root);
 }
 
 function makeFakeNode(tag: string, idMap: Map<string, FakeNode>): FakeNode {
@@ -72,11 +102,18 @@ function makeFakeNode(tag: string, idMap: Map<string, FakeNode>): FakeNode {
       delete node.attributes[k];
     },
     append(...items) {
-      for (const item of items) node.children.push(item);
+      for (const item of items) {
+        node.children.push(item);
+        if (typeof item !== 'string') markConnected(item, node.isConnected);
+      }
     },
     replaceChildren(...items) {
+      for (const child of node.children) {
+        if (typeof child !== 'string') markConnected(child, false);
+      }
       node.children = [];
-      for (const item of items) node.children.push(item);
+      node.append(...items);
+      if (node.id === 'root') rebuildIds(node, idMap);
     },
     addEventListener(event, cb) {
       const list = node.listeners.get(event) ?? [];
@@ -88,6 +125,10 @@ function makeFakeNode(tag: string, idMap: Map<string, FakeNode>): FakeNode {
     focus() {},
     click() {
       for (const cb of node.listeners.get('click') ?? []) cb();
+    },
+    selectOption(next) {
+      node.value = next;
+      for (const cb of node.listeners.get('change') ?? []) cb();
     },
   };
   return node;
@@ -102,8 +143,11 @@ function walkNodes(root: FakeNode): FakeNode[] {
 }
 
 async function mountPopup(opts: {
-  agendaNextEvents: unknown[];
-  agendaPrepItems?: unknown[];
+  agendaNextEvents: unknown[] | (() => unknown[]);
+  agendaPrepItems?: unknown[] | (() => unknown[]);
+  clipboardWriteText?: (text: string) => Promise<void>;
+  linkTargets?: { projects: Array<{ id: string; name: string }>; parties: Array<{ id: string; name: string }> };
+  secondOrg?: boolean;
 }) {
   vi.resetModules();
   const idMap = new Map<string, FakeNode>();
@@ -113,20 +157,34 @@ async function mountPopup(opts: {
 
   const openedTabs: string[] = [];
   const fetchedPaths: string[] = [];
+  const copiedTexts: string[] = [];
+  const accounts: Record<string, { orgId: string; orgSlug: string; orgName: string; token: string; expiresAt: string; tokenId: string }> = {
+    org1: {
+      orgId: 'org1',
+      orgSlug: 'dos',
+      orgName: 'DOS',
+      token: `crx_${'b'.repeat(43)}`,
+      expiresAt: '2028-01-01T00:00:00Z',
+      tokenId: 'tok-1',
+    },
+    ...(opts.secondOrg
+      ? {
+          org2: {
+            orgId: 'org2',
+            orgSlug: 'beta',
+            orgName: 'Beta',
+            token: `crx_${'c'.repeat(43)}`,
+            expiresAt: '2028-01-01T00:00:00Z',
+            tokenId: 'tok-2',
+          },
+        }
+      : {}),
+  };
   const storageData: Record<string, unknown> = {
     'ludy-extension-state': {
       appAddress: 'https://app.ludy.vn',
       apiAddress: 'https://api.ludy.vn',
-      accounts: {
-        org1: {
-          orgId: 'org1',
-          orgSlug: 'dos',
-          orgName: 'DOS',
-          token: `crx_${'b'.repeat(43)}`,
-          expiresAt: '2028-01-01T00:00:00Z',
-          tokenId: 'tok-1',
-        },
-      },
+      accounts,
       activeOrg: 'org1',
       enabled: { meetings: true },
     },
@@ -194,15 +252,24 @@ async function mountPopup(opts: {
     language: 'vi-VN',
     userAgent: 'TestBrowser',
     permissions: { query: async () => ({ state: 'granted' }) },
-    clipboard: { writeText: async () => undefined },
+    clipboard: {
+      writeText: async (text: string) => {
+        copiedTexts.push(text);
+        if (opts.clipboardWriteText) return opts.clipboardWriteText(text);
+      },
+    },
   });
-  vi.stubGlobal('fetch', async (url: string) => {
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     fetchedPaths.push(new URL(url).pathname);
+    const auth = new Headers(init?.headers).get('authorization') ?? '';
+    const matched = Object.values(accounts).find((acc) => auth === `Bearer ${acc.token}`) ?? accounts.org1!;
     if (url.endsWith('/api/extension/me')) {
       return new Response(
         JSON.stringify({
-          tokenId: 'tok-1',
-          orgId: 'org1',
+          tokenId: matched.tokenId,
+          orgId: matched.orgId,
+          orgSlug: matched.orgSlug,
+          orgName: matched.orgName,
           scopes: ['meetings', 'agenda'],
           expiresAt: '2028-01-01T00:00:00Z',
           features: { meetings: true, agenda: true, notes: false },
@@ -213,23 +280,31 @@ async function mountPopup(opts: {
     if (url.endsWith('/api/config')) {
       return new Response(JSON.stringify({ uploads: 'direct', modules: ['meetings'] }), { status: 200 });
     }
+    if (url.endsWith('/api/rpc/meetings/linkTargets') && opts.linkTargets) {
+      return new Response(JSON.stringify({ json: opts.linkTargets }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
     if (url.endsWith('/api/rpc/meetings/agenda/next')) {
+      const events = typeof opts.agendaNextEvents === 'function' ? opts.agendaNextEvents() : opts.agendaNextEvents;
       return new Response(
         JSON.stringify({
           json: {
             enabled: true,
-            events: opts.agendaNextEvents,
+            events,
           },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }
     if (url.endsWith('/api/rpc/meetings/agenda/prep')) {
+      const items = typeof opts.agendaPrepItems === 'function' ? opts.agendaPrepItems() : (opts.agendaPrepItems ?? []);
       return new Response(
         JSON.stringify({
           json: {
             enabled: true,
-            items: opts.agendaPrepItems ?? [],
+            items,
           },
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
@@ -282,7 +357,7 @@ async function mountPopup(opts: {
     },
     { timeout: 3_000, interval: 5 },
   );
-  return { root, openedTabs, fetchedPaths };
+  return { root, idMap, openedTabs, fetchedPaths, copiedTexts };
 }
 
 describe('extension popup Sắp họp Pre-Meeting Prep Card (#8914)', () => {
@@ -344,6 +419,310 @@ describe('extension popup Sắp họp Pre-Meeting Prep Card (#8914)', () => {
       const { fetchedPaths } = await mountPopup({ agendaNextEvents: [] });
       expect(fetchedPaths).toContain('/api/rpc/meetings/agenda/next');
       expect(fetchedPaths).not.toContain('/api/rpc/meetings/agenda/prep');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('pure pre-meeting prep copy, Vietnam UTC+7 overdue, counts, and collapsed options helpers (#9716)', () => {
+  const sampleItem: AgendaPrepItem = {
+    agendaId: AGENDA_ID,
+    previousMeetingId: PREV_MEETING_ID,
+    previousMeetingTitle: 'Họp giao ban $& {date}',
+    previousMeetingDate: '2026-12-08T03:00:00.000Z',
+    decisions: ['Chốt ngân sách quý 4'],
+    openActions: [
+      { title: 'Gửi hợp đồng', dueDate: '2026-12-15' },
+      { title: 'Xác nhận lịch triển khai', dueDate: '2026-12-18' },
+      { title: 'Gọi lại đối tác', dueDate: null },
+    ],
+  };
+
+  it('computes Vietnam UTC+7 calendar date and overdue status deterministically', () => {
+    expect(vietnamTodayIso(Date.parse('2026-12-17T16:59:59.000Z'))).toBe('2026-12-17');
+    expect(vietnamTodayIso(Date.parse('2026-12-17T17:00:00.000Z'))).toBe('2026-12-18');
+    expect(vietnamTodayIso(Number.NaN)).toBe('');
+    expect(vietnamTodayIso(Number.POSITIVE_INFINITY)).toBe('');
+
+    expect(isPrepActionOverdue('2026-12-17', '2026-12-18')).toBe(true);
+    expect(isPrepActionOverdue('2026-12-18', '2026-12-18')).toBe(false);
+    expect(isPrepActionOverdue('2026-12-19', '2026-12-18')).toBe(false);
+    // ISO timestamp boundary in UTC+7: 16:59Z is Dec 17 23:59 VN (overdue); 17:00Z is Dec 18 00:00 VN (today).
+    expect(isPrepActionOverdue('2026-12-17T16:59:59.000Z', '2026-12-18')).toBe(true);
+    expect(isPrepActionOverdue('2026-12-17T17:00:00.000Z', '2026-12-18')).toBe(false);
+    // Invalid dates fail safely to false.
+    expect(isPrepActionOverdue(null, '2026-12-18')).toBe(false);
+    expect(isPrepActionOverdue('', '2026-12-18')).toBe(false);
+    expect(isPrepActionOverdue('2026-02-30', '2026-12-18')).toBe(false);
+    expect(isPrepActionOverdue('2026-12-10', 'not-a-date')).toBe(false);
+    expect(formatPrepShortDate('2026-12-20')).toBe('20/12');
+    expect(formatPrepShortDate('2026-12-17T17:00:00.000Z')).toBe('18/12');
+  });
+
+  it('formats compact VI/EN prep summary counts and clean plain-text copy briefs with zero em dashes', () => {
+    const viCountLabels = {
+      actionOne: VIETNAMESE.agendaPrepCountActionOne,
+      actionMany: VIETNAMESE.agendaPrepCountActionMany,
+      decisionOne: VIETNAMESE.agendaPrepCountDecisionOne,
+      decisionMany: VIETNAMESE.agendaPrepCountDecisionMany,
+    };
+    const enCountLabels = {
+      actionOne: ENGLISH.agendaPrepCountActionOne,
+      actionMany: ENGLISH.agendaPrepCountActionMany,
+      decisionOne: ENGLISH.agendaPrepCountDecisionOne,
+      decisionMany: ENGLISH.agendaPrepCountDecisionMany,
+    };
+
+    expect(formatAgendaPrepCounts(sampleItem, viCountLabels)).toBe('3 việc · 1 quyết định');
+    expect(formatAgendaPrepCounts(sampleItem, enCountLabels)).toBe('3 items · 1 decision');
+    expect(
+      formatAgendaPrepCounts(
+        { openActions: [{ title: 'A', dueDate: null }], decisions: ['D1', 'D2'] },
+        enCountLabels,
+      ),
+    ).toBe('1 item · 2 decisions');
+    expect(formatAgendaPrepCounts({ openActions: [], decisions: ['D1'] }, enCountLabels)).toBe('1 decision');
+    expect(formatAgendaPrepCounts({ openActions: [], decisions: [] }, enCountLabels)).toBe('');
+
+    const viCopied = formatAgendaPrepForCopy(
+      sampleItem,
+      {
+        title: VIETNAMESE.agendaPrepTitle,
+        from: VIETNAMESE.agendaPrepFrom,
+        actionsHeading: VIETNAMESE.agendaPrepActions,
+        decisionsHeading: VIETNAMESE.agendaPrepDecisions,
+        due: VIETNAMESE.agendaPrepDue,
+        overdue: VIETNAMESE.agendaPrepOverdue,
+      },
+      { todayIso: '2026-12-18' },
+    );
+    expect(viCopied).toBe(
+      [
+        'Chuẩn bị họp - Từ: Họp giao ban $& {date} (08/12)',
+        '',
+        'Việc còn dở:',
+        '- Gửi hợp đồng (Hạn 15/12, Quá hạn)',
+        '- Xác nhận lịch triển khai (Hạn 18/12)',
+        '- Gọi lại đối tác',
+        '',
+        'Quyết định buổi trước:',
+        '- Chốt ngân sách quý 4',
+      ].join('\n'),
+    );
+    expect(viCopied).not.toContain('\u2014');
+
+    const enCopied = formatAgendaPrepForCopy(
+      sampleItem,
+      {
+        title: ENGLISH.agendaPrepTitle,
+        from: ENGLISH.agendaPrepFrom,
+        actionsHeading: ENGLISH.agendaPrepActions,
+        decisionsHeading: ENGLISH.agendaPrepDecisions,
+        due: ENGLISH.agendaPrepDue,
+        overdue: ENGLISH.agendaPrepOverdue,
+      },
+      { todayIso: '2026-12-18' },
+    );
+    expect(enCopied).toContain('Meeting prep - From: Họp giao ban $& {date} (08/12)');
+    expect(enCopied).toContain('- Gửi hợp đồng (Due 15/12, Overdue)');
+    expect(enCopied).toContain('- Xác nhận lịch triển khai (Due 18/12)');
+    expect(enCopied).not.toContain('\u2014');
+
+    expect(
+      formatAgendaPrepForCopy(
+        { ...sampleItem, openActions: [], decisions: [] },
+        {
+          title: ENGLISH.agendaPrepTitle,
+          from: ENGLISH.agendaPrepFrom,
+          actionsHeading: ENGLISH.agendaPrepActions,
+          decisionsHeading: ENGLISH.agendaPrepDecisions,
+          due: ENGLISH.agendaPrepDue,
+          overdue: ENGLISH.agendaPrepOverdue,
+        },
+        { todayIso: '2026-12-18' },
+      ),
+    ).toBe('');
+  });
+
+  it('builds collapsed recording options summary strip with optional linked targets', () => {
+    expect(
+      formatRecordingOptionsSummary({
+        templateLabel: VIETNAMESE.summaryTemplates.general,
+        languageLabel: VIETNAMESE.meetingLanguages.vi,
+        visibilityLabel: VIETNAMESE.meetingVisibilities.attendees,
+      }),
+    ).toBe('Tóm tắt chung · Tiếng Việt · Chỉ người tham dự');
+    expect(
+      formatRecordingOptionsSummary({
+        templateLabel: ENGLISH.summaryTemplates.customer,
+        languageLabel: ENGLISH.meetingLanguages.en,
+        visibilityLabel: ENGLISH.meetingVisibilities.org,
+        projectName: 'Project Alpha',
+        partyName: 'Acme Corp',
+      }),
+    ).toBe('Customer meeting · English · Organization · Project Alpha · Acme Corp');
+  });
+});
+
+describe('popup prep copy, overdue badges, #agenda-refresh, and collapsed options summary DOM (#9716)', () => {
+  it('renders summary counts, overdue badges, 1-click prep copy with stale-async/org-switch guard, and clipboard error fallback', async () => {
+    let resolveClip: (() => void) | null = null;
+    let clipMode: 'resolve' | 'reject' | 'defer' = 'resolve';
+    try {
+      const { root, idMap, copiedTexts } = await mountPopup({
+        secondOrg: true,
+        clipboardWriteText: async () => {
+          if (clipMode === 'reject') throw new Error('clipboard denied');
+          if (clipMode === 'defer') {
+            await new Promise<void>((resolve) => {
+              resolveClip = resolve;
+            });
+          }
+        },
+        agendaNextEvents: [
+          {
+            id: AGENDA_ID,
+            title: 'Họp giao ban',
+            startsAt: '2026-12-18T03:00:00.000Z',
+            endsAt: '2026-12-18T03:30:00.000Z',
+            joinHost: 'meet.google.com',
+          },
+        ],
+        agendaPrepItems: [
+          {
+            agendaId: AGENDA_ID,
+            previousMeetingId: PREV_MEETING_ID,
+            previousMeetingTitle: 'Họp tuần trước',
+            previousMeetingDate: '2026-12-11T03:00:00.000Z',
+            decisions: ['Chốt giá'],
+            openActions: [
+              { title: 'Việc quá hạn', dueDate: '2020-01-05' },
+              { title: 'Việc sắp tới', dueDate: '2099-12-20' },
+            ],
+          },
+        ],
+      });
+
+      const allNodes = walkNodes(root);
+      const countBadge = allNodes.find((n) => n.className === 'agenda-prep-counts');
+      expect(countBadge?.textContent).toBe('2 việc · 1 quyết định');
+
+      const overdueBadges = allNodes.filter((n) => n.className === 'agenda-prep-overdue');
+      expect(overdueBadges).toHaveLength(1);
+      expect(overdueBadges[0]?.textContent).toBe(VIETNAMESE.agendaPrepOverdue);
+
+      const copyBtn = allNodes.find((n) => n.className.includes('agenda-prep-copy'));
+      const copyStatus = allNodes.find((n) => n.className.includes('agenda-prep-copy-status'));
+      expect(copyBtn?.textContent).toBe(VIETNAMESE.agendaPrepCopy);
+      expect(copyStatus?.attributes.role).toBe('status');
+      expect(copyStatus?.attributes['aria-live']).toBe('polite');
+      expect(copyStatus?.hidden).toBe(true);
+
+      // 1. Copy succeeds and announces status.
+      copyBtn!.click();
+      await vi.waitFor(() => {
+        expect(copyStatus?.hidden).toBe(false);
+        expect(copyStatus?.textContent).toBe(VIETNAMESE.agendaPrepCopied);
+      });
+      expect(copiedTexts[0]).toContain('Việc quá hạn (Hạn 05/01, Quá hạn)');
+      expect(copiedTexts[0]).toContain('Việc sắp tới (Hạn 20/12)');
+      expect(copiedTexts[0]).not.toContain('Việc sắp tới (Hạn 20/12, Quá hạn)');
+
+      // 2. Copy failure announces error status.
+      clipMode = 'reject';
+      copyBtn!.click();
+      await vi.waitFor(() => {
+        expect(copyStatus?.textContent).toBe(VIETNAMESE.agendaPrepCopyFailed);
+        expect(copyStatus?.className).toContain('is-error');
+      });
+
+      // 3. Stale async guard: switching org while clipboard write is pending suppresses stale status write.
+      clipMode = 'defer';
+      copyBtn!.click();
+      await vi.waitFor(() => {
+        expect(resolveClip).not.toBeNull();
+      });
+      idMap.get('org')!.selectOption('org2');
+      await vi.waitFor(() => {
+        const nextStatus = walkNodes(root).find((n) => n.className.includes('agenda-prep-copy-status'));
+        expect(nextStatus).toBeDefined();
+        expect(nextStatus).not.toBe(copyStatus);
+      });
+      const prevStatusText = copyStatus!.textContent;
+      resolveClip!();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(copyStatus!.textContent).toBe(prevStatusText);
+      const activeStatus = walkNodes(root).find((n) => n.className.includes('agenda-prep-copy-status'));
+      expect(activeStatus?.hidden).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refreshes agenda and prep caches on 1-click #agenda-refresh and updates collapsed #recording-options-summary live', async () => {
+    let agendaCall = 0;
+    const projectId = '33333333-3333-4333-8333-333333333333';
+    const partyId = '44444444-4444-4444-8444-444444444444';
+    try {
+      const { root, idMap, fetchedPaths } = await mountPopup({
+        linkTargets: {
+          projects: [{ id: projectId, name: 'Dự án Alpha' }],
+          parties: [{ id: partyId, name: 'Công ty Beta' }],
+        },
+        agendaNextEvents: () => {
+          agendaCall += 1;
+          return [
+            {
+              id: AGENDA_ID,
+              title: agendaCall === 1 ? 'Họp buổi sáng' : 'Họp buổi chiều',
+              startsAt: '2026-12-18T03:00:00.000Z',
+              endsAt: '2026-12-18T03:30:00.000Z',
+              joinHost: 'meet.google.com',
+            },
+          ];
+        },
+        agendaPrepItems: () => [
+          {
+            agendaId: AGENDA_ID,
+            previousMeetingId: PREV_MEETING_ID,
+            previousMeetingTitle: agendaCall === 1 ? 'Biên bản lần 1' : 'Biên bản lần 2',
+            previousMeetingDate: '2026-12-11T03:00:00.000Z',
+            decisions: ['Quyết định A'],
+            openActions: [],
+          },
+        ],
+      });
+
+      // Collapsed recording options summary reflects defaults and updates live on select changes.
+      const optionsSummary = idMap.get('recording-options-summary');
+      expect(optionsSummary?.textContent).toBe('Tóm tắt chung · Tiếng Việt · Chỉ người tham dự');
+      idMap.get('summary-template')!.selectOption('customer');
+      idMap.get('meeting-language')!.selectOption('en');
+      idMap.get('meeting-visibility')!.selectOption('org');
+      idMap.get('link-project')!.selectOption(projectId);
+      idMap.get('link-party')!.selectOption(partyId);
+      expect(optionsSummary?.textContent).toBe('Họp khách hàng · Tiếng Anh · Toàn tổ chức · Dự án Alpha · Công ty Beta');
+
+      // Initial agenda fetch happened once; clicking #agenda-refresh clears caches and re-fetches both endpoints.
+      expect(fetchedPaths.filter((p) => p === '/api/rpc/meetings/agenda/next')).toHaveLength(1);
+      expect(fetchedPaths.filter((p) => p === '/api/rpc/meetings/agenda/prep')).toHaveLength(1);
+      expect(root.textContent).toContain('Họp buổi sáng');
+      expect(root.textContent).toContain('Biên bản lần 1');
+
+      const refreshBtn = idMap.get('agenda-refresh');
+      expect(refreshBtn?.textContent).toBe(VIETNAMESE.agendaRefresh);
+      refreshBtn!.click();
+
+      await vi.waitFor(() => {
+        expect(root.textContent).toContain('Họp buổi chiều');
+        expect(root.textContent).toContain('Biên bản lần 2');
+        expect(idMap.get('agenda-refresh')?.disabled).toBe(false);
+        expect(idMap.get('agenda-refresh')?.textContent).toBe(VIETNAMESE.agendaRefresh);
+      });
+      expect(fetchedPaths.filter((p) => p === '/api/rpc/meetings/agenda/next')).toHaveLength(2);
+      expect(fetchedPaths.filter((p) => p === '/api/rpc/meetings/agenda/prep')).toHaveLength(2);
     } finally {
       vi.unstubAllGlobals();
     }
