@@ -138,6 +138,8 @@ async function querySendTimeBuckets(
       addBucketCount(buckets, Number(row.weekday), Number(row.hour), 'deliveredCount', Number(row.cnt ?? '0'));
     }
   } else if (contactPointIds.size > 0) {
+    // When a newly created list/segment has no direct campaigns yet, fall back to its members'
+    // recent delivered campaign_recipient rows via campaign_recipient_cp_idx.
     const cpList = [...contactPointIds];
     const { rows: deliveredRows } = await sql<BucketCountRow>`
       WITH bounded_recipients AS (
@@ -181,6 +183,8 @@ async function querySendTimeBuckets(
 
   // 4. Opt-in click events from campaign_link for this audience's recent campaigns
   //    (uses campaign_link_campaign_idx (org_id, campaign_id, revision, click_count DESC)).
+  //    Note: campaign_link is intentionally a zero-PII aggregate table (click_count + last_clicked_at)
+  //    with no per-click event rows, so each link's aggregate clicks bucket to last_clicked_at.
   if (campaignIds.length > 0) {
     const { rows: clickRows } = await sql<BucketCountRow>`
       WITH bounded_links AS (
@@ -210,7 +214,8 @@ async function querySendTimeBuckets(
 
   // 5. Email reply events from inbound email conversations of audience parties
   //    (uses conversation_party_idx (org_id, party_id) and conversation_message_recent_idx).
-  //    Runs under normal caller RLS, so private/inaccessible inbox threads simply contribute 0 rows.
+  //    Measures when contacts in this audience actively reply over email in general; runs under
+  //    normal caller RLS, so private/inaccessible inbox threads simply contribute 0 rows.
   if (partyIds.size > 0) {
     const partyList = [...partyIds];
     const { rows: replyRows } = await sql<BucketCountRow>`

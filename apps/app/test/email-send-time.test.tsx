@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import type { EmailCampaignDetail, EmailCampaignSendTimeSuggestion } from '@ludy/kernel-contract';
@@ -44,6 +44,139 @@ vi.mock('../src/lib/api.ts', async () => {
     isTrustedEmailPreviewUrl: () => true,
   };
 });
+
+vi.mock('../src/lib/toast.ts', () => ({
+  toast: vi.fn(),
+  dismissToast: vi.fn(),
+}));
+
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: Record<string, unknown> & {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+    }) =>
+      createElement('button', {
+        type: 'button',
+        role: 'checkbox',
+        'aria-checked': String(Boolean(checked)),
+        disabled: Boolean(disabled),
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (v: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return <PopoverCtx.Provider value={{ open: isOpen, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({
+      children,
+      align: _align,
+      side: _side,
+      sideOffset: _sideOffset,
+      container: _container,
+      ...rest
+    }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
+      <div {...rest}>{children}</div>
+    ),
+  };
+});
+
+vi.mock('@ludy/ui/components/tooltip', async () => {
+  const { cloneElement, isValidElement } = await import('react');
+  return {
+    TooltipProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
+    Tooltip: ({ children }: { children?: ReactNode }) => <>{children}</>,
+    TooltipTrigger: ({
+      render,
+      children,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) =>
+      isValidElement(render)
+        ? cloneElement(render as ReactElement<Record<string, unknown>>, rest, children)
+        : <span {...rest}>{children}</span>,
+    TooltipContent: () => null,
+  };
+});
+
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement } = await import('react');
+  return {
+    Sheet: ({ children, open }: { children?: ReactNode; open?: boolean }) =>
+      open === false ? null : createElement('div', { 'data-mock-sheet': 'true' }, children),
+    SheetContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel?: string }) =>
+      createElement('section', { 'data-close-label': closeLabel, ...rest }, children),
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode }) => createElement('header', rest, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode }) => createElement('h2', rest, children),
+    SheetDescription: ({ children, ...rest }: { children?: ReactNode }) => createElement('p', rest, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode }) => createElement('div', rest, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode }) => createElement('footer', rest, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/dialog', () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <div data-mock-dialog="">{children}</div> : null),
+  DialogContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel?: string } & Record<string, unknown>) => (
+    <div role="dialog" data-close-label={closeLabel} {...rest}>
+      {children}
+    </div>
+  ),
+  DialogHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  DialogTitle: ({ children, className }: { children?: ReactNode; className?: string }) => <h2 className={className}>{children}</h2>,
+  DialogDescription: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
+  DialogFooter: ({ children, className }: { children?: ReactNode; className?: string }) => <div className={className}>{children}</div>,
+}));
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
@@ -109,6 +242,7 @@ const APPROVED_DETAIL: EmailCampaignDetail = {
   fourEyesRequired: false,
   approvals: [],
   counts: {
+    total: 0,
     pending: 0,
     queued: 0,
     skipped: 0,
@@ -144,6 +278,7 @@ function mockQueriesForSuggestion(suggestion: EmailCampaignSendTimeSuggestion) {
     if (key === 'email.campaign') return APPROVED_DETAIL;
     if (key === 'email.suggestCampaignSendTime') return suggestion;
     if (key === 'email.audiences') return { audiences: [] };
+    if (key === 'email.domains') return { domains: [] };
     if (key === 'email.marketingStatus') {
       return {
         setting: {
@@ -177,7 +312,11 @@ function mockQueriesForSuggestion(suggestion: EmailCampaignSendTimeSuggestion) {
     }
     if (key === 'org.get') return { id: 'org-1', name: 'Test Org', slug: 'test-org' };
     if (key === 'org.members') return { members: [] };
-    if (key === 'ai.availability') return { configured: false, enabled: false, reason: 'ai_off' };
+    if (key === 'chart.get') return { agents: [] };
+    if (key === 'chart.templates') return [];
+    if (key === 'ai.meter') {
+      return { aiOn: false, state: 'none', percent: null, scope: null, resetAt: '2027-01-01T00:00:00.000Z' };
+    }
     return {};
   };
 }
@@ -246,17 +385,15 @@ describe('EmailCampaignsPanel send-time suggestion UI (#9835)', () => {
     try {
       await act(async () => {
         root.render(wrap('vi', <EmailCampaignsPanel topics={[]} role="owner" />));
-        await Promise.resolve();
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
       });
 
-      const cardButton = body.querySelectorAll('button').find((b) => b.textContent.includes('Chiến dịch cuối năm'));
-      expect(cardButton).toBeDefined();
+      const inspectLabel = catalog('vi').email.campaigns.inspectButton;
+      const inspectButton = body.querySelectorAll('button').find((b) => b.textContent.trim() === inspectLabel);
+      expect(inspectButton).toBeDefined();
       await act(async () => {
-        cardButton!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
-        await Promise.resolve();
-      });
-      await act(async () => {
-        await Promise.resolve();
+        inspectButton!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
       });
 
       const suggestionBox = body.querySelector('[data-testid="email-send-time-suggestion"]');
@@ -329,17 +466,15 @@ describe('EmailCampaignsPanel send-time suggestion UI (#9835)', () => {
     try {
       await act(async () => {
         root.render(wrap('en', <EmailCampaignsPanel topics={[]} role="owner" />));
-        await Promise.resolve();
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
       });
 
-      const cardButton = body.querySelectorAll('button').find((b) => b.textContent.includes('Chiến dịch cuối năm'));
-      expect(cardButton).toBeDefined();
+      const inspectLabel = catalog('en').email.campaigns.inspectButton;
+      const inspectButton = body.querySelectorAll('button').find((b) => b.textContent.trim() === inspectLabel);
+      expect(inspectButton).toBeDefined();
       await act(async () => {
-        cardButton!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
-        await Promise.resolve();
-      });
-      await act(async () => {
-        await Promise.resolve();
+        inspectButton!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
       });
 
       const suggestionBox = body.querySelector('[data-testid="email-send-time-suggestion"]');

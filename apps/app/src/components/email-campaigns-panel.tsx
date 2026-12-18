@@ -328,6 +328,7 @@ export function EmailCampaignsPanel({
       },
     }),
     enabled: Boolean(approvedCampaign),
+    staleTime: 60_000,
   });
   const orgQuery = useQuery({
     ...orpc.org.get.queryOptions(),

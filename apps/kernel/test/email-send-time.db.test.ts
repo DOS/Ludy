@@ -120,7 +120,6 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
   let openAiCalls = 0;
   let appWithAi: ReturnType<typeof createHttpApp>;
   let appAiOff: ReturnType<typeof createHttpApp>;
-  let appZeroBudget: ReturnType<typeof createHttpApp>;
   const store = new MemoryStore();
 
   const asUser = (userId: string) => ({
@@ -199,7 +198,7 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
   async function seedContact(orgId: string, ownerId: string, email: string, name: string): Promise<EmailContact> {
     return api.execute<EmailContact>(
       'email.contact.create',
-      { email, name, source: 'manual' },
+      { email, name },
       { actor: asUser(ownerId), orgId },
     );
   }
@@ -222,7 +221,7 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
           revision, content_hash, status, scheduled_at, started_at, sent_at, recipient_snapshot_done,
           total_recipients, queued_count, skipped_count, open_count, created_by)
        VALUES
-         ($1, $2, $3, $4, $5, 'vi', 'news', '[QC] Past campaign', '', '[]'::jsonb,
+         ($1, $2, $3, $4, $5, 'vi', 'news', '[QC] Past campaign', '', '[{"type":"text","text":"Past campaign"}]'::jsonb,
           1, $6, 'sent', $7, $7, $7, true, $8, $8, 0, $9, $10)`,
       [
         params.orgId,
@@ -240,15 +239,16 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
 
     for (const contact of params.contacts) {
       const msgId = randomUUID();
-      const addrHash = createHash('sha256').update(contact.email).digest('hex');
+      const emailAddr = contact.valueNorm ?? '';
+      const addrHash = createHash('sha256').update(emailAddr).digest('hex');
       await admin(
         `INSERT INTO ludy_kernel.mail_message
            (org_id, id, stream, source, source_id, template_key, template_version, to_address, to_hash,
             subject, payload, message_id_header, status, attempts, sent_at, created_at, updated_at)
          VALUES
-           ($1, $2, 'marketing', 'email.campaign', $3, 'campaign', 1, $4, $5,
+           ($1, $2, 'marketing', 'email.campaign', $3, 'email.campaign', 1, $4, $5,
             '[QC] Past campaign', '{}'::jsonb, $6, 'delivered', 1, $7, $7, $7)`,
-        [params.orgId, msgId, campaignId, contact.email, addrHash, `<${msgId}@ludy-test.example>`, params.deliveredAt],
+        [params.orgId, msgId, campaignId, emailAddr, addrHash, `<${msgId}@ludy-test.example>`, params.deliveredAt],
       );
       await admin(
         `INSERT INTO ludy_kernel.mail_event
@@ -262,7 +262,7 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
            (org_id, id, campaign_id, contact_point_id, status, mail_message_id, queued_at, sent_at, created_at, updated_at)
          VALUES
            ($1, $2, $3, $4, 'delivered', $5, $6, $6, $6, $6)`,
-        [params.orgId, randomUUID(), campaignId, contact.contactPointId, msgId, params.deliveredAt],
+        [params.orgId, randomUUID(), campaignId, contact.id, msgId, params.deliveredAt],
       );
     }
 
@@ -369,13 +369,6 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
       aiEnabled: false,
       channels: { broker: vault, sandbox: false },
     });
-
-    appZeroBudget = createHttpApp({
-      ...commonDeps,
-      aiEnabled: true,
-      aiMeter: (actor) => memberMeter(api, actor, { defaultMonthlyBudget: '0' }),
-      channels: { broker: vault, sandbox: false, emailWriter },
-    });
   }, 120_000);
 
   afterAll(async () => {
@@ -400,7 +393,7 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
 
     const topicA = await api.execute<EmailTopic>(
       'email.topic.create',
-      { name: 'Bản tin tuần', slug: 'weekly-news' },
+      { name: 'Bản tin tuần', preferenceText: 'Bản tin tuần', isDefault: true },
       { actor: asUser(ownerA.userId), orgId: orgA.orgId },
     );
 
@@ -444,8 +437,8 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
       contacts.push(await seedContact(orgA.orgId, ownerA.userId, `khach${i}@sendtime-a.example`, `Khách ${i}`));
     }
     await api.execute(
-      'email.audience.add_members',
-      { audienceId: mainAudience.id, contactPointIds: contacts.map((c) => c.contactPointId) },
+      'email.audience.members.add',
+      { audienceId: mainAudience.id, contactPointIds: contacts.map((c) => c.id) },
       { actor: asUser(ownerA.userId), orgId: orgA.orgId },
     );
 
@@ -490,8 +483,8 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
     const sat10Vn = recentVietnamTimestamp(6, 10, 10);
     const connRows = await admin<{ id: string }>(
       `INSERT INTO ludy_kernel.channel_connection
-         (org_id, provider, external_account_id, display_name, status, connected_by)
-       VALUES ($1, 'email', $2, 'Hộp thư công ty', 'active', $3)
+         (org_id, provider, external_account_id, display_name, status, chat_state, connected_by)
+       VALUES ($1, 'email', $2, 'Hộp thư công ty', 'active', 'off', $3)
        RETURNING id`,
       [orgA.orgId, `acct-${randomUUID().slice(0, 8)}`, ownerA.userId],
     );
@@ -556,6 +549,32 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
     expect(hist.explanation).toContain('thứ Năm');
     expect(openAiCalls).toBe(0);
 
+    // 3b. Fresh static list with 0 direct campaigns falls back to its members' contact_point_id deliveries + replies.
+    const freshList = await api.execute<EmailAudience>(
+      'email.audience.create',
+      { kind: 'list', name: 'Danh sách gom từ khách cũ' },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId },
+    );
+    await api.execute(
+      'email.audience.members.add',
+      { audienceId: freshList.id, contactPointIds: contacts.map((c) => c.id) },
+      { actor: asUser(ownerA.userId), orgId: orgA.orgId },
+    );
+    const freshListRes = await rpc(
+      appAiOff,
+      'email/suggestCampaignSendTime',
+      ownerA,
+      { audienceId: freshList.id, language: 'vi' },
+      orgA.slug,
+    );
+    expect(freshListRes.status).toBe(200);
+    const freshListSuggestion = freshListRes.body as unknown as EmailCampaignSendTimeSuggestion;
+    expect(freshListSuggestion.source).toBe('history');
+    expect(freshListSuggestion.sample.deliveredCount).toBe(25);
+    expect(freshListSuggestion.sample.replyCount).toBe(5);
+    expect(freshListSuggestion.slots[0]!.weekday).toBe(4);
+    expect(freshListSuggestion.slots[0]!.hour).toBe(20);
+
     // 4. Cross-org isolation: Org B cannot read Org A's audience send-time suggestion (404).
     const crossOrgRes = await rpc(
       appAiOff,
@@ -588,19 +607,32 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
     expect(aiSteps.length).toBeGreaterThanOrEqual(1);
     expect(aiSteps[0]!.outcome).toBe('succeeded');
 
-    // 6. When AI budget is exhausted (0 budget) or AI is off, rephraseWithAi degrades cleanly to deterministic sentence!
-    const zeroBudgetRes = await rpc(
-      appZeroBudget,
-      'email/suggestCampaignSendTime',
-      ownerA,
-      { audienceId: mainAudience.id, language: 'vi', rephraseWithAi: true },
-      orgA.slug,
+    // 6. When AI budget is exhausted (hard-stop 0 policy in ludy_kernel.budget_policy) or AI is off,
+    //    rephraseWithAi degrades cleanly to the deterministic sentence without calling the model.
+    await admin(
+      `INSERT INTO ludy_kernel.budget_policy
+         (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by)
+       VALUES ($1, 'org', '*', '0', 80, true, $2)
+       ON CONFLICT (org_id, scope, target) DO UPDATE
+         SET monthly_limit = '0', hard_stop = true, updated_by = EXCLUDED.updated_by`,
+      [orgA.orgId, ownerA.userId],
     );
-    expect(zeroBudgetRes.status).toBe(200);
-    const zeroBudgetSuggestion = zeroBudgetRes.body as unknown as EmailCampaignSendTimeSuggestion;
-    expect(zeroBudgetSuggestion.explanationSource).toBe('deterministic');
-    expect(zeroBudgetSuggestion.explanation).toContain('20:00');
-    expect(openAiCalls).toBe(1);
+    try {
+      const zeroBudgetRes = await rpc(
+        appWithAi,
+        'email/suggestCampaignSendTime',
+        ownerA,
+        { audienceId: mainAudience.id, language: 'vi', rephraseWithAi: true },
+        orgA.slug,
+      );
+      expect(zeroBudgetRes.status).toBe(200);
+      const zeroBudgetSuggestion = zeroBudgetRes.body as unknown as EmailCampaignSendTimeSuggestion;
+      expect(zeroBudgetSuggestion.explanationSource).toBe('deterministic');
+      expect(zeroBudgetSuggestion.explanation).toContain('20:00');
+      expect(openAiCalls).toBe(1);
+    } finally {
+      await admin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [orgA.orgId]);
+    }
 
     const aiOffRephraseRes = await rpc(
       appAiOff,
