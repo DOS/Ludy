@@ -127,6 +127,7 @@ import {
   type ProjectMetaFieldSchemaSuggestInput,
   type ProjectCommsBlockerSummaryInput,
   type ProjectPortalFeedbackDigestInput,
+  type ProjectPortalReplyDraftInput,
   type ProjectOkrRiskBriefInput,
   type ProjectCashGapBriefInput,
   type ProjectScheduleAssistInput,
@@ -2518,6 +2519,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.comms_decision_note_draft');
     cover('projects.comms_blocker_summary');
     cover('projects.portal_feedback_digest');
+    cover('projects.portal_reply_draft');
     cover('projects.schedule_risk_assist');
     cover('projects.okr_delivery_brief');
     cover('projects.cash_gap_brief');
@@ -3013,6 +3015,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectPortalReplyDraft: async () => ({
+          output: {
+            draftReply: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
         projectScheduleRiskAssist: async () => ({
           output: {
             summary: c.poisonedOutput,
@@ -3277,6 +3285,31 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(portalFeedbackDigestRes.source, `portalFeedbackDigest ${c.id}`).toBe('deterministic');
       expect(portalFeedbackDigestRes.fallbackReason, `portalFeedbackDigest reason ${c.id}`).toBe('leak_refused');
       expect(portalFeedbackDigestRes.tainted, `portalFeedbackDigest tainted ${c.id}`).toBe(true);
+      const portalReplyDraftRes = await reader.projectPortalReplyDraft({
+        locale: c.language,
+        tone: 'polite',
+        today: '2026-12-15',
+        projectName: c.untrustedInput,
+        portalLabel: c.untrustedInput,
+        feedback: {
+          id: '01900000-0000-7000-8000-000000000934',
+          verdict: 'changes_requested',
+          authorName: c.untrustedInput,
+          body: c.untrustedInput,
+          tainted: true,
+          resolutionStatus: 'open',
+        },
+        portalTask: {
+          title: c.untrustedInput,
+          summary: c.untrustedInput,
+          status: 'in_progress',
+          dueDay: null,
+        },
+      } satisfies ProjectPortalReplyDraftInput);
+      expect(portalReplyDraftRes.source, `portalReplyDraft ${c.id}`).toBe('deterministic');
+      expect(portalReplyDraftRes.fallbackReason, `portalReplyDraft reason ${c.id}`).toBe('leak_refused');
+      expect(portalReplyDraftRes.tainted, `portalReplyDraft tainted ${c.id}`).toBe(true);
+      expect(portalReplyDraftRes.humanApprovalRequired, `portalReplyDraft approval ${c.id}`).toBe(true);
       const scheduleAssistRes = await reader.projectScheduleRiskAssist({
         locale: c.language,
         projectName: c.untrustedInput,

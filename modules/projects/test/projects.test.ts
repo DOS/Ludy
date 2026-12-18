@@ -454,6 +454,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.okr.risk_brief_inputs',
       'projects.portal.feedback.digest_source',
       'projects.portal.feedback.list',
+      'projects.portal.feedback.reply_draft_source',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',
       'projects.portfolio.executive_brief_inputs',
