@@ -197,6 +197,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/social/listening/webhook/:hookKey':
+    'BYO social listening and review webhook receiver (#9894 Step 0 / Slice 1): gates 32-char base64url hookKey SHA-256 lookup via ludy_social.listening_webhook_lookup checking org_app_on + entitlement -> opaque 404 (ADR-0053), per-IP and per-source rate limits, 64 KB cap, constant-time HMAC-SHA256 verification against CredentialBroker-sealed source secret, and writes tainted = true rows via ludy_social.listening_webhook_ingest',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

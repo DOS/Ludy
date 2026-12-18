@@ -118,6 +118,7 @@ export interface DesktopCaptureDeps {
   resolveMacHelperPath?: (options: { isPackaged: boolean; resourcesPath: string }) => string | null;
   requestMicPermission?: () => Promise<boolean>;
   startupTimeoutMs?: number;
+  workerReadyTimeoutMs?: number;
   maxQueuedPieces?: number;
   platform?: NodeJS.Platform;
   darwinRelease?: string;
@@ -175,6 +176,58 @@ async function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
   });
 }
 
+async function raceAbortWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  makeTimeoutError: () => Error,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    promise.catch(() => undefined);
+    throw new CaptureCancelledError();
+  }
+  return await new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      promise.catch(() => undefined);
+      reject(new CaptureCancelledError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      promise.catch(() => undefined);
+      reject(makeTimeoutError());
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureModule {
   const log = deps.log ?? (() => undefined);
   const platform = deps.platform ?? process.platform;
@@ -185,11 +238,16 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
     deps.resolveMacHelperPath ??
     ((opts: { isPackaged: boolean; resourcesPath: string }) => resolveMacHelperPath({ ...opts, platform }));
   const startupTimeoutMs = deps.startupTimeoutMs ?? 10_000;
+  // Separate longer default for workerReadyPromise so first-run OS mic/screen permission prompts (>10 s) do not spuriously time out;
+  // callers passing startupTimeoutMs explicitly (e.g. fast tests) still bound both stages unless workerReadyTimeoutMs is overridden.
+  const workerReadyTimeoutMs =
+    deps.workerReadyTimeoutMs ?? (deps.startupTimeoutMs !== undefined ? deps.startupTimeoutMs : 60_000);
   const maxQueuedPieces = deps.maxQueuedPieces ?? MAX_QUEUED_PIECES;
   let helper: ChildProcessWithoutNullStreams | null = null;
   let queue: AsyncPieceQueue | null = null;
   let activeCleanup: Array<() => void> = [];
   let stopFn: (() => Promise<void>) | null = null;
+  let starting = false;
   let paused = false;
   let pauseHooks: { setPaused(next: boolean): void } | null = null;
 
@@ -398,11 +456,13 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
     },
 
     async start(source: CaptureSource, _meetingKey: string, options?: CaptureStartOptions): Promise<void> {
-      if (stopFn) throw new Error('capture already running');
+      if (starting || stopFn) throw new Error('capture already running');
       const signal = options?.signal;
       if (signal?.aborted) {
         throw new CaptureCancelledError();
       }
+      starting = true;
+      try {
       const isDarwin = platform === 'darwin';
       const useCoreAudioTap = isDarwin && source !== 'microphone' && options?.targetPid !== undefined && !options.allowSystemFallback;
       const useWasapi = !isDarwin && source !== 'microphone' && options?.targetPid !== undefined && !options.allowSystemFallback;
@@ -649,10 +709,11 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           throw new Error(`${helperContext.label} helper exited before worker window opened`);
         }
 
+        let openTimedOut = false;
         const workerPromise = deps.bridge.openWorkerWindow();
         void workerPromise
           .then((opened) => {
-            if (signal?.aborted || helperContext?.isExited()) {
+            if (openTimedOut || signal?.aborted || helperContext?.isExited()) {
               try {
                 opened.close();
               } catch {
@@ -661,8 +722,13 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             }
           })
           .catch(() => undefined);
-        const worker = await raceAbort(
+        const worker = await raceAbortWithTimeout(
           helperContext ? Promise.race([workerPromise, helperContext.waitForEarlyExit()]) : workerPromise,
+          startupTimeoutMs,
+          () => {
+            openTimedOut = true;
+            return new Error(`Capture worker window open timed out (${startupTimeoutMs} ms)`);
+          },
           signal,
         );
         activeCleanup.push(() => worker.close());
@@ -755,6 +821,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           const workerReadyPromise = new Promise<void>((resolve, reject) => {
             let settled = false;
             const unsubscribe = deps.bridge.onWorkerReady((res) => {
+              if (settled) return;
               settled = true;
               readyRef.off?.();
               readyRef.off = null;
@@ -775,8 +842,10 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             }
             worker.sendStart({ source, mode, liveNotes: Boolean(options?.onLiveChunk) });
           });
-          await raceAbort(
+          await raceAbortWithTimeout(
             helperContext ? Promise.race([workerReadyPromise, helperContext.waitForEarlyExit()]) : workerReadyPromise,
+            workerReadyTimeoutMs,
+            () => new Error(`Capture worker ready timed out (${workerReadyTimeoutMs} ms)`),
             signal,
           );
         } finally {
@@ -786,6 +855,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
 
         if (helperContext?.isExited()) {
           throw new Error(`${helperContext.label} helper exited before capture armed`);
+        }
+        if (signal?.aborted) {
+          throw new CaptureCancelledError();
         }
 
         let stopping: Promise<void> | null = null;
@@ -822,6 +894,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         queue = null;
         stopFn = null;
         throw error;
+      }
+      } finally {
+        starting = false;
       }
     },
     get pieces(): AsyncIterable<CapturePiece> {

@@ -1667,6 +1667,7 @@ describe('capture controller (consent, Win10 fallback policy, 409 lock, heartbea
         listWindows: async () => [],
         getSession: () => makeSession(),
         onTrayState: () => undefined,
+        quitCleanupTimeoutMs: 50,
         ui: {
           updateConsentState: () => undefined,
           showPill: () => undefined,

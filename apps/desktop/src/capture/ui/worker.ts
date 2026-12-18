@@ -4,6 +4,10 @@
 import { PCM_WORKLET_NAME } from './pcm-worklet.ts';
 
 export const AUDIO_MIME_CANDIDATES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/ogg'] as const;
+// Keep worker stop + read-drain deadlines strictly below desktop-capture.ts's 4000 ms outer kill timeout
+// so activeStop can always flush chunks, release devices, and deliver workerStopped().
+export const RECORDER_STOP_TIMEOUT_MS = 2_500;
+export const RECORDER_DRAIN_TIMEOUT_MS = 1_000;
 
 export function pickDesktopAudioMime(isSupported: (t: string) => boolean): string | undefined {
   return AUDIO_MIME_CANDIDATES.find((t) => isSupported(t));
@@ -59,8 +63,9 @@ export function bootCaptureWorker(): void {
     rec: MediaRecorder,
     stoppedPromise: Promise<void>,
     resolveStopped: () => void,
+    isSettled: () => boolean,
   ): Promise<void> => {
-    if (rec.state === 'inactive') {
+    if (rec.state === 'inactive' || isSettled()) {
       resolveStopped();
       return Promise.resolve();
     }
@@ -70,7 +75,19 @@ export function bootCaptureWorker(): void {
       resolveStopped();
       return Promise.resolve();
     }
-    return stoppedPromise;
+    if (isSettled()) {
+      return Promise.resolve();
+    }
+    let timer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      timer = null;
+      resolveStopped();
+    }, RECORDER_STOP_TIMEOUT_MS);
+    return stoppedPromise.finally(() => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    });
   };
 
   bridge.onWorkerStop(async () => {
@@ -108,10 +125,40 @@ export function bootCaptureWorker(): void {
 
     try {
       const ctx = new AudioContext({ sampleRate: 48000 });
-      runCleanup.push(() => void ctx.close());
-      if (ctx.state === 'suspended') {
+      const resumeContextIfSuspended = () => {
+        const ctxState = ctx.state as string;
+        if ((ctxState === 'suspended' || ctxState === 'interrupted') && typeof ctx.resume === 'function') {
+          try {
+            void Promise.resolve(ctx.resume()).catch(() => undefined);
+          } catch {
+            // ignore synchronous AudioContext.resume() errors
+          }
+        }
+      };
+      const onAudioContextStateChange = () => {
+        if (!isActiveRun() || paused || stopping) return;
+        resumeContextIfSuspended();
+      };
+      let stateChangeAttached = false;
+      runCleanup.push(() => {
+        if (stateChangeAttached && typeof ctx.removeEventListener === 'function') {
+          ctx.removeEventListener('statechange', onAudioContextStateChange);
+          stateChangeAttached = false;
+        }
+        try {
+          void Promise.resolve(ctx.close()).catch(() => undefined);
+        } catch {
+          // ignore synchronous AudioContext.close() errors
+        }
+      });
+      const initialCtxState = ctx.state as string;
+      if ((initialCtxState === 'suspended' || initialCtxState === 'interrupted') && typeof ctx.resume === 'function') {
         await ctx.resume();
         if (abortIfStale()) return;
+      }
+      if (typeof ctx.addEventListener === 'function') {
+        ctx.addEventListener('statechange', onAudioContextStateChange);
+        stateChangeAttached = true;
       }
       const mix = ctx.createMediaStreamDestination();
       let loopbackAnalyser: AnalyserNode | null = null;
@@ -211,6 +258,8 @@ export function bootCaptureWorker(): void {
       let liveSeq = 0;
       let lastLiveOffsetMs = 0;
       let liveFailed = false;
+      let mainEmitChain: Promise<void> = Promise.resolve();
+      let liveEmitChain: Promise<void> = Promise.resolve();
       const pendingReads = new Set<Promise<void>>();
       const trackRead = (p: Promise<void>) => {
         pendingReads.add(p);
@@ -246,21 +295,26 @@ export function bootCaptureWorker(): void {
             };
           })
         : Promise.resolve();
+      const failLiveRecorder = (stopRec: boolean) => {
+        liveFailed = true;
+        if (liveRecorder) {
+          liveRecorder.ondataavailable = null;
+        }
+        resolveLiveStop();
+        if (stopRec && liveRecorder && liveRecorder.state !== 'inactive') {
+          try {
+            liveRecorder.stop();
+          } catch {
+            // ignore stop error on failed live recorder
+          }
+        }
+      };
       if (liveRecorder) {
         const activeLiveRecorder = liveRecorder;
         activeLiveRecorder.addEventListener('stop', resolveLiveStop, { once: true });
         activeLiveRecorder.addEventListener('error', () => {
           if (!isActiveRun()) return;
-          liveFailed = true;
-          activeLiveRecorder.ondataavailable = null;
-          resolveLiveStop();
-          if (activeLiveRecorder.state !== 'inactive') {
-            try {
-              activeLiveRecorder.stop();
-            } catch {
-              // ignore stop error on failed live recorder
-            }
-          }
+          failLiveRecorder(true);
         });
       }
 
@@ -290,15 +344,22 @@ export function bootCaptureWorker(): void {
         if (!isActiveRun() || ev.data.size === 0) return;
         const seq = mainSeq++;
         const offsetMs = currentActiveMs();
-        trackRead(
-          ev.data
-            .arrayBuffer()
-            .then((bytes) => {
-              if (!isActiveRun()) return;
-              bridge.workerChunk({ kind: 'main', seq, bytes, mimeType: mainRecorder.mimeType || mimeType || 'audio/webm', offsetMs, durationMs: 5000 });
-            })
-            .catch(() => undefined),
-        );
+        const resolvedMime = mainRecorder.mimeType || mimeType || 'audio/webm';
+        let readPromise: Promise<ArrayBuffer | null>;
+        try {
+          readPromise = Promise.resolve(ev.data.arrayBuffer()).catch(() => null);
+        } catch {
+          readPromise = Promise.resolve(null);
+        }
+        const emitPromise = mainEmitChain
+          .then(async () => {
+            const bytes = await readPromise;
+            if (!bytes || !isActiveRun()) return;
+            bridge.workerChunk({ kind: 'main', seq, bytes, mimeType: resolvedMime, offsetMs, durationMs: 5000 });
+          })
+          .catch(() => undefined);
+        mainEmitChain = emitPromise;
+        trackRead(emitPromise);
       };
       if (liveRecorder) {
         const activeLiveRecorder = liveRecorder;
@@ -308,15 +369,22 @@ export function bootCaptureWorker(): void {
           const durationMs = Math.max(1000, offsetMs - lastLiveOffsetMs);
           lastLiveOffsetMs = offsetMs;
           const seq = liveSeq++;
-          trackRead(
-            ev.data
-              .arrayBuffer()
-              .then((bytes) => {
-                if (!isActiveRun()) return;
-                bridge.workerChunk({ kind: 'live', seq, bytes, mimeType: activeLiveRecorder.mimeType || mimeType || 'audio/webm', offsetMs, durationMs });
-              })
-              .catch(() => undefined),
-          );
+          const resolvedMime = activeLiveRecorder.mimeType || mimeType || 'audio/webm';
+          let readPromise: Promise<ArrayBuffer | null>;
+          try {
+            readPromise = Promise.resolve(ev.data.arrayBuffer()).catch(() => null);
+          } catch {
+            readPromise = Promise.resolve(null);
+          }
+          const emitPromise = liveEmitChain
+            .then(async () => {
+              const bytes = await readPromise;
+              if (!bytes || !isActiveRun()) return;
+              bridge.workerChunk({ kind: 'live', seq, bytes, mimeType: resolvedMime, offsetMs, durationMs });
+            })
+            .catch(() => undefined);
+          liveEmitChain = emitPromise;
+          trackRead(emitPromise);
         };
       }
 
@@ -350,10 +418,18 @@ export function bootCaptureWorker(): void {
         setTracksEnabled(false);
         clearWorkletQueue?.();
         if (mainRecorder.state === 'recording' && typeof mainRecorder.pause === 'function') {
-          mainRecorder.pause();
+          try {
+            mainRecorder.pause();
+          } catch {
+            // isolate mainRecorder pause errors so liveRecorder pause and paused state still apply
+          }
         }
         if (liveRecorder && !liveFailed && liveRecorder.state === 'recording' && typeof liveRecorder.pause === 'function') {
-          liveRecorder.pause();
+          try {
+            liveRecorder.pause();
+          } catch {
+            failLiveRecorder(true);
+          }
         }
       });
       if (offPause) runCleanup.push(offPause);
@@ -364,11 +440,20 @@ export function bootCaptureWorker(): void {
         clearWorkletQueue?.();
         setTracksEnabled(true);
         activeSince = Date.now();
+        resumeContextIfSuspended();
         if (mainRecorder.state === 'paused' && typeof mainRecorder.resume === 'function') {
-          mainRecorder.resume();
+          try {
+            mainRecorder.resume();
+          } catch {
+            // isolate mainRecorder resume errors so liveRecorder and worker keep running
+          }
         }
         if (liveRecorder && !liveFailed && liveRecorder.state === 'paused' && typeof liveRecorder.resume === 'function') {
-          liveRecorder.resume();
+          try {
+            liveRecorder.resume();
+          } catch {
+            failLiveRecorder(true);
+          }
         }
       });
       if (offResume) runCleanup.push(offResume);
@@ -385,14 +470,43 @@ export function bootCaptureWorker(): void {
           try {
             const stopPromises: Array<Promise<void>> = [];
             if (liveRecorder && !liveFailed) {
-              stopPromises.push(stopRecorder(liveRecorder, liveStopped, resolveLiveStop));
+              stopPromises.push(stopRecorder(liveRecorder, liveStopped, resolveLiveStop, () => liveStopSettled));
             } else {
               resolveLiveStop();
             }
-            stopPromises.push(stopRecorder(mainRecorder, mainStopped, resolveMainStop));
+            stopPromises.push(stopRecorder(mainRecorder, mainStopped, resolveMainStop, () => mainStopSettled));
             await Promise.all(stopPromises);
-            while (pendingReads.size > 0) {
-              await Promise.allSettled(pendingReads);
+            if (pendingReads.size > 0) {
+              let drainTimedOut = false;
+              let drainTimer: ReturnType<typeof setTimeout> | null = null;
+              const drainTimeout = new Promise<void>((resolve) => {
+                drainTimer = setTimeout(() => {
+                  drainTimer = null;
+                  drainTimedOut = true;
+                  resolve();
+                }, RECORDER_DRAIN_TIMEOUT_MS);
+              });
+              try {
+                while (!drainTimedOut) {
+                  if (pendingReads.size > 0) {
+                    await Promise.race([Promise.allSettled(pendingReads), drainTimeout]);
+                    continue;
+                  }
+                  const mainTail = mainEmitChain;
+                  const liveTail = liveEmitChain;
+                  await Promise.race([Promise.allSettled([mainTail, liveTail]), drainTimeout]);
+                  if (pendingReads.size === 0 && mainTail === mainEmitChain && liveTail === liveEmitChain) {
+                    break;
+                  }
+                }
+              } finally {
+                if (drainTimer !== null) {
+                  clearTimeout(drainTimer);
+                  drainTimer = null;
+                }
+              }
+            } else {
+              await Promise.allSettled([mainEmitChain, liveEmitChain]);
             }
           } finally {
             paused = false;
@@ -412,9 +526,7 @@ export function bootCaptureWorker(): void {
         try {
           liveRecorder.start(15000);
         } catch {
-          liveFailed = true;
-          liveRecorder.ondataavailable = null;
-          resolveLiveStop();
+          failLiveRecorder(false);
         }
       }
       bridge.workerReady({ ok: true, micMissing, mimeType: mainRecorder.mimeType || mimeType || 'audio/webm' });

@@ -48,7 +48,30 @@ interface PendingEntry {
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
 // #9888 (Wave 5B-1): ludy_finance.balance_confirmation_public_view and balance_confirmation_public_respond graduated to CHECKED.
 // #9930 (Wave 34B Slice 100): ludy_sign.api_key_send_envelope and public_embed_frame_ancestors graduated to CHECKED.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_social.listening_webhook_lookup(text)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-listening-webhook.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#9894 (BYO social listening webhook hook-key lookup definer, Slice 1 PR pending)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_social.listening_webhook_ingest(uuid,uuid,text,text,text,text,text,text,text,text,smallint,timestamp with time zone,text,text[])',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'social-listening-webhook.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#9894 (BYO social listening signed webhook item ingest definer; Slice 1 PR must re-check (org_id, source_id) ownership, kind = webhook, and enabled = true in SQL and cover mismatched/disabled sources with an invariant DB test)',
+    expires: '2027-07-31',
+  },
+];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -100,6 +123,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_messenger.reopen_dm_channel(uuid)',
     'sealed-context definer re-attaching missing channel_member rows for an existing 1:1 DM between ctx_user_id and a verified tenant_member peer in ctx_org_id; reachable only after Runtime MODULE_OFF check in messenger.dm.open (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_social.listening_source_secret_put(uuid,text,bytea)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and Social entitlement via social.listening.source.upsert to seal BYO listening webhook signing secrets (#9894)',
+    { reason: '#9894 (BYO social listening source secret seal definer, Slice 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_social.listening_source_secret_drop(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and Social entitlement via social.listening.source.upsert or remove to drop sealed BYO listening webhook signing secrets (#9894)',
+    { reason: '#9894 (BYO social listening source secret drop definer, Slice 1 PR pending)', expires: '2027-07-31' },
   ],
 ];
 
@@ -1402,6 +1435,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         } else if (entry.callerFile === 'projects-github-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;
+        } else if (entry.callerFile === 'social-listening-webhook.ts') {
+          expect(src).toMatch(appOnRe);
+          blockGateRe = appOnRe;
         } else if (entry.callerFile === 'sign-link.ts') {
           blockGateRe = /\b(?:isEntitled|resolvePublicToken)\s*\(/;
         } else if (entry.callerFile === 'sign-direct-link.ts') {
@@ -1416,7 +1452,7 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
 
         for (const block of fnBlocks) {
           expect(block.body, `${entry.callerFile}:${block.name} must invoke entitlement gate for ${qualName}`).toMatch(blockGateRe);
-          if (entry.callerFile === 'projects-github-webhook.ts') {
+          if (entry.callerFile === 'projects-github-webhook.ts' || entry.callerFile === 'social-listening-webhook.ts') {
             expect(block.body, `${entry.callerFile}:${block.name} must enforce entitledTo for ${qualName}`).toMatch(entitledRe);
           }
         }
