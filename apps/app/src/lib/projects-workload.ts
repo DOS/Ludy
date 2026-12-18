@@ -35,9 +35,9 @@ export function workloadUsagePct(estimatedMinutes: number, weeklyMinutes: number
   return Math.min(100, Math.round((estimatedMinutes / weeklyMinutes) * 100));
 }
 
-/** Shifts a workload anchor date forward or backward by one horizon step (`1w`, `2w`, or `4w`). */
+/** Shifts a workload anchor date forward or backward by one horizon step (`1w`, `2w`, `4w`, or `6w`). */
 export function shiftWorkloadAnchor(anchorWeekStart: string, horizon: ProjectWorkloadHorizon, direction: -1 | 1): string {
-  const days = (horizon === '1w' ? 7 : horizon === '4w' ? 28 : 14) * direction;
+  const days = (horizon === '1w' ? 7 : horizon === '4w' ? 28 : horizon === '6w' ? 42 : 14) * direction;
   return addLocalDateDays(anchorWeekStart, days);
 }
 

@@ -11268,6 +11268,7 @@ export function createRpcHandler(
       workloadSummary: os.projects.workloadSummary.handler(projectsQuery('projects.workload.summary')),
       upsertCapacity: os.projects.upsertCapacity.handler(projectsCommand('projects.capacity.upsert')),
       rebalanceTask: os.projects.rebalanceTask.handler(projectsCommand('projects.workload.rebalance')),
+      rebalanceBatch: os.projects.rebalanceBatch.handler(projectsCommand('projects.workload.rebalance_batch')),
       workloadRebalanceAssist: os.projects.workloadRebalanceAssist.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const source = await runtime.query<ProjectWorkloadRebalanceAssistSource>(

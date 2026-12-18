@@ -27904,6 +27904,7 @@ export const vi = {
       horizon1w: '1 tuần',
       horizon2w: '2 tuần',
       horizon4w: '4 tuần',
+      horizon6w: '6 tuần',
       prevPeriod: 'Tuần trước',
       today: 'Hôm nay',
       nextPeriod: 'Tuần sau',
@@ -41808,6 +41809,7 @@ export const vi = {
         export_csv: 'Xuất bảng khối lượng công việc tuần ra tệp CSV',
         rebalance: 'Điều phối người phụ trách, hạn xử lý hoặc thời gian ước tính của công việc',
         rebalance_assist_source: 'Đọc số liệu khối lượng công việc và danh sách vị trí để Vy gợi ý điều phối',
+        rebalance_batch: 'Điều phối hàng loạt tối đa 10 công việc trong một giao dịch nguyên tử',
         summary: 'Xem tổng hợp khối lượng công việc và định mức hàng tuần của nhóm',
       },
       github: {

@@ -2,6 +2,8 @@
 // Team workload aggregation, per-member capacity overrides, and task effort estimates (#2602, #5461, ADR-0061).
 // All aggregation runs strictly inside caller-scoped ludy_tenant transactions (zero LLM math, zero system elevation).
 import { sql } from 'kysely';
+import { lockChartChanges } from '@ludy/kernel';
+import { Decimal } from '@ludy/l10n-vn';
 import {
   DEFAULT_TIME_ZONE,
   PROJECT_WORKLOAD_DEFAULT_MAX_ACTIVE_TASKS,
@@ -16,6 +18,7 @@ import {
   zProjectCapacityUpsertInput,
   zProjectTaskSetEstimateInput,
   zProjectWorkloadExportCsvInput,
+  zProjectWorkloadRebalanceBatchInput,
   zProjectWorkloadRebalanceInput,
   zProjectWorkloadSummaryInput,
   type HrWorkloadApprovedLeave,
@@ -28,13 +31,17 @@ import {
   type ProjectVisibility,
   type ProjectWorkloadAgentStripItem,
   type ProjectWorkloadCell,
+  type ProjectWorkloadCellProjectBreakdown,
   type ProjectWorkloadExportCsvResult,
+  type ProjectWorkloadHeatBand,
   type ProjectWorkloadHoliday,
   type ProjectWorkloadHorizon,
   type ProjectWorkloadHrSyncStatus,
   type ProjectWorkloadMemberRow,
   type ProjectWorkloadOverloadReason,
   type ProjectWorkloadProjectOption,
+  type ProjectWorkloadRebalanceBatchResult,
+  type ProjectWorkloadRebalanceInput,
   type ProjectWorkloadRebalanceResult,
   type ProjectWorkloadSummary,
   type ProjectWorkloadSummaryInput,
@@ -42,7 +49,7 @@ import {
   type ProjectWorkloadUnassignedWeekCell,
   type ProjectWorkloadWeekBucket,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assertProjectTaskMutable } from './cycles.ts';
 import { projectsManifest } from './manifest.ts';
 import { addLocalDays } from './recurring.ts';
@@ -61,6 +68,9 @@ import {
 import { computeTimeHoursString, projectTimeCsvCell } from './time.ts';
 
 const TABLES = projectsManifest.tables;
+const ZERO_DEC = new Decimal(0);
+const HUNDRED_DEC = new Decimal(100);
+export const PROJECT_WORKLOAD_NEAR_LIMIT_PCT = 80;
 
 const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
 
@@ -82,9 +92,9 @@ export function isoWeekInfo(date: string): ProjectWorkloadWeekBucket {
   return { weekStart, weekEnd, isoWeek, isoYear };
 }
 
-/** Builds `1w`, `2w`, or `4w` consecutive Monday-Sunday ISO week buckets starting at `anchorDate`'s ISO week. */
+/** Builds `1w`, `2w`, `4w`, or `6w` consecutive Monday-Sunday ISO week buckets starting at `anchorDate`'s ISO week. */
 export function buildWorkloadWeekBuckets(anchorDate: string, horizon: ProjectWorkloadHorizon): ProjectWorkloadWeekBucket[] {
-  const count = horizon === '1w' ? 1 : horizon === '4w' ? 4 : 2;
+  const count = horizon === '1w' ? 1 : horizon === '4w' ? 4 : horizon === '6w' ? 6 : 2;
   const firstMonday = isoWeekStart(anchorDate);
   const weeks: ProjectWorkloadWeekBucket[] = [];
   for (let i = 0; i < count; i++) {
@@ -190,9 +200,20 @@ export interface MemberWeekAvailability {
   effectiveWeeklyMinutes: number;
 }
 
+function parsePositiveLeaveDays(raw: string): InstanceType<typeof Decimal> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new Decimal(trimmed);
+    return parsed.isFinite() && parsed.gt(ZERO_DEC) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Computes effective weekly capacity for one member in one week bucket after deducting Vietnamese/org public holidays
- * and approved HR leave days (supporting fractional half-day leaves, clamped to `[0, baseWorkingDays - holidayDays]`).
+ * and approved HR leave days using exact `Decimal` (`ROUND_HALF_UP`), clamped to `[0, baseWorkingDays - holidayDays]`.
  */
 export function computeMemberWeekAvailability(params: {
   weekStart: string;
@@ -203,36 +224,53 @@ export function computeMemberWeekAvailability(params: {
   const calendar = computeWeekWorkingCalendar(params.weekStart, params.holidays);
   const holidayByDate = new Map(params.holidays.map((h) => [h.date, h]));
   const leaveDateSet = new Set<string>();
-  let rawLeaveDays = 0;
+  let rawLeaveDaysDec: InstanceType<typeof Decimal> = ZERO_DEC;
 
   for (const leave of params.leaves) {
     const overlapWorkDates = calendar.workingNonHolidayDates.filter((d) => d >= leave.startOn && d <= leave.endOn);
     if (overlapWorkDates.length === 0) continue;
     for (const d of overlapWorkDates) leaveDateSet.add(d);
 
-    const parsedDays = Number(leave.days);
-    if (!Number.isFinite(parsedDays) || parsedDays <= 0) {
-      rawLeaveDays += overlapWorkDates.length;
+    const overlapDec = new Decimal(overlapWorkDates.length);
+    const parsedDays = parsePositiveLeaveDays(leave.days);
+    if (parsedDays === null) {
+      rawLeaveDaysDec = rawLeaveDaysDec.plus(overlapDec);
       continue;
     }
     const totalLeaveWorkDates = countLeaveWorkingDates(leave.startOn, leave.endOn, holidayByDate);
     if (totalLeaveWorkDates <= 0) continue;
-    if (parsedDays >= totalLeaveWorkDates) {
-      rawLeaveDays += overlapWorkDates.length;
+    const totalDec = new Decimal(totalLeaveWorkDates);
+    if (parsedDays.gte(totalDec)) {
+      rawLeaveDaysDec = rawLeaveDaysDec.plus(overlapDec);
     } else if (overlapWorkDates.length === totalLeaveWorkDates) {
-      rawLeaveDays += parsedDays;
+      rawLeaveDaysDec = rawLeaveDaysDec.plus(parsedDays);
     } else {
-      rawLeaveDays += parsedDays * (overlapWorkDates.length / totalLeaveWorkDates);
+      rawLeaveDaysDec = rawLeaveDaysDec.plus(parsedDays.mul(overlapDec).div(totalDec));
     }
   }
 
   const leaveDates = [...leaveDateSet].sort();
-  const maxLeaveDays = Math.max(0, calendar.baseWorkingDays - calendar.holidayDays);
-  const leaveDays = Math.round(Math.max(0, Math.min(maxLeaveDays, leaveDates.length, rawLeaveDays)) * 100) / 100;
-  const availableDays = Math.max(0, calendar.baseWorkingDays - calendar.holidayDays - leaveDays);
+  const baseWorkingDaysDec = new Decimal(calendar.baseWorkingDays);
+  const holidayDaysDec = new Decimal(calendar.holidayDays);
+  const maxLeaveDaysDec = Decimal.max(ZERO_DEC, baseWorkingDaysDec.minus(holidayDaysDec));
+  const clampedLeaveDaysDec = Decimal.max(
+    ZERO_DEC,
+    Decimal.min(maxLeaveDaysDec, new Decimal(leaveDates.length), rawLeaveDaysDec),
+  );
+  const leaveDaysDec = clampedLeaveDaysDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  const availableDaysDec = Decimal.max(
+    ZERO_DEC,
+    baseWorkingDaysDec.minus(holidayDaysDec).minus(leaveDaysDec),
+  ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   const effectiveWeeklyMinutes =
     calendar.baseWorkingDays > 0
-      ? Math.max(0, Math.round(params.baseWeeklyMinutes * (availableDays / calendar.baseWorkingDays)))
+      ? Decimal.max(
+          ZERO_DEC,
+          new Decimal(params.baseWeeklyMinutes)
+            .mul(availableDaysDec)
+            .div(baseWorkingDaysDec)
+            .toDecimalPlaces(0, Decimal.ROUND_HALF_UP),
+        ).toNumber()
       : 0;
 
   return {
@@ -240,8 +278,8 @@ export function computeMemberWeekAvailability(params: {
     holidayDates: calendar.holidayDates,
     holidayDays: calendar.holidayDays,
     leaveDates,
-    leaveDays,
-    availableDays,
+    leaveDays: leaveDaysDec.toNumber(),
+    availableDays: availableDaysDec.toNumber(),
     effectiveWeeklyMinutes,
   };
 }
@@ -281,6 +319,76 @@ export function computeOverloadState(
   if (estimatedMinutes > capacity.weeklyMinutes) overloadReasons.push('minutes');
   if (capacity.maxActiveTasks !== null && openTasks > capacity.maxActiveTasks) overloadReasons.push('tasks');
   return { overloaded: overloadReasons.length > 0, overloadReasons };
+}
+
+/** Computes integer utilization percentage (`>= 0`) via exact `Decimal` (`ROUND_HALF_UP`). */
+export function computeWorkloadUtilizationPct(estimatedMinutes: number, effectiveWeeklyMinutes: number): number {
+  if (estimatedMinutes <= 0) return 0;
+  if (effectiveWeeklyMinutes <= 0) return 100;
+  return new Decimal(estimatedMinutes)
+    .mul(HUNDRED_DEC)
+    .div(effectiveWeeklyMinutes)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+    .toNumber();
+}
+
+/** Classifies a member-week cell into a deterministic heatmap band (`idle | healthy | near_limit | overloaded | unavailable`). */
+export function classifyWorkloadHeatBand(params: {
+  estimatedMinutes: number;
+  effectiveWeeklyMinutes: number;
+  openTasks: number;
+  maxActiveTasks: number | null;
+  overloaded: boolean;
+  utilizationPct?: number;
+}): ProjectWorkloadHeatBand {
+  if (params.overloaded) return 'overloaded';
+  if (params.effectiveWeeklyMinutes <= 0) return 'unavailable';
+  if (params.openTasks <= 0 && params.estimatedMinutes <= 0) return 'idle';
+  const pct =
+    params.utilizationPct ?? computeWorkloadUtilizationPct(params.estimatedMinutes, params.effectiveWeeklyMinutes);
+  if (pct >= PROJECT_WORKLOAD_NEAR_LIMIT_PCT) return 'near_limit';
+  if (params.maxActiveTasks !== null && params.maxActiveTasks > 0 && params.openTasks > 0) {
+    const taskPct = new Decimal(params.openTasks)
+      .mul(HUNDRED_DEC)
+      .div(params.maxActiveTasks)
+      .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+      .toNumber();
+    if (taskPct >= PROJECT_WORKLOAD_NEAR_LIMIT_PCT) return 'near_limit';
+  }
+  return 'healthy';
+}
+
+/**
+ * Aggregates per-project load from already-RLS-filtered cell tasks, sorted by
+ * `estimatedMinutes DESC, openTasks DESC, projectName ASC, projectId ASC`.
+ */
+export function computeCellProjectBreakdown(
+  tasks: readonly Pick<ProjectWorkloadTaskItem, 'projectId' | 'projectName' | 'estimatedMinutes'>[],
+): ProjectWorkloadCellProjectBreakdown[] {
+  if (tasks.length === 0) return [];
+  const byProject = new Map<string, ProjectWorkloadCellProjectBreakdown>();
+  for (const task of tasks) {
+    const minutes = task.estimatedMinutes ?? 0;
+    const existing = byProject.get(task.projectId);
+    if (existing) {
+      existing.openTasks += 1;
+      existing.estimatedMinutes += minutes;
+    } else {
+      byProject.set(task.projectId, {
+        projectId: task.projectId,
+        projectName: task.projectName,
+        openTasks: 1,
+        estimatedMinutes: minutes,
+      });
+    }
+  }
+  return [...byProject.values()].sort(
+    (a, b) =>
+      b.estimatedMinutes - a.estimatedMinutes ||
+      b.openTasks - a.openTasks ||
+      a.projectName.localeCompare(b.projectName) ||
+      a.projectId.localeCompare(b.projectId),
+  );
 }
 
 /**
@@ -343,13 +451,17 @@ function makeEmptyMemberCell(weekStart: string, effectiveWeeklyMinutes = 0): Pro
     loggedMinutes: 0,
     storyPoints: 0,
     effectiveWeeklyMinutes,
+    utilizationPct: 0,
+    heatBand: effectiveWeeklyMinutes <= 0 ? 'unavailable' : 'idle',
     holidayDays: 0,
     leaveDays: 0,
     leaveDates: [],
     holidayDates: [],
     hasLeaveConflict: false,
+    hasHolidayConflict: false,
     overloaded: false,
     overloadReasons: [],
+    projectBreakdown: [],
     tasks: [],
   };
 }
@@ -670,6 +782,8 @@ async function computeWorkloadSummaryData(
     let overdueTasks = 0;
     let blockedTasks = 0;
     let estimatedMinutesInWindow = 0;
+    let leaveConflictTasks = 0;
+    let holidayConflictTasks = 0;
 
     for (const raw of taskPage) {
       const dueIso = raw.due === null ? null : new Date(raw.due).toISOString();
@@ -718,6 +832,8 @@ async function computeWorkloadSummaryData(
       if (inWindow) {
         openTasksInWindow += 1;
         estimatedMinutesInWindow += raw.estimated_minutes ?? 0;
+        if (onLeaveConflict) leaveConflictTasks += 1;
+        if (onHolidayConflict) holidayConflictTasks += 1;
       }
       if (dueDate === null) {
         unscheduledTasksList.push(item);
@@ -750,6 +866,7 @@ async function computeWorkloadSummaryData(
             else cell.unestimatedTasks += 1;
             cell.storyPoints += raw.story_points ?? 0;
             if (onLeaveConflict) cell.hasLeaveConflict = true;
+            if (onHolidayConflict) cell.hasHolidayConflict = true;
             cell.tasks.push(item);
           }
         }
@@ -808,6 +925,16 @@ async function computeWorkloadSummaryData(
         });
         cell.overloaded = status.overloaded;
         cell.overloadReasons = status.overloadReasons;
+        cell.utilizationPct = computeWorkloadUtilizationPct(cell.estimatedMinutes, cell.effectiveWeeklyMinutes);
+        cell.heatBand = classifyWorkloadHeatBand({
+          estimatedMinutes: cell.estimatedMinutes,
+          effectiveWeeklyMinutes: cell.effectiveWeeklyMinutes,
+          openTasks: cell.openTasks,
+          maxActiveTasks: row.capacity.maxActiveTasks,
+          overloaded: status.overloaded,
+          utilizationPct: cell.utilizationPct,
+        });
+        cell.projectBreakdown = computeCellProjectBreakdown(cell.tasks);
         if (status.overloaded) {
           overloadedCellsCount += 1;
           memberOverloaded = true;
@@ -878,6 +1005,8 @@ async function computeWorkloadSummaryData(
         estimatedMinutesInWindow,
         loggedMinutesInWindow,
         hiddenByEntityCount,
+        leaveConflictTasks,
+        holidayConflictTasks,
       },
       truncated,
     };
@@ -1386,6 +1515,84 @@ export const projectTaskSetEstimate = defineCommand({
   },
 });
 
+async function applyWorkloadRebalanceMove(
+  ctx: CommandContext,
+  move: ProjectWorkloadRebalanceInput,
+): Promise<ProjectWorkloadRebalanceResult> {
+  const visibleLink = await ctx.trx
+    .selectFrom('ludy_projects.project_task as pt')
+    .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+    .select(['pt.task_id', 'pt.estimated_minutes', 't.assignee_position_id', 't.due', 't.revision'])
+    .where('pt.org_id', '=', ctx.orgId)
+    .where('pt.project_id', '=', move.projectId)
+    .where('pt.task_id', '=', move.taskId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!visibleLink) throw taskNotFound();
+
+  if (
+    move.expectedEstimatedMinutes !== undefined &&
+    visibleLink.estimated_minutes !== move.expectedEstimatedMinutes
+  ) {
+    throw staleTaskRevisionError({
+      revision: visibleLink.revision,
+      estimatedMinutes: visibleLink.estimated_minutes,
+    });
+  }
+
+  let nextRevision = visibleLink.revision;
+  if (move.assigneePositionId !== undefined || move.due !== undefined) {
+    const normalizedDue =
+      move.due === undefined ? undefined : move.due === null ? null : new Date(move.due).toISOString();
+    const updated = await ctx.run<{ taskId: string; revision: number }>('kernel.task.update', {
+      id: move.taskId,
+      ...(move.assigneePositionId !== undefined ? { assigneePositionId: move.assigneePositionId } : {}),
+      ...(normalizedDue !== undefined ? { due: normalizedDue } : {}),
+      ...(move.expectedRevision !== undefined ? { expectedRevision: move.expectedRevision } : {}),
+    });
+    nextRevision = updated.revision;
+  } else if (move.expectedRevision !== undefined && visibleLink.revision !== move.expectedRevision) {
+    throw staleTaskRevisionError({ revision: visibleLink.revision });
+  }
+
+  if (move.estimatedMinutes !== undefined) {
+    await assertProjectTaskMutable(ctx.trx, ctx.orgId, move.projectId, move.taskId, ctx.now);
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.project_task')
+      .set({ estimated_minutes: move.estimatedMinutes })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', move.projectId)
+      .where('task_id', '=', move.taskId)
+      .returning('task_id')
+      .executeTakeFirst();
+    if (!updated) throw taskNotFound();
+  }
+
+  const latest = await ctx.trx
+    .selectFrom('ludy_projects.project_task as pt')
+    .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
+    .select(['t.assignee_position_id', 't.due', 't.revision', 'pt.estimated_minutes'])
+    .where('pt.org_id', '=', ctx.orgId)
+    .where('pt.project_id', '=', move.projectId)
+    .where('pt.task_id', '=', move.taskId)
+    .executeTakeFirstOrThrow();
+
+  await ctx.emit('projects.workload.rebalanced', {
+    projectId: move.projectId,
+    taskId: move.taskId,
+    assigneePositionId: latest.assignee_position_id,
+  });
+
+  return {
+    projectId: move.projectId,
+    taskId: move.taskId,
+    revision: Math.max(nextRevision, latest.revision),
+    assigneePositionId: latest.assignee_position_id,
+    due: latest.due === null ? null : new Date(latest.due).toISOString(),
+    estimatedMinutes: latest.estimated_minutes,
+  };
+}
+
 export const projectWorkloadRebalance = defineCommand({
   name: 'projects.workload.rebalance',
   input: zProjectWorkloadRebalanceInput,
@@ -1397,87 +1604,97 @@ export const projectWorkloadRebalance = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectWorkloadRebalanceResult> => {
     userOf(ctx.actor);
+    const preview = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(preview);
+    if (input.assigneePositionId !== undefined) {
+      await lockChartChanges(ctx);
+    }
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
 
-    const visibleLink = await ctx.trx
-      .selectFrom('ludy_projects.project_task as pt')
-      .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
-      .select(['pt.task_id', 'pt.estimated_minutes', 't.assignee_position_id', 't.due', 't.revision'])
-      .where('pt.org_id', '=', ctx.orgId)
-      .where('pt.project_id', '=', project.id)
-      .where('pt.task_id', '=', input.taskId)
-      .forUpdate('t')
-      .executeTakeFirst();
-    if (!visibleLink) throw taskNotFound();
-
-    if (
-      input.expectedEstimatedMinutes !== undefined &&
-      visibleLink.estimated_minutes !== input.expectedEstimatedMinutes
-    ) {
-      throw staleTaskRevisionError({
-        revision: visibleLink.revision,
-        estimatedMinutes: visibleLink.estimated_minutes,
-      });
-    }
-
-    let nextRevision = visibleLink.revision;
-    if (input.assigneePositionId !== undefined || input.due !== undefined) {
-      const normalizedDue =
-        input.due === undefined ? undefined : input.due === null ? null : new Date(input.due).toISOString();
-      const updated = await ctx.run<{ taskId: string; revision: number }>('kernel.task.update', {
-        id: input.taskId,
-        ...(input.assigneePositionId !== undefined ? { assigneePositionId: input.assigneePositionId } : {}),
-        ...(normalizedDue !== undefined ? { due: normalizedDue } : {}),
-        ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
-      });
-      nextRevision = updated.revision;
-    } else if (input.expectedRevision !== undefined && visibleLink.revision !== input.expectedRevision) {
-      throw staleTaskRevisionError({ revision: visibleLink.revision });
-    }
-
-    if (input.estimatedMinutes !== undefined) {
-      await assertProjectTaskMutable(ctx.trx, ctx.orgId, project.id, input.taskId, ctx.now);
-      const updated = await ctx.trx
-        .updateTable('ludy_projects.project_task')
-        .set({ estimated_minutes: input.estimatedMinutes })
-        .where('org_id', '=', ctx.orgId)
-        .where('project_id', '=', project.id)
-        .where('task_id', '=', input.taskId)
-        .returning('task_id')
-        .executeTakeFirst();
-      if (!updated) throw taskNotFound();
-    }
-
-    const latest = await ctx.trx
-      .selectFrom('ludy_projects.project_task as pt')
-      .innerJoin('ludy_kernel.task as t', (join) => join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'))
-      .select(['t.assignee_position_id', 't.due', 't.revision', 'pt.estimated_minutes'])
-      .where('pt.org_id', '=', ctx.orgId)
-      .where('pt.project_id', '=', project.id)
-      .where('pt.task_id', '=', input.taskId)
-      .executeTakeFirstOrThrow();
-
+    const result = await applyWorkloadRebalanceMove(ctx, { ...input, projectId: project.id });
     ctx.audit({
-      projectId: project.id,
-      taskId: input.taskId,
-      assigneePositionId: latest.assignee_position_id,
-      due: latest.due === null ? null : new Date(latest.due).toISOString(),
-      estimatedMinutes: latest.estimated_minutes,
+      projectId: result.projectId,
+      taskId: result.taskId,
+      assigneePositionId: result.assigneePositionId,
+      due: result.due,
+      estimatedMinutes: result.estimatedMinutes,
     });
-    await ctx.emit('projects.workload.rebalanced', {
-      projectId: project.id,
-      taskId: input.taskId,
-      assigneePositionId: latest.assignee_position_id,
+    return result;
+  },
+});
+
+export const projectWorkloadRebalanceBatch = defineCommand({
+  name: 'projects.workload.rebalance_batch',
+  input: zProjectWorkloadRebalanceBatchInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Intentionally omits `writes`: delegates assigneePositionId/due changes to kernel.task.update via ctx.run inside a single
+  // atomic DB transaction, preserving TASK_CHECKED_OUT, POSITION_ARCHIVED, OUTSIDE_LEGAL_ENTITY, CAS, and notifications.
+  target: (input) => {
+    const projectIds = new Set(input.moves.map((m) => m.projectId.toLowerCase()));
+    if (projectIds.size === 1) {
+      return { type: 'projects.project', id: input.moves[0]!.projectId };
+    }
+    return null;
+  },
+  handler: async (ctx, input): Promise<ProjectWorkloadRebalanceBatchResult> => {
+    userOf(ctx.actor);
+
+    const projectIdByLower = new Map<string, string>();
+    for (const move of input.moves) {
+      const lower = move.projectId.toLowerCase();
+      if (!projectIdByLower.has(lower)) projectIdByLower.set(lower, move.projectId);
+    }
+    const sortedProjectIds = [...projectIdByLower.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, original]) => original);
+    // Verify caller visibility and non-archived status on every referenced project before acquiring org-chart locks.
+    for (const projectId of sortedProjectIds) {
+      const preview = await loadProject(ctx.trx, ctx.orgId, projectId, false);
+      assertNotArchived(preview);
+    }
+
+    if (input.moves.some((m) => m.assigneePositionId !== undefined)) {
+      await lockChartChanges(ctx);
+    }
+
+    // Lock every referenced project in deterministic sorted order to avoid cross-project deadlocks.
+    for (const projectId of sortedProjectIds) {
+      const project = await loadProject(ctx.trx, ctx.orgId, projectId, true);
+      assertNotArchived(project);
+    }
+
+    // Lock and apply each move in deterministic sorted taskId order; any failure rolls back the entire transaction.
+    const sortedMoves = [...input.moves].sort((a, b) => {
+      const ka = a.taskId.toLowerCase();
+      const kb = b.taskId.toLowerCase();
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+    const resultByTaskId = new Map<string, ProjectWorkloadRebalanceResult>();
+    for (const move of sortedMoves) {
+      const result = await applyWorkloadRebalanceMove(ctx, move);
+      resultByTaskId.set(move.taskId.toLowerCase(), result);
+    }
+
+    const results = input.moves.map((move) => resultByTaskId.get(move.taskId.toLowerCase())!);
+    ctx.audit({
+      appliedCount: results.length,
+      projectIds: sortedProjectIds,
+      taskIds: results.map((r) => r.taskId),
+      moves: results.map((r) => ({
+        projectId: r.projectId,
+        taskId: r.taskId,
+        assigneePositionId: r.assigneePositionId,
+        due: r.due,
+        estimatedMinutes: r.estimatedMinutes,
+      })),
     });
 
     return {
-      projectId: project.id,
-      taskId: input.taskId,
-      revision: Math.max(nextRevision, latest.revision),
-      assigneePositionId: latest.assignee_position_id,
-      due: latest.due === null ? null : new Date(latest.due).toISOString(),
-      estimatedMinutes: latest.estimated_minutes,
+      appliedCount: results.length,
+      results,
     };
   },
 });
@@ -1486,6 +1703,7 @@ export const projectsWorkloadCommands = [
   projectCapacityUpsert,
   projectTaskSetEstimate,
   projectWorkloadRebalance,
+  projectWorkloadRebalanceBatch,
 ];
 
 export const projectsWorkloadQueries = [

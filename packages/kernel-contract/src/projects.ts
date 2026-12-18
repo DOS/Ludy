@@ -247,9 +247,13 @@ export const zProjectIssueTemplate = z.object({
   updatedAt: z.string(),
 });
 export type ProjectIssueTemplate = z.infer<typeof zProjectIssueTemplate>;
-export const PROJECT_WORKLOAD_HORIZONS = ['1w', '2w', '4w'] as const;
+export const PROJECT_WORKLOAD_HORIZONS = ['1w', '2w', '4w', '6w'] as const;
 export type ProjectWorkloadHorizon = (typeof PROJECT_WORKLOAD_HORIZONS)[number];
 export const zProjectWorkloadHorizon = z.enum(PROJECT_WORKLOAD_HORIZONS);
+export const PROJECT_WORKLOAD_HEAT_BANDS = ['idle', 'healthy', 'near_limit', 'overloaded', 'unavailable'] as const;
+export type ProjectWorkloadHeatBand = (typeof PROJECT_WORKLOAD_HEAT_BANDS)[number];
+export const zProjectWorkloadHeatBand = z.enum(PROJECT_WORKLOAD_HEAT_BANDS);
+export const PROJECT_WORKLOAD_REBALANCE_BATCH_MAX = 10;
 export const zProjectTaskEstimatedMinutes = z
   .number()
   .int()
@@ -2458,6 +2462,14 @@ export const zProjectWorkloadTaskItem = z.object({
 });
 export type ProjectWorkloadTaskItem = z.infer<typeof zProjectWorkloadTaskItem>;
 
+export const zProjectWorkloadCellProjectBreakdown = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  openTasks: z.number().int().nonnegative(),
+  estimatedMinutes: z.number().int().nonnegative(),
+});
+export type ProjectWorkloadCellProjectBreakdown = z.infer<typeof zProjectWorkloadCellProjectBreakdown>;
+
 export const zProjectWorkloadCell = z.object({
   weekStart: zLocalDate,
   openTasks: z.number().int().nonnegative(),
@@ -2471,13 +2483,17 @@ export const zProjectWorkloadCell = z.object({
   loggedMinutes: z.number().int().nonnegative(),
   storyPoints: z.number().int().nonnegative(),
   effectiveWeeklyMinutes: z.number().int().nonnegative(),
+  utilizationPct: z.number().int().nonnegative(),
+  heatBand: zProjectWorkloadHeatBand,
   holidayDays: z.number().int().nonnegative(),
   leaveDays: z.number().nonnegative(),
   leaveDates: z.array(zLocalDate),
   holidayDates: z.array(zLocalDate),
   hasLeaveConflict: z.boolean(),
+  hasHolidayConflict: z.boolean(),
   overloaded: z.boolean(),
   overloadReasons: z.array(z.enum(PROJECT_WORKLOAD_OVERLOAD_REASONS)),
+  projectBreakdown: z.array(zProjectWorkloadCellProjectBreakdown),
   tasks: z.array(zProjectWorkloadTaskItem),
 });
 export type ProjectWorkloadCell = z.infer<typeof zProjectWorkloadCell>;
@@ -2578,6 +2594,8 @@ export const zProjectWorkloadTotals = z.object({
   estimatedMinutesInWindow: z.number().int().nonnegative(),
   loggedMinutesInWindow: z.number().int().nonnegative(),
   hiddenByEntityCount: z.number().int().nonnegative(),
+  leaveConflictTasks: z.number().int().nonnegative(),
+  holidayConflictTasks: z.number().int().nonnegative(),
 });
 export type ProjectWorkloadTotals = z.infer<typeof zProjectWorkloadTotals>;
 
@@ -2676,6 +2694,25 @@ export const zProjectWorkloadRebalanceResult = z.object({
   estimatedMinutes: zProjectTaskEstimatedMinutes.nullable(),
 });
 export type ProjectWorkloadRebalanceResult = z.infer<typeof zProjectWorkloadRebalanceResult>;
+
+// Wave 29C Slice 1 (#9777, epic #9776): atomic batch rebalance (1..10 distinct tasks in one DB transaction).
+export const zProjectWorkloadRebalanceBatchInput = z.strictObject({
+  moves: z
+    .array(zProjectWorkloadRebalanceInput)
+    .min(1)
+    .max(PROJECT_WORKLOAD_REBALANCE_BATCH_MAX)
+    .refine(
+      (moves) => new Set(moves.map((m) => m.taskId.toLowerCase())).size === moves.length,
+      'Each taskId in a rebalance batch must be distinct',
+    ),
+});
+export type ProjectWorkloadRebalanceBatchInput = z.infer<typeof zProjectWorkloadRebalanceBatchInput>;
+
+export const zProjectWorkloadRebalanceBatchResult = z.object({
+  appliedCount: z.number().int().min(1).max(PROJECT_WORKLOAD_REBALANCE_BATCH_MAX),
+  results: z.array(zProjectWorkloadRebalanceResult).min(1).max(PROJECT_WORKLOAD_REBALANCE_BATCH_MAX),
+});
+export type ProjectWorkloadRebalanceBatchResult = z.infer<typeof zProjectWorkloadRebalanceBatchResult>;
 
 // Wave 8 Slice 2: Vy rebalance assist and formula-safe weekly CSV export (#2602, #5462, ADR-0061).
 export const PROJECT_WORKLOAD_AI_STATES = [

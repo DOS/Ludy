@@ -26,6 +26,7 @@ import {
   type ProjectCapacityUpsertResult,
   type ProjectTaskSetEstimateResult,
   type ProjectWorkloadExportCsvResult,
+  type ProjectWorkloadRebalanceBatchResult,
   type ProjectWorkloadRebalanceResult,
   type ProjectWorkloadSummary,
 } from '@ludy/kernel-contract';
@@ -822,5 +823,413 @@ suite('projects resource planning & weekly team workload on PG17 (#5461)', () =>
       const { rows: otherRows } = await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.tenant WHERE org_id = $1 AND status = 'active'`, [otherOrg.orgId]);
       expect(otherRows[0]?.n).toBe('1');
     });
+  });
+
+  it('computes 6w Decimal heatmap metrics, projectBreakdown zero-oracle, HR-OFF holiday conflicts, and atomic rebalance_batch on PG17 (#9777)', async () => {
+    const owner = await newPerson('w29c-owner');
+    const memberA = await newPerson('w29c-member-a');
+    const memberB = await newPerson('w29c-member-b');
+    const viewer = await newPerson('w29c-viewer');
+
+    const org = await createOrg(rt, asUser(owner.userId), 'Công ty Heatmap 29C');
+    for (const [person, role] of [
+      [memberA, 'member'],
+      [memberB, 'member'],
+      [viewer, 'viewer'],
+    ] as const) {
+      const inv = await rt.execute<{ acceptPath: string }>(
+        'kernel.member.invite.create',
+        { email: person.email, role },
+        { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+      );
+      await rt.executeOrgless('kernel.member.invite.accept', { token: inv.acceptPath.split('#')[1] }, { actor: asUser(person.userId) });
+    }
+
+    const seatA = (
+      await rt.execute<{ positionId: string }>(
+        'kernel.position.create',
+        { title: 'Kỹ sư hệ thống', module: 'projects', roleKey: 'projects.member', reportsTo: null },
+        { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+      )
+    ).positionId;
+    await rt.execute(
+      'kernel.position.assign',
+      { id: seatA, holder: { type: 'user', userId: memberA.userId } },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const seatB = (
+      await rt.execute<{ positionId: string }>(
+        'kernel.position.create',
+        { title: 'Chuyên viên sản phẩm', module: 'projects', roleKey: 'projects.member', reportsTo: null },
+        { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+      )
+    ).positionId;
+    await rt.execute(
+      'kernel.position.assign',
+      { id: seatB, holder: { type: 'user', userId: memberB.userId } },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const aiSeat = await rt.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const { projectId: projAlpha } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
+      name: 'Alpha Ops',
+    });
+    const { projectId: projBeta } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
+      name: 'Beta Delivery',
+    });
+    const { projectId: projPrivate } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
+      name: 'Mật Nội Bộ Riêng',
+      visibility: 'private',
+    });
+    const { projectId: projArchived } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
+      name: 'Dự án Đã Lưu Trữ',
+    });
+
+    // Anchor on 2026-04-27 (VN holidays: Thu 2026-04-30 and Fri 2026-05-01 -> effective capacity 3/5 * 2400 = 1440 min).
+    const holidayDueIso = '2026-04-30T10:00:00+07:00';
+    const week1WorkIso = '2026-04-28T10:00:00+07:00';
+    const week2WorkIso = '2026-05-05T10:00:00+07:00';
+    const week6WorkIso = '2026-06-03T10:00:00+07:00';
+
+    const tAlpha1 = (
+      await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+        projectId: projAlpha,
+        title: 'Triển khai cụm lõi',
+        assigneePositionId: seatA,
+        due: holidayDueIso,
+        estimatedMinutes: 600,
+      })
+    ).taskId;
+    const tBeta1 = (
+      await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+        projectId: projBeta,
+        title: 'Kiểm thử phát hành',
+        assigneePositionId: seatA,
+        due: week1WorkIso,
+        estimatedMinutes: 600,
+      })
+    ).taskId;
+    await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+      projectId: projBeta,
+      title: 'Rà soát tài liệu API',
+      assigneePositionId: seatA,
+      due: week1WorkIso,
+      estimatedMinutes: 60,
+    });
+    const tPrivate = (
+      await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+        projectId: projPrivate,
+        title: 'Hồ sơ bí mật ban giám đốc',
+        assigneePositionId: seatA,
+        due: week1WorkIso,
+        estimatedMinutes: 480,
+      })
+    ).taskId;
+    const tWeek6 = (
+      await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+        projectId: projAlpha,
+        title: 'Đánh giá cuối chu kỳ 6 tuần',
+        assigneePositionId: seatB,
+        due: week6WorkIso,
+        estimatedMinutes: 1920,
+      })
+    ).taskId;
+    const tArchived = (
+      await exec<{ taskId: string }>(owner.userId, org.orgId, 'projects.task.create', {
+        projectId: projArchived,
+        title: 'Việc thuộc dự án sắp lưu trữ',
+        assigneePositionId: seatA,
+        due: week2WorkIso,
+        estimatedMinutes: 120,
+      })
+    ).taskId;
+    await exec(owner.userId, org.orgId, 'projects.project.archive', { projectId: projArchived });
+
+    // 1) 6w horizon + HR-OFF graceful degradation + Decimal utilizationPct, heatBand, projectBreakdown, conflict totals.
+    const owner6w = await query<ProjectWorkloadSummary>(owner.userId, org.orgId, 'projects.workload.summary', {
+      horizon: '6w',
+      weekStart: '2026-04-27',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(owner6w.horizon).toBe('6w');
+    expect(owner6w.window.weeks).toHaveLength(6);
+    expect(owner6w.window.startDate).toBe('2026-04-27');
+    expect(owner6w.window.endDate).toBe('2026-06-07');
+    expect(owner6w.hrSyncStatus).toBe('hr_unavailable');
+    expect(owner6w.totals.leaveConflictTasks).toBe(0);
+    expect(owner6w.totals.holidayConflictTasks).toBe(1);
+
+    const ownerRowA = owner6w.members.find((m) => m.userId === memberA.userId)!;
+    // Member A in W1 for owner: Beta (660m, 2 tasks) + Alpha (600m, 1 task) + Private (480m, 1 task) = 1740m / 1440m = 120.83% -> 121%.
+    expect(ownerRowA.weeks[0]!.effectiveWeeklyMinutes).toBe(1440);
+    expect(ownerRowA.weeks[0]!.estimatedMinutes).toBe(1740);
+    expect(ownerRowA.weeks[0]!.utilizationPct).toBe(121);
+    expect(ownerRowA.weeks[0]!.heatBand).toBe('overloaded');
+    expect(ownerRowA.weeks[0]!.hasHolidayConflict).toBe(true);
+    expect(ownerRowA.weeks[0]!.hasLeaveConflict).toBe(false);
+    expect(ownerRowA.weeks[0]!.projectBreakdown).toEqual([
+      { projectId: projBeta, projectName: 'Beta Delivery', openTasks: 2, estimatedMinutes: 660 },
+      { projectId: projAlpha, projectName: 'Alpha Ops', openTasks: 1, estimatedMinutes: 600 },
+      { projectId: projPrivate, projectName: 'Mật Nội Bộ Riêng', openTasks: 1, estimatedMinutes: 480 },
+    ]);
+
+    const ownerRowB = owner6w.members.find((m) => m.userId === memberB.userId)!;
+    // Member B in W1 is idle (0/1440), in W6 has 1920/2400 = 80% -> near_limit.
+    expect(ownerRowB.weeks[0]!.utilizationPct).toBe(0);
+    expect(ownerRowB.weeks[0]!.heatBand).toBe('idle');
+    expect(ownerRowB.weeks[5]!.tasks.map((t) => t.id)).toEqual([tWeek6]);
+    expect(ownerRowB.weeks[5]!.utilizationPct).toBe(80);
+    expect(ownerRowB.weeks[5]!.heatBand).toBe('near_limit');
+
+    // 2) Private-project zero-oracle on projectBreakdown & summary (#2604): memberB is NOT on projPrivate.
+    const memberB6w = await query<ProjectWorkloadSummary>(memberB.userId, org.orgId, 'projects.workload.summary', {
+      horizon: '6w',
+      weekStart: '2026-04-27',
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(memberB6w.projects.some((p) => p.id === projPrivate)).toBe(false);
+    const memberBSeesA = memberB6w.members.find((m) => m.userId === memberA.userId)!;
+    // Without projPrivate (480m): 1260 / 1440 = 87.5% -> 88% (Decimal ROUND_HALF_UP), near_limit.
+    expect(memberBSeesA.weeks[0]!.estimatedMinutes).toBe(1260);
+    expect(memberBSeesA.weeks[0]!.utilizationPct).toBe(88);
+    expect(memberBSeesA.weeks[0]!.heatBand).toBe('near_limit');
+    expect(memberBSeesA.weeks[0]!.projectBreakdown).toEqual([
+      { projectId: projBeta, projectName: 'Beta Delivery', openTasks: 2, estimatedMinutes: 660 },
+      { projectId: projAlpha, projectName: 'Alpha Ops', openTasks: 1, estimatedMinutes: 600 },
+    ]);
+    expect(memberBSeesA.weeks[0]!.projectBreakdown.some((b) => b.projectId === projPrivate)).toBe(false);
+
+    // 3) RBAC on projects.workload.rebalance_batch: viewer 403, agent 403.
+    await expect(
+      exec(viewer.userId, org.orgId, 'projects.workload.rebalance_batch', {
+        moves: [{ projectId: projAlpha, taskId: tAlpha1, estimatedMinutes: 300 }],
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const agentActor: AgentActor = { type: 'agent', agentId: aiSeat.agentId, runId: randomUUID() };
+    await expect(
+      rt.execute(
+        'projects.workload.rebalance_batch',
+        { moves: [{ projectId: projAlpha, taskId: tAlpha1, estimatedMinutes: 300 }] },
+        { actor: agentActor, orgId: org.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const countRebalancedOutbox = async (): Promise<number> =>
+      withAdmin(async (c) => {
+        const { rows } = await c.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'projects.workload.rebalanced'`,
+          [org.orgId],
+        );
+        return rows[0]?.n ?? 0;
+      });
+
+    const readTaskState = async (taskId: string) =>
+      withAdmin(async (c) => {
+        const { rows } = await c.query<{
+          assignee_position_id: string | null;
+          due: Date | null;
+          revision: number;
+          estimated_minutes: number | null;
+        }>(
+          `SELECT t.assignee_position_id, t.due, t.revision, pt.estimated_minutes
+             FROM ludy_kernel.task t
+             JOIN ludy_projects.project_task pt ON pt.org_id = t.org_id AND pt.task_id = t.id
+            WHERE t.org_id = $1 AND t.id = $2`,
+          [org.orgId, taskId],
+        );
+        return rows[0]!;
+      });
+
+    const beforeAlpha1 = await readTaskState(tAlpha1);
+    const beforeBeta1 = await readTaskState(tBeta1);
+    const outboxBefore = await countRebalancedOutbox();
+
+    // Ensure firstTask.taskId < secondTask.taskId so firstTask always executes BEFORE secondTask in sorted lock order,
+    // proving that a failure on secondTask rolls back already-applied mutations and outbox events from firstTask.
+    const [firstMoveTarget, secondMoveTarget] =
+      tAlpha1.localeCompare(tBeta1) < 0
+        ? [
+            { projectId: projAlpha, taskId: tAlpha1, before: beforeAlpha1 },
+            { projectId: projBeta, taskId: tBeta1, before: beforeBeta1 },
+          ]
+        : [
+            { projectId: projBeta, taskId: tBeta1, before: beforeBeta1 },
+            { projectId: projAlpha, taskId: tAlpha1, before: beforeAlpha1 },
+          ];
+
+    // 4) Private-project zero-oracle + atomic rollback on rebalance_batch.
+    await expect(
+      exec(memberB.userId, org.orgId, 'projects.workload.rebalance_batch', {
+        moves: [
+          { projectId: firstMoveTarget.projectId, taskId: firstMoveTarget.taskId, assigneePositionId: seatB, estimatedMinutes: 300 },
+          { projectId: projPrivate, taskId: tPrivate, estimatedMinutes: 120 },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+    await expect(
+      exec(memberB.userId, org.orgId, 'projects.workload.rebalance_batch', {
+        moves: [
+          { projectId: firstMoveTarget.projectId, taskId: firstMoveTarget.taskId, assigneePositionId: seatB, estimatedMinutes: 300 },
+          { projectId: randomUUID(), taskId: tPrivate, estimatedMinutes: 120 },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+    expect(await readTaskState(firstMoveTarget.taskId)).toEqual(firstMoveTarget.before);
+    expect(await countRebalancedOutbox()).toBe(outboxBefore);
+
+    // 5) Atomic rollback on stale expectedRevision on second move after first move executes.
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.workload.rebalance_batch', {
+        moves: [
+          {
+            projectId: firstMoveTarget.projectId,
+            taskId: firstMoveTarget.taskId,
+            assigneePositionId: seatB,
+            due: week2WorkIso,
+            estimatedMinutes: 300,
+            expectedRevision: firstMoveTarget.before.revision,
+            expectedEstimatedMinutes: firstMoveTarget.before.estimated_minutes,
+          },
+          {
+            projectId: secondMoveTarget.projectId,
+            taskId: secondMoveTarget.taskId,
+            assigneePositionId: seatB,
+            expectedRevision: secondMoveTarget.before.revision + 99,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'TASK_STALE_REVISION', status: 409 });
+    expect(await readTaskState(firstMoveTarget.taskId)).toEqual(firstMoveTarget.before);
+    expect(await readTaskState(secondMoveTarget.taskId)).toEqual(secondMoveTarget.before);
+    expect(await countRebalancedOutbox()).toBe(outboxBefore);
+
+    // 6) Atomic rollback on stale expectedEstimatedMinutes on second move after first move executes.
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.workload.rebalance_batch', {
+        moves: [
+          { projectId: firstMoveTarget.projectId, taskId: firstMoveTarget.taskId, estimatedMinutes: 300 },
+          { projectId: secondMoveTarget.projectId, taskId: secondMoveTarget.taskId, estimatedMinutes: 420, expectedEstimatedMinutes: 999 },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'TASK_STALE_REVISION', status: 409 });
+    expect(await readTaskState(firstMoveTarget.taskId)).toEqual(firstMoveTarget.before);
+    expect(await countRebalancedOutbox()).toBe(outboxBefore);
+
+    // 7) Atomic rollback on archived project on move #2.
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.workload.rebalance_batch', {
+        moves: [
+          { projectId: firstMoveTarget.projectId, taskId: firstMoveTarget.taskId, estimatedMinutes: 300 },
+          { projectId: projArchived, taskId: tArchived, estimatedMinutes: 180 },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED' });
+    expect(await readTaskState(firstMoveTarget.taskId)).toEqual(firstMoveTarget.before);
+    expect(await countRebalancedOutbox()).toBe(outboxBefore);
+
+    // 8) Atomic rollback on TASK_CHECKED_OUT (active AI lease) on second move after first move executes.
+    const liveRunId = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, started_at, expires_at)
+         VALUES ($1, $2, $3, 'finance', 'running', now(), now() + interval '1 hour')`,
+        [org.orgId, liveRunId, aiSeat.agentId],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.task
+            SET checkout_run_id = $3, lock_expires_at = now() + interval '30 minutes'
+          WHERE org_id = $1 AND id = $2`,
+        [org.orgId, secondMoveTarget.taskId, liveRunId],
+      );
+    });
+    await expect(
+      exec(owner.userId, org.orgId, 'projects.workload.rebalance_batch', {
+        moves: [
+          { projectId: firstMoveTarget.projectId, taskId: firstMoveTarget.taskId, assigneePositionId: seatB, estimatedMinutes: 300 },
+          { projectId: secondMoveTarget.projectId, taskId: secondMoveTarget.taskId, assigneePositionId: seatB },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'TASK_CHECKED_OUT' });
+    expect(await readTaskState(firstMoveTarget.taskId)).toEqual(firstMoveTarget.before);
+    expect(await countRebalancedOutbox()).toBe(outboxBefore);
+
+    // Clear the live lease on secondMoveTarget before the happy-path batch test.
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.task SET checkout_run_id = NULL, lock_expires_at = NULL WHERE org_id = $1 AND id = $2`,
+        [org.orgId, secondMoveTarget.taskId],
+      );
+      await c.query(`UPDATE ludy_kernel.ai_run SET status = 'succeeded', finished_at = now() WHERE org_id = $1 AND id = $2`, [org.orgId, liveRunId]);
+    });
+
+    // 9) Happy-path atomic cross-project rebalance_batch: deliberately submit [second, first] to prove caller order preservation.
+    const orderedPair = [
+      {
+        projectId: secondMoveTarget.projectId,
+        taskId: secondMoveTarget.taskId,
+        assigneePositionId: seatB,
+        due: week2WorkIso,
+        estimatedMinutes: 420,
+        expectedRevision: secondMoveTarget.before.revision,
+        expectedEstimatedMinutes: secondMoveTarget.before.estimated_minutes,
+      },
+      {
+        projectId: firstMoveTarget.projectId,
+        taskId: firstMoveTarget.taskId,
+        assigneePositionId: seatB,
+        due: week2WorkIso,
+        estimatedMinutes: 360,
+        expectedRevision: firstMoveTarget.before.revision,
+        expectedEstimatedMinutes: firstMoveTarget.before.estimated_minutes,
+      },
+    ];
+
+    const batchResult = await exec<ProjectWorkloadRebalanceBatchResult>(
+      owner.userId,
+      org.orgId,
+      'projects.workload.rebalance_batch',
+      { moves: orderedPair },
+    );
+    expect(batchResult.appliedCount).toBe(2);
+    expect(batchResult.results.map((r) => r.taskId)).toEqual(orderedPair.map((m) => m.taskId));
+    expect(batchResult.results[0]).toMatchObject({
+      projectId: secondMoveTarget.projectId,
+      taskId: secondMoveTarget.taskId,
+      assigneePositionId: seatB,
+      estimatedMinutes: 420,
+    });
+    expect(batchResult.results[1]).toMatchObject({
+      projectId: firstMoveTarget.projectId,
+      taskId: firstMoveTarget.taskId,
+      assigneePositionId: seatB,
+      estimatedMinutes: 360,
+    });
+    expect(await countRebalancedOutbox()).toBe(outboxBefore + 2);
+
+    const afterSecond = await readTaskState(secondMoveTarget.taskId);
+    const afterFirst = await readTaskState(firstMoveTarget.taskId);
+    expect(afterSecond.assignee_position_id).toBe(seatB);
+    expect(afterSecond.estimated_minutes).toBe(420);
+    expect(afterFirst.assignee_position_id).toBe(seatB);
+    expect(afterFirst.estimated_minutes).toBe(360);
+
+    const auditRows = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ detail: { appliedCount?: number; taskIds?: string[] } }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'projects.workload.rebalance_batch' AND outcome = 'ok'`,
+        [org.orgId],
+      );
+      return rows;
+    });
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]?.detail.appliedCount).toBe(2);
+    expect(auditRows[0]?.detail.taskIds).toEqual(orderedPair.map((m) => m.taskId));
   });
 });
