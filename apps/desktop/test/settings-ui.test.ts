@@ -17,6 +17,9 @@ interface FakeEvent {
   preventDefault(): void;
   key?: string;
   code?: string;
+  keyCode?: number;
+  isComposing?: boolean;
+  repeat?: boolean;
   ctrlKey?: boolean;
   metaKey?: boolean;
   altKey?: boolean;
@@ -461,5 +464,427 @@ describe('settings-ui DOM behavior and HTML copy', () => {
     expect(settingsHtml).toMatch(/id="hotkey-conflict-preview"[^>]*role="status"[^>]*aria-live="polite"/);
     expect(settingsHtml).toContain('id="hotkeys-reset-all-btn"');
     expect(settingsHtml).toContain('Khôi phục tất cả mặc định');
+  });
+
+  it('guards against cross-org dirty bleed, init/save races, unload leaks, and IME/busy Escape hazards (#10015)', async () => {
+    const ALL_IDS = [
+      'settings-heading',
+      'settings-account',
+      'settings-signed-out',
+      'settings-reconnect-box',
+      'settings-reconnect-btn',
+      'settings-form',
+      'notify-toggle',
+      'open-web-notify-btn',
+      'quick-add-toggle',
+      'quick-add-shortcut',
+      'shortcut-reset-btn',
+      'shortcut-error',
+      'recording-hotkeys-toggle',
+      'recording-bookmark-shortcut',
+      'recording-bookmark-reset-btn',
+      'recording-note-shortcut',
+      'recording-note-reset-btn',
+      'recording-pause-shortcut',
+      'recording-pause-reset-btn',
+      'recording-hotkeys-status',
+      'recording-hotkeys-error',
+      'hotkey-conflict-preview',
+      'hotkeys-reset-all-btn',
+      'settings-error',
+      'settings-status',
+      'settings-close',
+      'settings-save',
+    ] as const;
+
+    const makeState = (overrides: Partial<SettingsViewState> = {}): SettingsViewState => ({
+      orgSlug: 'acme',
+      serverHost: 'app.ludy.vn',
+      notificationsAvailable: true,
+      notesAvailable: true,
+      reconnectNeeded: false,
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'CommandOrControl+Shift+L',
+      defaultAccelerator: 'CommandOrControl+Shift+L',
+      recordingHotkeysEnabled: false,
+      recordingBookmarkAccelerator: 'CommandOrControl+Alt+M',
+      recordingNoteAccelerator: 'CommandOrControl+Alt+N',
+      recordingPauseAccelerator: 'CommandOrControl+Alt+P',
+      defaultRecordingBookmarkAccelerator: 'CommandOrControl+Alt+M',
+      defaultRecordingNoteAccelerator: 'CommandOrControl+Alt+N',
+      defaultRecordingPauseAccelerator: 'CommandOrControl+Alt+P',
+      platform: 'darwin',
+      shortcutError: null,
+      ...overrides,
+    });
+
+    interface Deferred<T> {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+      reject: (reason?: unknown) => void;
+    }
+
+    const defer = <T>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const flush = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+
+    const createHarness = (opts: {
+      settingsInit: () => Promise<SettingsViewState>;
+      settingsSave?: (patch: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; state?: SettingsViewState }>;
+    }) => {
+      const byId = new Map<string, ReturnType<typeof makeEl>>(ALL_IDS.map((id) => [id, makeEl()]));
+      const winListeners = new Map<string, Set<(ev: FakeEvent) => void>>();
+      let pushState: ((s: SettingsViewState) => void) | null = null;
+      let unsubscribeCount = 0;
+      let closeCount = 0;
+
+      const g = globalThis as Record<string, unknown>;
+      const prevWindow = g.window;
+      const prevDocument = g.document;
+
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          settingsInit: opts.settingsInit,
+          settingsSave: opts.settingsSave ?? (async () => ({ ok: true })),
+          settingsOpenWebNotifications: async () => undefined,
+          settingsReconnect: async () => undefined,
+          settingsClose: async () => {
+            closeCount += 1;
+          },
+          onSettingsState: (cb: (s: SettingsViewState) => void) => {
+            pushState = cb;
+            return () => {
+              unsubscribeCount += 1;
+            };
+          },
+        },
+        addEventListener: (type: string, cb: (ev: FakeEvent) => void) => {
+          const set = winListeners.get(type) ?? new Set<(ev: FakeEvent) => void>();
+          set.add(cb);
+          winListeners.set(type, set);
+        },
+        removeEventListener: (type: string, cb: (ev: FakeEvent) => void) => {
+          winListeners.get(type)?.delete(cb);
+        },
+      };
+
+      bootSettingsUi();
+
+      return {
+        byId,
+        push: (state: SettingsViewState) => pushState?.(state),
+        dispatchWindow: (type: string, ev: Partial<FakeEvent> = {}) => {
+          let prevented = false;
+          const full: FakeEvent = {
+            preventDefault: () => {
+              prevented = true;
+            },
+            ...ev,
+          };
+          for (const cb of Array.from(winListeners.get(type) ?? [])) cb(full);
+          return prevented;
+        },
+        get unsubscribeCount() {
+          return unsubscribeCount;
+        },
+        get closeCount() {
+          return closeCount;
+        },
+        cleanup: () => {
+          g.window = prevWindow;
+          g.document = prevDocument;
+        },
+      };
+    };
+
+    // 1. Cross-org, cross-server, and sign-out dirty-state reset.
+    const orgA = makeState({
+      orgSlug: 'acme',
+      serverHost: 'app.ludy.vn',
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'CommandOrControl+Shift+L',
+      recordingHotkeysEnabled: false,
+    });
+    const orgB = makeState({
+      orgSlug: 'beta',
+      serverHost: 'app.ludy.vn',
+      notificationsEnabled: true,
+      quickAddEnabled: false,
+      quickAddAccelerator: 'CommandOrControl+Shift+B',
+      recordingHotkeysEnabled: true,
+      recordingBookmarkAccelerator: 'CommandOrControl+Alt+7',
+    });
+    const h1 = createHarness({ settingsInit: async () => orgA });
+    try {
+      await flush();
+      // Dirty Org A with toggled checkbox, invalid reserved shortcut, error banner, and status banner.
+      h1.byId.get('notify-toggle')!.checked = true;
+      h1.byId.get('notify-toggle')!.dispatch('change');
+      h1.byId.get('quick-add-shortcut')!.value = 'Cmd+C';
+      h1.byId.get('quick-add-shortcut')!.dispatch('input');
+      h1.byId.get('settings-form')!.dispatch('submit');
+      await flush();
+      h1.byId.get('settings-status')!.textContent = 'Stale status';
+      h1.byId.get('settings-status')!.classList.remove('hidden');
+      expect(h1.byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(h1.byId.get('settings-error')!.classList.contains('hidden')).toBe(false);
+
+      // Same-org push preserves unsaved edits.
+      h1.push({ ...orgA, notificationsEnabled: false });
+      expect(h1.byId.get('notify-toggle')!.checked).toBe(true);
+      expect(h1.byId.get('quick-add-shortcut')!.value).toBe('Cmd+C');
+
+      // Switching org discards Org A's dirty edits, clears banners and aria-invalid, and renders Org B.
+      h1.push(orgB);
+      expect(h1.byId.get('settings-account')!.textContent).toContain('Tổ chức: beta');
+      expect(h1.byId.get('notify-toggle')!.checked).toBe(true);
+      expect(h1.byId.get('quick-add-toggle')!.checked).toBe(false);
+      expect(h1.byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+B');
+      expect(h1.byId.get('recording-hotkeys-toggle')!.checked).toBe(true);
+      expect(h1.byId.get('recording-bookmark-shortcut')!.value).toBe('Cmd+Option+7');
+      expect(h1.byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBeNull();
+      expect(h1.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+      expect(h1.byId.get('settings-error')!.textContent).toBe('');
+      expect(h1.byId.get('settings-status')!.classList.contains('hidden')).toBe(true);
+      expect(h1.byId.get('settings-status')!.textContent).toBe('');
+      expect(h1.byId.get('hotkey-conflict-preview')!.classList.contains('hidden')).toBe(true);
+
+      // Clean Org B receives subsequent updates (dirty was reset to false).
+      h1.push({ ...orgB, notificationsEnabled: false });
+      expect(h1.byId.get('notify-toggle')!.checked).toBe(false);
+
+      // Switching serverHost with the same orgSlug also resets dirty state and banners.
+      h1.byId.get('notify-toggle')!.checked = true;
+      h1.byId.get('notify-toggle')!.dispatch('change');
+      h1.byId.get('hotkeys-reset-all-btn')!.dispatch('click');
+      expect(h1.byId.get('settings-status')!.classList.contains('hidden')).toBe(false);
+      h1.push({
+        ...orgB,
+        serverHost: 'staging.ludy.vn',
+        notificationsEnabled: false,
+        quickAddAccelerator: 'CommandOrControl+Shift+S',
+      });
+      expect(h1.byId.get('settings-account')!.textContent).toContain('Máy chủ: staging.ludy.vn');
+      expect(h1.byId.get('notify-toggle')!.checked).toBe(false);
+      expect(h1.byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+S');
+      expect(h1.byId.get('settings-status')!.classList.contains('hidden')).toBe(true);
+
+      // Signing out while dirty resets edits, clears banners and invalid markers.
+      h1.byId.get('quick-add-shortcut')!.value = 'Cmd+Q';
+      h1.byId.get('quick-add-shortcut')!.dispatch('input');
+      expect(h1.byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      h1.push({ ...orgB, serverHost: 'staging.ludy.vn', orgSlug: null, notificationsEnabled: false });
+      expect(h1.byId.get('quick-add-shortcut')!.getAttribute('aria-invalid')).toBeNull();
+      expect(h1.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+      expect(h1.byId.get('settings-status')!.classList.contains('hidden')).toBe(true);
+      expect(h1.byId.get('settings-save')!.disabled).toBe(true);
+    } finally {
+      h1.cleanup();
+    }
+
+    // 2a. Delayed settingsInit() after early onSettingsState push does not overwrite newer state or edits; unload unsubscribes once.
+    const initDef = defer<SettingsViewState>();
+    const h2 = createHarness({ settingsInit: () => initDef.promise });
+    try {
+      const pushed = makeState({
+        orgSlug: 'beta',
+        notificationsEnabled: true,
+        quickAddAccelerator: 'CommandOrControl+Shift+Y',
+      });
+      h2.push(pushed);
+      expect(h2.byId.get('notify-toggle')!.checked).toBe(true);
+      expect(h2.byId.get('notify-toggle')!.focused).toBe(true);
+      expect(h2.byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+Y');
+
+      // User makes a local edit before settingsInit resolves.
+      h2.byId.get('quick-add-toggle')!.checked = false;
+      h2.byId.get('quick-add-toggle')!.dispatch('change');
+
+      // Late settingsInit() resolves with older Org A state and must be ignored.
+      initDef.resolve(makeState({ orgSlug: 'acme', notificationsEnabled: false, quickAddAccelerator: 'CommandOrControl+Shift+X' }));
+      await flush();
+      expect(h2.byId.get('settings-account')!.textContent).toContain('Tổ chức: beta');
+      expect(h2.byId.get('notify-toggle')!.checked).toBe(true);
+      expect(h2.byId.get('quick-add-toggle')!.checked).toBe(false);
+      expect(h2.byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+Y');
+
+      // Unload unsubscribes onSettingsState and removes keydown listener idempotently.
+      h2.dispatchWindow('pagehide');
+      h2.dispatchWindow('beforeunload');
+      expect(h2.unsubscribeCount).toBe(1);
+      h2.dispatchWindow('keydown', { key: 'Escape' });
+      expect(h2.closeCount).toBe(0);
+    } finally {
+      h2.cleanup();
+    }
+
+    // 2b. Rejected settingsInit() renders a clear Vietnamese error banner instead of an unhandled rejection; beforeunload unsubscribes.
+    const h2Err = createHarness({
+      settingsInit: () => Promise.reject(new Error('IPC init failed')),
+    });
+    try {
+      await flush();
+      expect(h2Err.byId.get('settings-error')!.classList.contains('hidden')).toBe(false);
+      expect(h2Err.byId.get('settings-error')!.textContent).toContain('Không tải được cài đặt');
+      expect(h2Err.byId.get('notify-toggle')!.disabled).toBe(true);
+      expect(h2Err.byId.get('open-web-notify-btn')!.disabled).toBe(true);
+      expect(h2Err.byId.get('quick-add-toggle')!.disabled).toBe(true);
+      expect(h2Err.byId.get('quick-add-shortcut')!.disabled).toBe(true);
+      expect(h2Err.byId.get('shortcut-reset-btn')!.disabled).toBe(true);
+      expect(h2Err.byId.get('recording-hotkeys-toggle')!.disabled).toBe(true);
+      expect(h2Err.byId.get('recording-bookmark-shortcut')!.disabled).toBe(true);
+      expect(h2Err.byId.get('recording-bookmark-reset-btn')!.disabled).toBe(true);
+      expect(h2Err.byId.get('settings-save')!.disabled).toBe(true);
+      expect(h2Err.byId.get('hotkeys-reset-all-btn')!.disabled).toBe(true);
+      expect(h2Err.byId.get('settings-close')!.focused).toBe(true);
+
+      h2Err.dispatchWindow('beforeunload');
+      expect(h2Err.unsubscribeCount).toBe(1);
+    } finally {
+      h2Err.cleanup();
+    }
+
+    // 3. Rejected settingsSave() surfaces error & re-enables buttons; stale save after org switch/sign-out/ABA is ignored.
+    const saveQueue: Array<Deferred<{ ok: boolean; error?: string; state?: SettingsViewState }>> = [];
+    const h3 = createHarness({
+      settingsInit: async () => orgA,
+      settingsSave: () => {
+        const d = defer<{ ok: boolean; error?: string; state?: SettingsViewState }>();
+        saveQueue.push(d);
+        return d.promise;
+      },
+    });
+    try {
+      await flush();
+      // 3a. IPC rejection shows Vietnamese error and re-enables buttons.
+      h3.byId.get('settings-form')!.dispatch('submit');
+      expect(h3.byId.get('settings-save')!.disabled).toBe(true);
+      expect(h3.byId.get('hotkeys-reset-all-btn')!.disabled).toBe(true);
+
+      // 4a. Escape while busy does not close Settings.
+      const escBusyPrevented = h3.dispatchWindow('keydown', { key: 'Escape' });
+      expect(escBusyPrevented).toBe(false);
+      expect(h3.closeCount).toBe(0);
+
+      saveQueue[0]!.reject(new Error('IPC write failed'));
+      await flush();
+      expect(h3.byId.get('settings-error')!.classList.contains('hidden')).toBe(false);
+      expect(h3.byId.get('settings-error')!.textContent).toContain('Không lưu được cài đặt');
+      expect(h3.byId.get('settings-status')!.classList.contains('hidden')).toBe(true);
+      expect(h3.byId.get('settings-save')!.disabled).toBe(false);
+      expect(h3.byId.get('hotkeys-reset-all-btn')!.disabled).toBe(false);
+
+      // 3b. Stale save completing after org switch does not clobber new org UI.
+      h3.byId.get('settings-form')!.dispatch('submit');
+      expect(saveQueue).toHaveLength(2);
+      h3.push(orgB);
+      expect(h3.byId.get('settings-save')!.disabled).toBe(false);
+      expect(h3.byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+B');
+      saveQueue[1]!.resolve({ ok: true, state: { ...orgA, notificationsEnabled: false } });
+      await flush();
+      expect(h3.byId.get('settings-account')!.textContent).toContain('Tổ chức: beta');
+      expect(h3.byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+B');
+      expect(h3.byId.get('settings-status')!.classList.contains('hidden')).toBe(true);
+      expect(h3.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+
+      // 3c. Stale save rejecting after sign-out does not show error or re-enable buttons.
+      h3.byId.get('settings-form')!.dispatch('submit');
+      expect(saveQueue).toHaveLength(3);
+      h3.push({ ...orgB, orgSlug: null });
+      expect(h3.byId.get('settings-save')!.disabled).toBe(true);
+      saveQueue[2]!.reject(new Error('late failure'));
+      await flush();
+      expect(h3.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+      expect(h3.byId.get('settings-save')!.disabled).toBe(true);
+
+      // 3d. ABA race: Org A save #1 -> sign-out -> Org A save #2 -> save #1 settles and must not clobber save #2 busy state.
+      h3.push(orgA);
+      h3.byId.get('settings-form')!.dispatch('submit');
+      const abaFirst = saveQueue[3]!;
+      h3.push({ ...orgA, orgSlug: null });
+      h3.push(orgA);
+      h3.byId.get('settings-form')!.dispatch('submit');
+      const abaSecond = saveQueue[4]!;
+      expect(h3.byId.get('settings-save')!.disabled).toBe(true);
+      abaFirst.resolve({ ok: true, state: orgA });
+      await flush();
+      expect(h3.byId.get('settings-save')!.disabled).toBe(true);
+      expect(h3.byId.get('settings-status')!.classList.contains('hidden')).toBe(true);
+      abaSecond.resolve({ ok: true, state: orgA });
+      await flush();
+      expect(h3.byId.get('settings-save')!.disabled).toBe(false);
+      expect(h3.byId.get('settings-status')!.classList.contains('hidden')).toBe(false);
+
+      // 3e. Failed save returning a different org's state before onSettingsState fires does not bleed Org A's error onto Org B.
+      h3.byId.get('settings-form')!.dispatch('submit');
+      const crossOrgErrSave = saveQueue[5]!;
+      crossOrgErrSave.resolve({ ok: false, error: 'Phím tắt Lưu nhanh đã bị trùng ở Org A.', state: orgB });
+      await flush();
+      expect(h3.byId.get('settings-account')!.textContent).toContain('Tổ chức: beta');
+      expect(h3.byId.get('quick-add-shortcut')!.value).toBe('Cmd+Shift+B');
+      expect(h3.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+      expect(h3.byId.get('settings-error')!.textContent).toBe('');
+      h3.push(orgB);
+      expect(h3.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+      h3.push(orgA);
+
+      // 4b. Escape ignored during IME composition (isComposing and keyCode 229) and key repeat, works when idle.
+      expect(h3.dispatchWindow('keydown', { key: 'Escape', isComposing: true })).toBe(false);
+      expect(h3.dispatchWindow('keydown', { key: 'Escape', keyCode: 229 })).toBe(false);
+      expect(h3.dispatchWindow('keydown', { key: 'Escape', repeat: true })).toBe(false);
+      expect(h3.closeCount).toBe(0);
+      expect(h3.dispatchWindow('keydown', { key: 'Escape' })).toBe(true);
+      expect(h3.closeCount).toBe(1);
+
+      // 4c. IME and repeated keydowns inside shortcut inputs do not corrupt values or mark dirty.
+      expect(
+        keyFromKeyboardEvent({
+          key: 'k',
+          code: 'KeyK',
+          metaKey: true,
+          shiftKey: true,
+          isComposing: true,
+        } as KeyboardEvent),
+      ).toBeNull();
+      expect(
+        keyFromKeyboardEvent({
+          key: 'k',
+          code: 'KeyK',
+          metaKey: true,
+          shiftKey: true,
+          keyCode: 229,
+        } as KeyboardEvent),
+      ).toBeNull();
+
+      const shortcutEl = h3.byId.get('quick-add-shortcut')!;
+      expect(shortcutEl.value).toBe('Cmd+Shift+L');
+      expect(shortcutEl.dispatch('keydown', { key: 'k', code: 'KeyK', metaKey: true, shiftKey: true, isComposing: true })).toBe(false);
+      expect(shortcutEl.dispatch('keydown', { key: 'k', code: 'KeyK', metaKey: true, shiftKey: true, keyCode: 229 })).toBe(false);
+      expect(shortcutEl.value).toBe('Cmd+Shift+L');
+
+      // Repeated capturable shortcut prevents character insertion but does not overwrite value or trigger onChange.
+      expect(shortcutEl.dispatch('keydown', { key: 'j', code: 'KeyJ', metaKey: true, shiftKey: true, repeat: true })).toBe(true);
+      expect(shortcutEl.value).toBe('Cmd+Shift+L');
+      // Repeated Backspace is not prevented.
+      expect(shortcutEl.dispatch('keydown', { key: 'Backspace', repeat: true })).toBe(false);
+      // Confirm repeated/IME events did not mark form dirty: same-org push still updates input cleanly.
+      h3.push({ ...orgA, quickAddAccelerator: 'CommandOrControl+Shift+Z' });
+      expect(shortcutEl.value).toBe('Cmd+Shift+Z');
+    } finally {
+      h3.cleanup();
+    }
   });
 });
