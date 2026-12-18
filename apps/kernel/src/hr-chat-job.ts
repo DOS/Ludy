@@ -216,12 +216,11 @@ export async function runHrChatJob(
   if (!row.channelStanding) return skipWith('CHAT_ALERT_OWNER_LEFT');
 
   if (row.channelKind === 'ludy_messenger') {
-    const deepLinkUrl = resolveDeepLinkUrl(deps.publicUrl, row.deepLinkPath);
-    const text = formatHrChatNotificationText({
+    const bodyWithoutUrl = formatHrChatNotificationText({
       lang: 'vi',
       kind: row.kind,
       summaryMeta: row.summaryMeta,
-      deepLinkUrl,
+      deepLinkUrl: null,
     });
     if (
       row.recipientUserId !== null ||
@@ -229,11 +228,18 @@ export async function runHrChatJob(
         kind: row.kind,
         summaryMeta: row.summaryMeta,
         deepLinkPath: row.deepLinkPath,
-        text,
+        text: bodyWithoutUrl,
       })
     ) {
       return skipWith('HR_CHAT_PDPL_FORBIDDEN_FIELD');
     }
+    const deepLinkUrl = resolveDeepLinkUrl(deps.publicUrl, row.deepLinkPath);
+    const text = formatHrChatNotificationText({
+      lang: 'vi',
+      kind: row.kind,
+      summaryMeta: row.summaryMeta,
+      deepLinkUrl,
+    });
     if (!row.messengerChannelId) return skipWith('HR_CHAT_TARGET_UNREADABLE');
     if (
       !deps.runtime.installed('messenger') ||
@@ -323,7 +329,8 @@ export async function runHrChatJob(
     return skipWith('HR_CHAT_RECIPIENT_REQUIRED');
   }
 
-  if (!deps.broker) return skipWith('BROKER_NOT_CONFIGURED');
+  // Preserve queued external deliveries during temporary broker/key absence instead of permanently skipping them.
+  if (!deps.broker) return 'skipped';
 
   const sealed = await deps.runtime.query<{ keyId: string; envelope: string } | null>(
     'hr.chat.target',

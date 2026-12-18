@@ -183,6 +183,13 @@ export async function saveHrChatChannel(
       }
       throw error;
     }
+    if (messengerChannel.kind === 'dm') {
+      throw new DomainError(
+        'HR_CHAT_MESSENGER_CHANNEL_KIND_INVALID',
+        422,
+        'Chỉ hỗ trợ kết nối kênh nhóm công khai hoặc riêng tư trên Ludy Messenger',
+      );
+    }
     if (messengerChannel.archivedAt !== null) {
       throw new DomainError(
         'HR_CHAT_MESSENGER_CHANNEL_ARCHIVED',

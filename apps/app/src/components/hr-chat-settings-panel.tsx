@@ -4,7 +4,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { HrChatChannelKind, HrChatDeliveryStatus } from '@ludy/kernel-contract';
+import { HR_CHAT_LABEL_MAX, type HrChatChannelKind, type HrChatDeliveryStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -86,8 +86,9 @@ export function HrChatSettingsPanel({
     mutationFn: async () => {
       if (kind === 'ludy_messenger') {
         const chosenId = effectiveMessengerChannelId;
-        const chosenLabel =
-          label.trim() || (selectedMessengerChannel ? `#${selectedMessengerChannel.name}` : '');
+        const chosenLabel = (
+          label.trim() || (selectedMessengerChannel ? `#${selectedMessengerChannel.name}` : '')
+        ).slice(0, HR_CHAT_LABEL_MAX);
         return client.hr.chat.save({
           kind: 'ludy_messenger',
           label: chosenLabel,
@@ -436,7 +437,9 @@ export function HrChatSettingsPanel({
           <div className="space-y-2">
             <div className="space-y-1.5">
               <Label htmlFor="hr-chat-messenger-channel">{t('messengerChannelLabel')}</Label>
-              {messengerChannelsQ.isError ? (
+              {messengerChannelsQ.isLoading ? (
+                <p className="text-xs text-muted-foreground">{tCommon('loading')}</p>
+              ) : messengerChannelsQ.isError ? (
                 <ErrorText>{errorMessage(messengerChannelsQ.error)}</ErrorText>
               ) : availableMessengerChannels.length === 0 ? (
                 <p className="text-xs text-muted-foreground" data-testid="hr-chat-messenger-empty">

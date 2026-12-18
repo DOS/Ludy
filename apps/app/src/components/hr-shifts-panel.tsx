@@ -820,19 +820,19 @@ export function HrShiftsPanel({
                 {t('seedDefaultsBtn')}
               </Button>
             )}
-            {getCurrentOrg() && (departmentId || roster?.legalEntityId || legalEntityId) && (
-              <Link
-                to={messengerObjectThreadPath(
-                  getCurrentOrg(),
-                  'hr_shift_roster',
-                  departmentId || roster?.legalEntityId || legalEntityId,
-                ) as never}
-                className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
-                data-testid="hr-shifts-messenger-link"
-              >
-                {t('discussInMessenger')}
-              </Link>
-            )}
+            {(() => {
+              const orgSlug = getCurrentOrg();
+              const rosterObjectId = roster?.legalEntityId || legalEntityId;
+              return orgSlug && rosterObjectId ? (
+                <Link
+                  to={messengerObjectThreadPath(orgSlug, 'hr_shift_roster', rosterObjectId) as never}
+                  className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                  data-testid="hr-shifts-messenger-link"
+                >
+                  {t('discussInMessenger')}
+                </Link>
+              ) : null;
+            })()}
             <Button
               type="button"
               variant="outline"

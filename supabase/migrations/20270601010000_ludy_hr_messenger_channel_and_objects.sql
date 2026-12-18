@@ -102,7 +102,29 @@ BEGIN
     d.channel_id,
     c.kind,
     c.enabled,
-    ludy_hr.chat_standing(d.org_id, d.channel_id),
+    (ludy_hr.chat_standing(d.org_id, d.channel_id)
+     AND (
+       c.kind <> 'ludy_messenger'
+       OR EXISTS (
+         SELECT 1
+         FROM ludy_messenger.channel mc
+         WHERE mc.org_id = d.org_id
+           AND mc.id = c.messenger_channel_id
+           AND (
+             mc.kind = 'public'
+             OR (
+               mc.kind = 'private'
+               AND EXISTS (
+                 SELECT 1
+                 FROM ludy_messenger.channel_member mcm
+                 WHERE mcm.org_id = mc.org_id
+                   AND mcm.channel_id = mc.id
+                   AND mcm.user_id = c.saved_by
+               )
+             )
+           )
+       )
+     )),
     d.recipient_user_id,
     l.external_chat_id,
     (l.id IS NOT NULL AND l.revoked_at IS NULL AND l.consent_given_at IS NOT NULL

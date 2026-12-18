@@ -4034,9 +4034,9 @@ export interface HrChatChannelTable {
   label: string;
   enabled: Generated<boolean>;
   saved_by: string;
-  messenger_channel_id: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  messenger_channel_id: string | null;
 }
 
 /** ludy_hr.chat_delivery */

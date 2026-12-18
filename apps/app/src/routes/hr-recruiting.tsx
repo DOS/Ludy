@@ -2506,15 +2506,18 @@ export function HrRecruitingContent() {
                   <TableCell data-label={t('fields.budgetBand')} className={NUM}>{band === '-' ? '-' : <MoneyText>{band}</MoneyText>}</TableCell>
                   <TableCell data-label={t('fields.candidateCount')} className={NUM}>{o.candidateCount}</TableCell>
                   <TableCell className="space-x-1 text-right">
-                    {getCurrentOrg() && (
-                      <Link
-                        to={messengerObjectThreadPath(getCurrentOrg(), 'hr_opening', o.id) as never}
-                        className={buttonVariants({ variant: 'ghost', size: 'sm', className: PHONE_TARGET })}
-                        data-testid="hr-opening-messenger-link"
-                      >
-                        {t('discussInMessenger')}
-                      </Link>
-                    )}
+                    {(() => {
+                      const orgSlug = getCurrentOrg();
+                      return orgSlug ? (
+                        <Link
+                          to={messengerObjectThreadPath(orgSlug, 'hr_opening', o.id) as never}
+                          className={buttonVariants({ variant: 'ghost', size: 'sm', className: PHONE_TARGET })}
+                          data-testid="hr-opening-messenger-link"
+                        >
+                          {t('discussInMessenger')}
+                        </Link>
+                      ) : null;
+                    })()}
                     <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={() => setEditingOpening(o)}>
                       {t('edit')}
                     </Button>

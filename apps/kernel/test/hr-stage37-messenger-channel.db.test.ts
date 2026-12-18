@@ -278,6 +278,20 @@ suite('HR Stage 37 S37-2 Ludy Messenger native HR channel and salary-free HR obj
       ),
     ).rejects.toMatchObject({ code: 'HR_CHAT_MESSENGER_CHANNEL_NOT_FOUND', status: 404 });
 
+    // 1:1 DM channel cannot be connected as an org-level HR notification channel
+    const dmCh = await runtime.execute<MessengerChannelView>(
+      'messenger.dm.open',
+      { peerUserId: users.member },
+      { actor: asUser('owner'), orgId },
+    );
+    await expect(
+      saveHrChatChannel(
+        hrChatDepsNoBroker(),
+        { orgId, orgSlug, actor: asUser('owner'), role: 'owner' },
+        { kind: 'ludy_messenger', label: 'DM Not Allowed', messengerChannelId: dmCh.id },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_CHAT_MESSENGER_CHANNEL_KIND_INVALID', status: 422 });
+
     // Member cannot save HR channel
     const pubCh = await runtime.execute<MessengerChannelView>(
       'messenger.channel.create',
@@ -426,5 +440,81 @@ suite('HR Stage 37 S37-2 Ludy Messenger native HR channel and salary-free HR obj
         [orgId, users.owner, baseChannel.id],
       ),
     ).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('preserves queued external Telegram deliveries when broker is null and skips private Messenger delivery when saved_by leaves the channel', async () => {
+    // 1. Queued Telegram delivery stays queued (never permanently skipped) when broker is null
+    const tgChRes = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_hr.chat_channel (org_id, kind, label, enabled, saved_by)
+       VALUES ($1, 'telegram', 'TG Wait Broker', true, $2)
+       RETURNING id`,
+      [orgId, users.owner],
+    );
+    const tgDelRes = await sqlAdmin<{ id: string }>(
+      `INSERT INTO ludy_hr.chat_delivery
+         (org_id, channel_id, recipient_user_id, kind, dedupe_key, deep_link_path, summary_meta, status)
+       VALUES ($1, $2, NULL, 'test', $3, '/hr/my', '{"event":"test","title":"Ludy HR: Wait"}'::jsonb, 'queued')
+       RETURNING id`,
+      [orgId, tgChRes.rows[0]!.id, `tg-wait:${randomUUID()}`],
+    );
+    const tgDelId = tgDelRes.rows[0]!.id;
+
+    const sweepRes = await runHrChatSweep({
+      runtime: worker,
+      workerDb,
+      broker: null,
+      publicUrl: 'https://app.ludy.vn',
+    });
+    expect(sweepRes.skipped).toBe(1);
+
+    const tgAfter = await sqlAdmin<{ status: string; last_error_code: string | null }>(
+      'SELECT status, last_error_code FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2',
+      [orgId, tgDelId],
+    );
+    expect(tgAfter.rows[0]?.status).toBe('queued');
+    expect(tgAfter.rows[0]?.last_error_code).toBeNull();
+
+    // 2. Private Messenger channel stops receiving alerts when saved_by leaves the channel
+    const privCh = await runtime.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'private', name: 'hr-priv-standing', slug: 'hr-priv-standing', memberIds: [users.admin] },
+      { actor: asUser('owner'), orgId },
+    );
+    const saved = await saveHrChatChannel(
+      hrChatDepsNoBroker(),
+      { orgId, orgSlug, actor: asUser('admin'), role: 'admin' },
+      { kind: 'ludy_messenger', label: 'Private HR', messengerChannelId: privCh.id },
+    );
+    const queued = await runtime.execute<{ deliveryId: string }>(
+      'hr.chat.enqueue',
+      {
+        channelId: saved.id,
+        kind: 'approval_digest',
+        dedupeKey: `priv-left:${randomUUID()}`,
+        deepLinkPath: '/hr/employees',
+        summaryMeta: { event: 'approval_digest', title: 'Ludy HR: Pending approval' },
+      },
+      { actor: asUser('admin'), orgId },
+    );
+
+    // Remove admin (saved_by) from the private channel before worker runs
+    await runtime.execute(
+      'messenger.member.remove',
+      { channelId: privCh.id, userId: users.admin },
+      { actor: asUser('owner'), orgId },
+    );
+
+    const privOutcome = await runHrChatJob(
+      { runtime: worker, broker: null, publicUrl: 'https://app.ludy.vn' },
+      { orgId, id: queued.deliveryId },
+    );
+    expect(privOutcome).toBe('skipped');
+
+    const privAfter = await sqlAdmin<{ status: string; last_error_code: string | null }>(
+      'SELECT status, last_error_code FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2',
+      [orgId, queued.deliveryId],
+    );
+    expect(privAfter.rows[0]?.status).toBe('skipped');
+    expect(privAfter.rows[0]?.last_error_code).toBe('CHAT_ALERT_OWNER_LEFT');
   });
 });

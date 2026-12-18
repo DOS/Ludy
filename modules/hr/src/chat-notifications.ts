@@ -30,6 +30,7 @@ import {
   type HrChatDeliveryStatus,
   type HrSelfChatLinkKind,
   type HrSelfChatLinkState,
+  type MessengerChannelView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { userOf } from './employees.ts';
@@ -95,6 +96,7 @@ export const hrChatChannelSave = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ADMINS,
+  reads: ['messenger.channel.get'],
   target: (input) => ({ type: 'hr.chat_channel', id: input.id }),
   handler: async (ctx: CommandContext, input): Promise<HrChatChannel> => {
     const userId = userOf(ctx.actor);
@@ -112,20 +114,38 @@ export const hrChatChannelSave = defineCommand({
 
     const messengerChannelId = input.kind === 'ludy_messenger' ? input.messengerChannelId : null;
     if (messengerChannelId !== null) {
-      const targetChannel = await ctx.trx
-        .selectFrom('ludy_messenger.channel')
-        .select(['id', 'archived_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', messengerChannelId)
-        .executeTakeFirst();
-      if (!targetChannel) {
+      let targetChannel: MessengerChannelView;
+      try {
+        const res = await ctx.query<MessengerChannelView>('messenger.channel.get', {
+          channelId: messengerChannelId,
+        });
+        if (res.status === 'not_installed') {
+          throw new DomainError(
+            'MODULE_OFF',
+            403,
+            'Ứng dụng Ludy Messenger đang tắt cho tổ chức này',
+            { module: 'messenger' },
+          );
+        }
+        targetChannel = res.value;
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'NOT_FOUND') {
+          throw new DomainError(
+            'HR_CHAT_MESSENGER_CHANNEL_NOT_FOUND',
+            404,
+            'Không tìm thấy kênh Ludy Messenger hoặc bạn chưa có quyền truy cập kênh này',
+          );
+        }
+        throw error;
+      }
+      if (targetChannel.kind === 'dm') {
         throw new DomainError(
-          'HR_CHAT_MESSENGER_CHANNEL_NOT_FOUND',
-          404,
-          'Không tìm thấy kênh Ludy Messenger hoặc bạn chưa có quyền truy cập kênh này',
+          'HR_CHAT_MESSENGER_CHANNEL_KIND_INVALID',
+          422,
+          'Chỉ hỗ trợ kết nối kênh nhóm công khai hoặc riêng tư trên Ludy Messenger',
         );
       }
-      if (targetChannel.archived_at !== null) {
+      if (targetChannel.archivedAt !== null) {
         throw new DomainError(
           'HR_CHAT_MESSENGER_CHANNEL_ARCHIVED',
           409,

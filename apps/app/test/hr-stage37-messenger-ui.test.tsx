@@ -104,6 +104,7 @@ describe('HR Stage 37 S37-2 Ludy Messenger native HR channel & object threads UI
     expect(viHrChatErrors).toEqual(enHrChatErrors);
     expect(viHrChatErrors).toContain('HR_CHAT_MESSENGER_CHANNEL_NOT_FOUND');
     expect(viHrChatErrors).toContain('HR_CHAT_MESSENGER_CHANNEL_ARCHIVED');
+    expect(viHrChatErrors).toContain('HR_CHAT_MESSENGER_CHANNEL_KIND_INVALID');
     expect(viHrChatErrors).toContain('HR_CHAT_PDPL_FORBIDDEN_FIELD');
   });
 

@@ -1147,16 +1147,19 @@ export function LeaveApprovalQueue() {
                     <Badge variant="secondary">{tm(`leave.statuses.${r.status}`)}</Badge>
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
-                    {getCurrentOrg() && (
-                      <Link
-                        to={messengerObjectThreadPath(getCurrentOrg(), 'hr_leave_request', r.id) as never}
-                        onClick={(event) => event.stopPropagation()}
-                        className={buttonVariants({ variant: 'ghost', size: 'xs', className: PHONE_TARGET })}
-                        data-testid="hr-leave-messenger-link"
-                      >
-                        {t('leaveQueue.discussInMessenger')}
-                      </Link>
-                    )}
+                    {(() => {
+                      const orgSlug = getCurrentOrg();
+                      return orgSlug ? (
+                        <Link
+                          to={messengerObjectThreadPath(orgSlug, 'hr_leave_request', r.id) as never}
+                          onClick={(event) => event.stopPropagation()}
+                          className={buttonVariants({ variant: 'ghost', size: 'xs', className: PHONE_TARGET })}
+                          data-testid="hr-leave-messenger-link"
+                        >
+                          {t('leaveQueue.discussInMessenger')}
+                        </Link>
+                      ) : null;
+                    })()}
                     <Button
                       type="button"
                       size="xs"

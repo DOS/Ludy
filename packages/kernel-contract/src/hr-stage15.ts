@@ -40,7 +40,7 @@ const HR_CHAT_SENSITIVE_VALUE_RE =
   /(bot[0-9]{5,}:|hooks\.slack\.com\/services\/|luong|lương|salary|gross|net_?pay|thue|thuế|tncn|bhxh|bhyt|bhtn|bao hiem|bảo hiểm|cccd|cmnd|iban|so tai khoan|tai khoan|tài khoản|bank_?account|payslip\.pdf)/iu;
 const HR_CHAT_GROUP_FORBIDDEN_RE =
   /(payslip|payroll|salary|luong|lương|phieu\s*luong|phiếu\s*lương)/iu;
-const HR_CHAT_GROUP_FORBIDDEN_PATH_RE = /(payslip|payroll|[?&]runId=)/iu;
+const HR_CHAT_GROUP_FORBIDDEN_PATH_RE = /(\/hr\/[^\s?#]*(payslip|payroll)|[?&]runId=)/iu;
 export const HR_CHAT_DEEP_LINK_PATTERN = /^((?:\/o)?\/[A-Za-z0-9._-]+)?\/hr\/[A-Za-z0-9._/?=&%-]*$/;
 const HR_CHAT_DOT_SEGMENT_RE = /(^|\/)\.\.(\/|$)|%2e%2e/i;
 
