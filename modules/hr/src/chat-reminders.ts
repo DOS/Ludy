@@ -244,6 +244,7 @@ function computeRemindersPlanFromSnapshot(
     standingChannels.filter((c) => c.kind === 'telegram' || c.kind === 'zalo_oa').map((c) => c.id),
   );
   const orgDigestChannel =
+    standingChannels.find((c) => c.kind === 'ludy_messenger') ??
     standingChannels.find((c) => c.kind === 'slack') ??
     standingChannels.find((c) => c.kind === 'telegram') ??
     null;

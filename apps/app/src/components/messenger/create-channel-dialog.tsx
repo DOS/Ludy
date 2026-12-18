@@ -3,7 +3,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { MessengerChannelView } from '@ludy/kernel-contract';
+import type { MessengerChannelView, MessengerObjectType } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import {
   Dialog,
@@ -24,9 +24,17 @@ export interface CreateChannelDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (channel: MessengerChannelView) => void;
+  objectType?: MessengerObjectType | undefined;
+  objectId?: string | undefined;
 }
 
-export function CreateChannelDialog({ open, onOpenChange, onCreated }: CreateChannelDialogProps) {
+export function CreateChannelDialog({
+  open,
+  onOpenChange,
+  onCreated,
+  objectType,
+  objectId,
+}: CreateChannelDialogProps) {
   const t = useTranslations('messenger.createDialog');
   const nameId = useId();
   const descId = useId();
@@ -58,6 +66,7 @@ export function CreateChannelDialog({ open, onOpenChange, onCreated }: CreateCha
       name: trimmed,
       kind,
       ...(description.trim() ? { description: description.trim() } : {}),
+      ...(objectType && objectId ? { objectType, objectId } : {}),
       idempotencyKey:
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()

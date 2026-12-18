@@ -4331,7 +4331,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   let hrChatSweeping = false;
   const hrChatBroker = channels && channels.broker.id !== 'none' ? channels.broker : null;
   const hrChatSweep = async () => {
-    if (hrChatSweeping || stopped || !hrChatBroker) return;
+    if (hrChatSweeping || stopped) return;
     hrChatSweeping = true;
     try {
       await runHrChatSweep({
@@ -4347,7 +4347,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     }
   };
   const hrChatTimer =
-    deps.runtime.installed('hr') && hrChatBroker ? setInterval(() => void hrChatSweep(), 30_000) : null;
+    deps.runtime.installed('hr') ? setInterval(() => void hrChatSweep(), 30_000) : null;
   if (hrChatTimer) {
     hrChatTimer.unref();
   }
@@ -4356,7 +4356,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   let hrChatRemindersSweeping = false;
   let hrChatRemindersCursorOrgId: string | null = null;
   const hrChatRemindersSweep = async () => {
-    if (hrChatRemindersSweeping || stopped || !hrChatBroker) return;
+    if (hrChatRemindersSweeping || stopped) return;
     hrChatRemindersSweeping = true;
     try {
       const totals = await runHrChatRemindersSweep({
@@ -4372,7 +4372,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     }
   };
   const hrChatRemindersTimer =
-    deps.runtime.installed('hr') && hrChatBroker
+    deps.runtime.installed('hr')
       ? setInterval(() => void hrChatRemindersSweep(), HR_CHAT_REMINDERS_SWEEP_MS)
       : null;
   if (hrChatRemindersTimer) {

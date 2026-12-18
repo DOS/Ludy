@@ -23,6 +23,7 @@ import {
   type HrChatTestInput,
   type HrChatTestResult,
   type HrSelfChatLinkState,
+  type MessengerChannelView,
 } from '@ludy/kernel-contract';
 import { DomainError, type CredentialBroker, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { RateLimiter } from './rate-limit.ts';
@@ -68,7 +69,7 @@ const defaultTests = new HrChatTestBudget();
 
 export interface HrChatDeps {
   runtime: Runtime;
-  broker: Pick<CredentialBroker, 'id' | 'seal'>;
+  broker?: Pick<CredentialBroker, 'id' | 'seal'> | null;
   publicUrl?: string;
   fetch?: Fetch;
   saves?: HrChatSaveBudget;
@@ -159,8 +160,51 @@ export async function saveHrChatChannel(
   if (!(await deps.runtime.appOn(scope.orgId, 'hr', { fresh: true }))) {
     throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Nhân sự đang tắt cho tổ chức này', { module: 'hr' });
   }
-  if (deps.broker.id === 'none') throw NO_KEY();
   (deps.saves ?? defaultSaves).take(`${scope.orgId}:${scope.actor.userId}`);
+
+  if (input.kind === 'ludy_messenger') {
+    if (!deps.runtime.installed('messenger') || !(await deps.runtime.appOn(scope.orgId, 'messenger', { fresh: true }))) {
+      throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Ludy Messenger đang tắt cho tổ chức này', { module: 'messenger' });
+    }
+    let messengerChannel: MessengerChannelView;
+    try {
+      messengerChannel = await deps.runtime.query<MessengerChannelView>(
+        'messenger.channel.get',
+        { channelId: input.messengerChannelId },
+        { actor: scope.actor, orgId: scope.orgId },
+      );
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'NOT_FOUND') {
+        throw new DomainError(
+          'HR_CHAT_MESSENGER_CHANNEL_NOT_FOUND',
+          404,
+          'Không tìm thấy kênh Ludy Messenger hoặc bạn chưa có quyền truy cập kênh này',
+        );
+      }
+      throw error;
+    }
+    if (messengerChannel.archivedAt !== null) {
+      throw new DomainError(
+        'HR_CHAT_MESSENGER_CHANNEL_ARCHIVED',
+        409,
+        'Không thể kết nối kênh Ludy Messenger đã lưu trữ',
+      );
+    }
+
+    const id = randomUUID();
+    return deps.runtime.execute<HrChatChannel>(
+      'hr.chat.channel_save',
+      {
+        id,
+        kind: 'ludy_messenger',
+        label: input.label,
+        messengerChannelId: input.messengerChannelId,
+      },
+      { actor: scope.actor, orgId: scope.orgId },
+    );
+  }
+
+  if (!deps.broker || deps.broker.id === 'none') throw NO_KEY();
 
   let payloadSecret: string;
   if (input.kind === 'telegram') {
@@ -240,7 +284,6 @@ export async function testHrChatChannel(
   if (!(await deps.runtime.appOn(scope.orgId, 'hr', { fresh: true }))) {
     throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Nhân sự đang tắt cho tổ chức này', { module: 'hr' });
   }
-  if (deps.broker.id === 'none') throw NO_KEY();
   (deps.tests ?? defaultTests).take(`${scope.orgId}:${scope.actor.userId}`);
 
   const deepLinkPath = buildHrDeepLinkPath(scope.orgSlug, '/hr/my');
@@ -255,6 +298,9 @@ export async function testHrChatChannel(
     { actor: scope.actor, orgId: scope.orgId },
   );
   const targetChannel = listed.channels.find((c) => c.id === input.channelId);
+  if (targetChannel?.kind !== 'ludy_messenger' && (!deps.broker || deps.broker.id === 'none')) {
+    throw NO_KEY();
+  }
   if (targetChannel?.kind === 'zalo_oa') {
     const selfState = await deps.runtime.query<HrSelfChatLinkState>(
       'hr.self.chat_link.get',

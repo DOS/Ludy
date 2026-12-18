@@ -154,8 +154,8 @@ export const hrManifest = defineModule({
         'created_by',
         'created_at',
       ]),
-      // HR Stage 15 org-level Telegram Bot & Slack webhook notification channels (#7126).
-      chat_channel: columns(['org_id', 'id', 'kind', 'label', 'enabled', 'saved_by', 'created_at', 'updated_at']),
+      // HR Stage 15 / Stage 37 org-level Telegram Bot, Slack webhook, Zalo OA & Ludy Messenger notification channels (#7126, #9728).
+      chat_channel: columns(['org_id', 'id', 'kind', 'label', 'enabled', 'saved_by', 'messenger_channel_id', 'created_at', 'updated_at']),
       // HR Stage 15 sealed channel credentials (#7126): definer-only, opened by the worker's job (the API seals and never opens).
       chat_channel_target: columns(['org_id', 'id', 'channel_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
       // HR Stage 15 PDPL-safe link-only chat delivery log (#7126): no salary, tax, or bank values.

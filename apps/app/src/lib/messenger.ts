@@ -176,5 +176,20 @@ export function objectRecordPath(slug: string, objectType: MessengerObjectType, 
       return `${base}/documents`;
     case 'voucher':
       return `${base}/vouchers`;
+    case 'hr_opening':
+      return `${base}/hr/recruiting`;
+    case 'hr_shift_roster':
+      return `${base}/hr/attendance?tab=shifts`;
+    case 'hr_leave_request':
+      return `${base}/hr/employees`;
   }
+}
+
+/** Builds a 1-click Ludy Messenger deep link for discussing a business object. */
+export function messengerObjectThreadPath(
+  slug: string,
+  objectType: MessengerObjectType,
+  objectId: string,
+): string {
+  return `/${encodeURIComponent(slug)}/messenger?objectType=${encodeURIComponent(objectType)}&objectId=${encodeURIComponent(objectId)}`;
 }

@@ -450,7 +450,10 @@ export const shiftRosterPublish = defineCommand({
         const personalChannelIds = standingChannels
           .filter((c) => c.kind === 'telegram' || c.kind === 'zalo_oa')
           .map((c) => c.id);
-        const slackChannel = standingChannels.find((c) => c.kind === 'slack') ?? null;
+        const slackChannel =
+          standingChannels.find((c) => c.kind === 'ludy_messenger') ??
+          standingChannels.find((c) => c.kind === 'slack') ??
+          null;
 
         const candidateUserIds = [
           ...new Set(empUserRows.map((e) => e.user_id).filter((id): id is string => id !== null)),

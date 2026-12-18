@@ -9,7 +9,18 @@ export const MESSENGER_CHANNEL_KINDS = ['public', 'private', 'dm'] as const;
 export type MessengerChannelKind = (typeof MESSENGER_CHANNEL_KINDS)[number];
 export const zMessengerChannelKind = z.enum(MESSENGER_CHANNEL_KINDS);
 
-export const MESSENGER_OBJECT_TYPES = ['invoice', 'deal', 'contract', 'task', 'proposal', 'voucher', 'project'] as const;
+export const MESSENGER_OBJECT_TYPES = [
+  'invoice',
+  'deal',
+  'contract',
+  'task',
+  'proposal',
+  'voucher',
+  'project',
+  'hr_opening',
+  'hr_shift_roster',
+  'hr_leave_request',
+] as const;
 export type MessengerObjectType = (typeof MESSENGER_OBJECT_TYPES)[number];
 export const zMessengerObjectType = z.enum(MESSENGER_OBJECT_TYPES);
 
@@ -192,6 +203,20 @@ export const zMessengerVyReplyStatusInput = z.strictObject({
 });
 export type MessengerVyReplyStatusInput = z.infer<typeof zMessengerVyReplyStatusInput>;
 
+export const zMessengerMessageSystemPostInput = z
+  .strictObject({
+    channelId: zId,
+    parentMessageId: zId.optional(),
+    body: zMessageBody,
+    objectType: zMessengerObjectType.optional(),
+    objectId: zId.optional(),
+    clientIdempotencyKey: zClientIdempotencyKey.optional(),
+  })
+  .refine((v) => (v.objectType === undefined) === (v.objectId === undefined), {
+    message: 'objectType and objectId must be provided together',
+  });
+export type MessengerMessageSystemPostInput = z.infer<typeof zMessengerMessageSystemPostInput>;
+
 // Views
 
 export const zMessengerChannelView = z.object({
@@ -277,6 +302,12 @@ export const zMessengerMessageSendResult = z.object({
   vyDispatch: zMessengerVyDispatchView,
 });
 export type MessengerMessageSendResult = z.infer<typeof zMessengerMessageSendResult>;
+
+export const zMessengerMessageSystemPostResult = z.object({
+  message: zMessengerMessageView,
+  deduplicated: z.boolean(),
+});
+export type MessengerMessageSystemPostResult = z.infer<typeof zMessengerMessageSystemPostResult>;
 
 export const zMessengerMessageListResult = z.object({
   items: z.array(zMessengerMessageView),

@@ -40,8 +40,9 @@ export function HrChatSettingsPanel({
   const tCommon = useTranslations('common');
   const { dateTime } = useFormat();
 
-  const [kind, setKind] = useState<HrChatChannelKind>('telegram');
+  const [kind, setKind] = useState<HrChatChannelKind>('ludy_messenger');
   const [label, setLabel] = useState('');
+  const [messengerChannelId, setMessengerChannelId] = useState('');
   const [botToken, setBotToken] = useState('');
   const [chatId, setChatId] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
@@ -53,6 +54,21 @@ export function HrChatSettingsPanel({
     ...orpc.hr.chat.channels.queryOptions({ input: {} }),
     enabled: canManage,
   });
+
+  const messengerChannelsQ = useQuery({
+    ...orpc.messenger.channelList.queryOptions({ input: { limit: 100 } }),
+    enabled: canManage && kind === 'ludy_messenger',
+  });
+
+  const availableMessengerChannels = (messengerChannelsQ.data ?? []).filter(
+    (c) => c.archivedAt === null && c.kind !== 'dm',
+  );
+  const effectiveMessengerChannelId =
+    messengerChannelId && availableMessengerChannels.some((c) => c.id === messengerChannelId)
+      ? messengerChannelId
+      : (availableMessengerChannels[0]?.id ?? '');
+  const selectedMessengerChannel =
+    availableMessengerChannels.find((c) => c.id === effectiveMessengerChannelId) ?? null;
 
   const remindersPreviewQ = useQuery({
     ...orpc.hr.chat.remindersPreview.queryOptions({ input: {} }),
@@ -68,6 +84,16 @@ export function HrChatSettingsPanel({
 
   const saveM = useMutation({
     mutationFn: async () => {
+      if (kind === 'ludy_messenger') {
+        const chosenId = effectiveMessengerChannelId;
+        const chosenLabel =
+          label.trim() || (selectedMessengerChannel ? `#${selectedMessengerChannel.name}` : '');
+        return client.hr.chat.save({
+          kind: 'ludy_messenger',
+          label: chosenLabel,
+          messengerChannelId: chosenId,
+        });
+      }
       if (kind === 'telegram') {
         return client.hr.chat.save({
           kind: 'telegram',
@@ -98,6 +124,7 @@ export function HrChatSettingsPanel({
     onSuccess: async (_res, _vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
       setLabel('');
+      setMessengerChannelId('');
       setBotToken('');
       setChatId('');
       setWebhookUrl('');
@@ -251,11 +278,13 @@ export function HrChatSettingsPanel({
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="secondary">
-                        {ch.kind === 'telegram'
-                          ? t('kindTelegram')
-                          : ch.kind === 'slack'
-                            ? t('kindSlack')
-                            : t('kindZaloOa')}
+                        {ch.kind === 'ludy_messenger'
+                          ? t('kindLudyMessenger')
+                          : ch.kind === 'telegram'
+                            ? t('kindTelegram')
+                            : ch.kind === 'slack'
+                              ? t('kindSlack')
+                              : t('kindZaloOa')}
                       </Badge>
                       <span className="text-sm font-medium text-foreground">{ch.label}</span>
                       <Badge variant={ch.enabled ? 'success' : 'outline'}>
@@ -378,6 +407,7 @@ export function HrChatSettingsPanel({
                 value={kind}
                 onChange={(e) => setKind(e.target.value as HrChatChannelKind)}
               >
+                <NativeSelectOption value="ludy_messenger">{t('kindLudyMessenger')}</NativeSelectOption>
                 <NativeSelectOption value="telegram">{t('kindTelegram')}</NativeSelectOption>
                 <NativeSelectOption value="slack">{t('kindSlack')}</NativeSelectOption>
                 <NativeSelectOption value="zalo_oa">{t('kindZaloOa')}</NativeSelectOption>
@@ -391,14 +421,49 @@ export function HrChatSettingsPanel({
               className={PHONE_INPUT_TARGET}
               value={label}
               maxLength={80}
-              placeholder={t('channelLabelPlaceholder')}
+              placeholder={
+                kind === 'ludy_messenger' && selectedMessengerChannel
+                  ? `#${selectedMessengerChannel.name}`
+                  : t('channelLabelPlaceholder')
+              }
               onChange={(e) => setLabel(e.target.value)}
-              required
+              required={kind !== 'ludy_messenger'}
             />
           </div>
         </div>
 
-        {kind === 'telegram' ? (
+        {kind === 'ludy_messenger' ? (
+          <div className="space-y-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="hr-chat-messenger-channel">{t('messengerChannelLabel')}</Label>
+              {messengerChannelsQ.isError ? (
+                <ErrorText>{errorMessage(messengerChannelsQ.error)}</ErrorText>
+              ) : availableMessengerChannels.length === 0 ? (
+                <p className="text-xs text-muted-foreground" data-testid="hr-chat-messenger-empty">
+                  {t('messengerEmptyHint')}
+                </p>
+              ) : (
+                <div className={PHONE_SELECT_TARGET}>
+                  <NativeSelect
+                    id="hr-chat-messenger-channel"
+                    className="w-full max-w-full"
+                    value={effectiveMessengerChannelId}
+                    onChange={(e) => setMessengerChannelId(e.target.value)}
+                    data-testid="hr-chat-messenger-select"
+                    required
+                  >
+                    {availableMessengerChannels.map((mc) => (
+                      <NativeSelectOption key={mc.id} value={mc.id}>
+                        #{mc.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">{t('messengerHelpHint')}</p>
+          </div>
+        ) : kind === 'telegram' ? (
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="hr-chat-bot-token">{t('botTokenLabel')}</Label>
@@ -476,6 +541,7 @@ export function HrChatSettingsPanel({
             type="submit"
             className={PHONE_TARGET}
             loading={saveM.isPending}
+            disabled={kind === 'ludy_messenger' && !effectiveMessengerChannelId}
           >
             {t('saveBtn')}
           </Button>

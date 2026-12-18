@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   HR_CHAT_CHANNELS_MAX,
+  isHrChatGroupPayloadSafe,
   isValidHrDeepLinkPath,
   validateHrChatSummaryMeta,
   zHrChatChannel,
@@ -48,7 +49,7 @@ export const hrChatChannels = defineQuery({
     const [channels, deliveries] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.chat_channel')
-        .select(['id', 'kind', 'label', 'enabled', 'saved_by', 'created_at', 'updated_at'])
+        .select(['id', 'kind', 'label', 'enabled', 'saved_by', 'messenger_channel_id', 'created_at', 'updated_at'])
         .where('org_id', '=', ctx.orgId)
         .orderBy('created_at', 'asc')
         .orderBy('id', 'asc')
@@ -69,6 +70,7 @@ export const hrChatChannels = defineQuery({
         label: c.label,
         enabled: c.enabled,
         savedBy: c.saved_by,
+        messengerChannelId: c.messenger_channel_id,
         createdAt: c.created_at.toISOString(),
         updatedAt: c.updated_at.toISOString(),
       })),
@@ -108,6 +110,30 @@ export const hrChatChannelSave = defineCommand({
       throw new DomainError('HR_CHAT_KIND_FIXED', 409, 'Không thể đổi loại kênh sau khi đã tạo');
     }
 
+    const messengerChannelId = input.kind === 'ludy_messenger' ? input.messengerChannelId : null;
+    if (messengerChannelId !== null) {
+      const targetChannel = await ctx.trx
+        .selectFrom('ludy_messenger.channel')
+        .select(['id', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', messengerChannelId)
+        .executeTakeFirst();
+      if (!targetChannel) {
+        throw new DomainError(
+          'HR_CHAT_MESSENGER_CHANNEL_NOT_FOUND',
+          404,
+          'Không tìm thấy kênh Ludy Messenger hoặc bạn chưa có quyền truy cập kênh này',
+        );
+      }
+      if (targetChannel.archived_at !== null) {
+        throw new DomainError(
+          'HR_CHAT_MESSENGER_CHANNEL_ARCHIVED',
+          409,
+          'Không thể kết nối kênh Ludy Messenger đã lưu trữ',
+        );
+      }
+    }
+
     let row;
     if (!existing) {
       const countRow = await ctx.trx
@@ -127,8 +153,9 @@ export const hrChatChannelSave = defineCommand({
           label: input.label,
           enabled: true,
           saved_by: userId,
+          messenger_channel_id: messengerChannelId,
         })
-        .returning(['id', 'kind', 'label', 'enabled', 'saved_by', 'created_at', 'updated_at'])
+        .returning(['id', 'kind', 'label', 'enabled', 'saved_by', 'messenger_channel_id', 'created_at', 'updated_at'])
         .executeTakeFirstOrThrow();
     } else {
       row = await ctx.trx
@@ -136,21 +163,24 @@ export const hrChatChannelSave = defineCommand({
         .set({
           label: input.label,
           saved_by: userId,
+          messenger_channel_id: messengerChannelId,
           updated_at: sql<Date>`pg_catalog.now()`,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.id)
-        .returning(['id', 'kind', 'label', 'enabled', 'saved_by', 'created_at', 'updated_at'])
+        .returning(['id', 'kind', 'label', 'enabled', 'saved_by', 'messenger_channel_id', 'created_at', 'updated_at'])
         .executeTakeFirstOrThrow();
     }
 
-    try {
-      await sql`SELECT ludy_hr.chat_target_put(${input.id}::uuid, ${input.keyId}, pg_catalog.decode(${input.envelope}, 'base64'))`.execute(ctx.trx);
-    } catch (error) {
-      if (error instanceof Error && /CREDENTIAL_FORBIDDEN/.test(error.message)) {
-        throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới lưu được thông tin kênh');
+    if (input.kind !== 'ludy_messenger') {
+      try {
+        await sql`SELECT ludy_hr.chat_target_put(${input.id}::uuid, ${input.keyId}, pg_catalog.decode(${input.envelope}, 'base64'))`.execute(ctx.trx);
+      } catch (error) {
+        if (error instanceof Error && /CREDENTIAL_FORBIDDEN/.test(error.message)) {
+          throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới lưu được thông tin kênh');
+        }
+        throw error;
       }
-      throw error;
     }
 
     ctx.audit({ channelId: input.id, kind: input.kind, created: !existing });
@@ -160,6 +190,7 @@ export const hrChatChannelSave = defineCommand({
       label: row.label,
       enabled: row.enabled,
       savedBy: row.saved_by,
+      messengerChannelId: row.messenger_channel_id,
       createdAt: row.created_at.toISOString(),
       updatedAt: row.updated_at.toISOString(),
     });
@@ -182,7 +213,7 @@ export const hrChatChannelToggle = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.channelId)
-      .returning(['id', 'kind', 'label', 'enabled', 'saved_by', 'created_at', 'updated_at'])
+      .returning(['id', 'kind', 'label', 'enabled', 'saved_by', 'messenger_channel_id', 'created_at', 'updated_at'])
       .executeTakeFirst();
     if (!row) {
       throw new DomainError('HR_CHAT_CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kênh thông báo HR');
@@ -194,6 +225,7 @@ export const hrChatChannelToggle = defineCommand({
       label: row.label,
       enabled: row.enabled,
       savedBy: row.saved_by,
+      messengerChannelId: row.messenger_channel_id,
       createdAt: row.created_at.toISOString(),
       updatedAt: row.updated_at.toISOString(),
     });
@@ -267,6 +299,21 @@ export const hrChatEnqueue = defineCommand({
         'HR_CHAT_OWNER_LEFT',
         409,
         'Người thiết lập kênh không còn là chủ sở hữu hoặc quản trị viên',
+      );
+    }
+    if (
+      channel.kind === 'ludy_messenger' &&
+      (input.recipientUserId != null ||
+        !isHrChatGroupPayloadSafe({
+          kind: input.kind,
+          summaryMeta: metaResult.value,
+          deepLinkPath: input.deepLinkPath,
+        }))
+    ) {
+      throw new DomainError(
+        'HR_CHAT_PDPL_FORBIDDEN_FIELD',
+        422,
+        'Không được gửi thông báo phiếu lương, dữ liệu lương hoặc thông báo cá nhân qua kênh nhóm Ludy Messenger',
       );
     }
 
@@ -370,10 +417,11 @@ export const hrChatDeliveryContext = defineQuery({
       summary_meta: Record<string, unknown>;
       status: HrChatDeliveryStatus;
       attempts: number;
+      messenger_channel_id: string | null;
     }>`
       SELECT id, channel_id, channel_kind, channel_enabled, channel_standing,
              recipient_user_id, recipient_chat_id, recipient_consented,
-             kind, deep_link_path, summary_meta, status, attempts
+             kind, deep_link_path, summary_meta, status, attempts, messenger_channel_id
       FROM ludy_hr.chat_delivery_context(${input.id}::uuid)
     `.execute(ctx.trx);
     const r = rows[0];
@@ -392,6 +440,7 @@ export const hrChatDeliveryContext = defineQuery({
       summaryMeta: r.summary_meta ?? {},
       status: r.status,
       attempts: r.attempts,
+      messengerChannelId: r.messenger_channel_id,
     };
   },
 });
