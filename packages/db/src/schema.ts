@@ -3169,6 +3169,7 @@ export const PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES = [
   'draft_subtasks',
   'draft_release_notes',
   'draft_portal_reply',
+  'create_milestone_invoice_draft',
 ] as const;
 export type ProjectAutomationProposalActionType = (typeof PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES)[number];
 
@@ -3327,6 +3328,18 @@ export type ProjectGoalMetricType = (typeof PROJECT_GOAL_METRIC_TYPES)[number];
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
 
+export const PROJECT_MILESTONE_BILLING_STATUSES = [
+  'none',
+  'ready_for_acceptance',
+  'acceptance_sent',
+  'accepted',
+  'invoice_proposed',
+  'invoiced',
+  'partially_collected',
+  'collected',
+] as const;
+export type ProjectMilestoneBillingStatus = (typeof PROJECT_MILESTONE_BILLING_STATUSES)[number];
+
 export const PROJECT_SAVED_VIEW_MODES = ['board', 'list', 'table', 'calendar', 'timeline', 'analytics'] as const;
 export type ProjectSavedViewMode = (typeof PROJECT_SAVED_VIEW_MODES)[number];
 
@@ -3405,6 +3418,8 @@ export type ProjectsProjectMilestoneTable = Refine<
   G.ProjectsProjectMilestoneTable,
   {
     status: Generated<ProjectMilestoneStatus>;
+    billing_currency: Generated<ProjectBudgetCurrency>;
+    billing_status: Generated<ProjectMilestoneBillingStatus>;
   }
 >;
 

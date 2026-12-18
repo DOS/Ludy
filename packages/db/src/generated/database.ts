@@ -7729,6 +7729,7 @@ export interface ProjectsProjectAutomationProposalTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  milestone_id: string | null;
 }
 
 /** ludy_projects.project_automation_rule */
@@ -8112,6 +8113,21 @@ export interface ProjectsProjectMilestoneTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  billable_amount: string | null;
+  billing_currency: Generated<string>;
+  billing_status: Generated<string>;
+  billing_due_on: string | null;
+  acceptance_envelope_id: string | null;
+  acceptance_certificate_code: string | null;
+  accepted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  billing_proposal_id: string | null;
+  finance_draft_id: string | null;
+  payment_intent_id: string | null;
+  invoice_ref: string | null;
+  billed_amount: string | null;
+  billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  collected_amount: string | null;
+  collected_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.project_saved_view */

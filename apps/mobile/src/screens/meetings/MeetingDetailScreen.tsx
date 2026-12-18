@@ -64,6 +64,8 @@ import { AudioMiniPlayerCard } from './AudioMiniPlayerCard.tsx';
 import { ChatRecapModal } from './ChatRecapModal.tsx';
 import { DraftMinutesCard, type RefreshedMeetingDraftState } from './DraftMinutesCard.tsx';
 import { DraftWordReplaceModal } from './DraftWordReplaceModal.tsx';
+import { FollowupEmailModal } from './FollowupEmailModal.tsx';
+import { FollowupRepliesCard } from './FollowupRepliesCard.tsx';
 import {
   canMarkTranscriptLine,
   covers,
@@ -112,9 +114,11 @@ import {
   canEditActionItem,
   canExportMeetingTranscript,
   canOpenMeetingChatRecap,
+  canOpenMeetingFollowup,
   canRenameMeeting,
   canRenameMeetingSpeaker,
   canReviewMeetingRedaction,
+  canShowFollowupReplies,
   canShowMeetingAskVy,
   canShowMeetingAudioPlayer,
   clearRevokedMeetingsQueries,
@@ -155,6 +159,7 @@ import {
   type MeetingActionItem,
   type MeetingChapters,
   type MeetingDetail,
+  type MeetingFollowupSent,
   type MeetingListItem,
   type MeetingResults,
   type MeetingTranscript,
@@ -791,6 +796,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   } | null>(null);
   const [redactionModalOpen, setRedactionModalOpen] = useState(false);
   const [chatRecapModalOpen, setChatRecapModalOpen] = useState(false);
+  const [followupModalOpen, setFollowupModalOpen] = useState(false);
+  const [followupSentNotice, setFollowupSentNotice] = useState<string | null>(null);
   const [lastRedactedSummary, setLastRedactedSummary] =
     useState<MeetingTranscriptRedacted | null>(null);
   const lastUnavailableCitationRef = useRef<AskVyCitationTarget | null>(null);
@@ -913,6 +920,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setWordReplaceFeedback(null);
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
+    setFollowupModalOpen(false);
+    setFollowupSentNotice(null);
     setLastRedactedSummary(null);
     setRenameSuccessNotice(null);
     setActionSectionNotice(null);
@@ -2540,6 +2549,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setEditingSegment(null);
     setWordReplaceModalOpen(false);
     setChatRecapModalOpen(false);
+    setFollowupModalOpen(false);
+    setFollowupSentNotice(null);
     setRenameTargetLabel(null);
   }
 
@@ -2577,6 +2588,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
       setChatRecapModalOpen(false);
+      setFollowupModalOpen(false);
+      setFollowupSentNotice(null);
       setLastRedactedSummary(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -2602,6 +2615,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
       setChatRecapModalOpen(false);
+      setFollowupModalOpen(false);
+      setFollowupSentNotice(null);
       setLastRedactedSummary(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -2626,6 +2641,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
       setChatRecapModalOpen(false);
+      setFollowupModalOpen(false);
+      setFollowupSentNotice(null);
       setLastRedactedSummary(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -2685,6 +2702,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWordReplaceFeedback(null);
       setRedactionModalOpen(false);
       setChatRecapModalOpen(false);
+      setFollowupModalOpen(false);
+      setFollowupSentNotice(null);
       setLastRedactedSummary(null);
       setPendingCitation(null);
       setCitationNotice(null);
@@ -2702,9 +2721,17 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       queryKey: ['meetings', 'chat-recap-status', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
+    qc.removeQueries({
+      queryKey: ['meetings', 'followup-draft', serverUrl, orgSlug, userId ?? '', meetingId],
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'followup-note-status', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
     setEditingSegment(null);
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
+    setFollowupModalOpen(false);
     await detailQuery.refetch();
     if (shouldLoadTranscript) {
       void transcriptQuery.refetch();
@@ -3355,6 +3382,73 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
   }, [canShowChatRecap]);
 
+  const canShowFollowupEmail = useMemo(
+    () =>
+      Boolean(meeting) &&
+      canOpenMeetingFollowup({
+        isRecorder: effectiveIsRecorder,
+        role,
+        isModuleDisabled,
+        isNotFound,
+        isAuthError,
+        resultsRestricted,
+        accessRevoked,
+        results,
+      }),
+    [
+      meeting,
+      effectiveIsRecorder,
+      role,
+      isModuleDisabled,
+      isNotFound,
+      isAuthError,
+      resultsRestricted,
+      accessRevoked,
+      results,
+    ],
+  );
+
+  const canShowFollowupRepliesCard = useMemo(
+    () =>
+      Boolean(meeting) &&
+      canShowFollowupReplies({
+        isRecorder: effectiveIsRecorder,
+        role,
+        isModuleDisabled,
+        isNotFound,
+        isAuthError,
+        accessRevoked,
+      }),
+    [
+      meeting,
+      effectiveIsRecorder,
+      role,
+      isModuleDisabled,
+      isNotFound,
+      isAuthError,
+      accessRevoked,
+    ],
+  );
+
+  useEffect(() => {
+    if (!canShowFollowupEmail) {
+      setFollowupModalOpen(false);
+    }
+  }, [canShowFollowupEmail]);
+
+  function handleFollowupSent(sent: MeetingFollowupSent) {
+    setFollowupSentNotice(
+      sent.suppressed > 0
+        ? t('meetings.detail.followup.sentWithSuppressedNotice', {
+            queued: String(sent.queued),
+            suppressed: String(sent.suppressed),
+          })
+        : t('meetings.detail.followup.sentNotice', {
+            count: String(sent.queued),
+          }),
+    );
+  }
+
   async function handleCopyPublishedMinutes() {
     if (!shareText) return;
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
@@ -3757,9 +3851,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </Banner>
                 )}
 
-                {shareText !== null || canShowChatRecap ? (
+                {shareText !== null || canShowChatRecap || canShowFollowupEmail ? (
                   <View style={{ gap: 8, paddingTop: 4 }}>
                     <View style={styles.actionsRow}>
+                      {canShowFollowupEmail ? (
+                        <SecondaryButton
+                          label={t('meetings.detail.followup.openButton')}
+                          accessibilityLabel={t('meetings.detail.followup.openButtonA11y')}
+                          onPress={() => {
+                            setFollowupSentNotice(null);
+                            setFollowupModalOpen(true);
+                          }}
+                        />
+                      ) : null}
                       {canShowChatRecap ? (
                         <SecondaryButton
                           label={t('meetings.detail.chatRecap.openButton')}
@@ -3780,7 +3884,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                         </>
                       ) : null}
                     </View>
-                    <Body tone="muted">{t('meetings.detail.shareExternalNotice')}</Body>
+                    {shareText !== null || canShowChatRecap ? (
+                      <Body tone="muted">{t('meetings.detail.shareExternalNotice')}</Body>
+                    ) : null}
+                    {followupSentNotice ? (
+                      <Banner tone="info">
+                        <Body>{followupSentNotice}</Body>
+                      </Banner>
+                    ) : null}
                     {shareFeedback ? (
                       <Banner tone={shareFeedback.tone === 'danger' ? 'danger' : 'info'}>
                         <Body tone={shareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
@@ -3791,6 +3902,24 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   </View>
                 ) : null}
               </View>
+
+              {canShowFollowupRepliesCard ? (
+                <FollowupRepliesCard
+                  key={`followup-replies:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
+                  isRecorder={effectiveIsRecorder}
+                  locale={locale}
+                  aiEnabled={aiEnabled}
+                  isReadOnly={effectiveReadOnly}
+                  accessRevoked={accessRevoked}
+                  onScopeRevoked={handleScopeRevokedFromDraft}
+                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
+                />
+              ) : null}
 
               {!resultsRestricted && hasPublishedMinutes ? (
                 <MinutesLinkCard
@@ -5104,6 +5233,30 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         resultsRestricted={resultsRestricted}
         sharePort={activeSharePort}
         onClose={() => setChatRecapModalOpen(false)}
+        onScopeRevoked={handleScopeRevokedFromDraft}
+        onMeetingNotFound={handleMeetingNotFoundFromDraft}
+      />
+
+      <FollowupEmailModal
+        key={`followup-email:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+        visible={followupModalOpen && canShowFollowupEmail && !accessRevoked}
+        meetingId={meetingId}
+        meetingTitle={meeting?.title ?? ''}
+        heldAtLabel={dateLabel || null}
+        results={results}
+        orgMembers={orgMembers}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        isRecorder={effectiveIsRecorder}
+        locale={locale}
+        aiEnabled={aiEnabled}
+        isReadOnly={effectiveReadOnly}
+        accessRevoked={accessRevoked}
+        sharePort={activeSharePort}
+        onClose={() => setFollowupModalOpen(false)}
+        onSent={handleFollowupSent}
         onScopeRevoked={handleScopeRevokedFromDraft}
         onMeetingNotFound={handleMeetingNotFoundFromDraft}
       />

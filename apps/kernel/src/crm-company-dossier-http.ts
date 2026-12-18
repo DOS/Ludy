@@ -16,6 +16,7 @@ import {
   getSharedTaxLookupLimiter,
   getSharedWebsiteProbe,
   maxBytesForDossierMime,
+  type CompanyDossierAi,
 } from './crm-company-dossier.ts';
 import type { WebsiteProbeService } from './crm-enrichment-website.ts';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
@@ -40,6 +41,7 @@ export async function handleCrmCompanyDossierUpload(params: {
   taxLookupAdapter?: PartyTaxLookupOptions | undefined;
   defaultTaxLookupLimiter?: TaxLookupLimiter | undefined;
   websiteProbe?: WebsiteProbeService | undefined;
+  ai?: CompanyDossierAi | null | undefined;
 }): Promise<{ dossier: CrmCompanyDossier }> {
   let form: FormData;
   try {
@@ -108,6 +110,7 @@ export async function handleCrmCompanyDossierUpload(params: {
       taxLookupAdapter: params.taxLookupAdapter ?? getPartyTaxLookupAdapter(params.runtime),
       defaultTaxLookupLimiter: params.defaultTaxLookupLimiter ?? getSharedTaxLookupLimiter(params.runtime),
       websiteProbe: params.websiteProbe ?? getSharedWebsiteProbe(params.runtime),
+      ai: params.ai,
     });
 
     return { dossier };

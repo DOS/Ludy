@@ -31,6 +31,8 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { MeetingShareCheck } from './meeting-share-check.tsx';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { formatFollowupEmailPlainText } from '../lib/meeting-minutes-workbench.ts';
+import { copyPlainText } from '../lib/open-actions-filters.ts';
 
 const WORDING = { used: 'wording.used', off: 'wording.off', busy: 'wording.busy', budget: 'wording.budget', failed: 'wording.failed' } as const;
 const NOTE_STATE = {
@@ -145,10 +147,46 @@ export function FollowupForm({
   const [extraError, setExtraError] = useState(false);
   const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set());
   const [confirmRepeat, setConfirmRepeat] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   // One key per version of the form: a double click or a retry of the same send is the same request, and any edit is a new one.
   const key = useRef<string>(crypto.randomUUID());
+  const copyMountedRef = useRef(true);
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearCopyFeedback = () => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState('idle');
+  };
+
+  useEffect(() => {
+    copyMountedRef.current = true;
+    return () => {
+      copyMountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState('idle');
+  }, [draft.meetingId]);
+
   const touch = () => {
     key.current = crypto.randomUUID();
+    clearCopyFeedback();
   };
 
   const wording = useMutation({
@@ -282,6 +320,37 @@ export function FollowupForm({
     activeTextEmpty;
 
   const busyAi = wording.isPending || generateNote.isPending;
+  const emailPlainText = formatFollowupEmailPlainText({
+    style,
+    lang: draft.lang,
+    subject,
+    greeting,
+    lead,
+    closing,
+    noteBody,
+    facts: draft.facts,
+    secondary: draft.secondary,
+    taintedUnreviewed: activeReviewBlocked,
+  });
+  const handleCopyEmail = () => {
+    if (emailPlainText === '' || busyAi || activeReviewBlocked) return;
+    const seq = ++copySeqRef.current;
+    void copyPlainText(emailPlainText, typeof navigator === 'undefined' ? undefined : navigator.clipboard).then((ok) => {
+      if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopyState(ok ? 'copied' : 'failed');
+      if (ok) {
+        copyTimerRef.current = setTimeout(() => {
+          if (!copyMountedRef.current || copySeqRef.current !== seq) return;
+          setCopyState('idle');
+          copyTimerRef.current = null;
+        }, 2500);
+      }
+    });
+  };
   const noteAiOff = noteStatus !== null && !noteStatus.enabled && noteStatus.reason === 'off';
   const noteAiDisabledReason =
     noteStatus !== null && !noteStatus.enabled && (noteStatus.reason === 'budget' || noteStatus.reason === 'paused' || noteStatus.reason === 'forbidden')
@@ -715,9 +784,24 @@ export function FollowupForm({
             {t('reload')}
           </Button>
         )}
-        <Button loading={send.isPending} disabled={blocked || busyAi} onClick={() => send.mutate()} data-testid="followup-send">
-          {t('send', { count: String(picked.length) })}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button className="max-md:min-h-11" loading={send.isPending} disabled={blocked || busyAi} onClick={() => send.mutate()} data-testid="followup-send">
+            {t('send', { count: String(picked.length) })}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="max-md:min-h-11"
+            disabled={busyAi || activeReviewBlocked || emailPlainText === ''}
+            onClick={handleCopyEmail}
+            data-testid="followup-copy-email"
+          >
+            {t('copyEmail')}
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="followup-copy-status">
+          {copyState === 'copied' ? t('emailCopied') : copyState === 'failed' ? t('emailCopyFailed') : ''}
+        </p>
       </div>
     </div>
   );
@@ -741,7 +825,7 @@ export function MeetingFollowup({ meetingId }: { meetingId: string }) {
         </DialogContent>
       </Dialog>
       {done !== null && (
-        <p className="text-xs text-muted-foreground" role="status" data-testid="followup-done">
+        <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="followup-done">
           {t('queued', { count: String(done) })}
         </p>
       )}

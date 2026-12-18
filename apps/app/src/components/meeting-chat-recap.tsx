@@ -3,16 +3,20 @@
 //   - the list built in code ("• title (owner, date)") shows with AI off, and is what an AI answer that fails a check falls back to;
 //   - "Nhờ AI viết lại" has the caller's own coworker word it (the answer is checked line by line in code; nothing is stored);
 //   - "Ngắn hơn" asks for at most three lines.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import type { ChatRecapAnswer, ChatRecapStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@ludy/ui/components/dialog';
+import { Label } from '@ludy/ui/components/label';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { countLinesAndChars } from '../lib/meeting-minutes-workbench.ts';
+import { copyPlainText } from '../lib/open-actions-filters.ts';
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -49,17 +53,38 @@ export interface ChatRecapBodyProps {
   copied: boolean;
   copyFailed: boolean;
   error: string | null;
+  editedText?: string | null | undefined;
+  onEdit?: ((text: string) => void) | undefined;
+  onReset?: (() => void) | undefined;
   onAsk: () => void;
   onToggleShorter: () => void;
   onCopy: () => void;
 }
 
-/** What the dialog shows: the lines to copy, where they came from, and the buttons. A plain component of its props, so it renders on the server for the tests. */
-export function ChatRecapBody({ status, answer, shorter, running, copied, copyFailed, error, onAsk, onToggleShorter, onCopy }: ChatRecapBodyProps) {
+/** What the dialog shows: the editable recap preview, where it came from, live line/char count, and action buttons. A plain component of its props, so it renders on the server for the tests. */
+export function ChatRecapBody({
+  status,
+  answer,
+  shorter,
+  running,
+  copied,
+  copyFailed,
+  error,
+  editedText,
+  onEdit,
+  onReset,
+  onAsk,
+  onToggleShorter,
+  onCopy,
+}: ChatRecapBodyProps) {
   const t = useTranslations('meetings.chatRecap');
   const f = useFormat();
   // The checked AI wording when there is one; otherwise the list built in code (an answer that fell back is that list, for the length asked then).
   const lines = answer?.state === 'written' ? answer.lines : shorter ? status.shortLines : status.lines;
+  const generatedText = lines.join('\n');
+  const previewText = editedText ?? generatedText;
+  const hasEdits = editedText !== undefined && editedText !== null && editedText !== generatedText;
+  const stats = countLinesAndChars(previewText);
   const fromAi = answer?.state === 'written';
   const fellBack = answer?.state === 'fallback';
   const totalEstimateTokens = status.estimate ? status.estimate.inputTokens + status.estimate.outputTokens : null;
@@ -67,30 +92,45 @@ export function ChatRecapBody({ status, answer, shorter, running, copied, copyFa
   return (
     <div className="space-y-3" data-testid="chat-recap-body">
       <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        {fromAi ? <Badge variant="outline">{t('fromAi')}</Badge> : null}
+        {fromAi ? <Badge variant="outline" data-testid="chat-recap-tainted-badge">{t('fromAi')}</Badge> : null}
+        {hasEdits ? <Badge variant="secondary" data-testid="chat-recap-edited-badge">{t('edited')}</Badge> : null}
         <span data-testid="chat-recap-source">{fromAi ? t('aiNote') : fellBack ? t('fallbackNote') : t('codeBuilt')}</span>
       </p>
-      <ul className="space-y-1 rounded-md border bg-muted/30 p-3 text-sm" data-testid="chat-recap-lines">
-        {lines.map((line, idx) => (
-          <li key={`${idx}-${line}`} className="whitespace-pre-wrap break-words">
-            {line}
-          </li>
-        ))}
-      </ul>
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor="chat-recap-editor">{t('editorLabel')}</Label>
+          <span className="text-xs tabular-nums text-muted-foreground" data-testid="chat-recap-stats">
+            {t('stats', { lines: stats.lines, chars: stats.chars })}
+          </span>
+        </div>
+        <Textarea
+          id="chat-recap-editor"
+          data-testid="chat-recap-lines"
+          rows={Math.min(12, Math.max(4, stats.lines || 4))}
+          value={previewText}
+          readOnly={!onEdit || running}
+          onChange={(e) => onEdit?.(e.target.value)}
+        />
+      </div>
       {status.total > lines.length && !fromAi && (
         <p className="text-xs text-muted-foreground" data-testid="chat-recap-cut">
           {t('cut', { shown: String(lines.length), total: String(status.total) })}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" onClick={onCopy} data-testid="chat-recap-copy">
+        <Button type="button" size="sm" className="max-md:min-h-11" disabled={previewText.trim() === ''} onClick={onCopy} data-testid="chat-recap-copy">
           {copied ? t('copied') : t('copy')}
         </Button>
-        <Button type="button" size="sm" variant="outline" disabled={running} onClick={onToggleShorter} data-testid="chat-recap-shorter" aria-pressed={shorter}>
+        <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={running} onClick={onToggleShorter} data-testid="chat-recap-shorter" aria-pressed={shorter}>
           {shorter ? t('fuller') : t('shorter')}
         </Button>
+        {hasEdits && onReset && (
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" disabled={running} onClick={onReset} data-testid="chat-recap-reset">
+            {t('reset')}
+          </Button>
+        )}
         {status.available && (
-          <Button type="button" size="sm" variant="outline" loading={running} disabled={running} onClick={onAsk} data-testid="chat-recap-ask">
+          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" loading={running} disabled={running} onClick={onAsk} data-testid="chat-recap-ask">
             {answer ? t('askAgain') : t('askAi')}
           </Button>
         )}
@@ -103,6 +143,7 @@ export function ChatRecapBody({ status, answer, shorter, running, copied, copyFa
         )}
       </div>
       <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
+        {copied && <span className="sr-only" data-testid="chat-recap-copied-status">{t('copied')}</span>}
         {running && <p className="text-xs text-muted-foreground">{t('running')}</p>}
         {copyFailed && <ErrorText>{t('copyError')}</ErrorText>}
         {error !== null && <ErrorText>{error}</ErrorText>}
@@ -124,15 +165,79 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
   const statusQuery = useQuery({ ...orpc.meetings.chatRecap.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const [open, setOpen] = useState(false);
   const [shorter, setShorter] = useState(false);
+  const [editState, setEditState] = useState<{ meetingId: string; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const run = useMutation({ mutationFn: (input: { shorter: boolean }) => orpc.meetings.chatRecap.write.call({ meetingId, shorter: input.shorter }) });
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copySeqRef = useRef(0);
+  const meetingIdRef = useRef(meetingId);
+
+  const clearCopyFeedback = () => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+    setCopyFailed(false);
+  };
+
+  const run = useMutation({
+    mutationFn: (input: { meetingId: string; shorter: boolean }) =>
+      orpc.meetings.chatRecap.write.call({ meetingId: input.meetingId, shorter: input.shorter }),
+    onSuccess: (res, vars) => {
+      if (!mountedRef.current || vars.meetingId !== meetingIdRef.current) return;
+      if (res.state === 'written') {
+        setEditState(null);
+        clearCopyFeedback();
+      }
+    },
+  });
+  const runResetRef = useRef(run.reset);
+  runResetRef.current = run.reset;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    meetingIdRef.current = meetingId;
+    setOpen(false);
+    setShorter(false);
+    setEditState(null);
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+    setCopyFailed(false);
+    runResetRef.current();
+  }, [meetingId]);
+
   const status = statusQuery.data;
   // Nothing to recap (not published, redacted, no decision or item left after the contact rule), or the status cannot be read: no button.
   if (!status || !status.ready) return null;
 
-  const answer = run.data;
-  const ask = (nextShorter: boolean) => run.mutate({ shorter: nextShorter });
+  // Scope mutation and edit state synchronously to the active meetingId so switching meetings never leaks prior state.
+  const isCurrentRun = run.variables?.meetingId === meetingId;
+  const answer = isCurrentRun ? run.data : undefined;
+  const running = isCurrentRun && run.isPending;
+  const runError = isCurrentRun && run.error ? errorMessage(run.error) : null;
+  const editedText = editState?.meetingId === meetingId ? editState.text : null;
+  const generatedLines = answer?.state === 'written' ? answer.lines : shorter ? status.shortLines : status.lines;
+  const generatedText = generatedLines.join('\n');
+  const previewText = editedText ?? generatedText;
+  const ask = (nextShorter: boolean) => run.mutate({ meetingId, shorter: nextShorter });
   return (
     <section className="space-y-2" data-testid="meeting-chat-recap" aria-label={t('open')}>
       <Dialog
@@ -140,12 +245,11 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
         onOpenChange={(next) => {
           setOpen(next);
           if (next) {
-            setCopied(false);
-            setCopyFailed(false);
+            clearCopyFeedback();
           }
         }}
       >
-        <DialogTrigger render={<Button size="sm" variant="outline" data-testid="chat-recap-open" />}>{t('open')}</DialogTrigger>
+        <DialogTrigger render={<Button size="sm" variant="outline" className="max-md:min-h-11" data-testid="chat-recap-open" />}>{t('open')}</DialogTrigger>
         <DialogContent closeLabel={common('close')} className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>{t('title')}</DialogTitle>
@@ -155,23 +259,46 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
             status={status}
             answer={answer}
             shorter={shorter}
-            running={run.isPending}
+            running={running}
             copied={copied}
             copyFailed={copyFailed}
-            error={run.error ? errorMessage(run.error) : null}
+            error={runError}
+            editedText={editedText}
+            onEdit={(nextText) => {
+              setEditState(nextText === generatedText ? null : { meetingId, text: nextText });
+              clearCopyFeedback();
+            }}
+            onReset={() => {
+              setEditState(null);
+              clearCopyFeedback();
+            }}
             onAsk={() => ask(shorter)}
             onToggleShorter={() => {
               const next = !shorter;
               setShorter(next);
-              setCopied(false);
+              setEditState(null);
+              clearCopyFeedback();
               // An AI wording on the screen is asked again for the other length; the code-built list just switches.
               if (answer && answer.state === 'written') ask(next);
             }}
             onCopy={() => {
-              const lines = answer?.state === 'written' ? answer.lines : shorter ? status.shortLines : status.lines;
-              void copyRecap(lines, typeof navigator === 'undefined' ? undefined : navigator.clipboard).then((ok) => {
+              if (previewText.trim() === '') return;
+              const seq = ++copySeqRef.current;
+              void copyPlainText(previewText, typeof navigator === 'undefined' ? undefined : navigator.clipboard).then((ok) => {
+                if (!mountedRef.current || copySeqRef.current !== seq) return;
+                if (copyTimerRef.current !== null) {
+                  clearTimeout(copyTimerRef.current);
+                  copyTimerRef.current = null;
+                }
                 setCopied(ok);
                 setCopyFailed(!ok);
+                if (ok) {
+                  copyTimerRef.current = setTimeout(() => {
+                    if (!mountedRef.current || copySeqRef.current !== seq) return;
+                    setCopied(false);
+                    copyTimerRef.current = null;
+                  }, 2500);
+                }
               });
             }}
           />
