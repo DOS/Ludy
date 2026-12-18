@@ -14,6 +14,7 @@ import { LINE_WAKE_EVENTS, lineTypeProblem, wakeBody } from '../../src/mcp-wake-
 const DECISION_EVENTS: Record<string, string> = {
   'engage.dossier_requested': 'ludy.engage.write',
   'engage.proposal_decided': 'ludy.engage.write',
+  'engage.quote_accepted': 'ludy.engage.write',
 };
 const REGISTERED: { type: string; scope: string }[] = [
   ...ENGAGE_WAKE_RULES.map((r) => ({ type: r.type, scope: r.scope })),

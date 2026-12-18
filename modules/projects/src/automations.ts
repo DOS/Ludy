@@ -99,6 +99,7 @@ import { loadCycle } from './cycles.ts';
 import { allocateProjectTaskNumbers } from './github.ts';
 import { syncTaskLabels, validateProjectLabelIds } from './labels.ts';
 import { projectsManifest } from './manifest.ts';
+import { validateProjectMilestone } from './milestones.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
 import {
   READERS,
@@ -374,6 +375,7 @@ interface ProposalRow {
   rule_id: string | null;
   run_id: string | null;
   task_id: string | null;
+  milestone_id?: string | null;
   action_type: string;
   title: string | null;
   reason: string | null;
@@ -520,6 +522,7 @@ function toProposalView(row: ProposalRow): ProjectAutomationProposalView {
     ruleId: row.rule_id,
     runId: row.run_id,
     taskId: row.task_id,
+    ...(row.milestone_id !== undefined ? { milestoneId: row.milestone_id } : {}),
     actionType: row.action_type as ProjectAutomationProposalActionType,
     title: row.title,
     reason: row.reason,
@@ -1951,6 +1954,7 @@ export const projectAutomationProposalsList = defineQuery({
         'rule_id',
         'run_id',
         'task_id',
+        'milestone_id',
         'action_type',
         'title',
         'reason',
@@ -1970,6 +1974,7 @@ export const projectAutomationProposalsList = defineQuery({
 
     if (!isManager) {
       q = q
+        .where('action_type', '<>', 'create_milestone_invoice_draft')
         .where(
           sql<boolean>`NOT EXISTS (
             SELECT 1
@@ -2082,6 +2087,7 @@ export const projectAutomationProposalCreate = defineCommand({
       'rule_id',
       'run_id',
       'task_id',
+      'milestone_id',
       'action_type',
       'title',
       'reason',
@@ -2112,6 +2118,17 @@ export const projectAutomationProposalCreate = defineCommand({
       if (!visibleTask) throw taskNotFound();
     }
 
+    if (input.actionType === 'create_milestone_invoice_draft') {
+      assertCanManage(ctx, project, userId);
+      if (!input.milestoneId) {
+        throw invalidProposal('Đề xuất tạo hóa đơn nháp cột mốc bắt buộc phải gắn cột mốc');
+      }
+    }
+
+    if (input.milestoneId) {
+      await validateProjectMilestone(ctx.trx, ctx.orgId, project.id, input.milestoneId, false);
+    }
+
     const title = input.title !== undefined && input.title !== null && input.title.length > 0 ? input.title : null;
     const reason = input.reason !== undefined && input.reason !== null && input.reason.length > 0 ? input.reason : null;
 
@@ -2123,6 +2140,7 @@ export const projectAutomationProposalCreate = defineCommand({
         rule_id: input.ruleId ?? null,
         run_id: input.runId ?? null,
         task_id: input.taskId ?? null,
+        milestone_id: input.milestoneId ?? null,
         action_type: input.actionType,
         title,
         reason,
@@ -2140,6 +2158,7 @@ export const projectAutomationProposalCreate = defineCommand({
         'rule_id',
         'run_id',
         'task_id',
+        'milestone_id',
         'action_type',
         'title',
         'reason',
@@ -2154,7 +2173,18 @@ export const projectAutomationProposalCreate = defineCommand({
         'created_at',
         'updated_at',
       ])
-      .executeTakeFirstOrThrow()) as ProposalRow;
+      .executeTakeFirstOrThrow()
+      .catch((error: unknown) => {
+        const pg = error as { code?: string; constraint?: string } | null | undefined;
+        if (pg?.code === '23505' && pg.constraint === 'project_automation_proposal_milestone_invoice_uq') {
+          throw new DomainError(
+            'MILESTONE_BILLING_LOCKED',
+            409,
+            'Cột mốc này đã có đề xuất tạo hóa đơn nháp đang chờ duyệt hoặc đã duyệt',
+          );
+        }
+        throw error;
+      })) as ProposalRow;
 
     const proposal = toProposalView(inserted);
     const actionType = proposal.actionType;
@@ -2300,6 +2330,9 @@ function validateDraftProposalPayload(
       validated = parsed.data;
       break;
     }
+    case 'create_milestone_invoice_draft': {
+      throw invalidProposal('Đề xuất nháp hóa đơn cột mốc không hỗ trợ chỉnh sửa thủ công tại đây');
+    }
   }
 
   if (automationUtf8Bytes(JSON.stringify(validated)) > 16384) {
@@ -2324,7 +2357,7 @@ export const projectAutomationProposalUpdateDraft = defineCommand({
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ proposal: ProjectAutomationProposalView }> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
 
@@ -2336,6 +2369,7 @@ export const projectAutomationProposalUpdateDraft = defineCommand({
         'rule_id',
         'run_id',
         'task_id',
+        'milestone_id',
         'action_type',
         'title',
         'reason',
@@ -2357,6 +2391,9 @@ export const projectAutomationProposalUpdateDraft = defineCommand({
       .executeTakeFirst()) as ProposalRow | undefined;
 
     if (!existing) throw proposalNotFound();
+    if (existing.action_type === 'create_milestone_invoice_draft') {
+      assertCanManage(ctx, project, userId);
+    }
     if (existing.status !== 'pending') {
       throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
     }
@@ -2399,6 +2436,7 @@ export const projectAutomationProposalUpdateDraft = defineCommand({
         'rule_id',
         'run_id',
         'task_id',
+        'milestone_id',
         'action_type',
         'title',
         'reason',
@@ -2453,6 +2491,7 @@ export const projectAutomationProposalApprove = defineCommand({
         'rule_id',
         'run_id',
         'task_id',
+        'milestone_id',
         'action_type',
         'title',
         'reason',
@@ -2474,6 +2513,9 @@ export const projectAutomationProposalApprove = defineCommand({
       .executeTakeFirst()) as ProposalRow | undefined;
 
     if (!existing) throw proposalNotFound();
+    if (existing.action_type === 'create_milestone_invoice_draft') {
+      assertCanManage(ctx, project, userId);
+    }
     if (existing.status !== 'pending') {
       throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
     }
@@ -2646,6 +2688,9 @@ export const projectAutomationProposalApprove = defineCommand({
         appliedCount = 1;
         break;
       }
+      case 'create_milestone_invoice_draft': {
+        throw invalidProposal('Luồng duyệt tạo hóa đơn nháp từ cột mốc sẽ được kích hoạt ở bước tích hợp Kế toán');
+      }
     }
 
     const decisionNote =
@@ -2671,6 +2716,7 @@ export const projectAutomationProposalApprove = defineCommand({
         'rule_id',
         'run_id',
         'task_id',
+        'milestone_id',
         'action_type',
         'title',
         'reason',
@@ -2732,14 +2778,17 @@ export const projectAutomationProposalReject = defineCommand({
 
     const existing = (await ctx.trx
       .selectFrom('ludy_projects.project_automation_proposal')
-      .select(['id', 'project_id', 'status'])
+      .select(['id', 'project_id', 'action_type', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.proposalId)
       .forUpdate()
-      .executeTakeFirst()) as { id: string; project_id: string; status: string } | undefined;
+      .executeTakeFirst()) as { id: string; project_id: string; action_type: string; status: string } | undefined;
 
     if (!existing) throw proposalNotFound();
+    if (existing.action_type === 'create_milestone_invoice_draft') {
+      assertCanManage(ctx, project, userId);
+    }
     if (existing.status !== 'pending') {
       throw new DomainError('PROJECT_AUTOMATION_PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
     }
@@ -2767,6 +2816,7 @@ export const projectAutomationProposalReject = defineCommand({
         'rule_id',
         'run_id',
         'task_id',
+        'milestone_id',
         'action_type',
         'title',
         'reason',

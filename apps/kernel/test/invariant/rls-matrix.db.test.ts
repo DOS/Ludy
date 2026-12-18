@@ -155,6 +155,8 @@ const MACHINERY = new Set([
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
+  // #2474 (Step 0): lightweight PDPL-safe org ad-draft style preference memory for Uy (PRIMARY KEY (org_id, id), UNIQUE (org_id), apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE). Lands before its migration.
+  'ludy_ads.ad_style_profile',
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
@@ -165,6 +167,8 @@ const PENDING_TABLES = new Set<string>([
   // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
   // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
   // #9314 Step 0 (#9697) -> Step 1: ludy_crm.rep_style_profile graduated to active RLS checks.
+  // #9751 (Step 0): wake-driven Dy pre-meeting brief drafts (PRIMARY KEY (org_id, id), apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, system-only insert, DELETE revoked). Lands before its migration.
+  'ludy_crm.pre_meeting_brief',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -281,10 +285,12 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
       `NOT EXISTS (SELECT 1 FROM ludy_kernel.agent a WHERE a.org_id OPERATOR(pg_catalog.=) t.org_id AND a.id OPERATOR(pg_catalog.=) t.agent_id AND a.kind OPERATOR(pg_catalog.=) 'member_vy' AND a.member_user_id OPERATOR(pg_catalog.<>) '${m}'::uuid)`,
   ],
   // The tables below are not in the catalog and are keyed to a user (ctx_user_id), which member mode does not have: it reads none of their rows.
+  ['ludy_ads.ad_style_profile', () => 'false'], // Org ad-draft style preference profile for Uy (#2474): closed to member_vy via member_vy_sealed_closed; read in user, system, and non-member_vy agent contexts only.
   ['ludy_crm.dy_action_bundle', () => 'false'], // Dy action bundles (#9313): closed to member_vy via member_vy_sealed_closed; read in user, system, and sealed mcp_engage_write contexts only.
   ['ludy_crm.enrichment_connector', () => 'false'], // CRM BYO external enrichment connectors (#9548); read in user and system contexts only, agent contexts read none.
   ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
+  ['ludy_crm.pre_meeting_brief', () => 'false'], // Wake-driven Dy pre-meeting brief drafts (#9751): closed to member_vy via member_vy_sealed_closed; read in user and system contexts only.
   ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
@@ -1966,6 +1972,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #2474 (Step 0): lightweight PDPL-safe org ad-draft style preference memory for Uy (PRIMARY KEY (org_id, id), UNIQUE (org_id),
+  // apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields). Lands in PENDING_TABLES before its migration.
+  'ludy_ads.ad_style_profile': {
+    noInsertControl: 'one row per org (PRIMARY KEY (org_id, id), UNIQUE (org_id)); owners/admins manage via ads.style_profile.set and drafters update hints on AI draft edits (ads-style-profile.db.test.ts tests it)',
+    make: (o) => ({
+      setup: [],
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        tone: 'balanced',
+        headline_length: 'balanced',
+        cta_style: 'auto',
+      },
+    }),
+    update: { set: 'tone = tone' },
+  },
   // One sync of an ad account: written once, never changed or deleted by a tenant role (the worker's prune deletes it).
   'ludy_ads.ad_sync_run': {
     make: (o) => {
@@ -2460,6 +2482,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A stage of the CRM pipeline (#2225): open stages only here, since an org has one won and one lost stage at most.
   'ludy_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },
+  // #9751 (Step 0): wake-driven Dy pre-meeting brief drafts (PRIMARY KEY (org_id, id), UNIQUE (org_id, target_kind, target_id, target_starts_at),
+  // apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, INSERT by system worker only, UPDATE by owner/admin/member or system, DELETE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.pre_meeting_brief': {
+    noInsertControl: 'only the system worker stages wake-driven pre-meeting briefs; a user context is refused (crm-pre-meeting-brief.db.test.ts tests it)',
+    make: (o) => {
+      const startsAt = new Date(Date.now() + 4 * 3_600_000).toISOString();
+      const expiresAt = new Date(Date.now() + 28 * 3_600_000).toISOString();
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          target_kind: 'booking',
+          target_id: randomUUID(),
+          target_starts_at: startsAt,
+          party_id: o.party,
+          status: 'pending',
+          origin: 'fallback',
+          tainted: 'false',
+          summary: 'RLS matrix pre-meeting brief summary',
+          points: JSON.stringify(['Review deal history and open next steps']),
+          facts: JSON.stringify({ openDealsCount: 0, openNextStepsCount: 0 }),
+          quiet_threshold_days: 60,
+          expires_at: expiresAt,
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
+  },
   // A quote of a deal (Q1 of docs/plan/crm-quotes.md, #2693): a draft of the org's, for a deal and its party, with the money columns at their zero defaults.
   // Tenant roles update the mutable columns only (a column grant), so the update probes assign the remarks to themselves. Who may write is the command's access
   // (owners, admins and members); a viewer never reaches the table.

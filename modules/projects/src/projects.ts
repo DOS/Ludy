@@ -52,6 +52,7 @@ import {
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
 import { filterCondition, sortTerms, taskFields, taskSortColumns } from '@ludy/kernel';
+import { computeProjectMilestoneBillingSummary } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { isValidScheduleRange } from './domain/timeline.ts';
 import { projectsManifest } from './manifest.ts';
@@ -100,6 +101,7 @@ import {
   loadProjectBudgetSummary,
   loadProjectMarginSummariesBatch,
   loadProjectMarginSummary,
+  loadProjectMilestoneBillingSummary,
   loadProjectSeatsAndProfiles,
   loadProjectTaskCounts,
   memberProfilesMap,
@@ -1252,7 +1254,7 @@ export const projectGet = defineQuery({
     const userId = userOf(ctx.actor);
     const row = await loadProject(ctx.trx, ctx.orgId, input.id, false);
     const isManager = canManageProject(ctx.role, userId, row.owner_user_id);
-    const [profiles, binding, goalSummary, budgetSummary, marginSummary, metaFields, metaValuesMap, resolveHrAlignment] = await Promise.all([
+    const [profiles, binding, goalSummary, budgetSummary, marginSummary, milestoneBillingSummary, metaFields, metaValuesMap, resolveHrAlignment] = await Promise.all([
       memberProfilesMap(ctx.trx, row.owner_user_id ? [row.owner_user_id] : []),
       ctx.trx
         .selectFrom('ludy_projects.github_project_binding')
@@ -1263,6 +1265,7 @@ export const projectGet = defineQuery({
       loadProjectAlignedGoalsSummary(ctx, row.id),
       loadProjectBudgetSummary(ctx.trx, ctx.orgId, row),
       isManager ? loadProjectMarginSummary(ctx.trx, ctx.orgId, row) : Promise.resolve(undefined),
+      isManager ? loadProjectMilestoneBillingSummary(ctx.trx, ctx.orgId, row.id) : Promise.resolve(undefined),
       loadOrgMetaFields(ctx.trx, ctx.orgId, false),
       loadProjectMetaFieldValuesMap(ctx.trx, ctx.orgId, [row.id]),
       loadHrAlignmentResolver(ctx, [row]),
@@ -1293,6 +1296,7 @@ export const projectGet = defineQuery({
             marginSummary,
           }
         : {}),
+      ...(milestoneBillingSummary !== undefined ? { milestoneBillingSummary } : {}),
       clientPartyId: row.client_party_id,
       startOn: row.start_on,
       targetOn: row.target_on,
@@ -1494,7 +1498,7 @@ export const projectBoard = defineQuery({
     const [columns, labels, rawMilestones, issueTemplates, customFields, activeCycle, goalSummary] = await Promise.all([
       loadProjectColumns(ctx.trx, ctx.orgId, row.id, false),
       loadProjectLabels(ctx.trx, ctx.orgId, row.id),
-      loadProjectMilestones(ctx.trx, ctx.orgId, row.id, false),
+      loadProjectMilestones(ctx.trx, ctx.orgId, row.id, false, isManager),
       loadProjectIssueTemplates(ctx.trx, ctx.orgId, row.id),
       loadProjectCustomFields(ctx.trx, ctx.orgId, row.id, false),
       row.cycles_enabled || input.cycleFilter?.mode === 'active'
@@ -1505,9 +1509,27 @@ export const projectBoard = defineQuery({
     const milestones = goalSummary.goalsEnabled
       ? rawMilestones.map((m) => ({ ...m, goals: goalSummary.milestoneGoals.get(m.id) ?? [] }))
       : rawMilestones;
+    const boardMilestoneBillingSummary = isManager
+      ? computeProjectMilestoneBillingSummary(
+          rawMilestones.map((m) => ({
+            status: m.status,
+            billableAmount: m.billableAmount,
+            billingCurrency: m.billingCurrency,
+            billingStatus: m.billingStatus,
+            billingDueOn: m.billingDueOn,
+            billedAmount: m.billedAmount,
+            collectedAmount: m.collectedAmount,
+          })),
+          { todayIso: vietnamToday(now) },
+        )
+      : undefined;
+    const projectWithBilling: ProjectDetail =
+      boardMilestoneBillingSummary !== undefined
+        ? { ...project, milestoneBillingSummary: boardMilestoneBillingSummary }
+        : project;
     const projectWithGoals: ProjectDetail = goalSummary.goalsEnabled
-      ? { ...project, goals: goalSummary.projectGoals }
-      : project;
+      ? { ...projectWithBilling, goals: goalSummary.projectGoals }
+      : projectWithBilling;
 
     let goalFilterMode: 'none' | 'empty' | 'all' | 'subset' = 'none';
     let goalMilestoneIds: string[] = [];
