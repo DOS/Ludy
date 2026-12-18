@@ -518,11 +518,26 @@ describe('Overlay consolidation across Projects, eSign, and Meetings (#4522)', (
     expect(html).toContain('id="meeting-transcript-file"');
     expect(html).toContain('aria-describedby="meeting-transcript-file-hint"');
     expect(html).toContain('id="keep-video"');
-    expect(html).toContain('id="consent-method"');
-    expect(html).toContain('id="consent-agreed"');
-    expect(html).toContain('data-testid="recording-notice"');
+    // Default standard policy hides the per-meeting consent box for 1-click submit (#9908).
+    expect(html).not.toContain('id="consent-method"');
+    expect(html).not.toContain('id="consent-agreed"');
+    expect(html).not.toContain('data-testid="recording-notice"');
     expect(html).toContain('max-md:min-h-11');
     assertNoNestedForms(html);
+
+    // Strict policy renders the mandatory written-consent box with 44px touch parity.
+    queryClientState.current.setQueryData(['meetings', 'consentPolicy', 'get', {}], { policy: 'strict' });
+    const strictHtml = renderLocale(
+      <NewMeetingFormPanel onClose={() => undefined} onCreated={() => undefined} />,
+      'en',
+    );
+    expect(strictHtml).toContain('id="consent-method"');
+    expect(strictHtml).toContain('id="consent-agreed"');
+    expect(strictHtml).toContain('data-testid="recording-notice"');
+    expect(strictHtml).toContain('data-testid="consent-strict-note"');
+    expect(strictHtml).not.toContain('value="told_at_start"');
+    expect(strictHtml).toContain('max-md:min-h-11');
+    assertNoNestedForms(strictHtml);
 
     const meetingSummary: MeetingListItem = {
       id: 'm1',

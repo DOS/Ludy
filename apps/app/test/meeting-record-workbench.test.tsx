@@ -41,6 +41,7 @@ const state = vi.hoisted(() => ({
   meetingId: null as string | null,
   elapsedMs: 65_000,
   agendaEvents: [] as AgendaEvent[],
+  consentPolicy: 'standard' as 'standard' | 'strict',
   notesBody: '',
   notesUpdatedAt: null as string | null,
   liveStatusByMeeting: new Map<string, LiveStatus>(),
@@ -131,7 +132,7 @@ vi.mock('../src/lib/api.ts', async () => {
               queryFn: async () => {
                 state.rpcCalls.push(route);
                 if (route === 'meetingPlatform.recordings') return [];
-                if (route === 'meetings.consentPolicy.get') return { policy: 'standard' };
+                if (route === 'meetings.consentPolicy.get') return { policy: state.consentPolicy };
                 if (route === 'me.get') return { userId: 'u1' };
                 if (route === 'org.get') {
                   return { id: 'o1', name: 'Acme', slug: 'acme', role: 'owner', permissions: [], members: [] };
@@ -459,33 +460,43 @@ describe('meeting-record-workbench pure helpers (#9719)', () => {
     expect(formatRecordUpcomingCountdown(start, end, Number.NaN)).toBeNull();
   });
 
-  it('matches start-readiness blocker with exact live and upload button disabled conditions', () => {
+  it('matches start-readiness blocker with exact live and upload button disabled conditions for standard and strict orgs (#9908)', () => {
     const base = {
       mode: 'live' as const,
       title: 'Họp giao ban',
-      consentMethod: 'in_invite',
-      consentAgreed: true,
+      consentPolicy: 'standard' as const,
+      consentMethod: '',
+      consentAgreed: false,
       unsupported: false,
       hasUploadAudioFile: false,
       uploadingFile: false,
       phase: 'idle',
     };
 
+    // Standard org: 1-click ready as soon as title (and upload file in upload mode) is present.
     expect(getRecordingStartBlocker(base)).toBeNull();
     expect(getRecordingStartBlocker({ ...base, phase: 'recording' })).toBe('busy');
     expect(getRecordingStartBlocker({ ...base, unsupported: true })).toBe('unsupported');
     expect(getRecordingStartBlocker({ ...base, title: '   ' })).toBe('title');
-    expect(getRecordingStartBlocker({ ...base, consentMethod: '' })).toBe('consentMethod');
-    expect(getRecordingStartBlocker({ ...base, consentAgreed: false })).toBe('consentAgreed');
 
-    // Upload mode ignores live MediaRecorder unsupported flag and checks upload audio file.
     const uploadBase = { ...base, mode: 'upload' as const, unsupported: true, hasUploadAudioFile: true };
     expect(getRecordingStartBlocker(uploadBase)).toBeNull();
     expect(getRecordingStartBlocker({ ...uploadBase, uploadingFile: true })).toBe('busy');
     expect(getRecordingStartBlocker({ ...uploadBase, hasUploadAudioFile: false })).toBe('uploadFile');
     expect(getRecordingStartBlocker({ ...uploadBase, title: '', hasUploadAudioFile: false })).toBe('title');
-    expect(getRecordingStartBlocker({ ...uploadBase, consentMethod: '' })).toBe('consentMethod');
-    expect(getRecordingStartBlocker({ ...uploadBase, consentAgreed: false })).toBe('consentAgreed');
+
+    // Strict org: requires written consent method (not blank or told_at_start) and explicit checkbox confirmation.
+    const strictBase = { ...base, consentPolicy: 'strict' as const, consentMethod: 'in_invite', consentAgreed: true };
+    expect(getRecordingStartBlocker(strictBase)).toBeNull();
+    expect(getRecordingStartBlocker({ ...strictBase, consentMethod: '' })).toBe('consentMethod');
+    expect(getRecordingStartBlocker({ ...strictBase, consentMethod: 'told_at_start' })).toBe('consentMethod');
+    expect(getRecordingStartBlocker({ ...strictBase, consentAgreed: false })).toBe('consentAgreed');
+
+    const strictUploadBase = { ...uploadBase, consentPolicy: 'strict' as const, consentMethod: 'in_invite', consentAgreed: true };
+    expect(getRecordingStartBlocker(strictUploadBase)).toBeNull();
+    expect(getRecordingStartBlocker({ ...strictUploadBase, consentMethod: '' })).toBe('consentMethod');
+    expect(getRecordingStartBlocker({ ...strictUploadBase, consentMethod: 'told_at_start' })).toBe('consentMethod');
+    expect(getRecordingStartBlocker({ ...strictUploadBase, consentAgreed: false })).toBe('consentAgreed');
   });
 
   it('filters live transcript lines diacritic-insensitively and formats sanitized plain-text copies', () => {
@@ -533,6 +544,7 @@ describe('MeetingRecordPage & MeetingLive workbench DOM and accessibility flows 
     state.queryClient.clear();
     state.rpcCalls.length = 0;
     state.agendaEvents = [];
+    state.consentPolicy = 'standard';
     state.notesBody = '';
     state.notesUpdatedAt = null;
     state.liveStatusByMeeting.clear();
@@ -763,30 +775,19 @@ describe('MeetingRecordPage & MeetingLive workbench DOM and accessibility flows 
     expect(startBtn().disabled).toBe(true);
     expect(startBtn().getAttribute('aria-describedby')).toContain('record-readiness-hint');
     expect(hint().textContent).toBe(viMessages.meetings.record.readiness.title);
+    // Default standard policy hides the consent box for 1-click recording (#9908).
+    expect(container.querySelector('#record-consent-method')).toBeNull();
+    expect(container.querySelector('#record-consent-agreed')).toBeNull();
 
-    // Step 1: pick event -> title filled, next blocker is consentMethod.
+    // Step 1: pick event -> title filled, immediately ready for 1-click Start.
     await act(async () => {
       clickNode(container.querySelector(`[data-testid="record-agenda-chip-${AGENDA_NOW}"]`));
-    });
-    expect(startBtn().disabled).toBe(true);
-    expect(hint().textContent).toBe(viMessages.meetings.record.readiness.consentMethod);
-
-    // Step 2: select consent method -> next blocker is consentAgreed.
-    await act(async () => {
-      setSelectValue(container.querySelector('#record-consent-method')!, 'in_invite');
-    });
-    expect(startBtn().disabled).toBe(true);
-    expect(hint().textContent).toBe(viMessages.meetings.record.readiness.consentAgreed);
-
-    // Step 3: tick consent checkbox -> ready (button enabled, readiness hint cleared).
-    await act(async () => {
-      tickCheckbox(container, 'record-consent-agreed');
     });
     expect(startBtn().disabled).toBe(false);
     expect(hint().textContent).toBe('');
     expect(startBtn().getAttribute('aria-describedby')).toBe('record-hint');
 
-    // Step 4: switch to Upload mode -> file missing is the sole blocker.
+    // Step 2: switch to Upload mode -> file missing is the sole blocker.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="record-mode-upload"]'));
     });
@@ -805,6 +806,60 @@ describe('MeetingRecordPage & MeetingLive workbench DOM and accessibility flows 
     expect(hint().textContent).toBe('');
     expect(uploadBtn.getAttribute('aria-describedby')).toBe('record-upload-hint');
     expect(state.rpcCalls.some((r) => r.startsWith('ai.'))).toBe(false);
+  });
+
+  it('MeetingRecordPage shows the mandatory written-consent box and readiness sequence under strict policy (#9908)', async () => {
+    mockNavigator();
+    state.consentPolicy = 'strict';
+    state.agendaEvents = [
+      makeAgendaEvent({
+        id: AGENDA_NOW,
+        title: 'Họp nghiêm ngặt',
+        startsAt: '2026-12-18T02:00:00.000Z',
+        endsAt: '2026-12-18T02:45:00.000Z',
+      }),
+    ];
+
+    const { container } = await mount(<MeetingRecordPage nowMs={Date.parse('2026-12-18T02:10:00.000Z')} />, 'vi');
+    await waitUntil(() => container.querySelector('#record-consent-method') !== null, 'strict consent box rendered');
+    await waitUntil(
+      () => container.querySelector(`[data-testid="record-agenda-chip-${AGENDA_NOW}"]`) !== null,
+      'upcoming chip loaded',
+    );
+
+    const startBtn = () =>
+      container.querySelectorAll('button').find((b) => b.textContent.trim() === viMessages.meetings.record.start)!;
+    const hint = () => container.querySelector('[data-testid="record-readiness-hint"]')!;
+
+    expect(container.querySelector('[data-testid="consent-strict-note"]')).not.toBeNull();
+    const strictOptions = container
+      .querySelector('#record-consent-method')!
+      .querySelectorAll('option')
+      .map((o) => o.value);
+    expect(strictOptions).toEqual(['', 'in_invite', 'in_writing', 'in_call_chat']);
+    expect(startBtn().disabled).toBe(true);
+    expect(hint().textContent).toBe(viMessages.meetings.record.readiness.title);
+
+    // Step 1: pick event -> title filled, next blocker is consentMethod.
+    await act(async () => {
+      clickNode(container.querySelector(`[data-testid="record-agenda-chip-${AGENDA_NOW}"]`));
+    });
+    expect(startBtn().disabled).toBe(true);
+    expect(hint().textContent).toBe(viMessages.meetings.record.readiness.consentMethod);
+
+    // Step 2: select written consent method -> next blocker is consentAgreed.
+    await act(async () => {
+      setSelectValue(container.querySelector('#record-consent-method')!, 'in_invite');
+    });
+    expect(startBtn().disabled).toBe(true);
+    expect(hint().textContent).toBe(viMessages.meetings.record.readiness.consentAgreed);
+
+    // Step 3: tick consent checkbox -> ready.
+    await act(async () => {
+      tickCheckbox(container, 'record-consent-agreed');
+    });
+    expect(startBtn().disabled).toBe(false);
+    expect(hint().textContent).toBe('');
   });
 
   it('MeetingLive filters transcript diacritic-insensitively and copies live lines and cached running Vy notes with 0 extra RPCs', async () => {

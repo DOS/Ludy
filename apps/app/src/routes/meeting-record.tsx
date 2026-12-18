@@ -54,6 +54,7 @@ import {
   formatRecordUpcomingCountdown,
   getRecordingStartBlocker,
   insertScratchpadQuickTag,
+  isConsentMethodNotAllowed,
   sanitizeScratchpadForCopy,
   type ScratchpadQuickTag,
 } from '../lib/meeting-record-workbench.ts';
@@ -632,12 +633,19 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   // Off at every visit and never remembered: ticked for one recording only.
   const [liveNotes, setLiveNotes] = useState(false);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | ''>('');
-  // A strict org accepts only a written method (A2, #3160): the unwritten one is not offered, and a choice made before the policy loaded is dropped.
-  const consentPolicy = useConsentPolicy();
-  useEffect(() => {
-    if (consentPolicy === 'strict' && consentMethod === 'told_at_start') setConsentMethod('');
-  }, [consentPolicy, consentMethod]);
   const [consentAgreed, setConsentAgreed] = useState(false);
+  // Default standard orgs start in 1 click without a consent box (#9908); strict orgs require an explicit written method and confirmation (#3160).
+  const consentPolicy = useConsentPolicy();
+  const strictConsent = consentPolicy === 'strict';
+  const prevStrictRef = useRef(strictConsent);
+  useEffect(() => {
+    const enteringStrict = !prevStrictRef.current && strictConsent;
+    prevStrictRef.current = strictConsent;
+    if (strictConsent && (enteringStrict || consentMethod === 'told_at_start')) {
+      setConsentMethod('');
+      if (enteringStrict) setConsentAgreed(false);
+    }
+  }, [strictConsent, consentMethod]);
   const [uploadAudioFile, setUploadAudioFile] = useState<File | null>(null);
   const [uploadVideoFile, setUploadVideoFile] = useState<File | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
@@ -696,6 +704,8 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     setSelectedAgenda(null);
     if (phase === 'idle' && !uploadingFile && !uploadMeetingCreated) {
       setTitle(prefill.title ?? '');
+      setConsentMethod('');
+      setConsentAgreed(false);
     }
   }, [navKey, phase, uploadingFile, uploadMeetingCreated, prefill.title]);
 
@@ -792,7 +802,11 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     return () => clearInterval(timer);
   }, [phase]);
 
-  const blocker = startBlocker({ title, consentMethod, consentAgreed });
+  const effectiveConsentMethod: LiveConsentMethod | '' = strictConsent
+    ? (consentMethod === 'told_at_start' ? '' : consentMethod)
+    : 'told_at_start';
+  const effectiveConsentAgreed = strictConsent ? consentAgreed : true;
+  const blocker = startBlocker({ title, consentMethod: effectiveConsentMethod, consentAgreed: effectiveConsentAgreed });
   const unsupported = typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia || !store;
 
   const start = async () => {
@@ -819,7 +833,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       summaryTemplate,
       withVideo,
       liveNotes,
-      consentMethod: consentMethod as LiveConsentMethod,
+      consentMethod: effectiveConsentMethod as LiveConsentMethod,
       projectId: selectedContext.projectId ?? '',
       partyId: selectedContext.partyId ?? '',
       dealId: selectedContext.dealId ?? '',
@@ -849,7 +863,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
           visibility,
           keepVideo: withVideo,
           summaryTemplate,
-          consentMethod: consentMethod as LiveConsentMethod,
+          consentMethod: effectiveConsentMethod as LiveConsentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
           ...selectedContext,
         });
@@ -879,6 +893,9 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       toast(t('created'), 'success');
       void navigate({ to: '/$slug/meetings/$id', params: { slug, id: meetingId } });
     } catch (err) {
+      if (isConsentMethodNotAllowed(err)) {
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
+      }
       setFormError(errorMessage(err));
     } finally {
       setUploadingFile(false);
@@ -921,6 +938,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const readinessBlocker = getRecordingStartBlocker({
     mode,
     title,
+    consentPolicy,
     consentMethod,
     consentAgreed,
     unsupported,
@@ -1265,26 +1283,27 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                 </div>
               </>
             )}
-            <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
-              <div className="text-sm font-semibold">{t('form.consentSectionTitle')}</div>
-              <p className="text-xs text-muted-foreground">{t('form.consentNotice')}</p>
-              <RecordingNotice meetingLanguage={language} />
-              <div className="space-y-1">
-                <Label htmlFor="record-consent-method" className="text-xs">{t('form.consentMethod')}</Label>
-                <NativeSelect id="record-consent-method" className="w-full min-w-0" value={consentMethod} onChange={(e) => setConsentMethod(e.target.value as LiveConsentMethod)} required disabled={uploadMeetingCreated}>
-                  <NativeSelectOption value="" disabled>{t('form.selectConsentMethod')}</NativeSelectOption>
-                  {consentPolicy === 'standard' && <NativeSelectOption value="told_at_start">{t('form.toldAtStart')}</NativeSelectOption>}
-                  <NativeSelectOption value="in_invite">{t('form.inInvite')}</NativeSelectOption>
-                  <NativeSelectOption value="in_writing">{t('form.inWriting')}</NativeSelectOption>
-                  <NativeSelectOption value="in_call_chat">{t('form.inCallChat')}</NativeSelectOption>
-                </NativeSelect>
-                {consentPolicy === 'strict' && <p className="text-xs text-muted-foreground" data-testid="consent-strict-note">{t('consentPolicy.strictNote')}</p>}
+            {strictConsent && (
+              <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
+                <div className="text-sm font-semibold">{t('form.consentSectionTitle')}</div>
+                <p className="text-xs text-muted-foreground">{t('form.consentNotice')}</p>
+                <RecordingNotice meetingLanguage={language} />
+                <div className="space-y-1">
+                  <Label htmlFor="record-consent-method" className="text-xs">{t('form.consentMethod')}</Label>
+                  <NativeSelect id="record-consent-method" className="w-full min-w-0 max-md:min-h-11" value={effectiveConsentMethod} onChange={(e) => setConsentMethod(e.target.value as LiveConsentMethod)} required disabled={uploadMeetingCreated}>
+                    <NativeSelectOption value="" disabled>{t('form.selectConsentMethod')}</NativeSelectOption>
+                    <NativeSelectOption value="in_invite">{t('form.inInvite')}</NativeSelectOption>
+                    <NativeSelectOption value="in_writing">{t('form.inWriting')}</NativeSelectOption>
+                    <NativeSelectOption value="in_call_chat">{t('form.inCallChat')}</NativeSelectOption>
+                  </NativeSelect>
+                  <p className="text-xs text-muted-foreground" data-testid="consent-strict-note">{t('consentPolicy.strictNote')}</p>
+                </div>
+                <div className="flex max-md:min-h-11 items-start gap-2 pt-1">
+                  <Checkbox id="record-consent-agreed" checked={consentAgreed} onCheckedChange={(c) => setConsentAgreed(Boolean(c))} disabled={uploadMeetingCreated} />
+                  <Label htmlFor="record-consent-agreed" className="cursor-pointer text-xs font-medium leading-snug max-md:min-h-11">{t('form.consentConfirmCheckbox')}</Label>
+                </div>
               </div>
-              <div className="flex items-start gap-2 pt-1">
-                <Checkbox id="record-consent-agreed" checked={consentAgreed} onCheckedChange={(c) => setConsentAgreed(Boolean(c))} disabled={uploadMeetingCreated} />
-                <Label htmlFor="record-consent-agreed" className="cursor-pointer text-xs font-medium leading-snug">{t('form.consentConfirmCheckbox')}</Label>
-              </div>
-            </div>
+            )}
             {mode === 'live' ? (
               <>
                 <Button

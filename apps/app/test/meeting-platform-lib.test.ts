@@ -120,19 +120,22 @@ describe('rowsToClaim', () => {
 });
 
 describe('canSubmitImport and lengthParts', () => {
-  it('needs a policy-allowed consent method, the consent tick and a title, and waits while sending', () => {
+  it('allows 1-click import under standard policy and requires written consent + tick under strict policy (#9908)', () => {
     const ok = { consentMethod: 'platform_notice' as const, consentTicked: true, title: 'Họp', policy: 'standard' as const, pending: false };
     expect(canSubmitImport(ok)).toBe(true);
     expect(canSubmitImport({ ...ok, consentMethod: 'in_writing' })).toBe(true);
     expect(canSubmitImport({ ...ok, consentMethod: 'in_invite' })).toBe(true);
-    expect(canSubmitImport({ ...ok, consentMethod: '' })).toBe(false);
-    expect(canSubmitImport({ ...ok, consentTicked: false })).toBe(false);
+    // Standard policy hides the consent box and submits platform_notice in 1 click.
+    expect(canSubmitImport({ ...ok, consentMethod: '', consentTicked: false })).toBe(true);
     expect(canSubmitImport({ ...ok, title: '   ' })).toBe(false);
+    expect(canSubmitImport({ ...ok, pending: true })).toBe(false);
+    // Strict policy requires an explicit written consent method and checkbox confirmation.
     expect(canSubmitImport({ ...ok, policy: 'strict' })).toBe(false);
     expect(canSubmitImport({ ...ok, policy: 'strict', consentMethod: '' })).toBe(false);
+    expect(canSubmitImport({ ...ok, policy: 'strict', consentMethod: 'in_writing', consentTicked: false })).toBe(false);
     expect(canSubmitImport({ ...ok, policy: 'strict', consentMethod: 'in_writing' })).toBe(true);
     expect(canSubmitImport({ ...ok, policy: 'strict', consentMethod: 'in_invite' })).toBe(true);
-    expect(canSubmitImport({ ...ok, pending: true })).toBe(false);
+    expect(canSubmitImport({ ...ok, policy: 'strict', consentMethod: 'in_invite', pending: true })).toBe(false);
   });
 
   it('splits seconds into hours and minutes', () => {

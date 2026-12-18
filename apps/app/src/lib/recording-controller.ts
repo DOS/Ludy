@@ -23,6 +23,7 @@ import {
   type RecordingWriter,
 } from '@ludy/meeting-recorder';
 import { errorMessage, orpc, queryClient, sendLiveChunk, uploadMeetingMedia } from './api.ts';
+import { isConsentMethodNotAllowed } from './meeting-record-workbench.ts';
 import { setLocalRecording } from './recording-indicator.ts';
 import { toast } from './toast.ts';
 
@@ -367,6 +368,9 @@ export async function startRecording(input: StartInput): Promise<void> {
     return;
   }
   if (result.status === 'failed') {
+    if (isConsentMethodNotAllowed(result.error)) {
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
+    }
     patch({
       phase: 'idle',
       slug: null,
