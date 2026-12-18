@@ -8,13 +8,14 @@ import { useLocale, useTranslations } from 'use-intl';
 import type { ConversationAttachmentView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import type { Locale } from '../i18n/locale.ts';
 import { errorMessage, fetchConversationImage } from '../lib/api.ts';
 import { triggerBlobDownload } from '../lib/attachments.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { formatFileSize } from '../lib/format.ts';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 
 // Auto-load audio/video blobs up to 2 MiB on thread open; larger media loads on click so opening a thread never pulls 20 MiB eagerly.
 const AUTO_LOAD_MEDIA_MAX_BYTES = 2 * 1024 * 1024;
@@ -194,9 +195,9 @@ function AudioAttachment({ attachment, enabled }: { attachment: ConversationAtta
           }}
         />
       ) : isLoading ? (
-        <div className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground">
-          <Spinner />
-          <span>{t('loading')}</span>
+        <div className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground" aria-busy="true">
+          <Skeleton className="h-9 w-full rounded-md" />
+          <span className="sr-only">{t('loading')}</span>
         </div>
       ) : isError ? (
         <span className="text-xs text-muted-foreground">{t('loadFailed')}</span>
@@ -269,9 +270,9 @@ function VideoAttachment({ attachment, enabled }: { attachment: ConversationAtta
           <img src={VIDEO_POSTER_DATA_URI} alt="" aria-hidden="true" className="absolute inset-0 size-full object-cover" />
           <div className="relative z-10 flex flex-col items-center gap-1.5 px-3 text-center">
             {isLoading ? (
-              <div className="flex items-center gap-2 rounded-md bg-background/90 px-3 py-1.5 text-xs text-foreground">
-                <Spinner />
-                <span>{t('loading')}</span>
+              <div className="flex items-center gap-2 rounded-md bg-background/90 px-3 py-1.5 text-xs text-foreground" aria-busy="true">
+                <Skeleton className="h-3.5 w-24 rounded" />
+                <span className="sr-only">{t('loading')}</span>
               </div>
             ) : isError ? (
               <span className="rounded-md bg-background/90 px-3 py-1.5 text-xs text-muted-foreground">{t('loadFailed')}</span>

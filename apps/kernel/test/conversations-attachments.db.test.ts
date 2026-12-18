@@ -1073,8 +1073,8 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       );
       await ingestMeta(fb, first?.events ?? []);
       const [attB] = await attachments(fb);
-      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [url('/commenter-b.png'), fb.orgId, attB!.id]);
-      expect(await fetchOne(fb, attB!.id)).toBe('stored');
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [hostUrl('scontent.xx.fbcdn.net', '/commenter-b.png'), fb.orgId, attB!.id]);
+      expect(await runConversationAttachment({ runtime: worker, store, egress: metaEgress }, { orgId: fb.orgId, connectionId: fb.connectionId, action: 'attachment', attachmentId: attB!.id })).toBe('stored');
 
       // Erase commenter B's identity (while thread owner A stays active): conversationGet must hide B's attachment.
       await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND external_user_id = 'author-b'", [fb.orgId]);
