@@ -98,6 +98,7 @@ export function CommandPalettePanel({
           onChange={(event) => onQueryChange(event.target.value)}
           onCompositionStart={() => { isComposingRef.current = true; }}
           onCompositionEnd={() => { isComposingRef.current = false; }}
+          onBlur={() => { isComposingRef.current = false; }}
           onKeyDown={onKeyDown}
           className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-subtle-foreground max-md:min-h-11"
         />
