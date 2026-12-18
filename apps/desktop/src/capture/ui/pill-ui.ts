@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Recording indicator pill DOM controller (ludy-desktop://ui/pill.html). Always visible and unclosable while recording.
 
+export interface PillAudioHealth {
+  app: 'active' | 'silent' | 'off';
+  mic: 'active' | 'silent' | 'missing';
+}
+
 export interface PillViewPayload {
   meetingId: string;
   title: string;
@@ -10,6 +15,7 @@ export interface PillViewPayload {
   eventTitle?: string | null;
   eventDetached?: boolean;
   macAudioSettingsAvailable?: boolean;
+  audioHealth?: PillAudioHealth;
   notesCount?: number;
   notesExpanded?: boolean;
   noteStatus?: string | null;
@@ -87,6 +93,61 @@ export function applyPillQuickTagPrefix(currentValue: string, tagPrefix: string)
   return `${tagPrefix}${stripped}`;
 }
 
+/** Maps quantized App + Mic audio health and pause state to compact Vietnamese pill badges and accessible labels (#9839). */
+export function formatPillAudioHealth(
+  health: PillAudioHealth | null | undefined,
+  paused = false,
+): {
+  visible: boolean;
+  app: { visible: boolean; state: 'active' | 'silent' | 'paused' | 'off'; text: string; ariaLabel: string };
+  mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused'; text: string; ariaLabel: string };
+  containerAriaLabel: string;
+} {
+  if (!health) {
+    return {
+      visible: false,
+      app: { visible: false, state: 'off', text: '', ariaLabel: '' },
+      mic: { visible: false, state: 'active', text: '', ariaLabel: '' },
+      containerAriaLabel: 'Trạng thái âm thanh trực tiếp',
+    };
+  }
+
+  let app: { visible: boolean; state: 'active' | 'silent' | 'paused' | 'off'; text: string; ariaLabel: string };
+  if (health.app === 'off') {
+    app = { visible: false, state: 'off', text: '', ariaLabel: '' };
+  } else if (paused) {
+    app = { visible: true, state: 'paused', text: 'Ứng dụng: Tạm dừng', ariaLabel: 'Âm thanh ứng dụng: Đang tạm dừng' };
+  } else if (health.app === 'silent') {
+    app = { visible: true, state: 'silent', text: 'Ứng dụng: Im lặng', ariaLabel: 'Âm thanh ứng dụng: Im lặng' };
+  } else {
+    app = { visible: true, state: 'active', text: 'Ứng dụng: Đang thu', ariaLabel: 'Âm thanh ứng dụng: Đang thu' };
+  }
+
+  let mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused'; text: string; ariaLabel: string };
+  if (health.mic === 'missing') {
+    mic = {
+      visible: true,
+      state: 'missing',
+      text: 'Micro: Chưa cấp quyền',
+      ariaLabel: 'Micro: Chưa cấp quyền hoặc không khả dụng',
+    };
+  } else if (paused) {
+    mic = { visible: true, state: 'paused', text: 'Micro: Tạm dừng', ariaLabel: 'Micro: Đang tạm dừng' };
+  } else if (health.mic === 'silent') {
+    mic = { visible: true, state: 'silent', text: 'Micro: Im lặng', ariaLabel: 'Micro: Im lặng' };
+  } else {
+    mic = { visible: true, state: 'active', text: 'Micro: Đang thu', ariaLabel: 'Micro: Đang thu' };
+  }
+
+  const summaryParts = [...(app.visible ? [app.text] : []), mic.text];
+  return {
+    visible: true,
+    app,
+    mic,
+    containerAriaLabel: `Trạng thái âm thanh: ${summaryParts.join(', ')}`,
+  };
+}
+
 export function bootPillUi(): void {
   const bridge = (window as unknown as {
     ludyDesktopBridge?: {
@@ -125,6 +186,9 @@ export function bootPillUi(): void {
   const noteInputEl = document.getElementById('pill-note-input') as HTMLInputElement | null;
   const noteSaveBtn = document.getElementById('pill-note-save') as HTMLButtonElement | null;
   const noteStatusEl = document.getElementById('pill-note-status');
+  const audioHealthEl = document.getElementById('pill-audio-health');
+  const healthAppEl = document.getElementById('pill-health-app');
+  const healthMicEl = document.getElementById('pill-health-mic');
   const tagButtons = PILL_QUICK_TAGS.map((tag) => ({
     tag,
     el: document.getElementById(tag.elementId) as HTMLButtonElement | null,
@@ -140,6 +204,8 @@ export function bootPillUi(): void {
   let pendingExpandTarget: boolean | null = null;
   let lastElapsedMs = 0;
   let capturedNoteSeconds: number | null = null;
+  let lastAudioHealth: PillAudioHealth | null = null;
+  let lastAudioHealthKey: string | null = null;
 
   const currentElapsedSeconds = (): number => Math.floor(Math.max(0, lastElapsedMs) / 1000);
 
@@ -161,6 +227,44 @@ export function bootPillUi(): void {
       el.disabled = savingNote || stopping;
       el.setAttribute?.('aria-pressed', activeTagId === tag.id ? 'true' : 'false');
     }
+  };
+
+  const applyHealthBadge = (
+    el: HTMLElement | null,
+    badge: { visible: boolean; state: string; text: string; ariaLabel: string },
+  ) => {
+    if (!el) return;
+    if (badge.visible) {
+      el.classList.remove('hidden');
+      if (el.textContent !== badge.text) el.textContent = badge.text;
+      if ('dataset' in el && el.dataset) el.dataset.state = badge.state;
+      el.setAttribute?.('data-state', badge.state);
+      el.setAttribute?.('aria-label', badge.ariaLabel);
+    } else {
+      el.classList.add('hidden');
+      if (el.textContent !== '') el.textContent = '';
+      if ('dataset' in el && el.dataset) el.dataset.state = badge.state;
+      el.setAttribute?.('data-state', badge.state);
+      el.removeAttribute?.('aria-label');
+    }
+  };
+
+  const syncAudioHealthUi = () => {
+    if (!audioHealthEl) return;
+    const view = formatPillAudioHealth(lastAudioHealth, isPaused);
+    const nextKey = view.visible ? `1:${view.app.state}:${view.mic.state}` : '0';
+    if (nextKey === lastAudioHealthKey) return;
+    lastAudioHealthKey = nextKey;
+    if (!view.visible) {
+      audioHealthEl.classList.add('hidden');
+      applyHealthBadge(healthAppEl, view.app);
+      applyHealthBadge(healthMicEl, view.mic);
+      return;
+    }
+    audioHealthEl.classList.remove('hidden');
+    audioHealthEl.setAttribute?.('aria-label', view.containerAriaLabel);
+    applyHealthBadge(healthAppEl, view.app);
+    applyHealthBadge(healthMicEl, view.mic);
   };
 
   const syncPauseUi = () => {
@@ -186,6 +290,7 @@ export function bootPillUi(): void {
         pauseBtn.textContent = isPaused ? PILL_RESUME_LABEL : PILL_PAUSE_LABEL;
       }
     }
+    syncAudioHealthUi();
   };
 
   const renderNoteCount = (count: number) => {
@@ -235,6 +340,7 @@ export function bootPillUi(): void {
     if (!state) return;
     lastElapsedMs = state.elapsedMs;
     isPaused = state.paused === true;
+    lastAudioHealth = state.audioHealth ?? null;
     syncPauseUi();
     const titleText = state.title || 'Đang ghi cuộc họp';
     titleEl.textContent = titleText;

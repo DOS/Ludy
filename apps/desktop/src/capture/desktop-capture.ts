@@ -5,7 +5,7 @@
 // Routes 48 kHz Int16 stereo PCM frames into a hidden sandboxed capture worker BrowserWindow for AudioWorklet mixing + mic capture + MediaRecorder.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { release as osRelease } from 'node:os';
-import type { CaptureModule, CapturePiece, CaptureSource, CaptureStartOptions } from './interface.ts';
+import type { CaptureAudioHealth, CaptureModule, CapturePiece, CaptureSource, CaptureStartOptions } from './interface.ts';
 import { AudioCapturePermissionDeniedError, CaptureCancelledError, ProcessLoopbackUnsupportedError } from './interface.ts';
 import { createSilenceMonitor } from './levels.ts';
 import { isMacOsCoreAudioSupported, resolveMacHelperPath } from './macos.ts';
@@ -687,11 +687,14 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           });
         }
 
+        let micMissing = false;
+        let lastEmittedHealth: CaptureAudioHealth | null = null;
         paused = false;
         pauseHooks = {
           setPaused(next: boolean) {
             if (paused === next) return;
             paused = next;
+            if (next) lastEmittedHealth = null;
             chunker?.reset();
             monitor.setPaused(next);
             if (next) worker.sendPause?.();
@@ -718,7 +721,24 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           if (paused) return;
           const snap = monitor.recordTick(levels.loopbackRms, levels.micRms);
           for (const alert of snap.newlyTriggered) {
+            if (alert === 'silent-mic' && micMissing) continue;
             options?.onSilentAlert?.(alert);
+          }
+          for (const recovered of snap.newlyRecovered) {
+            if (recovered === 'silent-mic' && micMissing) continue;
+            options?.onSilentRecovered?.(recovered);
+          }
+          const nextHealth: CaptureAudioHealth = {
+            app: source === 'microphone' ? 'off' : snap.loopbackActivity,
+            mic: micMissing ? 'missing' : snap.micActivity,
+          };
+          if (
+            !lastEmittedHealth ||
+            lastEmittedHealth.app !== nextHealth.app ||
+            lastEmittedHealth.mic !== nextHealth.mic
+          ) {
+            lastEmittedHealth = nextHealth;
+            options?.onAudioHealth?.(nextHealth);
           }
         });
         const offEnded = deps.bridge.onWorkerEnded((reason) => {
@@ -741,7 +761,10 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
                 reject(new Error(res.error ?? 'CAPTURE_WORKER_FAILED'));
                 return;
               }
-              if (res.micMissing) options?.onMicMissing?.();
+              if (res.micMissing) {
+                micMissing = true;
+                options?.onMicMissing?.();
+              }
               resolve();
             });
             if (settled) {

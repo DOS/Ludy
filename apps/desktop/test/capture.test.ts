@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { createDesktopCaptureModule, MAX_QUEUED_PIECES, type ElectronWorkerBridge } from '../src/capture/desktop-capture.ts';
-import { CaptureCancelledError, ProcessLoopbackUnsupportedError, type CaptureModule } from '../src/capture/interface.ts';
+import { CaptureCancelledError, ProcessLoopbackUnsupportedError, type CaptureAudioHealth, type CaptureModule } from '../src/capture/interface.ts';
 import { createDesktopLiveSender, isPermanentLiveError } from '../src/capture/live-sender.ts';
 import { CAPTURE_NOT_AVAILABLE, CaptureNotAvailableError, captureStub } from '../src/capture/stub.ts';
 import { bootCaptureWorker } from '../src/capture/ui/worker.ts';
@@ -47,7 +47,9 @@ function makeBridgeTracker() {
   const chunkListeners = new Set<
     (chunk: { kind: 'main' | 'live'; seq: number; bytes: ArrayBuffer; mimeType: string; offsetMs: number; durationMs: number }) => void
   >();
+  const levelListeners = new Set<(levels: { loopbackRms: number; micRms: number }) => void>();
   let emitStoppedOnStop = true;
+  let readyPayload: { ok: boolean; error?: string; micMissing?: boolean } = { ok: true };
 
   const bridge: ElectronWorkerBridge = {
     async openWorkerWindow() {
@@ -55,7 +57,7 @@ function makeBridgeTracker() {
       return {
         webContentsId: 101,
         sendStart: () => {
-          queueMicrotask(() => readyListeners.forEach((cb) => cb({ ok: true })));
+          queueMicrotask(() => readyListeners.forEach((cb) => cb(readyPayload)));
         },
         sendStop: () => {
           if (emitStoppedOnStop) {
@@ -86,7 +88,10 @@ function makeBridgeTracker() {
       chunkListeners.add(cb);
       return () => chunkListeners.delete(cb);
     },
-    onWorkerLevels: () => () => undefined,
+    onWorkerLevels: (cb) => {
+      levelListeners.add(cb);
+      return () => levelListeners.delete(cb);
+    },
     onWorkerEnded: () => () => undefined,
   };
 
@@ -96,9 +101,15 @@ function makeBridgeTracker() {
     setEmitStoppedOnStop: (v: boolean) => {
       emitStoppedOnStop = v;
     },
+    setReadyPayload: (payload: { ok: boolean; error?: string; micMissing?: boolean }) => {
+      readyPayload = payload;
+    },
     emitChunk: (seq: number) => {
       const chunk = { kind: 'main' as const, seq, bytes: new ArrayBuffer(8), mimeType: 'audio/webm', offsetMs: seq * 1000, durationMs: 1000 };
       chunkListeners.forEach((cb) => cb(chunk));
+    },
+    emitLevels: (loopbackRms: number, micRms: number) => {
+      levelListeners.forEach((cb) => cb({ loopbackRms, micRms }));
     },
     counts: () => ({ openCalls, armCalls, disarmCalls, workerClosed, stoppedCount: stoppedListeners.size }),
   };
@@ -326,6 +337,99 @@ describe('desktop-capture probe, lifecycle, DEVICE_INVALIDATED, timeout cleanup,
 
     const iter = mod.pieces[Symbol.asyncIterator]();
     await expect(iter.next()).rejects.toThrow('CAPTURE_PIECE_QUEUE_OVERFLOW');
+    await mod.stop();
+  });
+
+  it('forwards deduplicated audioHealth transitions and silent-track recovery across active, silent, paused, mic-only, and micMissing states (#9839)', async () => {
+    const tracker = makeBridgeTracker();
+    const mod = createDesktopCaptureModule({
+      isPackaged: false,
+      resourcesPath: '',
+      platform: 'win32',
+      bridge: tracker.bridge,
+    });
+
+    const alerts: string[] = [];
+    const recovered: string[] = [];
+    const healthEvents: CaptureAudioHealth[] = [];
+
+    await mod.start('system-audio-and-microphone', '', {
+      allowSystemFallback: true,
+      onSilentAlert: (k) => alerts.push(k),
+      onSilentRecovered: (k) => recovered.push(k),
+      onAudioHealth: (h) => healthEvents.push(h),
+    });
+
+    // Repeated active ticks emit onAudioHealth only once (edge-triggered deduplication).
+    tracker.emitLevels(0.08, 0.05);
+    tracker.emitLevels(0.09, 0.06);
+    expect(healthEvents).toEqual([{ app: 'active', mic: 'active' }]);
+    expect(alerts).toEqual([]);
+    expect(recovered).toEqual([]);
+
+    // 7 consecutive silent loopback ticks trigger alert + silent health; extra silent tick does not duplicate.
+    for (let i = 0; i < 7; i += 1) {
+      tracker.emitLevels(0, 0.05);
+    }
+    tracker.emitLevels(0, 0.05);
+    expect(alerts).toEqual(['silent-loopback']);
+    expect(healthEvents).toEqual([
+      { app: 'active', mic: 'active' },
+      { app: 'silent', mic: 'active' },
+    ]);
+
+    // First active loopback tick emits onSilentRecovered and restores active health.
+    tracker.emitLevels(0.04, 0.05);
+    expect(recovered).toEqual(['silent-loopback']);
+    expect(healthEvents).toEqual([
+      { app: 'active', mic: 'active' },
+      { app: 'silent', mic: 'active' },
+      { app: 'active', mic: 'active' },
+    ]);
+
+    // Pause ignores ticks and resets deduplication so resume re-emits current health cleanly.
+    await mod.pause?.();
+    tracker.emitLevels(0, 0);
+    expect(healthEvents).toHaveLength(3);
+    await mod.resume?.();
+    tracker.emitLevels(0.05, 0.05);
+    expect(healthEvents).toHaveLength(4);
+    expect(healthEvents.at(-1)).toEqual({ app: 'active', mic: 'active' });
+    await mod.stop();
+
+    // Mic-only mode reports app: 'off' and never emits silent-loopback.
+    const micOnlyHealth: CaptureAudioHealth[] = [];
+    const micOnlyAlerts: string[] = [];
+    await mod.start('microphone', '', {
+      onSilentAlert: (k) => micOnlyAlerts.push(k),
+      onAudioHealth: (h) => micOnlyHealth.push(h),
+    });
+    for (let i = 0; i < 7; i += 1) {
+      tracker.emitLevels(0, 0.05);
+    }
+    expect(micOnlyAlerts).toEqual([]);
+    expect(micOnlyHealth).toEqual([{ app: 'off', mic: 'active' }]);
+    await mod.stop();
+
+    // Permanent micMissing keeps mic: 'missing' and suppresses spurious silent-mic alerts.
+    const missingHealth: CaptureAudioHealth[] = [];
+    const missingAlerts: string[] = [];
+    let micMissingCalls = 0;
+    tracker.setReadyPayload({ ok: true, micMissing: true });
+    await mod.start('system-audio-and-microphone', '', {
+      allowSystemFallback: true,
+      onMicMissing: () => {
+        micMissingCalls += 1;
+      },
+      onSilentAlert: (k) => missingAlerts.push(k),
+      onAudioHealth: (h) => missingHealth.push(h),
+    });
+    for (let i = 0; i < 7; i += 1) {
+      tracker.emitLevels(0.05, 0);
+    }
+    expect(micMissingCalls).toBe(1);
+    expect(missingAlerts).toEqual([]);
+    expect(missingHealth).toEqual([{ app: 'active', mic: 'missing' }]);
     await mod.stop();
   });
 });

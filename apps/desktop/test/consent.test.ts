@@ -28,6 +28,7 @@ import {
   cleanOfferedWindowTitle,
   consentStartBlocker,
   formatConsentAgendaCountdown,
+  formatConsentOptionsSummary,
   type ConsentViewState,
 } from '../src/capture/ui/consent-ui.ts';
 
@@ -1091,5 +1092,238 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
     expect(consentHtml).toContain('role="status"');
     expect(consentHtml).toContain('aria-live="polite"');
     expect(consentHtml).toContain('id="window-title-fill"');
+    expect(consentHtml).toContain('<details class="template-disclosure">');
+    expect(consentHtml).not.toContain('<details class="template-disclosure" open>');
+    expect(consentHtml).toContain('id="consent-options-summary"');
+    expect(consentHtml.indexOf('class="disclosure-content"')).toBeLessThan(consentHtml.indexOf('id="link-targets-wrap"'));
+    const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
+    expect(css).toContain('.options-disclosure-summary');
+    expect(css).toContain('.options-summary');
+  });
+
+  it('formats and live-updates the collapsed Consent options summary across template, language, visibility, and link pickers (#9839)', async () => {
+    expect(
+      formatConsentOptionsSummary({
+        summaryTemplate: 'general',
+        language: 'vi',
+        visibility: 'attendees',
+      }),
+    ).toBe('Tóm tắt chung · Tiếng Việt · Người dự họp');
+
+    expect(
+      formatConsentOptionsSummary({
+        summaryTemplate: 'customer',
+        language: 'en',
+        visibility: 'org',
+        projectName: '  Dự án   Alpha  ',
+        partyName: 'Công ty Beta',
+      }),
+    ).toBe('Họp khách hàng · English · Toàn công ty · Dự án Alpha · Công ty Beta');
+
+    expect(
+      formatConsentOptionsSummary({
+        summaryTemplate: 'unknown',
+        language: 'fr',
+        visibility: 'invalid',
+        projectName: '   ',
+        partyName: null,
+      }),
+    ).toBe('Tóm tắt chung · Tiếng Việt · Người dự họp');
+
+    interface FakeOption {
+      value: string;
+      textContent: string;
+      dataset: Record<string, string>;
+    }
+    type Listener = (ev: { preventDefault(): void; key?: string }) => void;
+    const makeEl = () => {
+      const listeners = new Map<string, Listener[]>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const children: FakeOption[] = [];
+      let curValue = '';
+      return {
+        value: '',
+        textContent: '',
+        checked: false,
+        disabled: false,
+        dataset: {} as Record<string, string>,
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        set innerHTML(_v: string) {
+          children.length = 0;
+        },
+        appendChild(opt: FakeOption) {
+          children.push(opt);
+        },
+        get options() {
+          return children;
+        },
+        get selectedOptions() {
+          return children.filter((c) => c.value === curValue);
+        },
+        get selectedIndexValue() {
+          return curValue;
+        },
+        set selectValue(v: string) {
+          curValue = v;
+        },
+        focus() {},
+        addEventListener(type: string, cb: Listener) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ preventDefault() {} });
+        },
+      };
+    };
+
+    const byId = new Map<string, ReturnType<typeof makeEl>>();
+    for (const id of [
+      'heading',
+      'consent-form',
+      'window-select',
+      'agenda-wrap',
+      'agenda-select',
+      'suggest-box',
+      'suggest-title',
+      'suggest-detail',
+      'suggest-yes',
+      'suggest-no',
+      'agenda-hint',
+      'title-input',
+      'summary-template-select',
+      'consent-options-summary',
+      'meeting-lang-vi',
+      'meeting-lang-en',
+      'meeting-vis-attendees',
+      'meeting-vis-org',
+      'link-targets-wrap',
+      'project-wrap',
+      'project-select',
+      'party-wrap',
+      'party-select',
+      'join-url-input',
+      'consent-method',
+      'notice-text',
+      'lang-toggle',
+      'copy-notice',
+      'copy-status',
+      'consent-agreed',
+      'live-notes',
+      'fallback-box',
+      'fallback-text',
+      'fallback-confirm',
+      'error-box',
+      'refresh-btn',
+      'cancel-btn',
+      'submit-btn',
+    ]) {
+      byId.set(id, makeEl());
+    }
+    for (const selectId of ['window-select', 'agenda-select', 'project-select', 'party-select']) {
+      const sel = byId.get(selectId)!;
+      Object.defineProperty(sel, 'value', {
+        get: () => sel.selectedIndexValue,
+        set: (v: string) => {
+          sel.selectValue = v;
+        },
+      });
+    }
+    byId.get('summary-template-select')!.value = 'general';
+    byId.get('meeting-lang-vi')!.checked = true;
+    byId.get('meeting-vis-attendees')!.checked = true;
+
+    let pushState: (state: ConsentViewState) => void = () => {};
+    const baseState: ConsentViewState = {
+      busy: false,
+      error: null,
+      systemFallbackRequired: false,
+      windows: [],
+      agendaEnabled: false,
+      agendaEvents: [],
+      summaryTemplate: 'briefing',
+      linkTargets: {
+        projects: [{ id: '11111111-1111-4111-8111-111111111111', name: 'Website 2026' }],
+        parties: [{ id: '22222222-2222-4222-8222-222222222222', name: 'Khách hàng Minh An' }],
+      },
+      noticeVersion: RECORDING_NOTICE.version,
+      noticeText: RECORDING_NOTICE.text,
+    };
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = {
+        getElementById: (id: string) => byId.get(id) ?? null,
+        createElement: () => ({ value: '', textContent: '', dataset: {} }),
+      };
+      g.window = {
+        ludyDesktopBridge: {
+          consentInit: async () => baseState,
+          consentRefreshWindows: async () => [],
+          consentRefreshAgenda: async () => ({ events: [], suggestedId: null }),
+          consentCopyNotice: async () => undefined,
+          consentStart: async () => ({ ok: true }),
+          consentCancel: async () => undefined,
+          onConsentState: (cb: (state: ConsentViewState) => void) => {
+            pushState = cb;
+            return () => undefined;
+          },
+        },
+        addEventListener: () => undefined,
+      };
+
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const summaryEl = byId.get('consent-options-summary')!;
+      expect(summaryEl.textContent).toBe('Họp giao ban · Tiếng Việt · Người dự họp');
+      expect(summaryEl.getAttribute('title')).toBe('Họp giao ban · Tiếng Việt · Người dự họp');
+
+      // Change template, language, visibility, project, and customer pickers -> summary updates live.
+      byId.get('summary-template-select')!.value = 'one_on_one';
+      byId.get('summary-template-select')!.dispatch('change');
+      expect(summaryEl.textContent).toBe('Họp 1:1 · Tiếng Việt · Người dự họp');
+
+      byId.get('meeting-lang-vi')!.checked = false;
+      byId.get('meeting-lang-en')!.checked = true;
+      byId.get('meeting-lang-en')!.dispatch('change');
+      expect(summaryEl.textContent).toBe('Họp 1:1 · English · Người dự họp');
+
+      byId.get('meeting-vis-attendees')!.checked = false;
+      byId.get('meeting-vis-org')!.checked = true;
+      byId.get('meeting-vis-org')!.dispatch('change');
+      expect(summaryEl.textContent).toBe('Họp 1:1 · English · Toàn công ty');
+
+      byId.get('project-select')!.value = '11111111-1111-4111-8111-111111111111';
+      byId.get('project-select')!.dispatch('change');
+      byId.get('party-select')!.value = '22222222-2222-4222-8222-222222222222';
+      byId.get('party-select')!.dispatch('change');
+      expect(summaryEl.textContent).toBe('Họp 1:1 · English · Toàn công ty · Website 2026 · Khách hàng Minh An');
+      expect(summaryEl.getAttribute('title')).toBe('Họp 1:1 · English · Toàn công ty · Website 2026 · Khách hàng Minh An');
+
+      // clearLinkSelection drops project/party from collapsed summary immediately.
+      pushState({ ...baseState, clearLinkSelection: true });
+      expect(summaryEl.textContent).toBe('Họp 1:1 · English · Toàn công ty');
+
+      // Cancel resets language/visibility pickers and clears summaryTemplateUserChanged so re-open restores server template.
+      byId.get('cancel-btn')!.dispatch('click');
+      expect(summaryEl.textContent).toBe('Họp 1:1 · Tiếng Việt · Người dự họp');
+      pushState(baseState);
+      expect(summaryEl.textContent).toBe('Họp giao ban · Tiếng Việt · Người dự họp');
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
   });
 });

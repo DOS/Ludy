@@ -52,8 +52,13 @@
             </div>
           </div>
 
-          <details class="template-disclosure" open>
-            <summary class="disclosure-summary">Tùy chọn biên bản &amp; quyền xem</summary>
+          <details class="template-disclosure">
+            <summary class="disclosure-summary options-disclosure-summary">
+              <span class="options-summary-stack">
+                <span class="options-summary-title">Tùy chọn biên bản &amp; quyền xem</span>
+                <span id="consent-options-summary" class="options-summary">Tóm tắt chung · Tiếng Việt · Người dự họp</span>
+              </span>
+            </summary>
             <div class="disclosure-content">
               <div>
                 <label for="summary-template-select">Mẫu biên bản</label>
@@ -86,19 +91,18 @@
                 </fieldset>
               </div>
               <p id="visibility-hint" class="hint">Mặc định chỉ người dự họp xem được; chọn Toàn công ty sẽ cho phép thành viên đủ quyền xem biên bản, chép lời và nghe bản ghi.</p>
+              <div id="link-targets-wrap" class="link-targets-group hidden">
+                <div id="project-wrap" class="hidden">
+                  <label for="project-select">Dự án (tùy chọn)</label>
+                  <select id="project-select" name="projectId"></select>
+                </div>
+                <div id="party-wrap" class="hidden">
+                  <label for="party-select">Khách hàng (tùy chọn)</label>
+                  <select id="party-select" name="partyId"></select>
+                </div>
+              </div>
             </div>
           </details>
-
-          <div id="link-targets-wrap" class="link-targets-group hidden">
-            <div id="project-wrap" class="hidden">
-              <label for="project-select">Dự án (tùy chọn)</label>
-              <select id="project-select" name="projectId"></select>
-            </div>
-            <div id="party-wrap" class="hidden">
-              <label for="party-select">Khách hàng (tùy chọn)</label>
-              <select id="party-select" name="partyId"></select>
-            </div>
-          </div>
 
           <div>
             <label for="join-url-input">Liên kết tham gia cuộc họp (tùy chọn)</label>
