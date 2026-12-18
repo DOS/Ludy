@@ -29,6 +29,8 @@ export interface PlanAutoFollowScrollInput {
   readonly filteredSegments: readonly SegmentIdLike[];
   readonly windowItems: readonly SegmentIdLike[];
   readonly lastAutoScrolledSegmentId: string | null;
+  readonly pendingJumpSegmentId?: string | null;
+  readonly windowAnchorSegmentId?: string | null;
 }
 
 export type AutoFollowScrollPlan =
@@ -110,6 +112,8 @@ export function planAutoFollowScroll(input: PlanAutoFollowScrollInput): AutoFoll
     filteredSegments,
     windowItems,
     lastAutoScrolledSegmentId,
+    pendingJumpSegmentId = null,
+    windowAnchorSegmentId = null,
   } = input;
 
   if (!autoFollow || !activeSegmentId || !Number.isInteger(activeSegmentIndex) || activeSegmentIndex < 0) {
@@ -118,6 +122,14 @@ export function planAutoFollowScroll(input: PlanAutoFollowScrollInput): AutoFoll
 
   if (trigger === 'playback') {
     if (isAnyTranscriptFilterActive || audioStatus !== 'playing') {
+      return { kind: 'noop' };
+    }
+    if (
+      pendingJumpSegmentId &&
+      windowAnchorSegmentId &&
+      pendingJumpSegmentId === windowAnchorSegmentId &&
+      pendingJumpSegmentId !== activeSegmentId
+    ) {
       return { kind: 'noop' };
     }
   }
@@ -193,6 +205,25 @@ export function resetSegmentYMapForJump(
 }
 
 /**
+ * Determines whether jumping to `focusedSegmentId` will change the rendered transcript layout
+ * above that segment (e.g., clearing active filters, shifting the window `startIndex`, or
+ * mounting a segment that was outside the current rendered window).
+ */
+export function willFocusedSegmentLayoutChange(input: {
+  readonly isAnyTranscriptFilterActive: boolean;
+  readonly currentStartIndex: number;
+  readonly nextStartIndex: number;
+  readonly focusedSegmentId: string;
+  readonly currentWindowItems: readonly SegmentIdLike[];
+}): boolean {
+  return (
+    input.isAnyTranscriptFilterActive ||
+    input.nextStartIndex !== input.currentStartIndex ||
+    !input.currentWindowItems.some((seg) => seg.id === input.focusedSegmentId)
+  );
+}
+
+/**
  * Resets cached `focusedSegmentYRef` before jumping to the focused transcript segment.
  * Keeps `currentY` when the rendered transcript layout is not changing; otherwise clears stale
  * pre-filter or pre-window measurements while preserving `0` only for index 0 at `y = 0`.
@@ -206,6 +237,19 @@ export function resetFocusedSegmentYForJump(
     return currentY;
   }
   return targetIndex === 0 && currentY === 0 ? 0 : null;
+}
+
+/**
+ * Resolves the starting second for a relative `-15s`/`+15s` skip matching `audio-player.ts`:
+ * returns `0` when the scoped snapshot is `idle` or `error`, otherwise the non-negative `currentSeconds`.
+ */
+export function resolveSkipBaseSeconds(snapshot: MeetingAudioSnapshot): number {
+  if (snapshot.status === 'idle' || snapshot.status === 'error') {
+    return 0;
+  }
+  return Number.isFinite(snapshot.currentSeconds) && snapshot.currentSeconds > 0
+    ? snapshot.currentSeconds
+    : 0;
 }
 
 /**

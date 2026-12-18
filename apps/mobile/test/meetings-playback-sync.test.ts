@@ -12,7 +12,9 @@ import {
   resetFocusedSegmentYForJump,
   resetSegmentYMapForJump,
   resolveManualSeekScrollTarget,
+  resolveSkipBaseSeconds,
   scopeAudioSnapshotForMeeting,
+  willFocusedSegmentLayoutChange,
 } from '../src/screens/meetings/playback-sync.ts';
 
 const MEETING_A = '00000000-0000-4000-8000-000000000a01';
@@ -267,6 +269,47 @@ describe('planAutoFollowScroll (#9959)', () => {
       clearFilters: false,
       resetExtraWindow: true,
     });
+
+    // While an explicit async seekAndPlay jump to seg85 is still pending flush, passive playback
+    // still reporting the old activeSegmentId (seg10) does not snap the window back.
+    expect(
+      planAutoFollowScroll({
+        trigger: 'playback',
+        autoFollow: true,
+        audioStatus: 'playing',
+        activeSegmentId: seg10.id,
+        activeSegmentIndex: 10,
+        isAnyTranscriptFilterActive: false,
+        filteredSegments: allSegments,
+        windowItems: allSegments.slice(60, 120),
+        lastAutoScrolledSegmentId: null,
+        pendingJumpSegmentId: seg85.id,
+        windowAnchorSegmentId: seg85.id,
+      }),
+    ).toEqual({ kind: 'noop' });
+
+    // Explicit Follow toggle-on still overrides a pending jump anchor.
+    expect(
+      planAutoFollowScroll({
+        trigger: 'toggle-on',
+        autoFollow: true,
+        audioStatus: 'playing',
+        activeSegmentId: seg10.id,
+        activeSegmentIndex: 10,
+        isAnyTranscriptFilterActive: false,
+        filteredSegments: allSegments,
+        windowItems: allSegments.slice(60, 120),
+        lastAutoScrolledSegmentId: null,
+        pendingJumpSegmentId: seg85.id,
+        windowAnchorSegmentId: seg85.id,
+      }),
+    ).toEqual({
+      kind: 'shift-window',
+      segmentId: seg10.id,
+      targetIndex: 10,
+      clearFilters: false,
+      resetExtraWindow: true,
+    });
   });
 
   it('shifts window and queues scroll when toggling Follow on while paused or ready', () => {
@@ -415,6 +458,66 @@ describe('resetSegmentYMapForJump and resetFocusedSegmentYForJump (#9959)', () =
     expect(resetFocusedSegmentYForJump(0, 4, true)).toBeNull();
     expect(resetFocusedSegmentYForJump(120, 0, true)).toBeNull();
     expect(resetFocusedSegmentYForJump(null, 0, true)).toBeNull();
+  });
+
+  it('detects whether focused-segment jump actually changes rendered layout', () => {
+    const shortSegments = makeSegments(12);
+    const focused = shortSegments[3]!;
+
+    // Short meeting where startIndex stays 0 and focused line is already rendered -> no layout change.
+    expect(
+      willFocusedSegmentLayoutChange({
+        isAnyTranscriptFilterActive: false,
+        currentStartIndex: 0,
+        nextStartIndex: 0,
+        focusedSegmentId: focused.id,
+        currentWindowItems: shortSegments,
+      }),
+    ).toBe(false);
+
+    // Clearing active transcript filters always changes layout.
+    expect(
+      willFocusedSegmentLayoutChange({
+        isAnyTranscriptFilterActive: true,
+        currentStartIndex: 0,
+        nextStartIndex: 0,
+        focusedSegmentId: focused.id,
+        currentWindowItems: shortSegments,
+      }),
+    ).toBe(true);
+
+    // Window startIndex shifting changes layout even if focused line was in both windows.
+    expect(
+      willFocusedSegmentLayoutChange({
+        isAnyTranscriptFilterActive: false,
+        currentStartIndex: 20,
+        nextStartIndex: 0,
+        focusedSegmentId: focused.id,
+        currentWindowItems: shortSegments,
+      }),
+    ).toBe(true);
+
+    // Focused line absent from current rendered window changes layout.
+    expect(
+      willFocusedSegmentLayoutChange({
+        isAnyTranscriptFilterActive: false,
+        currentStartIndex: 0,
+        nextStartIndex: 0,
+        focusedSegmentId: focused.id,
+        currentWindowItems: shortSegments.slice(5),
+      }),
+    ).toBe(true);
+  });
+});
+
+describe('resolveSkipBaseSeconds (#9959)', () => {
+  it('returns 0 for idle or error snapshots and preserves non-negative currentSeconds for active states', () => {
+    expect(resolveSkipBaseSeconds(makeSnapshot({ status: 'idle', currentSeconds: 50 }))).toBe(0);
+    expect(resolveSkipBaseSeconds(makeSnapshot({ status: 'error', currentSeconds: 50, errorReason: 'playback-error' }))).toBe(0);
+    expect(resolveSkipBaseSeconds(makeSnapshot({ status: 'paused', currentSeconds: 42 }))).toBe(42);
+    expect(resolveSkipBaseSeconds(makeSnapshot({ status: 'ready', currentSeconds: 15 }))).toBe(15);
+    expect(resolveSkipBaseSeconds(makeSnapshot({ status: 'playing', currentSeconds: 90 }))).toBe(90);
+    expect(resolveSkipBaseSeconds(makeSnapshot({ status: 'paused', currentSeconds: -5 }))).toBe(0);
   });
 });
 
@@ -578,10 +681,13 @@ describe('Mobile meetings playback-sync wiring and hygiene (#9959)', () => {
     expect(detailSrc).toContain('const pendingId = pendingScrollSegmentIdRef.current;');
     expect(detailSrc).toContain('if (!transcriptWindow.items.some((seg) => seg.id === pendingId)) return;');
 
-    // 4. Manual scrub/skip follow and focused-segment Y reset.
+    // 4. Manual scrub/skip follow, pending-jump coordination, and focused-segment Y reset.
     expect(detailSrc).toContain('resolveManualSeekScrollTarget(');
     expect(detailSrc).toContain('applyManualSeekScroll(seconds, effectiveDuration)');
-    expect(detailSrc).toContain('applyManualSeekScroll(latestSnapshot.currentSeconds + deltaSeconds, effectiveDuration)');
+    expect(detailSrc).toContain('applyManualSeekScroll(resolveSkipBaseSeconds(latestSnapshot) + deltaSeconds, effectiveDuration)');
+    expect(detailSrc).toContain('scrollOrQueueSegment(');
+    expect(detailSrc).toContain('pendingJumpSegmentId: pendingScrollSegmentIdRef.current');
+    expect(detailSrc).toContain('willFocusedSegmentLayoutChange(');
     expect(detailSrc).toContain('resetFocusedSegmentYForJump(');
   });
 });

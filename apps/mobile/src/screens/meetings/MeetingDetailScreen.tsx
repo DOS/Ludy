@@ -96,7 +96,9 @@ import {
   resetFocusedSegmentYForJump,
   resetSegmentYMapForJump,
   resolveManualSeekScrollTarget,
+  resolveSkipBaseSeconds,
   scopeAudioSnapshotForMeeting,
+  willFocusedSegmentLayoutChange,
   type AutoFollowScrollPlan,
 } from './playback-sync.ts';
 import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
@@ -1756,6 +1758,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     return true;
   }
 
+  function scrollOrQueueSegment(segmentId: string) {
+    if (maybeScrollToSegmentId(segmentId)) {
+      pendingScrollSegmentIdRef.current = null;
+    } else {
+      pendingScrollSegmentIdRef.current = segmentId;
+    }
+  }
+
   function applyAutoFollowPlan(plan: AutoFollowScrollPlan) {
     if (plan.kind === 'noop') return;
     if (plan.kind === 'shift-window') {
@@ -1776,9 +1786,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWindowAnchorSegmentId(plan.segmentId);
       return;
     }
-    if (!maybeScrollToSegmentId(plan.segmentId)) {
-      pendingScrollSegmentIdRef.current = plan.segmentId;
-    }
+    scrollOrQueueSegment(plan.segmentId);
   }
 
   useEffect(() => {
@@ -1810,6 +1818,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       filteredSegments: filteredTranscriptSegments,
       windowItems: transcriptWindow.items,
       lastAutoScrolledSegmentId: lastAutoScrolledIdRef.current,
+      pendingJumpSegmentId: pendingScrollSegmentIdRef.current,
+      windowAnchorSegmentId,
     });
     applyAutoFollowPlan(plan);
   }, [
@@ -1820,6 +1830,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     activeSegmentId,
     filteredTranscriptSegments,
     transcriptWindow.items,
+    windowAnchorSegmentId,
   ]);
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
@@ -1883,7 +1894,11 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     if (!audioTarget) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    const outcome = await activeAudioPort.togglePlayPause(audioTarget);
+    const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
+    const outcome =
+      latestSnapshot.status === 'playing'
+        ? await activeAudioPort.togglePlayPause(audioTarget)
+        : await activeAudioPort.play({ target: audioTarget, autoplay: true });
     handleAudioActionOutcome(outcome, activeScope, startEpoch);
   }
 
@@ -1917,8 +1932,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           setExtraAfter(0);
           pendingScrollSegmentIdRef.current = targetSeg.id;
           setWindowAnchorSegmentId(targetSeg.id);
-        } else if (!maybeScrollToSegmentId(targetSeg.id)) {
-          pendingScrollSegmentIdRef.current = targetSeg.id;
+        } else {
+          scrollOrQueueSegment(targetSeg.id);
         }
       }
     }
@@ -1960,8 +1975,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           setExtraAfter(0);
           pendingScrollSegmentIdRef.current = targetSeg.id;
           setWindowAnchorSegmentId(targetSeg.id);
-        } else if (!maybeScrollToSegmentId(targetSeg.id)) {
-          pendingScrollSegmentIdRef.current = targetSeg.id;
+        } else {
+          scrollOrQueueSegment(targetSeg.id);
         }
       } else {
         setCitedSegmentId(null);
@@ -2001,9 +2016,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       setWindowAnchorSegmentId(plan.segmentId);
       return;
     }
-    if (!maybeScrollToSegmentId(plan.segmentId)) {
-      pendingScrollSegmentIdRef.current = plan.segmentId;
-    }
+    scrollOrQueueSegment(plan.segmentId);
   }
 
   function handleSeekOnly(seconds: number) {
@@ -2024,7 +2037,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     const latestSnapshot = scopeAudioSnapshotForMeeting(activeAudioPort.snapshot(), meetingId);
     const effectiveDuration =
       latestSnapshot.durationSeconds > 0 ? latestSnapshot.durationSeconds : (meeting?.lengthSeconds ?? 0);
-    applyManualSeekScroll(latestSnapshot.currentSeconds + deltaSeconds, effectiveDuration);
+    applyManualSeekScroll(resolveSkipBaseSeconds(latestSnapshot) + deltaSeconds, effectiveDuration);
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     void activeAudioPort.skipBy(deltaSeconds, audioTarget).then((outcome) => {
@@ -2087,11 +2100,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   function handleJumpToFocusedSegment() {
     if (!resolvedFocusedSegmentId) return;
     const focusedIndex = transcriptSegments.findIndex((seg) => seg.id === resolvedFocusedSegmentId);
-    const willLayoutChange =
-      isAnyTranscriptFilterActive ||
-      windowAnchorSegmentId !== null ||
-      resolvedContextJumpSegmentId !== null ||
-      !transcriptWindow.items.some((seg) => seg.id === resolvedFocusedSegmentId);
+    const nextWindow = buildTranscriptWindow(transcriptSegments, {
+      focusedSegmentId: resolvedFocusedSegmentId,
+      activeSegmentId: null,
+      extraBefore: 0,
+      extraAfter: 0,
+    });
+    const willLayoutChange = willFocusedSegmentLayoutChange({
+      isAnyTranscriptFilterActive,
+      currentStartIndex: transcriptWindow.startIndex,
+      nextStartIndex: nextWindow.startIndex,
+      focusedSegmentId: resolvedFocusedSegmentId,
+      currentWindowItems: transcriptWindow.items,
+    });
     focusedSegmentYRef.current = resetFocusedSegmentYForJump(
       focusedSegmentYRef.current,
       focusedIndex,
@@ -2103,9 +2124,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         resolvedFocusedSegmentId,
         focusedIndex,
       );
-      setExtraBefore(0);
-      setExtraAfter(0);
     }
+    setExtraBefore(0);
+    setExtraAfter(0);
     pendingScrollSegmentIdRef.current = null;
     clearAllTranscriptFilters();
     setContextJumpSegmentId(null);
@@ -2175,8 +2196,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         setExtraAfter(0);
         pendingScrollSegmentIdRef.current = targetSeg.id;
         setWindowAnchorSegmentId(targetSeg.id);
-      } else if (!maybeScrollToSegmentId(targetSeg.id)) {
-        pendingScrollSegmentIdRef.current = targetSeg.id;
+      } else {
+        scrollOrQueueSegment(targetSeg.id);
       }
     }
   }
@@ -2508,8 +2529,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           }
           pendingScrollSegmentIdRef.current = resolved.segmentId;
           setWindowAnchorSegmentId(resolved.segmentId);
-        } else if (!maybeScrollToSegmentId(resolved.segmentId)) {
-          pendingScrollSegmentIdRef.current = resolved.segmentId;
+        } else {
+          scrollOrQueueSegment(resolved.segmentId);
         }
       }
     }
