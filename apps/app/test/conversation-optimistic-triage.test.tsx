@@ -1656,4 +1656,44 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       restore();
     }
   });
+
+  it('still surfaces InboxScreen bulkResolve errors when onMutate throws and context is undefined (#9366)', async () => {
+    seedDefaults();
+    const body = domHarness.installScopedDom();
+    const restore = patchDomGlobals(body);
+    let cancelSpy: ReturnType<typeof vi.spyOn> | null = null;
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <IntlProvider locale="en" messages={catalog('en')}>
+              <InboxScreen search={{ status: 'new', c: id(1) }} onSearch={() => undefined} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flush();
+
+      await act(async () => {
+        container.querySelector('[data-testid="inbox-bulk-select-visible"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+
+      // Force onMutate's snapshotQueryCaches to throw so TanStack Query passes context=undefined into onError.
+      cancelSpy = vi.spyOn(testState.qc, 'cancelQueries').mockRejectedValueOnce(new Error('Snapshot aborted'));
+      await act(async () => {
+        container.querySelector('[data-testid="inbox-bulk-resolve"]')!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await flush();
+
+      expect(container.querySelector('[data-testid="inbox-bulk-error"]')?.textContent).toContain('Snapshot aborted');
+    } finally {
+      cancelSpy?.mockRestore();
+      restore();
+    }
+  });
 });

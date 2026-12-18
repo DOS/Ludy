@@ -40,9 +40,6 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { formatDateTime } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
 
-let lastObservedOrg: string | null | undefined;
-let observedOrgTransitions = 0;
-
 function readCacheEpoch(): number {
   try {
     const qc = (apiModule as { queryClient?: unknown }).queryClient;
@@ -66,27 +63,17 @@ export const activeOrg = (): string | null => {
   } catch {
     return null;
   }
-  const org = typeof fn === 'function' ? fn() : null;
-  if (lastObservedOrg !== undefined && lastObservedOrg !== org) {
-    observedOrgTransitions += 1;
-  }
-  lastObservedOrg = org;
-  return org;
+  return typeof fn === 'function' ? fn() : null;
 };
 
-export const activeOrgEpoch = (): number => {
-  activeOrg();
-  return readCacheEpoch() + observedOrgTransitions;
-};
+export const activeOrgEpoch = (): number => readCacheEpoch();
 
 export const isSameOrgEpoch = (
   expectedOrg: string | null | undefined,
   expectedEpoch: number | undefined,
 ): boolean => {
-  const currentOrg = activeOrg();
-  const currentEpoch = readCacheEpoch() + observedOrgTransitions;
-  if (expectedOrg !== currentOrg) return false;
-  if (expectedEpoch !== undefined && expectedEpoch !== currentEpoch) return false;
+  if (expectedOrg !== activeOrg()) return false;
+  if (expectedEpoch !== undefined && expectedEpoch !== activeOrgEpoch()) return false;
   return true;
 };
 
@@ -131,7 +118,7 @@ export function DraftAskTrigger({
     mutationFn: () => client.conversations.draftRequest({ conversationId: detail.conversation.id }),
     onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
     onSuccess: (_data, _vars, context) => {
-      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       refresh();
     },
   });
@@ -195,7 +182,7 @@ export function DraftPanel({
     },
     onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
     onSuccess: (_data, retry, context) => {
-      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       if (retry) onDraftDecided?.();
       refresh();
     },
@@ -210,7 +197,7 @@ export function DraftPanel({
     },
     onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
     onSuccess: (_data, _vars, context) => {
-      if (!isSameOrgEpoch(context?.org, context?.orgEpoch)) return;
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       onDraftDecided?.();
       refresh();
     },

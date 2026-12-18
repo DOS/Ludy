@@ -816,7 +816,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     expectedOrg: string | null | undefined,
     expectedEpoch: number | undefined,
   ) => {
-    if (!isSameOrgEpoch(expectedOrg, expectedEpoch)) return;
+    if (expectedOrg !== undefined && !isSameOrgEpoch(expectedOrg, expectedEpoch)) return;
     setBulkError(null);
     setBulkFeedback({ kind, done: res.done.length, skipped: res.skipped.length });
     setSelectedIds(new Set());
@@ -839,7 +839,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       finishBulk(vars.action, res, context?.optimistic.org, context?.optimistic.orgEpoch);
     },
     onError: (err, _vars, context) => {
-      if (!isSameOrgEpoch(context?.optimistic.org, context?.optimistic.orgEpoch)) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       rollbackOptimisticConversationStatus(context?.optimistic);
       setBulkError(err);
     },
@@ -860,7 +860,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       finishBulk('assign', res, context?.optimistic.org, context?.optimistic.orgEpoch);
     },
     onError: (err, _vars, context) => {
-      if (!isSameOrgEpoch(context?.optimistic.org, context?.optimistic.orgEpoch)) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       rollbackOptimisticConversationAssignee(context?.optimistic);
       setBulkError(err);
     },
@@ -871,7 +871,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       optimistic: await applyOptimisticConversationStatus([conversationId], 'resolve', userId),
     }),
     onSuccess: (_res, conversationId, context) => {
-      if (!isSameOrgEpoch(context?.optimistic.org, context?.optimistic.orgEpoch)) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       setBulkError(null);
       setSelectedIds((prev) => {
         if (!prev.has(conversationId)) return prev;
@@ -882,7 +882,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       invalidateInbox();
     },
     onError: (err, _conversationId, context) => {
-      if (!isSameOrgEpoch(context?.optimistic.org, context?.optimistic.orgEpoch)) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       rollbackOptimisticConversationStatus(context?.optimistic);
       setBulkError(err);
     },
