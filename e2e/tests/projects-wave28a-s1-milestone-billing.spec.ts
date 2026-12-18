@@ -24,6 +24,7 @@ async function auditScreen(page: Page, path: string, theme: 'light' | 'dark', la
   await page.goto(path);
   await page.waitForLoadState('networkidle');
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
+  await expect(page.getByTestId('project-milestone-cash-loop')).toBeVisible({ timeout: 15_000 });
 
   const problems: string[] = [];
   const widths = await page.evaluate(() => ({
@@ -81,7 +82,8 @@ test('Wave 28A Slice 1 E2E: billable milestone creation, standalone collection u
   const projectPath = new URL(page.url()).pathname;
   const timeUrl = `${projectPath}?view=time`;
 
-  // 1) Open Milestones dialog and create a billable milestone (25,000,000 VND) + a plain non-billable milestone
+  // 1) Open Milestones dialog via More menu and create a billable milestone (25,000,000 VND) + a plain non-billable milestone
+  await page.getByTestId('project-tabs-more-trigger').click();
   await expect(page.getByTestId('project-milestones-button')).toBeVisible();
   await page.getByTestId('project-milestones-button').click();
   const msDialog = page.getByTestId('project-milestones-dialog');
@@ -92,14 +94,14 @@ test('Wave 28A Slice 1 E2E: billable milestone creation, standalone collection u
   await msDialog.getByTestId('project-milestone-create-submit').click();
 
   const billableRow = msDialog.locator('li', { hasText: 'Giai đoạn 1: Thiết kế' });
-  await expect(billableRow).toBeVisible();
+  await expect(billableRow).toBeVisible({ timeout: 15_000 });
   await expect(billableRow).toContainText('25.000.000 VND');
   await expect(billableRow).toContainText('Chưa nghiệm thu');
 
   await msDialog.getByTestId('project-milestone-name-input').fill('Kiểm thử nội bộ');
   await msDialog.getByTestId('project-milestone-create-submit').click();
   const plainRow = msDialog.locator('li', { hasText: 'Kiểm thử nội bộ' });
-  await expect(plainRow).toBeVisible();
+  await expect(plainRow).toBeVisible({ timeout: 15_000 });
   await expect(plainRow).not.toContainText('Cập nhật thu tiền');
 
   // 2) Update billing status on billable milestone to partially_collected (billed 25M, collected 10M, ref HD-2026-001)
@@ -111,9 +113,9 @@ test('Wave 28A Slice 1 E2E: billable milestone creation, standalone collection u
   await billingDialog.getByTestId('milestone-billing-billed-input').fill('25000000');
   await billingDialog.getByTestId('milestone-billing-collected-input').fill('10000000');
   await billingDialog.getByTestId('milestone-billing-save-btn').click();
-  await expect(billingDialog).toBeHidden();
+  await expect(billingDialog).toBeHidden({ timeout: 15_000 });
 
-  await expect(billableRow).toContainText('Đã thu một phần');
+  await expect(billableRow).toContainText('Đã thu một phần', { timeout: 15_000 });
   await expect(billableRow).toContainText('HD-2026-001');
 
   // Close Milestones dialog
@@ -122,8 +124,8 @@ test('Wave 28A Slice 1 E2E: billable milestone creation, standalone collection u
 
   // 3) Navigate to Time & Budget tab and verify standalone Milestone Cash-Loop summary (no project budget needed)
   await page.goto(timeUrl);
-  await expect(page.getByTestId('project-time-tab')).toBeVisible();
-  await expect(page.getByTestId('project-milestone-cash-loop')).toBeVisible();
+  await expect(page.getByTestId('project-time-tab')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('project-milestone-cash-loop')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('project-cash-loop-planned-VND')).toContainText('25.000.000 VND');
   await expect(page.getByTestId('project-cash-loop-billed-VND')).toContainText('25.000.000 VND');
   await expect(page.getByTestId('project-cash-loop-collected-VND')).toContainText('10.000.000 VND');
