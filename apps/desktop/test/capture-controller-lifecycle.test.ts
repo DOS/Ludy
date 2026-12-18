@@ -214,6 +214,7 @@ describe('capture controller openConsent stale async guards (#9935)', () => {
     try {
       const consentViews: ConsentWindowViewState[] = [];
       const agendaGates: Array<ReturnType<typeof deferred<Response>>> = [];
+      const recoveryAgendaStarted = deferred<void>();
       let createCalls = 0;
 
       const controller = createCaptureController({
@@ -229,6 +230,7 @@ describe('capture controller openConsent stale async guards (#9935)', () => {
           if (u.endsWith('/api/rpc/meetings/captureSuggest')) {
             const gate = deferred<Response>();
             agendaGates.push(gate);
+            if (agendaGates.length === 3) recoveryAgendaStarted.resolve();
             return gate.promise;
           }
           if (u.endsWith('/api/rpc/meetings/create')) {
@@ -276,7 +278,7 @@ describe('capture controller openConsent stale async guards (#9935)', () => {
       // Start an openConsent refresh that stays pending, then submit startCapture which fails with CAPTURE_EVENT_NOT_NEAR.
       const staleOpen = controller.openConsent();
       const startPromise = controller.startCapture(makeDraft({ agendaId: 'evt-old' }));
-      await new Promise((r) => setTimeout(r, 0));
+      await recoveryAgendaStarted.promise;
       expect(createCalls).toBe(1);
       // agendaGates[1] is staleOpen; agendaGates[2] is CAPTURE_EVENT_NOT_NEAR recovery refresh.
       expect(agendaGates).toHaveLength(3);
@@ -360,6 +362,7 @@ describe('capture controller serialized pause/resume transitions (#9935)', () =>
       const ipcTrace: string[] = [];
       let pauseGate: ReturnType<typeof deferred<void>> | null = null;
       let resumeGate: ReturnType<typeof deferred<void>> | null = null;
+      let onResumeStarted: (() => void) | null = null;
       let resumeCalls = 0;
       let piecesDone = false;
       let releasePieces: (() => void) | null = null;
@@ -375,6 +378,8 @@ describe('capture controller serialized pause/resume transitions (#9935)', () =>
           async resume() {
             resumeCalls += 1;
             ipcTrace.push('resume:start');
+            onResumeStarted?.();
+            onResumeStarted = null;
             if (resumeGate) await resumeGate.promise;
             ipcTrace.push('resume:end');
           },
@@ -419,14 +424,16 @@ describe('capture controller serialized pause/resume transitions (#9935)', () =>
       // Rapid pause -> resume while pause() IPC is still pending: resume() must wait until pause() finishes.
       pauseGate = deferred<void>();
       resumeGate = deferred<void>();
+      const firstResumeStarted = deferred<void>();
+      onResumeStarted = () => firstResumeStarted.resolve();
       const p1 = controller.pauseCapture();
       const r1 = controller.resumeCapture();
-      await new Promise((r) => setTimeout(r, 0));
+      await Promise.resolve();
       expect(ipcTrace).toEqual(['pause:start']);
 
       pauseGate.resolve();
       await expect(p1).resolves.toEqual({ ok: true });
-      await new Promise((r) => setTimeout(r, 0));
+      await firstResumeStarted.promise;
       expect(ipcTrace).toEqual(['pause:start', 'pause:end', 'resume:start']);
 
       resumeGate.resolve();
@@ -441,9 +448,11 @@ describe('capture controller serialized pause/resume transitions (#9935)', () =>
       expect(controller.phase()).toBe('paused');
 
       resumeGate = deferred<void>();
+      const secondResumeStarted = deferred<void>();
+      onResumeStarted = () => secondResumeStarted.resolve();
       const double1 = controller.resumeCapture();
       const double2 = controller.resumeCapture();
-      await new Promise((r) => setTimeout(r, 0));
+      await secondResumeStarted.promise;
       expect(resumeCalls).toBe(2);
 
       resumeGate.resolve();
