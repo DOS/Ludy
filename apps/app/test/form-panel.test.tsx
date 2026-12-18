@@ -8,7 +8,7 @@ import { isSaveShortcut } from '../src/components/form-panel.tsx';
 import { catalog } from '../src/i18n/runtime.ts';
 
 const source = readFileSync(new URL('../src/components/form-panel.tsx', import.meta.url), 'utf8');
-const press = (more: Partial<Parameters<typeof isSaveShortcut>[0]> = {}) => ({ key: 'Enter', metaKey: false, ctrlKey: false, nativeEvent: { isComposing: false }, ...more });
+const press = (more: Partial<Parameters<typeof isSaveShortcut>[0]> = {}) => ({ key: 'Enter', metaKey: false, ctrlKey: false, isComposing: false, ...more });
 
 describe('isSaveShortcut', () => {
   it('is Cmd+Enter or Ctrl+Enter', () => {
@@ -18,7 +18,7 @@ describe('isSaveShortcut', () => {
   it('is not a plain Enter, another key, or a composition', () => {
     expect(isSaveShortcut(press())).toBe(false);
     expect(isSaveShortcut(press({ key: 's', ctrlKey: true }))).toBe(false);
-    expect(isSaveShortcut(press({ ctrlKey: true, nativeEvent: { isComposing: true } }))).toBe(false);
+    expect(isSaveShortcut(press({ ctrlKey: true, isComposing: true }))).toBe(false);
   });
 });
 
