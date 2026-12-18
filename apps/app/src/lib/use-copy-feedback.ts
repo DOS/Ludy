@@ -21,19 +21,15 @@ export function useCopyFeedback(copy: (text: string) => Promise<boolean> = copyT
   const run = useCallback(
     (text: string) => {
       const mine = ++seq.current;
-      void copy(text).then(
-        (ok) => {
-          if (mine !== seq.current) return;
-          setState(ok ? 'copied' : 'failed');
-          if (timer.current !== null) clearTimeout(timer.current);
-          timer.current = setTimeout(() => {
-            if (mine === seq.current) setState('idle');
-          }, FEEDBACK_MS);
-        },
-        () => {
-          if (mine === seq.current) setState('failed');
-        },
-      );
+      const settle = (ok: boolean) => {
+        if (mine !== seq.current) return;
+        setState(ok ? 'copied' : 'failed');
+        if (timer.current !== null) clearTimeout(timer.current);
+        timer.current = setTimeout(() => {
+          if (mine === seq.current) setState('idle');
+        }, FEEDBACK_MS);
+      };
+      void copy(text).then(settle, () => settle(false));
     },
     [copy],
   );

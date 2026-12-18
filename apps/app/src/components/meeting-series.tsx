@@ -89,7 +89,7 @@ function OpenItemsCard({
   const copy = useCopyFeedback();
   const counts = seriesTriageCounts(items, userId, today);
   const visible = items.filter((item) => matchesSeriesTriage(item, filter, userId, today));
-  const copyable = visible.some((item) => item.taskHidden !== true);
+  const checklist = formatSeriesChecklist(visible, whoOf);
   return (
     <Card data-testid="series-open-items">
       <CardHeader>
@@ -111,14 +111,15 @@ function OpenItemsCard({
                   onClick={() => setFilter(key)}
                   data-testid={`series-triage-${key}`}
                 >
-                  {t(`triage.${key}`, { count: counts[key] })}
+                  {t(`triage.${key}`, { count: String(counts[key]) })}
                 </Button>
               ))}
             </div>
-            <Button type="button" size="sm" variant="outline" className={PHONE_BUTTON} disabled={!copyable} onClick={() => copy.run(formatSeriesChecklist(visible, whoOf))} data-testid="series-copy">
+            <Button type="button" size="sm" variant="outline" className={PHONE_BUTTON} disabled={checklist === ''} onClick={() => copy.run(checklist)} data-testid="series-copy">
               {t('copyOpen')}
             </Button>
-            {isRecorder && <CarryAll meetingId={meetingId} items={visible} whoOf={whoOf} />}
+            {/* Keyed by the filter: its result speaks of the items it carried, not of another filter's. */}
+            {isRecorder && <CarryAll key={filter} meetingId={meetingId} items={visible} whoOf={whoOf} />}
             <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="series-copy-status">
               {copy.state === 'copied' ? t('copied') : copy.state === 'failed' ? t('copyFailed') : null}
             </span>
