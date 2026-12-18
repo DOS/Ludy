@@ -426,6 +426,53 @@ describe('offscreen capture lifecycle races (#9954)', () => {
     await vi.advanceTimersByTimeAsync(1_100);
     expect(sentMessages).toEqual([{ type: 'tick', elapsedMs: 2_000 }]);
   });
+
+  it('sends capture-start reply before emitting lost when running.onLost fires synchronously during start (#9996)', async () => {
+    vi.resetModules();
+    const events: string[] = [];
+    const listeners: RuntimeListener[] = [];
+
+    vi.doMock('../src/capture-run.ts', () => ({
+      startCapture: async () => ({
+        ok: true,
+        running: {
+          meetingId: MEETING_ID,
+          startedAt: 1_700_000_000_000,
+          micMissing: false,
+          elapsedMs: () => 0,
+          onLost: (cb: (reason: 'tab_closed' | 'unknown' | 'storage_full') => void) => {
+            cb('tab_closed');
+          },
+          stop: async () => ({ uploaded: false, meetingId: MEETING_ID }),
+        },
+      }),
+    }));
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        id: 'ext-offscreen',
+        sendMessage: async (msg: { type?: string }) => {
+          if (msg.type === 'lost') events.push('lost-sent');
+          return undefined;
+        },
+        onMessage: {
+          addListener: (fn: RuntimeListener) => listeners.push(fn),
+        },
+      },
+    });
+
+    await import('../src/offscreen.ts');
+    const reply = await new Promise<unknown>((resolve) => {
+      const handled = listeners[0]!(baseCaptureStart('stream-sync-lost'), { id: 'ext-offscreen' }, (res) => {
+        events.push('start-replied');
+        resolve(res);
+      });
+      expect(handled).toBe(true);
+    });
+    expect(reply).toMatchObject({ ok: true, meetingId: MEETING_ID });
+    await settle();
+    expect(events).toEqual(['start-replied', 'lost-sent']);
+  });
 });
 
 describe('background worker lifecycle races (#9954)', () => {
@@ -712,7 +759,7 @@ describe('background worker lifecycle races (#9954)', () => {
       return new Response('{}', { status: 404 });
     };
 
-    // Case 1: storage.local.remove(LOST_KEY) fails after capture-start succeeds -> rollback stop + close + preserve '!' badge.
+    // Case 1: storage.local.remove(LOST_KEY) fails before capture-start -> close offscreen + preserve '!' badge without starting capture.
     const bgRemoveFail = await bootBackground({
       storage: {
         [LOST_KEY]: {
@@ -742,7 +789,7 @@ describe('background worker lifecycle races (#9954)', () => {
 
     const removeFailReply = await bgRemoveFail.sendAsync(baseStartRequest('stream-rm-fail'));
     expect(removeFailReply).toEqual({ ok: false, reason: 'setup' });
-    expect(bgRemoveFail.sentMessages).toContainEqual({ target: 'offscreen', type: 'capture-stop' });
+    expect(bgRemoveFail.sentMessages).toEqual([]);
     expect(bgRemoveFail.getCloseDocumentCalls()).toBe(1);
     expect(bgRemoveFail.storageData[RECORDING_KEY]).toBeUndefined();
     expect(bgRemoveFail.badgeState.text).toBe('!');

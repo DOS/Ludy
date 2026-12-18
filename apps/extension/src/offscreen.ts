@@ -36,6 +36,17 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       respond({ ok: false, reason: 'invalid' } satisfies StartReply);
       return undefined;
     }
+    let markStartResponded!: () => void;
+    const startResponded = new Promise<void>((resolve) => {
+      markStartResponded = resolve;
+    });
+    const respondStart = (reply: StartReply): void => {
+      try {
+        respond(reply);
+      } finally {
+        markStartResponded();
+      }
+    };
     void (async (): Promise<StartReply> => {
       if (current || starting || stopping) return { ok: false, reason: 'busy' };
       starting = true;
@@ -64,6 +75,8 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
               } catch {
                 done = { uploaded: false, meetingId: running.meetingId };
               }
+              // Wait until capture-start's reply has been sent so the worker can bind meetingId before receiving 'lost'.
+              await startResponded;
               await chrome.runtime
                 .sendMessage({
                   type: 'lost',
@@ -103,7 +116,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       } finally {
         starting = false;
       }
-    })().then(respond, () => respond({ ok: false, reason: 'setup' } satisfies StartReply));
+    })().then(respondStart, () => respondStart({ ok: false, reason: 'setup' } satisfies StartReply));
     return true;
   }
   if (message.type === 'capture-pause') {

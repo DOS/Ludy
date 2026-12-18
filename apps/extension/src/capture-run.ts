@@ -200,10 +200,20 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         cleanups.push(() => stopStreamTracks(tab));
         // The tab's own tracks end when the tab is closed or its capture is taken away; the mix below would keep recording silence.
         for (const track of tab.getTracks()) track.addEventListener?.('ended', () => fireLost('tab_closed'));
-        const mic = await deps.getMicStream();
-        if (mic) cleanups.push(() => stopStreamTracks(mic));
-        micMissing = mic === null;
-        micTracks = (mic?.getAudioTracks() ?? []) as Array<{ enabled?: boolean }>;
+        const rawMic = await deps.getMicStream();
+        const rawMicAudioTracks =
+          rawMic && typeof rawMic.getAudioTracks === 'function' ? rawMic.getAudioTracks() : [];
+        let mic: MediaStream | null = null;
+        if (rawMic && rawMicAudioTracks.length > 0) {
+          mic = rawMic;
+          cleanups.push(() => stopStreamTracks(mic));
+          micMissing = false;
+          micTracks = rawMicAudioTracks as Array<{ enabled?: boolean }>;
+        } else {
+          if (rawMic) stopStreamTracks(rawMic);
+          micMissing = true;
+          micTracks = [];
+        }
         // The tab goes quiet for the member when captured; it is played again through the mix's context.
         const context = new AudioContext();
         cleanups.push(() => {
@@ -716,12 +726,18 @@ export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Clie
   try {
     const recording = await assembleRecording(deps.store, meta);
     if (!recording) {
-      await deps.store.remove(meta.id);
+      await deps.store.remove(meta.id).catch(() => undefined);
       await reportEnded(client, meta);
       return { ok: false, message: 'Không có âm thanh nào được lưu' };
     }
     await client.uploadMedia({ meetingId: meta.meetingId, kind: meta.kind, file: recording.file, lengthSeconds: recording.lengthSeconds, uploads, ...stopReasonOf(meta) });
-    await deps.store.remove(meta.id);
+    try {
+      await deps.store.remove(meta.id);
+    } catch (error) {
+      console.warn('[clipper] post-upload local store cleanup failed', {
+        name: error instanceof Error ? error.name : typeof error,
+      });
+    }
     return { ok: true };
   } catch (error) {
     // The copy stays on the device for a retry, but the recording itself is over.

@@ -4,7 +4,7 @@
 import type { ChunkStore, RecordingMeta } from '@ludy/meeting-recorder';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from '../src/api.ts';
-import { startCapture, type CaptureDeps, type CaptureParams } from '../src/capture-run.ts';
+import { startCapture, uploadSaved, type CaptureDeps, type CaptureParams } from '../src/capture-run.ts';
 
 interface FakeTrack {
   enabled: boolean;
@@ -794,5 +794,106 @@ describe('capture-run pause()/resume() hardening against InvalidStateError and s
 
     const stopResult = await stopPromise;
     expect(stopResult).toEqual({ uploaded: true, meetingId: 'mtg-pause-stop-race' });
+  });
+});
+
+describe('capture-run post-upload IDB cleanup isolation and empty-mic fallback (#9996)', () => {
+  it('returns { ok: true } and does not call reportEnded when store.remove() rejects after uploadMedia() resolves', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { store } = memoryStore();
+    const meta: RecordingMeta = {
+      id: 'rec-idb-cleanup-fail',
+      scope: 'org-1',
+      meetingId: 'mtg-idb-cleanup-fail',
+      title: 'Sales Demo',
+      kind: 'audio',
+      mimeType: 'audio/webm',
+      startedAt: 1_700_000_000_000,
+      elapsedMs: 12_000,
+      chunkCount: 1,
+      updatedAt: 1_700_000_012_000,
+      stopped: 'user',
+    };
+    await store.put(meta);
+    await store.append(meta.id, 0, new Blob(['audio-payload'], { type: 'audio/webm' }));
+
+    const removeMock = vi.fn(async () => {
+      throw Object.assign(new Error('secret-idb-detail'), { name: 'AbortError' });
+    });
+    const failingRemoveStore: ChunkStore = {
+      ...store,
+      remove: removeMock,
+    };
+
+    const { client, stoppedCalls, uploaded } = makeClient(meta.meetingId);
+    const result = await uploadSaved({ store: failingRemoveStore }, client as unknown as Client, 'direct', meta);
+
+    expect(result).toEqual({ ok: true });
+    expect(uploaded).toHaveLength(1);
+    expect(removeMock).toHaveBeenCalledTimes(1);
+    expect(removeMock).toHaveBeenCalledWith(meta.id);
+    expect(client.recordingStopped).not.toHaveBeenCalled();
+    expect(stoppedCalls).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).toContain('AbortError');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-idb-detail');
+  });
+
+  it('degrades cleanly to micMissing: true and continues tab capture when getMicStream() returns a 0-audio-track MediaStream', async () => {
+    const tabTrack = makeTrack();
+    const strayMicNonAudioTrack = makeTrack();
+    const mixTrack = makeTrack();
+    const ctxClose = vi.fn(async () => undefined);
+    const sourceStreams: FakeStream[] = [];
+    let nowMs = 8_000_000;
+
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    vi.stubGlobal('MediaStream', FakeStream);
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        state = 'running';
+        destination = {};
+        createMediaStreamDestination = () => ({ stream: new FakeStream([mixTrack]) });
+        createMediaStreamSource = (s: FakeStream) => {
+          sourceStreams.push(s);
+          if (s.getAudioTracks().length === 0) {
+            throw new DOMException('MediaStream has no audio track', 'InvalidStateError');
+          }
+          return { connect: () => undefined };
+        };
+        close = ctxClose;
+      },
+    );
+
+    const tabStream = new FakeStream([tabTrack]);
+    const emptyMicStream = new FakeStream([], [strayMicNonAudioTrack]);
+    const { store } = memoryStore();
+    const { client, uploaded } = makeClient('mtg-empty-mic');
+
+    const res = await startCapture(baseParams(), {
+      store,
+      client: () => client as unknown as Client,
+      getTabStream: async () => tabStream as unknown as MediaStream,
+      getMicStream: async () => emptyMicStream as unknown as MediaStream,
+      now: () => nowMs,
+    });
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error('expected startCapture to succeed with 0-track mic');
+    expect(res.running.micMissing).toBe(true);
+    expect(strayMicNonAudioTrack.stop).toHaveBeenCalledTimes(1);
+    expect(sourceStreams).toEqual([tabStream]);
+
+    const mainRec = FakeRecorder.instances[0];
+    if (!mainRec) throw new Error('missing recorder');
+    nowMs += 5_000;
+    mainRec.emitChunk('tab-only-audio');
+
+    const stopped = await res.running.stop();
+    expect(stopped).toEqual({ uploaded: true, meetingId: 'mtg-empty-mic' });
+    expect(uploaded).toHaveLength(1);
+    expect(tabTrack.stop).toHaveBeenCalled();
+    expect(ctxClose).toHaveBeenCalledTimes(1);
   });
 });
