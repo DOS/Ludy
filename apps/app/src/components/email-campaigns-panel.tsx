@@ -64,6 +64,17 @@ const refreshCampaigns = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.email.marketingStatus.key() });
 };
 
+export function toDatetimeLocalValue(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatSlotHour(hour: number): string {
+  return `${String(Math.max(0, Math.min(23, Math.trunc(hour)))).padStart(2, '0')}:00`;
+}
+
 function stripQcPrefixUi(raw: string): string {
   let s = raw.trimStart();
   while (s.slice(0, 4).toLowerCase() === '[qc]') {
@@ -305,6 +316,19 @@ export function EmailCampaignsPanel({
     enabled: Boolean(selectedId),
     refetchInterval: (q) =>
       q.state.data?.campaign.status === 'sending' || q.state.data?.campaign.status === 'scheduled' ? 5000 : false,
+  });
+  const approvedCampaign =
+    canManage && detailQuery.data?.campaign.status === 'approved' ? detailQuery.data.campaign : null;
+  const sendTimeSuggestionQuery = useQuery({
+    ...orpc.email.suggestCampaignSendTime.queryOptions({
+      input: {
+        audienceId: approvedCampaign?.audienceId ?? '',
+        ...(approvedCampaign?.id ? { campaignId: approvedCampaign.id } : {}),
+        language: uiLocale,
+      },
+    }),
+    enabled: Boolean(approvedCampaign),
+    staleTime: 60_000,
   });
   const orgQuery = useQuery({
     ...orpc.org.get.queryOptions(),
@@ -590,6 +614,7 @@ export function EmailCampaignsPanel({
 
   const closeDetailSheet = () => {
     setSelectedId(null);
+    setScheduleAt('');
     setTestSendVariant('A');
     setAbPickReason('');
     setPreviewUrl(null);
@@ -601,6 +626,7 @@ export function EmailCampaignsPanel({
 
   const openDetailSheet = (id: string) => {
     if (selectedId !== id) {
+      setScheduleAt('');
       setTestSendVariant('A');
       setAbPickReason('');
       setPreviewUrl(null);
@@ -2339,6 +2365,90 @@ export function EmailCampaignsPanel({
                   );
                   return (
                     <div className="space-y-3 rounded-md border border-border p-3">
+                      <div
+                        className="space-y-2.5 rounded-md border border-border bg-muted/30 p-3"
+                        data-testid="email-send-time-suggestion"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-sm font-medium text-foreground">
+                            {t('sendTimeTitle', { name: marketingName })}
+                          </p>
+                          {sendTimeSuggestionQuery.data && (
+                            <Badge variant={sendTimeSuggestionQuery.data.source === 'history' ? 'secondary' : 'outline'}>
+                              {sendTimeSuggestionQuery.data.source === 'history'
+                                ? t('sendTimeBadgeHistory', { days: String(sendTimeSuggestionQuery.data.sample.windowDays) })
+                                : t('sendTimeBadgeDefault')}
+                            </Badge>
+                          )}
+                        </div>
+                        {sendTimeSuggestionQuery.isLoading && !sendTimeSuggestionQuery.data && (
+                          <p className="text-xs text-muted-foreground">
+                            {t('sendTimeLoading', { name: marketingName })}
+                          </p>
+                        )}
+                        {sendTimeSuggestionQuery.error && !sendTimeSuggestionQuery.data && (
+                          <p className="text-xs text-muted-foreground">{t('sendTimeUnavailable')}</p>
+                        )}
+                        {sendTimeSuggestionQuery.data && (
+                          <>
+                            <p className="text-sm text-foreground">{sendTimeSuggestionQuery.data.explanation}</p>
+                            <div className="space-y-2">
+                              {sendTimeSuggestionQuery.data.slots.map((slot) => {
+                                const weekdayKey = String(slot.weekday) as '1' | '2' | '3' | '4' | '5' | '6' | '7';
+                                const weekdayLabel = t(`sendTimeWeekdays.${weekdayKey}`);
+                                const hourLabel = formatSlotHour(slot.hour);
+                                const slotInputValue = toDatetimeLocalValue(slot.suggestedSendAt);
+                                const parsedScheduleMs = trimmedScheduleAt ? Date.parse(trimmedScheduleAt) : Number.NaN;
+                                const parsedSlotMs = slotInputValue ? Date.parse(slotInputValue) : Number.NaN;
+                                const isApplied = Boolean(
+                                  trimmedScheduleAt &&
+                                    slotInputValue &&
+                                    (trimmedScheduleAt === slotInputValue ||
+                                      (Number.isFinite(parsedScheduleMs) &&
+                                        Number.isFinite(parsedSlotMs) &&
+                                        parsedScheduleMs === parsedSlotMs)),
+                                );
+                                return (
+                                  <div
+                                    key={`${slot.weekday}-${slot.hour}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2"
+                                  >
+                                    <div className="min-w-0 space-y-0.5">
+                                      <p className="text-sm font-medium text-foreground">
+                                        {weekdayLabel} · {hourLabel} (GMT+7)
+                                      </p>
+                                      <p className="text-xs text-muted-foreground">
+                                        {t('sendTimeNextDate', { date: dateTime(slot.suggestedSendAt) })}
+                                        {sendTimeSuggestionQuery.data.source === 'history'
+                                          ? ` · ${t('sendTimeSlotMetrics', {
+                                              clicks: String(slot.clickCount),
+                                              replies: String(slot.replyCount),
+                                            })}`
+                                          : ''}
+                                      </p>
+                                    </div>
+                                    <Button
+                                      type="button"
+                                      variant={isApplied ? 'secondary' : 'outline'}
+                                      className={TOUCH_BUTTON}
+                                      aria-pressed={isApplied}
+                                      aria-label={t('sendTimeApplyAria', { weekday: weekdayLabel, time: hourLabel })}
+                                      onClick={() => {
+                                        if (slotInputValue) {
+                                          setScheduleAt(slotInputValue);
+                                        }
+                                      }}
+                                    >
+                                      {isApplied ? t('sendTimeAppliedButton') : t('sendTimeApplyButton')}
+                                    </Button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                            <p className="text-xs text-muted-foreground">{t('sendTimeSignalNote')}</p>
+                          </>
+                        )}
+                      </div>
                       <Field label={t('scheduleAtLabel')} id="email-campaign-schedule-at" hint={t('scheduleAtHint')}>
                         {(control) => (
                           <Input

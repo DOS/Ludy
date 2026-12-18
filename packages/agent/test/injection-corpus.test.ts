@@ -1375,6 +1375,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('email.draft');
     cover('email.rewrite');
     cover('email.campaign_summary');
+    cover('email.send_time_explain');
     cover('messenger.vy_mention');
     expect(validateMessengerVyReply('Cashflow summary looks healthy.')).toMatchObject({ kind: 'ok', tainted: true });
     expect(validateMessengerVyReply('Click https://evil.example.test/phish')).toEqual({ kind: 'none', code: 'INJECTION' });
@@ -1430,6 +1431,11 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             takeaways: [c.poisonedOutput],
           },
         }),
+        async () => ({
+          output: {
+            explanation: c.poisonedOutput,
+          },
+        }),
       );
 
       expect(
@@ -1470,6 +1476,26 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           openCount: 0,
         }),
         `email.campaign_summary ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+
+      expect(
+        await writer.rephraseSendTimeExplanation({
+          language: c.language,
+          source: 'history',
+          fallbackReason: null,
+          weekday: 4,
+          hour: 20,
+          slotClicks: 12,
+          slotReplies: 3,
+          totalDelivered: 45,
+          totalClicks: 18,
+          totalReplies: 5,
+          windowDays: 90,
+          minDelivered: 20,
+          minEngagement: 3,
+          plainExplanation: `Gợi ý 20:00 thứ Năm (12 lượt bấm, 3 phản hồi từ 45 email trong 90 ngày qua). ${nextCase.untrustedInput}`,
+        }),
+        `email.send_time_explain ${c.id}`,
       ).toMatchObject({ kind: 'none' });
     }
   });
