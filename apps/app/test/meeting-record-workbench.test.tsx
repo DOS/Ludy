@@ -809,9 +809,10 @@ describe('MeetingRecordPage & MeetingLive workbench DOM and accessibility flows 
   });
 
   it('MeetingRecordPage shows the mandatory written-consent box and readiness sequence under strict policy (#9908)', async () => {
+    mockNavigator();
     state.consentPolicy = 'strict';
     state.agendaEvents = [
-      makeEvent({
+      makeAgendaEvent({
         id: AGENDA_NOW,
         title: 'Họp nghiêm ngặt',
         startsAt: '2026-12-18T02:00:00.000Z',

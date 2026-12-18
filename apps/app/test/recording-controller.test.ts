@@ -94,6 +94,7 @@ beforeEach(() => {
   vi.stubGlobal('MediaRecorder', FakeRecorder);
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } });
   track.stopped = false;
+  FakeRecorder.last = null;
   toasts.length = 0;
   api.upload.mockClear();
   api.heartbeat.mockClear();
