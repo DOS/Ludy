@@ -377,7 +377,13 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     await deps.deleteTempFile(uri).catch(() => undefined);
   }
 
-  function releaseNativePlayerSync(): string | null {
+  function clearPendingCommands(): void {
+    pendingSeekSeconds = null;
+    pendingAutoPlay = false;
+    seekingTargetSeconds = null;
+  }
+
+  function releaseNativePlayerSync(options?: { skipPause?: boolean }): string | null {
     if (activeAbort) {
       activeAbort.abort();
       activeAbort = null;
@@ -393,10 +399,12 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     const player = activePlayer;
     activePlayer = null;
     if (player) {
-      try {
-        player.pause();
-      } catch {
-        // Best-effort pause before release.
+      if (!options?.skipPause) {
+        try {
+          player.pause();
+        } catch {
+          // Best-effort pause before release.
+        }
       }
       try {
         player.remove?.();
@@ -440,11 +448,17 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
             await player.seekTo(seekTarget);
           } catch {
             if (loadEpoch === myEpoch && activePlayer === player) {
-              pendingSeekSeconds = null;
-              pendingAutoPlay = false;
-              seekingTargetSeconds = null;
-              updateState({ status: 'error', errorReason: 'playback-error', isBuffering: false });
-              await releaseNativePlayer();
+              loadEpoch += 1;
+              inFlightLoad = null;
+              clearPendingCommands();
+              const tempUri = releaseNativePlayerSync();
+              updateState({
+                status: 'error',
+                errorReason: 'playback-error',
+                isBuffering: false,
+                retryAfterSeconds: null,
+              });
+              await cleanupTempFile(tempUri);
             }
             return false;
           }
@@ -458,11 +472,17 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
             updateState({ status: 'playing', didJustFinish: false, errorReason: null, retryAfterSeconds: null });
           } catch {
             if (loadEpoch === myEpoch && activePlayer === player) {
-              pendingSeekSeconds = null;
-              pendingAutoPlay = false;
-              seekingTargetSeconds = null;
-              updateState({ status: 'error', errorReason: 'playback-error', isBuffering: false });
-              await releaseNativePlayer();
+              loadEpoch += 1;
+              inFlightLoad = null;
+              clearPendingCommands();
+              const tempUri = releaseNativePlayerSync();
+              updateState({
+                status: 'error',
+                errorReason: 'playback-error',
+                isBuffering: false,
+                retryAfterSeconds: null,
+              });
+              await cleanupTempFile(tempUri);
             }
             return false;
           }
@@ -472,7 +492,9 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
       }
       return true;
     } finally {
-      flushingPending = false;
+      if (loadEpoch === myEpoch) {
+        flushingPending = false;
+      }
     }
   }
 
@@ -498,16 +520,17 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         });
         return;
       }
-      pendingSeekSeconds = null;
-      pendingAutoPlay = false;
-      seekingTargetSeconds = null;
+      loadEpoch += 1;
+      inFlightLoad = null;
+      clearPendingCommands();
+      const tempUri = releaseNativePlayerSync();
       updateState({
         status: 'error',
         isBuffering: false,
         errorReason: 'playback-error',
         retryAfterSeconds: null,
       });
-      void releaseNativePlayer();
+      void cleanupTempFile(tempUri);
       return;
     }
 
@@ -532,6 +555,9 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
 
     const isLoaded = Boolean(status.isLoaded ?? player.isLoaded);
     playerLoaded = isLoaded;
+    if (isLoaded && pendingSeekSeconds === null && seekingTargetSeconds === null && !pendingAutoPlay) {
+      tokenRecoveryAttempted = false;
+    }
     const didJustFinish = status.didJustFinish === true;
     const playing = didJustFinish ? false : Boolean(status.playing ?? player.playing);
     const isBuffering = Boolean(status.isBuffering ?? player.isBuffering);
@@ -635,9 +661,8 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     };
   }
 
-  function isTargetStillActive(target: MeetingAudioLoadTarget, myEpoch: number): boolean {
+  function isTargetMountedAndCurrent(target: MeetingAudioLoadTarget, myEpoch: number): boolean {
     if (loadEpoch !== myEpoch) return false;
-    if (deps.isOffline?.()) return false;
     if (deps.isActive && !deps.isActive({ serverUrl: target.serverUrl, orgSlug: target.orgSlug, meetingId: target.meetingId })) {
       return false;
     }
@@ -664,7 +689,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     ) {
       return { ok: true };
     }
-    if (!options?.forceReload && inFlightLoad && inFlightLoad.scopeKey === scopeKey) {
+    if (!options?.forceReload && inFlightLoad && inFlightLoad.epoch === loadEpoch && inFlightLoad.scopeKey === scopeKey) {
       return inFlightLoad.promise;
     }
 
@@ -681,15 +706,45 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
 
     let settled = false;
     const loadPromise = (async (): Promise<MeetingAudioActionResult> => {
+      let abortController: AbortController | null = null;
+      const failMidLoad = async (
+        reason: MeetingAudioErrorReason,
+        retryAfterSeconds: number | null,
+        tempUriToCleanup?: string | null,
+        includeRetryAfterInResult = false,
+      ): Promise<MeetingAudioActionResult> => {
+        clearPendingCommands();
+        clearInFlightLoad(myEpoch);
+        if (abortController && activeAbort === abortController) {
+          abortController.abort();
+          activeAbort = null;
+        }
+        updateState({
+          status: 'error',
+          isBuffering: false,
+          errorReason: reason,
+          retryAfterSeconds,
+        });
+        if (tempUriToCleanup) {
+          await cleanupTempFile(tempUriToCleanup);
+        }
+        return includeRetryAfterInResult ? { ok: false, reason, retryAfterSeconds } : { ok: false, reason };
+      };
+
       try {
         if (staleTempUri) {
           await cleanupTempFile(staleTempUri);
-          if (loadEpoch !== myEpoch) {
-            return { ok: false, reason: 'unavailable' };
+        }
+        if (!isTargetMountedAndCurrent(target, myEpoch)) {
+          if (loadEpoch === myEpoch) {
+            clearPendingCommands();
           }
+          return { ok: false, reason: 'unavailable' };
         }
 
         if (deps.isOffline?.()) {
+          clearPendingCommands();
+          clearInFlightLoad(myEpoch);
           updateState({
             status: 'error',
             meetingId: target.meetingId,
@@ -703,6 +758,8 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         }
 
         if (!url || !target.orgSlug) {
+          clearPendingCommands();
+          clearInFlightLoad(myEpoch);
           updateState({
             status: 'error',
             meetingId: target.meetingId,
@@ -715,8 +772,9 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
           return { ok: false, reason: 'unavailable' };
         }
 
-        const abortController = new AbortController();
-        activeAbort = abortController;
+        const currentAbort = new AbortController();
+        abortController = currentAbort;
+        activeAbort = currentAbort;
         updateState({
           status: 'loading',
           meetingId: target.meetingId,
@@ -729,12 +787,17 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         });
 
         const mod = await resolveModule();
-        if (!isTargetStillActive(target, myEpoch)) {
+        if (!isTargetMountedAndCurrent(target, myEpoch)) {
+          if (loadEpoch === myEpoch) {
+            clearPendingCommands();
+          }
           return { ok: false, reason: 'unavailable' };
         }
+        if (deps.isOffline?.()) {
+          return failMidLoad('offline', null);
+        }
         if (!mod || typeof mod.createAudioPlayer !== 'function') {
-          updateState({ status: 'error', isBuffering: false, errorReason: 'unavailable', retryAfterSeconds: null });
-          return { ok: false, reason: 'unavailable' };
+          return failMidLoad('unavailable', null);
         }
 
         let token: string | null = null;
@@ -743,39 +806,40 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         } catch {
           token = null;
         }
-        if (!isTargetStillActive(target, myEpoch)) {
+        if (!isTargetMountedAndCurrent(target, myEpoch)) {
+          if (loadEpoch === myEpoch) {
+            clearPendingCommands();
+          }
           return { ok: false, reason: 'unavailable' };
         }
+        if (deps.isOffline?.()) {
+          return failMidLoad('offline', null);
+        }
         if (!token) {
-          updateState({ status: 'error', isBuffering: false, errorReason: 'auth', retryAfterSeconds: null });
-          return { ok: false, reason: 'auth' };
+          return failMidLoad('auth', null);
         }
 
         const headers = requestHeaders(token, target.orgSlug);
         const prepared = await preflightAudio(
           url,
           headers,
-          abortController.signal,
-          () => !abortController.signal.aborted && isTargetStillActive(target, myEpoch),
+          currentAbort.signal,
+          () => !currentAbort.signal.aborted && isTargetMountedAndCurrent(target, myEpoch) && !deps.isOffline?.(),
         );
-        if (!isTargetStillActive(target, myEpoch)) {
+        if (!isTargetMountedAndCurrent(target, myEpoch)) {
+          if (loadEpoch === myEpoch) {
+            clearPendingCommands();
+          }
           if (prepared.ok && prepared.isTempFile) {
             await cleanupTempFile(prepared.source.uri);
           }
           return { ok: false, reason: 'unavailable' };
         }
+        if (deps.isOffline?.()) {
+          return failMidLoad('offline', null, prepared.ok && prepared.isTempFile ? prepared.source.uri : null);
+        }
         if (!prepared.ok) {
-          updateState({
-            status: 'error',
-            isBuffering: false,
-            errorReason: prepared.reason,
-            retryAfterSeconds: prepared.retryAfterSeconds,
-          });
-          return {
-            ok: false,
-            reason: prepared.reason,
-            retryAfterSeconds: prepared.retryAfterSeconds,
-          };
+          return failMidLoad(prepared.reason, prepared.retryAfterSeconds, null, true);
         }
 
         if (!deps.isRecordingActive?.() && typeof mod.setAudioModeAsync === 'function') {
@@ -787,14 +851,18 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
               interruptionMode: 'doNotMix',
             })
             .catch(() => undefined);
-          if (!isTargetStillActive(target, myEpoch)) {
+          if (!isTargetMountedAndCurrent(target, myEpoch)) {
             if (loadEpoch === myEpoch) {
+              clearPendingCommands();
               await releaseNativePlayer();
             }
             if (prepared.isTempFile) {
               await cleanupTempFile(prepared.source.uri);
             }
             return { ok: false, reason: 'unavailable' };
+          }
+          if (deps.isOffline?.()) {
+            return failMidLoad('offline', null, prepared.isTempFile ? prepared.source.uri : null);
           }
         }
 
@@ -806,9 +874,12 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
             keepAudioSessionActive: false,
           });
         } catch {
+          if (isTargetMountedAndCurrent(target, myEpoch)) {
+            return failMidLoad('unavailable', null, prepared.isTempFile ? prepared.source.uri : null);
+          }
           if (loadEpoch === myEpoch) {
+            clearPendingCommands();
             await releaseNativePlayer();
-            updateState({ status: 'error', isBuffering: false, errorReason: 'unavailable', retryAfterSeconds: null });
           }
           if (prepared.isTempFile) {
             await cleanupTempFile(prepared.source.uri);
@@ -852,6 +923,10 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
 
         return { ok: true };
       } finally {
+        if (abortController && activeAbort === abortController) {
+          abortController.abort();
+          activeAbort = null;
+        }
         settled = true;
         clearInFlightLoad(myEpoch);
       }
@@ -877,7 +952,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     const sameLoadedScope = Boolean(
       activePlayer && activeScopeKey === scopeKey && state.status !== 'error' && state.status !== 'idle',
     );
-    const sameInFlightScope = inFlightLoad?.scopeKey === scopeKey;
+    const sameInFlightScope = inFlightLoad?.epoch === loadEpoch && inFlightLoad.scopeKey === scopeKey;
     const sameScope = sameLoadedScope || sameInFlightScope;
     const clampDuration = sameScope ? state.durationSeconds || target.durationHintSeconds : target.durationHintSeconds;
     return { scopeKey, sameLoadedScope, sameInFlightScope, sameScope, clampDuration };
@@ -901,15 +976,33 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
     } catch {
       latestToken = null;
     }
-    if (loadEpoch !== preEpoch || !isTargetStillActive(target, preEpoch)) {
+    if (!isTargetMountedAndCurrent(target, preEpoch)) {
+      if (loadEpoch === preEpoch) {
+        clearPendingCommands();
+      }
       return { action: 'done', result: { ok: false, reason: 'unavailable' } };
     }
+    if (deps.isOffline?.()) {
+      loadEpoch += 1;
+      inFlightLoad = null;
+      clearPendingCommands();
+      const tempUri = releaseNativePlayerSync();
+      updateState({
+        status: 'error',
+        isBuffering: false,
+        errorReason: 'offline',
+        retryAfterSeconds: null,
+      });
+      await cleanupTempFile(tempUri);
+      return { action: 'done', result: { ok: false, reason: 'offline' } };
+    }
     if (!latestToken) {
-      pendingSeekSeconds = null;
-      pendingAutoPlay = false;
-      seekingTargetSeconds = null;
+      loadEpoch += 1;
+      inFlightLoad = null;
+      clearPendingCommands();
+      const tempUri = releaseNativePlayerSync();
       updateState({ status: 'error', isBuffering: false, errorReason: 'auth', retryAfterSeconds: null });
-      await releaseNativePlayer();
+      await cleanupTempFile(tempUri);
       return { action: 'done', result: { ok: false, reason: 'auth' } };
     }
     if (activeToken && latestToken !== activeToken) {
@@ -1017,7 +1110,7 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
       pendingAutoPlay = false;
       if (!activePlayer) {
         if (state.status === 'playing') {
-          updateState({ status: 'paused' });
+          updateState({ status: 'paused', isBuffering: false });
         }
         return;
       }
@@ -1025,22 +1118,45 @@ export function createMeetingAudioPlayerPort(deps: MeetingAudioPlayerDeps): Meet
         activePlayer.pause();
         updateState({ status: 'paused', isBuffering: false });
       } catch {
-        updateState({ status: 'error', errorReason: 'playback-error', isBuffering: false });
+        loadEpoch += 1;
+        inFlightLoad = null;
+        clearPendingCommands();
+        const tempUri = releaseNativePlayerSync({ skipPause: true });
+        updateState({
+          status: 'error',
+          isBuffering: false,
+          errorReason: 'playback-error',
+          retryAfterSeconds: null,
+        });
+        void cleanupTempFile(tempUri);
       }
     },
 
     async togglePlayPause(target) {
       if (state.status === 'playing') {
         pendingAutoPlay = false;
-        if (activePlayer) {
-          try {
-            activePlayer.pause();
-            updateState({ status: 'paused', isBuffering: false });
-          } catch {
-            updateState({ status: 'error', errorReason: 'playback-error', isBuffering: false });
-          }
+        if (!activePlayer) {
+          updateState({ status: 'paused', isBuffering: false });
+          return { ok: true };
         }
-        return { ok: true };
+        try {
+          activePlayer.pause();
+          updateState({ status: 'paused', isBuffering: false });
+          return { ok: true };
+        } catch {
+          loadEpoch += 1;
+          inFlightLoad = null;
+          clearPendingCommands();
+          const tempUri = releaseNativePlayerSync({ skipPause: true });
+          updateState({
+            status: 'error',
+            isBuffering: false,
+            errorReason: 'playback-error',
+            retryAfterSeconds: null,
+          });
+          await cleanupTempFile(tempUri);
+          return { ok: false, reason: 'playback-error' };
+        }
       }
       const resolvedTarget = target ?? activeTarget;
       if (!resolvedTarget) {
