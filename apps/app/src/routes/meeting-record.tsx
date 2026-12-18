@@ -214,7 +214,9 @@ function LiveScratchpad({
   const copyMountedRef = useRef(true);
   const copySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlightPromiseRef = useRef<Promise<{ updatedAt: string | null } | null> | null>(null);
+  // The autosave in flight and the body it sends, so the Stop flush does not send the same body a second time.
+  const inFlightPromiseRef = useRef<{ body: string; promise: Promise<{ updatedAt: string | null } | null> } | null>(null);
+  const mountedRef = useRef(true);
   const queuedSaveRef = useRef(false);
 
   useEffect(() => {
@@ -228,8 +230,10 @@ function LiveScratchpad({
 
   useEffect(() => {
     copyMountedRef.current = true;
+    mountedRef.current = true;
     return () => {
       copyMountedRef.current = false;
+      mountedRef.current = false;
       copySeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
@@ -250,11 +254,12 @@ function LiveScratchpad({
         (done) => ({ updatedAt: done.updatedAt }),
         () => null,
       );
-      inFlightPromiseRef.current = tracked;
+      const entry = { body: payload.body, promise: tracked };
+      inFlightPromiseRef.current = entry;
       try {
         return await req;
       } finally {
-        if (inFlightPromiseRef.current === tracked) inFlightPromiseRef.current = null;
+        if (inFlightPromiseRef.current === entry) inFlightPromiseRef.current = null;
       }
     },
     onSuccess: (done, payload) => {
@@ -347,6 +352,15 @@ function LiveScratchpad({
               orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }),
               { meetingId, body: done.saved ? bodyToSave : '', updatedAt: done.updatedAt },
             );
+            // Still on screen (Stop flushed while the scratchpad stays up): the draft now builds on the stamp just saved,
+            // or is cleared when unchanged, so the next save does not hit a false NOTES_STALE.
+            if (mountedRef.current) {
+              setDraft((d) => {
+                if (d === null) return null;
+                if (d.text !== cur.text || d.text !== bodyToSave) return { text: d.text, basedOn: done.updatedAt };
+                return null;
+              });
+            }
             void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
             void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
           })
@@ -354,8 +368,14 @@ function LiveScratchpad({
             if (flushedKeyRef.current === dedupeKey) flushedKeyRef.current = null;
           });
 
-      if (pending) {
-        void pending.then((prev) => {
+      if (pending && pending.body === bodyToSave) {
+        // The autosave already sends this exact body: wait for it and only retry when it failed.
+        void pending.promise.then((prev) => {
+          if (prev === null) return runSave(cur.basedOn);
+          return undefined;
+        });
+      } else if (pending) {
+        void pending.promise.then((prev) => {
           if (prev !== null) return runSave(prev.updatedAt);
           return runSave(cur.basedOn);
         });
@@ -562,7 +582,7 @@ function LiveScratchpad({
             variant="outline"
             className="min-h-11"
             loading={save.isPending}
-            disabled={!dirty}
+            disabled={!dirty || stale}
             onClick={() => triggerSave()}
             data-testid="scratchpad-save"
           >
@@ -649,6 +669,11 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const [uploadAudioFile, setUploadAudioFile] = useState<File | null>(null);
   const [uploadVideoFile, setUploadVideoFile] = useState<File | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  // Synchronous lock (a double click lands before React re-renders) and a sequence that retires an upload when the org changes.
+  const uploadingFileRef = useRef(false);
+  const uploadSeqRef = useRef(0);
+  const slugRef = useRef(slug);
+  slugRef.current = slug;
   const uploadedMeetingIdRef = useRef<string | null>(null);
   const uploadedKindsRef = useRef<Set<'audio' | 'video'>>(new Set());
   const [uploadMeetingCreated, setUploadMeetingCreated] = useState(false);
@@ -656,6 +681,22 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   // A refusal from this screen's own checks; the recorder's own messages come with its snapshot.
   const [formError, setFormError] = useState<string | null>(null);
   const error = formError ?? recorder.error;
+  // Another org: the meeting a failed upload created and the files picked belong to the org left, never to this one.
+  const prevUploadSlugRef = useRef(slug);
+  useEffect(() => {
+    if (prevUploadSlugRef.current === slug) return;
+    prevUploadSlugRef.current = slug;
+    uploadSeqRef.current += 1;
+    uploadingFileRef.current = false;
+    uploadedMeetingIdRef.current = null;
+    uploadedKindsRef.current = new Set();
+    setUploadingFile(false);
+    setUploadMeetingCreated(false);
+    setUploadedKinds([]);
+    setUploadAudioFile(null);
+    setUploadVideoFile(null);
+    setFormError(null);
+  }, [slug]);
   const titleLocked = phase !== 'idle' || uploadingFile || uploadMeetingCreated;
   const isIdleForm = !titleLocked;
   const modulesVersion = useModulesVersion();
@@ -767,13 +808,24 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     };
   }, []);
 
+  // Only the latest read for the current member and org may fill the list: a slower read for the org just left is dropped.
+  const recoverSeqRef = useRef(0);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
   const refreshRecoverable = async () => {
-    if (!store || !scope) return;
-    const metas = await store.list(scope).catch(() => []);
-    if (!unmounted.current) setRecoverable(metas.filter((m) => isOwnRecording(m.id) || Date.now() - m.updatedAt > LIVE_WITHIN_MS));
+    const seq = ++recoverSeqRef.current;
+    if (!store || !scope) {
+      if (!unmounted.current) setRecoverable([]);
+      return;
+    }
+    const requestedScope = scope;
+    const metas = await store.list(requestedScope).catch(() => []);
+    if (unmounted.current || recoverSeqRef.current !== seq || scopeRef.current !== requestedScope) return;
+    setRecoverable(metas.filter((m) => isOwnRecording(m.id) || Date.now() - m.updatedAt > LIVE_WITHIN_MS));
   };
 
   useEffect(() => {
+    setRecoverable([]);
     void refreshRecoverable();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store, scope]);
@@ -842,7 +894,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   };
 
   const handleUpload = async () => {
-    if (uploadingFile) return;
+    if (uploadingFileRef.current) return;
     setFormError(null);
     clearRecorderError();
     if (blocker !== null) {
@@ -853,6 +905,14 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       setFormError(t('record.uploadFileRequired'));
       return;
     }
+    const seq = ++uploadSeqRef.current;
+    const startSlug = slug;
+    // Same org and still the latest upload: may touch the shared upload state. Mounted too: may repaint or navigate.
+    const current = () => slugRef.current === startSlug && uploadSeqRef.current === seq;
+    const live = () => !unmounted.current && current();
+    uploadingFileRef.current = true;
+    const audioFile = uploadAudioFile;
+    const videoFile = uploadVideoFile;
     try {
       setUploadingFile(true);
       const selectedContext = meetingContextPayload(context, contextData);
@@ -867,38 +927,45 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
           consentNoticeVersion: RECORDING_NOTICE.version,
           ...selectedContext,
         });
+        if (!current()) return;
         uploadedMeetingIdRef.current = made.meetingId;
-        setUploadMeetingCreated(true);
+        if (live()) setUploadMeetingCreated(true);
         const extraLinks = [
           ...(prefill.calendarEventId ? [orpc.meetings.links.add.call({ meetingId: made.meetingId, kind: 'calendar_event' as const, targetId: prefill.calendarEventId })] : []),
           ...(activeAgendaId ? [orpc.meetings.agenda.link.call({ agendaId: activeAgendaId, meetingId: made.meetingId })] : []),
         ];
         if (extraLinks.length > 0) {
           const results = await Promise.allSettled(extraLinks);
-          if (results.some((r) => r.status === 'rejected')) toast(t('links.prefillFailed'), 'error');
+          if (results.some((r) => r.status === 'rejected') && live()) toast(t('links.prefillFailed'), 'error');
         }
+        if (!current()) return;
       }
       const meetingId = uploadedMeetingIdRef.current;
       if (!uploadedKindsRef.current.has('audio')) {
-        await uploadMeetingMedia(meetingId, 'audio', uploadAudioFile);
+        await uploadMeetingMedia(meetingId, 'audio', audioFile);
+        if (!current()) return;
         uploadedKindsRef.current.add('audio');
-        setUploadedKinds([...uploadedKindsRef.current]);
+        if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
-      if (withVideo && uploadVideoFile && !uploadedKindsRef.current.has('video')) {
-        await uploadMeetingMedia(meetingId, 'video', uploadVideoFile);
+      if (withVideo && videoFile && !uploadedKindsRef.current.has('video')) {
+        await uploadMeetingMedia(meetingId, 'video', videoFile);
+        if (!current()) return;
         uploadedKindsRef.current.add('video');
-        setUploadedKinds([...uploadedKindsRef.current]);
+        if (live()) setUploadedKinds([...uploadedKindsRef.current]);
       }
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+      if (!live()) return;
       toast(t('created'), 'success');
-      void navigate({ to: '/$slug/meetings/$id', params: { slug, id: meetingId } });
+      void navigate({ to: '/$slug/meetings/$id', params: { slug: startSlug, id: meetingId } });
     } catch (err) {
+      if (!live()) return;
       if (isConsentMethodNotAllowed(err)) {
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
       }
       setFormError(errorMessage(err));
     } finally {
-      setUploadingFile(false);
+      if (uploadSeqRef.current === seq) uploadingFileRef.current = false;
+      if (live()) setUploadingFile(false);
     }
   };
 
@@ -916,10 +983,22 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     if (!unmounted.current) void refreshRecoverable();
   };
 
+  const [discardingId, setDiscardingId] = useState<string | null>(null);
+  const discardingRef = useRef<string | null>(null);
   const discard = async (meta: RecordingMeta) => {
-    if (!store) return;
-    await store.remove(meta.id);
-    await refreshRecoverable();
+    if (!store || discardingRef.current !== null) return;
+    discardingRef.current = meta.id;
+    setDiscardingId(meta.id);
+    setFormError(null);
+    try {
+      await store.remove(meta.id);
+      await refreshRecoverable();
+    } catch (err) {
+      if (!unmounted.current) setFormError(errorMessage(err));
+    } finally {
+      discardingRef.current = null;
+      if (!unmounted.current) setDiscardingId(null);
+    }
   };
 
   const recording = phase === 'recording' || phase === 'paused';
@@ -992,11 +1071,11 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                   <div className="text-xs text-muted-foreground">{t('record.recoverLength', { length: formatClock(meta.elapsedMs) })}</div>
                 </div>
                 <div className="flex gap-2">
-                  <Button size="sm" aria-describedby={`recover-title-${meta.id}`} onClick={() => void uploadAndClear(meta)} disabled={busyId !== null} loading={busyId === meta.id}>
+                  <Button size="sm" aria-describedby={`recover-title-${meta.id}`} onClick={() => void uploadAndClear(meta)} disabled={busyId !== null || discardingId !== null} loading={busyId === meta.id}>
                     {t('record.recoverUpload')}
                   </Button>
                   <ConfirmDialog
-                    render={<Button size="sm" variant="outline" aria-describedby={`recover-title-${meta.id}`} disabled={busyId !== null} />}
+                    render={<Button size="sm" variant="outline" aria-describedby={`recover-title-${meta.id}`} disabled={busyId !== null || discardingId !== null} loading={discardingId === meta.id} data-testid={`record-recover-discard-${meta.id}`} />}
                     title={t('record.discardTitle')}
                     description={t('record.discardBody')}
                     confirm={t('record.discardConfirm')}
@@ -1253,6 +1332,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                 <div className="space-y-1">
                   <Label htmlFor="record-upload-audio">{t('record.uploadAudioFile')}</Label>
                   <Input
+                    key={`audio-${slug}`}
                     id="record-upload-audio"
                     type="file"
                     accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.webm,.opus,.mp4,.mov,.m4v"
@@ -1272,6 +1352,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
                     <div className="space-y-1 pl-6">
                       <Label htmlFor="record-upload-video">{t('form.videoFile')}</Label>
                       <Input
+                        key={`video-${slug}`}
                         id="record-upload-video"
                         type="file"
                         accept="video/*,.mp4,.mov,.webm,.m4v"
