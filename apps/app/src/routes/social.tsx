@@ -248,7 +248,7 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
       {canWrite && !archived && stockEnabled && stock && <StockPhotoSearch />}
       <TagFilter value={tag} onChange={setTag} />
       <p className="text-xs text-subtle-foreground">
-        {archived ? t('libraryArchivedHint') : `${t('libraryHint')} ${t('imagesHint', { max: maxVideoMb })}`}
+        {archived ? t('libraryArchivedHint') : `${t('libraryHint')} ${t('imagesHint', { max: String(maxVideoMb) })}`}
       </p>
       {canWrite && picked.length > 0 && (
         <StickyActionBar

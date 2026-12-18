@@ -5,7 +5,7 @@ import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
 import { mediaUploadQuery, needsAudioExtraction } from './meeting-upload.ts';
 import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, TRANSCRIPT_EXTRACT_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type TranscriptExtractReady, type TranscriptExtractResponse, type UploadPurpose } from '@ludy/kernel-contract';
-import { isSocialVideoFile, isUploadAborted, resolveSocialVideoMaxBytes, resolveSocialVideoMaxMb, type UploadFilesOptions, type UploadProgress } from './social-upload.ts';
+import { isSocialVideoFile, isUploadAborted, resolveSocialVideoMaxBytes, resolveSocialVideoMaxMb, type UploadFilesOptions } from './social-upload.ts';
 import { activeLocale, translator } from '../i18n/runtime.ts';
 import { apiUrl, serverOrigin } from './api-base.ts';
 import { postAttachmentFile } from './attachments.ts';
@@ -257,10 +257,8 @@ const tooLarge = (file: File, purpose: UploadPurpose) =>
   purpose === 'meeting_audio' || purpose === 'meeting_video'
     ? new ClientError('FILE_TOO_LARGE', (t) => t('kernelErrors.codes.FILE_TOO_LARGE'))
     : purpose === 'social'
-      ? new ClientError('inbox.socialFileTooLarge', (t) => t('inbox.socialFileTooLarge', { name: file.name, max: resolveSocialVideoMaxMb(getConfig().socialVideoMaxBytes) }))
+      ? new ClientError('inbox.socialFileTooLarge', (t) => t('inbox.socialFileTooLarge', { name: file.name, max: String(resolveSocialVideoMaxMb(getConfig().socialVideoMaxBytes)) }))
       : new ClientError('inbox.fileTooLarge', (t) => t('inbox.fileTooLarge', { name: file.name }));
-
-export type { UploadFilesOptions, UploadProgress };
 
 function abortError(): DOMException {
   return new DOMException('Upload aborted', 'AbortError');

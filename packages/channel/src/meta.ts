@@ -859,7 +859,9 @@ export class FacebookPagePublisher implements Publisher {
       const result = graphPublishResult(error);
       if (finishing) return result;
       if (!(error instanceof GraphError)) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
-      return result.kind === 'rejected' ? result : { kind: 'rejected', error: 'transient', ...(result.code ? { code: result.code } : {}) };
+      return result.kind === 'rejected'
+        ? result
+        : { kind: 'rejected', error: 'transient', ...(result.kind === 'unknown' && result.code ? { code: result.code } : {}) };
     } finally {
       await iterator.return?.().catch(() => undefined);
       await closeMediaStream(stream);

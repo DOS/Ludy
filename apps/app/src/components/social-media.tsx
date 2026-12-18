@@ -553,7 +553,7 @@ export function MediaField({
         />
       )}
       <p className="text-xs text-subtle-foreground">
-        {[t('imagesHint', { max: maxVideoMb }), ...mediaRuleProviders(providers).map((p) => t(`imagesRule.${p}`))].join(' ')}
+        {[t('imagesHint', { max: String(maxVideoMb) }), ...mediaRuleProviders(providers).map((p) => t(`imagesRule.${p}`))].join(' ')}
       </p>
       {upload.error && !isUploadAborted(upload.error) && <ErrorText>{errorMessage(upload.error)}</ErrorText>}
       {describe.error && <ErrorText>{errorMessage(describe.error)}</ErrorText>}
