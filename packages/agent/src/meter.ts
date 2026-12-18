@@ -454,6 +454,8 @@ export const AI_FEATURES = {
   'email.rewrite': 'email',
   // Uy post-send aggregate campaign performance summary (#9082): reads aggregate non-PII metrics only, grounded by summaryNumbersOutside.
   'email.campaign_summary': 'email',
+  // Uy optional rephrase of deterministic send-time recommendation (#9835): aggregate counts only, zero PII, zero open-pixel metrics, grounded by summaryNumbersOutside; degrades to plain deterministic sentence when AI is off or budgeted.
+  'email.send_time_explain': 'email',
   // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
   'messenger.vy_mention': 'messenger',
 } as const satisfies Record<string, string>;

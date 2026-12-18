@@ -33,7 +33,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailCampaignDetail, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -876,7 +876,7 @@ export interface RpcChannels {
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
   emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> &
-    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign'>>;
+    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -10372,6 +10372,62 @@ export function createRpcHandler(
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('email.campaign.schedule', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      suggestCampaignSendTime: os.email.suggestCampaignSendTime.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const suggestion = await runtime.query<EmailCampaignSendTimeSuggestion>(
+            'email.campaign.send_time_suggest',
+            {
+              audienceId: input.audienceId,
+              ...(input.campaignId ? { campaignId: input.campaignId } : {}),
+              language: input.language,
+            },
+            { actor, orgId },
+          );
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!input.rephraseWithAi || !emailWriter?.rephraseSendTimeExplanation) {
+            return suggestion;
+          }
+          const topSlot = suggestion.slots[0];
+          if (!topSlot) return suggestion;
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            return suggestion;
+          }
+          try {
+            const rephrased = await emailWriter.rephraseSendTimeExplanation({
+              language: input.language,
+              source: suggestion.source,
+              fallbackReason: suggestion.fallbackReason,
+              weekday: topSlot.weekday,
+              hour: topSlot.hour,
+              slotClicks: topSlot.clickCount,
+              slotReplies: topSlot.replyCount,
+              totalDelivered: suggestion.sample.deliveredCount,
+              totalClicks: suggestion.sample.clickCount,
+              totalReplies: suggestion.sample.replyCount,
+              windowDays: suggestion.sample.windowDays,
+              minDelivered: suggestion.sample.minDelivered,
+              minEngagement: suggestion.sample.minEngagement,
+              plainExplanation: suggestion.explanation,
+            });
+            if (rephrased.kind === 'explanation') {
+              return {
+                ...suggestion,
+                explanation: rephrased.explanation,
+                explanationSource: 'ai' as const,
+              };
+            }
+          } catch (error: unknown) {
+            // Optional rephrase degrades cleanly to the deterministic sentence on budget exhaustion or provider failure.
+            if (!(error instanceof AiBudgetExhaustedError)) {
+              console.error('[email-ai] send-time rephrase failed', error instanceof Error ? error.name : typeof error);
+            }
+          } finally {
+            ticket.release();
+          }
+          return suggestion;
         }),
       ),
       pickCampaignWinner: os.email.pickCampaignWinner.handler(({ context, input }) =>
