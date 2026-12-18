@@ -377,7 +377,7 @@ export const reviewLinkList = defineQuery({
       const [files, used, variants] = await Promise.all([
         ctx.trx.selectFrom('ludy_kernel.file').select(['id', 'content_type', 'filename']).where('org_id', '=', ctx.orgId).where('id', 'in', pinnedIds).execute(),
         ctx.trx.selectFrom('ludy_social.post_media').select('file_id').where('org_id', '=', ctx.orgId).where('post_id', '=', input.postId).execute(),
-        ctx.trx.selectFrom('ludy_social.post_variant').select(['media']).where('org_id', '=', ctx.orgId).where('post_id', '=', input.postId).where(connectionInScope(scope, 'channel_connection_id')).execute(),
+        ctx.trx.selectFrom('ludy_social.post_variant').select(['media']).where('org_id', '=', ctx.orgId).where('post_id', '=', input.postId).where('status', 'not in', ['cancelled', 'removed']).where(connectionInScope(scope, 'channel_connection_id')).execute(),
       ]);
       for (const f of files) pinFiles.set(f.id, { mime: f.content_type, filename: f.filename });
       for (const m of used) currentMedia.add(m.file_id);
@@ -607,8 +607,9 @@ async function setReviewFeedbackResolved(ctx: CommandContext, feedbackId: string
 export const reviewFeedbackResolve = defineCommand({
   name: 'social.review.resolve',
   input: z.strictObject({ feedbackId: zId }),
-  risk: 'R1',
-  sideEffect: 'internal',
+  // The client sees the resolved state on the public review link page at once: an effect outside Ludy (#1578, #9796).
+  risk: 'R2',
+  sideEffect: 'external',
   access: MEMBERS,
   target: (input) => ({ type: 'social.review_feedback', id: input.feedbackId }),
   handler: (ctx, input) => setReviewFeedbackResolved(ctx, input.feedbackId, true),
@@ -617,8 +618,9 @@ export const reviewFeedbackResolve = defineCommand({
 export const reviewFeedbackReopen = defineCommand({
   name: 'social.review.reopen',
   input: z.strictObject({ feedbackId: zId }),
-  risk: 'R1',
-  sideEffect: 'internal',
+  // The client sees the reopened pin/comment on the public review link page at once: an effect outside Ludy (#1578, #9796).
+  risk: 'R2',
+  sideEffect: 'external',
   access: MEMBERS,
   target: (input) => ({ type: 'social.review_feedback', id: input.feedbackId }),
   handler: (ctx, input) => setReviewFeedbackResolved(ctx, input.feedbackId, false),

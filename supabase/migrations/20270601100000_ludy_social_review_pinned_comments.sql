@@ -31,6 +31,7 @@ ALTER TABLE ludy_social.review_feedback ADD COLUMN IF NOT EXISTS resolved_by uui
 -- BETWEEN refuses NaN (greater than every finite number in PostgreSQL) and +/-Infinity.
 DO $$
 BEGIN
+  -- Matches comment_pin FK (no ON DELETE): org_purge deletes review_feedback before ludy_kernel.file.
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_constraint
     WHERE conrelid = 'ludy_social.review_feedback'::pg_catalog.regclass AND conname = 'review_feedback_file_fk'
@@ -83,10 +84,6 @@ ALTER TABLE ludy_social.review_feedback VALIDATE CONSTRAINT review_feedback_reso
 CREATE INDEX IF NOT EXISTS review_feedback_file_idx
   ON ludy_social.review_feedback (org_id, file_id)
   WHERE file_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS review_feedback_open_idx
-  ON ludy_social.review_feedback (org_id, post_id)
-  WHERE resolved_at IS NULL;
 
 -- Members read feedback, write team replies, and resolve/reopen feedback; client fields and pins stay write-once.
 GRANT UPDATE (resolved_at, resolved_by) ON ludy_social.review_feedback TO ludy_tenant;
@@ -162,14 +159,21 @@ BEGIN
   IF NOT FOUND OR v_status = 'cancelled' OR v_archived_at IS NOT NULL THEN
     RAISE EXCEPTION 'this post is no longer in the plan' USING ERRCODE = '55000';
   END IF;
-  IF v_status = 'published' OR (
-    EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p_org AND v.post_id = p_post)
-    AND NOT EXISTS (
-      SELECT 1 FROM ludy_social.post_variant v
-      WHERE v.org_id = p_org AND v.post_id = p_post AND v.status NOT IN ('published', 'removed', 'cancelled')
-    )
-  ) THEN
+  IF v_status = 'published' THEN
     RAISE EXCEPTION 'REVIEW_POST_PUBLISHED' USING ERRCODE = '55000';
+  END IF;
+  IF EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p_org AND v.post_id = p_post)
+     AND NOT EXISTS (
+       SELECT 1 FROM ludy_social.post_variant v
+       WHERE v.org_id = p_org AND v.post_id = p_post AND v.status NOT IN ('published', 'removed', 'cancelled')
+     ) THEN
+    IF EXISTS (
+      SELECT 1 FROM ludy_social.post_variant v
+      WHERE v.org_id = p_org AND v.post_id = p_post AND v.status = 'published'
+    ) THEN
+      RAISE EXCEPTION 'REVIEW_POST_PUBLISHED' USING ERRCODE = '55000';
+    END IF;
+    RAISE EXCEPTION 'this post is no longer in the plan' USING ERRCODE = '55000';
   END IF;
 END $$;
 REVOKE ALL ON FUNCTION ludy_social.review_assert_post_open(uuid, uuid) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
@@ -197,10 +201,10 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'REVIEW_PIN_INVALID' USING ERRCODE = '22023';
   END IF;
-  -- Only a file currently shown by at least one live (non-cancelled) channel of this post.
+  -- Only a file currently shown by at least one active (non-cancelled, non-removed) channel of this post.
   IF NOT EXISTS (
     SELECT 1 FROM ludy_social.post_variant v
-    WHERE v.org_id = p_org AND v.post_id = p_post AND v.status <> 'cancelled'
+    WHERE v.org_id = p_org AND v.post_id = p_post AND v.status NOT IN ('cancelled', 'removed')
       AND (
         (pg_catalog.jsonb_typeof(v.media) = 'array' AND v.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', p_file::text)))
         OR (pg_catalog.jsonb_typeof(v.media) IS DISTINCT FROM 'array' AND EXISTS (

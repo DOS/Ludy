@@ -59,15 +59,18 @@ function focusElement(id: string) {
 
 export const revealPublicFeedback = (prefix: string, key: string) => focusElement(publicFeedbackAnchor(prefix, key));
 
-export function revealPublicPinMarker(prefix: string, key: string, fileId: string, timestampMs: number | null) {
-  if (typeof document !== 'undefined' && timestampMs !== null) {
-    const videos = document.querySelectorAll<HTMLVideoElement>('video[data-public-pin-file]');
-    for (const video of videos) {
-      if (video.dataset.publicPinFile === `${prefix}:${fileId}`) {
-        video.currentTime = timestampMs / 1000;
-      }
+export function seekPublicVideo(prefix: string, fileId: string, timestampMs: number) {
+  if (typeof document === 'undefined') return;
+  const videos = document.querySelectorAll<HTMLVideoElement>('video[data-public-pin-file]');
+  for (const video of videos) {
+    if (video.dataset.publicPinFile === `${prefix}:${fileId}`) {
+      video.currentTime = timestampMs / 1000;
     }
   }
+}
+
+export function revealPublicPinMarker(prefix: string, key: string, fileId: string, timestampMs: number | null) {
+  if (timestampMs !== null) seekPublicVideo(prefix, fileId, timestampMs);
   focusElement(publicMarkerAnchor(prefix, key));
 }
 
@@ -303,6 +306,7 @@ function PublicVideoPinCard({
   const t = useTranslations('social.clientReview');
   const url = useImageUrl(item.id);
   const video = useRef<HTMLVideoElement>(null);
+  const secondsInput = useRef<HTMLInputElement>(null);
   const [now, setNow] = useState(0);
   const [duration, setDuration] = useState(0);
   const [manualSeconds, setManualSeconds] = useState('0');
@@ -328,7 +332,9 @@ function PublicVideoPinCard({
             onTimeUpdate={(e) => {
               const cur = e.currentTarget.currentTime;
               setNow(cur);
-              setManualSeconds(String(Math.max(0, Math.floor(cur))));
+              if (typeof document === 'undefined' || document.activeElement !== secondsInput.current) {
+                setManualSeconds(String(Math.max(0, Math.floor(cur))));
+              }
             }}
             onLoadedMetadata={(e) => {
               if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration);
@@ -390,6 +396,7 @@ function PublicVideoPinCard({
               {t('pinSecondsLabel')}
             </Label>
             <Input
+              ref={secondsInput}
               id={secInputId}
               type="number"
               min={0}
@@ -462,7 +469,7 @@ export function PublicReviewPinBoard({
                         variant="ghost"
                         className="h-7 px-2 text-xs max-md:min-h-11"
                         onClick={() => {
-                          if (p.pin.timestampMs !== null) revealPublicPinMarker(prefix, p.key, item.id, p.pin.timestampMs);
+                          if (p.pin.timestampMs !== null) seekPublicVideo(prefix, item.id, p.pin.timestampMs);
                           revealPublicFeedback(prefix, p.key);
                         }}
                       >
