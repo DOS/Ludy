@@ -267,6 +267,9 @@ const VI = {
   micPrompt: 'Trình duyệt sẽ hỏi quyền dùng micro. Chọn "Cho phép" để Ludy ghi cả giọng của bạn.',
   micDone: 'Xong. Bạn có thể đóng thẻ này.',
   micDenied: 'Micro chưa được cho phép. Ludy vẫn ghi âm thanh của tab họp, nhưng không có giọng của bạn. Bạn có thể cho phép micro trong cài đặt trình duyệt.',
+  micUnavailable: 'Trình duyệt này không cho dùng micro ở đây. Ludy vẫn ghi âm thanh của tab họp, nhưng không có giọng của bạn.',
+  micRetry: 'Thử lại',
+  micClose: 'Đóng thẻ',
   blockers: {
     invalid: 'Yêu cầu không hợp lệ.',
     title: 'Vui lòng nhập tên cuộc họp.',
@@ -557,6 +560,9 @@ export const ENGLISH: Strings = {
   micPrompt: 'The browser will ask for permission to use the microphone. Choose "Allow" so Ludy records your voice too.',
   micDone: 'Done. You can close this tab.',
   micDenied: 'The microphone is not allowed. Ludy still records the audio of the meeting tab, but not your voice. You can allow the microphone in the browser settings.',
+  micUnavailable: 'This browser does not allow the microphone here. Ludy still records the audio of the meeting tab, but not your voice.',
+  micRetry: 'Try again',
+  micClose: 'Close tab',
   blockers: {
     invalid: 'The request is not valid.',
     title: 'Enter the meeting title.',
