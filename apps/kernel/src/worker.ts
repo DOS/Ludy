@@ -90,7 +90,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -2171,6 +2171,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           // Then the words of the bookings that have ended or been cancelled are cleared (data minimization).
           const ended = await sweepBookingPrepEnded({ runtime: deps.runtime, workerDb: deps.workerDb });
           if (ended.cleared > 0) console.log(`[crm-booking-prep] cleared the words of ${ended.cleared} ended or cancelled bookings in ${ended.orgs} orgs`);
+          // Wake-driven Dy pre-meeting brief drafts (#9751): stage upcoming booking & org-visible CRM meeting briefs, then scrub expired ones.
+          const preBriefs = await sweepPreMeetingBriefs({ runtime: deps.runtime, workerDb: deps.workerDb, reader: deps.bookingBriefReader ?? null, meter: deps.bookingBriefReader ? aiMeter : null });
+          if (preBriefs.staged > 0) console.log(`[crm-pre-meeting-brief] staged ${preBriefs.staged} briefs in ${preBriefs.orgs} orgs`);
+          const preBriefsExpired = await sweepPreMeetingBriefsExpired({ runtime: deps.runtime, workerDb: deps.workerDb });
+          if (preBriefsExpired.expired > 0) console.log(`[crm-pre-meeting-brief] expired ${preBriefsExpired.expired} briefs in ${preBriefsExpired.orgs} orgs`);
         } finally {
           await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.crm-booking-prep', 0))`.execute(db);
         }

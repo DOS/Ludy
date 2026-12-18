@@ -382,6 +382,8 @@ describe('meetings commands and queries construction', () => {
       'meetings.deal_update.facts',
       'meetings.dy_bundle.source',
       'meetings.dy_bundle.visible_for_user',
+      'meetings.pre_meeting_brief.upcoming',
+      'meetings.pre_meeting_brief.visible_for_user',
       'meetings.next.status',
       'meetings.live.status',
       'meetings.live.notes_input',

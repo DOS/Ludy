@@ -305,6 +305,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.party_profile.party_id',
       // Event-driven Dy pre-staged action bundles (#9313) cache the canonical deal party_id for PDPL erasure/filtering without reading party.kind.
       'ludy_crm.dy_action_bundle.party_id',
+      // Wake-driven Dy pre-meeting brief drafts (#9751) attach a pre-meeting brief to a canonical party without reading party.kind.
+      'ludy_crm.pre_meeting_brief.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

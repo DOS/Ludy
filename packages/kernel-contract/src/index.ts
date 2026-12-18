@@ -93,6 +93,7 @@ export * from './crm-followup.ts';
 export * from './crm-booking-prep.ts';
 export * from './crm-meeting-brief.ts';
 export * from './crm-meeting-facts.ts';
+export * from './crm-pre-meeting-brief.ts';
 export * from './crm-quotes.ts';
 export * from './crm-rep-style.ts';
 export * from './crm-sales-orders.ts';

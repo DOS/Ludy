@@ -9,9 +9,15 @@ import { AiBudgetExhaustedError, withAiScope, type AiMeter, type InboxReader, ty
 import type { ShippingCarrierAdapter } from '@ludy/channel';
 import type { Db } from '@ludy/db';
 import type { SealedChannelCredential } from '@ludy/kernel';
-import { ENRICHMENT_BATCH_MAX_COMPANIES, IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
+import {
+  ENRICHMENT_BATCH_MAX_COMPANIES,
+  IMPORT_STAGED_DAYS,
+  PRE_MEETING_BRIEF_BOOKING_LEAD_HOURS,
+  PRE_MEETING_BRIEF_LEAD_HOURS,
+  PRE_MEETING_BRIEF_MIN_MINUTES,
+} from '@ludy/kernel-contract';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
+import { buildFallbackPreMeetingBrief, ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget, type PreMeetingBriefDueTarget, type PreMeetingBriefSource } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -534,4 +540,221 @@ export async function sweepCrmEnrichmentBatches(
   }
 
   return { staleSettled, prunedRuns, scrubbedEntries, started };
+}
+
+// Wake-driven Dy pre-meeting brief drafts (#9751): stages verified pre-meeting briefs ahead of upcoming confirmed
+// customer bookings (15m..18h, reusing booking_prep words when present) and org-visible CRM-linked meetings (15m..24h)
+// for orgs that opted into booking_prep_on (#6512), strictly outside DB transactions, idempotently, and zero-cost-gated.
+const PRE_BRIEF_ACTOR = { type: 'system' as const, component: 'crm.pre_meeting_brief' };
+const PRE_BRIEF_ORGS_BATCH = 100;
+const PRE_BRIEF_MAX_BATCHES = 20;
+const PRE_BRIEF_ASK_MIN_MS = 2 * 3_600_000;
+const PRE_BRIEF_ASK_MAX_MS = 26 * 3_600_000;
+// Hold each attempted target until its start time (bounded at 26h) so a failing stage never meters a second AI call.
+const preBriefAskedUntil = new Map<string, { until: number; inflight: boolean }>();
+
+async function wordPreMeetingBrief(
+  deps: BookingPrepDeps,
+  orgId: string,
+  source: PreMeetingBriefSource,
+): Promise<{ summary: string; points: string[] } | null> {
+  if (!deps.reader || !deps.meter || !source.meetingBriefInput) return null;
+  const facts: MeetingBriefFacts = { ...source.meetingBriefInput, messages: [] };
+  const reader = deps.reader;
+  const meter = deps.meter;
+  try {
+    const result = await withAiScope({ orgId, meter }, () => reader.meetingBrief(facts));
+    if (result.kind === 'none') {
+      console.warn(`[crm-pre-meeting-brief] words refused: ${result.code}`);
+      return null;
+    }
+    const { summary, points } = result.brief;
+    if (summary.length < 1 || summary.length > 600 || points.length < 1 || points.length > 3 || points.some((p) => p.length < 1 || p.length > 300)) {
+      return null;
+    }
+    return { summary, points };
+  } catch (error: unknown) {
+    console.warn(
+      '[crm-pre-meeting-brief] words failed',
+      error instanceof AiBudgetExhaustedError ? 'budget' : error instanceof Error ? error.name : 'error',
+    );
+    return null;
+  }
+}
+
+export async function sweepPreMeetingBriefs(
+  deps: BookingPrepDeps,
+  now = new Date(),
+): Promise<{ orgs: number; staged: number }> {
+  const nowMs = now.getTime();
+  const from = new Date(nowMs + PRE_MEETING_BRIEF_MIN_MINUTES * 60_000);
+  const bookingTo = new Date(nowMs + PRE_MEETING_BRIEF_BOOKING_LEAD_HOURS * 3_600_000);
+  const to = new Date(nowMs + PRE_MEETING_BRIEF_LEAD_HOURS * 3_600_000);
+  for (const [key, ask] of preBriefAskedUntil) {
+    if (!ask.inflight && nowMs >= ask.until) preBriefAskedUntil.delete(key);
+  }
+
+  // Collect candidate orgs across confirmed bookings (opted in via booking_prep_on) and upcoming org-visible CRM-linked meetings.
+  const orgSet = new Set<string>();
+  let bookingAfter: string | null = null;
+  for (let batch = 0; batch < PRE_BRIEF_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_crm.pre_meeting_brief_booking_orgs(${from}::timestamptz, ${bookingTo}::timestamptz, ${bookingAfter}::uuid, ${PRE_BRIEF_ORGS_BATCH}::int)
+      ORDER BY org_id`.execute(deps.workerDb);
+    for (const r of rows) orgSet.add(r.org_id);
+    const last = rows.at(-1);
+    if (rows.length < PRE_BRIEF_ORGS_BATCH || !last) break;
+    bookingAfter = last.org_id;
+  }
+
+  if (deps.runtime.installed('meetings')) {
+    let meetingAfter: string | null = null;
+    for (let batch = 0; batch < PRE_BRIEF_MAX_BATCHES; batch++) {
+      const { rows } = await sql<{ org_id: string }>`
+        SELECT org_id
+        FROM ludy_meetings.pre_meeting_brief_orgs(${from}::timestamptz, ${to}::timestamptz, ${meetingAfter}::uuid, ${PRE_BRIEF_ORGS_BATCH}::int)
+        ORDER BY org_id`.execute(deps.workerDb);
+      for (const r of rows) orgSet.add(r.org_id);
+      const last = rows.at(-1);
+      if (rows.length < PRE_BRIEF_ORGS_BATCH || !last) break;
+      meetingAfter = last.org_id;
+    }
+  }
+
+  const orgIds = [...orgSet].sort();
+  let orgs = 0;
+  let staged = 0;
+  for (const orgId of orgIds) {
+    const options = { actor: PRE_BRIEF_ACTOR, orgId };
+    try {
+      if (!(await deps.runtime.appOn(orgId, 'crm'))) continue;
+      const due = await deps.runtime.query<PreMeetingBriefDueTarget[]>(
+        'crm.pre_meeting_brief.due',
+        { now: now.toISOString() },
+        options,
+      );
+      for (const target of due) {
+        try {
+          // Phase 1 (short read tx): zero-cost gate & fact assembly.
+          const source = await deps.runtime.query<PreMeetingBriefSource | null>(
+            'crm.pre_meeting_brief.source',
+            {
+              targetKind: target.targetKind,
+              targetId: target.targetId,
+              targetStartsAt: target.targetStartsAt,
+              partyId: target.partyId,
+              dealId: target.dealId,
+              now: now.toISOString(),
+            },
+            options,
+          );
+          if (!source) continue;
+
+          // Phase 2 (strictly outside any DB tx): build deterministic fallback first, reuse booking_prep AI words if present, else optional metered Dy words.
+          const fallback = buildFallbackPreMeetingBrief(source);
+          const askKey = `${orgId}:${target.targetKind}:${target.targetId}:${target.targetStartsAt}`;
+          const before = preBriefAskedUntil.get(askKey);
+          if (before?.inflight) continue;
+
+          const parsedTargetMs = Date.parse(target.targetStartsAt);
+          const holdUntil = Math.min(
+            nowMs + PRE_BRIEF_ASK_MAX_MS,
+            Math.max(nowMs + PRE_BRIEF_ASK_MIN_MS, Number.isFinite(parsedTargetMs) ? parsedTargetMs : nowMs + PRE_BRIEF_ASK_MIN_MS),
+          );
+
+          let aiWords: { summary: string; points: string[] } | null = source.existingAiWords;
+          const canAskAi = Boolean(
+            !source.skipAi && !aiWords && deps.reader && deps.meter && source.meetingBriefInput && before === undefined,
+          );
+          if (canAskAi) {
+            preBriefAskedUntil.set(askKey, { until: holdUntil, inflight: true });
+          }
+          try {
+            if (canAskAi) {
+              aiWords = await wordPreMeetingBrief(deps, orgId, source);
+            }
+            const origin = aiWords ? ('ai' as const) : ('fallback' as const);
+            const summary = aiWords ? aiWords.summary : fallback.summary;
+            // Ensure quiet-customer risk is always highlighted even when AI wrote the main points.
+            const points = aiWords
+              ? source.facts.quietCustomerAlert && aiWords.points.length < 4
+                ? [...aiWords.points, fallback.points[0]!]
+                : aiWords.points
+              : fallback.points;
+
+            // Phase 3 (short write tx): idempotent stage commit via Runtime.execute().
+            const res = await deps.runtime.execute<{ staged: boolean; id: string | null }>(
+              'crm.pre_meeting_brief.stage',
+              {
+                targetKind: source.targetKind,
+                targetId: source.targetId,
+                targetStartsAt: source.targetStartsAt,
+                partyId: source.partyId,
+                dealId: source.dealId,
+                origin,
+                summary,
+                points,
+                facts: source.facts,
+                quietDays: source.quietDays,
+                quietThresholdDays: source.quietThresholdDays,
+              },
+              options,
+            );
+            if (res.staged) staged += 1;
+          } finally {
+            if (canAskAi) preBriefAskedUntil.set(askKey, { until: holdUntil, inflight: false });
+          }
+        } catch (error) {
+          console.warn(
+            `[crm-pre-meeting-brief] target ${target.targetId.slice(0, 8)}`,
+            error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+          );
+        }
+      }
+      orgs += 1;
+    } catch (error) {
+      console.warn(
+        `[crm-pre-meeting-brief] org ${orgId.slice(0, 8)}`,
+        error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+      );
+    }
+  }
+  return { orgs, staged };
+}
+
+export async function sweepPreMeetingBriefsExpired(
+  deps: Pick<BookingPrepDeps, 'runtime' | 'workerDb'>,
+  now = new Date(),
+): Promise<{ orgs: number; expired: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let expired = 0;
+  for (let batch = 0; batch < PRE_BRIEF_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_crm.pre_meeting_brief_expired_orgs(${now}::timestamptz, ${after}::uuid, ${PRE_BRIEF_ORGS_BATCH}::int)
+      ORDER BY org_id`.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const out = await deps.runtime.execute<{ expired: number; scrubbed: number }>(
+          'crm.pre_meeting_brief.expire',
+          {},
+          { actor: PRE_BRIEF_ACTOR, orgId: row.org_id },
+        );
+        expired += out.expired + out.scrubbed;
+        orgs += 1;
+      } catch (error) {
+        console.warn(
+          `[crm-pre-meeting-brief-expire] org ${row.org_id.slice(0, 8)}`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < PRE_BRIEF_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, expired };
 }
