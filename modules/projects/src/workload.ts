@@ -49,7 +49,7 @@ import {
   type ProjectWorkloadUnassignedWeekCell,
   type ProjectWorkloadWeekBucket,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext, type Lookup } from '@ludy/kernel-runtime';
 import { assertProjectTaskMutable } from './cycles.ts';
 import { projectsManifest } from './manifest.ts';
 import { addLocalDays } from './recurring.ts';
