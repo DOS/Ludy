@@ -54,6 +54,7 @@ import { toast } from '../lib/toast.ts';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
 
 type StatusTab = 'pending' | 'snoozed' | 'resolved';
+export type TriageSourceQuickFilter = 'all' | 'projects.intake_form';
 
 const STATUS_TAB_VALUES: Record<StatusTab, ProjectTriageStatus[]> = {
   pending: ['pending'],
@@ -128,9 +129,11 @@ export function mergeTriagePages(
 export function ProjectTriagePanel({
   orgSlug,
   projectId,
+  initialSourceFilter = 'all',
 }: {
   orgSlug: string;
   projectId?: string | undefined;
+  initialSourceFilter?: TriageSourceQuickFilter | undefined;
 }) {
   const t = useTranslations('projects.triage');
   const tt = useTranslations('tasks');
@@ -138,6 +141,7 @@ export function ProjectTriagePanel({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
   const [statusTab, setStatusTab] = useState<StatusTab>('pending');
+  const [sourceFilter, setSourceFilter] = useState<TriageSourceQuickFilter>(initialSourceFilter);
   const [projectFilterId, setProjectFilterId] = useState<string>('all');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
@@ -232,9 +236,25 @@ export function ProjectTriagePanel({
   }, [projectId, activeProjectId, data?.projects, knownWorkspaceProjects, fallbackWorkspaceProjectsQuery.data?.projects]);
   const writableProjects = useMemo(() => projects.filter((p) => p.canWrite), [projects]);
 
-  const filteredItems = useMemo(
+  const mergedItems = useMemo(
     () => mergeTriagePages(data?.items ?? [], loadedMore, scopeKey),
     [data?.items, loadedMore, scopeKey],
+  );
+  const intakePendingCount = useMemo(
+    () =>
+      mergedItems.filter(
+        (item) =>
+          item.sourceType === 'projects.intake_form' &&
+          (statusTab === 'pending' ? item.status === 'pending' : true),
+      ).length,
+    [mergedItems, statusTab],
+  );
+  const filteredItems = useMemo(
+    () =>
+      sourceFilter === 'projects.intake_form'
+        ? mergedItems.filter((item) => item.sourceType === 'projects.intake_form')
+        : mergedItems,
+    [mergedItems, sourceFilter],
   );
   const activeNextCursor = loadedMore?.scopeKey === scopeKey ? loadedMore.nextCursor : (data?.nextCursor ?? null);
 
@@ -579,6 +599,48 @@ export function ProjectTriagePanel({
         </Tabs>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label={t('sourceFilterLabel')}
+            className="flex flex-wrap items-center gap-1.5"
+            data-testid="triage-source-filter-pills"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={sourceFilter === 'all' ? 'default' : 'outline'}
+              aria-pressed={sourceFilter === 'all'}
+              className="min-h-11 sm:min-h-9"
+              data-testid="triage-source-filter-all"
+              onClick={() => {
+                setSourceFilter('all');
+                setMobileDetailOpen(false);
+              }}
+            >
+              {t('allSources')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={sourceFilter === 'projects.intake_form' ? 'default' : 'outline'}
+              aria-pressed={sourceFilter === 'projects.intake_form'}
+              className="min-h-11 gap-1.5 sm:min-h-9"
+              data-testid="triage-source-filter-intake"
+              onClick={() => {
+                setSourceFilter((prev) => (prev === 'projects.intake_form' ? 'all' : 'projects.intake_form'));
+                setMobileDetailOpen(false);
+              }}
+            >
+              <span>{t('sources.intake_form')}</span>
+              <Badge
+                variant={sourceFilter === 'projects.intake_form' ? 'secondary' : 'outline'}
+                className="tabular-nums"
+                data-testid="triage-source-intake-count"
+              >
+                {intakePendingCount}
+              </Badge>
+            </Button>
+          </div>
           {!projectId && projects.length > 1 && (
             <NativeSelect
               aria-label={t('projectFilterLabel')}
@@ -629,7 +691,7 @@ export function ProjectTriagePanel({
         </div>
       </div>
 
-      {projectId && (
+      {projectId && intakeDialogOpen && (
         <ProjectIntakeFormsDialog
           open={intakeDialogOpen}
           onOpenChange={setIntakeDialogOpen}
@@ -644,7 +706,25 @@ export function ProjectTriagePanel({
       {listQuery.isLoading ? (
         <ListSkeleton rows={4} />
       ) : filteredItems.length === 0 ? (
-        <Empty title={t(`empty.${statusTab}.title`)} hint={t(`empty.${statusTab}.body`)} />
+        sourceFilter === 'projects.intake_form' ? (
+          <div className="space-y-3" data-testid="triage-intake-filter-empty">
+            <Empty title={t('intakeFilterEmptyTitle')} hint={t('intakeFilterEmptyBody')} />
+            <div className="flex justify-center">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                data-testid="triage-source-filter-reset-btn"
+                onClick={() => setSourceFilter('all')}
+              >
+                {t('showAllSourcesBtn')}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <Empty title={t(`empty.${statusTab}.title`)} hint={t(`empty.${statusTab}.body`)} />
+        )
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,360px)_1fr]">
           {/* List column: hidden on mobile while viewing detail */}

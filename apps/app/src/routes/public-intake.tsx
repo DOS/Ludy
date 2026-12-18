@@ -17,6 +17,7 @@ import {
   type ProjectIntakeCustomQuestion,
   type ProjectIntakePriority,
   type ProjectIntakePublicView,
+  type ProjectPortalBrand,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -31,7 +32,10 @@ import { addNoindexMeta } from '../lib/minutes-link.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
 import {
   intakeTokenOfHash,
+  isSafePortalBrandLogo,
   loadProjectIntakeView,
+  normalizePortalBrandAccent,
+  portalBrandAccentStyle,
   readOwnRecordValue,
   submitProjectIntakeForm,
   subscribeToPortalHash,
@@ -52,19 +56,26 @@ export function PublicIntakeFormCard({
   description,
   allowedFields,
   customQuestions = [],
+  brand = null,
   onInvalidLink,
   testIdPrefix = 'public-intake',
+  initialSubmittedReceipt = null,
+  initialValidationErrors = [],
 }: {
   token: string;
   title: string;
   description: string | null;
   allowedFields: ProjectIntakeAllowedFields;
   customQuestions?: readonly ProjectIntakeCustomQuestion[] | undefined;
+  brand?: ProjectPortalBrand | null | undefined;
   onInvalidLink?: (() => void) | undefined;
   testIdPrefix?: string | undefined;
+  initialSubmittedReceipt?: { submittedAt: string; title: string } | null | undefined;
+  initialValidationErrors?: readonly string[] | undefined;
 }) {
   const t = useTranslations('projects.intake.public');
   const tPriority = useTranslations('projects.triage.priorities');
+  const f = useFormat();
   const idPrefix = useId();
   const [reqTitle, setReqTitle] = useState('');
   const [reqDesc, setReqDesc] = useState('');
@@ -73,9 +84,13 @@ export function PublicIntakeFormCard({
   const [submitterContact, setSubmitterContact] = useState('');
   const [customValues, setCustomValues] = useState<Record<string, string>>({});
   const [customErrors, setCustomErrors] = useState<Record<string, IntakeCustomAnswerErrorCode>>({});
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [validationMessages, setValidationMessages] = useState<string[]>([...initialValidationErrors]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [submittedAt, setSubmittedAt] = useState<string | null>(null);
+  const [submittedReceipt, setSubmittedReceipt] = useState<{ submittedAt: string; title: string } | null>(
+    initialSubmittedReceipt,
+  );
 
   useEffect(() => {
     setReqTitle('');
@@ -84,10 +99,23 @@ export function PublicIntakeFormCard({
     setSubmitterName('');
     setSubmitterContact('');
     setError(null);
-    setSubmittedAt(null);
+    setTitleError(null);
+    setValidationMessages([...initialValidationErrors]);
+    setSubmittedReceipt(initialSubmittedReceipt);
     setCustomValues({});
     setCustomErrors({});
   }, [token]);
+
+  const safeAccent = normalizePortalBrandAccent(brand?.accent);
+  const safeLogo = isSafePortalBrandLogo(brand?.logo) ? brand.logo : null;
+  const accentStyle = portalBrandAccentStyle(safeAccent);
+
+  const requiredCustomQuestions = customQuestions.filter((q) => q.required);
+  const totalRequiredFields = 1 + requiredCustomQuestions.length;
+  const completedRequiredFields =
+    (reqTitle.trim().length > 0 ? 1 : 0) +
+    requiredCustomQuestions.filter((q) => (readOwnRecordValue(customValues, q.key) ?? '').trim().length > 0).length;
+  const requiredProgressPct = Math.round((completedRequiredFields / totalRequiredFields) * 100);
 
   const handleCustomValueChange = (key: string, value: string) => {
     setCustomValues((prev) => ({ ...prev, [key]: value }));
@@ -116,22 +144,47 @@ export function PublicIntakeFormCard({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!token.trim() || !reqTitle.trim()) return;
+    if (!token.trim()) return;
 
+    const trimmedTitle = reqTitle.trim();
     const validatedCustom = validateIntakeCustomAnswers(customQuestions, customValues);
+    const nextMessages: string[] = [];
+
+    if (!trimmedTitle) {
+      const msg = t('titleRequiredError');
+      setTitleError(msg);
+      nextMessages.push(msg);
+    } else {
+      setTitleError(null);
+    }
+
     if (!validatedCustom.ok) {
       setCustomErrors(validatedCustom.errors);
-      setError(t('invalidInput'));
+      for (const question of customQuestions) {
+        const code = readOwnRecordValue(validatedCustom.errors, question.key);
+        if (code) {
+          nextMessages.push(`${question.label}: ${customErrorLabel(code)}`);
+        }
+      }
+    } else {
+      setCustomErrors({});
+    }
+
+    if (nextMessages.length > 0 || !validatedCustom.ok) {
+      setValidationMessages(nextMessages);
+      setError(null);
       return;
     }
 
     setBusy(true);
     setError(null);
+    setTitleError(null);
+    setValidationMessages([]);
     setCustomErrors({});
     try {
       const res = await submitProjectIntakeForm({
         token,
-        title: reqTitle.trim(),
+        title: trimmedTitle,
         ...(allowedFields.description && reqDesc.trim() ? { description: reqDesc.trim() } : {}),
         ...(allowedFields.priority ? { priority: reqPriority } : {}),
         ...(allowedFields.submitterName && submitterName.trim() ? { submitterName: submitterName.trim() } : {}),
@@ -141,7 +194,7 @@ export function PublicIntakeFormCard({
         ...(validatedCustom.answers.length > 0 ? { customAnswers: validatedCustom.answers } : {}),
       });
       if (res.kind === 'ok') {
-        setSubmittedAt(res.submittedAt);
+        setSubmittedReceipt({ submittedAt: res.submittedAt, title: trimmedTitle });
         setReqTitle('');
         setReqDesc('');
         setReqPriority('none');
@@ -149,6 +202,7 @@ export function PublicIntakeFormCard({
         setSubmitterContact('');
         setCustomValues({});
         setCustomErrors({});
+        setValidationMessages([]);
       } else if (res.kind === 'invalidLink') {
         setError(t('invalid'));
         onInvalidLink?.();
@@ -164,22 +218,47 @@ export function PublicIntakeFormCard({
     }
   };
 
-  if (submittedAt) {
+  if (submittedReceipt) {
     return (
-      <Card data-testid={`${testIdPrefix}-receipt`}>
-        <CardHeader>
+      <Card
+        className="overflow-hidden"
+        style={accentStyle}
+        data-testid={`${testIdPrefix}-receipt`}
+      >
+        {safeAccent && (
+          <div
+            aria-hidden="true"
+            data-testid={`${testIdPrefix}-brand-stripe`}
+            className="h-1.5 w-full bg-[var(--portal-brand-accent)]"
+          />
+        )}
+        <CardHeader className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="success" data-testid={`${testIdPrefix}-receipt-badge`}>
+              {t('receiptConfirmedBadge')}
+            </Badge>
+          </div>
           <CardTitle className="text-lg">{t('receiptTitle')}</CardTitle>
           <CardDescription>{t('receiptBody')}</CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
+          <div className="space-y-1 rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
+            <p className="font-medium text-foreground" data-testid={`${testIdPrefix}-receipt-title`}>
+              {t('receiptSubmittedTitle', { title: submittedReceipt.title })}
+            </p>
+            <p data-testid={`${testIdPrefix}-receipt-time`}>
+              {t('receiptSubmittedAt', { time: f.dateTime(submittedReceipt.submittedAt) })}
+            </p>
+          </div>
           <Button
             type="button"
             variant="outline"
             className="min-h-11"
             data-testid={`${testIdPrefix}-submit-another-btn`}
             onClick={() => {
-              setSubmittedAt(null);
+              setSubmittedReceipt(null);
               setError(null);
+              setValidationMessages([]);
             }}
           >
             {t('submitAnother')}
@@ -190,14 +269,55 @@ export function PublicIntakeFormCard({
   }
 
   return (
-    <Card>
-      <CardHeader>
+    <Card className="overflow-hidden" style={accentStyle}>
+      {safeAccent && (
+        <div
+          aria-hidden="true"
+          data-testid={`${testIdPrefix}-brand-stripe`}
+          className="h-1.5 w-full bg-[var(--portal-brand-accent)]"
+        />
+      )}
+      <CardHeader className="space-y-2">
+        {(safeLogo || brand?.name) && (
+          <div className="flex items-center gap-2" data-testid={`${testIdPrefix}-brand-header`}>
+            {safeLogo && (
+              <img
+                src={safeLogo}
+                alt={brand?.name ?? title}
+                className="h-7 w-auto max-w-32 shrink-0 rounded object-contain"
+                data-testid={`${testIdPrefix}-brand-logo`}
+              />
+            )}
+            {brand?.name && (
+              <span className="truncate text-xs font-medium text-muted-foreground">{brand.name}</span>
+            )}
+          </div>
+        )}
         <CardTitle className="break-words text-lg" data-testid={`${testIdPrefix}-title`}>
           {title}
         </CardTitle>
         {description && (
           <CardDescription className="break-words whitespace-pre-line">{description}</CardDescription>
         )}
+        <div className="space-y-1.5 pt-1" data-testid={`${testIdPrefix}-required-progress`}>
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+            <span>{t('requiredProgressLabel', { done: completedRequiredFields, total: totalRequiredFields })}</span>
+            <span className="font-medium text-foreground">{`${requiredProgressPct}%`}</span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label={t('requiredProgressAria', { done: completedRequiredFields, total: totalRequiredFields })}
+            aria-valuenow={completedRequiredFields}
+            aria-valuemin={0}
+            aria-valuemax={totalRequiredFields}
+            className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+          >
+            <div
+              className={`h-full rounded-full transition-all ${completedRequiredFields >= totalRequiredFields ? 'bg-success' : 'bg-primary'}`}
+              style={{ width: `${requiredProgressPct}%` }}
+            />
+          </div>
+        </div>
       </CardHeader>
       <CardContent>
         <form
@@ -206,7 +326,28 @@ export function PublicIntakeFormCard({
           className="space-y-4"
           data-testid={`${testIdPrefix}-form`}
         >
-          {error && <ErrorText>{error}</ErrorText>}
+          <div
+            aria-live="polite"
+            aria-atomic="true"
+            data-testid={`${testIdPrefix}-validation-summary`}
+          >
+            {validationMessages.length > 0 && (
+              <div
+                role="alert"
+                className="space-y-1 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+              >
+                <p className="font-medium">
+                  {t('validationSummaryHeading', { count: validationMessages.length })}
+                </p>
+                <ul className="list-disc space-y-0.5 pl-4">
+                  {validationMessages.map((msg, idx) => (
+                    <li key={`${idx}-${msg}`}>{msg}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {error && <ErrorText>{error}</ErrorText>}
+          </div>
 
           <div className="space-y-1.5">
             <Label htmlFor={`${idPrefix}-title`}>
@@ -218,12 +359,27 @@ export function PublicIntakeFormCard({
               data-testid={`${testIdPrefix}-title-input`}
               required
               aria-required="true"
+              aria-invalid={titleError ? 'true' : undefined}
+              aria-describedby={titleError ? `${idPrefix}-title-error` : undefined}
               maxLength={PROJECT_INTAKE_SUBMIT_TITLE_MAX}
               value={reqTitle}
               placeholder={t('fieldTitlePlaceholder')}
-              onChange={(e) => setReqTitle(e.target.value)}
+              onChange={(e) => {
+                setReqTitle(e.target.value);
+                if (titleError && e.target.value.trim()) setTitleError(null);
+              }}
               className="min-h-11"
             />
+            {titleError && (
+              <p
+                id={`${idPrefix}-title-error`}
+                role="alert"
+                className="text-xs text-destructive"
+                data-testid={`${testIdPrefix}-title-error`}
+              >
+                {titleError}
+              </p>
+            )}
           </div>
 
           {allowedFields.description && (
@@ -394,7 +550,7 @@ export function PublicIntakeFormCard({
             type="submit"
             className="min-h-11"
             data-testid={`${testIdPrefix}-submit-btn`}
-            disabled={busy || !reqTitle.trim()}
+            disabled={busy}
           >
             {busy ? t('submittingBtn') : t('submitBtn')}
           </Button>

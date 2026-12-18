@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Client-side fetch and helper utilities for Projects Client Portals (#5893 Slice 1, #5894 Slice 2, #6305, ADR-0062).
 // Tokens travel strictly in POST JSON bodies with signed session header support (for split-origin app.ludy.vn -> api.ludy.vn) and Referrer-Policy: no-referrer.
+import type { CSSProperties } from 'react';
 import {
   PORTAL_SESSION_HEADER,
   PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX,
@@ -13,15 +14,21 @@ import {
   PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX,
   PROJECT_INTAKE_CUSTOM_QUESTIONS_MAX_BYTES,
   PROJECT_INTAKE_TOKEN_PATTERN,
+  PROJECT_PORTAL_BRAND_ACCENT_PATTERN,
+  PROJECT_PORTAL_BRAND_LOGO_MAX_BYTES,
   PROJECT_PORTAL_EMAILS_MAX,
   PROJECT_PORTAL_OTP_CODE_PATTERN,
   PROJECT_PORTAL_TOKEN_PATTERN,
+  SIGN_BRAND_DEFAULT_ACCENT,
+  SIGN_BRAND_MIN_CONTRAST_ON_WHITE,
   normalizeSafeHttpUrl,
+  signBrandContrastRatioOnWhite,
   zProjectIntakeCustomQuestions,
   zProjectIntakePublicSubmitInput,
   zProjectIntakePublicSubmitResult,
   zProjectIntakePublicView,
   zProjectPortalAllowedEmails,
+  zProjectPortalBrandLogo,
   zProjectPortalEmail,
   zProjectPortalFeedbackSubmitInput,
   zProjectPortalFeedbackSubmitResult,
@@ -837,4 +844,151 @@ export function buildIntakeIframeEmbedSnippet(
   if (!safeUrl) return '';
   const safeTitle = title.trim() || 'Intake Form';
   return `<iframe src="${escapeHtmlAttr(safeUrl)}" title="${escapeHtmlAttr(safeTitle)}" width="100%" height="640" style="border:0"></iframe>`;
+}
+
+// --- Wave 29B Slice 2 (#9787): Safe Portal Branding, Public Approval Summary & Org/Epoch Guards ---
+
+export const PORTAL_BRAND_LOGO_ACCEPT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export type PortalBrandLogoAcceptType = (typeof PORTAL_BRAND_LOGO_ACCEPT_TYPES)[number];
+export const PORTAL_BRAND_LOGO_MAX_DECODED_BYTES = 64 * 1024;
+export const PORTAL_BRAND_MIN_CONTRAST = SIGN_BRAND_MIN_CONTRAST_ON_WHITE;
+export const PORTAL_BRAND_DEFAULT_ACCENT = SIGN_BRAND_DEFAULT_ACCENT;
+
+// Case-insensitive MIME prefix for fail-closed public display; uploads normalize lowercase for server zProjectPortalBrandLogo.
+const SAFE_PORTAL_LOGO_DATA_URI_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+/** Fail-closed guard for public portal brand logos: only base64 PNG, JPEG, or WebP data URIs within 64 KB. */
+export function isSafePortalBrandLogo(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  if (!SAFE_PORTAL_LOGO_DATA_URI_RE.test(value)) return false;
+  return new TextEncoder().encode(value).length <= PROJECT_PORTAL_BRAND_LOGO_MAX_BYTES;
+}
+
+/** Validates and normalizes a #RRGGBB portal brand accent color; returns null if invalid. */
+export function normalizePortalBrandAccent(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return PROJECT_PORTAL_BRAND_ACCENT_PATTERN.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+/** Inline CSS custom property binding (--portal-brand-accent) for validated #RRGGBB accents only. */
+export function portalBrandAccentStyle(accent: string | null | undefined): CSSProperties | undefined {
+  const normalized = normalizePortalBrandAccent(accent);
+  if (!normalized) return undefined;
+  return { ['--portal-brand-accent' as string]: normalized } as CSSProperties;
+}
+
+/** WCAG 2.x contrast ratio of a #RRGGBB accent against white; returns 0 for invalid hex. */
+export function portalBrandAccentContrast(hex: string): number {
+  const normalized = normalizePortalBrandAccent(hex);
+  if (!normalized) return 0;
+  return signBrandContrastRatioOnWhite(normalized);
+}
+
+/** Returns true when a valid #RRGGBB accent falls below the WCAG AA 4.5:1 contrast threshold on white. */
+export function isPortalBrandAccentLowContrast(hex: string): boolean {
+  const normalized = normalizePortalBrandAccent(hex);
+  if (!normalized) return false;
+  return portalBrandAccentContrast(normalized) < PORTAL_BRAND_MIN_CONTRAST;
+}
+
+export type PortalLogoValidationError = 'svg' | 'type' | 'tooLarge' | 'unreadable';
+
+export function validatePortalLogoFile(file: {
+  type?: string | null;
+  name?: string | null;
+  size?: number | null;
+}): { ok: true; mime: PortalBrandLogoAcceptType } | { ok: false; reason: Exclude<PortalLogoValidationError, 'unreadable'> } {
+  const mime = (file.type ?? '').trim().toLowerCase();
+  const name = (file.name ?? '').trim().toLowerCase();
+  if (mime === 'image/svg+xml' || name.endsWith('.svg') || name.endsWith('.svgz')) {
+    return { ok: false, reason: 'svg' };
+  }
+  let resolvedMime: PortalBrandLogoAcceptType | null = null;
+  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp') {
+    resolvedMime = mime;
+  } else if (!mime) {
+    if (name.endsWith('.png')) resolvedMime = 'image/png';
+    else if (name.endsWith('.jpg') || name.endsWith('.jpeg')) resolvedMime = 'image/jpeg';
+    else if (name.endsWith('.webp')) resolvedMime = 'image/webp';
+  }
+  if (!resolvedMime) {
+    return { ok: false, reason: 'type' };
+  }
+  if (typeof file.size === 'number' && file.size > PORTAL_BRAND_LOGO_MAX_DECODED_BYTES) {
+    return { ok: false, reason: 'tooLarge' };
+  }
+  return { ok: true, mime: resolvedMime };
+}
+
+export async function readPortalLogoFileAsDataUrl(
+  file: File,
+): Promise<{ ok: true; dataUrl: string } | { ok: false; reason: PortalLogoValidationError }> {
+  const checked = validatePortalLogoFile(file);
+  if (!checked.ok) return checked;
+
+  const rawDataUrl = await new Promise<string | null>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+  if (!rawDataUrl) {
+    return { ok: false, reason: 'unreadable' };
+  }
+
+  const normalizedDataUrl = rawDataUrl.replace(
+    /^data:image\/(png|jpeg|webp);base64,/i,
+    (prefix) => prefix.toLowerCase(),
+  );
+  if (new TextEncoder().encode(normalizedDataUrl).length > PROJECT_PORTAL_BRAND_LOGO_MAX_BYTES) {
+    return { ok: false, reason: 'tooLarge' };
+  }
+  const parsed = zProjectPortalBrandLogo.safeParse(normalizedDataUrl);
+  if (!parsed.success) {
+    return { ok: false, reason: 'type' };
+  }
+  return { ok: true, dataUrl: parsed.data };
+}
+
+export type PortalDeliverableApprovalFilter = 'all' | 'approved' | 'changes_requested' | 'awaiting';
+
+export interface PortalPublicApprovalSummary {
+  total: number;
+  approved: number;
+  changesRequested: number;
+  awaiting: number;
+}
+
+export function summarizePortalPublicApprovals(
+  tasks: readonly ProjectPortalPublicTask[],
+): PortalPublicApprovalSummary {
+  let approved = 0;
+  let changesRequested = 0;
+  let awaiting = 0;
+  for (const task of tasks) {
+    if (task.latestVerdict === 'approved') {
+      approved += 1;
+    } else if (task.latestVerdict === 'changes_requested') {
+      changesRequested += 1;
+    } else {
+      awaiting += 1;
+    }
+  }
+  return {
+    total: tasks.length,
+    approved,
+    changesRequested,
+    awaiting,
+  };
+}
+
+export function matchesPortalApprovalFilter(
+  task: ProjectPortalPublicTask,
+  filter: PortalDeliverableApprovalFilter,
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'approved') return task.latestVerdict === 'approved';
+  if (filter === 'changes_requested') return task.latestVerdict === 'changes_requested';
+  return task.latestVerdict !== 'approved' && task.latestVerdict !== 'changes_requested';
 }

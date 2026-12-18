@@ -3,18 +3,16 @@
 // Zero internal workspace chrome, zero links to /$slug/*, POST-only token lookup, 2-step 6-digit email OTP,
 // published status updates (zero raw HTML), opt-in tainted client feedback, and noindex meta.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX,
   PROJECT_PORTAL_FEEDBACK_BODY_MAX,
   PROJECT_PORTAL_FEEDBACK_VERDICTS,
-  normalizeSafeHttpUrl,
   vietnamToday,
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalPublicDeliverable,
   type ProjectPortalPublicFeedback,
-  type ProjectPortalPublicTask,
   type ProjectPortalPublicView,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -25,7 +23,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { formatCustomFieldMoneyDisplay } from '../components/project-custom-fields-dialog.tsx';
+import { PortalBrandHeader } from '../components/projects/portal-brand-header.tsx';
+import { PortalDeliverableCard } from '../components/projects/portal-deliverable-card.tsx';
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
 import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
@@ -37,12 +36,18 @@ import { publicErrorMessage } from '../lib/public-errors.ts';
 import {
   downloadProjectPortalDeliverable,
   groupPortalTasksByStatus,
+  isSafePortalBrandLogo,
   loadProjectPortalView,
+  matchesPortalApprovalFilter,
+  normalizePortalBrandAccent,
+  portalBrandAccentStyle,
   portalTokenOfHash,
   requestProjectPortalOtp,
   submitProjectPortalFeedback,
   subscribeToPortalHash,
+  summarizePortalPublicApprovals,
   verifyProjectPortalOtp,
+  type PortalDeliverableApprovalFilter,
 } from '../lib/project-portal.ts';
 import { PublicIntakeFormCard } from './public-intake.tsx';
 
@@ -53,18 +58,18 @@ export type PublicPortalState =
   | { kind: 'rateLimited' }
   | { kind: 'error' };
 
-function statusBadgeVariant(status: ProjectPortalPublicTask['status']): 'default' | 'secondary' | 'outline' | 'destructive' {
-  if (status === 'done') return 'default';
-  if (status === 'in_progress' || status === 'in_review') return 'secondary';
-  if (status === 'cancelled') return 'destructive';
-  return 'outline';
-}
-
 function verdictBadgeVariant(verdict: ProjectPortalFeedbackVerdict): 'success' | 'warning' | 'outline' {
   if (verdict === 'approved') return 'success';
   if (verdict === 'changes_requested') return 'warning';
   return 'outline';
 }
+
+const APPROVAL_FILTER_ORDER: readonly PortalDeliverableApprovalFilter[] = [
+  'all',
+  'approved',
+  'changes_requested',
+  'awaiting',
+];
 
 export function PublicPortalView({
   state,
@@ -72,12 +77,16 @@ export function PublicPortalView({
   onRetry,
   onOtpVerified,
   onFeedbackSubmitted,
+  initialApprovalFilter = 'all',
+  initialTab = 'overview',
 }: {
   state: PublicPortalState;
   token?: string | undefined;
   onRetry?: (() => void) | undefined;
   onOtpVerified?: (() => void) | undefined;
   onFeedbackSubmitted?: ((feedback: ProjectPortalPublicFeedback) => void) | undefined;
+  initialApprovalFilter?: PortalDeliverableApprovalFilter | undefined;
+  initialTab?: 'overview' | 'request' | undefined;
 }) {
   const t = useTranslations('projects.portal.public');
   const tStatus = useTranslations('tasks.status');
@@ -88,15 +97,34 @@ export function PublicPortalView({
   const openView = view && !view.requiresEmailOtp ? view : null;
   const milestones = openView?.milestones ?? [];
   const [selectedMilestoneId, setSelectedMilestoneId] = useState<string | null>(null);
+  const [approvalFilter, setApprovalFilter] = useState<PortalDeliverableApprovalFilter>(initialApprovalFilter);
   const activeMilestoneId =
     selectedMilestoneId && milestones.some((ms) => ms.id === selectedMilestoneId)
       ? selectedMilestoneId
       : null;
-  const visibleTasks = openView
-    ? activeMilestoneId
+
+  const milestoneFilteredTasks = useMemo(() => {
+    if (!openView) return [];
+    return activeMilestoneId
       ? openView.tasks.filter((item) => item.milestoneId === activeMilestoneId)
-      : openView.tasks
-    : [];
+      : openView.tasks;
+  }, [openView, activeMilestoneId]);
+
+  const approvalSummary = useMemo(
+    () => summarizePortalPublicApprovals(openView?.tasks ?? []),
+    [openView?.tasks],
+  );
+
+  const visibleApprovalCounts = useMemo(
+    () => summarizePortalPublicApprovals(milestoneFilteredTasks),
+    [milestoneFilteredTasks],
+  );
+
+  const visibleTasks = useMemo(
+    () => milestoneFilteredTasks.filter((item) => matchesPortalApprovalFilter(item, approvalFilter)),
+    [milestoneFilteredTasks, approvalFilter],
+  );
+
   const grouped = openView ? groupPortalTasksByStatus(visibleTasks) : [];
   const doneCount = openView ? openView.tasks.filter((item) => item.status === 'done').length : 0;
   const deliverables = openView?.deliverables ?? [];
@@ -105,11 +133,41 @@ export function PublicPortalView({
     openView?.esignAcceptance && openView.esignAcceptance.url.startsWith('/-/sign/')
       ? openView.esignAcceptance
       : null;
-  const taskTitleById = new Map<string, string>(
-    openView ? openView.tasks.map((item) => [item.id, item.title]) : [],
-  );
 
-  const [portalTab, setPortalTab] = useState<'overview' | 'request'>('overview');
+  const milestoneNameById = useMemo(
+    () => new Map<string, string>(milestones.map((ms) => [ms.id, ms.name])),
+    [milestones],
+  );
+  const taskTitleById = useMemo(
+    () => new Map<string, string>(openView ? openView.tasks.map((item) => [item.id, item.title]) : []),
+    [openView],
+  );
+  const deliverablesByTaskId = useMemo(() => {
+    const map = new Map<string, ProjectPortalPublicDeliverable[]>();
+    for (const file of deliverables) {
+      const list = map.get(file.portalTaskId) ?? [];
+      list.push(file);
+      map.set(file.portalTaskId, list);
+    }
+    return map;
+  }, [deliverables]);
+  const feedbackByTaskId = useMemo(() => {
+    const map = new Map<string, ProjectPortalPublicFeedback[]>();
+    if (!openView) return map;
+    for (const item of openView.feedback) {
+      if (!item.portalTaskId || !taskTitleById.has(item.portalTaskId)) continue;
+      const list = map.get(item.portalTaskId) ?? [];
+      list.push(item);
+      map.set(item.portalTaskId, list);
+    }
+    return map;
+  }, [openView, taskTitleById]);
+  const generalFeedback = useMemo(() => {
+    if (!openView) return [];
+    return openView.feedback.filter((item) => !item.portalTaskId || !taskTitleById.has(item.portalTaskId));
+  }, [openView, taskTitleById]);
+
+  const [portalTab, setPortalTab] = useState<'overview' | 'request'>(initialTab);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
@@ -121,7 +179,7 @@ export function PublicPortalView({
   const [otpError, setOtpError] = useState<string | null>(null);
 
   const [feedbackTaskId, setFeedbackTaskId] = useState('');
-  const [feedbackVerdict, setFeedbackVerdict] = useState<ProjectPortalFeedbackVerdict>('approved');
+  const [feedbackVerdict, setFeedbackVerdict] = useState<ProjectPortalFeedbackVerdict>('comment');
   const [feedbackAuthor, setFeedbackAuthor] = useState('');
   const [feedbackBody, setFeedbackBody] = useState('');
   const [feedbackBusy, setFeedbackBusy] = useState(false);
@@ -136,8 +194,9 @@ export function PublicPortalView({
     setOtpError(null);
     setFeedbackError(null);
     setFeedbackSuccess(false);
-    setPortalTab('overview');
+    setPortalTab(initialTab);
     setSelectedMilestoneId(null);
+    setApprovalFilter(initialApprovalFilter);
     setDownloadingId(null);
     setDownloadError(null);
   }, [token]);
@@ -310,12 +369,33 @@ export function PublicPortalView({
       )}
 
       {view && view.requiresEmailOtp && (
-        <Card data-testid="client-portal-otp-required">
+        <Card
+          className="overflow-hidden"
+          style={portalBrandAccentStyle(view.brand?.accent)}
+          data-testid="client-portal-otp-required"
+        >
+          {normalizePortalBrandAccent(view.brand?.accent) && (
+            <div
+              aria-hidden="true"
+              data-testid="portal-otp-brand-accent-stripe"
+              className="h-1.5 w-full bg-[var(--portal-brand-accent)]"
+            />
+          )}
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-medium text-muted-foreground">
-                {t('sharedBy', { org: view.brand?.name ?? view.org })}
-              </p>
+              <div className="flex min-w-0 items-center gap-2">
+                {isSafePortalBrandLogo(view.brand?.logo) && (
+                  <img
+                    src={view.brand.logo}
+                    alt={view.brand?.name?.trim() || view.org}
+                    className="h-7 w-auto max-w-32 shrink-0 rounded object-contain"
+                    data-testid="portal-otp-brand-logo"
+                  />
+                )}
+                <p className="truncate text-xs font-medium text-muted-foreground">
+                  {t('sharedBy', { org: view.brand?.name?.trim() || view.org })}
+                </p>
+              </div>
               <Badge variant="outline">{t('expiresOn', { date: formatDay(view.expiresAt) })}</Badge>
             </div>
             <CardTitle className="text-lg">{t('otpRequiredTitle')}</CardTitle>
@@ -409,56 +489,28 @@ export function PublicPortalView({
       )}
 
       {openView && (
-        <article className="space-y-6" aria-labelledby="client-portal-title">
-          <header className="space-y-3 rounded-xl border border-border bg-card p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-medium text-muted-foreground" data-testid="client-portal-org">
-                {t('sharedBy', { org: openView.brand?.name ?? openView.org })}
-              </p>
-              <Badge variant="outline" data-testid="client-portal-expiry">
-                {t('expiresOn', { date: formatDay(openView.expiresAt) })}
-              </Badge>
-            </div>
-            <h1 id="client-portal-title" className="break-words text-xl font-semibold text-foreground" data-testid="client-portal-label">
-              {openView.portalLabel}
-            </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <Badge variant="secondary" data-testid="client-portal-progress">
-                {t('progressSummary', { done: doneCount, total: openView.tasks.length })}
-              </Badge>
-              <span>{t('readOnlyHint')}</span>
-            </div>
-            {embeddedIntakeForm && (
-              <nav
-                aria-label={t('portalTabsLabel')}
-                className="flex flex-wrap items-center gap-2 border-t border-border pt-3"
-                data-testid="client-portal-tabs"
-              >
-                <Button
-                  type="button"
-                  aria-pressed={portalTab === 'overview'}
-                  variant={portalTab === 'overview' ? 'default' : 'outline'}
-                  size="sm"
-                  className="min-h-11"
-                  data-testid="client-portal-tab-overview"
-                  onClick={() => setPortalTab('overview')}
-                >
-                  {t('tabOverview')}
-                </Button>
-                <Button
-                  type="button"
-                  aria-pressed={portalTab === 'request'}
-                  variant={portalTab === 'request' ? 'default' : 'outline'}
-                  size="sm"
-                  className="min-h-11"
-                  data-testid="client-portal-tab-request"
-                  onClick={() => setPortalTab('request')}
-                >
-                  {t('tabSubmitRequest')}
-                </Button>
-              </nav>
-            )}
-          </header>
+        <article
+          className="space-y-6"
+          aria-labelledby="client-portal-title"
+          style={portalBrandAccentStyle(openView.brand?.accent)}
+        >
+          <PortalBrandHeader
+            brand={openView.brand}
+            org={openView.org}
+            portalLabel={openView.portalLabel}
+            expiresAt={openView.expiresAt}
+            doneCount={doneCount}
+            totalTaskCount={openView.tasks.length}
+            approvalSummary={approvalSummary}
+            embeddedIntakeTab={
+              embeddedIntakeForm
+                ? {
+                    activeTab: portalTab,
+                    onSelectTab: setPortalTab,
+                  }
+                : undefined
+            }
+          />
 
           {embeddedIntakeForm && portalTab === 'request' ? (
             <section aria-label={t('tabSubmitRequest')} data-testid="client-portal-intake-section">
@@ -468,6 +520,7 @@ export function PublicPortalView({
                 description={embeddedIntakeForm.description}
                 allowedFields={embeddedIntakeForm.allowedFields}
                 customQuestions={embeddedIntakeForm.customQuestions}
+                brand={openView.brand}
                 onInvalidLink={onRetry}
                 testIdPrefix="portal-intake"
               />
@@ -589,19 +642,64 @@ export function PublicPortalView({
             />
           )}
 
+          {openView.tasks.length > 0 && (
+            <div
+              role="group"
+              aria-label={t('approvalFilterLabel')}
+              className="flex flex-wrap items-center gap-2"
+              data-testid="portal-approval-filter-pills"
+            >
+              {APPROVAL_FILTER_ORDER.map((filterKey) => {
+                const count =
+                  filterKey === 'all'
+                    ? visibleApprovalCounts.total
+                    : filterKey === 'approved'
+                      ? visibleApprovalCounts.approved
+                      : filterKey === 'changes_requested'
+                        ? visibleApprovalCounts.changesRequested
+                        : visibleApprovalCounts.awaiting;
+                const active = approvalFilter === filterKey;
+                return (
+                  <Button
+                    key={filterKey}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'default' : 'outline'}
+                    aria-pressed={active}
+                    className="min-h-11 gap-1.5"
+                    data-testid={`portal-approval-filter-${filterKey}`}
+                    onClick={() => setApprovalFilter(filterKey)}
+                  >
+                    <span>{t(`approvalFilters.${filterKey}`)}</span>
+                    <Badge variant={active ? 'secondary' : 'outline'} className="tabular-nums">
+                      {count}
+                    </Badge>
+                  </Button>
+                );
+              })}
+            </div>
+          )}
+
           {openView.tasks.length === 0 ? (
             <Empty title={t('emptyTitle')} hint={t('emptyBody')} />
           ) : visibleTasks.length === 0 ? (
             <section className="space-y-3" aria-label={t('deliverablesSection')} data-testid="portal-milestone-empty">
-              <Empty title={t('milestoneFilterEmptyTitle')} hint={t('milestoneFilterEmptyBody')} />
+              <Empty
+                title={approvalFilter !== 'all' ? t('approvalFilterEmptyTitle') : t('milestoneFilterEmptyTitle')}
+                hint={approvalFilter !== 'all' ? t('approvalFilterEmptyBody') : t('milestoneFilterEmptyBody')}
+              />
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="min-h-11"
-                onClick={() => setSelectedMilestoneId(null)}
+                data-testid="portal-filter-reset-btn"
+                onClick={() => {
+                  setSelectedMilestoneId(null);
+                  setApprovalFilter('all');
+                }}
               >
-                {t('milestoneFilterAll')}
+                {approvalFilter !== 'all' ? t('approvalFilterResetBtn') : t('milestoneFilterAll')}
               </Button>
             </section>
           ) : (
@@ -617,92 +715,22 @@ export function PublicPortalView({
                   </div>
                   <div className="space-y-2.5">
                     {group.items.map((item) => (
-                      <Card key={item.id} data-testid={`portal-task-card-${item.id}`}>
-                        <CardContent className="space-y-2 p-4">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <h3 className="min-w-0 flex-1 break-words text-sm font-medium text-foreground">{item.title}</h3>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {item.latestVerdict && (
-                                <Badge
-                                  variant={verdictBadgeVariant(item.latestVerdict)}
-                                  data-testid={`portal-task-verdict-${item.id}`}
-                                >
-                                  {t(`deliverableVerdicts.${item.latestVerdict}`)}
-                                </Badge>
-                              )}
-                              <Badge variant={statusBadgeVariant(item.status)}>{tStatus(item.status)}</Badge>
-                            </div>
-                          </div>
-                          {item.summary && (
-                            <p className="break-words whitespace-pre-line text-sm text-muted-foreground">
-                              {item.summary}
-                            </p>
-                          )}
-                          {openView.showDueDate && item.due && (
-                            <p className="text-xs text-muted-foreground" data-testid={`portal-task-due-${item.id}`}>
-                              {t('dueOn', { date: formatDay(item.due) })}
-                            </p>
-                          )}
-                          {(item.customFields?.length ?? 0) > 0 && (
-                            <div
-                              className="flex flex-wrap items-center gap-1.5 pt-1"
-                              data-testid={`portal-task-custom-fields-${item.id}`}
-                              aria-label={t('customFieldsSection')}
-                            >
-                              {(item.customFields ?? []).map((cf) => {
-                                let formatted: string | null = null;
-                                let safeHref: string | null = null;
-                                if (cf.fieldType === 'text') formatted = cf.textValue;
-                                else if (cf.fieldType === 'url' && cf.textValue) {
-                                  safeHref = normalizeSafeHttpUrl(cf.textValue);
-                                  formatted = safeHref;
-                                } else if (cf.fieldType === 'number' && cf.numericValue !== null) {
-                                  formatted = formatCustomFieldMoneyDisplay(cf.numericValue, null);
-                                } else if (cf.fieldType === 'money' && cf.numericValue !== null) {
-                                  formatted = formatCustomFieldMoneyDisplay(cf.numericValue, cf.currencyCode);
-                                } else if (cf.fieldType === 'date' && cf.dateValue) {
-                                  formatted = f.date(cf.dateValue);
-                                } else if (cf.fieldType === 'checkbox' && cf.boolValue !== null) {
-                                  formatted = cf.boolValue ? t('customFieldYes') : t('customFieldNo');
-                                } else if (
-                                  (cf.fieldType === 'select' || cf.fieldType === 'multi_select') &&
-                                  cf.selectedOptions &&
-                                  cf.selectedOptions.length > 0
-                                ) {
-                                  formatted = cf.selectedOptions.map((o) => o.label).join(', ');
-                                }
-                                if (!formatted) return null;
-                                if (safeHref) {
-                                  return (
-                                    <a
-                                      key={cf.fieldId}
-                                      href={safeHref}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex min-h-11 items-center rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
-                                      data-testid={`portal-task-custom-field-${cf.fieldId}`}
-                                    >
-                                      <Badge variant="outline" className="h-5 px-1.5 text-xs text-link">
-                                        {`${cf.name}: ${formatted}`}
-                                      </Badge>
-                                    </a>
-                                  );
-                                }
-                                return (
-                                  <Badge
-                                    key={cf.fieldId}
-                                    variant="outline"
-                                    className="h-5 px-1.5 text-xs tabular-nums"
-                                    data-testid={`portal-task-custom-field-${cf.fieldId}`}
-                                  >
-                                    {`${cf.name}: ${formatted}`}
-                                  </Badge>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </CardContent>
-                      </Card>
+                      <PortalDeliverableCard
+                        key={item.id}
+                        task={item}
+                        token={token}
+                        showDueDate={openView.showDueDate}
+                        allowClientFeedback={openView.allowClientFeedback}
+                        milestoneName={item.milestoneId ? (milestoneNameById.get(item.milestoneId) ?? null) : null}
+                        deliverableFiles={deliverablesByTaskId.get(item.id) ?? []}
+                        feedbackItems={feedbackByTaskId.get(item.id) ?? []}
+                        downloadingFileId={downloadingId}
+                        onDownloadFile={(file) => void handleDeliverableDownload(file)}
+                        defaultAuthorName={feedbackAuthor}
+                        onAuthorNameChange={setFeedbackAuthor}
+                        onFeedbackSubmitted={onFeedbackSubmitted}
+                        onInvalidLink={onRetry}
+                      />
                     ))}
                   </div>
                 </div>
@@ -710,13 +738,16 @@ export function PublicPortalView({
             </section>
           )}
 
-          {(openView.allowClientFeedback || openView.feedback.length > 0) && (
+          {(openView.allowClientFeedback || generalFeedback.length > 0) && (
             <section className="space-y-4" aria-label={t('feedbackSection')} data-testid="client-portal-feedback-section">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xs font-semibold text-muted-foreground">
-                  {t('feedbackSection')}
-                </h2>
-                <Badge variant="outline">{openView.feedback.length}</Badge>
+                <div className="space-y-0.5">
+                  <h2 className="text-xs font-semibold text-muted-foreground">
+                    {t('generalFeedbackHeading')}
+                  </h2>
+                  <p className="text-xs text-muted-foreground">{t('generalFeedbackHint')}</p>
+                </div>
+                <Badge variant="outline">{generalFeedback.length}</Badge>
               </div>
 
               {openView.allowClientFeedback && (
@@ -814,11 +845,11 @@ export function PublicPortalView({
                 </Card>
               )}
 
-              {openView.feedback.length === 0 ? (
+              {generalFeedback.length === 0 ? (
                 <p className="text-xs text-muted-foreground">{t('feedbackListEmpty')}</p>
               ) : (
                 <div className="space-y-2.5" data-testid="client-portal-feedback-list">
-                  {openView.feedback.map((item) => {
+                  {generalFeedback.map((item) => {
                     const targetTitle = item.portalTaskId ? taskTitleById.get(item.portalTaskId) : undefined;
                     return (
                       <Card key={item.id} data-testid={`portal-public-feedback-${item.id}`}>
@@ -830,6 +861,14 @@ export function PublicPortalView({
                                 {t(`feedbackVerdicts.${item.verdict}`)}
                               </Badge>
                               <Badge variant="outline">{t('feedbackExternalBadge')}</Badge>
+                              {item.replyBody && (
+                                <Badge
+                                  variant="success"
+                                  data-testid={`portal-public-feedback-replied-badge-${item.id}`}
+                                >
+                                  {t('deliverableRepliedBadge')}
+                                </Badge>
+                              )}
                             </div>
                             <span className="text-xs text-muted-foreground">{formatDay(item.createdAt)}</span>
                           </div>
