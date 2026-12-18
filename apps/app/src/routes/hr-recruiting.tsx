@@ -3,7 +3,7 @@
 // job openings, candidate pipeline, calendar interview scheduling without candidate PII in calendar titles,
 // 1-click hire to payroll employee + initial employment, R3 candidate erasure, and Ly pseudonymized screening brief.
 import { useInfiniteQuery, useMutation, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
+import { Link, useParams } from '@tanstack/react-router';
 import { startTransition, useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -37,7 +37,7 @@ import {
 import { checkCandidateTransition } from '@ludy/l10n-vn';
 import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
@@ -96,7 +96,9 @@ import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader } from '
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import { toast } from '../lib/toast.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
@@ -2504,6 +2506,18 @@ export function HrRecruitingContent() {
                   <TableCell data-label={t('fields.budgetBand')} className={NUM}>{band === '-' ? '-' : <MoneyText>{band}</MoneyText>}</TableCell>
                   <TableCell data-label={t('fields.candidateCount')} className={NUM}>{o.candidateCount}</TableCell>
                   <TableCell className="space-x-1 text-right">
+                    {(() => {
+                      const orgSlug = getCurrentOrg();
+                      return orgSlug ? (
+                        <Link
+                          to={messengerObjectThreadPath(orgSlug, 'hr_opening', o.id) as never}
+                          className={buttonVariants({ variant: 'ghost', size: 'sm', className: PHONE_TARGET })}
+                          data-testid="hr-opening-messenger-link"
+                        >
+                          {t('discussInMessenger')}
+                        </Link>
+                      ) : null;
+                    })()}
                     <Button variant="ghost" size="sm" className="max-md:min-w-11" onClick={() => setEditingOpening(o)}>
                       {t('edit')}
                     </Button>

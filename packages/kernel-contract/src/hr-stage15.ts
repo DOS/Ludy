@@ -6,7 +6,7 @@ import { zId } from './schemas.ts';
 
 export const HR_CHAT_PROVIDER = 'hr-chat';
 
-export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack', 'zalo_oa'] as const;
+export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack', 'zalo_oa', 'ludy_messenger'] as const;
 export type HrChatChannelKind = (typeof HR_CHAT_CHANNEL_KINDS)[number];
 export const zHrChatChannelKind = z.enum(HR_CHAT_CHANNEL_KINDS);
 
@@ -38,6 +38,9 @@ export const HR_CHAT_SUMMARY_META_KEYS = [
 const HR_CHAT_ALLOWED_META_SET = new Set<string>(HR_CHAT_SUMMARY_META_KEYS);
 const HR_CHAT_SENSITIVE_VALUE_RE =
   /(bot[0-9]{5,}:|hooks\.slack\.com\/services\/|luong|lương|salary|gross|net_?pay|thue|thuế|tncn|bhxh|bhyt|bhtn|bao hiem|bảo hiểm|cccd|cmnd|iban|so tai khoan|tai khoan|tài khoản|bank_?account|payslip\.pdf)/iu;
+const HR_CHAT_GROUP_FORBIDDEN_RE =
+  /(payslip|payroll|salary|luong|lương|phieu\s*luong|phiếu\s*lương)/iu;
+const HR_CHAT_GROUP_FORBIDDEN_PATH_RE = /(\/hr\/[^\s?#]*(payslip|payroll)|[?&]runId=)/iu;
 export const HR_CHAT_DEEP_LINK_PATTERN = /^((?:\/o)?\/[A-Za-z0-9._-]+)?\/hr\/[A-Za-z0-9._/?=&%-]*$/;
 const HR_CHAT_DOT_SEGMENT_RE = /(^|\/)\.\.(\/|$)|%2e%2e/i;
 
@@ -96,6 +99,35 @@ export function validateHrChatSummaryMeta(
     return { ok: false, code: 'HR_CHAT_SUMMARY_META_TOO_LARGE', message: 'Tom tat thong bao vuot qua 1024 byte' };
   }
   return { ok: true, value: clean };
+}
+
+export function isHrChatGroupPayloadSafe(input: {
+  kind: string;
+  summaryMeta?: Record<string, unknown>;
+  deepLinkPath?: string;
+  text?: string;
+}): boolean {
+  if (HR_CHAT_GROUP_FORBIDDEN_RE.test(input.kind)) return false;
+  const metaCheck = validateHrChatSummaryMeta(input.summaryMeta);
+  if (!metaCheck.ok) return false;
+  if ('employee_name' in metaCheck.value && metaCheck.value.employee_name !== null) {
+    return false;
+  }
+  for (const val of Object.values(metaCheck.value)) {
+    if (typeof val === 'string' && HR_CHAT_GROUP_FORBIDDEN_RE.test(val)) {
+      return false;
+    }
+  }
+  if (input.deepLinkPath && HR_CHAT_GROUP_FORBIDDEN_PATH_RE.test(input.deepLinkPath)) {
+    return false;
+  }
+  if (
+    input.text &&
+    (HR_CHAT_SENSITIVE_VALUE_RE.test(input.text) || HR_CHAT_GROUP_FORBIDDEN_RE.test(input.text))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function formatHrChatNotificationText(input: {
@@ -175,6 +207,7 @@ export const zHrChatChannel = z.strictObject({
   label: z.string(),
   enabled: z.boolean(),
   savedBy: zId,
+  messengerChannelId: zId.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -222,10 +255,18 @@ export const zHrChatSaveZaloOa = z.strictObject({
 });
 export type HrChatSaveZaloOa = z.infer<typeof zHrChatSaveZaloOa>;
 
+export const zHrChatSaveLudyMessenger = z.strictObject({
+  kind: z.literal('ludy_messenger'),
+  label: z.string().trim().min(1).max(HR_CHAT_LABEL_MAX),
+  messengerChannelId: zId,
+});
+export type HrChatSaveLudyMessenger = z.infer<typeof zHrChatSaveLudyMessenger>;
+
 export const zHrChatSaveInput = z.discriminatedUnion('kind', [
   zHrChatSaveTelegram,
   zHrChatSaveSlack,
   zHrChatSaveZaloOa,
+  zHrChatSaveLudyMessenger,
 ]);
 export type HrChatSaveInput = z.infer<typeof zHrChatSaveInput>;
 
@@ -291,13 +332,21 @@ export type HrSelfChatLinkRevoke = z.infer<typeof zHrSelfChatLinkRevoke>;
 
 export const zHrChatEmpty = z.strictObject({});
 
-export const zHrChatChannelSaveCommand = z.strictObject({
-  id: zId,
-  kind: zHrChatChannelKind,
-  label: z.string().trim().min(1).max(HR_CHAT_LABEL_MAX),
-  keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
-  envelope: z.string().min(1).max(8192),
-});
+export const zHrChatChannelSaveCommand = z.discriminatedUnion('kind', [
+  z.strictObject({
+    id: zId,
+    kind: z.enum(['telegram', 'slack', 'zalo_oa']),
+    label: z.string().trim().min(1).max(HR_CHAT_LABEL_MAX),
+    keyId: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
+    envelope: z.string().min(1).max(8192),
+  }),
+  z.strictObject({
+    id: zId,
+    kind: z.literal('ludy_messenger'),
+    label: z.string().trim().min(1).max(HR_CHAT_LABEL_MAX),
+    messengerChannelId: zId,
+  }),
+]);
 
 export const zHrChatEnqueueInput = z.strictObject({
   channelId: zId,
@@ -348,6 +397,7 @@ export interface HrChatDeliveryContextRow {
   summaryMeta: Record<string, unknown>;
   status: HrChatDeliveryStatus;
   attempts: number;
+  messengerChannelId: string | null;
 }
 
 export const zHrPayslipChatNotifyInput = z.strictObject({

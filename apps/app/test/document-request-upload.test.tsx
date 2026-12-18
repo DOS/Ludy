@@ -195,12 +195,33 @@ describe('public document-request upload page (#9726)', () => {
     expect(full).toContain('role="alert"');
     expect(full).toContain('data-testid="doc-upload-feedback-success"');
     expect(full).toContain('role="status"');
+    expect(full).toMatch(/tabindex="-1"[^>]*role="alert"/);
+    expect(full).toMatch(/tabindex="-1"[^>]*role="status"/);
 
     const idle = { isLoading: false, data: undefined };
     expect(documentRequestViewOf(TOKEN, { ...idle, error: new ApiError('RATE_LIMITED', 429, null) })).toEqual({ kind: 'rateLimited' });
     expect(documentRequestViewOf(TOKEN, { ...idle, error: new ApiError('HTTP_500', 500, null) })).toEqual({ kind: 'error' });
     expect(documentRequestViewOf(TOKEN, { isLoading: true, error: null, data: undefined })).toEqual({ kind: 'loading' });
     expect(documentRequestViewOf(TOKEN, { isLoading: false, error: null, data: null })).toEqual({ kind: 'invalid' });
+  });
+
+  it('hides sr-only file inputs with aria-hidden, puts contextual aria-label on visible item buttons, and guards drag-leave flicker (#9826)', () => {
+    const htmlVi = renderPage('vi', sampleView());
+    const fileInputs = htmlVi.match(/<input[^>]*type="file"[^>]*>/g) ?? [];
+    expect(fileInputs.length).toBeGreaterThanOrEqual(2);
+    for (const input of fileInputs) {
+      expect(input).toContain('aria-hidden="true"');
+      expect(input).not.toContain('aria-label=');
+    }
+    expect(htmlVi).toMatch(/<button[^>]*aria-label="Tải lên chứng từ cho giao dịch Thanh toan hoa don 001"/);
+
+    const htmlEn = renderPage('en', sampleView());
+    expect(htmlEn).toMatch(/<button[^>]*aria-label="Upload document for transaction Thanh toan hoa don 001"/);
+
+    const source = readFileSync(new URL('../src/routes/document-request-upload.tsx', import.meta.url), 'utf8');
+    expect(source).toContain('if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;');
+    expect(source).toContain('errorBannerRef.current.scrollIntoView');
+    expect(source).toContain('successBannerRef.current.scrollIntoView');
   });
 
   it('wires noindex meta tag while open and removes it on cleanup', () => {

@@ -187,6 +187,14 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['hr'],
     why: 'the orgless opt-in public careers portal opening list and application routes (ludy_hr.public_careers_* definers, #5383), registered only when hr is installed (http.ts)',
   },
+  'apps/kernel/src/hr-chat-job.ts': {
+    modules: ['messenger'],
+    why: "the HR chat delivery worker matches the channel kind literal 'ludy_messenger' (#9728); it issues no direct SQL on ludy_messenger and dispatches only via runtime.execute('messenger.message.system_post') after checking runtime.installed('messenger') and runtime.appOn(orgId, 'messenger')",
+  },
+  'apps/kernel/src/hr-chat-save.ts': {
+    modules: ['messenger'],
+    why: "the HR chat setup helper matches the channel kind literal 'ludy_messenger' (#9728); it issues no direct SQL on ludy_messenger and checks channel visibility strictly via runtime.query('messenger.channel.get') after checking runtime.installed('messenger') and runtime.appOn(orgId, 'messenger')",
+  },
   'apps/kernel/src/hr-chat-sweep.ts': {
     modules: ['hr'],
     why: 'the HR chat notification delivery sweep (#7126): calls ludy_hr.chat_delivery_open as the worker login and verifies runtime.appOn(orgId, "hr") before dispatching deliveries, run only when hr is installed (worker.ts)',

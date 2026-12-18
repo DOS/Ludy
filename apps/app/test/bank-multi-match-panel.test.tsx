@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Retry, draft reset, and pending-recovery locking for multi-invoice bank reconciliation (#9291).
+// Retry, draft reset, pending-recovery locking, and WCAG/mobile layout for multi-invoice bank reconciliation (#9291, #9826).
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { readFileSync } from 'node:fs';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { CashVoucherRequest } from '@ludy/kernel-contract';
+import type { BankMultiMatch, CashVoucherRequest } from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children, to, ...rest }: { children?: ReactNode; to: string } & Record<string, unknown>) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
+}));
 
 vi.mock('../src/lib/api.ts', () => ({
   orpc: {},
@@ -10,7 +24,7 @@ vi.mock('../src/lib/api.ts', () => ({
   errorMessage: (e: unknown) => String(e),
 }));
 
-const { submitMultiMatchLines } = await import('../src/components/bank-multi-match-panel.tsx');
+const { AllocationEditor, submitMultiMatchLines } = await import('../src/components/bank-multi-match-panel.tsx');
 
 const makeDraft = (lineId: string, amount: string): CashVoucherRequest => ({
   type: 'bank_credit',
@@ -183,5 +197,68 @@ describe('submitMultiMatchLines (#9291)', () => {
       ['L1', true],
       ['L1', false],
     ]);
+  });
+});
+
+describe('BankMultiMatchPanel WCAG 4.1.2 & mobile layout (#9826)', () => {
+  it('uses useId-prefixed amount IDs, responsive mobile amount rows, break-words labels, and text-destructive on over-allocated lines', () => {
+    const qc = new QueryClient();
+    const match: BankMultiMatch = {
+      mode: 'one_to_many',
+      fit: 'partial',
+      partyId: '00000000-0000-4000-8000-000000000001',
+      truncated: false,
+      lines: [
+        {
+          id: '00000000-0000-4000-8000-0000000000a1',
+          date: '2026-12-01',
+          amount: '5000000',
+          inflow: true,
+        },
+      ],
+      invoices: [
+        {
+          id: '00000000-0000-4000-8000-0000000000b1',
+          series: '1C26TAA',
+          number: '0000001',
+          date: '2026-11-20',
+          total: '6000000',
+          open: '6000000',
+        },
+      ],
+      allocations: [
+        {
+          bankLineId: '00000000-0000-4000-8000-0000000000a1',
+          invoiceId: '00000000-0000-4000-8000-0000000000b1',
+          amount: '6000000',
+        },
+      ],
+      unallocated: [],
+      drafts: [],
+    };
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <AllocationEditor slug="acme" match={match} onDone={() => undefined} />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).not.toContain('id="mm-');
+    expect(html).toMatch(/id="[^"]+-mm-00000000-0000-4000-8000-0000000000a1:00000000-0000-4000-8000-0000000000b1"/);
+    expect(html).toContain('flex-col');
+    expect(html).toContain('sm:flex-row');
+    expect(html).toContain('w-full');
+    expect(html).toContain('sm:w-40');
+    expect(html).toContain('min-w-0 flex-1 break-words');
+    expect(html).toMatch(/<li[^>]*class="text-destructive"[^>]*data-testid="bank-multi-match-rest"/);
+  });
+
+  it('associates PartyCombobox via explicit Label htmlFor + inputProps.id instead of wrapping combobox in <label>', () => {
+    const source = readFileSync(new URL('../src/components/bank-multi-match-panel.tsx', import.meta.url), 'utf8');
+    expect(source).toContain('<Label htmlFor={partyInputId}');
+    expect(source).toContain('inputProps={{ id: partyInputId }}');
+    expect(source).not.toMatch(/<label[^>]*>\s*<span[^>]*>\{t\('party'\)\}<\/span>\s*<PartyCombobox/);
   });
 });

@@ -9,7 +9,7 @@ import { Label } from '@ludy/ui/components/label';
 import { Input } from '@ludy/ui/components/input';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@ludy/ui/components/sheet';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { copyText, documentRequestShareUrl } from '../lib/document-request-link.ts';
@@ -138,132 +138,134 @@ export function DocumentRequestDrawer({
 
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent closeLabel={t('cancel')} className="w-full sm:max-w-xl overflow-y-auto" aria-describedby="document-request-drawer-desc">
+      <SheetContent closeLabel={t('cancel')} className="w-full sm:max-w-xl" aria-describedby="document-request-drawer-desc">
         <SheetHeader>
           <SheetTitle>{t('document_request_title')}</SheetTitle>
           <SheetDescription id="document-request-drawer-desc">{t('document_request_desc', { count: String(bankLines.length) })}</SheetDescription>
         </SheetHeader>
 
         {createdLink ? (
-          <div className="mt-6 flex flex-col gap-4" data-testid="doc-request-created-link-banner" role="status">
-            <div className="space-y-3 rounded-md border border-border bg-muted/40 p-4">
-              <div className="space-y-1">
-                <p className="text-sm font-semibold text-foreground">{t('upload_link_ready_title')}</p>
-                <p className="text-xs text-muted-foreground">{t('upload_link_once_notice')}</p>
-                {createdLink.expiresAt && (
-                  <p className="text-xs text-muted-foreground">
-                    {t('upload_link_expires', { date: f.date(vietnamToday(new Date(createdLink.expiresAt))) })}
-                  </p>
-                )}
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  readOnly
-                  value={createdLink.url}
-                  aria-label={t('upload_link_input_label')}
-                  className="min-h-11 font-mono text-xs"
-                  onFocus={(e) => e.currentTarget.select()}
-                />
-                <Button type="button" onClick={() => void handleCopyLink()} className="min-h-11 shrink-0">
-                  {copiedLink ? <ProjectIcon name="check" className="mr-2 h-4 w-4" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" />}
-                  {copiedLink ? t('copied') : t('copy_upload_link')}
-                </Button>
-              </div>
-            </div>
-
-            {bankLines.length > 0 && (
-              <div className="rounded-md border border-border bg-muted/30 p-4">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-foreground">{t('preview_zalo_with_link')}</span>
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyZalo()} className="min-h-11">
-                    {copiedZalo ? <ProjectIcon name="check" className="mr-2 h-4 w-4" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" />}
-                    {copiedZalo ? t('copied') : t('copy_zalo_with_link')}
+          <>
+            <SheetBody className="flex flex-col gap-4" data-testid="doc-request-created-link-banner">
+              <div className="space-y-3 rounded-md border border-border bg-muted/40 p-4">
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-foreground" role="status">{t('upload_link_ready_title')}</p>
+                  <p className="text-xs text-muted-foreground">{t('upload_link_once_notice')}</p>
+                  {createdLink.expiresAt && (
+                    <p className="text-xs text-muted-foreground">
+                      {t('upload_link_expires', { date: f.date(vietnamToday(new Date(createdLink.expiresAt))) })}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    readOnly
+                    value={createdLink.url}
+                    aria-label={t('upload_link_input_label')}
+                    className="min-h-11 font-mono text-xs"
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                  <Button type="button" onClick={() => void handleCopyLink()} className="min-h-11 shrink-0">
+                    {copiedLink ? <ProjectIcon name="check" className="mr-2 h-4 w-4" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" />}
+                    {copiedLink ? t('copied') : t('copy_upload_link')}
                   </Button>
                 </div>
-                <div className="whitespace-pre-wrap break-all text-sm text-muted-foreground">
-                  {formatMessage(3, createdLink.url)}
-                </div>
               </div>
-            )}
 
-            <div className="mt-2 flex justify-end">
+              {bankLines.length > 0 && (
+                <div className="rounded-md border border-border bg-muted/30 p-4">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-foreground">{t('preview_zalo_with_link')}</span>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyZalo()} className="min-h-11">
+                      {copiedZalo ? <ProjectIcon name="check" className="mr-2 h-4 w-4" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" />}
+                      {copiedZalo ? t('copied') : t('copy_zalo_with_link')}
+                    </Button>
+                  </div>
+                  <div className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
+                    {formatMessage(3, createdLink.url)}
+                  </div>
+                </div>
+              )}
+            </SheetBody>
+            <SheetFooter>
               <Button type="button" onClick={() => handleOpenChange(false)} className="min-h-11">
                 {t('done')}
               </Button>
-            </div>
-          </div>
+            </SheetFooter>
+          </>
         ) : (
-          <div className="mt-6 flex flex-col gap-4">
-            <div>
-              <Label htmlFor="req-name">{t('recipient_name')}</Label>
-              <Input id="req-name" value={recipientName} onChange={(e) => setRecipientName(e.target.value)} minLength={1} className="min-h-11" />
-            </div>
-
-            <div>
-              <Label htmlFor="req-channel">{t('channel')}</Label>
-              <NativeSelect
-                id="req-channel"
-                value={channel}
-                onChange={(e) => {
-                  const next = e.target.value === 'link' ? 'link' : 'zalo_copy';
-                  setChannel(next);
-                  if (next === 'link') setIncludeUploadLink(true);
-                }}
-                className="min-h-11"
-              >
-                <NativeSelectOption value="zalo_copy">{t('channel_zalo_copy')}</NativeSelectOption>
-                <NativeSelectOption value="link">{t('channel_link')}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-
-            {channel === 'zalo_copy' && (
-              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
-                <Checkbox
-                  id="req-generate-link"
-                  checked={includeUploadLink}
-                  onCheckedChange={(checked) => setIncludeUploadLink(checked === true)}
-                />
-                <span>{t('include_upload_link')}</span>
-              </label>
-            )}
-
-            <div>
-              <Label htmlFor="req-due-date">{t('due_date')}</Label>
-              <DateInput id="req-due-date" value={dueDate ?? ''} onChange={setDueDate} />
-            </div>
-
-            <div>
-              <Label htmlFor="req-note">{t('note_optional')}</Label>
-              <Textarea id="req-note" value={note} onChange={(e) => setNote(e.target.value)} rows={3} />
-            </div>
-
-            {bankLines.length > 0 && (
-              <div className="rounded-md border border-border bg-muted/30 p-4">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-foreground">{t('preview_zalo')}</span>
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyZalo()} className="min-h-11">
-                    {copiedZalo ? <ProjectIcon name="check" className="mr-2 h-4 w-4" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" />}
-                    {copiedZalo ? t('copied') : t('copy')}
-                  </Button>
-                </div>
-                <div className="whitespace-pre-wrap text-sm text-muted-foreground">
-                  {formatMessage(3)}
-                </div>
-                {shouldGenerateLink && (
-                  <p className="mt-2 text-xs text-muted-foreground" data-testid="doc-request-link-preview-hint">
-                    {t('upload_link_preview_hint')}
-                  </p>
-                )}
+          <>
+            <SheetBody className="flex flex-col gap-4">
+              <div>
+                <Label htmlFor="req-name">{t('recipient_name')}</Label>
+                <Input id="req-name" value={recipientName} onChange={(e) => setRecipientName(e.target.value)} minLength={1} className="min-h-11" />
               </div>
-            )}
 
-            <div className="mt-4 flex justify-end gap-2">
+              <div>
+                <Label htmlFor="req-channel">{t('channel')}</Label>
+                <NativeSelect
+                  id="req-channel"
+                  value={channel}
+                  onChange={(e) => {
+                    const next = e.target.value === 'link' ? 'link' : 'zalo_copy';
+                    setChannel(next);
+                    if (next === 'link') setIncludeUploadLink(true);
+                  }}
+                  className="min-h-11"
+                >
+                  <NativeSelectOption value="zalo_copy">{t('channel_zalo_copy')}</NativeSelectOption>
+                  <NativeSelectOption value="link">{t('channel_link')}</NativeSelectOption>
+                </NativeSelect>
+              </div>
+
+              {channel === 'zalo_copy' && (
+                <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                  <Checkbox
+                    id="req-generate-link"
+                    checked={includeUploadLink}
+                    onCheckedChange={(checked) => setIncludeUploadLink(checked === true)}
+                  />
+                  <span>{t('include_upload_link')}</span>
+                </label>
+              )}
+
+              <div>
+                <Label htmlFor="req-due-date">{t('due_date')}</Label>
+                <DateInput id="req-due-date" value={dueDate ?? ''} onChange={setDueDate} />
+              </div>
+
+              <div>
+                <Label htmlFor="req-note">{t('note_optional')}</Label>
+                <Textarea id="req-note" value={note} onChange={(e) => setNote(e.target.value)} rows={3} />
+              </div>
+
+              {bankLines.length > 0 && (
+                <div className="rounded-md border border-border bg-muted/30 p-4">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-foreground">{t('preview_zalo')}</span>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void handleCopyZalo()} className="min-h-11">
+                      {copiedZalo ? <ProjectIcon name="check" className="mr-2 h-4 w-4" /> : <ProjectIcon name="template" className="mr-2 h-4 w-4" />}
+                      {copiedZalo ? t('copied') : t('copy')}
+                    </Button>
+                  </div>
+                  <div className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
+                    {formatMessage(3)}
+                  </div>
+                  {shouldGenerateLink && (
+                    <p className="mt-2 text-xs text-muted-foreground" data-testid="doc-request-link-preview-hint">
+                      {t('upload_link_preview_hint')}
+                    </p>
+                  )}
+                </div>
+              )}
+            </SheetBody>
+            <SheetFooter>
               <Button type="button" variant="outline" disabled={isPending} onClick={() => handleOpenChange(false)} className="min-h-11">{t('cancel')}</Button>
               <Button type="button" onClick={() => createRequest()} disabled={!recipientName.trim() || isPending} className="min-h-11">
                 {isPending ? t('sending') : shouldGenerateLink ? t('create_request_and_link') : t('send_request')}
               </Button>
-            </div>
-          </div>
+            </SheetFooter>
+          </>
         )}
       </SheetContent>
     </Sheet>

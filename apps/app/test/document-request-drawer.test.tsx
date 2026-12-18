@@ -28,6 +28,16 @@ vi.mock('@ludy/ui/components/sheet', () => ({
   Sheet: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? <div data-testid="sheet">{children}</div> : null),
   SheetContent: ({ children }: { children: ReactNode }) => <div data-testid="sheet-content">{children}</div>,
   SheetHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  SheetBody: ({ children, ...rest }: { children: ReactNode } & Record<string, unknown>) => (
+    <div data-slot="sheet-body" {...rest}>
+      {children}
+    </div>
+  ),
+  SheetFooter: ({ children, ...rest }: { children: ReactNode } & Record<string, unknown>) => (
+    <div data-slot="sheet-footer" {...rest}>
+      {children}
+    </div>
+  ),
   SheetTitle: ({ children }: { children: ReactNode }) => <h2>{children}</h2>,
   SheetDescription: ({ id, children }: { id?: string; children: ReactNode }) => <p id={id}>{children}</p>,
 }));
@@ -72,16 +82,20 @@ function renderDrawer(
 }
 
 describe('DocumentRequestDrawer (#9562, #9597, #9726)', () => {
-  it('offers zalo_copy and link channels, omits broken email channel, and meets 44 px touch targets', () => {
+  it('offers zalo_copy and link channels, omits broken email channel, uses SheetBody/SheetFooter, and meets 44 px touch targets', () => {
     const html = renderDrawer('vi');
     expect(html).toContain('value="zalo_copy"');
-    expect(html).toContain('Copy gửi Zalo/Chat');
+    expect(html).toContain('Sao chép gửi Zalo/Chat');
     expect(html).toContain('value="link"');
     expect(html).toContain('Tạo liên kết gửi chứng từ');
     expect(html).toContain('Tạo kèm liên kết gửi chứng từ (không cần đăng nhập)');
     expect(html).not.toContain('value="email"');
     expect(html).not.toContain('id="req-email"');
     expect(html).toContain('min-h-11');
+    expect(html).toContain('data-slot="sheet-body"');
+    expect(html).toContain('data-slot="sheet-footer"');
+    expect(html).toContain('flex-wrap');
+    expect(html).toContain('break-words');
   });
 
   it('renders localized labels and preview message in English without hardcoded Vietnamese', () => {
@@ -117,11 +131,17 @@ describe('DocumentRequestDrawer (#9562, #9597, #9726)', () => {
     expect(html).toContain('... và 1 dòng khác');
   });
 
-  it('renders the copy-once upload link banner and embeds the /-/doc-upload#<token> link in Zalo preview', () => {
+  it('renders the copy-once upload link banner inside SheetBody/SheetFooter with scoped role="status" and embeds the /-/doc-upload#<token> link in Zalo preview', () => {
     const token = 'a'.repeat(43);
     const url = `https://app.ludy.vn/-/doc-upload#${token}`;
     const htmlVi = renderDrawer('vi', sampleLines, { url, expiresAt: '2026-12-25T10:00:00.000Z' });
+    expect(htmlVi).toContain('data-slot="sheet-body"');
+    expect(htmlVi).toContain('data-slot="sheet-footer"');
     expect(htmlVi).toContain('data-testid="doc-request-created-link-banner"');
+    expect(htmlVi).not.toMatch(/data-testid="doc-request-created-link-banner"[^>]*role="status"/);
+    expect(htmlVi).toMatch(/<p[^>]*role="status"[^>]*>Liên kết gửi chứng từ đã sẵn sàng<\/p>/);
+    expect(htmlVi).toContain('flex-wrap');
+    expect(htmlVi).toContain('break-words');
     expect(htmlVi).toContain(url);
     expect(htmlVi).toContain('chỉ hiển thị một lần');
     expect(htmlVi).toContain('Sao chép liên kết');

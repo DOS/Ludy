@@ -2407,7 +2407,7 @@ export type HrBhxhC12ReconcileTable = Refine<
   },
   'legal_entity_id'
 >;
-export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack', 'zalo_oa'] as const;
+export const HR_CHAT_CHANNEL_KINDS = ['telegram', 'slack', 'zalo_oa', 'ludy_messenger'] as const;
 export type HrChatChannelKind = (typeof HR_CHAT_CHANNEL_KINDS)[number];
 export type HrChatChannelTable = Refine<
   G.HrChatChannelTable,
@@ -3927,7 +3927,18 @@ export type AnalyticsAnomalyAlertTable = Refine<
 // Ludy Messenger Phase 2A (#9580, Refs #9274): CHECK-constraint unions for ludy_messenger.
 export const MESSENGER_CHANNEL_KINDS = ['public', 'private', 'dm'] as const;
 export type MessengerChannelKind = (typeof MESSENGER_CHANNEL_KINDS)[number];
-export const MESSENGER_OBJECT_TYPES = ['invoice', 'deal', 'contract', 'task', 'proposal', 'voucher', 'project'] as const;
+export const MESSENGER_OBJECT_TYPES = [
+  'invoice',
+  'deal',
+  'contract',
+  'task',
+  'proposal',
+  'voucher',
+  'project',
+  'hr_opening',
+  'hr_shift_roster',
+  'hr_leave_request',
+] as const;
 export type MessengerObjectType = (typeof MESSENGER_OBJECT_TYPES)[number];
 export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
 export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];

@@ -226,6 +226,7 @@ const {
 } = await import('../src/components/order-settlement-chip.tsx');
 const { DealOrders } = await import('../src/components/deal-orders.tsx');
 const { REPLY_INSERT_EVENT } = await import('../src/components/quote-send.tsx');
+const { currentToasts, dismissToast } = await import('../src/lib/toast.ts');
 
 const normalize = (value: string) => value.replace(/\u00a0/g, ' ');
 
@@ -1577,5 +1578,76 @@ describe('OrderSettlementChip mounted DOM: finance gating, partial scope, InfoPo
     });
     await waitUntil(() => testState.reminderWordingCalls.length === 1, 'direct closed wording called');
     expect(testState.reminderWordingCalls[0]).toEqual({ partyId: PARTY_ID, stage: 'overdue', channel: 'zalo_oa' });
+  });
+
+  it('uses copyText helper and shows common.copy_failed error toast when clipboard copy fails (#9826)', async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const clearAllToasts = () => {
+      for (const item of currentToasts()) dismissToast(item.id);
+    };
+    clearAllToasts();
+
+    const setNavigatorClipboard = (writeText: (text: string) => Promise<void>) => {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { clipboard: { writeText } },
+      });
+    };
+
+    try {
+      setNavigatorClipboard(async () => {
+        throw new Error('Clipboard permission denied');
+      });
+
+      const container = await mountNode(
+        <ContactOrderSettlementSection
+          conversationId={CONVERSATION_ID}
+          partyId={PARTY_ID}
+          partyName="Công ty An Phát"
+          conversationKind="direct"
+          canWrite
+          canReply
+        />,
+      );
+
+      await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-draft"]') !== null, 'draft button rendered');
+      await act(async () => {
+        click(container.querySelector('[data-testid="contact-payment-reminder-draft"]'));
+      });
+      await waitUntil(() => container.querySelector('[data-testid="contact-payment-reminder-copy"]') !== null, 'copy button rendered');
+
+      await act(async () => {
+        click(container.querySelector('[data-testid="contact-payment-reminder-copy"]'));
+      });
+      await waitUntil(() => currentToasts().some((t) => t.tone === 'error'), 'copy_failed error toast emitted');
+      expect(currentToasts().some((t) => t.tone === 'error' && t.message === catalog('vi').common.copy_failed)).toBe(true);
+      expect(container.querySelector('[data-testid="contact-payment-reminder-copy"]')?.textContent).toBe(
+        catalog('vi').quotes.orders.settlement.copy,
+      );
+
+      clearAllToasts();
+      const copiedTexts: string[] = [];
+      setNavigatorClipboard(async (text) => {
+        copiedTexts.push(text);
+      });
+      await act(async () => {
+        click(container.querySelector('[data-testid="contact-payment-reminder-copy"]'));
+      });
+      await waitUntil(
+        () =>
+          container.querySelector('[data-testid="contact-payment-reminder-copy"]')?.textContent ===
+          catalog('vi').quotes.orders.settlement.copied,
+        'copy button shows copied state',
+      );
+      expect(copiedTexts).toHaveLength(1);
+      expect(currentToasts()).toEqual([]);
+    } finally {
+      clearAllToasts();
+      if (originalDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', originalDescriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
   });
 });

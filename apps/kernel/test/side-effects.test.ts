@@ -110,7 +110,9 @@ describe('declared risk and side effects (#1563)', () => {
       'social.report_schedule.run',
       'social.report_schedule.test',
       'social.repost.begin',
+      'social.review.reopen',
       'social.review.reply',
+      'social.review.resolve',
       'social.thread.begin',
     ]) {
       expect(byName.get(name), name).toMatchObject({ risk: 'R2', sideEffect: 'external' });

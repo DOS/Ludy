@@ -2076,10 +2076,13 @@ export function createRpcHandler(
   };
   const hrChatSaves = new HrChatSaveBudget();
   const hrChatTests = new HrChatTestBudget();
-  const hrChat = (): HrChatDeps => {
-    if (!channels) throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối');
-    return { runtime, broker: channels.broker, publicUrl: channels.publicUrl ?? '', saves: hrChatSaves, tests: hrChatTests };
-  };
+  const hrChat = (): HrChatDeps => ({
+    runtime,
+    broker: channels?.broker ?? null,
+    publicUrl: channels?.publicUrl ?? '',
+    saves: hrChatSaves,
+    tests: hrChatTests,
+  });
   const hrChatScope = async <T>(
     context: RpcContext,
     fn: (scope: { orgId: string; orgSlug: string | null; actor: UserActor; role: OrgSummary['role'] }) => Promise<T>,
@@ -6246,6 +6249,8 @@ export function createRpcHandler(
         plans: os.social.reviewLinks.plans.handler(socialQuery('social.review_link.list_plans')),
         revoke: os.social.reviewLinks.revoke.handler(socialCommand('social.review_link.revoke')),
         reply: os.social.reviewLinks.reply.handler(socialCommand('social.review.reply')),
+        resolve: os.social.reviewLinks.resolve.handler(socialCommand('social.review.resolve')),
+        reopen: os.social.reviewLinks.reopen.handler(socialCommand('social.review.reopen')),
       },
       media: {
         list: os.social.media.list.handler(socialQuery('social.media.list')),

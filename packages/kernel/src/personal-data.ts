@@ -746,6 +746,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_record',
     reason: 'Review feedback is an append-only record of what a client said about a post; it is removed with the org',
   },
+  'ludy_social.review_feedback.body': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Review feedback comment text (including pinned feedback on public review links, #9796) is an append-only record of what a client said about a post; it is removed with the org',
+  },
   // Notes and to-dos (#1678, notes step N9, ADR-0037 section 5): free text a member wrote, which may name or describe a
   // person. A shared note is listed with its text; a private note and every to-do (always private) are counted per
   // author, never shown, and the erasure deletes them once their author was told. The folded search words are rebuilt

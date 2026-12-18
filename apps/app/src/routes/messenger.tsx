@@ -654,6 +654,8 @@ export function MessengerPage() {
       <CreateChannelDialog
         open={createChannelOpen}
         onOpenChange={setCreateChannelOpen}
+        objectType={search.objectType}
+        objectId={search.objectId}
         onCreated={(created) => handleSelectChannel(created.id)}
       />
 
