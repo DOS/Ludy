@@ -22,12 +22,9 @@ function recordingMeter(): { meter: AiMeter; admits: AiCall[]; settled: number }
   const meter: AiMeter = {
     admit: async (call) => {
       admits.push(call);
-      return {
-        settle: async () => {
-          settled += 1;
-        },
-        release: async () => undefined,
-      };
+    },
+    record: async () => {
+      settled += 1;
     },
   };
   return { meter, admits, get settled() { return settled; } };
@@ -63,7 +60,7 @@ describe('Dy inbox attachment AI (#9833)', () => {
     };
     const reader = new ConversationAudioReader(config);
     const out = await withAiScope({ orgId: 'org-1', meter: rec.meter }, () =>
-      reader.transcribe({
+      reader.readVoiceNote({
         audio: new Uint8Array([1, 2, 3, 4]),
         mimeType: 'audio/ogg',
         language: 'vi',
@@ -84,6 +81,10 @@ describe('Dy inbox attachment AI (#9833)', () => {
     ]);
     expect(rec.settled).toBe(1);
     expect(formatVoiceNoteTranscript([{ startSeconds: 0, endSeconds: 2, speakerLabel: 'A', text: 'A\u202E B' }])).toBe('A B');
+    // UTF-16 length cap never exceeds maxChars even when astral/emoji characters are present.
+    const emojiTranscript = formatVoiceNoteTranscript([{ startSeconds: 0, endSeconds: 2, speakerLabel: 'A', text: '😀'.repeat(5000) }]);
+    expect(emojiTranscript.length).toBeLessThanOrEqual(8000);
+    expect(emojiTranscript.length % 2).toBe(0);
   });
 
   it('ConversationWriter.summarizeAttachment accepts a clean qualitative Vietnamese summary and refuses ungrounded money, links, phones, or directives', async () => {

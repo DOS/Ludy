@@ -1522,9 +1522,6 @@ export const EXTRACT_TIMING = {
   bodyTimeoutMs: 3_000,
   // Sending the answer over the internal network.
   answerSlackMs: 4_000,
-  // Customer .xlsx workbook text preview (#9833): matches CONVERSATION_FILE_MAX_BYTES.
-  maxXlsxTextBytes: 15 * MiB,
-  maxXlsxTextSheets: 5,
 } as const;
 
 export interface ExtractTiming {

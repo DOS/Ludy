@@ -1466,7 +1466,10 @@ export async function runConversationAttachment(deps: AttachmentDeps, job: Conve
     options,
   );
   if (done.recorded && deps.attachmentAiEnabled && (got.mediaKind === 'audio' || got.mediaKind === 'file')) {
-    await deps.runtime.execute('kernel.conversation.attachment_ai_enqueue', { attachmentId: job.attachmentId }, options).catch(() => undefined);
+    await deps.runtime.execute('kernel.conversation.attachment_ai_enqueue', { attachmentId: job.attachmentId }, options).catch((err) => {
+      const code = err instanceof DomainError ? err.code : 'UNKNOWN';
+      console.warn(`[conversations] attachment_ai_enqueue failed (${code})`);
+    });
   }
   // A row that went while the bytes were being fetched (the customer was erased) recorded nothing; its blob is queued by its deletion.
   return done.recorded ? 'stored' : 'none';
@@ -1806,6 +1809,7 @@ export async function runConversationDraft(deps: DraftDeps, job: ConversationDra
     budgetSpent = error instanceof AiBudgetExhaustedError;
     // Any other failure (the model, the endpoint, the network): nothing of the error (it may quote the prompt) goes to the log.
   } finally {
+    bytes?.fill(0);
     ticket?.release();
   }
   if (budgetSpent) {
@@ -1931,11 +1935,11 @@ export async function runConversationAttachmentAi(deps: AttachmentAiDeps, job: C
   }
   const ticket = deps.budget?.take(job.orgId, `dy-att:${job.attachmentId}`);
   if (ticket && !ticket.allowed) {
-    await fail('RATE_LIMITED');
-    return 'rate';
+    // Throw so pg-boss retries with backoff rather than permanently failing a multi-attachment burst.
+    throw new Error('ATTACHMENT_AI_RATE_LIMITED');
   }
+  let bytes: Uint8Array | null = null;
   try {
-    let bytes: Uint8Array;
     try {
       bytes = await readVerified(
         deps.store,
@@ -1955,9 +1959,9 @@ export async function runConversationAttachmentAi(deps: AttachmentAiDeps, job: C
       try {
         const out = deps.meter
           ? await withAiScope({ orgId: job.orgId, meter: deps.meter }, () =>
-              reader.transcribe({ audio: bytes, mimeType: source.contentType, language: 'vi', lengthSeconds, offsetSeconds: 0 }),
+              reader.readVoiceNote({ audio: bytes!, mimeType: source.contentType, language: 'vi', lengthSeconds, offsetSeconds: 0 }),
             )
-          : await reader.transcribe({ audio: bytes, mimeType: source.contentType, language: 'vi', lengthSeconds, offsetSeconds: 0 });
+          : await reader.readVoiceNote({ audio: bytes, mimeType: source.contentType, language: 'vi', lengthSeconds, offsetSeconds: 0 });
         transcript = out.transcript;
       } catch (error) {
         if (error instanceof AiBudgetExhaustedError) {
@@ -2024,6 +2028,7 @@ export async function runConversationAttachmentAi(deps: AttachmentAiDeps, job: C
     );
     return done.recorded ? 'ready' : 'gone';
   } finally {
+    bytes?.fill(0);
     ticket?.release();
   }
 }

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Dy voice-note transcript and PDF/Office file summary on PostgreSQL 17 (#9833 Slice 2):
 // auto-enqueue toggle (admin-only), on-demand request (R2/external outbox), metered transcription and
-// sandbox extraction + summary, AI-off reset/fail paths, DB immutability guard, and PDPL find/erase/erased-party refusal.
+// sandbox extraction + summary, AI-off reset/fail paths, stale requested sweep, DB immutability guard,
+// and PDPL find/erase/erased-party refusal.
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ConversationWriter, type AiMeter } from '@ludy/agent';
+import { ConversationWriter, metered, type AiMeter } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import type { ExtractClient } from '@ludy/extract-contract';
@@ -20,7 +21,9 @@ import {
   resetAttachmentAiUnconfigured,
   runConversationAttachment,
   runConversationAttachmentAi,
+  sweepConversationDrafts,
 } from '../src/conversations-worker.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -196,38 +199,36 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
     const parsed = new URL(ADMIN as string);
     parsed.pathname = `/${dbName}`;
     adminUrl = parsed.toString();
-    await migrate(adminUrl, MIGRATIONS);
+    await migrate({ adminUrl, dir: MIGRATIONS });
     const appPassword = `app_${randomUUID().replaceAll('-', '')}`;
     const workerPassword = `wrk_${randomUUID().replaceAll('-', '')}`;
     await setRolePasswords(adminUrl, { ludy_app: appPassword, ludy_worker: workerPassword });
 
-    const appParsed = new URL(adminUrl);
-    appParsed.username = 'ludy_app';
-    appParsed.password = appPassword;
-    const workerParsed = new URL(adminUrl);
-    workerParsed.username = 'ludy_worker';
-    workerParsed.password = workerPassword;
+    const login = (user: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = user;
+      u.password = password;
+      return u.toString();
+    };
 
-    pool = createPool(appParsed.toString());
-    workerPool = createPool(workerParsed.toString());
+    pool = createPool({ connectionString: login('ludy_app', appPassword), max: 4 });
+    workerPool = createPool({ connectionString: login('ludy_worker', workerPassword), max: 2 });
     db = createDb(pool);
     workerDb = createDb(workerPool);
 
-    const commands = [...kernelCommands()];
-    const queries = [...kernelQueries()];
-    rt = new Runtime(db, TEST_MANIFESTS, { commands, queries });
-    worker = new Runtime(workerDb, TEST_MANIFESTS, { commands, queries });
+    const registered = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: null })] };
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(registered);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registered);
   }, 60_000);
 
   afterAll(async () => {
-    await new Promise<void>((resolve) => media.close(() => resolve()));
+    await new Promise<void>((resolve) => media?.close(() => resolve()));
     await pool?.end();
     await workerPool?.end();
     if (ADMIN) {
       const root = new pg.Client({ connectionString: ADMIN });
       await root.connect();
-      await root.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1`, [dbName]);
-      await root.query(`DROP DATABASE IF EXISTS ${dbName}`);
+      await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
       await root.end();
     }
   });
@@ -254,12 +255,12 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
     });
     const [attRow] = await rows<{ ai_state: string }>('SELECT ai_state FROM ludy_kernel.conversation_attachment WHERE org_id = $1 AND id = $2', [o.orgId, autoAtt.attachmentId]);
     expect(attRow?.ai_state).toBe('requested');
-    const outboxEvents = await rows<{ event_type: string; payload: Record<string, unknown> }>(
-      "SELECT event_type, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND event_type = 'kernel.conversation.attachment_ai_queued'",
+    const outboxEvents = await rows<{ type: string; payload: Record<string, unknown> }>(
+      "SELECT type, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'kernel.conversation.attachment_ai_queued'",
       [o.orgId],
     );
     expect(outboxEvents).toHaveLength(1);
-    expect(outboxEvents[0]?.payload).toMatchObject({ attachmentId: autoAtt.attachmentId, auto: true });
+    expect(outboxEvents[0]?.payload).toMatchObject({ attachmentId: autoAtt.attachmentId, source: 'auto' });
 
     // Admin disables auto_attachment_ai -> storing a new file does NOT auto-enqueue.
     await rt.execute('kernel.conversation.auto_attachment_ai_set', { autoAttachmentAi: false }, { actor: asUser(o.admin), orgId: o.orgId });
@@ -285,7 +286,6 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
     const meter: AiMeter = {
       admit: async (call) => {
         meteredCalls.push({ feature: call.feature });
-        return { allowed: true };
       },
       record: async (call, usage) => {
         const last = meteredCalls.at(-1);
@@ -308,10 +308,10 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
       durationSeconds: 19,
     });
 
-    // Cross-org request is refused with 404.
+    // Cross-org request is refused with 404 ATTACHMENT_NOT_FOUND.
     await expect(
       rt.execute('kernel.conversation.attachment_ai_request', { attachmentId: audio.attachmentId }, { actor: asUser(other.owner), orgId: other.orgId }),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' });
 
     // Image attachments are refused with 422 ATTACHMENT_AI_UNSUPPORTED.
     const png = Buffer.concat([
@@ -327,12 +327,12 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
     ).rejects.toMatchObject({ code: 'ATTACHMENT_AI_UNSUPPORTED' });
 
     // Member requests transcription on audio (no direct write on conversation_attachment; emits outbox event).
-    const reqRes = await rt.execute<{ queued: boolean; aiState: string }>(
+    const reqRes = await rt.execute<{ attachmentId: string; queued: boolean }>(
       'kernel.conversation.attachment_ai_request',
       { attachmentId: audio.attachmentId },
       { actor: asUser(o.member), orgId: o.orgId },
     );
-    expect(reqRes).toEqual({ queued: true, aiState: 'none' });
+    expect(reqRes).toEqual({ attachmentId: audio.attachmentId, queued: true });
 
     const fakeFetch: typeof fetch = async () =>
       new Response(JSON.stringify({ text: 'Chào shop, em cần báo giá 10 thùng cà phê giao thứ Sáu.' }), {
@@ -347,25 +347,28 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
         if (kind === 'pptx_pages_text') {
           return {
             ok: true,
+            kind: 'pptx_pages_text',
+            totalPages: 2,
             pages: [
               { page: 1, text: 'Bảng giá quý 4 cho 50 gói sản phẩm.', notes: 'Giao trước ngày 20.', hidden: false },
               { page: 2, text: 'Slide ẩn không đọc.', notes: '', hidden: true },
             ],
           };
         }
-        return { ok: true, text: `Nội dung trích xuất từ ${kind}: Khách yêu cầu báo giá 20 bộ thiết bị.` };
+        return { ok: true, kind, text: `Nội dung trích xuất từ ${kind}: Khách yêu cầu báo giá 20 bộ thiết bị.` };
       }) as ExtractClient['extract'],
     };
 
     const writer = new ConversationWriter(
       { baseURL: 'http://localhost:1/v1', apiKey: null, model: 'test-model' },
-      async (req) => ({
-        text: JSON.stringify({
-          summary: `Khách gửi tệp ${req.user.includes('pptx_pages_text') ? 'trình chiếu' : 'tài liệu'} hỏi báo giá và thời gian giao hàng.`,
-        }),
-        inputTokens: 120,
-        outputTokens: 35,
-      }),
+      undefined,
+      async ({ prompt }) =>
+        metered('conversation.attachment_summary', async () => ({
+          output: {
+            summary: `Khách gửi tệp ${prompt.includes('Bảng giá quý 4') ? 'trình chiếu' : 'tài liệu'} hỏi báo giá và thời gian giao hàng.`,
+          },
+          usage: { inputTokens: 120, outputTokens: 35 },
+        })),
     );
 
     const audioOutcome = await runConversationAttachmentAi(
@@ -377,7 +380,7 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
         transcribe: { provider: { baseURL: 'https://ai.example/v1', apiKey: 'test', model: 'whisper-1', fetch: fakeFetch } },
         meter,
       },
-      { orgId: o.orgId, attachmentId: audio.attachmentId },
+      { orgId: o.orgId, conversationId: audio.conversationId, attachmentId: audio.attachmentId, mediaKind: 'audio', action: 'attachment_ai' },
     );
     expect(audioOutcome).toBe('ready');
 
@@ -401,10 +404,10 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
 
     // Summarize PDF, DOCX, XLSX and PPTX through the sandbox extractors.
     const fileCases = [
-      { id: 'pdf', mime: 'application/pdf', bytes: PDF_BYTES, name: 'bao-gia.pdf', expectedKind: 'pdf_text' },
-      { id: 'docx', mime: DOCX_MIME, bytes: DOCX_BYTES, name: 'hop-dong.docx', expectedKind: 'docx_text' },
-      { id: 'xlsx', mime: XLSX_MIME, bytes: XLSX_BYTES, name: 'bang-gia.xlsx', expectedKind: 'xlsx_text' },
-      { id: 'pptx', mime: PPTX_MIME, bytes: PPTX_BYTES, name: 'gioi-thieu.pptx', expectedKind: 'pptx_pages_text' },
+      { id: 'pdf', mime: 'application/pdf', bytes: PDF_BYTES, name: 'bao-gia.pdf' },
+      { id: 'docx', mime: DOCX_MIME, bytes: DOCX_BYTES, name: 'hop-dong.docx' },
+      { id: 'xlsx', mime: XLSX_MIME, bytes: XLSX_BYTES, name: 'bang-gia.xlsx' },
+      { id: 'pptx', mime: PPTX_MIME, bytes: PPTX_BYTES, name: 'gioi-thieu.pptx' },
     ] as const;
 
     for (const fc of fileCases) {
@@ -418,7 +421,7 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
       });
       const out = await runConversationAttachmentAi(
         { runtime: worker, store, extract: fakeExtract, writer, meter },
-        { orgId: o.orgId, attachmentId: att.attachmentId },
+        { orgId: o.orgId, conversationId: att.conversationId, attachmentId: att.attachmentId, mediaKind: 'file', action: 'attachment_ai' },
       );
       expect(out, fc.id).toBe('ready');
       const detail = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: att.conversationId }, { actor: asUser(o.owner), orgId: o.orgId });
@@ -433,12 +436,12 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
 
     expect(extractCalls).toEqual(['pdf_text', 'docx_text', 'xlsx_text', 'pptx_pages_text']);
     expect(meteredCalls.filter((c) => c.feature === 'conversation.attachment_transcribe')).toEqual([
-      { feature: 'conversation.attachment_transcribe', audioSeconds: 19 },
+      { feature: 'conversation.attachment_transcribe', audioSeconds: 19, totalTokens: 0 },
     ]);
     expect(meteredCalls.filter((c) => c.feature === 'conversation.attachment_summary')).toHaveLength(4);
   });
 
-  it('handles AI-off cleanly without breaking core attachments (auto resets to none; explicit fails as AI_OFF)', async () => {
+  it('handles AI-off cleanly and sweeps stale requested attachments to failed AI_TIMEOUT', async () => {
     const o = await org();
     const autoAtt = await storeAttachment(o, {
       threadId: 'ai-off-auto',
@@ -479,6 +482,31 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
       aiNote: null,
       aiErrorCode: 'AI_OFF',
     });
+
+    // Stale requested attachment (> 15 minutes old) is settled by sweepConversationDrafts to failed AI_TIMEOUT.
+    const staleAtt = await storeAttachment(o, {
+      threadId: 'stale-req',
+      kind: 'audio',
+      path: '/stale-req.ogg',
+      type: 'audio/ogg',
+      body: OGG_BYTES,
+      fileName: 'thoai-treo.ogg',
+      durationSeconds: 8,
+      attachmentAiEnabled: true,
+    });
+    await rows(
+      "UPDATE ludy_kernel.conversation_attachment SET ai_requested_at = now() - interval '20 minutes' WHERE org_id = $1 AND id = $2",
+      [o.orgId, staleAtt.attachmentId],
+    );
+    const swept = await sweepConversationDrafts({ workerDb, force: true });
+    expect(swept.settled).toBeGreaterThanOrEqual(1);
+    const afterSweep = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId: staleAtt.conversationId }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(afterSweep.messages[0]?.attachments[0]).toMatchObject({
+      id: staleAtt.attachmentId,
+      aiState: 'failed',
+      aiErrorCode: 'AI_TIMEOUT',
+      aiNote: null,
+    });
   });
 
   it('includes ai_note in PDPL find without duplicates, erases it with the person, and refuses AI lifecycle commands for erased parties', async () => {
@@ -498,7 +526,7 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
         headers: { 'content-type': 'application/json' },
       });
     const noopExtract: ExtractClient = {
-      extract: (async () => ({ ok: false, error: 'unused' })) as ExtractClient['extract'],
+      extract: (async () => ({ ok: false, kind: 'pdf_text', error: 'unused' })) as ExtractClient['extract'],
     };
     expect(
       await runConversationAttachmentAi(
@@ -507,8 +535,9 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
           store,
           extract: noopExtract,
           transcribe: { provider: { baseURL: 'https://ai.example/v1', apiKey: 'test', model: 'whisper-1', fetch: fakeFetch } },
+          meter: { admit: async () => undefined, record: async () => undefined },
         },
-        { orgId: o.orgId, attachmentId: att.attachmentId },
+        { orgId: o.orgId, conversationId: att.conversationId, attachmentId: att.attachmentId, mediaKind: 'audio', action: 'attachment_ai' },
       ),
     ).toBe('ready');
 
@@ -532,7 +561,7 @@ suite('Dy voice-note transcript and file summary on PostgreSQL (#9833 Slice 2)',
     await rows('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, partyId]);
     await expect(
       rt.execute('kernel.conversation.attachment_ai_request', { attachmentId: att.attachmentId, retry: true }, { actor: asUser(o.owner), orgId: o.orgId }),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'ATTACHMENT_NOT_FOUND' });
     expect(
       await worker.execute<{ queued: boolean }>('kernel.conversation.attachment_ai_enqueue', { attachmentId: att.attachmentId }, { actor: SYSTEM, orgId: o.orgId }),
     ).toEqual({ queued: false });

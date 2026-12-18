@@ -11,7 +11,7 @@ import { catalog } from '../src/i18n/runtime.ts';
 vi.mock('../src/lib/api.ts', () => ({
   client: {
     conversations: {
-      attachmentAiRequest: vi.fn().mockResolvedValue({ queued: true, aiState: 'requested' }),
+      attachmentAiRequest: vi.fn().mockResolvedValue({ attachmentId: 'a-1', queued: true }),
     },
   },
   errorMessage: (e: unknown) => String(e),
@@ -217,7 +217,7 @@ describe('MessageAttachment (#9833)', () => {
     expect(readyVi).toContain('data-testid="conversation-attachment-ai-card"');
     expect(readyVi).toContain('data-testid="conversation-attachment-ai-badge"');
     expect(readyVi).toContain('AI tạo · cần kiểm tra');
-    expect(readyVi).toContain('Lời chép thoại');
+    expect(readyVi).toContain('Lời thoại tự động');
     expect(readyVi).not.toContain('<details');
     expect(readyVi).not.toContain('Hỏi Dy');
 
@@ -243,7 +243,7 @@ describe('MessageAttachment (#9833)', () => {
     );
     expect(readyEn).toContain('data-testid="conversation-attachment-ai-card"');
     expect(readyEn).toContain('File summary');
-    expect(readyEn).toContain('AI-generated · verify');
+    expect(readyEn).toContain('AI generated · verify');
 
     const failedBudget = render(
       {

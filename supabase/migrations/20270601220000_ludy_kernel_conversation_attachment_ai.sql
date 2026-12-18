@@ -158,3 +158,86 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_kernel.personal_data_erase_conversation_attachments(uuid[], text, text)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_kernel.personal_data_erase_conversation_attachments(uuid[], text, text) TO ludy_app;
+
+-- Partial index for the periodic worker sweep of stale attachment AI requests (#9833).
+CREATE INDEX IF NOT EXISTS conversation_attachment_ai_requested_idx
+  ON ludy_kernel.conversation_attachment (ai_requested_at)
+  WHERE ai_state = 'requested';
+
+-- Emit SSE stream hints when a stored attachment's AI state, note, or error transitions so live threads update
+-- without manual reload (#9833).
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_attachment_stream_hint_update() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_orgs uuid[];
+  v_ids uuid[];
+  v_audiences text[];
+  v_channels uuid[];
+BEGIN
+  -- Named ('conversation_message', 'message_id'); ludy_stream is the channel (discovered by stream-legal-entity invariant).
+  IF TG_LEVEL <> 'STATEMENT' OR TG_OP <> 'UPDATE' OR TG_NARGS <> 2 OR TG_ARGV[0] <> 'conversation_message' OR TG_ARGV[1] <> 'message_id' THEN
+    RAISE EXCEPTION 'STREAM_HINT_INVALID' USING ERRCODE = '22023';
+  END IF;
+  SELECT
+    pg_catalog.array_agg(x.org_id ORDER BY x.org_id, x.audience, x.channel_id, x.id),
+    pg_catalog.array_agg(x.id ORDER BY x.org_id, x.audience, x.channel_id, x.id),
+    pg_catalog.array_agg(x.audience ORDER BY x.org_id, x.audience, x.channel_id, x.id),
+    pg_catalog.array_agg(x.channel_id ORDER BY x.org_id, x.audience, x.channel_id, x.id)
+  INTO v_orgs, v_ids, v_audiences, v_channels
+  FROM (
+    SELECT d.org_id, d.id, d.audience, d.channel_id,
+           pg_catalog.row_number() OVER (PARTITION BY d.org_id, d.audience, d.channel_id ORDER BY d.id) AS rn
+    FROM (
+      SELECT DISTINCT n.org_id, m.conversation_id AS id,
+             CASE WHEN n.kind = 'comment_thread' THEN 'pub' ELSE 'priv' END AS audience,
+             n.channel_connection_id AS channel_id
+      FROM new_rows n
+      LEFT JOIN old_rows o ON o.org_id = n.org_id AND o.id = n.id
+      JOIN ludy_kernel.conversation_message m ON m.org_id = n.org_id AND m.id = n.message_id
+      WHERE n.org_id IS NOT NULL AND m.conversation_id IS NOT NULL AND n.channel_connection_id IS NOT NULL
+        AND n.state = 'stored'
+        AND (
+          o.id IS NULL
+          OR o.state IS DISTINCT FROM 'stored'
+          OR o.ai_state IS DISTINCT FROM n.ai_state
+          OR o.ai_note IS DISTINCT FROM n.ai_note
+          OR o.ai_error_code IS DISTINCT FROM n.ai_error_code
+        )
+    ) d
+  ) x
+  WHERE x.rn <= 21;
+  IF v_orgs IS NOT NULL THEN
+    PERFORM ludy_kernel.conversation_stream_hint_batch('conversation_message', v_orgs, v_ids, v_audiences, v_channels);
+  END IF;
+  RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_attachment_stream_hint_update()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant, ludy_definer_einvoice, ludy_auth_reader, ludy_prober, ludy_reporter;
+
+-- Extend the periodic draft sweep to also settle attachment AI requests left in 'requested' for more than 15 minutes
+-- (worker crash or exhausted retry) to 'failed' with AI_TIMEOUT so the UI can offer a retry (#9833).
+CREATE OR REPLACE FUNCTION ludy_kernel.conversation_draft_sweep()
+RETURNS TABLE (settled integer, expired integer)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_attachment_settled integer := 0;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'CONVERSATION_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  UPDATE ludy_kernel.conversation_draft d SET state = 'discarded', decided_at = pg_catalog.now()
+  WHERE d.state = 'requested' AND d.created_at < pg_catalog.now() - pg_catalog.make_interval(mins => 15);
+  GET DIAGNOSTICS settled = ROW_COUNT;
+  UPDATE ludy_kernel.conversation_attachment a
+  SET ai_state = 'failed', ai_note = NULL, ai_tainted = false, ai_error_code = 'AI_TIMEOUT', ai_completed_at = pg_catalog.now()
+  WHERE a.state = 'stored' AND a.ai_state = 'requested' AND a.ai_requested_at < pg_catalog.now() - pg_catalog.make_interval(mins => 15);
+  GET DIAGNOSTICS v_attachment_settled = ROW_COUNT;
+  settled := settled + v_attachment_settled;
+  UPDATE ludy_kernel.conversation_draft d SET state = 'stale', body = NULL, decided_at = pg_catalog.now()
+  WHERE d.state = 'live' AND d.written_at < pg_catalog.now() - pg_catalog.make_interval(days => 7);
+  GET DIAGNOSTICS expired = ROW_COUNT;
+  RETURN NEXT;
+END $$;
+REVOKE ALL ON FUNCTION ludy_kernel.conversation_draft_sweep()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant, ludy_definer_einvoice, ludy_auth_reader, ludy_prober, ludy_reporter;
+GRANT EXECUTE ON FUNCTION ludy_kernel.conversation_draft_sweep() TO ludy_worker;

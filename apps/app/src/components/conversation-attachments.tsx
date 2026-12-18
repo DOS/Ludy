@@ -171,20 +171,35 @@ function AttachmentAiSection({
   onAiRequested?: (() => void) | undefined;
 }) {
   const t = useTranslations('conversations.attachment');
-  const [queuedLocal, setQueuedLocal] = useState(false);
+  const [queuedSince, setQueuedSince] = useState<number | null>(null);
   const requestAi = useMutation({
     mutationFn: (retry: boolean) =>
       client.conversations.attachmentAiRequest({ attachmentId: attachment.id, ...(retry ? { retry: true } : {}) }),
     onSuccess: (res) => {
-      if (res.queued) setQueuedLocal(true);
+      if (res.queued) setQueuedSince(Date.now());
       onAiRequested?.();
     },
   });
   useEffect(() => {
-    if (attachment.aiState === 'ready' || attachment.aiState === 'failed') {
-      setQueuedLocal(false);
+    if (queuedSince === null) return;
+    // Once server reflects requested/ready, server state + SSE stream hint take over.
+    if (attachment.aiState === 'ready' || attachment.aiState === 'requested') {
+      setQueuedSince(null);
+      return;
     }
-  }, [attachment.aiState]);
+    const poll = setInterval(() => {
+      onAiRequested?.();
+    }, 2_000);
+    // Bound optimistic pending state so a fast retry returning straight to failed never traps the UI in a skeleton.
+    const cap = setTimeout(() => {
+      setQueuedSince(null);
+      onAiRequested?.();
+    }, 15_000);
+    return () => {
+      clearInterval(poll);
+      clearTimeout(cap);
+    };
+  }, [queuedSince, attachment.aiState, onAiRequested]);
 
   const isAudio = attachment.mediaKind === 'audio';
   if (attachment.aiState === 'ready' && attachment.aiNote) {
@@ -206,7 +221,7 @@ function AttachmentAiSection({
       </DisclosureCard>
     );
   }
-  if (attachment.aiState === 'requested' || requestAi.isPending || queuedLocal) {
+  if (attachment.aiState === 'requested' || requestAi.isPending || queuedSince !== null) {
     return (
       <div
         className="mt-1 space-y-1.5 rounded-lg border border-border/70 bg-muted/30 px-3 py-2"

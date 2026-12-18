@@ -407,7 +407,18 @@ export async function transcribeChunks(config: TranscribeConfig, chunks: readonl
 // Maximum characters retained in a customer inbox voice-note transcript (#9833).
 export const CONVERSATION_VOICE_NOTE_TRANSCRIPT_MAX = 8_000;
 
-/** Formats parsed voice-note segments into one plain, stealth-stripped tainted transcript string bounded to maxChars. */
+/** Clips a string to at most maxUnits UTF-16 code units without splitting a surrogate pair. */
+function clipUtf16(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  if (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--;
+  }
+  return value.slice(0, end);
+}
+
+/** Formats parsed voice-note segments into one plain, stealth-stripped tainted transcript string bounded to maxChars UTF-16 units. */
 export function formatVoiceNoteTranscript(segments: readonly TranscriptSegment[], maxChars = CONVERSATION_VOICE_NOTE_TRANSCRIPT_MAX): string {
   const joined = segments
     .map((segment) => tidy(segment.text))
@@ -415,7 +426,7 @@ export function formatVoiceNoteTranscript(segments: readonly TranscriptSegment[]
     .join('\n')
     .trim();
   if (joined === '') return '';
-  return Array.from(joined).slice(0, maxChars).join('').trim();
+  return clipUtf16(joined, maxChars).trim();
 }
 
 /** Transcribes a single customer inbox voice note through the AI budget meter (`conversation.attachment_transcribe`, #9833). */
@@ -441,7 +452,7 @@ export class ConversationAudioReader {
     this.config = config;
   }
 
-  async transcribe(input: TranscribeInput, onUsage?: AiUsageSink): Promise<ConversationAudioResult> {
+  async readVoiceNote(input: TranscribeInput, onUsage?: AiUsageSink): Promise<ConversationAudioResult> {
     const segments = await transcribeConversationAudio(this.config, input, onUsage);
     return { transcript: formatVoiceNoteTranscript(segments), segments };
   }

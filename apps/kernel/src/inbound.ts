@@ -608,7 +608,10 @@ async function storeMailImages(
       options,
     );
     if (recorded.recorded && deps.attachmentAiEnabled && (image.mediaKind === 'audio' || image.mediaKind === 'file')) {
-      await deps.runtime.execute('kernel.conversation.attachment_ai_enqueue', { attachmentId: slot.attachmentId }, options).catch(() => undefined);
+      await deps.runtime.execute('kernel.conversation.attachment_ai_enqueue', { attachmentId: slot.attachmentId }, options).catch((err) => {
+        const code = err instanceof DomainError ? err.code : 'UNKNOWN';
+        console.warn(`[inbound] attachment_ai_enqueue failed (${code})`);
+      });
     }
   }
 }
