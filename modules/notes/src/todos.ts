@@ -2804,6 +2804,7 @@ export const todoTimeblockBatch = defineCommand({
           'time_zone',
           'duration_minutes',
           'calendar_event_id',
+          'task_id',
           'remind_at',
           'revision',
           'deleted_at',
@@ -2834,6 +2835,27 @@ export const todoTimeblockBatch = defineCommand({
           continue;
         }
         eligible.push({ item, before });
+      }
+
+      // Verify any existing linked task_id on eligible open focus to-dos is still caller-visible so
+      // todo_update RLS WITH CHECK never aborts the whole batch if project/LE access was revoked.
+      const linkedTaskIds = [
+        ...new Set(
+          eligible
+            .map((e) => e.before.task_id)
+            .filter((id): id is string => id !== null)
+            .map((id) => id.toLowerCase()),
+        ),
+      ];
+      const readableLinkedTaskIds = new Set<string>();
+      if (linkedTaskIds.length > 0) {
+        const readableTasks = await ctx.trx
+          .selectFrom('ludy_kernel.task')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', linkedTaskIds)
+          .execute();
+        for (const t of readableTasks) readableLinkedTaskIds.add(t.id.toLowerCase());
       }
 
       // Lock existing kind = 'todo' calendar events in canonical id ASC order after ludy_notes.todo FOR UPDATE.
@@ -2915,6 +2937,9 @@ export const todoTimeblockBatch = defineCommand({
         const remind = dueMoved && wasAuto ? remindAt('auto', { due_on: item.dueOn, due_at: startsAt, time_zone: item.timeZone }, ctx.now) : null;
         const remindChanged = remind !== null && (beforeRemind?.getTime() ?? null) !== (remind.at?.getTime() ?? null);
 
+        const clearStaleTaskLink =
+          before.task_id !== null && !readableLinkedTaskIds.has(before.task_id.toLowerCase());
+
         const row = await ctx.trx
           .updateTable('ludy_notes.todo')
           .set({
@@ -2923,6 +2948,7 @@ export const todoTimeblockBatch = defineCommand({
             time_zone: item.timeZone,
             duration_minutes: item.durationMinutes,
             calendar_event_id: calendarEventId,
+            ...(clearStaleTaskLink ? { task_id: null } : {}),
             ...(remind !== null && remindChanged ? { remind_at: remind.at, reminded_at: remind.passed ? ctx.now : null } : {}),
             revision: before.revision + 1,
             updated_at: ctx.now,

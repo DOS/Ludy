@@ -521,7 +521,7 @@ suite('Wave 29A Slice 1 (#9782): multi-day capacity engine & atomic batch timebl
     }>(o.alice, 'notes.vy.week_plan_inputs', { fromDay: mon, days: 2, timeZone: VN });
     expect(vyInputsAfter.tasks.find((t) => t.id === assignedTaskId)?.hasFocusBlock).toBe(true);
 
-    // Turning off projects module degrades gracefully without static import coupling.
+    // Turning off projects module degrades gracefully without static import coupling (including with 0 assigned tasks).
     await o.exec(o.owner, 'kernel.org.set_app', { module: 'projects', enabled: false });
     const vyNoProjects = await o.query<{
       projectsAvailable: boolean;
@@ -533,5 +533,12 @@ suite('Wave 29A Slice 1 (#9782): multi-day capacity engine & atomic batch timebl
       projectId: null,
       projectName: null,
     });
+    const bobNoProjects = await o.query<{ projectsAvailable: boolean; tasks: unknown[] }>(
+      o.bob,
+      'notes.vy.week_plan_inputs',
+      { fromDay: mon, days: 2, timeZone: VN },
+    );
+    expect(bobNoProjects.tasks).toEqual([]);
+    expect(bobNoProjects.projectsAvailable).toBe(false);
   });
 });

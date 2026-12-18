@@ -255,6 +255,53 @@ describe('computeWeekCapacityAndWindows (#9782)', () => {
       overloadedDays: 1,
     });
   });
+
+  it('preserves exact wall-clock freeWindows across DST spring-forward and fall-back transitions', () => {
+    const ny = 'America/New_York';
+    const sundayHours: WorkingHours = {
+      timeZone: ny,
+      windows: [
+        { weekday: 7, start: 8 * 60, end: 17 * 60 },
+        { weekday: 7, start: 23 * 60, end: 24 * 60 },
+      ],
+    };
+
+    // 2026-03-08: spring-forward (23h day). 08:00-17:00 and 23:00-24:00 must stay at exact wall-clock times.
+    const spring = computeWeekCapacityAndWindows({
+      fromDay: '2026-03-08',
+      days: 1,
+      timeZone: ny,
+      hours: sundayHours,
+      saved: true,
+      allBusy: [],
+      externalBusy: [],
+      plannedTodoIntervals: [],
+      skipVietnamHolidays: false,
+    });
+    expect(spring.days[0]?.workingMinutes).toBe(600);
+    expect(spring.days[0]?.freeWindows).toEqual([
+      { startMinute: 480, endMinute: 1020, startTime: '08:00', endTime: '17:00', minutes: 540 },
+      { startMinute: 1380, endMinute: 1440, startTime: '23:00', endTime: '24:00', minutes: 60 },
+    ]);
+
+    // 2026-11-01: fall-back (25h day). 23:00-24:00 must not be truncated by elapsed-minute clamping.
+    const fall = computeWeekCapacityAndWindows({
+      fromDay: '2026-11-01',
+      days: 1,
+      timeZone: ny,
+      hours: sundayHours,
+      saved: true,
+      allBusy: [],
+      externalBusy: [],
+      plannedTodoIntervals: [],
+      skipVietnamHolidays: false,
+    });
+    expect(fall.days[0]?.workingMinutes).toBe(600);
+    expect(fall.days[0]?.freeWindows).toEqual([
+      { startMinute: 480, endMinute: 1020, startTime: '08:00', endTime: '17:00', minutes: 540 },
+      { startMinute: 1380, endMinute: 1440, startTime: '23:00', endTime: '24:00', minutes: 60 },
+    ]);
+  });
 });
 
 describe('todoTimeblockBatch Lock DAG ordering (#9782)', () => {
@@ -287,6 +334,7 @@ describe('todoTimeblockBatch Lock DAG ordering (#9782)', () => {
                 time_zone: VN,
                 duration_minutes: 30,
                 calendar_event_id: EVENT_B,
+                task_id: null,
                 remind_at: null,
                 revision: 1,
                 deleted_at: null,
@@ -299,6 +347,7 @@ describe('todoTimeblockBatch Lock DAG ordering (#9782)', () => {
                 time_zone: VN,
                 duration_minutes: 30,
                 calendar_event_id: EVENT_A,
+                task_id: null,
                 remind_at: null,
                 revision: 1,
                 deleted_at: null,

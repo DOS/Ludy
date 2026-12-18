@@ -16,6 +16,7 @@ import {
   TODO_LISTS_MAX,
   addTodoLocalDays,
   isSopReviewOverdue,
+  todoLocalTime,
   vietnamHolidays,
   weekdayOf,
   zId,
@@ -455,6 +456,7 @@ export const todoAcceptSuggestions = defineCommand({
 
 const MINUTE_MS = 60_000;
 const CALENDAR_EVENT_MAX_MS = 31 * 86_400_000;
+const WEEK_CAPACITY_QUERY_LIMIT = 1000;
 const FREE_WINDOWS_MAX = 48;
 const WEEK_PLAN_TODOS_CAP = 80;
 const WEEK_PLAN_TASKS_CAP = 40;
@@ -466,128 +468,133 @@ function formatMinuteOfDay(minute: number): string {
   return `${hh}:${mm}`;
 }
 
-function mergeMinuteRanges(ranges: ReadonlyArray<readonly [number, number]>): Array<[number, number]> {
-  if (ranges.length === 0) return [];
-  const sorted = [...ranges].filter(([s, e]) => e > s).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const out: Array<[number, number]> = [];
-  for (const [start, end] of sorted) {
+function localMinuteOfInstant(ms: number, timeZone: string): number {
+  const hhmm = todoLocalTime(new Date(ms), timeZone);
+  const [h, m] = hhmm.split(':').map(Number) as [number, number];
+  return h * 60 + m;
+}
+
+function mergeIntervals(intervals: readonly Interval[]): Interval[] {
+  if (intervals.length === 0) return [];
+  const sorted = [...intervals].filter((r) => r.end > r.start).sort((a, b) => a.start - b.start || a.end - b.end);
+  const out: Interval[] = [];
+  for (const item of sorted) {
     const prev = out.at(-1);
-    if (!prev || start > prev[1]) {
-      out.push([start, end]);
-    } else if (end > prev[1]) {
-      prev[1] = end;
+    if (!prev || item.start > prev.end) {
+      out.push({ start: item.start, end: item.end });
+    } else if (item.end > prev.end) {
+      prev.end = item.end;
     }
   }
   return out;
 }
 
-function sumMinuteRanges(ranges: ReadonlyArray<readonly [number, number]>): number {
-  let total = 0;
-  for (const [start, end] of ranges) {
-    if (end > start) total += end - start;
+function sumIntervalMinutes(intervals: readonly Interval[]): number {
+  let totalMs = 0;
+  for (const item of intervals) {
+    if (item.end > item.start) totalMs += item.end - item.start;
   }
-  return total;
+  return Math.round(totalMs / MINUTE_MS);
 }
 
-function overlapMinuteRanges(
-  a: ReadonlyArray<readonly [number, number]>,
-  b: ReadonlyArray<readonly [number, number]>,
-): number {
-  let total = 0;
+function overlapIntervalMinutes(a: readonly Interval[], b: readonly Interval[]): number {
+  let totalMs = 0;
   let i = 0;
   let j = 0;
   while (i < a.length && j < b.length) {
-    const [aStart, aEnd] = a[i]!;
-    const [bStart, bEnd] = b[j]!;
-    const lo = Math.max(aStart, bStart);
-    const hi = Math.min(aEnd, bEnd);
-    if (hi > lo) total += hi - lo;
-    if (aEnd <= bEnd) i += 1;
+    const ai = a[i]!;
+    const bj = b[j]!;
+    const lo = Math.max(ai.start, bj.start);
+    const hi = Math.min(ai.end, bj.end);
+    if (hi > lo) totalMs += hi - lo;
+    if (ai.end <= bj.end) i += 1;
     else j += 1;
   }
-  return total;
+  return Math.round(totalMs / MINUTE_MS);
 }
 
-function workMinuteRangesForDay(
+function workIntervalsForDay(
   dayStartMs: number,
   dayEndMs: number,
   effectiveHours: WorkingHours,
-): Array<[number, number]> {
+): Interval[] {
   if (dayEndMs <= dayStartMs) return [];
   const zoneStartDate = zonedDate(effectiveHours.timeZone, dayStartMs);
   const zoneEndDate = zonedDate(effectiveHours.timeZone, dayEndMs - 1);
   const candidateDates = zoneStartDate === zoneEndDate ? [zoneStartDate] : [zoneStartDate, zoneEndDate];
 
-  const workRanges: Array<[number, number]> = [];
+  const workRanges: Interval[] = [];
   for (const d of candidateDates) {
     const wd = weekdayOf(d);
     for (const w of effectiveHours.windows) {
       if (w.weekday !== wd) continue;
-      const startMs = Math.max(dayStartMs, zonedInstant(effectiveHours.timeZone, d, w.start));
-      const endMs = Math.min(dayEndMs, zonedInstant(effectiveHours.timeZone, d, w.end));
-      if (endMs <= startMs) continue;
-      const startMinute = Math.max(0, Math.floor((startMs - dayStartMs) / MINUTE_MS));
-      const endMinute = Math.min(1440, Math.ceil((endMs - dayStartMs) / MINUTE_MS));
-      if (endMinute > startMinute) workRanges.push([startMinute, endMinute]);
+      const start = Math.max(dayStartMs, zonedInstant(effectiveHours.timeZone, d, w.start));
+      const end = Math.min(dayEndMs, zonedInstant(effectiveHours.timeZone, d, w.end));
+      if (end > start) workRanges.push({ start, end });
     }
   }
-  return mergeMinuteRanges(workRanges);
+  return mergeIntervals(workRanges);
 }
 
-function clipIntervalsToDayMinutes(
+function clipIntervalsToDay(
   dayStartMs: number,
   dayEndMs: number,
   intervals: readonly Interval[],
-): Array<[number, number]> {
-  const ranges: Array<[number, number]> = [];
+): Interval[] {
+  const ranges: Interval[] = [];
   for (const b of intervals) {
-    const startMs = Math.max(dayStartMs, b.start);
-    const endMs = Math.min(dayEndMs, b.end);
-    if (endMs <= startMs) continue;
-    const startMinute = Math.max(0, Math.floor((startMs - dayStartMs) / MINUTE_MS));
-    const endMinute = Math.min(1440, Math.ceil((endMs - dayStartMs) / MINUTE_MS));
-    if (endMinute > startMinute) ranges.push([startMinute, endMinute]);
+    const start = Math.max(dayStartMs, b.start);
+    const end = Math.min(dayEndMs, b.end);
+    if (end > start) ranges.push({ start, end });
   }
-  return mergeMinuteRanges(ranges);
+  return mergeIntervals(ranges);
+}
+
+function toFreeWindow(
+  startMs: number,
+  endMs: number,
+  dayEndMs: number,
+  timeZone: string,
+  minMinutes: number,
+): TodoPlanFreeWindow | null {
+  const minutes = Math.floor((endMs - startMs) / MINUTE_MS);
+  if (minutes < minMinutes) return null;
+  const startMinute = Math.max(0, Math.min(1439, localMinuteOfInstant(startMs, timeZone)));
+  const rawEndMinute = endMs >= dayEndMs ? 1440 : localMinuteOfInstant(endMs, timeZone);
+  // Guard rare DST fall-back repeated-hour boundaries where local wall-clock end wraps <= start.
+  const endMinute = Math.min(1440, Math.max(startMinute + 1, rawEndMinute === 0 ? 1440 : rawEndMinute));
+  return {
+    startMinute,
+    endMinute,
+    startTime: formatMinuteOfDay(startMinute),
+    endTime: formatMinuteOfDay(endMinute),
+    minutes: Math.min(1440, minutes),
+  };
 }
 
 function subtractBusyFromWork(
-  mergedWork: ReadonlyArray<readonly [number, number]>,
-  mergedBusy: ReadonlyArray<readonly [number, number]>,
+  mergedWork: readonly Interval[],
+  mergedBusy: readonly Interval[],
+  dayEndMs: number,
+  timeZone: string,
   minMinutes: number,
 ): TodoPlanFreeWindow[] {
   const free: TodoPlanFreeWindow[] = [];
-  for (const [wStart, wEnd] of mergedWork) {
-    let cursor = wStart;
-    for (const [bStart, bEnd] of mergedBusy) {
-      if (bEnd <= cursor) continue;
-      if (bStart >= wEnd) break;
-      if (bStart > cursor) {
-        const minutes = bStart - cursor;
-        if (minutes >= minMinutes) {
-          free.push({
-            startMinute: cursor,
-            endMinute: bStart,
-            startTime: formatMinuteOfDay(cursor),
-            endTime: formatMinuteOfDay(bStart),
-            minutes,
-          });
-        }
+  for (const w of mergedWork) {
+    let cursor = w.start;
+    for (const b of mergedBusy) {
+      if (b.end <= cursor) continue;
+      if (b.start >= w.end) break;
+      if (b.start > cursor) {
+        const win = toFreeWindow(cursor, b.start, dayEndMs, timeZone, minMinutes);
+        if (win) free.push(win);
       }
-      if (bEnd > cursor) cursor = Math.min(wEnd, bEnd);
-      if (cursor >= wEnd) break;
+      if (b.end > cursor) cursor = Math.min(w.end, b.end);
+      if (cursor >= w.end) break;
     }
-    if (cursor < wEnd) {
-      const minutes = wEnd - cursor;
-      if (minutes >= minMinutes) {
-        free.push({
-          startMinute: cursor,
-          endMinute: wEnd,
-          startTime: formatMinuteOfDay(cursor),
-          endTime: formatMinuteOfDay(wEnd),
-          minutes,
-        });
-      }
+    if (cursor < w.end) {
+      const win = toFreeWindow(cursor, w.end, dayEndMs, timeZone, minMinutes);
+      if (win) free.push(win);
     }
     if (free.length >= FREE_WINDOWS_MAX) break;
   }
@@ -612,14 +619,15 @@ export function computeFreeWindowsForDay(params: {
     ? params.hours
     : { timeZone: params.timeZone, windows: DEFAULT_WORKING_HOURS.windows };
 
-  const mergedWork = workMinuteRangesForDay(dayStartMs, dayEndMs, effectiveHours);
-  const mergedBusy = clipIntervalsToDayMinutes(dayStartMs, dayEndMs, params.busy);
-  return subtractBusyFromWork(mergedWork, mergedBusy, minMinutes);
+  const mergedWork = workIntervalsForDay(dayStartMs, dayEndMs, effectiveHours);
+  const mergedBusy = clipIntervalsToDay(dayStartMs, dayEndMs, params.busy);
+  return subtractBusyFromWork(mergedWork, mergedBusy, dayEndMs, params.timeZone, minMinutes);
 }
 
 /**
  * Deterministic multi-day focus capacity and free-window model (#9782, Epic #9780):
- * computes per-day working capacity, external busy subtraction, planned to-do timeblocks,
+ * computes per-day working capacity, in-hours external busy subtraction, gross planned to-do
+ * timeblock load (preserving overlapping/after-hours overbooking for overload detection),
  * remaining focus capacity, overload status, and bounded free windows across 1..7 days.
  */
 export function computeWeekCapacityAndWindows(params: {
@@ -668,12 +676,14 @@ export function computeWeekCapacityAndWindows(params: {
     const holidayName = holidayByDate.get(day) ?? null;
     const isHolidayOff = params.skipVietnamHolidays && holidayName !== null;
 
-    const mergedWork = isHolidayOff ? [] : workMinuteRangesForDay(dayStartMs, dayEndMs, effectiveHours);
-    const workingMinutes = sumMinuteRanges(mergedWork);
+    const mergedWork = isHolidayOff ? [] : workIntervalsForDay(dayStartMs, dayEndMs, effectiveHours);
+    const workingMinutes = sumIntervalMinutes(mergedWork);
 
-    const mergedExternalBusy = mergedWork.length > 0 ? clipIntervalsToDayMinutes(dayStartMs, dayEndMs, params.externalBusy) : [];
-    const externalBusyMinutes = mergedWork.length > 0 ? overlapMinuteRanges(mergedWork, mergedExternalBusy) : 0;
+    const mergedExternalBusy = mergedWork.length > 0 ? clipIntervalsToDay(dayStartMs, dayEndMs, params.externalBusy) : [];
+    const externalBusyMinutes = mergedWork.length > 0 ? overlapIntervalMinutes(mergedWork, mergedExternalBusy) : 0;
 
+    // Gross sum of active timeblocked to-do minutes on this day (unmerged so double-booked or after-hours
+    // timeblocks surface accurately as overload against workingMinutes - externalBusyMinutes).
     let plannedTodoMinutes = 0;
     for (const todoInterval of params.plannedTodoIntervals) {
       const startMs = Math.max(dayStartMs, todoInterval.start);
@@ -685,7 +695,13 @@ export function computeWeekCapacityAndWindows(params: {
 
     const freeWindows =
       mergedWork.length > 0
-        ? subtractBusyFromWork(mergedWork, clipIntervalsToDayMinutes(dayStartMs, dayEndMs, params.allBusy), minWindowMinutes)
+        ? subtractBusyFromWork(
+            mergedWork,
+            clipIntervalsToDay(dayStartMs, dayEndMs, params.allBusy),
+            dayEndMs,
+            params.timeZone,
+            minWindowMinutes,
+          )
         : [];
 
     let availableFocusMinutes = 0;
@@ -762,19 +778,28 @@ async function loadWeekCapacity(
       .where('starts_at', '<', rangeEnd)
       .where('starts_at', '>', new Date(rangeStart.getTime() - CALENDAR_EVENT_MAX_MS))
       .where('ends_at', '>', rangeStart)
+      .limit(WEEK_CAPACITY_QUERY_LIMIT)
       .execute(),
     ctx.trx
-      .selectFrom('ludy_notes.todo')
-      .select(['due_at', 'duration_minutes'])
-      .where('org_id', '=', ctx.orgId)
-      .where('owner_user_id', '=', userId)
-      .where('status', '=', 'open')
-      .where('deleted_at', 'is', null)
-      .where('calendar_event_id', 'is not', null)
-      .where('due_at', 'is not', null)
-      .where('duration_minutes', 'is not', null)
-      .where('due_at', '<', rangeEnd)
-      .where('due_at', '>=', new Date(rangeStart.getTime() - TODO_DURATION_MAX * MINUTE_MS))
+      .selectFrom('ludy_notes.todo as t')
+      .innerJoin('ludy_kernel.calendar_event as e', (join) =>
+        join
+          .onRef('e.org_id', '=', 't.org_id')
+          .onRef('e.id', '=', 't.calendar_event_id')
+          .on('e.user_id', '=', userId)
+          .on('e.kind', '=', 'todo')
+          .on('e.status', '=', 'active'),
+      )
+      .select(['e.starts_at', 'e.ends_at'])
+      .where('t.org_id', '=', ctx.orgId)
+      .where('t.owner_user_id', '=', userId)
+      .where('t.status', '=', 'open')
+      .where('t.deleted_at', 'is', null)
+      .where('t.calendar_event_id', 'is not', null)
+      .where('e.starts_at', '<', rangeEnd)
+      .where('e.starts_at', '>=', new Date(rangeStart.getTime() - TODO_DURATION_MAX * MINUTE_MS))
+      .where('e.ends_at', '>', rangeStart)
+      .limit(WEEK_CAPACITY_QUERY_LIMIT)
       .execute(),
   ]);
 
@@ -783,15 +808,12 @@ async function loadWeekCapacity(
     end: new Date(r.ends_at).getTime(),
   }));
 
-  const plannedTodoIntervals: Interval[] = [];
-  for (const row of plannedTodoRows) {
-    if (row.due_at === null || row.duration_minutes === null) continue;
-    const start = new Date(row.due_at).getTime();
-    const end = start + row.duration_minutes * MINUTE_MS;
-    if (end > rangeStart.getTime() && start < rangeEnd.getTime()) {
-      plannedTodoIntervals.push({ start, end });
-    }
-  }
+  const plannedTodoIntervals: Interval[] = plannedTodoRows
+    .map((row) => ({
+      start: new Date(row.starts_at).getTime(),
+      end: new Date(row.ends_at).getTime(),
+    }))
+    .filter((iv) => iv.end > rangeStart.getTime() && iv.start < rangeEnd.getTime());
 
   return computeWeekCapacityAndWindows({
     fromDay: params.fromDay,
@@ -1547,7 +1569,9 @@ export const notesVyWeekPlanInputs = defineQuery({
     const taskIds = sortedTasks.map((t) => t.id).slice(0, PROJECT_TASK_MAP_LIMIT);
     const projectsInstalled = ctx.installed('projects');
     const [projectLookup, focusTodoTaskRows] = await Promise.all([
-      projectsInstalled && taskIds.length > 0
+      // Always probe projects.task_projects when installed (even with taskIds = []) so per-org apps_off /
+      // entitlements (ADR-0053) set projectsAvailable accurately, matching notes.my_work.
+      projectsInstalled
         ? ctx.query<ProjectTaskProjectEntry[]>('projects.task_projects', { taskIds })
         : Promise.resolve(null),
       taskIds.length > 0
@@ -1578,7 +1602,7 @@ export const notesVyWeekPlanInputs = defineQuery({
       fromDay,
       toDay: capacity.toDay,
       timeZone,
-      projectsAvailable: projectsInstalled && (taskIds.length === 0 || projectLookup?.status === 'ok'),
+      projectsAvailable: projectLookup?.status === 'ok',
       capacity,
       todos: todoRows.map((row) => {
         const s = todoSummaryRow(row, now);
