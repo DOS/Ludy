@@ -30640,7 +30640,6 @@ export const en = {
       collectionPctLabel: '{pct}% collected',
       readyBadge: '{count} pending acceptance',
       overdueBadge: '{count} overdue',
-      staleAcceptedBadge: '{count} accepted > 7d',
       rowGapBadge: 'Gap {amount} {currency}',
       rowPendingBadge: '{count} pending acceptance',
       rowOverdueBadge: '{count} overdue',

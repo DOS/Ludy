@@ -191,7 +191,6 @@ function decimalAllowedForms(raw: string | null | undefined, language: 'vi' | 'e
   } else {
     forms.add(`${groupedInt}${decSep}${trimmedFrac}`);
     forms.add(`${intPart}${decSep}${trimmedFrac}`);
-    forms.add(`${intPart}.${trimmedFrac}`);
     if (fracPart !== trimmedFrac) {
       forms.add(`${groupedInt}${decSep}${fracPart}`);
       forms.add(`${intPart}${decSep}${fracPart}`);
@@ -200,7 +199,6 @@ function decimalAllowedForms(raw: string | null | undefined, language: 'vi' | 'e
       const twoFrac = fracPart.slice(0, 2);
       forms.add(`${groupedInt}${decSep}${twoFrac}`);
       forms.add(`${intPart}${decSep}${twoFrac}`);
-      forms.add(`${intPart}.${twoFrac}`);
     }
   }
   return [...forms];
@@ -405,6 +403,19 @@ export function projectCashGapBriefPrompt(input: ProjectCashGapBriefInput): stri
         })
       : ['- none'];
 
+  const projectLines =
+    input.atRiskProjects.length > 0
+      ? input.atRiskProjects.slice(0, CASH_GAP_BRIEF_PROJECTS_MAX).map((proj) => {
+          const buckets = proj.currencySummary
+            .map(
+              (b) =>
+                `${b.currency} (billed ${formatPrimaryDecimal(b.billedAmount, language)}, collected ${formatPrimaryDecimal(b.collectedAmount, language)}, cash_gap ${formatPrimaryDecimal(b.cashGapAmount, language)})`,
+            )
+            .join('; ');
+          return `- Project "${cleanName(proj.name)}" (pending_acceptance ${proj.pendingAcceptanceCount}, overdue ${proj.overdueCount}, accepted_stale ${proj.acceptedStaleCount}${buckets ? `; ${buckets}` : ''})`;
+        })
+      : ['- none'];
+
   const milestoneLines =
     input.riskMilestones.length > 0
       ? input.riskMilestones.slice(0, CASH_GAP_BRIEF_MILESTONES_MAX).map((ms) => {
@@ -429,6 +440,7 @@ export function projectCashGapBriefPrompt(input: ProjectCashGapBriefInput): stri
       `- Accepted > 7 days unbilled milestones: ${counts.acceptedStaleMilestones}`,
     ].join('\n'),
     `Per-currency cash-loop totals (computed by code via decimal.js, never mix currencies):\n${currencyLines.join('\n')}`,
+    `Flagged projects with open cash gaps or milestone risks:\n<<<\n${projectLines.join('\n')}\n>>>`,
     `Flagged revenue-at-risk milestones:\n<<<\n${milestoneLines.join('\n')}\n>>>`,
   ].join('\n\n');
 }

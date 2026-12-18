@@ -27,6 +27,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  vietnamToday,
   zProjectCashGapBriefResult,
   type ProjectMilestoneMutateResult,
   type ProjectPortfolioOverviewResult,
@@ -155,6 +156,14 @@ suite('Projects Wave 28A Slice 3: Cash-Gap Today Alerts, Portfolio Cash-Loop & @
     const query = <O>(uid: string, q: string, input: unknown = {}, targetOrgId = orgId) =>
       rt.query<O>(q, input, { actor: asUser(uid), orgId: targetOrgId });
 
+    const now = new Date();
+    const DAY_MS = 86_400_000;
+    const relativeVnDate = (deltaDays: number) => vietnamToday(new Date(now.getTime() + deltaDays * DAY_MS));
+    const pastDueDate = relativeVnDate(-12);
+    const futureDueA = relativeVnDate(30);
+    const futureDueC = relativeVnDate(35);
+    const futureDueD = relativeVnDate(45);
+
     // Org-visible project owned by projectOwnerMember (VND):
     //   1) Milestone A: all tasks done (status still 'open', billing_status 'none') -> pendingAcceptance (20,000,000 VND)
     //   2) Milestone B: partially_collected (billed 25M, collected 10M -> 15M outstanding) & billing_due_on in the past -> billingOverdue
@@ -168,7 +177,7 @@ suite('Projects Wave 28A Slice 3: Cash-Gap Today Alerts, Portfolio Cash-Loop & @
       name: 'Phase 1 All Tasks Done',
       billableAmount: '20000000',
       billingCurrency: 'VND',
-      billingDueOn: '2026-08-20',
+      billingDueOn: futureDueA,
     });
     const taskA = await exec<{ taskId: string }>(owner, 'projects.task.create', {
       projectId: orgProjId,
@@ -187,7 +196,7 @@ suite('Projects Wave 28A Slice 3: Cash-Gap Today Alerts, Portfolio Cash-Loop & @
       name: 'Phase 2 Overdue Collection',
       billableAmount: '25000000',
       billingCurrency: 'VND',
-      billingDueOn: '2026-07-01',
+      billingDueOn: pastDueDate,
     });
     await exec<ProjectMilestoneMutateResult>(owner, 'projects.milestone.update_billing', {
       projectId: orgProjId,
@@ -210,7 +219,7 @@ suite('Projects Wave 28A Slice 3: Cash-Gap Today Alerts, Portfolio Cash-Loop & @
       name: 'Secret USD Milestone Completed',
       billableAmount: '1500.5',
       billingCurrency: 'USD',
-      billingDueOn: '2026-08-15',
+      billingDueOn: futureDueC,
     });
     await exec<ProjectMilestoneMutateResult>(owner, 'projects.milestone.update', {
       projectId: secretProjId,
@@ -223,7 +232,7 @@ suite('Projects Wave 28A Slice 3: Cash-Gap Today Alerts, Portfolio Cash-Loop & @
       name: 'Secret USD Accepted Stale',
       billableAmount: '2000',
       billingCurrency: 'USD',
-      billingDueOn: '2026-09-01',
+      billingDueOn: futureDueD,
     });
     await exec<ProjectMilestoneMutateResult>(owner, 'projects.milestone.update_billing', {
       projectId: secretProjId,
@@ -231,15 +240,15 @@ suite('Projects Wave 28A Slice 3: Cash-Gap Today Alerts, Portfolio Cash-Loop & @
       billingStatus: 'accepted',
       acceptanceCertificateCode: 'NT-2026-01',
     });
-    // Backdate accepted_at > 7 days in the past so the 7-day stale unbilled rule triggers deterministically.
+    // Backdate accepted_at > 7 days in the past relative to DB clock so the 7-day stale unbilled rule triggers on any date.
     await adminPool.query(
       `UPDATE ludy_projects.project_milestone
-          SET accepted_at = '2026-07-01T00:00:00Z'::timestamptz
+          SET accepted_at = pg_catalog.now() - interval '12 days'
         WHERE org_id = $1 AND id = $2`,
       [orgId, msD.milestone.id],
     );
 
-    const nowIso = '2026-07-13T10:00:00+07:00';
+    const nowIso = now.toISOString();
 
     // 1. Layer 1: projects.today PII-free alerts, manager-only visibility, zero private-project oracle
     // Owner manages both VND (orgProjId) and USD (secretProjId) -> multi-currency: count=2 for both alerts, amount/currency omitted!

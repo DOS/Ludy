@@ -30663,7 +30663,6 @@ export const vi = {
       collectionPctLabel: 'Đã thu {pct}%',
       readyBadge: '{count} chờ nghiệm thu',
       overdueBadge: '{count} quá hạn',
-      staleAcceptedBadge: '{count} đã nghiệm thu trên 7 ngày',
       rowGapBadge: 'Khoảng hở {amount} {currency}',
       rowPendingBadge: '{count} mốc chờ nghiệm thu',
       rowOverdueBadge: '{count} mốc quá hạn',

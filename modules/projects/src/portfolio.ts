@@ -870,7 +870,8 @@ export const projectsCashGapBriefInputs = defineQuery({
     const projectById = new Map(manageableProjects.map((p) => [p.id, p]));
     const projectIds = manageableProjects.map((p) => p.id);
 
-    const [milestoneRows, taskCountRes] = await Promise.all([
+    const MILESTONE_BRIEF_FETCH_LIMIT = 2000;
+    const [rawMilestoneRows, taskCountRes] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_projects.project_milestone')
         .select([
@@ -892,7 +893,7 @@ export const projectsCashGapBriefInputs = defineQuery({
         .where('billable_amount', 'is not', null)
         .orderBy(sql`billing_due_on ASC NULLS LAST`)
         .orderBy('id', 'asc')
-        .limit(2000)
+        .limit(MILESTONE_BRIEF_FETCH_LIMIT + 1)
         .execute(),
       sql<{ milestone_id: string; task_count: number; done_task_count: number }>`
         SELECT
@@ -909,6 +910,10 @@ export const projectsCashGapBriefInputs = defineQuery({
         GROUP BY pt.milestone_id`.execute(ctx.trx),
     ]);
 
+    const milestonesTruncated = rawMilestoneRows.length > MILESTONE_BRIEF_FETCH_LIMIT;
+    const milestoneRows = milestonesTruncated
+      ? rawMilestoneRows.slice(0, MILESTONE_BRIEF_FETCH_LIMIT)
+      : rawMilestoneRows;
     const taskCountByMilestone = new Map(taskCountRes.rows.map((r) => [r.milestone_id, r]));
     const acceptedStaleCutoffMs = nowMs - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS;
 
@@ -1017,10 +1022,9 @@ export const projectsCashGapBriefInputs = defineQuery({
               : money('0');
         const outstandingFormatted = outstandingDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
 
-        const daysOverdue = isDueOverdue && ms.billing_due_on !== null
-          ? Math.max(1, diffLocalDays(ms.billing_due_on, asOfDate))
-          : isAcceptedStale && acceptedMs !== null
-            ? Math.max(ACCEPTED_UNBILLED_STALE_DAYS, Math.floor((nowMs - acceptedMs) / DAY_MS))
+        const daysOverdue =
+          isDueOverdue && ms.billing_due_on !== null
+            ? Math.max(1, diffLocalDays(ms.billing_due_on, asOfDate))
             : null;
 
         allRiskMilestones.push({
@@ -1131,6 +1135,7 @@ export const projectsCashGapBriefInputs = defineQuery({
       aiBudgetSpent,
       truncated:
         projectsTruncated ||
+        milestonesTruncated ||
         allAtRiskProjects.length > PROJECT_CASH_GAP_BRIEF_PROJECTS_MAX ||
         allRiskMilestones.length > PROJECT_CASH_GAP_BRIEF_MILESTONES_MAX,
     };

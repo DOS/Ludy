@@ -481,6 +481,52 @@ function ProjectCashGapBriefDialogContent({
                   })}
                 </ul>
               </section>
+            ) : brief.atRiskProjects.length > 0 ? (
+              <section className="space-y-2" aria-label={tr('kpiAtRiskProjects')}>
+                <h3 className="text-xs font-semibold text-muted-foreground">
+                  {tr('kpiAtRiskProjects')}
+                </h3>
+                <ul className="space-y-2" data-testid="cash-gap-brief-project-list">
+                  {brief.atRiskProjects.map((proj) => {
+                    const projectHref = orgPrefix
+                      ? `${orgPrefix}/projects/${encodeURIComponent(proj.projectId)}?view=time`
+                      : null;
+                    return (
+                      <li
+                        key={proj.projectId}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-3"
+                        data-testid={`cash-gap-brief-project-${proj.projectId}`}
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <p className="break-words text-sm font-medium text-foreground">{proj.name}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {proj.currencySummary
+                              .filter((b) => money(b.cashGapAmount).greaterThan(ZERO))
+                              .map((b) => (
+                                <Badge key={b.currency} variant="warning" className="text-xs tabular-nums">
+                                  {tr('rowGapBadge', {
+                                    amount: formatDecimalMoney(b.cashGapAmount, locale),
+                                    currency: b.currency,
+                                  })}
+                                </Badge>
+                              ))}
+                          </div>
+                        </div>
+                        {projectHref && (
+                          <a
+                            href={projectHref}
+                            aria-label={tr('openProjectAria', { name: proj.name })}
+                            className="inline-flex min-h-11 shrink-0 items-center rounded-md px-2 text-xs font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-8"
+                            data-testid={`cash-gap-brief-at-risk-project-link-${proj.projectId}`}
+                          >
+                            {tr('openProjectLink')}
+                          </a>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
             ) : (
               <p
                 className="rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
