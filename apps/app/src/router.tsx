@@ -1022,7 +1022,7 @@ const hrPayrollRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/p
 // The HR app's declaration lists (#2533): the D02-LT, the quarterly and annual PIT data and the certificate data, to print, save as a PDF or download as xlsx.
 const hrDeclarationsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/declarations', component: HrDeclarationsPage });
 const hrBankTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'hr/bank-templates', component: HrBankTemplatesPage });
-type HrMyTabParam = 'overview' | 'attendance' | 'pay' | 'profile' | 'checkin';
+type HrMyTabParam = 'overview' | 'attendance' | 'pay' | 'profile' | 'checkin' | 'timesheet' | 'shifts' | 'payslips';
 
 interface HrMySearch {
   tab?: HrMyTabParam;
@@ -1031,7 +1031,7 @@ interface HrMySearch {
   qr?: string;
 }
 
-const HR_MY_TABS: ReadonlySet<string> = new Set(['overview', 'attendance', 'pay', 'profile', 'checkin']);
+const HR_MY_TABS: ReadonlySet<string> = new Set(['overview', 'attendance', 'pay', 'profile', 'checkin', 'timesheet', 'shifts', 'payslips']);
 
 export function parseHrMySearch(search: Record<string, unknown>): HrMySearch {
   const out: HrMySearch = {};

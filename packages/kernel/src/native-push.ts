@@ -10,7 +10,17 @@ import { createHash } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import type { Database } from '@ludy/db';
-import { zId, zNativePushRegister, zNativePushUnregister, type NativePushPlatform } from '@ludy/kernel-contract';
+import {
+  HR_APPROVAL_WAITING_KIND,
+  HR_ATTENDANCE_REMINDER_KIND,
+  HR_PAYSLIP_PUBLISHED_KIND,
+  HR_SHIFT_PUBLISHED_KIND,
+  HR_TIMESHEET_PUBLISHED_KIND,
+  zId,
+  zNativePushRegister,
+  zNativePushUnregister,
+  type NativePushPlatform,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { decideApproval } from './approval.ts';
@@ -19,7 +29,15 @@ import { offAppsOf } from './org-apps.ts';
 const ALL = ['owner', 'admin', 'member', 'viewer'] as const;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const NATIVE_PUSH_KINDS = ['kernel.conversation_new', 'kernel.approval_waiting'] as const;
+export const NATIVE_PUSH_KINDS = [
+  'kernel.conversation_new',
+  'kernel.approval_waiting',
+  HR_APPROVAL_WAITING_KIND,
+  HR_ATTENDANCE_REMINDER_KIND,
+  HR_TIMESHEET_PUBLISHED_KIND,
+  HR_SHIFT_PUBLISHED_KIND,
+  HR_PAYSLIP_PUBLISHED_KIND,
+] as const;
 export type NativePushKind = (typeof NATIVE_PUSH_KINDS)[number];
 
 export const NATIVE_PUSH_DEVICE_LIMIT = 10;
@@ -302,6 +320,12 @@ export const nativePushTargets = defineQuery({
     const first = rows[0];
     if (!first) return null;
     if (!(NATIVE_PUSH_KINDS as readonly string[]).includes(first.kind)) return null;
+
+    if (first.kind.startsWith('hr.')) {
+      if (!ctx.installed('hr')) return null;
+      const off = await offAppsOf(ctx.trx, ctx.orgId);
+      if (off.includes('hr')) return null;
+    }
 
     // For pending approval notices, verify decideApproval unconditionally so unmapped commands or missing subjects fail closed.
     if (first.kind === 'kernel.approval_waiting') {

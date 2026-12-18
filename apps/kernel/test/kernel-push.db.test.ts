@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { PUSH_EVENTS, PUSH_KINDS, PUSH_MAX_AGE_HOURS, createOrg, kernelCommands, kernelQueries, upsertIdentity, type PushTargets } from '@ludy/kernel';
-import { MORNING_KIND, SUMMARY_READY_EVENT, SUMMARY_READY_KIND, TRACKER_ALERT_EVENT, TRACKER_ALERT_KIND, WEEKLY_KIND } from '@ludy/kernel-contract';
+import { HR_NOTIFYING_EVENTS, MORNING_KIND, SUMMARY_READY_EVENT, SUMMARY_READY_KIND, TRACKER_ALERT_EVENT, TRACKER_ALERT_KIND, WEEKLY_KIND } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { createPushSender, generateVapidKeys, loadVapidKeys, runPushJob, type PushSender } from '../src/web-push.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -184,7 +184,7 @@ suite('kernel browser push on PostgreSQL (#3736)', () => {
   });
 
   it('pushes meetings.morning with a fixed line and /<slug>/meetings path, zero title/count leak, and respects mute and read (#4082)', async () => {
-    expect([...PUSH_EVENTS]).toEqual([SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT]);
+    expect([...PUSH_EVENTS]).toEqual([SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, ...HR_NOTIFYING_EVENTS]);
     const o = await org();
     await subscribe(o, o.member);
     const n = await notice(o, o.member, {

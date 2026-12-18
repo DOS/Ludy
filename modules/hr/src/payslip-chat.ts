@@ -243,6 +243,13 @@ export const payslipChatNotify = defineCommand({
 
     const skippedNoOptInCount = Math.max(0, state.eligibleCount - state.targets.length);
 
+    if (state.eligibleCount > 0) {
+      await ctx.emit('hr.payslip.published', {
+        runId: state.payRun.id,
+        legalEntityId: state.payRun.legal_entity_id,
+      });
+    }
+
     ctx.audit({
       runId: state.payRun.id,
       legalEntityId: state.payRun.legal_entity_id,

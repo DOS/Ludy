@@ -26,6 +26,14 @@ export const NOTIFICATION_KINDS = {
   meetings: ['meetings.series_open_items', 'meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert'],
   // Pre-send internal approval workflow notices for eSign (#6346, #6347): zero free-text detail ({ round }).
   sign: ['sign.approval_requested', 'sign.approval_approved', 'sign.approval_changes_requested', 'sign.scheduled_send_failed'],
+  // Stage 37 S37-1 (#9727): strictly content-free PDPL-safe native HR notifications (zero VND amounts, zero PII).
+  hr: [
+    'hr.approval_waiting',
+    'hr.attendance_reminder',
+    'hr.timesheet_published',
+    'hr.shift_published',
+    'hr.payslip_published',
+  ],
 } as const;
 export type KnownNotificationKind = (typeof NOTIFICATION_KINDS)[keyof typeof NOTIFICATION_KINDS][number];
 
@@ -181,7 +189,12 @@ export type NotificationTarget =
   | { to: 'agents' }
   | { to: 'aiConnections' }
   | { to: 'signEnvelope'; id: string }
-  | { to: 'signEnvelopes' };
+  | { to: 'signEnvelopes' }
+  | { to: 'hrApprovals' }
+  | { to: 'hrCheckin' }
+  | { to: 'hrTimesheet'; timesheetPeriodId?: string }
+  | { to: 'hrShifts' }
+  | { to: 'hrPayslips'; runId?: string };
 
 // What an item opens: the proposal waiting for approval, the Inbox (where a file that failed to read is listed), the
 // bank account with lines to look at, Settings > Connections (a connection that needs a person), the tax-portal check, the ledger, where the period is locked, or My work, where
@@ -297,6 +310,16 @@ export function notificationTarget(item: {
     case 'sign.approval_changes_requested':
     case 'sign.scheduled_send_failed':
       return item.subjectId ? { to: 'signEnvelope', id: item.subjectId } : { to: 'signEnvelopes' };
+    case 'hr.approval_waiting':
+      return { to: 'hrApprovals' };
+    case 'hr.attendance_reminder':
+      return { to: 'hrCheckin' };
+    case 'hr.timesheet_published':
+      return item.subjectId ? { to: 'hrTimesheet', timesheetPeriodId: item.subjectId } : { to: 'hrTimesheet' };
+    case 'hr.shift_published':
+      return { to: 'hrShifts' };
+    case 'hr.payslip_published':
+      return item.subjectId ? { to: 'hrPayslips', runId: item.subjectId } : { to: 'hrPayslips' };
     default:
       return null;
   }
