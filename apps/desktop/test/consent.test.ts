@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CONSENT_METHODS,
   RECORDING_NOTICE,
@@ -23,7 +23,13 @@ import {
 } from '../src/capture/ui-bundle.ts';
 import { parseCaptureHeld } from '../src/server-api.ts';
 import { CAPTURE_UI_SPECS } from '../src/capture/desktop-capture.ts';
-import { bootConsentUi, type ConsentViewState } from '../src/capture/ui/consent-ui.ts';
+import {
+  bootConsentUi,
+  cleanOfferedWindowTitle,
+  consentStartBlocker,
+  formatConsentAgendaCountdown,
+  type ConsentViewState,
+} from '../src/capture/ui/consent-ui.ts';
 
 async function loadCanonicalNotice(): Promise<typeof RECORDING_NOTICE> {
   const path = fileURLToPath(new URL('../../../packages/meeting-recorder/src/notice.ts', import.meta.url));
@@ -633,5 +639,457 @@ describe('consent-ui agenda event selection without id', () => {
       g.window = prevWindow;
       g.document = prevDocument;
     }
+  });
+});
+
+describe('Consent readiness blocker, 1-click window-title fill, agenda countdown, and copy-notice hardening (#9717)', () => {
+  it('computes single deterministic consentStartBlocker in form validation order', () => {
+    expect(
+      consentStartBlocker({
+        title: '   ',
+        consentMethod: 'in_call_chat',
+        consentAgreed: true,
+      }),
+    ).toMatchObject({ kind: 'title' });
+
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        joinUrl: 'http://meet.google.com/abc',
+        consentMethod: 'in_call_chat',
+        consentAgreed: true,
+      }),
+    ).toMatchObject({ kind: 'joinUrl' });
+
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        joinUrl: 'https://meet.google.com/abc',
+        consentMethod: 'told_at_start',
+        consentAgreed: true,
+        strictConsentPolicy: true,
+      }),
+    ).toMatchObject({ kind: 'consentMethod' });
+
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        consentMethod: 'unknown',
+        consentAgreed: true,
+      }),
+    ).toMatchObject({ kind: 'consentMethod' });
+
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        consentMethod: 'in_call_chat',
+        consentAgreed: false,
+      }),
+    ).toMatchObject({ kind: 'consentAgreed' });
+
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        consentMethod: 'in_call_chat',
+        consentAgreed: true,
+        systemFallbackRequired: true,
+        fallbackConfirmed: false,
+        isMicOnly: false,
+      }),
+    ).toMatchObject({ kind: 'systemFallback' });
+
+    // Confirming system fallback OR switching to mic-only clears the fallback blocker.
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        consentMethod: 'in_call_chat',
+        consentAgreed: true,
+        systemFallbackRequired: true,
+        fallbackConfirmed: true,
+        isMicOnly: false,
+      }),
+    ).toBeNull();
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        consentMethod: 'in_call_chat',
+        consentAgreed: true,
+        systemFallbackRequired: true,
+        fallbackConfirmed: false,
+        isMicOnly: true,
+      }),
+    ).toBeNull();
+    expect(
+      consentStartBlocker({
+        title: 'Họp tuần',
+        joinUrl: '',
+        consentMethod: 'told_at_start',
+        consentAgreed: true,
+      }),
+    ).toBeNull();
+  });
+
+  it('cleans detected meeting window titles and ignores generic app-only names', () => {
+    expect(cleanOfferedWindowTitle(null)).toBeNull();
+    expect(cleanOfferedWindowTitle({ appName: 'Zoom', title: 'Zoom' })).toBeNull();
+    expect(cleanOfferedWindowTitle({ appName: 'Zoom', title: 'Zoom Workplace' })).toBeNull();
+    expect(cleanOfferedWindowTitle({ appName: 'Zoom', title: 'Zoom Meeting' })).toBeNull();
+    expect(cleanOfferedWindowTitle({ appName: 'Microsoft Teams', title: 'Microsoft Teams' })).toBeNull();
+    expect(cleanOfferedWindowTitle({ appName: 'Zalo PC', title: 'Zalo PC' })).toBeNull();
+    expect(cleanOfferedWindowTitle({ appName: 'Slack', title: '   ' })).toBeNull();
+
+    expect(cleanOfferedWindowTitle({ appName: 'Zoom', title: '  Họp giao ban tuần - Zoom Workplace ' })).toBe('Họp giao ban tuần');
+    expect(cleanOfferedWindowTitle({ appName: 'Microsoft Teams', title: 'Sprint Review | Microsoft Teams' })).toBe('Sprint Review');
+    expect(cleanOfferedWindowTitle({ appName: 'Microsoft Teams', title: 'Sprint Review \u2013 Microsoft Teams' })).toBe('Sprint Review');
+    expect(cleanOfferedWindowTitle({ appName: 'Zalo PC', title: 'Zalo - Chốt đơn tuần 48' })).toBe('Chốt đơn tuần 48');
+    expect(cleanOfferedWindowTitle({ appName: 'Slack', title: 'Standup' })).toBe('Standup');
+    expect(cleanOfferedWindowTitle({ appName: 'Slack', title: 'A'.repeat(250) })).toHaveLength(200);
+  });
+
+  it('formats Consent upcoming agenda countdown labels deterministically across boundaries', () => {
+    const startIso = '2026-12-18T10:00:00.000Z';
+    const endIso = '2026-12-18T10:30:00.000Z';
+    const startMs = Date.parse(startIso);
+    const endMs = Date.parse(endIso);
+
+    expect(formatConsentAgendaCountdown('', endIso, startMs - 60_000)).toBeNull();
+    expect(formatConsentAgendaCountdown('bad-date', endIso, startMs - 60_000)).toBeNull();
+    expect(formatConsentAgendaCountdown(startIso, endIso, Number.NaN)).toBeNull();
+
+    expect(formatConsentAgendaCountdown(startIso, endIso, startMs - 15 * 60_000)).toEqual({
+      kind: 'upcoming',
+      label: 'Còn 15 phút',
+    });
+    expect(formatConsentAgendaCountdown(startIso, endIso, startMs - 60 * 60_000)).toEqual({
+      kind: 'upcoming',
+      label: 'Còn 1 giờ',
+    });
+    expect(formatConsentAgendaCountdown(startIso, endIso, startMs - 90 * 60_000)).toEqual({
+      kind: 'upcoming',
+      label: 'Còn 1 giờ 30 phút',
+    });
+    expect(formatConsentAgendaCountdown(startIso, endIso, startMs - 3 * 60_000)).toEqual({
+      kind: 'imminent',
+      label: 'Còn 3 phút',
+    });
+    expect(formatConsentAgendaCountdown(startIso, endIso, startMs - 20_000)).toEqual({
+      kind: 'imminent',
+      label: 'Sắp bắt đầu',
+    });
+    expect(formatConsentAgendaCountdown(startIso, endIso, startMs)).toEqual({
+      kind: 'in-progress',
+      label: 'Đang diễn ra',
+    });
+    expect(formatConsentAgendaCountdown(startIso, endIso, endMs)).toBeNull();
+    expect(formatConsentAgendaCountdown(startIso, '', startMs + 10_000)).toBeNull();
+  });
+
+  it('wires readiness hint via aria-describedby, 1-click window-title fill, agenda countdowns, and hardened copy-notice in Consent DOM', async () => {
+    vi.useFakeTimers();
+    const fixedNowMs = Date.parse('2026-12-18T10:05:00.000Z');
+    vi.setSystemTime(fixedNowMs);
+
+    interface FakeOpt {
+      value: string;
+      textContent: string;
+      hidden?: boolean;
+      disabled?: boolean;
+      dataset: Record<string, string>;
+      remove?: () => void;
+    }
+    type Listener = (ev: { preventDefault(): void; key?: string }) => void;
+    const makeEl = () => {
+      const listeners = new Map<string, Listener[]>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const children: FakeOpt[] = [];
+      let curValue = '';
+      let focused = false;
+      return {
+        textContent: '',
+        checked: false,
+        disabled: false,
+        dataset: {} as Record<string, string>,
+        focused: () => focused,
+        resetFocus: () => {
+          focused = false;
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        set innerHTML(_v: string) {
+          children.length = 0;
+          curValue = '';
+        },
+        appendChild(opt: FakeOpt) {
+          children.push(opt);
+        },
+        insertBefore(opt: FakeOpt) {
+          children.unshift(opt);
+        },
+        get firstChild() {
+          return children[0] ?? null;
+        },
+        get options() {
+          return children;
+        },
+        get selectedOptions() {
+          return children.filter((c) => c.value === curValue);
+        },
+        get value() {
+          return curValue;
+        },
+        set value(v: string) {
+          curValue = v;
+        },
+        focus() {
+          focused = true;
+        },
+        addEventListener(type: string, cb: Listener) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ preventDefault() {} });
+        },
+        dispatchEvent(ev: Event) {
+          for (const cb of listeners.get(ev.type) ?? []) cb({ preventDefault: () => ev.preventDefault() });
+          return true;
+        },
+      };
+    };
+
+    const byId = new Map<string, ReturnType<typeof makeEl>>();
+    for (const id of [
+      'heading',
+      'consent-form',
+      'window-select',
+      'agenda-wrap',
+      'agenda-select',
+      'suggest-box',
+      'suggest-title',
+      'suggest-detail',
+      'suggest-yes',
+      'suggest-no',
+      'agenda-hint',
+      'title-input',
+      'window-title-fill-wrap',
+      'window-title-fill',
+      'window-title-preview',
+      'join-url-input',
+      'consent-method',
+      'notice-text',
+      'lang-toggle',
+      'copy-notice',
+      'copy-status',
+      'consent-agreed',
+      'live-notes',
+      'fallback-box',
+      'fallback-text',
+      'fallback-confirm',
+      'error-box',
+      'start-readiness-hint',
+      'refresh-btn',
+      'cancel-btn',
+      'submit-btn',
+    ]) {
+      byId.set(id, makeEl());
+    }
+
+    const consentSelect = byId.get('consent-method')!;
+    consentSelect.appendChild({ value: 'told_at_start', textContent: 'told_at_start', dataset: {} });
+    consentSelect.appendChild({ value: 'in_call_chat', textContent: 'in_call_chat', dataset: {} });
+    consentSelect.value = 'told_at_start';
+
+    let pushState: (s: ConsentViewState) => void = () => {};
+    let copyShouldFail = false;
+
+    const initialState: ConsentViewState = {
+      busy: false,
+      error: null,
+      systemFallbackRequired: false,
+      windows: [
+        { hwnd: '1', pid: 101, client: 'zoom', appName: 'Zoom', title: 'Họp chốt kế hoạch quý 1 - Zoom Workplace' },
+        { hwnd: '2', pid: 202, client: 'zoom', appName: 'Zoom', title: 'Zoom' },
+      ],
+      agendaEnabled: true,
+      agendaEvents: [
+        {
+          id: 'ev-live',
+          title: 'Họp giao ban sáng',
+          startsAt: '2026-12-18T10:00:00.000Z',
+          endsAt: '2026-12-18T10:30:00.000Z',
+          joinHost: 'meet.google.com',
+        },
+        {
+          id: 'ev-soon',
+          title: 'Trao đổi khách hàng',
+          startsAt: '2026-12-18T10:05:30.000Z',
+          endsAt: '2026-12-18T10:35:00.000Z',
+          joinHost: null,
+        },
+        {
+          id: 'ev-later',
+          title: 'Rà soát ngân sách',
+          startsAt: '2026-12-18T10:17:00.000Z',
+          endsAt: '2026-12-18T10:47:00.000Z',
+          joinHost: null,
+        },
+      ],
+      suggestedEventId: 'ev-live',
+      noticeVersion: RECORDING_NOTICE.version,
+      noticeText: RECORDING_NOTICE.text,
+    };
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = {
+        getElementById: (id: string) => byId.get(id) ?? null,
+        createElement: () => ({ value: '', textContent: '', dataset: {} }),
+      };
+      g.window = {
+        ludyDesktopBridge: {
+          consentInit: async () => initialState,
+          consentRefreshWindows: async () => [...initialState.windows],
+          consentRefreshAgenda: async () => ({ events: [...initialState.agendaEvents], suggestedId: 'ev-live' }),
+          consentCopyNotice: async () => {
+            if (copyShouldFail) throw new Error('clipboard denied');
+          },
+          consentStart: async () => ({ ok: true }),
+          consentCancel: async () => undefined,
+          onConsentState: (cb: (s: ConsentViewState) => void) => {
+            pushState = cb;
+            return () => undefined;
+          },
+        },
+        addEventListener: () => undefined,
+      };
+
+      bootConsentUi();
+      await vi.advanceTimersByTimeAsync(10);
+
+      const submitBtn = byId.get('submit-btn')!;
+      const readinessHint = byId.get('start-readiness-hint')!;
+      const fillWrap = byId.get('window-title-fill-wrap')!;
+      const fillBtn = byId.get('window-title-fill')!;
+      const fillPreview = byId.get('window-title-preview')!;
+      const titleInput = byId.get('title-input')!;
+      const copyStatus = byId.get('copy-status')!;
+
+      // 1. Agenda countdown labels appear on both suggestion detail and dropdown options without mutating dataset.title.
+      expect(byId.get('suggest-detail')!.textContent).toContain('meet.google.com');
+      expect(byId.get('suggest-detail')!.textContent).toContain('Đang diễn ra');
+      const agendaOpts = byId.get('agenda-select')!.options;
+      expect(agendaOpts[1]?.textContent).toContain('(Đang diễn ra)');
+      expect(agendaOpts[1]?.dataset.title).toBe('Họp giao ban sáng');
+      expect(agendaOpts[2]?.textContent).toContain('(Sắp bắt đầu)');
+      expect(agendaOpts[3]?.textContent).toContain('(Còn 12 phút)');
+
+      // 2. Initially blocked on missing title, linked via aria-describedby to #submit-btn.
+      expect(submitBtn.disabled).toBe(true);
+      expect(submitBtn.getAttribute('aria-describedby')).toBe('start-readiness-hint');
+      expect(readinessHint.classList.contains('hidden')).toBe(false);
+      expect(readinessHint.dataset.blocker).toBe('title');
+
+      // 3. 1-click "Dùng tên cửa sổ họp" chip is visible for pid:101, fills title, focuses input, updates blocker -> consentAgreed, and hides chip.
+      expect(fillWrap.classList.contains('hidden')).toBe(false);
+      expect(fillBtn.textContent).toBe('Dùng tên cửa sổ họp');
+      expect(fillPreview.textContent).toBe('Họp chốt kế hoạch quý 1');
+      titleInput.resetFocus();
+      fillBtn.dispatch('click');
+      expect(titleInput.value).toBe('Họp chốt kế hoạch quý 1');
+      expect(titleInput.focused()).toBe(true);
+      expect(fillWrap.classList.contains('hidden')).toBe(true);
+      expect(readinessHint.dataset.blocker).toBe('consentAgreed');
+      expect(submitBtn.disabled).toBe(true);
+
+      // Switching to generic window (pid:202 "Zoom") or mic-only keeps fill chip hidden even if title differs.
+      titleInput.value = 'Tên khác';
+      titleInput.dispatch('input');
+      expect(fillWrap.classList.contains('hidden')).toBe(false);
+      byId.get('window-select')!.value = 'pid:202';
+      byId.get('window-select')!.dispatch('change');
+      expect(fillWrap.classList.contains('hidden')).toBe(true);
+      byId.get('window-select')!.value = 'mic-only';
+      byId.get('window-select')!.dispatch('change');
+      expect(fillWrap.classList.contains('hidden')).toBe(true);
+
+      // 4. Checking ADR-0047 checkbox clears readiness hint and enables #submit-btn.
+      byId.get('consent-agreed')!.checked = true;
+      byId.get('consent-agreed')!.dispatch('change');
+      expect(submitBtn.disabled).toBe(false);
+      expect(submitBtn.getAttribute('aria-describedby')).toBeNull();
+      expect(readinessHint.classList.contains('hidden')).toBe(true);
+      expect(readinessHint.textContent).toBe('');
+
+      // System fallback required blocks non-mic window until confirmed.
+      byId.get('window-select')!.value = 'pid:101';
+      byId.get('window-select')!.dispatch('change');
+      pushState({ ...initialState, systemFallbackRequired: true });
+      expect(submitBtn.disabled).toBe(true);
+      expect(readinessHint.dataset.blocker).toBe('systemFallback');
+      byId.get('fallback-confirm')!.checked = true;
+      byId.get('fallback-confirm')!.dispatch('change');
+      expect(submitBtn.disabled).toBe(false);
+      expect(readinessHint.classList.contains('hidden')).toBe(true);
+
+      // Busy state disables #submit-btn without showing a stale readiness blocker.
+      pushState({ ...initialState, busy: true });
+      expect(submitBtn.disabled).toBe(true);
+      expect(submitBtn.textContent).toBe('Đang chuẩn bị...');
+      expect(readinessHint.classList.contains('hidden')).toBe(true);
+      expect(submitBtn.getAttribute('aria-describedby')).toBeNull();
+
+      // 5. Copy-notice success nudges in_call_chat without auto-mutating consentMethod or consentAgreed; rejection shows error feedback cleanly.
+      pushState({ ...initialState, busy: false });
+      consentSelect.value = 'told_at_start';
+      byId.get('copy-notice')!.dispatch('click');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(copyStatus.classList.contains('is-error')).toBe(false);
+      expect(copyStatus.textContent).toContain('Đã dán thông báo vào khung chat cuộc họp');
+      expect(consentSelect.value).toBe('told_at_start');
+
+      consentSelect.value = 'in_call_chat';
+      byId.get('copy-notice')!.dispatch('click');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(copyStatus.textContent).toBe('Đã sao chép thông báo vào bộ nhớ tạm.');
+
+      copyShouldFail = true;
+      byId.get('copy-notice')!.dispatch('click');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(copyStatus.classList.contains('is-error')).toBe(true);
+      expect(copyStatus.textContent).toContain('Không sao chép được thông báo');
+      byId.get('lang-toggle')!.dispatch('click');
+      expect(copyStatus.classList.contains('is-error')).toBe(false);
+      expect(copyStatus.textContent).toBe('');
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps consent-ui standalone with zero runtime imports, zero direct clipboard calls, and zero em dashes (#9717)', () => {
+    const consentUiSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/consent-ui.ts', import.meta.url)), 'utf8');
+    const consentHtml = readFileSync(fileURLToPath(new URL('../src/capture/ui/consent.html', import.meta.url)), 'utf8');
+    const stripped = stripTypeScriptTypes(consentUiSrc, { mode: 'strip' });
+
+    expect(stripped).not.toMatch(/\bimport\s+[^'"]*['"]\.\.?\//);
+    expect(consentUiSrc).not.toContain('navigator.clipboard');
+    expect(consentUiSrc).not.toContain('\u2014');
+    expect(consentHtml).not.toContain('\u2014');
+    expect(consentHtml).not.toMatch(/\sstyle=/);
+    expect(consentHtml).toContain('id="start-readiness-hint"');
+    expect(consentHtml).toContain('role="status"');
+    expect(consentHtml).toContain('aria-live="polite"');
+    expect(consentHtml).toContain('id="window-title-fill"');
   });
 });

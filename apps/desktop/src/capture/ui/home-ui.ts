@@ -143,6 +143,57 @@ function renderButtons(
   return nextKey;
 }
 
+const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MAX_PREP_DISPLAY_ITEMS = 3;
+
+// Self-contained Vietnam UTC+7 overdue & prep summary helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717).
+function vietnamDateKeyLocal(nowMs: number): string | null {
+  if (!Number.isFinite(nowMs)) return null;
+  const vn = new Date(nowMs + VIETNAM_UTC_OFFSET_MS);
+  if (Number.isNaN(vn.getTime())) return null;
+  const y = String(vn.getUTCFullYear()).padStart(4, '0');
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vn.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function isPrepActionOverdueLocal(dueDate: string | null | undefined, nowMs: number | undefined): boolean {
+  if (!dueDate || nowMs === undefined || !Number.isFinite(nowMs)) return false;
+  const todayKey = vietnamDateKeyLocal(nowMs);
+  if (!todayKey) return false;
+  const trimmed = dueDate.trim();
+  if (!trimmed) return false;
+
+  const ymd = ISO_DATE_ONLY_RE.exec(trimmed);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    const probe = new Date(Date.UTC(year, month - 1, day));
+    if (
+      probe.getUTCFullYear() !== year ||
+      probe.getUTCMonth() !== month - 1 ||
+      probe.getUTCDate() !== day
+    ) {
+      return false;
+    }
+    return trimmed < todayKey;
+  }
+
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return false;
+  const dueKey = vietnamDateKeyLocal(parsedMs);
+  return dueKey !== null && dueKey < todayKey;
+}
+
+function formatPrepSummaryCountsLocal(actionCount: number, decisionCount: number): string {
+  const parts: string[] = [];
+  if (actionCount > 0) parts.push(`${actionCount} việc`);
+  if (decisionCount > 0) parts.push(`${decisionCount} quyết định`);
+  return parts.join(' · ');
+}
+
 function formatShortDate(raw: string): string {
   if (!raw) return '';
   const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
@@ -152,17 +203,25 @@ function formatShortDate(raw: string): string {
   return date.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
 }
 
-function buildPrepCard(
+export function buildPrepCard(
   prep: HomeAgendaPrep,
   collapsedAgendaIds: Set<string>,
   onOpenPrepMeeting: ((meetingId: string) => void) | undefined,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
+  nowMs: number = Date.now(),
 ): HTMLElement {
   const card = doc.createElement('div');
   card.className = 'home-prep-card';
   card.dataset.agendaId = prep.agendaId;
 
   const isCollapsed = collapsedAgendaIds.has(prep.agendaId);
+  const visibleActions = prep.openActions.slice(0, MAX_PREP_DISPLAY_ITEMS).map((action) => ({
+    action,
+    overdue: action.overdue === true || (action.overdue === undefined && isPrepActionOverdueLocal(action.dueDate, nowMs)),
+  }));
+  const visibleDecisions = prep.decisions.slice(0, MAX_PREP_DISPLAY_ITEMS);
+  const overdueCount = visibleActions.filter((entry) => entry.overdue).length;
+  const summaryCountsText = formatPrepSummaryCountsLocal(visibleActions.length, visibleDecisions.length);
 
   const toggle = doc.createElement('button');
   toggle.type = 'button';
@@ -179,7 +238,29 @@ function buildPrepCard(
   const prevMeta = doc.createElement('span');
   prevMeta.className = 'home-prep-meta';
   prevMeta.textContent = prevDate ? `${prep.previousMeetingTitle} · ${prevDate}` : prep.previousMeetingTitle;
+  prevMeta.classList.toggle('hidden', isCollapsed && summaryCountsText !== '');
   toggle.appendChild(prevMeta);
+
+  let collapsedSummary: HTMLElement | null = null;
+  if (summaryCountsText !== '') {
+    collapsedSummary = doc.createElement('span');
+    collapsedSummary.className = 'home-prep-summary';
+    collapsedSummary.classList.toggle('hidden', !isCollapsed);
+
+    const countsEl = doc.createElement('span');
+    countsEl.className = 'home-prep-counts';
+    countsEl.textContent = summaryCountsText;
+    collapsedSummary.appendChild(countsEl);
+
+    if (overdueCount > 0) {
+      const collapsedOverdue = doc.createElement('span');
+      collapsedOverdue.className = 'home-perm-badge home-prep-overdue-badge home-prep-collapsed-overdue';
+      collapsedOverdue.dataset.tone = 'danger';
+      collapsedOverdue.textContent = `${overdueCount} quá hạn`;
+      collapsedSummary.appendChild(collapsedOverdue);
+    }
+    toggle.appendChild(collapsedSummary);
+  }
 
   const body = doc.createElement('div');
   body.className = 'home-prep-body';
@@ -191,9 +272,13 @@ function buildPrepCard(
     else collapsedAgendaIds.delete(prep.agendaId);
     toggle.setAttribute?.('aria-expanded', nextCollapsed ? 'false' : 'true');
     body.classList.toggle('hidden', nextCollapsed);
+    if (collapsedSummary) {
+      collapsedSummary.classList.toggle('hidden', !nextCollapsed);
+      prevMeta.classList.toggle('hidden', nextCollapsed);
+    }
   });
 
-  if (prep.openActions.length > 0) {
+  if (visibleActions.length > 0) {
     const section = doc.createElement('div');
     section.className = 'home-prep-section';
 
@@ -204,20 +289,35 @@ function buildPrepCard(
 
     const ul = doc.createElement('ul');
     ul.className = 'home-prep-list';
-    for (const action of prep.openActions.slice(0, 3)) {
+    for (const { action, overdue } of visibleActions) {
       const itemLi = doc.createElement('li');
       itemLi.className = 'home-prep-row';
+      if (overdue) itemLi.dataset.overdue = 'true';
 
       const text = doc.createElement('span');
       text.className = 'home-prep-text';
       text.textContent = action.title;
       itemLi.appendChild(text);
 
-      if (action.dueDate) {
-        const due = doc.createElement('span');
-        due.className = 'home-prep-due';
-        due.textContent = `Hạn ${formatShortDate(action.dueDate)}`;
-        itemLi.appendChild(due);
+      if (action.dueDate || overdue) {
+        const dueGroup = doc.createElement('span');
+        dueGroup.className = 'home-prep-due-group';
+
+        if (overdue) {
+          const overdueBadge = doc.createElement('span');
+          overdueBadge.className = 'home-perm-badge home-prep-overdue-badge';
+          overdueBadge.dataset.tone = 'danger';
+          overdueBadge.textContent = 'Quá hạn';
+          dueGroup.appendChild(overdueBadge);
+        }
+
+        if (action.dueDate) {
+          const due = doc.createElement('span');
+          due.className = 'home-prep-due';
+          due.textContent = `Hạn ${formatShortDate(action.dueDate)}`;
+          dueGroup.appendChild(due);
+        }
+        itemLi.appendChild(dueGroup);
       }
       ul.appendChild(itemLi);
     }
@@ -225,7 +325,7 @@ function buildPrepCard(
     body.appendChild(section);
   }
 
-  if (prep.decisions.length > 0) {
+  if (visibleDecisions.length > 0) {
     const section = doc.createElement('div');
     section.className = 'home-prep-section';
 
@@ -236,7 +336,7 @@ function buildPrepCard(
 
     const ul = doc.createElement('ul');
     ul.className = 'home-prep-list';
-    for (const decision of prep.decisions.slice(0, 3)) {
+    for (const decision of visibleDecisions) {
       const itemLi = doc.createElement('li');
       itemLi.className = 'home-prep-row';
 
@@ -275,15 +375,18 @@ function renderUpcoming(
   collapsedAgendaIds: Set<string>,
   prevKey: string | null,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
+  nowMs: number,
 ): string {
   const section = elements.upcomingSection;
   const list = elements.upcomingList;
   if (!section || !list) return prevKey ?? '';
 
+  const hasPrep = state.upcomingEvents.some((ev) => ev.prep !== undefined);
   const nextKey = JSON.stringify({
     agendaEnabled: state.agendaEnabled,
     canRecord: state.canRecord,
     upcomingEvents: state.upcomingEvents,
+    ...(hasPrep ? { vnDay: vietnamDateKeyLocal(nowMs) } : {}),
   });
   if (nextKey === prevKey) return prevKey;
 
@@ -364,7 +467,7 @@ function renderUpcoming(
     li.appendChild(meta);
     li.appendChild(btn);
     if (ev.prep) {
-      li.appendChild(buildPrepCard(ev.prep, collapsedAgendaIds, onOpenPrepMeeting, doc));
+      li.appendChild(buildPrepCard(ev.prep, collapsedAgendaIds, onOpenPrepMeeting, doc, nowMs));
     }
     list.appendChild(li);
 
@@ -727,6 +830,7 @@ export function createHomeApplier(
   elements: HomeDomElements,
   handlers: ((id: string) => void) | HomeCallbacks,
   doc: Pick<Document, 'createElement' | 'activeElement'> = document,
+  now: () => number = () => Date.now(),
 ): (state: HomeViewState | null) => void {
   const callbacks: HomeCallbacks = typeof handlers === 'function' ? { onAction: handlers } : handlers;
   let prevStatusKey: string | null = null;
@@ -785,6 +889,7 @@ export function createHomeApplier(
       collapsedAgendaIds,
       prevUpcomingKey,
       doc,
+      now(),
     );
     latestRecentItems = state.recentMeetings ?? [];
     latestRecentRefreshing = Boolean(state.recentRefreshing);
