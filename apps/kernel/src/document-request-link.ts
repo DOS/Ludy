@@ -166,35 +166,49 @@ export async function documentRequestPublicUpload(
   const storageKey = fileKey(preflight.orgId, sha256);
   const generation = await putFile(store, storageKey, input.bytes, detected, sha256);
 
-  try {
-    const result = await runtime.execute<DocumentRequestPublicUploadResult>(
-      'finance.document_request.record_public_upload',
-      {
-        tokenHash,
-        itemId: validItemId,
-        filename,
-        contentType: detected,
-        sizeBytes: input.bytes.byteLength,
-        sha256,
-        storageKey,
-        generation,
-      },
-      {
-        actor: { type: 'system', component: 'finance.document_request_link' },
-        orgId: preflight.orgId,
-      },
-    );
-    return { status: 'ok', result };
-  } catch (error) {
-    if (error instanceof DomainError && error.code === 'DOCUMENT_REQUEST_LINK_INVALID') {
-      return { status: 'not_found' };
-    }
-    if (
-      error instanceof DomainError &&
-      (error.code === 'FILE_IS_IMPORT' || error.code === 'FILE_SOURCE_CONFLICT' || error.code === 'FILE_IS_DOCUMENT')
-    ) {
-      throw new DomainError('VALIDATION', 422, 'Không thể tiếp nhận tệp này, vui lòng thử tệp khác');
-    }
-    throw error;
+  type SqlRecordUploadRow =
+    | { status: 'not_found' }
+    | { status: 'limit_reached'; uploadCount: number; maxUploads: number }
+    | { status: 'invalid_item' }
+    | { status: 'validation_error' }
+    | { status: 'ok'; itemId: string | null; uploadCount: number; maxUploads: number }
+    | null;
+
+  const recorded = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlRecordUploadRow }>`
+      SELECT ludy_finance.document_request_public_record_upload(
+        ${tokenHash},
+        ${validItemId}::uuid,
+        ${filename},
+        ${detected},
+        ${input.bytes!.byteLength}::integer,
+        ${sha256},
+        ${storageKey},
+        ${generation}
+      ) AS result
+    `.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!recorded || recorded.status === 'not_found') {
+    return { status: 'not_found' };
   }
+  if (recorded.status === 'limit_reached') {
+    throw new DomainError('DOCUMENT_REQUEST_UPLOAD_LIMIT', 422, 'Liên kết gửi chứng từ đã đạt giới hạn số tệp tải lên');
+  }
+  if (recorded.status === 'invalid_item') {
+    throw new DomainError('DOCUMENT_REQUEST_ITEM_INVALID', 422, 'Dòng sao kê không hợp lệ hoặc đã hoàn tất đối soát');
+  }
+  if (recorded.status === 'validation_error') {
+    throw new DomainError('VALIDATION', 422, 'Không thể tiếp nhận tệp này, vui lòng thử tệp khác');
+  }
+  return {
+    status: 'ok',
+    result: {
+      uploaded: true,
+      itemId: recorded.itemId,
+      uploadCount: recorded.uploadCount,
+      maxUploads: recorded.maxUploads,
+    },
+  };
 }

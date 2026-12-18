@@ -239,6 +239,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_finance.public_page_org(text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.document_request_public_view(text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.document_request_public_preflight(text,uuid)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.document_request_public_record_upload(text,uuid,text,text,integer,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
