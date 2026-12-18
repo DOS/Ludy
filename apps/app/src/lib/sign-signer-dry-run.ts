@@ -8,6 +8,7 @@ import {
   SIGN_NUMERIC_MAX_LENGTH,
   SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
+  buildDefaultSignPricingTableSelection,
   evaluateSignFieldLogic,
   extractSignConditionReferences,
   extractSignFormulaReferences,
@@ -501,8 +502,12 @@ export function buildInitialDryRunSamples(fields: readonly DryRunFieldInput[]): 
       const cfgParsed = zSignPricingTableConfig.safeParse(field.options);
       if (cfgParsed.success) {
         const cfg = cfgParsed.data;
-        const defaultPkg = cfg.packages.find((p) => p.defaultSelected) ?? (field.required ? cfg.packages[0] : undefined);
-        if (defaultPkg) {
+        const defaultSelection = buildDefaultSignPricingTableSelection(cfg);
+        if (defaultSelection) {
+          initial[field.id] = {
+            valueText: JSON.stringify(defaultSelection),
+          };
+        } else if (field.required && cfg.packages[0]) {
           const addons: Record<string, number> = {};
           for (const addon of cfg.addons) {
             if ((addon.defaultQty ?? 0) > 0) {
@@ -510,7 +515,11 @@ export function buildInitialDryRunSamples(fields: readonly DryRunFieldInput[]): 
             }
           }
           initial[field.id] = {
-            valueText: JSON.stringify({ packageId: defaultPkg.id, addons }),
+            valueText: JSON.stringify(
+              cfg.selectionMode === 'multi'
+                ? { packageId: cfg.packages[0].id, packageIds: [cfg.packages[0].id], addons }
+                : { packageId: cfg.packages[0].id, addons },
+            ),
           };
         }
       }

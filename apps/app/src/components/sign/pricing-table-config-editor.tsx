@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compact sender configuration editor for eSign interactive pricing table fields (Slice 19, #7723).
+// Compact sender configuration editor for eSign interactive pricing table fields (Slice 19 #7723, Wave 34A #9928).
 import { useTranslations } from 'use-intl';
 import {
   SIGN_PRICING_TABLE_MAX_ADDONS,
   SIGN_PRICING_TABLE_MAX_PACKAGES,
+  SIGN_PRICING_TABLE_MAX_QTY,
+  type SignPricingSelectionMode,
   type SignPricingTableAddon,
   type SignPricingTableConfig,
   type SignPricingTablePackage,
@@ -21,12 +23,34 @@ interface PricingTableConfigEditorProps {
 }
 
 const VAT_PRESETS = ['0', '8', '10'] as const;
+const DISCOUNT_PRESETS = ['0', '5', '10'] as const;
 
 function sanitizeDecimalDigits(raw: string): string {
   const cleaned = raw.replace(/[^0-9.]/g, '');
   const parts = cleaned.split('.');
   if (parts.length <= 1) return cleaned.slice(0, 15) || '0';
   return `${parts[0]!.slice(0, 15) || '0'}.${parts[1]!.slice(0, 4)}`;
+}
+
+function sanitizePercentDigits(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, '');
+  if (!cleaned) return '0';
+  const parts = cleaned.split('.');
+  const intPart = (parts[0] ?? '0').slice(0, 3) || '0';
+  const fracPart = parts.length > 1 ? (parts[1] ?? '').slice(0, 4) : '';
+  const candidate = fracPart.length > 0 ? `${intPart}.${fracPart}` : intPart;
+  const num = Number(candidate);
+  if (!Number.isFinite(num) || num < 0) return '0';
+  if (num > 100) return '100';
+  return candidate;
+}
+
+function parseClampedInt(raw: string, min: number, max: number): number {
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (!digits) return min;
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isFinite(parsed)) return min;
+  return Math.min(max, Math.max(min, parsed));
 }
 
 function makeUniqueItemId(prefix: string, existingIds: readonly string[]): string {
@@ -44,7 +68,13 @@ function readDraftPricingTableConfig(
   if (value && !Array.isArray(value) && typeof value === 'object' && Array.isArray(value.packages)) {
     return {
       currency: 'VND',
+      ...(value.selectionMode === 'multi' || value.selectionMode === 'single'
+        ? { selectionMode: value.selectionMode }
+        : {}),
       vatRate: typeof value.vatRate === 'string' ? value.vatRate : '10',
+      ...(typeof value.discountPercent === 'string' && value.discountPercent.trim().length > 0
+        ? { discountPercent: value.discountPercent }
+        : {}),
       packages: value.packages.length > 0 ? value.packages : createDefaultPricingTableConfig().packages,
       addons: Array.isArray(value.addons) ? value.addons : [],
     };
@@ -59,9 +89,43 @@ export function PricingTableConfigEditor({
 }: PricingTableConfigEditorProps) {
   const t = useTranslations('sign.pricingTable');
   const config: SignPricingTableConfig = readDraftPricingTableConfig(value);
+  const selectionMode: SignPricingSelectionMode = config.selectionMode === 'multi' ? 'multi' : 'single';
+  const currentDiscount = config.discountPercent ?? '0';
+
+  const setSelectionMode = (mode: SignPricingSelectionMode) => {
+    if (disabled || mode === selectionMode) return;
+    onChange({ ...config, selectionMode: mode });
+  };
+
+  const setDiscountPercent = (nextDiscount: string) => {
+    if (disabled) return;
+    const sanitized = sanitizePercentDigits(nextDiscount);
+    if (sanitized === '0') {
+      const { discountPercent: _removed, ...rest } = config;
+      onChange(rest);
+      return;
+    }
+    onChange({ ...config, discountPercent: sanitized });
+  };
 
   const updatePackage = (index: number, patch: Partial<SignPricingTablePackage>) => {
-    const nextPackages = config.packages.map((pkg, idx) => (idx === index ? { ...pkg, ...patch } : pkg));
+    const nextPackages = config.packages.map((pkg, idx) => {
+      if (idx !== index) return pkg;
+      const merged: SignPricingTablePackage = { ...pkg, ...patch };
+      if (merged.description === '') delete merged.description;
+      if (merged.unitLabel === '') delete merged.unitLabel;
+      return merged;
+    });
+    onChange({ ...config, packages: nextPackages });
+  };
+
+  const setSingleDefaultPackage = (index: number, checked: boolean) => {
+    const nextPackages = config.packages.map((pkg, idx) => {
+      if (idx === index) {
+        return checked ? { ...pkg, defaultSelected: true } : { ...pkg, defaultSelected: false };
+      }
+      return checked ? { ...pkg, defaultSelected: false } : pkg;
+    });
     onChange({ ...config, packages: nextPackages });
   };
 
@@ -79,6 +143,7 @@ export function PricingTableConfigEditor({
           id,
           name: t('defaultPackageN', { index: String(config.packages.length + 1) }),
           unitPrice: '5000000',
+          ...(selectionMode === 'multi' ? { optional: true } : {}),
         },
       ],
     });
@@ -93,7 +158,13 @@ export function PricingTableConfigEditor({
   };
 
   const updateAddon = (index: number, patch: Partial<SignPricingTableAddon>) => {
-    const nextAddons = config.addons.map((addon, idx) => (idx === index ? { ...addon, ...patch } : addon));
+    const nextAddons = config.addons.map((addon, idx) => {
+      if (idx !== index) return addon;
+      const merged: SignPricingTableAddon = { ...addon, ...patch };
+      if (merged.description === '') delete merged.description;
+      if (merged.unitLabel === '') delete merged.unitLabel;
+      return merged;
+    });
     onChange({ ...config, addons: nextAddons });
   };
 
@@ -154,9 +225,67 @@ export function PricingTableConfigEditor({
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('selectionModeLabel')}>
+          <Button
+            type="button"
+            size="sm"
+            variant={selectionMode === 'single' ? 'default' : 'outline'}
+            disabled={disabled}
+            className="h-7 px-2 text-xs max-md:min-h-11"
+            onClick={() => setSelectionMode('single')}
+            data-testid="pricing-mode-single"
+          >
+            {t('selectionModeSingle')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={selectionMode === 'multi' ? 'default' : 'outline'}
+            disabled={disabled}
+            className="h-7 px-2 text-xs max-md:min-h-11"
+            onClick={() => setSelectionMode('multi')}
+            data-testid="pricing-mode-multi"
+          >
+            {t('selectionModeMulti')}
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('discountPercentLabel')}>
+          <span className="text-xs text-muted-foreground">{t('discountLabelShort')}</span>
+          {DISCOUNT_PRESETS.map((rate) => (
+            <Button
+              key={rate}
+              type="button"
+              size="sm"
+              variant={currentDiscount === rate ? 'default' : 'outline'}
+              disabled={disabled}
+              className="h-6 px-2 text-xs tabular-nums max-md:min-h-11"
+              onClick={() => setDiscountPercent(rate)}
+              data-testid={`pricing-discount-preset-${rate}`}
+            >
+              {rate}%
+            </Button>
+          ))}
+          <Input
+            type="text"
+            inputMode="decimal"
+            value={currentDiscount}
+            disabled={disabled}
+            placeholder={t('discountCustomPlaceholder')}
+            aria-label={t('discountPercentLabel')}
+            className="h-7 w-16 text-xs tabular-nums max-md:min-h-11"
+            onChange={(e) => setDiscountPercent(e.target.value)}
+            data-testid="pricing-discount-custom"
+          />
+        </div>
+      </div>
+
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <Label className="text-xs font-medium text-muted-foreground">{t('packagesHeading')}</Label>
+          <Label className="text-xs font-medium text-muted-foreground">
+            {selectionMode === 'multi' ? t('itemsHeadingMulti') : t('packagesHeading')}
+          </Label>
           <Button
             type="button"
             variant="outline"
@@ -166,7 +295,7 @@ export function PricingTableConfigEditor({
             onClick={addPackage}
             data-testid="pricing-add-package-btn"
           >
-            + {t('addPackage')}
+            + {selectionMode === 'multi' ? t('addItemMulti') : t('addPackage')}
           </Button>
         </div>
         {config.packages.map((pkg, idx) => (
@@ -181,7 +310,7 @@ export function PricingTableConfigEditor({
                 value={pkg.name}
                 disabled={disabled}
                 maxLength={120}
-                placeholder={t('packageNamePlaceholder')}
+                placeholder={selectionMode === 'multi' ? t('itemNamePlaceholder') : t('packageNamePlaceholder')}
                 className="h-8 flex-1 text-xs max-md:min-h-11"
                 onChange={(e) => updatePackage(idx, { name: e.target.value.slice(0, 120) })}
                 data-testid={`pricing-package-name-${idx}`}
@@ -211,6 +340,69 @@ export function PricingTableConfigEditor({
                 </Button>
               ) : null}
             </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Input
+                type="text"
+                value={pkg.description ?? ''}
+                disabled={disabled}
+                maxLength={300}
+                placeholder={t('descriptionPlaceholder')}
+                className="h-7 min-w-0 flex-1 text-xs max-md:min-h-11"
+                onChange={(e) => updatePackage(idx, { description: e.target.value.slice(0, 300) })}
+                data-testid={`pricing-package-desc-${idx}`}
+              />
+              <Input
+                type="text"
+                value={pkg.unitLabel ?? ''}
+                disabled={disabled}
+                maxLength={32}
+                placeholder={t('unitLabelPlaceholder')}
+                aria-label={t('unitLabelAria')}
+                className="h-7 w-28 text-xs max-md:min-h-11"
+                onChange={(e) => updatePackage(idx, { unitLabel: e.target.value.slice(0, 32) })}
+                data-testid={`pricing-package-unit-${idx}`}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {selectionMode === 'multi' ? (
+                <>
+                  <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Checkbox
+                      checked={pkg.optional === true}
+                      disabled={disabled}
+                      onCheckedChange={(checked) => {
+                        const isOptional = Boolean(checked);
+                        updatePackage(idx, {
+                          optional: isOptional,
+                          ...(isOptional ? {} : { defaultSelected: true }),
+                        });
+                      }}
+                      data-testid={`pricing-package-optional-${idx}`}
+                    />
+                    <span>{t('optionalRowToggle')}</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Checkbox
+                      checked={pkg.optional !== true || pkg.defaultSelected === true}
+                      disabled={disabled || pkg.optional !== true}
+                      onCheckedChange={(checked) => updatePackage(idx, { defaultSelected: Boolean(checked) })}
+                      data-testid={`pricing-package-default-${idx}`}
+                    />
+                    <span>{t('defaultSelectedToggle')}</span>
+                  </label>
+                </>
+              ) : (
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Checkbox
+                    checked={pkg.defaultSelected === true}
+                    disabled={disabled}
+                    onCheckedChange={(checked) => setSingleDefaultPackage(idx, Boolean(checked))}
+                    data-testid={`pricing-package-default-${idx}`}
+                  />
+                  <span>{t('defaultSelectedToggle')}</span>
+                </label>
+              )}
+            </div>
           </div>
         ))}
       </div>
@@ -233,64 +425,162 @@ export function PricingTableConfigEditor({
         {config.addons.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('addonsEmptyHint')}</p>
         ) : (
-          config.addons.map((addon, idx) => (
-            <div
-              key={addon.id}
-              className="space-y-1.5 rounded border border-border bg-background p-2"
-              data-testid={`pricing-addon-row-${idx}`}
-            >
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="text"
-                  value={addon.name}
-                  disabled={disabled}
-                  maxLength={120}
-                  placeholder={t('addonNamePlaceholder')}
-                  className="h-8 flex-1 text-xs max-md:min-h-11"
-                  onChange={(e) => updateAddon(idx, { name: e.target.value.slice(0, 120) })}
-                  data-testid={`pricing-addon-name-${idx}`}
-                />
-                <Input
-                  type="text"
-                  inputMode="numeric"
-                  value={addon.unitPrice}
-                  disabled={disabled}
-                  placeholder="1000000"
-                  aria-label={t('unitPriceVndLabel')}
-                  className="h-8 w-28 text-xs tabular-nums max-md:min-h-11"
-                  onChange={(e) => updateAddon(idx, { unitPrice: sanitizeDecimalDigits(e.target.value) })}
-                  data-testid={`pricing-addon-price-${idx}`}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={disabled}
-                  className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive max-md:min-h-11"
-                  onClick={() => removeAddon(idx)}
-                  aria-label={t('removeAddon')}
-                >
-                  ×
-                </Button>
+          config.addons.map((addon, idx) => {
+            const minQty = addon.minQty ?? 0;
+            const maxQty = addon.allowQuantity ? (addon.maxQty ?? 10) : 1;
+            const defaultQty = addon.defaultQty ?? 0;
+            return (
+              <div
+                key={addon.id}
+                className="space-y-1.5 rounded border border-border bg-background p-2"
+                data-testid={`pricing-addon-row-${idx}`}
+              >
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    type="text"
+                    value={addon.name}
+                    disabled={disabled}
+                    maxLength={120}
+                    placeholder={t('addonNamePlaceholder')}
+                    className="h-8 flex-1 text-xs max-md:min-h-11"
+                    onChange={(e) => updateAddon(idx, { name: e.target.value.slice(0, 120) })}
+                    data-testid={`pricing-addon-name-${idx}`}
+                  />
+                  <Input
+                    type="text"
+                    inputMode="numeric"
+                    value={addon.unitPrice}
+                    disabled={disabled}
+                    placeholder="1000000"
+                    aria-label={t('unitPriceVndLabel')}
+                    className="h-8 w-28 text-xs tabular-nums max-md:min-h-11"
+                    onChange={(e) => updateAddon(idx, { unitPrice: sanitizeDecimalDigits(e.target.value) })}
+                    data-testid={`pricing-addon-price-${idx}`}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={disabled}
+                    className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive max-md:min-h-11"
+                    onClick={() => removeAddon(idx)}
+                    aria-label={t('removeAddon')}
+                  >
+                    ×
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Input
+                    type="text"
+                    value={addon.description ?? ''}
+                    disabled={disabled}
+                    maxLength={300}
+                    placeholder={t('descriptionPlaceholder')}
+                    className="h-7 min-w-0 flex-1 text-xs max-md:min-h-11"
+                    onChange={(e) => updateAddon(idx, { description: e.target.value.slice(0, 300) })}
+                    data-testid={`pricing-addon-desc-${idx}`}
+                  />
+                  <Input
+                    type="text"
+                    value={addon.unitLabel ?? ''}
+                    disabled={disabled}
+                    maxLength={32}
+                    placeholder={t('unitLabelPlaceholder')}
+                    aria-label={t('unitLabelAria')}
+                    className="h-7 w-28 text-xs max-md:min-h-11"
+                    onChange={(e) => updateAddon(idx, { unitLabel: e.target.value.slice(0, 32) })}
+                    data-testid={`pricing-addon-unit-${idx}`}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Checkbox
+                      checked={addon.allowQuantity === true}
+                      disabled={disabled}
+                      onCheckedChange={(checked) => {
+                        const allow = Boolean(checked);
+                        const nextMin = allow ? minQty : Math.min(minQty, 1);
+                        const nextMax = allow ? Math.max(addon.maxQty ?? 10, nextMin, 2) : 1;
+                        const nextDef = Math.min(nextMax, Math.max(nextMin, defaultQty));
+                        updateAddon(idx, {
+                          allowQuantity: allow,
+                          minQty: nextMin,
+                          maxQty: nextMax,
+                          defaultQty: nextDef,
+                        });
+                      }}
+                      data-testid={`pricing-addon-allow-qty-${idx}`}
+                    />
+                    <span>{t('allowQuantityToggle')}</span>
+                  </label>
+                  {addon.allowQuantity !== true ? (
+                    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <Checkbox
+                        checked={defaultQty >= 1}
+                        disabled={disabled}
+                        onCheckedChange={(checked) => updateAddon(idx, { defaultQty: checked ? 1 : 0 })}
+                        data-testid={`pricing-addon-default-toggle-${idx}`}
+                      />
+                      <span>{t('defaultSelectedToggle')}</span>
+                    </label>
+                  ) : null}
+                </div>
+                {addon.allowQuantity === true ? (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <label className="space-y-0.5 text-xs text-muted-foreground">
+                      <span>{t('minQtyLabel')}</span>
+                      <Input
+                        type="text"
+                        inputMode="numeric"
+                        value={String(minQty)}
+                        disabled={disabled}
+                        className="h-7 text-xs tabular-nums max-md:min-h-11"
+                        onChange={(e) => {
+                          const nextMin = parseClampedInt(e.target.value, 0, SIGN_PRICING_TABLE_MAX_QTY);
+                          const nextMax = Math.max(1, maxQty, nextMin);
+                          const nextDef = Math.min(nextMax, Math.max(nextMin, defaultQty));
+                          updateAddon(idx, { minQty: nextMin, maxQty: nextMax, defaultQty: nextDef });
+                        }}
+                        data-testid={`pricing-addon-min-qty-${idx}`}
+                      />
+                    </label>
+                    <label className="space-y-0.5 text-xs text-muted-foreground">
+                      <span>{t('maxQtyLabel')}</span>
+                      <Input
+                        type="text"
+                        inputMode="numeric"
+                        value={String(maxQty)}
+                        disabled={disabled}
+                        className="h-7 text-xs tabular-nums max-md:min-h-11"
+                        onChange={(e) => {
+                          const nextMax = parseClampedInt(e.target.value, 1, SIGN_PRICING_TABLE_MAX_QTY);
+                          const nextMin = Math.min(minQty, nextMax);
+                          const nextDef = Math.min(nextMax, Math.max(nextMin, defaultQty));
+                          updateAddon(idx, { minQty: nextMin, maxQty: nextMax, defaultQty: nextDef });
+                        }}
+                        data-testid={`pricing-addon-max-qty-${idx}`}
+                      />
+                    </label>
+                    <label className="space-y-0.5 text-xs text-muted-foreground">
+                      <span>{t('defaultQtyLabel')}</span>
+                      <Input
+                        type="text"
+                        inputMode="numeric"
+                        value={String(defaultQty)}
+                        disabled={disabled}
+                        className="h-7 text-xs tabular-nums max-md:min-h-11"
+                        onChange={(e) => {
+                          const nextDef = parseClampedInt(e.target.value, minQty, maxQty);
+                          updateAddon(idx, { defaultQty: nextDef });
+                        }}
+                        data-testid={`pricing-addon-default-qty-${idx}`}
+                      />
+                    </label>
+                  </div>
+                ) : null}
               </div>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Checkbox
-                  checked={addon.allowQuantity === true}
-                  disabled={disabled}
-                  onCheckedChange={(checked) => {
-                    const allow = Boolean(checked);
-                    updateAddon(idx, {
-                      allowQuantity: allow,
-                      minQty: 0,
-                      maxQty: allow ? Math.max(addon.maxQty ?? 10, 2) : 1,
-                      defaultQty: 0,
-                    });
-                  }}
-                />
-                <span>{t('allowQuantityToggle')}</span>
-              </label>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

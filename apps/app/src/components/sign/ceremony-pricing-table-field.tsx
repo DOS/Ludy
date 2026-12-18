@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Interactive PandaDoc-style pricing table selector for the public signing ceremony (Slice 19, #7723).
-// Computes live Subtotal, VAT, Grand Total, and estimated VietQR deposit strictly via @ludy/l10n-vn Decimal.
-import { useMemo } from 'react';
+// Interactive PandaDoc-style pricing table selector for the public signing ceremony (Slice 19 #7723, Wave 34A #9928).
+// Computes live Subtotal, Discount, VAT, Grand Total, and estimated VietQR deposit strictly via @ludy/l10n-vn Decimal.
+import { useEffect, useMemo, useRef } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  buildDefaultSignPricingTableSelection,
   evaluateSignPricingTable,
   formatSignNumericValue,
   zSignPricingTableSelection,
+  type SignPricingSelectionMode,
   type SignPricingTableConfig,
   type SignPricingTableSelection,
 } from '@ludy/kernel-contract';
@@ -35,6 +37,31 @@ function parseSelection(raw: string | undefined): SignPricingTableSelection | nu
   }
 }
 
+function resolveSelectedPackageIds(
+  config: SignPricingTableConfig,
+  selection: SignPricingTableSelection | null,
+  mode: SignPricingSelectionMode,
+): Set<string> {
+  if (!selection) return new Set();
+  if (mode === 'multi') {
+    const ids =
+      selection.packageIds !== undefined
+        ? selection.packageIds
+        : selection.packageId !== undefined
+          ? [selection.packageId]
+          : [];
+    const set = new Set<string>(ids);
+    for (const pkg of config.packages) {
+      if (pkg.optional !== true) {
+        set.add(pkg.id);
+      }
+    }
+    return set;
+  }
+  const singleId = selection.packageId ?? selection.packageIds?.[0];
+  return singleId ? new Set([singleId]) : new Set();
+}
+
 export function CeremonyPricingTableField({
   fieldId,
   label,
@@ -45,14 +72,35 @@ export function CeremonyPricingTableField({
   onChangeValueText,
 }: CeremonyPricingTableFieldProps) {
   const t = useTranslations('sign.pricingTable');
+  const mode: SignPricingSelectionMode = config.selectionMode === 'multi' ? 'multi' : 'single';
+  const hasInitializedDefaultsRef = useRef(false);
+  const hasUserEditedRef = useRef(false);
 
-  const selection = useMemo(() => parseSelection(valueText), [valueText]);
+  const defaultSelection = useMemo(() => buildDefaultSignPricingTableSelection(config), [config]);
+  const parsedSelection = useMemo(() => parseSelection(valueText), [valueText]);
+
+  useEffect(() => {
+    if (hasInitializedDefaultsRef.current) return;
+    hasInitializedDefaultsRef.current = true;
+    if (valueText && valueText.trim().length > 0) return;
+    if (defaultSelection) {
+      onChangeValueText(JSON.stringify(defaultSelection));
+    }
+  }, [defaultSelection, valueText, onChangeValueText]);
+
+  const effectiveSelection =
+    parsedSelection ?? (!hasUserEditedRef.current && (!valueText || valueText.trim().length === 0) ? defaultSelection : null);
+
+  const selectedPackageIds = useMemo(
+    () => resolveSelectedPackageIds(config, effectiveSelection, mode),
+    [config, effectiveSelection, mode],
+  );
 
   const computed = useMemo(() => {
-    if (!selection) return null;
-    const res = evaluateSignPricingTable(config, selection, Decimal);
+    if (!effectiveSelection) return null;
+    const res = evaluateSignPricingTable(config, effectiveSelection, Decimal);
     return res.ok ? res.result : null;
-  }, [config, selection]);
+  }, [config, effectiveSelection]);
 
   const estimatedDeposit = useMemo(() => {
     if (!computed || !depositPercent || depositPercent <= 0) return null;
@@ -66,37 +114,90 @@ export function CeremonyPricingTableField({
   }, [computed, depositPercent]);
 
   const emitSelection = (next: SignPricingTableSelection) => {
+    hasUserEditedRef.current = true;
     onChangeValueText(JSON.stringify(next));
   };
 
-  const selectPackage = (packageId: string) => {
-    onFocus?.();
-    const currentAddons: Record<string, number> = { ...selection?.addons };
-    if (!selection) {
+  const buildCurrentAddons = (): Record<string, number> => {
+    const currentAddons: Record<string, number> = { ...effectiveSelection?.addons };
+    if (!effectiveSelection) {
       for (const addon of config.addons) {
-        if ((addon.defaultQty ?? 0) > 0) {
-          currentAddons[addon.id] = addon.defaultQty!;
+        const minQty = addon.minQty ?? 0;
+        const maxQty = addon.allowQuantity ? (addon.maxQty ?? 10) : 1;
+        const qty = Math.min(maxQty, Math.max(addon.defaultQty ?? 0, minQty));
+        if (qty > 0) {
+          currentAddons[addon.id] = qty;
         }
       }
     }
-    emitSelection({ packageId, addons: currentAddons });
+    return currentAddons;
+  };
+
+  const selectSinglePackage = (packageId: string) => {
+    onFocus?.();
+    emitSelection({ packageId, addons: buildCurrentAddons() });
+  };
+
+  const toggleMultiPackage = (packageId: string) => {
+    const target = config.packages.find((p) => p.id === packageId);
+    if (!target || target.optional !== true) return;
+    onFocus?.();
+    const nextSet = new Set(selectedPackageIds);
+    if (nextSet.has(packageId)) {
+      nextSet.delete(packageId);
+    } else {
+      nextSet.add(packageId);
+    }
+    for (const pkg of config.packages) {
+      if (pkg.optional !== true) {
+        nextSet.add(pkg.id);
+      }
+    }
+    const orderedIds = config.packages.filter((p) => nextSet.has(p.id)).map((p) => p.id);
+    emitSelection({
+      ...(orderedIds[0] ? { packageId: orderedIds[0] } : {}),
+      packageIds: orderedIds,
+      addons: buildCurrentAddons(),
+    });
   };
 
   const setAddonQty = (addonId: string, nextQty: number) => {
     onFocus?.();
-    const activePkgId =
-      selection?.packageId ??
-      config.packages.find((p) => p.defaultSelected)?.id ??
-      config.packages[0]?.id;
-    if (!activePkgId) return;
-    const nextAddons: Record<string, number> = { ...selection?.addons };
+    const nextAddons: Record<string, number> = buildCurrentAddons();
     if (nextQty <= 0) {
       delete nextAddons[addonId];
     } else {
       nextAddons[addonId] = nextQty;
     }
+
+    if (mode === 'multi') {
+      const nextSet = new Set(selectedPackageIds);
+      for (const pkg of config.packages) {
+        if (pkg.optional !== true) {
+          nextSet.add(pkg.id);
+        }
+      }
+      const orderedIds = config.packages.filter((p) => nextSet.has(p.id)).map((p) => p.id);
+      emitSelection({
+        ...(orderedIds[0] ? { packageId: orderedIds[0] } : {}),
+        packageIds: orderedIds,
+        addons: nextAddons,
+      });
+      return;
+    }
+
+    const activePkgId =
+      effectiveSelection?.packageId ??
+      config.packages.find((p) => p.defaultSelected)?.id ??
+      config.packages[0]?.id;
+    if (!activePkgId) return;
     emitSelection({ packageId: activePkgId, addons: nextAddons });
   };
+
+  const hasDiscount =
+    computed !== null &&
+    typeof computed.discountAmount === 'string' &&
+    computed.discountAmount !== '0';
 
   return (
     <div
@@ -105,53 +206,135 @@ export function CeremonyPricingTableField({
       className="w-full min-w-0 space-y-3 overflow-hidden"
       data-testid={`ceremony-pricing-table-${fieldId}`}
     >
-      <div
-        role="radiogroup"
-        aria-label={label}
-        className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-      >
-        {config.packages.map((pkg) => {
-          const isSelected = selection?.packageId === pkg.id;
-          return (
-            <button
-              key={pkg.id}
-              type="button"
-              role="radio"
-              aria-checked={isSelected}
-              onClick={() => selectPackage(pkg.id)}
-              data-testid={`ceremony-pricing-pkg-${pkg.id}`}
-              className={cn(
-                'flex min-h-11 w-full min-w-0 flex-col items-start justify-between gap-1 rounded-md border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                isSelected
-                  ? 'border-primary bg-primary/5 text-foreground'
-                  : 'border-border bg-card text-foreground hover:bg-muted/40',
-              )}
-            >
-              <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                <span className="min-w-0 truncate text-sm font-semibold">{pkg.name}</span>
-                {isSelected ? (
-                  <Badge variant="default" className="shrink-0 text-xs">
-                    {t('selectedBadge')}
-                  </Badge>
+      {mode === 'multi' ? (
+        <div
+          role="group"
+          aria-label={label}
+          className="space-y-2"
+          data-testid={`ceremony-pricing-multi-group-${fieldId}`}
+        >
+          {config.packages.map((pkg) => {
+            const isMandatory = pkg.optional !== true;
+            const isSelected = isMandatory || selectedPackageIds.has(pkg.id);
+            return (
+              <button
+                key={pkg.id}
+                type="button"
+                role="checkbox"
+                aria-checked={isSelected}
+                aria-disabled={isMandatory || undefined}
+                disabled={isMandatory}
+                onClick={() => toggleMultiPackage(pkg.id)}
+                data-testid={`ceremony-pricing-pkg-${pkg.id}`}
+                className={cn(
+                  'flex min-h-11 w-full min-w-0 items-start gap-3 rounded-md border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  isSelected
+                    ? 'border-primary bg-primary/5 text-foreground'
+                    : 'border-border bg-card text-foreground hover:bg-muted/40',
+                  isMandatory ? 'cursor-default opacity-95' : 'cursor-pointer',
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-xs font-semibold',
+                    isSelected
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-muted-foreground/50 bg-background text-transparent',
+                  )}
+                >
+                  ✓
+                </span>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="min-w-0 break-words text-sm font-semibold">{pkg.name}</span>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1">
+                      {isMandatory ? (
+                        <Badge variant="secondary" className="text-xs">
+                          {t('mandatoryBadge')}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-xs">
+                          {t('optionalBadge')}
+                        </Badge>
+                      )}
+                      {!isMandatory && pkg.defaultSelected ? (
+                        <Badge variant="secondary" className="text-xs">
+                          {t('recommendedBadge')}
+                        </Badge>
+                      ) : null}
+                    </div>
+                  </div>
+                  {pkg.description ? (
+                    <p className="w-full break-words text-xs text-muted-foreground">{pkg.description}</p>
+                  ) : null}
+                  <span className="block font-sans text-sm font-semibold tabular-nums whitespace-nowrap text-foreground">
+                    {formatSignNumericValue(pkg.unitPrice, { decimals: 0, currency: 'VND' })}
+                    {pkg.unitLabel ? (
+                      <span className="ml-1 text-xs font-normal text-muted-foreground">/ {pkg.unitLabel}</span>
+                    ) : null}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div
+          role="radiogroup"
+          aria-label={label}
+          className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+        >
+          {config.packages.map((pkg) => {
+            const isSelected = selectedPackageIds.has(pkg.id);
+            return (
+              <button
+                key={pkg.id}
+                type="button"
+                role="radio"
+                aria-checked={isSelected}
+                onClick={() => selectSinglePackage(pkg.id)}
+                data-testid={`ceremony-pricing-pkg-${pkg.id}`}
+                className={cn(
+                  'flex min-h-11 w-full min-w-0 flex-col items-start justify-between gap-1 rounded-md border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  isSelected
+                    ? 'border-primary bg-primary/5 text-foreground'
+                    : 'border-border bg-card text-foreground hover:bg-muted/40',
+                )}
+              >
+                <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-sm font-semibold">{pkg.name}</span>
+                  {isSelected ? (
+                    <Badge variant="default" className="shrink-0 text-xs">
+                      {t('selectedBadge')}
+                    </Badge>
+                  ) : pkg.defaultSelected ? (
+                    <Badge variant="secondary" className="shrink-0 text-xs">
+                      {t('recommendedBadge')}
+                    </Badge>
+                  ) : null}
+                </div>
+                {pkg.description ? (
+                  <p className="w-full break-words text-xs text-muted-foreground">{pkg.description}</p>
                 ) : null}
-              </div>
-              {pkg.description ? (
-                <p className="w-full break-words text-xs text-muted-foreground">{pkg.description}</p>
-              ) : null}
-              <span className="font-sans text-sm font-semibold tabular-nums whitespace-nowrap text-foreground">
-                {formatSignNumericValue(pkg.unitPrice, { decimals: 0, currency: 'VND' })}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+                <span className="font-sans text-sm font-semibold tabular-nums whitespace-nowrap text-foreground">
+                  {formatSignNumericValue(pkg.unitPrice, { decimals: 0, currency: 'VND' })}
+                  {pkg.unitLabel ? (
+                    <span className="ml-1 text-xs font-normal text-muted-foreground">/ {pkg.unitLabel}</span>
+                  ) : null}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {config.addons.length > 0 ? (
         <div className="space-y-1.5">
           <p className="text-xs font-medium text-muted-foreground">{t('optionalAddonsHeading')}</p>
           <div className="space-y-1.5">
             {config.addons.map((addon) => {
-              const qty = selection?.addons[addon.id] ?? 0;
+              const qty = effectiveSelection?.addons[addon.id] ?? 0;
               const minQty = addon.minQty ?? 0;
               const maxQty = addon.allowQuantity ? (addon.maxQty ?? 10) : 1;
               return (
@@ -163,10 +346,26 @@ export function CeremonyPricingTableField({
                   )}
                   data-testid={`ceremony-pricing-addon-${addon.id}`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-foreground">{addon.name}</p>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate font-medium text-foreground">{addon.name}</p>
+                      {minQty > 0 ? (
+                        <Badge variant="secondary" className="text-xs">
+                          {t('mandatoryBadge')}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    {addon.description ? (
+                      <p className="break-words text-xs text-muted-foreground">{addon.description}</p>
+                    ) : null}
                     <p className="font-sans text-xs tabular-nums whitespace-nowrap text-muted-foreground">
                       + {formatSignNumericValue(addon.unitPrice, { decimals: 0, currency: 'VND' })}
+                      {addon.unitLabel ? ` / ${addon.unitLabel}` : ''}
+                      {addon.allowQuantity ? (
+                        <span className="ml-2 text-muted-foreground">
+                          ({t('qtyBoundsHint', { min: String(minQty), max: String(maxQty) })})
+                        </span>
+                      ) : null}
                     </p>
                   </div>
                   {addon.allowQuantity ? (
@@ -176,7 +375,7 @@ export function CeremonyPricingTableField({
                         variant="outline"
                         size="sm"
                         disabled={qty <= minQty}
-                        className="h-8 w-8 p-0 max-md:min-h-11 max-md:w-11"
+                        className="h-8 w-8 p-0 max-md:min-h-11 max-md:min-w-11"
                         onClick={() => setAddonQty(addon.id, Math.max(minQty, qty - 1))}
                         aria-label={t('decreaseAddonQty', { name: addon.name })}
                         data-testid={`ceremony-pricing-addon-dec-${addon.id}`}
@@ -194,7 +393,7 @@ export function CeremonyPricingTableField({
                         variant="outline"
                         size="sm"
                         disabled={qty >= maxQty}
-                        className="h-8 w-8 p-0 max-md:min-h-11 max-md:w-11"
+                        className="h-8 w-8 p-0 max-md:min-h-11 max-md:min-w-11"
                         onClick={() => setAddonQty(addon.id, Math.min(maxQty, qty + 1))}
                         aria-label={t('increaseAddonQty', { name: addon.name })}
                         data-testid={`ceremony-pricing-addon-inc-${addon.id}`}
@@ -207,6 +406,7 @@ export function CeremonyPricingTableField({
                       type="button"
                       variant={qty > 0 ? 'default' : 'outline'}
                       size="sm"
+                      disabled={minQty >= 1 && qty >= 1}
                       className="h-8 shrink-0 px-3 text-xs max-md:min-h-11"
                       aria-pressed={qty > 0}
                       onClick={() => setAddonQty(addon.id, qty > 0 ? 0 : 1)}
@@ -235,6 +435,14 @@ export function CeremonyPricingTableField({
                 {formatSignNumericValue(computed.subtotal, { decimals: 0, currency: 'VND' })}
               </span>
             </div>
+            {hasDiscount ? (
+              <div className="flex items-center justify-between gap-2 text-muted-foreground">
+                <span>{t('discountLabel', { percent: computed.discountPercent ?? '0' })}</span>
+                <span className="font-sans tabular-nums whitespace-nowrap" data-testid={`ceremony-pricing-discount-${fieldId}`}>
+                  - {formatSignNumericValue(computed.discountAmount, { decimals: 0, currency: 'VND' })}
+                </span>
+              </div>
+            ) : null}
             <div className="flex items-center justify-between gap-2 text-muted-foreground">
               <span>{t('vatLabel', { rate: computed.vatRate })}</span>
               <span className="font-sans tabular-nums whitespace-nowrap" data-testid={`ceremony-pricing-vat-${fieldId}`}>
@@ -257,7 +465,9 @@ export function CeremonyPricingTableField({
             ) : null}
           </>
         ) : (
-          <p className="text-muted-foreground">{t('selectPackagePrompt')}</p>
+          <p className="text-muted-foreground">
+            {mode === 'multi' ? t('selectItemPromptMulti') : t('selectPackagePrompt')}
+          </p>
         )}
       </div>
     </div>
