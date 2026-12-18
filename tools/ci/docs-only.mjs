@@ -23,6 +23,7 @@ export const READ_BY_CODE = [
   // (docs/product-owner-config.md says so in its header). protected.yml still runs on them; the full matrix does too.
   /^(?:AGENTS|CLAUDE|CLA)\.md$/,
   /^docs\/product-owner-config\.md$/,
+  /^docs\/security\//, // security docs (including invariant-suite.md) never skip full CI
   /^DESIGN\.md$/, // tools/test/design-tokens.test.ts checks every token rule against its text
   /^docs\/generated\//, // generated files, checked against their generator (apps/kernel/test/agent-autonomy.test.ts)
   /^docs\/adr\//, // the migration lint's contract header names an ADR file of this directory (tools/ci/migration-lint.mjs)

@@ -61,6 +61,7 @@ describe('which paths are docs (#9454)', () => {
       'CLAUDE.md',
       'CLA.md',
       'docs/product-owner-config.md',
+      'docs/security/invariant-suite.md',
       'DESIGN.md',
       'docs/generated/agent-autonomy.md',
       'docs/adr/0028-identity.md',
@@ -119,6 +120,11 @@ describe('the decision fails closed (#9454)', () => {
   it('runs the full matrix for Markdown under a path the code reads, even one READ_BY_CODE does not name yet', () => {
     const result = decide('pull_request', 'docs/x', () => ['docs/plan/vy.md', 'docs/assets/readme/README.md'], () => ['docs/assets/readme']);
     expect(result).toEqual({ docsOnly: false, reason: '1 of 2 changed file(s) are not docs' });
+  });
+
+  it('runs the full matrix for docs under docs/security/ (e.g. invariant-suite.md)', () => {
+    const result = decide('pull_request', 'docs/x', () => ['docs/security/invariant-suite.md'], none);
+    expect(result).toEqual({ docsOnly: false, reason: '1 of 1 changed file(s) are not docs' });
   });
 
   it('takes the fast path for a pull request of docs only, and never puts a path in its reason', () => {
