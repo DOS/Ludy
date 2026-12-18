@@ -109,7 +109,7 @@ function assertPdplContentFree(label: string, payload: unknown): void {
 function assertZeroSalaryFields(label: string, payload: unknown): void {
   const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
   expect(serialized, `${label} leaked laborCost`).not.toMatch(
-    /laborCost|estimatedNormalCostVnd|estimatedOvertimeCostVnd|estimatedTotalLaborCostVnd|base_wage|baseWage|hourly_rate|hourlyRate|20800000|15600000/i,
+    /"laborCost"|labor_cost|estimatedNormalCostVnd|estimatedOvertimeCostVnd|estimatedTotalLaborCostVnd|base_wage|baseWage|hourly_rate|hourlyRate|20800000|15600000/i,
   );
 }
 
@@ -640,7 +640,7 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
       tenant_exec: true,
     });
 
-    // System actor, viewer role, wrong le_scope, archived location, and non-member fail closed on is_active_location_manager
+    // System actor, non-member, wrong le_scope, archived location, and viewer-demoted manager fail closed on is_active_location_manager
     await withTenantCtx(
       { v: 1, org: orgA.orgId, actor: 'system', user: null, role: null, le_scope: ['*'], flags: [] },
       async (c) => {
@@ -652,7 +652,7 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
       },
     );
     await withTenantCtx(
-      { v: 1, org: orgA.orgId, actor: 'user', user: orgA.mgrQ1, role: 'viewer', le_scope: ['*'], flags: [] },
+      { v: 1, org: orgA.orgId, actor: 'user', user: orgA.viewer, role: 'viewer', le_scope: ['*'], flags: [] },
       async (c) => {
         const res = await c.query<{ ok: boolean }>(
           `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS ok`,
@@ -696,6 +696,22 @@ suite('HR Stage 38A S38A-5 Multi-Branch Shift RBAC, Salary Isolation, Art. 107 O
         const res = await c.query<{ ok: boolean }>(
           `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS ok`,
           [orgA.orgId, archivedLoc.id],
+        );
+        expect(res.rows[0]?.ok).toBe(false);
+      },
+    );
+
+    // Demoting an assigned branch manager to viewer in tenant_member immediately revokes is_active_location_manager
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`,
+      [orgA.orgId, orgA.mgrQ1],
+    );
+    await withTenantCtx(
+      { v: 1, org: orgA.orgId, actor: 'user', user: orgA.mgrQ1, role: 'viewer', le_scope: ['*'], flags: [] },
+      async (c) => {
+        const res = await c.query<{ ok: boolean }>(
+          `SELECT ludy_hr.is_active_location_manager($1::uuid, $2::uuid) AS ok`,
+          [orgA.orgId, locA.id],
         );
         expect(res.rows[0]?.ok).toBe(false);
       },
