@@ -657,7 +657,7 @@ describe('mounted DOM & accessibility workbench tests (#9807)', () => {
     });
     expect(state.publishCalls).toHaveLength(0);
 
-    // 1-click Copy original fills decision:0, updates progress live, and keeps the segment mounted so focus never drops mid-edit.
+    // 1-click Copy original fills empty decision:0, updates progress live, and keeps the segment mounted so focus never drops mid-edit.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="minutes-version-copy-orig-decision:0"]'));
     });
@@ -671,11 +671,19 @@ describe('mounted DOM & accessibility workbench tests (#9807)', () => {
     });
     expect(container.querySelector('[data-testid="minutes-version-filter-empty"]')).not.toBeNull();
 
-    // Reset filter restores all 3 segments.
+    // Reset filter restores all 3 segments; clicking Copy original on an already-filled segment copies to clipboard without overwriting.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="minutes-version-filter-reset"]'));
     });
     expect(container.querySelector('[data-testid="minutes-version-progress"]')?.textContent).toContain('Filled 3/3 segments');
+    const summaryBefore = container.querySelector('[data-testid="minutes-version-segment-summary"]')?.querySelector('textarea')?.value;
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="minutes-version-copy-orig-summary"]'));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="minutes-version-segment-summary"]')?.querySelector('textarea')?.value).toBe(summaryBefore);
+    expect(state.copiedTexts.at(-1)).toContain('1.250.000 VND');
+    expect(container.querySelector('[data-testid="minutes-version-orig-copy-status"]')?.textContent).toContain('clipboard');
 
     const textarea = container.querySelector('textarea')!;
     const publishBtn = container.querySelector('[data-testid="minutes-version-publish"]')!;

@@ -256,7 +256,7 @@ export function filterVersionSegments<S extends { key: string }>(
   const byKey = new Map(translated.map((s) => [s.key, s]));
   return segments.filter((seg) => {
     const tr = byKey.get(seg.key);
-    return tr?.state === 'refused' || (tr !== undefined && tr.state !== 'refused' && tr.codes.length > 0);
+    return tr?.state === 'refused' || (tr !== undefined && tr.codes.length > 0);
   });
 }
 

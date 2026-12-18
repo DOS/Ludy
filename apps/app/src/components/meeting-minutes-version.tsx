@@ -292,7 +292,7 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
   const progress = summarizeVersionSegments(segments, draft, translatedSegments);
   const visibleSegments =
     segmentFilter === 'missing' && pinnedMissingKeys !== null
-      ? indexedSegments.filter((seg) => pinnedMissingKeys.includes(seg.key))
+      ? indexedSegments.filter((seg) => pinnedMissingKeys.includes(seg.key) || (draft[seg.key] ?? '').trim() === '')
       : filterVersionSegments(indexedSegments, segmentFilter, draft, translatedSegments);
   const selectSegmentFilter = (next: VersionSegmentFilter) => {
     setSegmentFilter(next);
@@ -427,9 +427,14 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
                         aria-label={t('copyOriginalOf', { n: String(index + 1) })}
                         data-testid={`minutes-version-copy-orig-${key}`}
                         onClick={() => {
-                          const cleanOrig = sanitizeShareCopyText(text);
-                          setDraft((d) => ({ ...d, [key]: cleanOrig || text }));
-                          setOrigCopyNote(t('copiedOriginal', { n: String(index + 1) }));
+                          if ((draft[key] ?? '').trim() === '') {
+                            setDraft((d) => ({ ...d, [key]: text }));
+                            setOrigCopyNote(t('copiedOriginal', { n: String(index + 1) }));
+                            return;
+                          }
+                          void copyInsightsText(sanitizeShareCopyText(text) || text).then((ok) => {
+                            setOrigCopyNote(ok ? t('copiedOriginalClipboard', { n: String(index + 1) }) : t('copyVersionFailed'));
+                          });
                         }}
                       >
                         {t('copyOriginal')}
