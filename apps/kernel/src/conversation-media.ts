@@ -273,34 +273,6 @@ export interface FetchConversationImageOptions {
   egress?: Pick<EgressOptions, 'resolve' | 'allowed' | 'anyPort' | 'httpsOnly'>;
 }
 
-export async function fetchConversationImage(url: string, options: FetchConversationImageOptions): Promise<ConversationImage> {
-  let answer;
-  try {
-    answer = await guardedFetch(url, {
-      timeoutMs: CONVERSATION_IMAGE_TIMEOUT_MS,
-      maxBytes: CONVERSATION_IMAGE_MAX_BYTES,
-      overLimit: 'fail',
-      maxRedirects: MAX_REDIRECTS,
-      accept: 'image/jpeg, image/png, image/webp, image/gif',
-      hostAllowed: (host) => mediaHostAllowed(host, options.hosts),
-      httpsOnly: true,
-      ...options.egress,
-    });
-  } catch (error) {
-    if (!(error instanceof EgressError)) return { kind: 'failed', retry: true, code: 'FETCH_ERROR' };
-    // A host that is not allowed, a bad address, a body over the cap or a compressed one will not change on asking again; a name that does
-    // not resolve, a timeout and a dropped connection may.
-    const transient = error.code === 'dns' || error.code === 'timeout' || error.code === 'network';
-    return { kind: 'failed', retry: transient, code: `EGRESS_${error.code.toUpperCase()}` };
-  }
-  if (answer.status === 429 || answer.status >= 500) return { kind: 'failed', retry: true, code: `HTTP_${answer.status}` };
-  if (answer.status !== 200) return { kind: 'failed', retry: false, code: `HTTP_${answer.status}` };
-  if (answer.truncated || answer.body.byteLength === 0 || answer.body.byteLength > CONVERSATION_IMAGE_MAX_BYTES) return { kind: 'failed', retry: false, code: 'BAD_SIZE' };
-  const image = inspectConversationImage(answer.body);
-  if (!image) return { kind: 'failed', retry: false, code: 'NOT_AN_IMAGE' };
-  return { kind: 'image', bytes: answer.body, ...image };
-}
-
 // What the bytes of an image say of themselves (the type from the first bytes, the size in pixels when the header gives it), or null when
 // they are not a JPEG, PNG, WebP or GIF. Shared by the fetch of a platform's image and the images a customer's mail carries (#2758).
 export function inspectConversationImage(bytes: Buffer): { contentType: ConversationImageType; width: number | null; height: number | null } | null {

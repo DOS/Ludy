@@ -1025,6 +1025,64 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       await sweepConversationBlobs({ workerDb, store, force: true });
       expect(blobsOf(ig)).toEqual([]);
     });
+
+    it('hides an erased commenter attachment in conversationGet on a multi-author comment thread', async () => {
+      const fb = await org('facebook_page');
+      const nowSec = Math.floor(Date.now() / 1000) - 30;
+      answers.set('/commenter-b.png', { type: 'image/png', body: png() });
+      const [first] = parseFacebookNotices(
+        new TextEncoder().encode(
+          JSON.stringify({
+            object: 'page',
+            entry: [
+              {
+                id: PAGE_ID,
+                time: nowSec,
+                changes: [
+                  {
+                    field: 'feed',
+                    value: {
+                      item: 'comment',
+                      verb: 'add',
+                      comment_id: '900800700600500_981',
+                      post_id: POST_ID,
+                      parent_id: POST_ID,
+                      created_time: nowSec,
+                      message: 'Hỏi giá',
+                      from: { id: 'author-a', name: 'Khách A' },
+                    },
+                  },
+                  {
+                    field: 'feed',
+                    value: {
+                      item: 'comment',
+                      verb: 'add',
+                      comment_id: '900800700600500_982',
+                      post_id: POST_ID,
+                      parent_id: '900800700600500_981',
+                      created_time: nowSec + 5,
+                      photo: 'https://scontent.xx.fbcdn.net/v/commenter-b.png',
+                      from: { id: 'author-b', name: 'Khách B' },
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      await ingestMeta(fb, first?.events ?? []);
+      const [attB] = await attachments(fb);
+      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [url('/commenter-b.png'), fb.orgId, attB!.id]);
+      expect(await fetchOne(fb, attB!.id)).toBe('stored');
+
+      // Erase commenter B's identity (while thread owner A stays active): conversationGet must hide B's attachment.
+      await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND external_user_id = 'author-b'", [fb.orgId]);
+      const conversationId = await threadOf(fb, '900800700600500_981');
+      const shown = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId }, { actor: asUser(fb.owner), orgId: fb.orgId });
+      expect(shown.messages.flatMap((m) => m.attachments)).toEqual([]);
+      expect((await bytesRoute(fb, fb.owner, attB!.id)).status).toBe(404);
+    });
   });
 
   describe('multi-kind customer attachments: voice notes, files, videos, Range serving, and PDPL (#9833)', () => {
@@ -1128,7 +1186,7 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
 
       // Link the thread to a person party matching the same phone number so both file_name and linked-person paths hit the same row.
       const partyId = randomUUID();
-      await rows("INSERT INTO ludy_kernel.party (org_id, id, kind, name, phone, phone_normalized, created_by) VALUES ($1, $2, 'person', 'Lan Nguyen', '0912345678', '+84912345678', $3)", [o.orgId, partyId, o.owner]);
+      await rows("INSERT INTO ludy_kernel.party (org_id, id, kind, name, phone) VALUES ($1, $2, 'person', 'Lan Nguyen', '0912345678')", [o.orgId, partyId]);
       const conversationId = await threadOf(o, 'pdpl-thread');
       await rows('UPDATE ludy_kernel.conversation SET party_id = $1 WHERE org_id = $2 AND id = $3', [partyId, o.orgId, conversationId]);
 
@@ -1159,64 +1217,6 @@ suite('customers’ images as files bound to their message on PostgreSQL (CV5c, 
       expect(await attachments(o)).toEqual([]);
       const doomedKeys = (await doomed()).map((d) => d.storage_key);
       expect(doomedKeys).toContain(att!.storage_key);
-    });
-
-    it('hides an erased commenter attachment in conversationGet on a multi-author comment thread', async () => {
-      const fb = await org('facebook_page');
-      const nowSec = Math.floor(Date.now() / 1000) - 30;
-      answers.set('/commenter-b.png', { type: 'image/png', body: png() });
-      const [first] = parseFacebookNotices(
-        new TextEncoder().encode(
-          JSON.stringify({
-            object: 'page',
-            entry: [
-              {
-                id: PAGE_ID,
-                time: nowSec,
-                changes: [
-                  {
-                    field: 'feed',
-                    value: {
-                      item: 'comment',
-                      verb: 'add',
-                      comment_id: '900800700600500_981',
-                      post_id: POST_ID,
-                      parent_id: POST_ID,
-                      created_time: nowSec,
-                      message: 'Hỏi giá',
-                      from: { id: 'author-a', name: 'Khách A' },
-                    },
-                  },
-                  {
-                    field: 'feed',
-                    value: {
-                      item: 'comment',
-                      verb: 'add',
-                      comment_id: '900800700600500_982',
-                      post_id: POST_ID,
-                      parent_id: '900800700600500_981',
-                      created_time: nowSec + 5,
-                      photo: 'https://scontent.xx.fbcdn.net/v/commenter-b.png',
-                      from: { id: 'author-b', name: 'Khách B' },
-                    },
-                  },
-                ],
-              },
-            ],
-          }),
-        ),
-      );
-      await ingestMeta(fb, first?.events ?? []);
-      const [attB] = await attachments(fb);
-      await rows('UPDATE ludy_kernel.conversation_attachment SET source_url = $1 WHERE org_id = $2 AND id = $3', [url('/commenter-b.png'), fb.orgId, attB!.id]);
-      expect(await fetchOne(fb, attB!.id)).toBe('stored');
-
-      // Erase commenter B's identity (while thread owner A stays active): conversationGet must hide B's attachment.
-      await rows("UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND external_user_id = 'author-b'", [fb.orgId]);
-      const conversationId = await threadOf(fb, '900800700600500_981');
-      const shown = await rt.query<ConversationDetail>('kernel.conversation.get', { conversationId }, { actor: asUser(fb.owner), orgId: fb.orgId });
-      expect(shown.messages.flatMap((m) => m.attachments)).toEqual([]);
-      expect((await bytesRoute(fb, fb.owner, attB!.id)).status).toBe(404);
     });
   });
 });

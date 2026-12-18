@@ -128,7 +128,7 @@ const FILE_NAME_MAX = 255;
 const captionOf = (media: WaMedia | null | undefined): string => (typeof media?.caption === 'string' ? clean(media.caption).trim().slice(0, TEXT_MAX) : '');
 const fileNameOf = (media: WaMedia | null | undefined): string | undefined => {
   if (typeof media?.filename !== 'string') return undefined;
-  const cleaned = clean(media.filename).replaceAll(/[\r\n\t/\\]/g, ' ').trim().slice(0, FILE_NAME_MAX);
+  const cleaned = clean(media.filename).replaceAll(/[\r\n\t/\\]/g, ' ').replaceAll(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g, '').trim().slice(0, FILE_NAME_MAX);
   return cleaned !== '' ? cleaned : undefined;
 };
 

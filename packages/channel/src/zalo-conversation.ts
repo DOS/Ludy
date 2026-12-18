@@ -115,7 +115,7 @@ const ZALO_EVENT_ATTACHMENT_KIND: Readonly<Record<string, 'image' | 'audio' | 'v
 
 function sanitizeAttachmentFileName(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const cleaned = clean(value).replaceAll(/[\r\n\t/\\]/g, ' ').trim().slice(0, FILE_NAME_MAX);
+  const cleaned = clean(value).replaceAll(/[\r\n\t/\\]/g, ' ').replaceAll(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g, '').trim().slice(0, FILE_NAME_MAX);
   return cleaned !== '' ? cleaned : undefined;
 }
 

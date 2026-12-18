@@ -1733,7 +1733,7 @@ async function addAttachments(ctx: CommandContext, messageId: string, connection
   await ctx.trx
     .insertInto('ludy_kernel.conversation_attachment')
     .values(
-      attachments.map((a) => ({
+      attachments.map((a, index) => ({
         org_id: ctx.orgId,
         message_id: messageId,
         channel_connection_id: connectionId,
@@ -1744,7 +1744,7 @@ async function addAttachments(ctx: CommandContext, messageId: string, connection
         source_url: 'url' in a ? a.url : null,
         source_ref: 'mediaRef' in a ? a.mediaRef : null,
         storage_key: conversationKey(ctx.orgId, newConversationBlobId()),
-        created_at: ctx.now,
+        created_at: new Date(ctx.now.getTime() + index),
       })),
     )
     .execute();

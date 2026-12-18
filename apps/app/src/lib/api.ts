@@ -172,8 +172,6 @@ export async function fetchConversationImage(
   return (await apiFetch(`/api/conversations/attachments/${encodeURIComponent(attachmentId)}${query}`)).blob();
 }
 
-export const fetchConversationAttachment = fetchConversationImage;
-
 export async function uploadNoteAttachment(
   noteId: string,
   file: File,

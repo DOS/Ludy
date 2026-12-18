@@ -64,7 +64,7 @@ export const CONVERSATION_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const CONVERSATION_AUDIO_MAX_BYTES = 10 * 1024 * 1024;
 export const CONVERSATION_FILE_MAX_BYTES = 15 * 1024 * 1024;
 export const CONVERSATION_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
-export const CONVERSATION_ATTACHMENT_MAX_BYTES = CONVERSATION_VIDEO_MAX_BYTES;
+const CONVERSATION_ATTACHMENT_MAX_BYTES = CONVERSATION_VIDEO_MAX_BYTES;
 export const CONVERSATION_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const;
 export type ConversationImageType = (typeof CONVERSATION_IMAGE_TYPES)[number];
 export const CONVERSATION_AUDIO_TYPES = ['audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/wav', 'audio/webm', 'audio/amr'] as const;
@@ -203,9 +203,8 @@ const zConversationEventAttachmentRef = z.strictObject({
   fileName: zAttachmentFileName.optional(),
   durationSeconds: zAttachmentDuration.optional(),
 });
-export const zConversationEventAttachment = z.union([zConversationEventAttachmentUrl, zConversationEventAttachmentRef]);
-export const zConversationEventImage = zConversationEventAttachment;
-export type ConversationEventAttachment = z.infer<typeof zConversationEventAttachment>;
+export const zConversationEventImage = z.union([zConversationEventAttachmentUrl, zConversationEventAttachmentRef]);
+export type ConversationEventAttachment = z.infer<typeof zConversationEventImage>;
 
 const zMailAttachmentSpec = z.strictObject({
   mediaKind: z.enum(CONVERSATION_ATTACHMENT_KINDS),
