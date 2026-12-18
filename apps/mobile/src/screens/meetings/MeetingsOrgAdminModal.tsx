@@ -23,7 +23,8 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
-import type { MeetingSettings, MeetingConsentPolicyState, MeetingMinutesEsignState, MinutesTemplateView } from './slice3z-model.ts';
+import type { MeetingSettings, MeetingConsentPolicyState, MeetingMinutesEsignState } from './slice3z-model.ts';
+import type { MinutesTemplateView } from './model.ts';
 import { MeetingsOrgSettingsTab } from './MeetingsOrgSettingsTab.tsx';
 import { MeetingsOrgTemplatesTab } from './MeetingsOrgTemplatesTab.tsx';
 import {
