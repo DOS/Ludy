@@ -12546,6 +12546,33 @@ export const vi = {
         noneHits: 'Các quyết định đã công bố khớp câu hỏi:',
         dropped: 'Đã bỏ {count} câu vì không có quyết định nào được dẫn xác nhận.',
         chip: '{title}, {date}',
+        workbench: {
+          startersLabel: 'Câu hỏi gợi ý',
+          starters: {
+            commitments: {
+              label: 'Cam kết & hạn chót',
+              question: 'Quyết định nào đã chốt cam kết hoặc hạn giao hàng?',
+            },
+            pricing: {
+              label: 'Giá & thanh toán',
+              question: 'Quyết định nào đã chốt giá, chiết khấu hoặc điều khoản thanh toán?',
+            },
+            blockers: {
+              label: 'Vướng mắc & rủi ro',
+              question: 'Quyết định nào xử lý các vướng mắc hoặc rủi ro dự án?',
+            },
+            decisions: {
+              label: 'Quyết định gần đây',
+              question: 'Các quyết định đã công bố gần nhất trong phạm vi này là gì?',
+            },
+          },
+          shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+          charCount: '{count}/{max} ký tự',
+          copyAnswer: 'Sao chép kèm nguồn',
+          copiedAnswer: 'Đã sao chép',
+          copiedAnswerStatus: 'Đã sao chép câu trả lời quyết định kèm nguồn vào bộ nhớ tạm.',
+          copyAnswerFailed: 'Không thể sao chép câu trả lời. Hãy sao chép thủ công.',
+        },
       },
     },
     contentSearch: {
@@ -12843,6 +12870,33 @@ export const vi = {
       window: 'Hỏi trong',
       windows: { days30: '30 ngày qua', days90: '90 ngày qua', quarter: 'Quý này', all: 'Tất cả' },
       cutNote: 'Chỉ tìm trong 200 dòng khớp mới nhất, nên các dòng cũ hơn trong khoảng này có thể bị bỏ sót. Chọn khoảng ngắn hơn để chắc chắn.',
+      workbench: {
+        startersLabel: 'Câu hỏi gợi ý',
+        starters: {
+          commitments: {
+            label: 'Cam kết & hạn chót',
+            question: 'Các cam kết và hạn chót nào đã chốt trong các cuộc họp gần đây?',
+          },
+          pricing: {
+            label: 'Giá & thanh toán',
+            question: 'Các mức giá, chiết khấu hoặc điều khoản thanh toán nào đã trao đổi?',
+          },
+          blockers: {
+            label: 'Vướng mắc & rủi ro',
+            question: 'Những vướng mắc hoặc rủi ro tiến độ nào đã được nêu trong cuộc họp?',
+          },
+          decisions: {
+            label: 'Quyết định gần đây',
+            question: 'Các quyết định quan trọng nào đã được chốt trong các cuộc họp gần đây?',
+          },
+        },
+        shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+        charCount: '{count}/{max} ký tự',
+        copyAnswer: 'Sao chép kèm nguồn',
+        copiedAnswer: 'Đã sao chép',
+        copiedAnswerStatus: 'Đã sao chép câu trả lời kèm nguồn vào bộ nhớ tạm.',
+        copyAnswerFailed: 'Không thể sao chép câu trả lời. Hãy sao chép thủ công.',
+      },
     },
     // Ô trên trang liên hệ và trang thương vụ (#5980): cùng Vy với "hỏi về các cuộc họp", chỉ trong các cuộc họp gắn với khách này mà bạn được đọc.
     askCustomer: {
@@ -12854,6 +12908,29 @@ export const vi = {
       window: 'Hỏi trong',
       windows: { days30: '30 ngày qua', days90: '90 ngày qua', quarter: 'Quý này', all: 'Tất cả' },
       cutNote: 'Chỉ đọc {count} cuộc họp mới nhất; các cuộc họp cũ hơn không được đọc.',
+      workbench: {
+        startersLabel: 'Câu hỏi gợi ý',
+        starters: {
+          commitments: {
+            label: 'Cam kết & hạn chót',
+            question: 'Những cam kết và hạn chót nào đã chốt với khách hàng này?',
+          },
+          pricing: {
+            label: 'Giá & thanh toán',
+            question: 'Khách hàng này đã trao đổi gì về giá, chiết khấu hoặc thanh toán?',
+          },
+          blockers: {
+            label: 'Vướng mắc & rủi ro',
+            question: 'Khách hàng này đã nêu vướng mắc hoặc rủi ro nào?',
+          },
+          decisions: {
+            label: 'Quyết định gần đây',
+            question: 'Những quyết định quan trọng nào đã thống nhất với khách hàng này?',
+          },
+        },
+        shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+        charCount: '{count}/{max} ký tự',
+      },
     },
     askThis: {
       label: 'Hỏi về cuộc họp này',
@@ -12864,6 +12941,33 @@ export const vi = {
       none: 'Không thấy gì trong bản ghi của cuộc họp này',
       private: 'Chỉ mình bạn thấy câu trả lời này và nó không được lưu. Bấm vào thời điểm dưới mỗi câu để mở đúng dòng bản ghi và kiểm tra, nhất là số liệu và tên riêng.',
       open: 'Mở bản ghi ở {time}',
+      workbench: {
+        startersLabel: 'Câu hỏi gợi ý',
+        starters: {
+          commitments: {
+            label: 'Cam kết & hạn chót',
+            question: 'Những cam kết và hạn chót nào đã thống nhất trong cuộc họp này?',
+          },
+          pricing: {
+            label: 'Giá & thanh toán',
+            question: 'Giá, chiết khấu hoặc điều khoản thanh toán nào đã bàn trong cuộc họp này?',
+          },
+          blockers: {
+            label: 'Vướng mắc & rủi ro',
+            question: 'Những vướng mắc hoặc rủi ro nào được nêu trong cuộc họp này?',
+          },
+          decisions: {
+            label: 'Quyết định chính',
+            question: 'Những quyết định nào đã được chốt trong cuộc họp này?',
+          },
+        },
+        shortcutHint: 'Nhấn Ctrl+Enter (hoặc Cmd+Enter) để gửi, Esc để xóa.',
+        charCount: '{count}/{max} ký tự',
+        copyAnswer: 'Sao chép kèm nguồn',
+        copiedAnswer: 'Đã sao chép',
+        copiedAnswerStatus: 'Đã sao chép câu trả lời kèm nguồn vào bộ nhớ tạm.',
+        copyAnswerFailed: 'Không thể sao chép câu trả lời. Hãy sao chép thủ công.',
+      },
     },
     // "Tuần này" trên trang Cuộc họp (#3949): những việc đã chốt và việc còn dở của các cuộc họp người dùng được đọc, và vài câu của Vy khi bấm.
     // Thời gian họp trong tuần (#4770): tính bằng code từ các cuộc họp người xem đọc được, không dùng AI.
