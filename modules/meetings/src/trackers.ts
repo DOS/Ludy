@@ -66,12 +66,6 @@ function needles(terms: ReadonlyArray<{ id: string; term: string }>): Array<{ id
   });
 }
 
-// The lines that count in a meeting: the draft when the caller reads one (the recorder, as the transcript panel shows it), else the published lines.
-function currentLines<T extends { stage: string }>(lines: readonly T[]): T[] {
-  const draft = lines.some((l) => l.stage === 'draft');
-  return lines.filter((l) => l.stage === (draft ? 'draft' : 'published'));
-}
-
 export const trackerAdd = defineCommand({
   name: 'meetings.tracker.add',
   input: zTrackerAdd,
@@ -130,22 +124,38 @@ export const trackerHits = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<TrackerHits> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     // 404 when the caller cannot read the meeting or its text period has ended.
-    await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const terms = await readTerms(ctx.trx, ctx.orgId);
     const tracked = needles(terms);
     if (tracked.length === 0) return zTrackerHits.parse({ meetingId: input.meetingId, tracked: terms.length, hits: [] });
+    // Select the caller's active stage in SQL before the line cap, so a dual-stage meeting never truncates across both stages combined.
+    // Only the recorder can read draft rows under RLS, so non-recorder readers filter directly to 'published' without scanning hidden draft rows.
+    const isRecorder = meeting.recorder_user_id === userId;
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.transcript_segment')
-      .select(['stage', 'text', sql<number>`pg_catalog.floor(start_seconds)::int`.as('second')])
+      .select(['text', sql<number>`pg_catalog.floor(start_seconds)::int`.as('second')])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
+      .where(
+        'stage',
+        '=',
+        isRecorder
+          ? sql<string>`CASE WHEN EXISTS (
+              SELECT 1
+              FROM ludy_meetings.transcript_segment d
+              WHERE d.org_id = ${ctx.orgId}::uuid
+                AND d.meeting_id = ${input.meetingId}::uuid
+                AND d.stage = 'draft'
+            ) THEN 'draft' ELSE 'published' END`
+          : 'published',
+      )
       .orderBy('start_seconds')
       .orderBy('id')
       .limit(MEETING_LINES_MAX)
       .execute();
-    const lines = currentLines(rows).map((r) => ({ second: r.second, words: lineWords(r.text) }));
+    const lines = rows.map((r) => ({ second: r.second, words: lineWords(r.text) }));
     const hits = tracked.flatMap((t) => {
       let count = 0;
       let distinct = 0;
@@ -174,7 +184,7 @@ export const trackerWeek = defineQuery({
   access: ROLES,
   sensitive: true,
   handler: async (ctx, input): Promise<TrackerWeek> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const now = new Date();
     const week = weekBounds(now, input.weeksBack);
     const terms = await readTerms(ctx.trx, ctx.orgId);
@@ -183,39 +193,73 @@ export const trackerWeek = defineQuery({
     if (tracked.length === 0) return zTrackerWeek.parse(empty);
     // A meeting whose text period has ended is gone for every reader (as in openMeeting); the nightly purge may not have run yet. The meetings are the ones the caller reads (row security).
     const today = vnDay(now);
+    const weekStart = new Date(vnDayStart(week.start));
+    const weekEnd = new Date(vnDayStart(week.end));
+    const heldAt = sql`COALESCE(m.started_at, m.created_at)`;
     const meetings = await ctx.trx
       .selectFrom('ludy_meetings.meeting as m')
-      .select(['m.id', 'm.title'])
+      .select(['m.id', 'm.title', 'm.recorder_user_id'])
       .where('m.org_id', '=', ctx.orgId)
-      .where('m.started_at', 'is not', null)
       .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]))
-      .where('m.started_at', '>=', new Date(vnDayStart(week.start)))
-      .where('m.started_at', '<', new Date(vnDayStart(week.end)))
-      .orderBy('m.started_at')
-      .orderBy('m.id')
+      .where(sql<boolean>`${heldAt} >= ${weekStart}`)
+      .where(sql<boolean>`${heldAt} < ${weekEnd}`)
+      .orderBy(heldAt, 'asc')
+      .orderBy('m.id', 'asc')
       .limit(TRACKER_WEEK_MEETINGS_MAX + 1)
       .execute();
     const cut = meetings.length > TRACKER_WEEK_MEETINGS_MAX;
     const counted = meetings.slice(0, TRACKER_WEEK_MEETINGS_MAX);
     if (counted.length === 0) return zTrackerWeek.parse(empty);
-    const lines = await ctx.trx
-      .selectFrom('ludy_meetings.transcript_segment')
-      .select(['meeting_id', 'stage', 'text'])
-      .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', 'in', counted.map((m) => m.id))
-      .orderBy('meeting_id')
-      .orderBy('start_seconds')
-      .orderBy('id')
-      .limit(WEEK_LINES_MAX + 1)
-      .execute();
+    const meetingIds = counted.map((m) => m.id);
+    const isRecorders = counted.map((m) => m.recorder_user_id === userId);
+    // Select each meeting's active stage once before the line cap, and keep the chronological meeting order so a cap trims the last meetings cleanly and never falls back to stale published lines.
+    // Guard EXISTS with nested CASE on p.is_recorder so non-recorder readers never evaluate RLS across hidden draft rows.
+    const { rows: lines } = await sql<{ meeting_id: string; text: string }>`
+      WITH picked(meeting_id, is_recorder, ord) AS (
+        SELECT meeting_id, is_recorder, ord
+        FROM pg_catalog.unnest(${sql.val(meetingIds)}::uuid[], ${sql.val(isRecorders)}::boolean[]) WITH ORDINALITY AS t(meeting_id, is_recorder, ord)
+      ),
+      active AS MATERIALIZED (
+        SELECT
+          p.meeting_id,
+          p.ord,
+          CASE
+            WHEN p.is_recorder THEN
+              CASE
+                WHEN EXISTS (
+                  SELECT 1
+                  FROM ludy_meetings.transcript_segment d
+                  WHERE d.org_id = ${ctx.orgId}::uuid
+                    AND d.meeting_id = p.meeting_id
+                    AND d.stage = 'draft'
+                ) THEN 'draft'
+                ELSE 'published'
+              END
+            ELSE 'published'
+          END AS stage
+        FROM picked p
+      )
+      SELECT s.meeting_id, s.text
+      FROM active a
+      INNER JOIN ludy_meetings.transcript_segment s
+        ON s.org_id = ${ctx.orgId}::uuid
+       AND s.meeting_id = a.meeting_id
+       AND s.stage = a.stage
+      ORDER BY a.ord ASC, s.start_seconds ASC, s.id ASC
+      LIMIT ${WEEK_LINES_MAX + 1}
+    `.execute(ctx.trx);
     // More lines than the limit: the counts of the last meetings are partial, and the screen says so.
     const linesCut = lines.length > WEEK_LINES_MAX;
-    if (linesCut) lines.length = WEEK_LINES_MAX;
-    const byMeeting = new Map<string, Array<{ stage: string; text: string }>>();
-    for (const l of lines) (byMeeting.get(l.meeting_id) ?? byMeeting.set(l.meeting_id, []).get(l.meeting_id))?.push({ stage: l.stage, text: l.text });
+    const kept = linesCut ? lines.slice(0, WEEK_LINES_MAX) : lines;
+    const byMeeting = new Map<string, string[]>();
+    for (const l of kept) {
+      const list = byMeeting.get(l.meeting_id);
+      if (list) list.push(l.text);
+      else byMeeting.set(l.meeting_id, [l.text]);
+    }
     const perTerm = new Map<string, Array<{ meetingId: string; title: string; count: number }>>();
     for (const m of counted) {
-      const words = currentLines(byMeeting.get(m.id) ?? []).map((l) => lineWords(l.text));
+      const words = (byMeeting.get(m.id) ?? []).map(lineWords);
       for (const t of tracked) {
         const count = words.reduce((sum, w) => sum + countNeedle(w, t.target), 0);
         if (count > 0) (perTerm.get(t.id) ?? perTerm.set(t.id, []).get(t.id))?.push({ meetingId: m.id, title: m.title, count });
