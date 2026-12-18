@@ -981,9 +981,11 @@ describe('Cross-Meeting Brief, Digest, Chat Recap, Quick-Share & Next-Meeting Wo
       clickNode(container.querySelector('[data-testid="next-copy"]'));
       await flushMicrotasks();
     });
-    const fallbackArea = container.querySelector('[data-testid="next-copy-fallback"]');
+    const fallbackArea = container.querySelector('[data-testid="next-copy-fallback"]') as
+      | (FakeDomNode & { defaultValue?: string })
+      | null;
     expect(fallbackArea).not.toBeNull();
-    expect(fallbackArea?.value).toContain('- Gửi hợp đồng');
+    expect(fallbackArea?.value || fallbackArea?.defaultValue).toContain('- Gửi hợp đồng');
 
     // Dialog open-items fallback supports selective checkboxes & disables copy when 0 selected.
     state.client.setQueryData(['meetings', 'next', 'status', { meetingId: 'm-next-empty' }], {
