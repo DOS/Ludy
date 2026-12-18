@@ -1571,6 +1571,18 @@ export type CrmDyActionBundleTable = Refine<
     status: Generated<(typeof DY_BUNDLE_STATUSES)[number]>;
   }
 >;
+// Wake-driven Dy pre-meeting brief drafts for upcoming bookings and org-visible CRM-linked meetings (#9751).
+export const PRE_MEETING_BRIEF_TARGET_KINDS = ['booking', 'meeting'] as const;
+export const PRE_MEETING_BRIEF_STATUSES = ['pending', 'acknowledged', 'dismissed', 'expired'] as const;
+export const PRE_MEETING_BRIEF_ORIGINS = ['ai', 'fallback'] as const;
+export type CrmPreMeetingBriefTable = Refine<
+  G.CrmPreMeetingBriefTable,
+  {
+    target_kind: ColumnType<(typeof PRE_MEETING_BRIEF_TARGET_KINDS)[number], (typeof PRE_MEETING_BRIEF_TARGET_KINDS)[number], never>;
+    status: Generated<(typeof PRE_MEETING_BRIEF_STATUSES)[number]>;
+    origin: ColumnType<(typeof PRE_MEETING_BRIEF_ORIGINS)[number], (typeof PRE_MEETING_BRIEF_ORIGINS)[number] | undefined, never>;
+  }
+>;
 // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314).
 export const REP_STYLE_SALUTATIONS = ['anh_chi', 'ban', 'auto'] as const;
 export const REP_STYLE_LENGTH_PREFS = ['short', 'balanced', 'detailed'] as const;
@@ -3975,6 +3987,7 @@ type Refined = Tables<{
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
+  'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;

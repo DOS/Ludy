@@ -95,6 +95,7 @@ import { meetingsHrAttachCommands, meetingsHrAttachQueries } from './hr-attach.t
 import { dropFollowupPayloads, lockDyBundleMeeting } from './followup-erase.ts';
 import { dealUpdateCommands, dealUpdateQueries } from './deal-update.ts';
 import { dyBundleSourceQueries } from './dy-bundle-source.ts';
+import { preMeetingBriefSourceQueries } from './pre-meeting-brief-source.ts';
 import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
 import { followupReplyCommands, followupReplyQueries } from './followup-replies.ts';
@@ -1508,6 +1509,7 @@ export const meetingsQueries = [
   ...quoteCheckQueries,
   ...dealUpdateQueries,
   ...dyBundleSourceQueries,
+  ...preMeetingBriefSourceQueries,
   ...nextMeetingQueries,
   ...liveRunQueries,
   ...liveAssembleQueries,

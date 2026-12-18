@@ -17,6 +17,14 @@ import {
   zMeetingResearchInput,
   zMeetingResearchOutput,
 } from './crm-meeting-facts.ts';
+import {
+  zPreMeetingBriefDecideInput,
+  zPreMeetingBriefDecideOutput,
+  zPreMeetingBriefListInput,
+  zPreMeetingBriefListOutput,
+  zQuietCustomerSetting,
+  zQuietCustomerSettingSet,
+} from './crm-pre-meeting-brief.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -1302,6 +1310,12 @@ export const crmContract = {
     approve: oc.input(zDyBundleApproveInput).output(zDyBundleApproveOutput),
     dismiss: oc.input(zDyBundleDismissInput).output(zDyBundleDismissOutput),
   },
+  // Wake-driven Dy pre-meeting brief drafts (#9751): list upcoming briefs and 1-click acknowledge or dismiss.
+  preMeetingBriefs: {
+    list: oc.input(zPreMeetingBriefListInput).output(zPreMeetingBriefListOutput),
+    acknowledge: oc.input(zPreMeetingBriefDecideInput).output(zPreMeetingBriefDecideOutput),
+    dismiss: oc.input(zPreMeetingBriefDecideInput).output(zPreMeetingBriefDecideOutput),
+  },
   // Zero-LLM, zero-PII AI coworker proposal telemetry (#9315): accept-as-is, accept-with-edit, dismiss rate, median time-to-action, and manual actions saved.
   coworkerTelemetry: {
     summary: oc.input(zCoworkerTelemetrySummaryInput).output(zCoworkerTelemetrySummary),
@@ -1351,6 +1365,11 @@ export const crmContract = {
   dealSetting: {
     get: oc.input(z.strictObject({})).output(zDealSetting),
     set: oc.input(zDealSettingSet).output(zDealSetting),
+  },
+  // Org-admin configurable quiet-customer reminder threshold (7..90 days, default 60, #9751).
+  quietCustomerSetting: {
+    get: oc.input(z.strictObject({})).output(zQuietCustomerSetting),
+    set: oc.input(zQuietCustomerSettingSet).output(zQuietCustomerSetting),
   },
   // Quotes of a deal (#2693, docs/plan/crm-quotes.md): everyone reads; owners, admins and members write a draft, delete it, or revise a quote that has left
   // `draft`; owners and admins set the org's defaults. Nothing here sends a quote (a later step).

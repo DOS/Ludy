@@ -62,6 +62,7 @@ export interface LudyCrmSchema {
   'ludy_crm.party_profile': CrmPartyProfileTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
+  'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
   'ludy_crm.quote_link': CrmQuoteLinkTable;
@@ -1149,6 +1150,7 @@ export interface CrmDealSettingTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   booking_prep_on: Generated<boolean>;
+  quiet_customer_days: Generated<number>;
 }
 
 /** ludy_crm.deal */
@@ -1422,6 +1424,30 @@ export interface CrmPipelineStageTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   win_probability: number | null;
+}
+
+/** ludy_crm.pre_meeting_brief */
+export interface CrmPreMeetingBriefTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  target_kind: ColumnType<string, string, NotGranted>;
+  target_id: ColumnType<string, string, NotGranted>;
+  target_starts_at: ColumnType<Date, Date | string, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  deal_id: ColumnType<string | null, string | null, NotGranted>;
+  status: Generated<string>;
+  origin: ColumnType<string, string | undefined, NotGranted>;
+  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  summary: string;
+  points: ColumnType<unknown, string, string>;
+  facts: ColumnType<unknown, string | undefined, string>;
+  quiet_days: ColumnType<number | null, number | null, NotGranted>;
+  quiet_threshold_days: ColumnType<number, number | undefined, NotGranted>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.quote_line */

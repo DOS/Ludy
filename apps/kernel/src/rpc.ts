@@ -5079,10 +5079,23 @@ export function createRpcHandler(
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),
       },
+      quietCustomerSetting: {
+        get: os.crm.quietCustomerSetting.get.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.quiet_customer_setting.get', {}, { actor, orgId })),
+        ),
+        set: os.crm.quietCustomerSetting.set.handler(crmCommand('crm.quiet_customer_setting.set')),
+      },
       dyBundles: {
         list: os.crm.dyBundles.list.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.dy_bundle.list', input, { actor, orgId }))),
         approve: os.crm.dyBundles.approve.handler(crmCommand('crm.dy_bundle.approve')),
         dismiss: os.crm.dyBundles.dismiss.handler(crmCommand('crm.dy_bundle.dismiss')),
+      },
+      preMeetingBriefs: {
+        list: os.crm.preMeetingBriefs.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.pre_meeting_brief.list', input, { actor, orgId })),
+        ),
+        acknowledge: os.crm.preMeetingBriefs.acknowledge.handler(crmCommand('crm.pre_meeting_brief.acknowledge')),
+        dismiss: os.crm.preMeetingBriefs.dismiss.handler(crmCommand('crm.pre_meeting_brief.dismiss')),
       },
       coworkerTelemetry: {
         summary: os.crm.coworkerTelemetry.summary.handler(({ context, input }) =>
