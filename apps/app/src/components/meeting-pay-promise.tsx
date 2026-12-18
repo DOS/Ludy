@@ -166,12 +166,12 @@ function PayPromiseCard({
   const [pickedPartyId, setPickedPartyId] = useState<string>('');
   const [savedNotice, setSavedNotice] = useState<{ partyName: string; date: string; alreadyLonger: boolean } | null>(null);
   const mountedRef = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const copy = useCopyFeedback(copyHandoffText);
 
   const party = parties.length === 1 ? parties[0] : parties.find((p) => p.partyId === pickedPartyId);
@@ -182,10 +182,11 @@ function PayPromiseCard({
   const pauseMutation = useMutation(
     orpc.paymentReminders.customer.set.mutationOptions({
       onSuccess: (res, vars) => {
-        if (!mountedRef.current) return;
-        const matched = parties.find((p) => p.partyId === vars.partyId);
-        if (matched) {
-          setSavedNotice(resolvePayPromiseNotice(matched.name, vars.pausedUntil, res.pausedUntil));
+        if (mountedRef.current) {
+          const matched = parties.find((p) => p.partyId === vars.partyId);
+          if (matched) {
+            setSavedNotice(resolvePayPromiseNotice(matched.name, vars.pausedUntil, res.pausedUntil));
+          }
         }
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.payPromise.check.key({ input: { meetingId } }) });
         void queryClient.invalidateQueries({ queryKey: orpc.paymentReminders.customer.get.key({ input: { partyId: vars.partyId } }) });
@@ -315,7 +316,7 @@ function PayPromiseCard({
           type="button"
           size="sm"
           variant="outline"
-          className="min-h-11 sm:min-h-9"
+          className="max-md:min-h-11"
           onClick={copyMemo}
           data-testid="meeting-pay-promise-copy"
         >

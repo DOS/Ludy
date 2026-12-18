@@ -3,7 +3,8 @@
 // for the Operational Handoffs & Decision-Conflict Triage Workbench (#9859):
 // MeetingDealUpdate, MeetingDecisionConflict, MeetingPayPromise, MeetingPortalUpdate, MeetingProcedure.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { StrictMode, act, type ReactNode } from 'react';
+import type { Root } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -395,6 +396,7 @@ describe('Operational Handoffs & Decision-Conflict Triage Workbench mounted DOM 
     rpcState.procedureSave.mockReset();
   });
 
+  const mountedRoots: Root[] = [];
   const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 
   beforeEach(() => {
@@ -407,6 +409,12 @@ describe('Operational Handoffs & Decision-Conflict Triage Workbench mounted DOM 
       Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
     } else {
       Reflect.deleteProperty(globalThis, 'navigator');
+    }
+    while (mountedRoots.length > 0) {
+      const root = mountedRoots.pop()!;
+      await act(async () => {
+        root.unmount();
+      });
     }
     await domHarness.teardownScopedDom();
   });
@@ -422,21 +430,23 @@ describe('Operational Handoffs & Decision-Conflict Triage Workbench mounted DOM 
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
     const root = createRoot(container as unknown as Element);
+    mountedRoots.push(root);
     const render = async (node: ReactNode = initialNode) => {
       await act(async () => {
         root.render(
-          <QueryClientProvider client={rpcState.client}>
-            <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale) as never}>
-              {node}
-            </IntlProvider>
-          </QueryClientProvider>,
+          <StrictMode>
+            <QueryClientProvider client={rpcState.client}>
+              <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale) as never}>
+                {node}
+              </IntlProvider>
+            </QueryClientProvider>
+          </StrictMode>,
         );
       });
       await act(async () => {
         await flushMicrotasks();
       });
     };
-    domHarness.trackRoot(root);
     return { container, render };
   }
 
@@ -466,7 +476,6 @@ describe('Operational Handoffs & Decision-Conflict Triage Workbench mounted DOM 
     rpcState.client.setQueryData(['meetings', 'dealUpdate', 'status', { meetingId: M2 }], status2);
 
     const pendingPropose = createDeferred<DealUpdateAnswer>();
-    rpcState.dealPropose.mockReturnValueOnce(pendingPropose.promise);
 
     const { container, render } = mount(<MeetingDealUpdate meetingId={M1} />, 'vi');
     await render();
@@ -520,7 +529,33 @@ describe('Operational Handoffs & Decision-Conflict Triage Workbench mounted DOM 
     expect((container.querySelector('[data-testid="deal-update-step"]') as FakeDomNode).value).toBe('');
     expect(container.querySelector('[data-testid="deal-update-clear"]')).toBeNull();
 
+    // Start propose on M1, click Clear draft while it is still in flight, and verify late answer does not refill M1.
+    const clearedPropose = createDeferred<DealUpdateAnswer>();
+    rpcState.dealPropose.mockReturnValueOnce(clearedPropose.promise);
+    await act(async () => {
+      setInputValue(container.querySelector('[data-testid="deal-update-step"]'), 'Nháp sắp xóa');
+      clickNode(container.querySelector('[data-testid="deal-update-ask"]'));
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="deal-update-clear"]'));
+    });
+    await act(async () => {
+      clearedPropose.resolve({
+        ai: 'used',
+        dealId: DEAL_1,
+        minutesKey: 'k1',
+        nextStep: { text: 'Đề xuất trễ sau khi xóa', dueOn: '2026-12-29', dueItemTitle: null },
+        note: 'Ghi chú trễ',
+        dropped: 0,
+        errorCode: null,
+      });
+      await flushMicrotasks();
+    });
+    expect((container.querySelector('[data-testid="deal-update-step"]') as FakeDomNode).value).toBe('');
+    expect(container.querySelector('[data-testid="deal-update-read"]')).toBeNull();
+
     // Start propose on M1, switch to M2 before it resolves, then resolve M1: M2 must remain clean.
+    rpcState.dealPropose.mockReturnValueOnce(pendingPropose.promise);
     await act(async () => {
       setInputValue(container.querySelector('[data-testid="deal-update-step"]'), 'Việc của M1');
       clickNode(container.querySelector('[data-testid="deal-update-ask"]'));
@@ -543,6 +578,23 @@ describe('Operational Handoffs & Decision-Conflict Triage Workbench mounted DOM 
     expect((container.querySelector('[data-testid="deal-update-step"]') as FakeDomNode).value).toBe('');
     expect((container.querySelector('[data-testid="deal-update-note"]') as FakeDomNode).value).toBe('');
     expect(container.querySelector('[data-testid="deal-update-read"]')).toBeNull();
+
+    // Under StrictMode, a live propose on M2 still populates the card cleanly.
+    rpcState.dealPropose.mockResolvedValueOnce({
+      ai: 'used',
+      dealId: DEAL_2,
+      minutesKey: 'k2',
+      nextStep: { text: 'Gửi hợp đồng M2', dueOn: '2026-12-31', dueItemTitle: 'Hợp đồng B' },
+      note: 'Chốt tiến độ M2',
+      dropped: 0,
+      errorCode: null,
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="deal-update-ask"]'));
+      await flushMicrotasks();
+    });
+    expect((container.querySelector('[data-testid="deal-update-step"]') as FakeDomNode).value).toBe('Gửi hợp đồng M2');
+    expect(container.querySelector('[data-testid="deal-update-read"]')).not.toBeNull();
   });
 
   it('Decision Conflict: per-conflict checklist, progress pill, unreviewed filter, copy, and meetingId switch isolation', async () => {
@@ -811,6 +863,15 @@ describe('Operational Handoffs & Decision-Conflict Triage Workbench mounted DOM 
     expect(container.querySelector('[data-testid="portal-update-copy-status"]')?.textContent).toBe(
       viMessages.meetings.portalUpdate.copied,
     );
+
+    // Under StrictMode, explicit Save draft still calls updateSaveDraft and renders saved feedback.
+    rpcState.portalSaveDraft.mockResolvedValueOnce({ update: { id: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a99' } });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="portal-update-save-btn"]'));
+      await flushMicrotasks();
+    });
+    expect(rpcState.portalSaveDraft).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="portal-update-saved"]')).not.toBeNull();
   });
 
   it('Procedure: summary strip, speaker filter preserving step numbers, copy with timestamps, 44px targets, and meetingId reset', async () => {
@@ -949,7 +1010,7 @@ describe('VI/EN i18n parity and brand safety for Handoffs Workbench (#9859)', ()
   }
 
   function placeholdersOf(text: string): string[] {
-    return [...text.matchAll(/\{([a-zA-Z0-9_]+)/g)].map((m) => m[1]!).sort();
+    return [...new Set([...text.matchAll(/\{\s*([A-Za-z_]\w*)\s*[,}]/g)].map((m) => m[1]!))].sort();
   }
 
   it('maintains 100% VI/EN parity and brand/ratchet safety across all 5 meetings sub-objects', () => {

@@ -123,12 +123,12 @@ function PortalUpdateCard({
   const idempotencyKeyRef = useRef<string | null>(null);
   const prevMeetingIdRef = useRef<string>(meetingId);
   const mountedRef = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   const touch = () => {
     idempotencyKeyRef.current = null;
@@ -220,9 +220,10 @@ function PortalUpdateCard({
       });
     },
     onSuccess: (res) => {
-      if (!mountedRef.current) return;
-      setSavedUpdateId(res.update.id);
-      idempotencyKeyRef.current = null;
+      if (mountedRef.current) {
+        setSavedUpdateId(res.update.id);
+        idempotencyKeyRef.current = null;
+      }
       void queryClient.invalidateQueries({ queryKey: orpc.projects.portal.key() });
     },
   });

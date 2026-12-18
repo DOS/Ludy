@@ -90,12 +90,13 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
   const mountedRef = useRef(true);
-  useEffect(
-    () => () => {
+  const proposeEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const copy = useCopyFeedback(copyHandoffText);
   const touch = () => {
     key.current = crypto.randomUUID();
@@ -103,9 +104,10 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   };
 
   const propose = useMutation({
-    mutationFn: (targetMeetingId: string) => orpc.meetings.dealUpdate.propose.call({ meetingId: targetMeetingId }),
-    onSuccess: (answer: DealUpdateAnswer, targetMeetingId: string) => {
-      if (!mountedRef.current || targetMeetingId !== meetingIdRef.current) return;
+    mutationFn: ({ targetMeetingId }: { targetMeetingId: string; epoch: number }) =>
+      orpc.meetings.dealUpdate.propose.call({ meetingId: targetMeetingId }),
+    onSuccess: (answer: DealUpdateAnswer, vars: { targetMeetingId: string; epoch: number }) => {
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current || vars.epoch !== proposeEpochRef.current) return;
       setState(answer.ai);
       if (answer.ai !== 'used' || answer.minutesKey === null) return;
       setStep(answer.nextStep?.text ?? '');
@@ -162,6 +164,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
   });
 
   const clearDraft = () => {
+    proposeEpochRef.current += 1;
     setStep('');
     setNote('');
     setDueOn(null);
@@ -210,7 +213,17 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
         <p className="text-xs text-muted-foreground">{t('desc', { deal: deal.title, stage: deal.stage })}</p>
       </div>
       {status.enabled ? (
-        <Button variant="outline" size="sm" className="max-md:min-h-11" loading={propose.isPending} onClick={() => propose.mutate(meetingId)} data-testid="deal-update-ask">
+        <Button
+          variant="outline"
+          size="sm"
+          className="max-md:min-h-11"
+          loading={propose.isPending}
+          onClick={() => {
+            proposeEpochRef.current += 1;
+            propose.mutate({ targetMeetingId: meetingId, epoch: proposeEpochRef.current });
+          }}
+          data-testid="deal-update-ask"
+        >
           {propose.isPending ? t('asking') : t('ask')}
         </Button>
       ) : (
@@ -311,7 +324,7 @@ function DealUpdateCard({ meetingId, status, onStale }: { meetingId: string; sta
           {t('copy')}
         </Button>
         {hasDraft && (
-          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={clearDraft} data-testid="deal-update-clear">
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" disabled={save.isPending} onClick={clearDraft} data-testid="deal-update-clear">
             {t('clearDraft')}
           </Button>
         )}
