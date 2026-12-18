@@ -1626,8 +1626,10 @@ export function ProjectTimeTab({
             timeZone={timeZone}
             summary={summary.budgetSummary}
             marginSummary={summary.marginSummary}
+            milestoneBillingSummary={summary.milestoneBillingSummary}
             defaultHourlyCostRate={summary.defaultHourlyCostRate}
             canManage={effectiveCanWrite && summary.canManageProject}
+            canViewFinancials={summary.canManageProject}
           />
 
           <ProjectExpensesCard

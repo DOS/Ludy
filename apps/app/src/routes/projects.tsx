@@ -5035,8 +5035,11 @@ export function ProjectDetailView({
         open={milestonesOpen}
         onOpenChange={setMilestonesOpen}
         projectId={project.id}
+        slug={slug}
+        projectCurrency={project.budgetCurrency}
         activeMilestones={board.milestones ?? []}
         canManage={project.canManage && project.status !== 'archived'}
+        canViewFinancials={project.canManage}
         goalsEnabled={board.goalsEnabled === true}
         selectedMilestoneId={milestoneFilter}
         onFilterMilestone={(nextMilestoneId) => {

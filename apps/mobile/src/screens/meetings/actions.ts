@@ -22,6 +22,10 @@ import {
   buildChaptersSavePayload,
   buildChatRecapWriteInput,
   buildDecisionRegisterInput,
+  buildFollowupDraftInput,
+  buildFollowupNoteInput,
+  buildFollowupSendPayload,
+  buildFollowupWordingInput,
   buildMeetingLinkAddPayload,
   buildMeetingLinkRemovePayload,
   buildMeetingListInput,
@@ -48,6 +52,7 @@ import {
   cleanMeetingLabelText,
   cleanSpeakerDisplayName,
   decodeTranscriptExportPayload,
+  extractOptionalFollowupEstimate,
   filterActiveOrgTemplates,
   filterEligibleSeriesPreviousMeetings,
   hasDuplicateMeetingLabel,
@@ -75,6 +80,14 @@ import {
   sanitizeAgendaPrep,
   sanitizeChatRecapAnswer,
   sanitizeChatRecapStatus,
+  sanitizeFollowupDraft,
+  sanitizeFollowupNoteAnswer,
+  sanitizeFollowupNoteStatus,
+  sanitizeFollowupReplies,
+  sanitizeFollowupReplyCheckAnswer,
+  sanitizeFollowupReplyStatus,
+  sanitizeFollowupSent,
+  sanitizeFollowupWording,
   sanitizeRedactedResult,
   sanitizeRedactionCandidatesResponse,
   sanitizeSeriesOpenItemsResponse,
@@ -101,6 +114,7 @@ import {
   type DigestFacts,
   type DigestStatus,
   type DecodedTranscriptExport,
+  type FollowupAiCostEstimate,
   type MeetingActionItem,
   type MeetingActionItemAccepted,
   type MeetingAddableLinkKind,
@@ -120,6 +134,18 @@ import {
   type MeetingDetail,
   type MeetingDraftReviewed,
   type MeetingFailureReasonKey,
+  type MeetingFollowupDraft,
+  type MeetingFollowupLanguage,
+  type MeetingFollowupNoteAnswer,
+  type MeetingFollowupNoteStatus,
+  type MeetingFollowupRecipient,
+  type MeetingFollowupReplies,
+  type MeetingFollowupReplyCheckAnswer,
+  type MeetingFollowupReplyStatus,
+  type MeetingFollowupSent,
+  type MeetingFollowupStage,
+  type MeetingFollowupStyle,
+  type MeetingFollowupWording,
   type MeetingLabelAdded,
   type MeetingLabelItem,
   type MeetingLabelRemoved,
@@ -531,6 +557,69 @@ function mapMeetingError<T>(
     return {
       ok: false,
       reason: 'chat-recap-busy',
+      code,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    };
+  }
+  if (code === 'NO_PUBLISHED_SUMMARY') {
+    return { ok: false, reason: 'followup-no-published', code };
+  }
+  if (code === 'NO_DRAFT_SUMMARY') {
+    return { ok: false, reason: 'followup-no-draft', code };
+  }
+  if (code === 'STALE_FOLLOWUP') {
+    return { ok: false, reason: 'followup-stale', code };
+  }
+  if (code === 'UNPUBLISHED_NOT_CONFIRMED') {
+    return { ok: false, reason: 'followup-unpublished-unconfirmed', code };
+  }
+  if (code === 'FOLLOWUP_NOT_REVIEWED') {
+    return { ok: false, reason: 'followup-not-reviewed', code };
+  }
+  if (code === 'FOLLOWUP_TEXT_INVALID') {
+    return { ok: false, reason: 'followup-text-invalid', code };
+  }
+  if (code === 'FOLLOWUP_BILINGUAL_STYLE') {
+    return { ok: false, reason: 'followup-bilingual-style', code };
+  }
+  if (code === 'RECIPIENT_INVALID') {
+    return { ok: false, reason: 'followup-recipient-invalid', code };
+  }
+  if (code === 'TOO_MANY_RECIPIENTS') {
+    return { ok: false, reason: 'followup-too-many-recipients', code };
+  }
+  if (code === 'RECIPIENT_NOT_CONFIRMED') {
+    return { ok: false, reason: 'followup-outsider-unconfirmed', code };
+  }
+  if (code === 'FOLLOWUP_LIMIT') {
+    return { ok: false, reason: 'followup-limit', code };
+  }
+  if (code === 'ALREADY_SENT') {
+    return { ok: false, reason: 'followup-already-sent', code };
+  }
+  if (code === 'FOLLOWUP_TOO_LARGE') {
+    return { ok: false, reason: 'followup-too-large', code };
+  }
+  if (code === 'MINUTES_VERSION_NOT_FOUND') {
+    return { ok: false, reason: 'followup-version-not-found', code };
+  }
+  if (code === 'MINUTES_VERSION_STAGE') {
+    return { ok: false, reason: 'followup-version-stage', code };
+  }
+  if (code === 'MINUTES_VERSION_INCOMPLETE') {
+    return { ok: false, reason: 'followup-version-incomplete', code };
+  }
+  if (code === 'FOLLOWUP_REPLY_NO_INBOX') {
+    return { ok: false, reason: 'followup-reply-no-inbox', code };
+  }
+  if (code === 'FOLLOWUP_REPLY_AUTO_DRAFT_OFF') {
+    return { ok: false, reason: 'followup-reply-auto-draft-off', code };
+  }
+  if (code === 'FOLLOWUP_REPLY_BUSY') {
+    const rate = isRateLimitedError(error);
+    return {
+      ok: false,
+      reason: 'followup-reply-busy',
       code,
       retryAfterSeconds: rate.retryAfterSeconds,
     };
@@ -3883,6 +3972,382 @@ export async function writeMeetingChatRecap(
     return {
       ok: true,
       value: sanitizeChatRecapAnswer(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3t: Post-Meeting Follow-up Email Composer & Reply Tracking (#9741, Refs #4889) ---
+
+export interface LoadedFollowupNoteStatus {
+  status: MeetingFollowupNoteStatus;
+  estimate: FollowupAiCostEstimate | null;
+}
+
+export interface LoadedFollowupReplyStatus {
+  status: MeetingFollowupReplyStatus;
+  estimate: FollowupAiCostEstimate | null;
+}
+
+/**
+ * Lazily loads the recorder's follow-up email draft (`meetings.followup.draft`) ONLY when the composer modal opens.
+ * Deterministic and works 100% with AI turned off; enforces recorder-only, offline, and revoked-session guards.
+ */
+export async function loadMeetingFollowupDraft(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    stage?: MeetingFollowupStage;
+    versionLanguage?: MeetingFollowupLanguage;
+    bilingual?: boolean;
+    role: OrgRole;
+    isRecorder: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingFollowupDraft>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildFollowupDraftInput({
+    meetingId: input.meetingId,
+    stage: input.stage,
+    versionLanguage: input.versionLanguage,
+    bilingual: input.bilingual,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.followup.draft(built.payload);
+    return {
+      ok: true,
+      value: sanitizeFollowupDraft(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Opt-in Vy polish for structured follow-up lead and closing (`meetings.followup.wording`).
+ * Skips the RPC completely when `aiEnabled === false`; output is tainted and requires human review before Send.
+ */
+export async function requestMeetingFollowupWording(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    stage?: MeetingFollowupStage;
+    versionLanguage?: MeetingFollowupLanguage;
+    hint?: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingFollowupWording>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) {
+    return { ok: true, value: { ai: 'off', words: null } };
+  }
+
+  const built = buildFollowupWordingInput({
+    meetingId: input.meetingId,
+    stage: input.stage,
+    versionLanguage: input.versionLanguage,
+    hint: input.hint,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.followup.wording(built.payload);
+    return {
+      ok: true,
+      value: sanitizeFollowupWording(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Lazily checks whether the recorder's Vy can draft a personal-note follow-up email (`meetings.followup.noteStatus`).
+ * Skips the RPC completely when `aiEnabled === false`.
+ */
+export async function loadMeetingFollowupNoteStatus(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<LoadedFollowupNoteStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.aiEnabled) {
+    return {
+      ok: true,
+      value: {
+        status: { meetingId: input.meetingId, enabled: false, reason: 'off' },
+        estimate: null,
+      },
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.followup.noteStatus({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: {
+        status: sanitizeFollowupNoteStatus(raw, input.meetingId),
+        estimate: extractOptionalFollowupEstimate(raw),
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Opt-in member-scoped Vy personal-note follow-up drafter (`meetings.followup.note`).
+ * Skips the RPC completely when `aiEnabled === false`; output is tainted and requires human review before Send.
+ */
+export async function generateMeetingFollowupNote(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    stage?: MeetingFollowupStage;
+    versionLanguage?: MeetingFollowupLanguage;
+    hint?: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingFollowupNoteAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!input.aiEnabled) {
+    return {
+      ok: true,
+      value: { ai: 'off', errorCode: null, note: null, dropped: 0 },
+    };
+  }
+
+  const built = buildFollowupNoteInput({
+    meetingId: input.meetingId,
+    stage: input.stage,
+    versionLanguage: input.versionLanguage,
+    hint: input.hint,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.followup.note(built.payload);
+    return {
+      ok: true,
+      value: sanitizeFollowupNoteAnswer(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Queues post-meeting follow-up emails (`meetings.followup.send`, R2 external side effect) strictly on
+ * explicit human Send tap after enforcing all safety gates (`confirmUnpublished`, `confirmedOutsiders`,
+ * `confirmRepeat`, `reviewed` taint gate, `factsKey`, and stable `idempotencyKey`).
+ */
+export async function sendMeetingFollowup(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    style: MeetingFollowupStyle;
+    stage: MeetingFollowupStage;
+    versionLanguage?: MeetingFollowupLanguage;
+    bilingual?: boolean;
+    factsKey: string;
+    subject: string;
+    greeting?: string;
+    lead?: string;
+    closing?: string;
+    body?: string;
+    fromVy: boolean;
+    reviewed: boolean;
+    confirmUnpublished: boolean;
+    suggestedRecipients: readonly MeetingFollowupRecipient[];
+    recipients: readonly string[];
+    confirmedOutsiders: readonly string[];
+    confirmRepeat: boolean;
+    requireRepeatConfirm?: boolean;
+    recorderEmail?: string | null;
+    sendsLeft?: number;
+    idempotencyKey: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingFollowupSent>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+
+  const built = buildFollowupSendPayload({
+    meetingId: input.meetingId,
+    style: input.style,
+    stage: input.stage,
+    versionLanguage: input.versionLanguage,
+    bilingual: input.bilingual,
+    factsKey: input.factsKey,
+    subject: input.subject,
+    greeting: input.greeting,
+    lead: input.lead,
+    closing: input.closing,
+    body: input.body,
+    fromVy: input.fromVy,
+    reviewed: input.reviewed,
+    confirmUnpublished: input.confirmUnpublished,
+    suggestedRecipients: input.suggestedRecipients,
+    recipients: input.recipients,
+    confirmedOutsiders: input.confirmedOutsiders,
+    confirmRepeat: input.confirmRepeat,
+    requireRepeatConfirm: input.requireRepeatConfirm,
+    recorderEmail: input.recorderEmail,
+    sendsLeft: input.sendsLeft,
+    idempotencyKey: input.idempotencyKey,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.followup.send(built.payload);
+    return {
+      ok: true,
+      value: sanitizeFollowupSent(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads deterministic follow-up reply status per sent recipient (`meetings.followup.replies`).
+ * Zero AI, zero reply body reads; enforces recorder-only, offline, and revoked-session guards.
+ */
+export async function loadMeetingFollowupReplies(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingFollowupReplies>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.followup.replies({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: sanitizeFollowupReplies(raw, input.meetingId),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Lazily checks whether the recorder's Vy can check verified customer replies per action item
+ * (`meetings.followup.replyStatus`). Skips the RPC completely when `aiEnabled === false`.
+ */
+export async function loadMeetingFollowupReplyStatus(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<LoadedFollowupReplyStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.aiEnabled) {
+    return {
+      ok: true,
+      value: {
+        status: { meetingId: input.meetingId, enabled: false, reason: 'off' },
+        estimate: null,
+      },
+    };
+  }
+
+  try {
+    const raw = await deps.client.meetings.followup.replyStatus({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: {
+        status: sanitizeFollowupReplyStatus(raw, input.meetingId),
+        estimate: extractOptionalFollowupEstimate(raw),
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Opt-in Vy verification of verified customer follow-up replies per published action item
+ * (`meetings.followup.replyCheck`). Read-only (never auto-updates action items); skips RPC when AI is off.
+ */
+export async function runMeetingFollowupReplyCheck(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    isRecorder: boolean;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingFollowupReplyCheckAnswer>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!input.isRecorder) return { ok: false, reason: 'auth' };
+  if (!isValidUuid(input.meetingId)) return { ok: false, reason: 'invalid-input' };
+  if (!input.aiEnabled) return { ok: false, reason: 'summary-off' };
+
+  try {
+    const raw = await deps.client.meetings.followup.replyCheck({
+      meetingId: input.meetingId,
+    });
+    return {
+      ok: true,
+      value: sanitizeFollowupReplyCheckAnswer(raw),
     };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);

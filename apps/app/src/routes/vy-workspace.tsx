@@ -14,6 +14,9 @@ import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy
 import { VyTaskDetailDialog } from '../components/vy/vy-task-detail-dialog.tsx';
 import { CoworkerChatPanel } from '../components/coworker-chat-drawer.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { todayPath } from '../lib/today.ts';
+import { HR_WATCH_ID_PREFIX, hrWatchesToTasks, safeHrHref } from '../lib/vy-hr-watches.ts';
 
 function mapTaskStatus(status: string): TaskStatus {
   if (status === 'in_review') return 'readyForReview';
@@ -27,6 +30,8 @@ export function VyWorkspacePage() {
   const t = useTranslations('vyWorkspace');
   const coworkerNames = useCoworkerNames();
   const gmName = coworkerNames.gm;
+  const tFeed = useTranslations('hrEmployees.actionFeed');
+  const tHr = useTranslations('vyWorkspace.hrWatches');
   const navigate = useNavigate();
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -56,9 +61,37 @@ export function VyWorkspacePage() {
     planSteps: task.checklist ? task.checklist.map(c => c.text) : [],
   }));
 
-  const filteredTasks = filter === 'all' 
-    ? realTasks 
-    : realTasks.filter(t => t.status === filter);
+  // Ly's HR watches (#9729): deterministic, zero model calls, scoped by the server to owners, admins and L1 managers.
+  useModulesVersion();
+  let hrInstalled = false;
+  try {
+    hrInstalled = installedModules().includes('hr');
+  } catch {
+    hrInstalled = false;
+  }
+  const hrFeedQuery = useQuery({
+    ...orpc.hr.today.actionFeed.queryOptions({ input: { windowDays: 30 } }),
+    enabled: Boolean(orgId) && hrInstalled,
+    refetchInterval: 5 * 60 * 1000,
+    retry: false,
+  });
+  const hrTasks: TaskItem[] =
+    hrInstalled && hrFeedQuery.data
+      ? hrWatchesToTasks(hrFeedQuery.data.items, {
+          ownerName: coworkerNames.finance,
+          title: (id) => tFeed(`items.${id}`),
+          count: (count) => tFeed('itemCount', { count }),
+          due: (date) => tHr('due', { date: f.date(date) }),
+          noDue: tHr('noDue'),
+          sourceType: tHr('sourceType'),
+          openStep: tHr('openStep'),
+        })
+      : [];
+
+  const allTasks = [...realTasks, ...hrTasks];
+  const filteredTasks = filter === 'all'
+    ? allTasks
+    : allTasks.filter(t => t.status === filter);
 
   // Strict cross-org state isolation
   const [prevSlug, setPrevSlug] = useState(slug);
@@ -68,34 +101,41 @@ export function VyWorkspacePage() {
     setSelectedTask(null);
   }
 
-  const handleApprove = (id: string) => {
-    // Navigate to the real task detail flow
+  // Opens a rail item: an HR watch goes to its validated in-app HR screen in this org, anything else to its task.
+  const openTask = (id: string) => {
+    const isHrWatch = id.startsWith(HR_WATCH_ID_PREFIX);
+    const hrTask = isHrWatch ? (hrTasks.find((task) => task.id === id) ?? (selectedTask?.id === id ? selectedTask : undefined)) : undefined;
+    const hrHref = hrTask?.href ? safeHrHref(hrTask.href) : null;
+    const go = () => {
+      setSelectedTask(null);
+      // An HR watch never falls through to the task route, even when a refetch dropped it.
+      if (isHrWatch) {
+        if (hrHref !== null) void navigate({ href: todayPath(slug, hrHref) });
+        return;
+      }
+      void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
+    };
     if (typeof window !== 'undefined' && typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       document.startViewTransition(() => {
-        flushSync(() => {
-          setSelectedTask(null);
-          void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
-        });
+        flushSync(go);
       });
     } else {
-      setSelectedTask(null);
-      void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
+      go();
     }
   };
 
-  const handleStart = (id: string) => {
-    if (typeof window !== 'undefined' && typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      document.startViewTransition(() => {
-        flushSync(() => {
-          setSelectedTask(null);
-          void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
-        });
-      });
-    } else {
-      setSelectedTask(null);
-      void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
+  // One click on an HR watch opens its HR screen (the rail already runs the view transition); other items open their detail.
+  const openRailItem = (task: TaskItem) => {
+    if (!task.id.startsWith(HR_WATCH_ID_PREFIX)) {
+      setSelectedTask(task);
+      return;
     }
+    const hrHref = task.href ? safeHrHref(task.href) : null;
+    if (hrHref !== null) void navigate({ href: todayPath(slug, hrHref) });
   };
+
+  const handleApprove = openTask;
+  const handleStart = openTask;
 
   return (
     <div className="flex flex-col lg:flex-row h-full overflow-hidden bg-background">
@@ -131,7 +171,7 @@ export function VyWorkspacePage() {
         filter={filter}
         onFilterChange={setFilter}
         tasks={filteredTasks}
-        onSelectTask={setSelectedTask}
+        onSelectTask={openRailItem}
       />
 
       <VyTaskDetailDialog

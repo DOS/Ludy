@@ -4,7 +4,7 @@
 // as text for an invite they send themselves. The day is only ever one an item of the minutes gave, shown here and never typed. When no item gave a day, the card offers up to three free days from the recorder's own
 // calendar instead (#7679), each labelled as a suggestion; nothing is saved until the click. The card is absent when nothing qualifies, and needs no AI.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { NEXT_MEETING_STEP, type NextMeetingConfirmed, type NextMeetingStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -12,6 +12,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText, ListSkeleton, LoadError } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { copyPlainText } from '../lib/open-actions-filters.ts';
 
 // Read fresh each time the card mounts: the days are the minutes' now (an item redacted since is gone).
 const FRESH = { staleTime: 0, gcTime: 0, refetchOnMount: 'always', refetchOnWindowFocus: false } as const;
@@ -66,24 +67,14 @@ function uniqueNonEmptyItems(items: readonly string[]): string[] {
   return out;
 }
 
-async function copyAgendaToClipboard(text: string): Promise<boolean> {
-  if (text === '') return false;
-  const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
-  if (!clipboard?.writeText) return false;
-  try {
-    await clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function NextMeetingOpenItemsFallback({
+  meetingId,
   title,
   agenda,
   heading,
   note,
 }: {
+  meetingId: string;
   title: string;
   agenda: readonly string[];
   heading?: string | undefined;
@@ -91,11 +82,49 @@ function NextMeetingOpenItemsFallback({
 }) {
   const t = useTranslations('meetings.next');
   const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const items = uniqueNonEmptyItems(agenda);
   const text = openItemsAgendaText({ title, agendaTitle: t('agendaTitle'), agenda: items });
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    seqRef.current += 1;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setCopied(null);
+  }, [meetingId, text]);
+
   const copyOpenItems = async () => {
-    setCopied((await copyAgendaToClipboard(text)) ? 'ok' : 'failed');
+    const seq = ++seqRef.current;
+    const ok = await copyPlainText(text, typeof navigator === 'undefined' ? undefined : navigator.clipboard);
+    if (!mountedRef.current || seqRef.current !== seq) return;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setCopied(ok ? 'ok' : 'failed');
+    if (ok) {
+      timerRef.current = setTimeout(() => {
+        if (!mountedRef.current || seqRef.current !== seq) return;
+        setCopied(null);
+        timerRef.current = null;
+      }, 2500);
+    }
   };
 
   return (
@@ -147,7 +176,7 @@ export function MeetingNextMeeting({
   const status = useQuery({ ...orpc.meetings.next.status.queryOptions({ input: { meetingId } }), ...FRESH });
   if (!inDialog) {
     if (!status.data || (status.data.candidates.length === 0 && status.data.suggestions.length === 0)) return null;
-    return <NextMeetingCard meetingId={meetingId} status={status.data} refresh={() => void status.refetch()} />;
+    return <NextMeetingCard key={meetingId} meetingId={meetingId} status={status.data} refresh={() => void status.refetch()} />;
   }
   if (status.isPending) {
     return (
@@ -163,7 +192,7 @@ export function MeetingNextMeeting({
       <div className="space-y-3" data-testid="meeting-next-error">
         <LoadError error={status.error} refetch={status.refetch} isFetching={status.isFetching} />
         {effectiveAgenda.length > 0 && (
-          <NextMeetingOpenItemsFallback title={effectiveTitle} agenda={effectiveAgenda} note={t('loadErrorDesc')} />
+          <NextMeetingOpenItemsFallback meetingId={meetingId} title={effectiveTitle} agenda={effectiveAgenda} note={t('loadErrorDesc')} />
         )}
       </div>
     );
@@ -171,6 +200,7 @@ export function MeetingNextMeeting({
   if (!status.data || (status.data.candidates.length === 0 && status.data.suggestions.length === 0)) {
     return (
       <NextMeetingOpenItemsFallback
+        meetingId={meetingId}
         title={effectiveTitle}
         agenda={effectiveAgenda}
         heading={t('emptyTitle')}
@@ -178,7 +208,7 @@ export function MeetingNextMeeting({
       />
     );
   }
-  return <NextMeetingCard meetingId={meetingId} status={status.data} refresh={() => void status.refetch()} inDialog />;
+  return <NextMeetingCard key={meetingId} meetingId={meetingId} status={status.data} refresh={() => void status.refetch()} inDialog />;
 }
 
 function NextMeetingCard({
@@ -206,6 +236,9 @@ function NextMeetingCard({
   const [length, setLength] = useState(status.lengthMinutes);
   const [done, setDone] = useState<NextMeetingConfirmed | null>(null);
   const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
+  const mountedRef = useRef(true);
+  const copySeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const minute = toMinute(time);
   const lengths = LENGTHS.includes(length as (typeof LENGTHS)[number]) ? LENGTHS : ([...LENGTHS, length] as number[]).sort((a, b) => a - b);
   const dayText = (d: string): string => new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`));
@@ -225,21 +258,61 @@ function NextMeetingCard({
       if (code === 'NEXT_MEETING_DATE_INVALID' || code === 'NEXT_MEETING_SLOT_BUSY') refresh();
     },
   });
+  const addResetRef = useRef(add.reset);
+  addResetRef.current = add.reset;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setDone(null);
+    setCopied(null);
+    addResetRef.current();
+  }, [meetingId]);
 
   const copy = async () => {
-    // A time that is not valid has no text to copy (the button is off then): never a made-up midnight.
-    if (minute === null) return;
-    try {
-      await navigator.clipboard.writeText(nextMeetingAgendaText({ title: status.title, dayText: dayText(day), minute, agendaTitle: t('agendaTitle'), agenda: status.agenda }));
-      setCopied('ok');
-    } catch {
-      setCopied('failed');
+    // A time that is not valid or missing day has no text to copy (the button is off then): never a made-up midnight.
+    if (minute === null || day === '') return;
+    const seq = ++copySeqRef.current;
+    const text = nextMeetingAgendaText({ title: status.title, dayText: dayText(day), minute, agendaTitle: t('agendaTitle'), agenda: status.agenda });
+    const ok = await copyPlainText(text, typeof navigator === 'undefined' ? undefined : navigator.clipboard);
+    if (!mountedRef.current || copySeqRef.current !== seq) return;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(ok ? 'ok' : 'failed');
+    if (ok) {
+      copyTimerRef.current = setTimeout(() => {
+        if (!mountedRef.current || copySeqRef.current !== seq) return;
+        setCopied(null);
+        copyTimerRef.current = null;
+      }, 2500);
     }
   };
 
   const ids = { day: `next-day-${meetingId}`, time: `next-time-${meetingId}`, length: `next-length-${meetingId}`, why: `next-why-${meetingId}` };
   // Any edit starts a new proposal: the answer of the last click, a copy notice and an error of the last try no longer describe what is on screen.
   const edited = () => {
+    copySeqRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     setDone(null);
     setCopied(null);
     add.reset();

@@ -112,9 +112,52 @@ export const PROJECT_LABEL_COLOR_TOKENS = [
 export type ProjectLabelColorToken = (typeof PROJECT_LABEL_COLOR_TOKENS)[number];
 export const zProjectLabelColorToken = z.enum(PROJECT_LABEL_COLOR_TOKENS);
 
+export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
+export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const zProjectBudgetCurrency = z.enum(PROJECT_BUDGET_CURRENCIES);
+
 export const PROJECT_MILESTONE_STATUSES = ['open', 'completed', 'archived'] as const;
 export type ProjectMilestoneStatus = (typeof PROJECT_MILESTONE_STATUSES)[number];
 export const zProjectMilestoneStatus = z.enum(PROJECT_MILESTONE_STATUSES);
+
+export const PROJECT_MILESTONE_BILLING_STATUSES = [
+  'none',
+  'ready_for_acceptance',
+  'acceptance_sent',
+  'accepted',
+  'invoice_proposed',
+  'invoiced',
+  'partially_collected',
+  'collected',
+] as const;
+export type ProjectMilestoneBillingStatus = (typeof PROJECT_MILESTONE_BILLING_STATUSES)[number];
+export const zProjectMilestoneBillingStatus = z.enum(PROJECT_MILESTONE_BILLING_STATUSES);
+
+export const PROJECT_MILESTONE_STANDALONE_BILLING_STATUSES = [
+  'none',
+  'ready_for_acceptance',
+  'accepted',
+  'invoiced',
+  'partially_collected',
+  'collected',
+] as const;
+export type ProjectMilestoneStandaloneBillingStatus =
+  (typeof PROJECT_MILESTONE_STANDALONE_BILLING_STATUSES)[number];
+export const zProjectMilestoneStandaloneBillingStatus = z.enum(PROJECT_MILESTONE_STANDALONE_BILLING_STATUSES);
+
+export const PROJECT_MILESTONE_INVOICE_REF_MAX = 120;
+export const PROJECT_MILESTONE_CERT_CODE_MAX = 64;
+
+export const zProjectMilestoneBillableAmount = z
+  .string()
+  .trim()
+  .regex(/^\d{1,14}(\.\d{1,4})?$/, 'positive decimal billable amount up to 4 decimal places')
+  .refine((v) => /[1-9]/.test(v), 'billable amount must be greater than zero');
+
+export const zProjectMilestoneMoneyAmount = z
+  .string()
+  .trim()
+  .regex(/^\d{1,14}(\.\d{1,4})?$/, 'non-negative decimal amount up to 4 decimal places');
 
 export const zProjectLabelSummary = z.object({
   id: zId,
@@ -147,8 +190,47 @@ export const zProjectMilestone = z.object({
   taskCount: z.number().int().nonnegative(),
   doneTaskCount: z.number().int().nonnegative(),
   goals: z.array(zProjectGoalAlignmentBadge).optional(),
+  billableAmount: z.string().nullable().optional(),
+  billingCurrency: zProjectBudgetCurrency.nullable().optional(),
+  billingStatus: zProjectMilestoneBillingStatus.nullable().optional(),
+  billingDueOn: zLocalDate.nullable().optional(),
+  acceptanceEnvelopeId: zId.nullable().optional(),
+  acceptanceCertificateCode: z.string().nullable().optional(),
+  acceptedAt: z.string().nullable().optional(),
+  billingProposalId: zId.nullable().optional(),
+  financeDraftId: zId.nullable().optional(),
+  paymentIntentId: zId.nullable().optional(),
+  invoiceRef: z.string().nullable().optional(),
+  billedAmount: z.string().nullable().optional(),
+  billedAt: z.string().nullable().optional(),
+  collectedAmount: z.string().nullable().optional(),
+  collectedAt: z.string().nullable().optional(),
 });
 export type ProjectMilestone = z.infer<typeof zProjectMilestone>;
+
+export const zProjectMilestoneBillingCurrencyBucket = z.object({
+  currency: zProjectBudgetCurrency,
+  milestoneCount: z.number().int().nonnegative(),
+  plannedBillableAmount: z.string().regex(/^\d{1,24}\.\d{4}$/),
+  pendingAcceptanceAmount: z.string().regex(/^\d{1,24}\.\d{4}$/),
+  acceptedUnbilledAmount: z.string().regex(/^\d{1,24}\.\d{4}$/),
+  billedAmount: z.string().regex(/^\d{1,24}\.\d{4}$/),
+  collectedAmount: z.string().regex(/^\d{1,24}\.\d{4}$/),
+  cashGapAmount: z.string().regex(/^\d{1,24}\.\d{4}$/),
+  collectionPct: z.string().nullable(),
+  overdueCount: z.number().int().nonnegative(),
+  readyForAcceptanceCount: z.number().int().nonnegative(),
+});
+export type ProjectMilestoneBillingCurrencyBucket = z.infer<typeof zProjectMilestoneBillingCurrencyBucket>;
+
+export const zProjectMilestoneBillingSummary = z.object({
+  hasBillableMilestones: z.boolean(),
+  totalBillableMilestones: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+  readyForAcceptanceCount: z.number().int().nonnegative(),
+  currencies: z.array(zProjectMilestoneBillingCurrencyBucket),
+});
+export type ProjectMilestoneBillingSummary = z.infer<typeof zProjectMilestoneBillingSummary>;
 
 export const zProjectIssueTemplate = z.object({
   id: zId,
@@ -246,10 +328,6 @@ export const zProjectVisibility = z.enum(PROJECT_VISIBILITIES);
 export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retainer'] as const;
 export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
 export const zProjectBillingMode = z.enum(PROJECT_BILLING_MODES);
-
-export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
-export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
-export const zProjectBudgetCurrency = z.enum(PROJECT_BUDGET_CURRENCIES);
 
 export const PROJECT_BUDGET_STATUSES = ['none', 'healthy', 'warning_80', 'over_100'] as const;
 export type ProjectBudgetStatus = (typeof PROJECT_BUDGET_STATUSES)[number];
@@ -688,6 +766,7 @@ export const zProjectDetail = z.object({
   hrAlignment: zProjectGoalHrAlignment.nullable().optional(),
   budgetSummary: zProjectBudgetSummary.optional(),
   marginSummary: zProjectMarginSummary.optional(),
+  milestoneBillingSummary: zProjectMilestoneBillingSummary.optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
   goals: z.array(zProjectGoalAlignmentBadge).optional(),
@@ -2094,6 +2173,7 @@ export const zProjectTimeSummaryResult = z.object({
   projectCurrency: zProjectBudgetCurrency.optional(),
   budgetSummary: zProjectBudgetSummary.optional(),
   marginSummary: zProjectMarginSummary.optional(),
+  milestoneBillingSummary: zProjectMilestoneBillingSummary.optional(),
 });
 export type ProjectTimeSummaryResult = z.infer<typeof zProjectTimeSummaryResult>;
 
@@ -2737,6 +2817,7 @@ export type ProjectMilestonesListInput = z.infer<typeof zProjectMilestonesListIn
 export const zProjectMilestonesListResult = z.object({
   projectId: zId,
   milestones: z.array(zProjectMilestone),
+  milestoneBillingSummary: zProjectMilestoneBillingSummary.optional(),
 });
 export type ProjectMilestonesListResult = z.infer<typeof zProjectMilestonesListResult>;
 
@@ -2745,6 +2826,9 @@ export const zProjectMilestoneCreateInput = z.strictObject({
   name: z.string().trim().min(1).max(PROJECT_MILESTONE_NAME_MAX),
   description: z.string().trim().max(PROJECT_MILESTONE_DESCRIPTION_MAX).nullable().optional(),
   targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  billableAmount: zProjectMilestoneBillableAmount.nullable().optional(),
+  billingCurrency: zProjectBudgetCurrency.optional(),
+  billingDueOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
 });
 export type ProjectMilestoneCreateInput = z.input<typeof zProjectMilestoneCreateInput>;
 
@@ -2755,16 +2839,28 @@ export const zProjectMilestoneUpdateFields = z.strictObject({
   description: z.string().trim().max(PROJECT_MILESTONE_DESCRIPTION_MAX).nullable().optional(),
   targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
   status: zProjectMilestoneStatus.optional(),
+  billableAmount: zProjectMilestoneBillableAmount.nullable().optional(),
+  billingCurrency: zProjectBudgetCurrency.optional(),
+  billingDueOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
 });
 export const validMilestoneUpdateInput = (v: {
   name?: string | undefined;
   description?: string | null | undefined;
   targetOn?: string | null | undefined;
   status?: ProjectMilestoneStatus | undefined;
+  billableAmount?: string | null | undefined;
+  billingCurrency?: ProjectBudgetCurrency | undefined;
+  billingDueOn?: string | null | undefined;
 }): boolean =>
-  v.name !== undefined || v.description !== undefined || v.targetOn !== undefined || v.status !== undefined;
+  v.name !== undefined ||
+  v.description !== undefined ||
+  v.targetOn !== undefined ||
+  v.status !== undefined ||
+  v.billableAmount !== undefined ||
+  v.billingCurrency !== undefined ||
+  v.billingDueOn !== undefined;
 export const PROJECT_MILESTONE_UPDATE_ISSUE = {
-  message: 'Provide at least one field to update (name, description, targetOn, or status)',
+  message: 'Provide at least one field to update (name, description, targetOn, status, billableAmount, billingCurrency, or billingDueOn)',
   path: ['name'],
 };
 export const zProjectMilestoneUpdateInput = zProjectMilestoneUpdateFields.refine(
@@ -2773,8 +2869,20 @@ export const zProjectMilestoneUpdateInput = zProjectMilestoneUpdateFields.refine
 );
 export type ProjectMilestoneUpdateInput = z.infer<typeof zProjectMilestoneUpdateInput>;
 
+export const zProjectMilestoneUpdateBillingInput = z.strictObject({
+  projectId: zId,
+  milestoneId: zId,
+  billingStatus: zProjectMilestoneStandaloneBillingStatus,
+  invoiceRef: z.string().trim().max(PROJECT_MILESTONE_INVOICE_REF_MAX).nullable().optional(),
+  billedAmount: zProjectMilestoneMoneyAmount.nullable().optional(),
+  collectedAmount: zProjectMilestoneMoneyAmount.nullable().optional(),
+  billingDueOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+});
+export type ProjectMilestoneUpdateBillingInput = z.infer<typeof zProjectMilestoneUpdateBillingInput>;
+
 export const zProjectMilestoneMutateResult = z.object({
   milestone: zProjectMilestone,
+  milestoneBillingSummary: zProjectMilestoneBillingSummary.optional(),
 });
 export type ProjectMilestoneMutateResult = z.infer<typeof zProjectMilestoneMutateResult>;
 
