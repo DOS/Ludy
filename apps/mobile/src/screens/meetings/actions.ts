@@ -5968,7 +5968,7 @@ export async function loadOrgSettingsGovernance(
 export async function loadOrgAdminTemplates(
   deps: MeetingActionDeps,
   input: { role: OrgRole },
-): Promise<MeetingActionOutcome<{ templates: any[] }>> {
+): Promise<MeetingActionOutcome<{ templates: MinutesTemplateView[] }>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   if (!canManageOrgMeetingsAdmin(input)) return { ok: false, reason: 'auth' };
   try {

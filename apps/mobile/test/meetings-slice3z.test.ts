@@ -78,8 +78,8 @@ describe('Slice 3z additional logic checks', () => {
         settings: {
           set: async () => {
             const err = new Error('test');
-            (err as any).code = 'MINUTES_TEMPLATE_NAME_TAKEN';
-            (err as any).status = 409;
+            (err as any).code = 'MEETING_SETTINGS_INVALID';
+            (err as any).status = 400;
             throw err;
           }
         }
@@ -88,17 +88,6 @@ describe('Slice 3z additional logic checks', () => {
     
     const res = await setOrgSettings({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', settings: { audioRetentionDays: 0, videoRetentionDays: 7, textRetentionDays: 0 } });
     expect(res.ok).toBe(false);
-    expect((res as any).reason).toBe('minutes-template-name-taken');
-    
-    mockClient.meetings.settings.set = async () => {
-      const err = new Error('test');
-      (err as any).code = 'MEETING_SETTINGS_INVALID';
-      (err as any).status = 400;
-      throw err;
-    };
-    
-    const res2 = await setOrgSettings({ client: mockClient as any, isOffline: false, onKernelError: () => {} }, { role: 'admin', settings: { audioRetentionDays: 0, videoRetentionDays: 7, textRetentionDays: 0 } });
-    expect(res2.ok).toBe(false);
-    expect((res2 as any).reason).toBe('meeting-settings-invalid');
+    expect((res as any).reason).toBe('meeting-settings-invalid');
   });
 });

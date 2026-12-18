@@ -3295,9 +3295,9 @@ describe('Slice 3z: Org Settings & Templates Governance contract sync (#9822)', 
     const { MEETING_AUDIO_RETENTION_CHOICES, MEETING_VIDEO_RETENTION_CHOICES, MEETING_TEXT_RETENTION_CHOICES, } = await import(modelPath.href);
     const m = await import('../src/screens/meetings/slice3z-model.ts');
     
-    expect([...m.MEETING_AUDIO_RETENTION_CHOICES].sort()).toEqual([...MEETING_AUDIO_RETENTION_CHOICES].sort());
-    expect([...m.MEETING_VIDEO_RETENTION_CHOICES].sort()).toEqual([...MEETING_VIDEO_RETENTION_CHOICES].sort());
-    expect([...m.MEETING_TEXT_RETENTION_CHOICES].sort()).toEqual([...MEETING_TEXT_RETENTION_CHOICES].sort());
+    expect([...m.MEETING_AUDIO_RETENTION_CHOICES].sort((a, b) => a - b)).toEqual([...MEETING_AUDIO_RETENTION_CHOICES].sort((a, b) => a - b));
+    expect([...m.MEETING_VIDEO_RETENTION_CHOICES].sort((a, b) => a - b)).toEqual([...MEETING_VIDEO_RETENTION_CHOICES].sort((a, b) => a - b));
+    expect([...m.MEETING_TEXT_RETENTION_CHOICES].sort((a, b) => a - b)).toEqual([...MEETING_TEXT_RETENTION_CHOICES].sort((a, b) => a - b));
     expect(m.meetingSettingsProblem({ audioRetentionDays: 30, videoRetentionDays: 7 })).toBeNull();
     expect(m.meetingSettingsProblem({ audioRetentionDays: 0, videoRetentionDays: 30 })).toBe('video_longer_than_audio');
   });

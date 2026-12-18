@@ -23,6 +23,7 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import type { MeetingSettings, MeetingConsentPolicyState, MeetingMinutesEsignState, MinutesTemplateView } from './slice3z-model.ts';
 import { MeetingsOrgSettingsTab } from './MeetingsOrgSettingsTab.tsx';
 import { MeetingsOrgTemplatesTab } from './MeetingsOrgTemplatesTab.tsx';
 import {
@@ -381,7 +382,7 @@ if (outcome.code === 'FORBIDDEN') {
     refetchOnWindowFocus: false,
   });
 
-  const orgSettingsQuery = useQuery<any, QueryReasonError>({
+  const orgSettingsQuery = useQuery<{ settings: MeetingSettings; consentPolicy: MeetingConsentPolicyState; minutesEsign: MeetingMinutesEsignState }, QueryReasonError>({
     queryKey: orgSettingsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
@@ -404,7 +405,7 @@ if (outcome.code === 'FORBIDDEN') {
     refetchOnWindowFocus: false,
   });
 
-  const adminTemplatesQuery = useQuery<any, QueryReasonError>({
+  const adminTemplatesQuery = useQuery<{ templates: MinutesTemplateView[] }, QueryReasonError>({
     queryKey: adminTemplatesQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
@@ -1390,10 +1391,10 @@ if (outcome.code === 'FORBIDDEN') {
                 <MeetingsOrgSettingsTab
                   feedback={settingsFeedback}
                   query={orgSettingsQuery}
-                  feedback={settingsFeedback}
                   isReadOnly={isReadOnly}
 
                   onSaveSettings={async (input) => {
+                    setSettingsFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
                                         const res = await setOrgSettings({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, settings: input });
@@ -1446,10 +1447,10 @@ if (outcome.code === 'FORBIDDEN') {
                 <MeetingsOrgTemplatesTab
                   feedback={templatesFeedback}
                   query={adminTemplatesQuery}
-                  feedback={templatesFeedback}
                   isReadOnly={isReadOnly}
 
                   onCreate={async (input) => {
+                    setTemplatesFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
                                         const res = await createOrgTemplate({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, ...input });
@@ -1464,12 +1465,13 @@ if (outcome.code === 'FORBIDDEN') {
                   }}
 
                   onUpdate={async (id, input) => {
+                    setTemplatesFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
                                         const res = await updateOrgTemplate({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, templateId: id, ...input });
                     if (scopeRef.current !== activeScope || !mountedRef.current || !isSameOnlineTenantEpoch(startEpoch)) return false;
 
-                    if (!res.ok) { handleAdminOutcomeFailure(res); setTemplatesFeedback({ tone: 'danger', text: res.code ? t(safeMeetingErrorKey(res.reason as any)) : t('meetings.admin.links.error') }); return false; }
+                    if (!res.ok) { handleAdminOutcomeFailure(res); setTemplatesFeedback({ tone: 'danger', text: res.code ? t(safeMeetingErrorKey(res.reason!)) : t('meetings.admin.templates.error') }); return false; }
                     setTemplatesFeedback(null);
                     void qc.invalidateQueries({ queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug] });
                     void qc.invalidateQueries({ queryKey: ['meetings', 'org-templates', serverUrl, orgSlug] });
@@ -1478,12 +1480,13 @@ if (outcome.code === 'FORBIDDEN') {
                   }}
 
                   onArchive={async (id) => {
+                    setTemplatesFeedback(null);
                     const activeScope = scopeRef.current;
                     const startEpoch = meetingsCache.epoch();
                                         const res = await archiveOrgTemplate({ client, isOffline: isReadOnly, onKernelError: (err) => void session.reportKernelError(err) }, { role, templateId: id });
                     if (scopeRef.current !== activeScope || !mountedRef.current || !isSameOnlineTenantEpoch(startEpoch)) return false;
 
-                    if (!res.ok) { handleAdminOutcomeFailure(res); setTemplatesFeedback({ tone: 'danger', text: res.code ? t(safeMeetingErrorKey(res.reason as any)) : t('meetings.admin.links.error') }); return false; }
+                    if (!res.ok) { handleAdminOutcomeFailure(res); setTemplatesFeedback({ tone: 'danger', text: res.code ? t(safeMeetingErrorKey(res.reason!)) : t('meetings.admin.templates.error') }); return false; }
                     setTemplatesFeedback(null);
                     void qc.invalidateQueries({ queryKey: ['meetings', 'admin-templates', serverUrl, orgSlug] });
                     void qc.invalidateQueries({ queryKey: ['meetings', 'org-templates', serverUrl, orgSlug] });

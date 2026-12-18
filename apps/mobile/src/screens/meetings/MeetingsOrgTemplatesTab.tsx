@@ -150,6 +150,11 @@ const filtered = useMemo(() => {
     return (
       <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface, gap: 16 }]}>
         <SectionHeading>{editingId === 'new' ? t('meetings.admin.templates.create') : t('meetings.admin.templates.edit')}</SectionHeading>
+        {feedback ? (
+          <Banner tone={feedback.tone}>
+            <Body tone={feedback.tone === 'danger' ? 'danger' : 'normal'}>{feedback.text}</Body>
+          </Banner>
+        ) : null}
         
         <View style={{ gap: 4 }}>
           <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{t('meetings.admin.templates.name')}</Text>
@@ -286,7 +291,7 @@ const filtered = useMemo(() => {
                       <SecondaryButton label={t('meetings.admin.templates.archive')} onPress={() => void handleArchive(tpl.id)} disabled={isReadOnly || submitting} />
                     </>
                   ) : (
-                    <SecondaryButton label={t('meetings.admin.templates.edit')} onPress={() => handleEdit(tpl)} disabled={isReadOnly} />
+                    <SecondaryButton label={t('meetings.admin.templates.view')} onPress={() => handleEdit(tpl)} disabled={isReadOnly} />
                   )}
                   <SecondaryButton label={t('meetings.admin.templates.duplicate')} onPress={() => handleDuplicate(tpl)} disabled={isReadOnly || activeCount >= TEMPLATES_ACTIVE_MAX} />
                 </View>
