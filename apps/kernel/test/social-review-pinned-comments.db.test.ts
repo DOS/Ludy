@@ -33,7 +33,7 @@ const DAY = 86_400_000;
 
 const rawSql = defineCommand({
   sideEffect: 'none',
-  name: 'test.review_pin.raw',
+  name: 'social.test_review_pin_raw',
   input: z.object({ text: z.string(), params: z.array(z.unknown()) }),
   risk: 'R1',
   access: ['owner', 'admin', 'member', 'viewer'],
@@ -116,7 +116,7 @@ suite('social public review pinned and resolvable comments on PostgreSQL (#9796)
 
   const exec = <O>(o: Org, user: string, name: string, input: unknown) => rt.execute<O>(name, input, { actor: asUser(user), orgId: o.orgId });
   const raw = (o: Org, user: string, text: string, params: unknown[] = []) =>
-    exec<{ ok: true; rows: number } | { ok: false; code: string; message: string }>(o, user, 'test.review_pin.raw', { text, params });
+    exec<{ ok: true; rows: number } | { ok: false; code: string; message: string }>(o, user, 'social.test_review_pin_raw', { text, params });
   const refusal = (p: Promise<unknown>) => p.then(() => 'resolved', (e: unknown) => (e as { code?: string }).code ?? String(e));
   const links = (o: Org, user: string, postId: string) =>
     rt.query<{ links: ReviewLinkView[]; feedback: ReviewFeedbackView[] }>('social.review_link.list', { postId }, { actor: asUser(user), orgId: o.orgId });

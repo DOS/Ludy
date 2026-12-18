@@ -165,7 +165,7 @@ function Marker({
   style,
 }: {
   pin: BoardPin | null;
-  badge?: string;
+  badge?: string | undefined;
   onClick?: () => void;
   label: string;
   className?: string;
