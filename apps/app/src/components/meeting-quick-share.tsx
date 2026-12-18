@@ -167,7 +167,9 @@ export function MeetingQuickShareSheet({
     published: activeStage === 'published',
     tainted:
       activeStage === 'draft' &&
-      (Boolean(results.draft?.tainted) || activeItems.some((i) => i.tainted)),
+      (Boolean(results.draft?.tainted) ||
+        activeItems.some((i) => i.tainted) ||
+        (results.transcriptUnread ?? 0) > 0),
     summary: activeSummary,
     decisions: activeDecisions,
     items: resolvedItems,

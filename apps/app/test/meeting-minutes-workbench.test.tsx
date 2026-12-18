@@ -365,7 +365,7 @@ describe('meeting-minutes-workbench pure helpers (#9744)', () => {
   it('counts lines and Unicode code points accurately', () => {
     expect(countLinesAndChars('')).toEqual({ lines: 0, chars: 0 });
     expect(countLinesAndChars('   \n  ')).toEqual({ lines: 0, chars: 6 });
-    expect(countLinesAndChars('• Dòng 1 😀\r\n• Dòng 2')).toEqual({ lines: 2, chars: 20 });
+    expect(countLinesAndChars('• Dòng 1 😀\r\n• Dòng 2')).toEqual({ lines: 2, chars: 19 });
   });
 
   it('gates formal minutes copy for readers (published only) and recorders (published or reviewed draft, blocking tainted)', () => {
@@ -415,8 +415,8 @@ describe('meeting-minutes-workbench pure helpers (#9744)', () => {
 
     const orig = formatFormalMinutesPlainText({
       company: 'Công ty Ánh Dương',
-      title: 'Họp giao ban Q1\u200F',
-      place: '  Phòng họp tầng 3\u202E ',
+      title: 'Họp giao ban\tQ1\u200F',
+      place: '  Phòng họp\ntầng 3\u202E ',
       model,
       translatedVersion: enVersion,
       displayMode: 'original',
@@ -424,6 +424,7 @@ describe('meeting-minutes-workbench pure helpers (#9744)', () => {
     });
     expect(orig).toContain('CÔNG TY ÁNH DƯƠNG');
     expect(orig).toContain('BIÊN BẢN CUỘC HỌP');
+    expect(orig).toContain('V/v: Họp giao ban Q1');
     expect(orig).toContain('Địa điểm: Phòng họp tầng 3');
     expect(orig).toContain('Anh Nam (Người ghi biên bản), Chị Lan');
     expect(orig).not.toContain(USER_UNKNOWN);
@@ -477,6 +478,16 @@ describe('meeting-minutes-workbench pure helpers (#9744)', () => {
         place: 'Online',
         model,
         draftFallback: { summary: 'Vy nháp', decisions: [], items: [], tainted: true },
+      }),
+    ).toBe('');
+
+    expect(
+      formatFormalMinutesPlainText({
+        company: 'Ánh Dương',
+        title: 'Họp tuần',
+        place: 'Online',
+        model,
+        draftFallback: { summary: '-', decisions: [], items: [], tainted: false },
       }),
     ).toBe('');
 

@@ -791,7 +791,6 @@ export function FollowupForm({
           <Button
             type="button"
             variant="outline"
-            size="sm"
             className="max-md:min-h-11"
             disabled={busyAi || activeReviewBlocked || emailPlainText === ''}
             onClick={handleCopyEmail}
@@ -800,7 +799,7 @@ export function FollowupForm({
             {t('copyEmail')}
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground empty:hidden" role="status" aria-live="polite" data-testid="followup-copy-status">
+        <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="followup-copy-status">
           {copyState === 'copied' ? t('emailCopied') : copyState === 'failed' ? t('emailCopyFailed') : ''}
         </p>
       </div>

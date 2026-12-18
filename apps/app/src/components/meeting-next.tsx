@@ -285,8 +285,8 @@ function NextMeetingCard({
   }, [meetingId]);
 
   const copy = async () => {
-    // A time that is not valid has no text to copy (the button is off then): never a made-up midnight.
-    if (minute === null) return;
+    // A time that is not valid or missing day has no text to copy (the button is off then): never a made-up midnight.
+    if (minute === null || day === '') return;
     const seq = ++copySeqRef.current;
     const text = nextMeetingAgendaText({ title: status.title, dayText: dayText(day), minute, agendaTitle: t('agendaTitle'), agenda: status.agenda });
     const ok = await copyPlainText(text, typeof navigator === 'undefined' ? undefined : navigator.clipboard);

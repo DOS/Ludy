@@ -86,6 +86,11 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
       out += '\n';
       continue;
     }
+    // Convert tabs (and line breaks in single-line mode) to spaces so adjacent words never concatenate.
+    if (ch === '\t' || (!preserveNewline && (ch === '\n' || ch === '\r'))) {
+      out += ' ';
+      continue;
+    }
     // Strip ASCII/C1 control characters and Unicode bidi control/isolate characters.
     const isControl = code < 0x20 || (code >= 0x7f && code <= 0x9f);
     const isBidi =
@@ -258,7 +263,8 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   blocks.push(headerLines.join('\n'));
 
   if (!model.published && input.draftFallback) {
-    const draftSummary = sanitizeMultiline(input.draftFallback.summary);
+    const rawDraftSummary = sanitizeMultiline(input.draftFallback.summary);
+    const draftSummary = rawDraftSummary === '-' ? '' : rawDraftSummary;
     const draftDecisions = input.draftFallback.decisions
       .map((d) => sanitizeInline(d))
       .filter((d) => d !== '');
@@ -278,7 +284,7 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
     if (draftSummary === '' && draftDecisions.length === 0 && draftActions.length === 0) {
       return '';
     }
-    if (draftSummary !== '' && draftSummary !== '-') {
+    if (draftSummary !== '') {
       blocks.push(`${labels.content}\n${draftSummary}`);
     }
     if (draftDecisions.length > 0) {
@@ -294,13 +300,15 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   const activeModel = effectiveMode === 'translated' && translated ? translated : model;
 
   const contentLines: string[] = [];
-  activeModel.sections.forEach((section, idx) => {
+  let sectionNum = 0;
+  activeModel.sections.forEach((section) => {
     const body = sanitizeMultiline(section.text);
     if (body === '') return;
     if (section.key !== null) {
       const heading = sanitizeInline(section.title ?? input.sectionTitleOf?.(section.key) ?? '');
       if (heading !== '') {
-        contentLines.push(`${idx + 1}. ${heading}\n${body}`);
+        sectionNum += 1;
+        contentLines.push(`${sectionNum}. ${heading}\n${body}`);
         return;
       }
     }
@@ -322,14 +330,15 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   activeModel.conclusions.forEach((conclusion, idx) => {
     const clean = sanitizeInline(conclusion);
     if (clean === '') return;
+    const ordinal = conclusionLines.length + 1;
     if (effectiveMode === 'bilingual' && translated) {
       const tr = sanitizeInline(translated.conclusions[idx]);
       if (tr !== '' && tr !== clean) {
-        conclusionLines.push(`${idx + 1}. ${clean}\n   ${tr}`);
+        conclusionLines.push(`${ordinal}. ${clean}\n   ${tr}`);
         return;
       }
     }
-    conclusionLines.push(`${idx + 1}. ${clean}`);
+    conclusionLines.push(`${ordinal}. ${clean}`);
   });
   if (conclusionLines.length > 0) {
     blocks.push(`${labels.conclusions}\n${conclusionLines.join('\n')}`);
@@ -339,12 +348,13 @@ export function formatFormalMinutesPlainText(input: FormatFormalMinutesInput): s
   activeModel.actions.forEach((action, idx) => {
     const cleanTitle = sanitizeInline(action.title);
     if (cleanTitle === '') return;
+    const ordinal = actionLines.length + 1;
     const meta: string[] = [];
     const owner = safePersonName(action.owner);
     if (owner !== null) meta.push(owner);
     const due = sanitizeInline(action.due);
     if (due !== '') meta.push(`${labels.due}: ${due}`);
-    const baseLine = meta.length > 0 ? `${idx + 1}. ${cleanTitle} (${meta.join(' | ')})` : `${idx + 1}. ${cleanTitle}`;
+    const baseLine = meta.length > 0 ? `${ordinal}. ${cleanTitle} (${meta.join(' | ')})` : `${ordinal}. ${cleanTitle}`;
     if (effectiveMode === 'bilingual' && translated) {
       const trTitle = sanitizeInline(translated.actions[idx]?.title);
       if (trTitle !== '' && trTitle !== cleanTitle) {

@@ -108,7 +108,7 @@ export function ChatRecapBody({
           data-testid="chat-recap-lines"
           rows={Math.min(12, Math.max(4, stats.lines || 4))}
           value={previewText}
-          readOnly={!onEdit}
+          readOnly={!onEdit || running}
           onChange={(e) => onEdit?.(e.target.value)}
         />
       </div>
@@ -165,7 +165,7 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
   const statusQuery = useQuery({ ...orpc.meetings.chatRecap.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const [open, setOpen] = useState(false);
   const [shorter, setShorter] = useState(false);
-  const [editedText, setEditedText] = useState<string | null>(null);
+  const [editState, setEditState] = useState<{ meetingId: string; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const mountedRef = useRef(true);
@@ -189,7 +189,7 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
     onSuccess: (res, vars) => {
       if (!mountedRef.current || vars.meetingId !== meetingIdRef.current) return;
       if (res.state === 'written') {
-        setEditedText(null);
+        setEditState(null);
         clearCopyFeedback();
       }
     },
@@ -213,7 +213,7 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
     meetingIdRef.current = meetingId;
     setOpen(false);
     setShorter(false);
-    setEditedText(null);
+    setEditState(null);
     copySeqRef.current += 1;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
@@ -228,7 +228,12 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
   // Nothing to recap (not published, redacted, no decision or item left after the contact rule), or the status cannot be read: no button.
   if (!status || !status.ready) return null;
 
-  const answer = run.data;
+  // Scope mutation and edit state synchronously to the active meetingId so switching meetings never leaks prior state.
+  const isCurrentRun = run.variables?.meetingId === meetingId;
+  const answer = isCurrentRun ? run.data : undefined;
+  const running = isCurrentRun && run.isPending;
+  const runError = isCurrentRun && run.error ? errorMessage(run.error) : null;
+  const editedText = editState?.meetingId === meetingId ? editState.text : null;
   const generatedLines = answer?.state === 'written' ? answer.lines : shorter ? status.shortLines : status.lines;
   const generatedText = generatedLines.join('\n');
   const previewText = editedText ?? generatedText;
@@ -254,24 +259,24 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
             status={status}
             answer={answer}
             shorter={shorter}
-            running={run.isPending}
+            running={running}
             copied={copied}
             copyFailed={copyFailed}
-            error={run.error ? errorMessage(run.error) : null}
+            error={runError}
             editedText={editedText}
             onEdit={(nextText) => {
-              setEditedText(nextText === generatedText ? null : nextText);
+              setEditState(nextText === generatedText ? null : { meetingId, text: nextText });
               clearCopyFeedback();
             }}
             onReset={() => {
-              setEditedText(null);
+              setEditState(null);
               clearCopyFeedback();
             }}
             onAsk={() => ask(shorter)}
             onToggleShorter={() => {
               const next = !shorter;
               setShorter(next);
-              setEditedText(null);
+              setEditState(null);
               clearCopyFeedback();
               // An AI wording on the screen is asked again for the other length; the code-built list just switches.
               if (answer && answer.state === 'written') ask(next);

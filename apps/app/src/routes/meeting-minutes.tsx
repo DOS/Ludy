@@ -367,7 +367,10 @@ export function MeetingMinutesPage() {
               summary: results.data.draft?.summary ?? null,
               decisions: results.data.draft?.decisions ?? [],
               items: minutesCopyItems(draftItems, members),
-              tainted: Boolean(results.data.draft?.tainted) || draftItems.some((i) => i.tainted),
+              tainted:
+                Boolean(results.data.draft?.tainted) ||
+                draftItems.some((i) => i.tainted) ||
+                (results.data.transcriptUnread ?? 0) > 0,
             }
           : undefined,
       })
@@ -433,6 +436,7 @@ export function MeetingMinutesPage() {
                       refetchedOk = true;
                       setTyped(null);
                       savePlace.reset();
+                      resetCopyState();
                     }
                   } finally {
                     setReloadingPlace(false);
@@ -557,7 +561,7 @@ export function MeetingMinutesPage() {
             </Button>
           </div>
         )}
-        <p className="text-xs text-muted-foreground empty:hidden" role="status" aria-live="polite" data-testid="minutes-copy-status">
+        <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="minutes-copy-status">
           {copyState === 'copied' ? t('minutes.copied') : copyState === 'failed' ? t('minutes.copyFailed') : ''}
         </p>
         <p className="text-xs text-muted-foreground">{t('minutes.printHint')}</p>
