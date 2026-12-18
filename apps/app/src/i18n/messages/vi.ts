@@ -27228,7 +27228,7 @@ export const vi = {
       finance_overview_explain: 'Viết một câu giải thích tổng quan Kế toán',
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',
       finance_month_end_summary: 'Tóm tắt chốt sổ cuối tháng và 3 việc ưu tiên hàng đầu từ Ly',
-      finance_tax_calendar_brief: 'Tóm tắt ưu tiên lịch thuế hợp nhất và 3 hạn cần xử lý từ Ly',
+      finance_tax_calendar_brief: 'Tóm tắt ưu tiên lịch thuế hợp nhất và 3 hạn cần xử lý từ {finance}',
       finance_year_end_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi kết thúc năm',
       finance_household_qtt_explain: 'Giải thích dễ hiểu bảng tính quyết toán thuế 02/CNKD-TNCN-QTT của hộ kinh doanh',
       finance_ask_books: 'Đọc câu hỏi về sổ sách và chọn báo cáo phù hợp',
