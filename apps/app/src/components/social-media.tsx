@@ -18,7 +18,10 @@ import { ErrorText, Spinner } from './ui.tsx';
 import { CropPanel } from './social-crop.tsx';
 import { ImageFix } from './social-image-fix.tsx';
 import { replaceMedia } from '../lib/social-image-fix.ts';
+import { FileSource, isDocument, useImageUrl } from './social-media-source.tsx';
 import { StockPhotoSearch, useStockPhotosEnabled } from './social-stock-photos.tsx';
+
+export { FileSource, useImageUrl };
 
 export interface MediaItem {
   fileId: string;
@@ -223,36 +226,15 @@ export function LibraryPicker({ media, onChange, only }: { media: MediaItem[]; o
   );
 }
 
-// Where the previews get a file's bytes: the signed-in API, or the client review page's token-scoped route (#624).
-export const FileSource = createContext<{ key: string; fetch: (fileId: string) => Promise<Blob> }>({ key: 'social-media', fetch: fetchFile });
-
 // Where an image fixed for the post's channels (#1500) goes: without a handler, in place of the original in this
 // field's images; a composer that holds several lists of images (the shared one and the channels' own) gives one that
 // replaces the original in each of them.
 export const MediaReplace = createContext<((fromFileId: string, next: MediaItem) => void) | null>(null);
 
-// A stored image, fetched once per file while it is shown (the bytes of a file id never change). Each thumbnail makes
-// its own object URL and revokes it when it goes away. enabled false: nothing is fetched (a document shows a card).
-export function useImageUrl(fileId: string, enabled = true) {
-  const source = useContext(FileSource);
-  const blob = useQuery({ queryKey: [source.key, fileId], queryFn: () => source.fetch(fileId), staleTime: Infinity, enabled });
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!blob.data) return;
-    const next = URL.createObjectURL(blob.data);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [blob.data]);
-  return { url, isLoading: blob.isLoading };
-}
-
 const clock = (ms: number) => {
   const s = Math.round(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
-
-// A PDF (#1119), which LinkedIn posts as a document: shown as a card, never fetched to be drawn.
-export const isDocument = (mime: string | null | undefined) => mime === 'application/pdf';
 
 // A document's card: its icon, its name (or the label given) and its kind.
 function DocumentCard({ label, className }: { label: string; className?: string | undefined }) {
