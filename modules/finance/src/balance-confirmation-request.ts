@@ -183,7 +183,7 @@ function extractInvoiceTokens(note: string | null, openInvoices: readonly Balanc
 function normalizePartyTokens(partyName: string): string[] {
   return partyName
     .toLowerCase()
-    .replace(/công ty|tnhh|cổ phần|cp|mtv|thương mại|dịch vụ|sản xuất/gi, ' ')
+    .replace(/công ty|cong ty|tnhh|cổ phần|co phan|cp|mtv|thương mại|thuong mai|dịch vụ|dich vu|sản xuất|san xuat/gi, ' ')
     .split(/[^a-z0-9\p{L}]+/u)
     .map((t) => t.trim())
     .filter((t) => t.length >= 4)

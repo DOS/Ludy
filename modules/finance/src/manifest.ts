@@ -11,6 +11,10 @@ export const financeManifest = defineModule({
     ludy_finance: {
       account: columns(['code', 'name', 'parent_code', 'standard']),
       ad_invoice_posting: columns(['org_id', 'id', 'legal_entity_id', 'ad_invoice_id', 'journal_voucher_id', 'proposal_id', 'created_at']),
+      balance_confirmation_request: columns(
+        ['org_id', 'id', 'legal_entity_id', 'party_id', 'direction', 'from_date', 'as_of_date', 'currency', 'opening_balance', 'period_debit', 'period_credit', 'closing_balance', 'unlinked_balance', 'open_invoices', 'status', 'link_token_hash', 'link_expires_at', 'link_revoked_at', 'link_issued_by', 'viewed_at', 'responded_at', 'dispute_note', 'dispute_claimed_amount', 'triage_status', 'triage_result', 'triaged_at', 'note', 'created_by', 'created_at', 'updated_at'],
+        { entity_name: 'pii', entity_tax_code: 'national_id_if_individual', party_name: 'pii', party_tax_code: 'national_id_if_individual', responder_name: 'pii' },
+      ),
       bank_account_number: columns(['org_id', 'id', 'legal_entity_id', 'bank_code', 'created_by', 'created_at'], { bank_account: 'payment', account_number: 'payment' }),
       bank_account_rule: columns(['org_id', 'id', 'legal_entity_id', 'key_version', 'account_code', 'confirmed_by', 'confirmed_at', 'source_voucher_id', 'created_at'], { key_hash: 'pii' }),
       bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item'], { bank_account: 'payment', external_account_id: 'payment', account_number: 'payment' }),
@@ -42,10 +46,6 @@ export const financeManifest = defineModule({
       collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'stock_expiry_warn_days', 'pre_due_days', 'enable_pre_due', 'enable_due_day', 'default_channel', 'set_by', 'created_at', 'updated_at']),
       customer_collection: columns(['org_id', 'id', 'party_id', 'terms_days', 'paused_until', 'set_by', 'created_at', 'updated_at']),
       depreciation_line: columns(['org_id', 'id', 'asset_id', 'month', 'amount', 'entry_id', 'created_at', 'legal_entity_id', 'generation']),
-      balance_confirmation_request: columns(
-        ['org_id', 'id', 'legal_entity_id', 'party_id', 'direction', 'from_date', 'as_of_date', 'currency', 'opening_balance', 'period_debit', 'period_credit', 'closing_balance', 'unlinked_balance', 'open_invoices', 'status', 'link_token_hash', 'link_expires_at', 'link_revoked_at', 'link_issued_by', 'viewed_at', 'responded_at', 'dispute_note', 'dispute_claimed_amount', 'triage_status', 'triage_result', 'triaged_at', 'note', 'created_by', 'created_at', 'updated_at'],
-        { entity_name: 'pii', entity_tax_code: 'national_id_if_individual', party_name: 'pii', party_tax_code: 'national_id_if_individual', responder_name: 'pii' },
-      ),
       document_request: columns(['org_id', 'id', 'legal_entity_id', 'channel', 'status', 'due_date', 'remind_every_days', 'next_remind_at', 'last_reminded_at', 'note', 'link_token_hash', 'link_expires_at', 'link_revoked_at', 'link_issued_by', 'max_uploads', 'upload_count', 'general_file_ids', 'created_by', 'created_at', 'updated_at'], { recipient_name: 'pii', recipient_email: 'contact' }),
       document_request_item: columns(['org_id', 'id', 'legal_entity_id', 'request_id', 'bank_line_id', 'status', 'matched_document_id', 'resolved_at', 'received_file_ids', 'received_at', 'public_upload_count', 'created_at']),
       einvoice_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'last_test_state', 'last_tested_at', 'created_by', 'created_at'], { seller_tax_code: 'national_id_if_individual' }),
@@ -165,13 +165,13 @@ export const financeManifest = defineModule({
   // Its entities (#1656), each with its table: every type its commands name as their audit target, the records the
   // kernel numbers, and the records other code names by type; apps/kernel/test/manifest.db.test.ts checks them.
   entities: [
+    { type: 'finance.balance_confirmation_request', table: 'balance_confirmation_request', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.bank_account_rule', table: 'bank_account_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.bank_party_rule', table: 'bank_party_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.cash_voucher', table: 'cash_voucher', legalEntityScoped: true, numbering: { docType: 'finance.cash_voucher.<voucher_type>' }, audit: 'append_only' },
     { type: 'finance.categorization_rule', table: 'categorization_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.channel_order_line', table: 'channel_order_line', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.customer_collection', table: 'customer_collection', legalEntityScoped: false, audit: 'command' },
-    { type: 'finance.balance_confirmation_request', table: 'balance_confirmation_request', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.document_request', table: 'document_request', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_connection', table: 'einvoice_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_draft', table: 'einvoice_draft', legalEntityScoped: true, audit: 'command' },

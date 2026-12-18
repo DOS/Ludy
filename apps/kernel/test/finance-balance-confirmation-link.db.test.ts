@@ -82,21 +82,28 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
         [orgId, `Cong ty Doi Tac ${label}`],
       );
       const pId = party.rows[0]!.id;
-      // Seed an AR 131 journal entry so closing balance = 10,000,000 VND
-      const je = await c.query<{ id: string }>(
-        `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id)
-         VALUES ($1, $2, '2026-10-10', 'Ban hang HD001', 'finance.purchase_document', $3)
-         RETURNING id`,
-        [orgId, entityId, randomUUID()],
-      );
-      const jeId = je.rows[0]!.id;
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, party_id, debit, credit)
-         VALUES
-           ($1, $2, $3, 1, '131', $4, '10000000', '0'),
-           ($1, $2, $3, 2, '5111', NULL, '0', '10000000')`,
-        [orgId, entityId, jeId, pId],
-      );
+      // Seed an AR 131 journal entry inside one transaction so deferred balance check sees both lines
+      await c.query('BEGIN');
+      try {
+        const je = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id)
+           VALUES ($1, $2, '2026-10-10', 'Ban hang HD001', 'finance.purchase_document', $3)
+           RETURNING id`,
+          [orgId, entityId, randomUUID()],
+        );
+        const jeId = je.rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, legal_entity_id, entry_id, line_no, account_code, party_id, debit, credit)
+           VALUES
+             ($1, $2, $3, 1, '131', $4, '10000000', '0'),
+             ($1, $2, $3, 2, '5111', NULL, '0', '10000000')`,
+          [orgId, entityId, jeId, pId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
       return { legalEntityId: entityId, partyId: pId };
     });
     return { orgId, ownerId, legalEntityId, partyId };
