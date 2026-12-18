@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Out-of-transaction Partner Pitch Deck & Company Profile Dossier orchestrator (#9552 Slice 2b):
-// - Phase 1 (short read-only tx): crm.dossier.access verifies writer role, CRM app gate, target party/deal, and org MST switch.
+// Out-of-transaction Partner Pitch Deck & Company Profile Dossier orchestrator (#9552 Slice 2b + 2c):
+// - Phase 1 (short read-only tx): crm.dossier.access verifies writer role, CRM app gate, target party/deal, org MST switch, and AI kill-switch/budget state.
 // - Phase 2 (strictly outside DB tx):
 //   (a) sandboxed document parsing via apps/extract (pdf_pages_text, docx_text, pptx_pages_text; buffers zeroed in finally);
 //   (b) deterministic slide/page-cited claim + MST + URL extraction (works 100% with AI off);
-//   (c) Vietnam MST cross-check via packages/kernel/src/tax-lookup.ts (respecting org switch, cache, rate limits, household exclusion);
-//   (d) SSRF-safe public HTTPS website probe via apps/kernel/src/crm-enrichment-website.ts;
-//   (e) Column 3 unverified gaps & meeting questions with explicit unlisted-SME disclosure.
+//   (c) optional Dy AI draft via @ludy/agent InboxReader.draftCompanyDossier under withAiScope + 'crm.company_dossier' meter & DraftBudget,
+//       falling back cleanly to the deterministic draft whenever AI is off, paused, budget-exhausted, rate-limited, refused, or unavailable;
+//   (d) Vietnam MST cross-check via packages/kernel/src/tax-lookup.ts (respecting org switch, cache, rate limits, household exclusion);
+//   (e) SSRF-safe public HTTPS website probe via apps/kernel/src/crm-enrichment-website.ts;
+//   (f) Column 3 unverified gaps & meeting questions with explicit unlisted-SME disclosure.
 // - Phase 3 (short write tx): crm.dossier.create persists the 3-column dossier through Runtime.execute() and optionally emits zero-PII crm.dossier_requested.
+import {
+  AiBudgetExhaustedError,
+  withAiScope,
+  type AiMeter,
+  type CompanyDossierDraft,
+  type InboxReader,
+} from '@ludy/agent';
 import {
   ExtractServiceError,
   type ExtractClient,
@@ -21,6 +30,7 @@ import {
   type PartyTaxLookupPrepareResult,
 } from '@ludy/kernel';
 import {
+  CRM_DOSSIER_CLAIMS_MAX,
   CRM_DOSSIER_DOCX_MIME,
   CRM_DOSSIER_MAX_DOCX_BYTES,
   CRM_DOSSIER_MAX_PDF_BYTES,
@@ -31,11 +41,15 @@ import {
   classifyMstOperatingStatus,
   isMstRiskStatus,
   normalizeTaxCode,
+  zCrmDossierDeckClaims,
+  zCrmDossierQuestion,
   type CrmCompanyDossier,
   type CrmDossierAllowedMime,
   type CrmDossierAnalyzeInput,
+  type CrmDossierDeckClaims,
   type CrmDossierMstFact,
   type CrmDossierPublicVerified,
+  type CrmDossierQuestion,
   type CrmDossierWebsiteFact,
   type PartyTaxLookupResult,
 } from '@ludy/kernel-contract';
@@ -47,6 +61,7 @@ import {
   type CompanyDossierAccessResult,
   type DossierSourcePage,
 } from '@ludy/mod-crm';
+import type { DraftBudget } from './ai-draft-limit.ts';
 import {
   createCompanyWebsiteProbeService,
   type WebsiteProbeService,
@@ -395,6 +410,12 @@ async function crossCheckMstOutOfTx(params: {
   }
 }
 
+export interface CompanyDossierAi {
+  reader: Pick<InboxReader, 'draftCompanyDossier'> | null;
+  meter?: ((actor: UserActor) => AiMeter) | undefined;
+  budget: DraftBudget;
+}
+
 export interface AnalyzeCompanyDossierParams {
   runtime: Runtime;
   orgId: string;
@@ -412,11 +433,18 @@ export interface AnalyzeCompanyDossierParams {
   taxLookupAdapter?: PartyTaxLookupOptions | undefined;
   defaultTaxLookupLimiter?: TaxLookupLimiter | undefined;
   websiteProbe?: WebsiteProbeService | undefined;
+  ai?: CompanyDossierAi | null | undefined;
   now?: (() => Date) | undefined;
 }
 
 const sharedTaxLookupLimiters = new WeakMap<Runtime, TaxLookupLimiter>();
 const sharedWebsiteProbes = new WeakMap<Runtime, WebsiteProbeService>();
+const companyDossierAiByRuntime = new WeakMap<Runtime, CompanyDossierAi>();
+
+/** Registers per-Runtime Dy AI dossier drafter + meter + rate budget for both RPC and multipart HTTP routes. */
+export function registerRuntimeCompanyDossierAi(runtime: Runtime, ai: CompanyDossierAi): void {
+  companyDossierAiByRuntime.set(runtime, ai);
+}
 
 /** Shared per-Runtime MST tax lookup limiter used by both RPC and multipart HTTP routes. */
 export function getSharedTaxLookupLimiter(runtime: Runtime): TaxLookupLimiter {
@@ -436,6 +464,100 @@ export function getSharedWebsiteProbe(runtime: Runtime): WebsiteProbeService {
     sharedWebsiteProbes.set(runtime, existing);
   }
   return existing;
+}
+
+async function runCompanyDossierAiDraft(params: {
+  ai: CompanyDossierAi | null | undefined;
+  orgId: string;
+  actor: UserActor;
+  pages: readonly DossierSourcePage[];
+  locale: 'vi' | 'en';
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}): Promise<CompanyDossierDraft | null> {
+  const { ai } = params;
+  if (!ai?.reader || params.aiStopped || params.aiBudgetSpent || params.pages.length === 0) {
+    return null;
+  }
+  const ticket = ai.budget.take(params.orgId, params.actor.userId);
+  if (!ticket.allowed) {
+    return null;
+  }
+  try {
+    const run = () => ai.reader!.draftCompanyDossier({ pages: params.pages, locale: params.locale });
+    const draft = ai.meter
+      ? await withAiScope({ orgId: params.orgId, meter: ai.meter(params.actor) }, run)
+      : await run();
+    if (draft.pagesRead === 0) {
+      ticket.refund?.();
+      return null;
+    }
+    if (draft.source !== 'model') {
+      if (draft.refusedCode) {
+        console.error(`[crm-company-dossier] AI draft refused: ${draft.refusedCode}`);
+      }
+      return null;
+    }
+    return draft;
+  } catch (error: unknown) {
+    if (error instanceof AiBudgetExhaustedError) {
+      ticket.refund?.();
+    } else {
+      console.error('[crm-company-dossier] AI draft failed', error instanceof Error ? error.name : typeof error);
+    }
+    return null;
+  } finally {
+    ticket.release();
+  }
+}
+
+function applyAiCompanyDossierDraft(
+  deterministicDeck: CrmDossierDeckClaims,
+  aiDraft: CompanyDossierDraft | null,
+  totalPages: number,
+): { deckClaims: CrmDossierDeckClaims; extraQuestions: CrmDossierQuestion[] } {
+  if (!aiDraft || aiDraft.source !== 'model') {
+    return { deckClaims: deterministicDeck, extraQuestions: [] };
+  }
+
+  const extraQuestions: CrmDossierQuestion[] = [];
+  for (const gap of aiDraft.gaps) {
+    if (gap.kind !== 'question') continue;
+    const parsedQ = zCrmDossierQuestion.safeParse({ topic: gap.topic, text: gap.text });
+    if (parsedQ.success) {
+      extraQuestions.push(parsedQ.data);
+    }
+  }
+
+  if (aiDraft.claims.length === 0 && extraQuestions.length === 0) {
+    return { deckClaims: deterministicDeck, extraQuestions: [] };
+  }
+
+  const candidateDeck: CrmDossierDeckClaims = {
+    source: 'model',
+    pagesRead: aiDraft.pagesRead,
+    totalPages: Math.max(totalPages, aiDraft.pagesRead),
+    truncated: aiDraft.truncated || deterministicDeck.truncated,
+    detectedCompanyName: deterministicDeck.detectedCompanyName,
+    claims:
+      aiDraft.claims.length > 0
+        ? aiDraft.claims.slice(0, CRM_DOSSIER_CLAIMS_MAX).map((c) => ({
+            page: c.page,
+            topic: c.topic,
+            quote: c.quote,
+            basis: c.basis,
+            needsVerification: c.needsVerification,
+          }))
+        : deterministicDeck.claims,
+    identifiers: deterministicDeck.identifiers,
+  };
+
+  const parsedDeck = zCrmDossierDeckClaims.safeParse(candidateDeck);
+  if (!parsedDeck.success) {
+    return { deckClaims: deterministicDeck, extraQuestions: [] };
+  }
+
+  return { deckClaims: parsedDeck.data, extraQuestions };
 }
 
 /**
@@ -501,24 +623,25 @@ export async function analyzeCompanyDossier(params: AnalyzeCompanyDossierParams)
   }
 
   // Deterministic slide/page-cited claim + MST + website extraction (works 100% with AI off).
-  const deckClaims = extractDeterministicCompanyDossier({ pages, totalPages });
+  const deterministicDeck = extractDeterministicCompanyDossier({ pages, totalPages });
 
   // Pick MST to cross-check: prefer code extracted from deck, else fallback to company card MST.
-  const deckTaxCode = deckClaims.identifiers.taxCodes[0]?.value ?? null;
+  const deckTaxCode = deterministicDeck.identifiers.taxCodes[0]?.value ?? null;
   const partyTaxNormalized = access.partyTaxCode ? normalizeTaxCode(access.partyTaxCode) : null;
   const candidateTaxCode = deckTaxCode ?? (isEnterpriseTaxCode(partyTaxNormalized) ? partyTaxNormalized : null);
 
   // Pick public HTTPS website to probe: prefer deck URL, else fallback to company card website.
-  const deckWebsite = deckClaims.identifiers.websites[0]?.url ?? null;
+  const deckWebsite = deterministicDeck.identifiers.websites[0]?.url ?? null;
   const partyWebsiteOrigin = access.partyWebsite ? normalizePublicHttpsOrigin(access.partyWebsite)?.url ?? null : null;
   const candidateWebsite = deckWebsite ?? partyWebsiteOrigin;
 
   const adapter = params.taxLookupAdapter ?? getPartyTaxLookupAdapter(params.runtime);
   const limiter = params.defaultTaxLookupLimiter ?? getSharedTaxLookupLimiter(params.runtime);
   const websiteProbe = params.websiteProbe ?? getSharedWebsiteProbe(params.runtime);
+  const ai = params.ai !== undefined ? params.ai : companyDossierAiByRuntime.get(params.runtime);
 
-  // Run MST cross-check and SSRF-safe website probe concurrently outside any DB transaction.
-  const [mstFact, websiteFact] = await Promise.all([
+  // Run MST cross-check, SSRF-safe website probe, and optional metered Dy AI draft concurrently outside any DB transaction.
+  const [mstFact, websiteFact, aiDraft] = await Promise.all([
     candidateTaxCode
       ? crossCheckMstOutOfTx({
           runtime: params.runtime,
@@ -547,7 +670,18 @@ export async function analyzeCompanyDossier(params: AnalyzeCompanyDossierParams)
           }))
           .catch(() => null)
       : Promise.resolve<CrmDossierWebsiteFact | null>(null),
+    runCompanyDossierAiDraft({
+      ai,
+      orgId: params.orgId,
+      actor: params.actor,
+      pages,
+      locale: params.locale,
+      aiStopped: access.aiStopped === true,
+      aiBudgetSpent: access.aiBudgetSpent === true,
+    }),
   ]);
+
+  const { deckClaims, extraQuestions } = applyAiCompanyDossierDraft(deterministicDeck, aiDraft, totalPages);
 
   const publicVerified: CrmDossierPublicVerified = {
     mst: mstFact,
@@ -560,6 +694,7 @@ export async function analyzeCompanyDossier(params: AnalyzeCompanyDossierParams)
     mst: mstFact,
     website: websiteFact,
     locale: params.locale,
+    ...(extraQuestions.length > 0 ? { extraQuestions } : {}),
   });
 
   // When idempotencyKey is supplied, omit volatile lookup timestamps so retries hash identically and replay cleanly;
@@ -610,6 +745,7 @@ export async function analyzeCompanyDossierFromBase64(params: {
   taxLookupAdapter?: PartyTaxLookupOptions | undefined;
   defaultTaxLookupLimiter?: TaxLookupLimiter | undefined;
   websiteProbe?: WebsiteProbeService | undefined;
+  ai?: CompanyDossierAi | null | undefined;
   now?: (() => Date) | undefined;
 }): Promise<CrmCompanyDossier> {
   const bytes = decodeDossierBase64(params.input.fileBase64);
@@ -637,6 +773,7 @@ export async function analyzeCompanyDossierFromBase64(params: {
     taxLookupAdapter: params.taxLookupAdapter,
     defaultTaxLookupLimiter: params.defaultTaxLookupLimiter,
     websiteProbe: params.websiteProbe,
+    ai: params.ai,
     now: params.now,
   });
 }
