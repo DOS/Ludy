@@ -195,8 +195,8 @@ function buildRoster(withBranchAndWarnings: boolean): HrShiftRosterResult {
         graceLateMinutes: 15,
         graceEarlyMinutes: 15,
         crossesMidnight: false,
+        durationMinutes: 420,
         archivedAt: null,
-        createdAt: '2026-12-01T00:00:00Z',
         updatedAt: '2026-12-01T00:00:00Z',
       },
     ],
@@ -683,6 +683,23 @@ describe('HR Stage 38A S38A-3 Multi-Branch Shift Operations Web UI (#9863)', () 
     );
     expect(managerOmittedHtml).not.toContain('Est. labor cost');
     expect(managerOmittedHtml).not.toContain('VND');
+
+    // L1 department manager with no managed branches must not render HrBranchSummaryCard or drawer controls.
+    testState.queryClient.setQueryData(
+      ['hr', 'workLocations', 'list', { legalEntityId: LE_ID, includeArchived: false }],
+      { legalEntityId: LE_ID, locations: [...SAMPLE_LOCATIONS] },
+    );
+    testState.queryClient.setQueryData(
+      ['hr', 'shifts', 'roster', 'get', { legalEntityId: LE_ID, weekStart: WEEK_START }],
+      {
+        ...buildRoster(false),
+        canManageOrgRoster: false,
+        manageableLocationIds: [],
+      },
+    );
+    const l1DeptOnlyHtml = wrap(<HrShiftsPanel legalEntityId={LE_ID} canManageOrgRoster={false} />, 'vi');
+    expect(l1DeptOnlyHtml).not.toContain('data-testid="hr-branch-summary-card"');
+    expect(l1DeptOnlyHtml).not.toContain('data-testid="hr-shifts-manage-branches-btn"');
   });
 
   it('links geofences to branches when branches exist and stays uncluttered with 0 branches', () => {

@@ -167,27 +167,6 @@ function HrShiftsRosterSkeleton() {
           ))}
         </div>
       </Card>
-      {hasBranches && (
-        <HrBranchSummaryCard
-          legalEntityId={legalEntityId}
-          weekStart={weekStart}
-          selectedWorkLocationId={workLocationId || undefined}
-          isOwnerOrAdmin={canManageOrgRoster}
-        />
-      )}
-
-      {branchDrawerOpen && (
-        <HrWorkLocationsDrawer
-          open={branchDrawerOpen}
-          onOpenChange={setBranchDrawerOpen}
-          legalEntityId={legalEntityId}
-          templates={templates}
-          departments={deptOptions}
-          canManageOrgRoster={isOrgRosterManager}
-          initialTab={branchDrawerTab}
-          onChanged={refreshShifts}
-        />
-      )}
     </div>
   );
 }
@@ -444,6 +423,8 @@ export function HrShiftsPanel({
       setPendingFloaterAssign(null);
       if (res?.otCapWarnings && res.otCapWarnings.length > 0) {
         setActionOtWarnings({ context: 'assign', warnings: res.otCapWarnings });
+      } else {
+        setActionOtWarnings((prev) => (prev?.context === 'assign' ? null : prev));
       }
       toast(t('toastCellSaved'), 'success');
       await refreshShifts();
@@ -479,6 +460,8 @@ export function HrShiftsPanel({
       if (context && context.startedOrg !== getCurrentOrg()) return;
       if (res?.otCapWarnings && res.otCapWarnings.length > 0) {
         setActionOtWarnings({ context: 'swap', warnings: res.otCapWarnings });
+      } else {
+        setActionOtWarnings((prev) => (prev?.context === 'swap' ? null : prev));
       }
       toast(t('toastSwapApproved'), 'success');
       await refreshShifts();
@@ -608,6 +591,8 @@ export function HrShiftsPanel({
       if (context && context.startedOrg !== getCurrentOrg()) return;
       if (res?.otCapWarnings && res.otCapWarnings.length > 0) {
         setActionOtWarnings({ context: 'open_claim', warnings: res.otCapWarnings });
+      } else {
+        setActionOtWarnings((prev) => (prev?.context === 'open_claim' ? null : prev));
       }
       toast(t('toastOpenClaimApproved'), 'success');
       await refreshShifts();
@@ -641,6 +626,8 @@ export function HrShiftsPanel({
   const openSlots = openSlotsQ.data?.slots ?? [];
   const openClaims = openClaimsQ.data?.claims ?? [];
   const isOrgRosterManager = canManageOrgRoster || Boolean(roster?.canManageOrgRoster);
+  const manageableLocationIds = roster?.manageableLocationIds ?? [];
+  const canManageAnyBranch = isOrgRosterManager || manageableLocationIds.length > 0;
 
   const weekDates = Array.from({ length: 7 }, (_, i) => addDaysLocal(weekStart, i));
   const assignmentByCell = new Map(assignments.map((a) => [`${a.employeeId}:${a.workDate}`, a]));
@@ -671,7 +658,7 @@ export function HrShiftsPanel({
     const existing = assignmentByCell.get(`${empId}:${workDate}`) ?? null;
     setEditingCell({ employeeId: empId, employeeName: empName, workDate, existing });
     setCellTemplateId(existing?.shiftTemplateId ?? templates[0]?.id ?? '');
-    setCellWorkLocationId(existing?.workLocationId ?? workLocationId ?? '');
+    setCellWorkLocationId(existing ? (existing.workLocationId ?? '') : workLocationId);
     setCellNote(existing?.note ?? '');
     setCellPublishStatus(existing?.publishStatus ?? 'published');
   };
@@ -1033,6 +1020,7 @@ export function HrShiftsPanel({
                 onClick={() => {
                   startTransition(() => setWorkLocationId(''));
                   setCoverageBrief(null);
+                  setActionOtWarnings(null);
                 }}
                 data-testid="hr-shifts-branch-pill-all"
               >
@@ -1049,6 +1037,7 @@ export function HrShiftsPanel({
                   onClick={() => {
                     startTransition(() => setWorkLocationId(loc.id));
                     setCoverageBrief(null);
+                    setActionOtWarnings(null);
                   }}
                   data-testid={`hr-shifts-branch-pill-${loc.id}`}
                 >
@@ -1056,19 +1045,21 @@ export function HrShiftsPanel({
                 </Button>
               ))}
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={PHONE_TARGET}
-              onClick={() => {
-                setBranchDrawerTab('branches');
-                setBranchDrawerOpen(true);
-              }}
-              data-testid="hr-shifts-manage-branches-btn"
-            >
-              {t('branches.manageBranchesBtn')}
-            </Button>
+            {canManageAnyBranch && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => {
+                  setBranchDrawerTab(isOrgRosterManager ? 'branches' : 'targets');
+                  setBranchDrawerOpen(true);
+                }}
+                data-testid="hr-shifts-manage-branches-btn"
+              >
+                {t('branches.manageBranchesBtn')}
+              </Button>
+            )}
           </div>
         )}
 
@@ -1526,19 +1517,21 @@ export function HrShiftsPanel({
                   {t('branchGaps.warnBadge', { count: String(branchGapsQ.data.warnCount) })}
                 </Badge>
               )}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className={PHONE_TARGET}
-                onClick={() => {
-                  setBranchDrawerTab('targets');
-                  setBranchDrawerOpen(true);
-                }}
-                data-testid="hr-branch-gaps-targets-btn"
-              >
-                {t('branchGaps.configureTargetsBtn')}
-              </Button>
+              {canManageAnyBranch && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  onClick={() => {
+                    setBranchDrawerTab('targets');
+                    setBranchDrawerOpen(true);
+                  }}
+                  data-testid="hr-branch-gaps-targets-btn"
+                >
+                  {t('branchGaps.configureTargetsBtn')}
+                </Button>
+              )}
             </div>
           </div>
 
@@ -2466,7 +2459,7 @@ export function HrShiftsPanel({
           )}
         </Card>
       )}
-      {hasBranches && (
+      {hasBranches && canManageAnyBranch && (
         <HrBranchSummaryCard
           legalEntityId={legalEntityId}
           weekStart={weekStart}
@@ -2475,7 +2468,7 @@ export function HrShiftsPanel({
         />
       )}
 
-      {branchDrawerOpen && (
+      {branchDrawerOpen && canManageAnyBranch && (
         <HrWorkLocationsDrawer
           open={branchDrawerOpen}
           onOpenChange={setBranchDrawerOpen}
@@ -2483,7 +2476,13 @@ export function HrShiftsPanel({
           templates={templates}
           departments={deptOptions}
           canManageOrgRoster={isOrgRosterManager}
+          manageableLocationIds={manageableLocationIds}
           initialTab={branchDrawerTab}
+          onArchivedLocation={(archivedId) => {
+            if (workLocationId === archivedId) {
+              setWorkLocationId('');
+            }
+          }}
           onChanged={refreshShifts}
         />
       )}

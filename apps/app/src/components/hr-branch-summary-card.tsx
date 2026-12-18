@@ -62,7 +62,7 @@ export function HrBranchSummaryCard({
               month,
             },
     }),
-    enabled: initialSummaryOverride === undefined,
+    enabled: initialSummaryOverride === undefined && (periodMode === 'week' || /^\d{4}-\d{2}$/.test(month)),
     staleTime: 15_000,
   });
 
@@ -145,7 +145,8 @@ export function HrBranchSummaryCard({
         <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
       ) : (
         <>
-          <DataTable stacked head={head} data-testid="hr-branch-summary-table">
+          <div data-testid="hr-branch-summary-table">
+            <DataTable stacked head={head} numeric={showLaborCost ? [7] : []}>
             {branches.map((branch) => {
               const coverageBadgeVariant =
                 branch.criticalUnderstaffedCount > 0
@@ -287,7 +288,8 @@ export function HrBranchSummaryCard({
                 )}
               </TableRow>
             )}
-          </DataTable>
+            </DataTable>
+          </div>
 
           {showLaborCost && (
             <p className="text-xs text-muted-foreground" data-testid="hr-branch-summary-cost-note">

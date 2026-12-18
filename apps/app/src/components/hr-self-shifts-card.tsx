@@ -14,6 +14,7 @@ import { Empty, ErrorText } from './ui.tsx';
 import { HrOtCapWarningsBanner } from './hr-ot-cap-warnings-banner.tsx';
 import { addDaysLocal, formatMinuteClock, mondayOfWeekLocal } from './hr-shifts-panel.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const PHONE_SELECT = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
@@ -67,7 +68,9 @@ export function HrSelfShiftsCard({ enabled = true }: { enabled?: boolean }) {
 
   const submitOpenClaimMut = useMutation({
     ...orpc.hr.self.shifts.openClaims.submit.mutationOptions(),
-    onSuccess: async (res) => {
+    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onSuccess: async (res, _vars, ctx) => {
+      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setClaimOtWarnings(res?.otCapWarnings ?? []);
       await refreshSelfShifts();
     },

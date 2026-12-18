@@ -14,6 +14,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { ErrorText } from './ui.tsx';
 import { client, errorMessage } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 function statusBadgeVariant(
@@ -56,7 +57,11 @@ export function HrShiftScheduleAiPanel({
         ...(workLocationId ? { workLocationId } : {}),
         language: lang,
       }),
-    onSuccess: (res) => setResultState({ scopeKey, data: res }),
+    onMutate: () => ({ startedOrg: getCurrentOrg(), startedScopeKey: scopeKey }),
+    onSuccess: (res, _vars, ctx) => {
+      if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      setResultState({ scopeKey: ctx?.startedScopeKey ?? scopeKey, data: res });
+    },
   });
 
   const result = resultState && resultState.scopeKey === scopeKey ? resultState.data : null;

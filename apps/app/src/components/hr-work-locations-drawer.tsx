@@ -47,7 +47,9 @@ export interface HrWorkLocationsDrawerProps {
   templates: readonly HrShiftTemplateView[];
   departments: readonly { id: string; name: string }[];
   canManageOrgRoster: boolean;
+  manageableLocationIds?: readonly string[];
   initialTab?: 'branches' | 'targets';
+  onArchivedLocation?: (locationId: string) => void;
   onChanged?: () => Promise<void> | void;
 }
 
@@ -58,7 +60,9 @@ export function HrWorkLocationsDrawer({
   templates,
   departments,
   canManageOrgRoster,
+  manageableLocationIds = [],
   initialTab = 'branches',
+  onArchivedLocation,
   onChanged,
 }: HrWorkLocationsDrawerProps) {
   const t = useTranslations('hrAttendance.shifts.branchDrawer');
@@ -111,6 +115,9 @@ export function HrWorkLocationsDrawer({
   });
 
   const locations: readonly HrWorkLocationView[] = locationsQ.data?.locations ?? [];
+  const targetLocations: readonly HrWorkLocationView[] = canManageOrgRoster
+    ? locations
+    : locations.filter((l) => manageableLocationIds.includes(l.id));
   const targets: readonly HrShiftStaffingTargetView[] = targetsQ.data?.targets ?? [];
   const members: readonly OrgMemberOption[] = (orgQ.data?.members ?? []).filter(
     (m: OrgMemberOption) => m.role !== 'viewer',
@@ -132,7 +139,7 @@ export function HrWorkLocationsDrawer({
 
   const resetTargetForm = () => {
     setEditingTarget(null);
-    setTargetLocationId('');
+    setTargetLocationId(canManageOrgRoster ? '' : (targetLocations[0]?.id ?? ''));
     setTargetDeptId('');
     setTargetTemplateId(templates[0]?.id ?? '');
     setTargetDayOfWeek('');
@@ -191,8 +198,9 @@ export function HrWorkLocationsDrawer({
     mutationFn: (vars: Parameters<typeof client.hr.workLocations.archive>[0]) =>
       client.hr.workLocations.archive(vars),
     onMutate: () => ({ startedOrg: getCurrentOrg() }),
-    onSuccess: async (_res, _vars, ctx) => {
+    onSuccess: async (_res, vars, ctx) => {
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
+      onArchivedLocation?.(vars.locationId);
       toast(t('toastBranchArchived'), 'success');
       await refreshAll();
     },
@@ -280,15 +288,21 @@ export function HrWorkLocationsDrawer({
   const targetVal = Math.max(0, Math.floor(Number(targetHeadcount) || 0));
   const headcountInvalid = targetVal < minVal;
   const effectiveTemplateId = targetTemplateId || templates[0]?.id || '';
+  const effectiveTargetLocationId = canManageOrgRoster
+    ? targetLocationId
+    : targetLocationId && targetLocations.some((l) => l.id === targetLocationId)
+      ? targetLocationId
+      : (targetLocations[0]?.id ?? '');
 
   const handleTargetSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!effectiveTemplateId || headcountInvalid) return;
+    if (!canManageOrgRoster && !effectiveTargetLocationId) return;
     const parsedDow = targetDayOfWeek === '' ? null : Number(targetDayOfWeek);
     upsertTargetMut.mutate({
       ...(editingTarget ? { targetId: editingTarget.id } : {}),
       ...(legalEntityId ? { legalEntityId } : {}),
-      workLocationId: targetLocationId || null,
+      workLocationId: effectiveTargetLocationId || null,
       departmentId: targetDeptId || null,
       shiftTemplateId: effectiveTemplateId,
       dayOfWeek: parsedDow,
@@ -553,19 +567,21 @@ export function HrWorkLocationsDrawer({
                     )}
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {locations.length > 0 && (
+                    {targetLocations.length > 0 && (
                       <div className="space-y-1">
                         <Label htmlFor="hr-target-location">{t('targetBranchLabel')}</Label>
                         <div className={PHONE_SELECT}>
                           <NativeSelect
                             id="hr-target-location"
-                            value={targetLocationId}
+                            value={effectiveTargetLocationId}
                             onChange={(e) => setTargetLocationId(e.target.value)}
                             className="w-full"
                             data-testid="hr-target-location-select"
                           >
-                            <NativeSelectOption value="">{t('allBranchesScope')}</NativeSelectOption>
-                            {locations.map((loc) => (
+                            {canManageOrgRoster && (
+                              <NativeSelectOption value="">{t('allBranchesScope')}</NativeSelectOption>
+                            )}
+                            {targetLocations.map((loc) => (
                               <NativeSelectOption key={loc.id} value={loc.id}>
                                 {loc.code} - {loc.name}
                               </NativeSelectOption>
