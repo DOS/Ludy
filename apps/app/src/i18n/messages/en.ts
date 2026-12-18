@@ -25959,6 +25959,7 @@ export const en = {
       crm_enrichment_prioritize: 'Having {sales} prioritize missing CRM contact and company fields to enrich',
       crm_enrichment_signature: 'Having {sales} extract missing contact details from email signatures, quotes, and bookings',
       crm_pipeline_insights: 'Having {sales} summarize aggregate pipeline funnel metrics and loss categories',
+      crm_company_dossier: 'Having {sales} draft a company dossier and meeting questions from a partner deck',
       crm_dy_bundle: 'Having {sales} prepare pre-staged deal notes, tasks, and reply drafts after meetings or customer messages',
       finance_payment_reminder: 'Wording the opening and closing of a payment reminder',
       finance_reminder_draft: 'Ly drafting polite 3-stage payment reminder wording',

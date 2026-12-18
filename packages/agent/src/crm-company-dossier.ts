@@ -16,6 +16,7 @@ import {
   escapePromptFences,
   hasAutonomousActionDirective,
   hasInvisibleFormat,
+  hasNumberWords,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
@@ -254,7 +255,7 @@ function topicOf(text: string): CompanyDossierTopic | null {
 }
 
 const PHONE_LABEL_BEFORE = /(?:sdt|dt|tel|phone(?: no)?|mobile|hotline|zalo|fax|call|goi|lien he|di dong|so dien thoai)\s*[:.#-]?\s*$/;
-const TAX_CODE_IN_TEXT = /(?<![\d-])\d{10}(?:-\d{3})?(?![\d-])/g;
+const TAX_CODE_IN_TEXT = /(?<![\d-])\d{10}(?:-?\d{3})?(?![\d-])/g;
 const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`]+|(?<![\p{L}\p{N}@._-])www\.[\p{L}\p{N}.-]+\.[a-z]{2,24}(?:\/[^\s<>"'`]*)?/giu;
 // Reserved names that never point at a real company (RFC 2606, RFC 6761, onion).
 const RESERVED_SUFFIXES = ['.invalid', '.example', '.test', '.localhost', '.onion', '.home.arpa', '.example.com', '.example.org', '.example.net'] as const;
@@ -387,6 +388,59 @@ export function deterministicCompanyDossier(
   };
 }
 
+const DIGIT_RE = /\p{Nd}/u;
+const DECIMAL_SEP_RE = /[.,]/;
+const NEGATIVE_SIGN_CHAR_RE = /[-\u2212]/;
+const WORD_OR_NUM_RE = /[\p{L}\p{N}]/u;
+
+/** True when the matched slice does not split a digit run, decimal/grouped number, or leading minus sign. */
+function hasIntactNumberBoundaries(source: string, start: number, end: number): boolean {
+  if (start < 0 || end <= start || end > source.length) return false;
+  const first = source[start]!;
+  const last = source[end - 1]!;
+
+  if (start > 0) {
+    const prev = source[start - 1]!;
+    if (DIGIT_RE.test(first)) {
+      if (DIGIT_RE.test(prev)) return false;
+      if (DECIMAL_SEP_RE.test(prev) && start >= 2 && DIGIT_RE.test(source[start - 2]!)) return false;
+      if (NEGATIVE_SIGN_CHAR_RE.test(prev) && (start === 1 || !WORD_OR_NUM_RE.test(source[start - 2]!))) return false;
+    } else if (DECIMAL_SEP_RE.test(first) && start + 1 < end && DIGIT_RE.test(source[start + 1]!) && DIGIT_RE.test(prev)) {
+      return false;
+    }
+  }
+
+  if (end < source.length) {
+    const next = source[end]!;
+    if (DIGIT_RE.test(last)) {
+      if (DIGIT_RE.test(next)) return false;
+      if (DECIMAL_SEP_RE.test(next) && end + 1 < source.length && DIGIT_RE.test(source[end + 1]!)) return false;
+    } else if (DECIMAL_SEP_RE.test(last) && end - 2 >= start && DIGIT_RE.test(source[end - 2]!) && DIGIT_RE.test(next)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/** Finds the first case-insensitive occurrence of quote in original whose numeric boundaries are intact. */
+function findVerbatimMatch(original: string, quote: string): string | null {
+  const haystack = original.toLowerCase();
+  const needle = quote.toLowerCase();
+  const sameLength = haystack.length === original.length;
+  const source = sameLength ? original : haystack;
+  let from = 0;
+  while (from <= haystack.length - needle.length) {
+    const at = haystack.indexOf(needle, from);
+    if (at < 0) return null;
+    if (hasIntactNumberBoundaries(source, at, at + needle.length)) {
+      return sameLength ? original.slice(at, at + needle.length) : quote;
+    }
+    from = at + 1;
+  }
+  return null;
+}
+
 /** Checks the model's answer against the deck; any violation refuses all of it and the deterministic draft stands in. */
 export function verifyCompanyDossier(prepared: PreparedCompanyDossierInput, output: CompanyDossierModelOutput | null): CompanyDossierDraft {
   const refuse = (code: CompanyDossierRejectCode) => deterministicCompanyDossier(prepared, code);
@@ -403,11 +457,9 @@ export function verifyCompanyDossier(prepared: PreparedCompanyDossierInput, outp
     const quote = collapse(raw.quote);
     const length = Array.from(quote).length;
     if (length < COMPANY_DOSSIER_QUOTE_MIN || length > COMPANY_DOSSIER_QUOTE_MAX || !isQuotable(quote)) return refuse('BAD_QUOTE');
-    const haystack = original.toLowerCase();
-    const at = haystack.indexOf(quote.toLowerCase());
-    if (at < 0) return refuse('NOT_VERBATIM');
-    // Store the page's own text, not the model's casing; lower-casing keeps the length for every script a deck uses.
-    const pageQuote = haystack.length === original.length ? original.slice(at, at + quote.length) : quote;
+    // Store the page's own text, not the model's casing, and reject quotes that cut through a number or decimal.
+    const pageQuote = findVerbatimMatch(original, quote);
+    if (pageQuote === null) return refuse('NOT_VERBATIM');
     const key = `${raw.page}\u0000${pageQuote.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -425,7 +477,8 @@ export function verifyCompanyDossier(prepared: PreparedCompanyDossierInput, outp
       /\p{N}/u.test(text) ||
       /https?:\/\/|www\./i.test(text) ||
       hasObfuscatedContactOrLink(text) ||
-      hasUngroundedMoneyOrScaleWords(text)
+      hasUngroundedMoneyOrScaleWords(text) ||
+      hasNumberWords(text)
     ) {
       return refuse('BAD_QUESTION');
     }
