@@ -45,6 +45,7 @@ import type {
   RetrySafety,
 } from './index.ts';
 import { coverImageType, videoCoverOf } from './cover.ts';
+import { closeMediaStream, collectBoundedStream, fixedMediaChunks, type MediaStream } from './media-stream.ts';
 import { commentResult, editResult, removeResult } from './comment.ts';
 import { platformLink, RECENT_PAGES_MAX, RECENT_POSTS_MAX, recentSince } from './recent.ts';
 import { holdsLink } from './text.ts';
@@ -84,7 +85,11 @@ const PRIVACY = ['public', 'unlisted', 'private'] as const;
 // YouTube's own limits on a video's metadata.
 const TITLE_MAX = 100;
 const DESCRIPTION_MAX = 5000;
-// The PUT of a video of up to 100 MB; the job waits a little longer (callTimeoutMs), so this abort is the adapter's.
+// Chunk size for streamed YouTube resumable uploads (#414): 8 MiB (a multiple of 256 KiB as required by Google's
+// Resumable Upload protocol), keeping worker RAM bounded while uploading videos up to 500 MB.
+const YOUTUBE_RESUMABLE_CHUNK = 8 * 1024 * 1024;
+
+// The PUT of a video (or resumable chunk); the job waits a little longer (callTimeoutMs), so this abort is the adapter's.
 const UPLOAD_TIMEOUT_MS = 300_000;
 
 export interface GoogleAppConfig {
@@ -180,6 +185,36 @@ export class GoogleClient {
     const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (!response.ok) throw new YouTubeError(response.status, json);
     return { body: json as T | null, location: response.headers.get('location') };
+  }
+
+  // Uploads one chunk of a YouTube resumable upload session (#414). Intermediate chunks return HTTP 308 (Resume
+  // Incomplete); the final chunk returns 200/201 with the video resource JSON.
+  async putChunk<T>(
+    url: string,
+    token: string,
+    chunk: Uint8Array,
+    start: number,
+    total: number,
+    type: string,
+    timeoutMs: number,
+  ): Promise<{ complete: boolean; body: T | null }> {
+    const end = start + chunk.byteLength - 1;
+    const response = await this.fetch(url, {
+      method: 'PUT',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/json',
+        'content-type': type,
+        'content-length': String(chunk.byteLength),
+        'content-range': `bytes ${start}-${end}/${total}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+      body: new Blob([new Uint8Array(chunk)], { type }),
+    });
+    if (response.status === 308) return { complete: false, body: null };
+    const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!response.ok) throw new YouTubeError(response.status, json);
+    return { complete: true, body: json as T | null };
   }
 }
 
@@ -416,12 +451,23 @@ export class YouTubePublisher implements Publisher {
     // a frame. The image is read before anything is sent, like the video.
     const cover = videoCoverOf(input.settings);
     if (cover && !('fileId' in cover)) return { kind: 'rejected', error: 'bad_request', code: 'COVER_NOT_SUPPORTED' };
-    let bytes: Uint8Array;
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
     let thumbnail: Uint8Array | null = null;
     try {
-      bytes = await input.readMedia(video.fileId);
+      if (input.openMedia) {
+        const opened = await input.openMedia(video.fileId);
+        if (opened.size <= YOUTUBE_RESUMABLE_CHUNK) {
+          bytes = await collectBoundedStream(opened.chunks, opened.size, YOUTUBE_RESUMABLE_CHUNK);
+        } else {
+          stream = opened;
+        }
+      } else {
+        bytes = await input.readMedia(video.fileId);
+      }
       if (cover) thumbnail = await input.readMedia(cover.fileId);
     } catch {
+      await closeMediaStream(stream);
       return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
     }
     const privacy = PRIVACY.find((p) => p === input.settings.privacy) ?? 'public';
@@ -441,19 +487,39 @@ export class YouTubePublisher implements Publisher {
     let session: string;
     try {
       const opened = await this.client.call('POST', 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', s.accessToken, { json: metadata });
-      if (!opened.location) return { kind: 'rejected', error: 'transient', code: 'NO_UPLOAD_SESSION' };
+      if (!opened.location) {
+        await closeMediaStream(stream);
+        return { kind: 'rejected', error: 'transient', code: 'NO_UPLOAD_SESSION' };
+      }
       session = opened.location;
     } catch (error) {
+      await closeMediaStream(stream);
       return beforeUpload(publishResult(error));
     }
     try {
-      const uploaded = await this.client.call<{ id?: unknown }>('PUT', session, s.accessToken, { bytes: { data: bytes, type: video.mime }, timeoutMs: UPLOAD_TIMEOUT_MS });
-      const id = typeof uploaded.body?.id === 'string' ? uploaded.body.id : '';
+      let uploadedBody: { id?: unknown } | null = null;
+      if (stream) {
+        let offset = 0;
+        for await (const chunk of fixedMediaChunks(stream.chunks, YOUTUBE_RESUMABLE_CHUNK)) {
+          const step = await this.client.putChunk<{ id?: unknown }>(session, s.accessToken, chunk, offset, stream.size, video.mime, UPLOAD_TIMEOUT_MS);
+          offset += chunk.byteLength;
+          if (step.complete) {
+            uploadedBody = step.body;
+            break;
+          }
+        }
+      } else {
+        const uploaded = await this.client.call<{ id?: unknown }>('PUT', session, s.accessToken, { bytes: { data: bytes as Uint8Array, type: video.mime }, timeoutMs: UPLOAD_TIMEOUT_MS });
+        uploadedBody = uploaded.body;
+      }
+      const id = typeof uploadedBody?.id === 'string' ? uploadedBody.id : '';
       if (!VIDEO_ID.test(id)) return { kind: 'unknown', code: 'NO_VIDEO_ID' };
       if (thumbnail) await this.setThumbnail(id, s.accessToken, thumbnail);
       return { kind: 'accepted', externalId: id, url: `https://www.youtube.com/watch?v=${id}` };
     } catch (error) {
       return publishResult(error);
+    } finally {
+      await closeMediaStream(stream);
     }
   }
 

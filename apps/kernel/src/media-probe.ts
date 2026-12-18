@@ -88,24 +88,265 @@ export function hasVideoTrack(bytes: Uint8Array): boolean {
 export function videoDurationMs(bytes: Uint8Array): number | null {
   for (const top of boxes(bytes, 0, bytes.byteLength)) {
     if (top.type !== 'moov') continue;
-    for (const box of boxes(bytes, top.body, top.end)) {
-      if (box.type !== 'mvhd') continue;
-      const version = bytes[box.body];
-      // version and flags (4 bytes), then creation and modification times (4 or 8 bytes each).
-      const at = box.body + 4 + (version === 1 ? 16 : 8);
-      if (version !== 0 && version !== 1) return null;
-      const need = at + 4 + (version === 1 ? 8 : 4);
-      if (need > box.end) return null;
-      const timescale = readU32(bytes, at);
-      const duration = version === 1 ? readU64(bytes, at + 4) : readU32(bytes, at + 4);
-      // An unknown duration is all ones.
-      if (timescale === 0 || (version === 0 && duration === 0xffffffff) || (version === 1 && duration >= 2 ** 53)) return null;
-      const ms = Math.round((duration / timescale) * 1000);
-      return Number.isSafeInteger(ms) ? ms : null;
-    }
-    return null;
+    return moovDurationMs(bytes, top.body, top.end);
   }
   return null;
+}
+
+function moovDurationMs(bytes: Uint8Array, start: number, end: number): number | null {
+  for (const box of boxes(bytes, start, end)) {
+    if (box.type !== 'mvhd') continue;
+    const version = bytes[box.body];
+    // version and flags (4 bytes), then creation and modification times (4 or 8 bytes each).
+    const at = box.body + 4 + (version === 1 ? 16 : 8);
+    if (version !== 0 && version !== 1) return null;
+    const need = at + 4 + (version === 1 ? 8 : 4);
+    if (need > box.end) return null;
+    const timescale = readU32(bytes, at);
+    const duration = version === 1 ? readU64(bytes, at + 4) : readU32(bytes, at + 4);
+    // An unknown duration is all ones.
+    if (timescale === 0 || (version === 0 && duration === 0xffffffff) || (version === 1 && duration >= 2 ** 53)) return null;
+    const ms = Math.round((duration / timescale) * 1000);
+    return Number.isSafeInteger(ms) ? ms : null;
+  }
+  return null;
+}
+
+function moovHasVideoTrack(bytes: Uint8Array, start: number, end: number): boolean {
+  for (const trak of boxes(bytes, start, end)) {
+    if (trak.type !== 'trak') continue;
+    for (const mdia of boxes(bytes, trak.body, trak.end)) {
+      if (mdia.type !== 'mdia') continue;
+      for (const hdlr of boxes(bytes, mdia.body, mdia.end)) {
+        // version and flags (4 bytes), pre_defined (4 bytes), then the handler type.
+        if (hdlr.type === 'hdlr' && hdlr.body + 12 <= hdlr.end && fourcc(bytes, hdlr.body + 8) === 'vide') return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Maximum size of a single top-level `moov` box buffered during streaming video upload (#414):
+// real 500 MB MP4/MOV movie headers are typically a few hundred KiB to a few MiB; capping at 16 MiB
+// prevents an adversarial moov box from exhausting Node heap while `mdat` payload bytes are skipped in O(1) RAM.
+export const MAX_STREAM_MOOV_BYTES = 16 * 1024 * 1024;
+const MAX_FTYP_BYTES = 4096;
+
+export type VideoContainerStatus = 'pending' | 'invalid' | 'video/mp4' | 'video/quicktime';
+
+export interface VideoStreamProbeResult {
+  contentType: 'video/mp4' | 'video/quicktime' | null;
+  durationMs: number | null;
+  hasVideoTrack: boolean;
+  moovTooLarge: boolean;
+}
+
+export interface VideoStreamProbe {
+  push(chunk: Uint8Array): VideoContainerStatus;
+  status(): VideoContainerStatus;
+  finish(): VideoStreamProbeResult;
+}
+
+// Streaming ISO BMFF / QuickTime top-level box scanner (#414):
+// - Validates the leading `ftyp` box as soon as its header and brand list arrive (<= 4096 bytes), so non-video uploads
+//   are rejected on chunk 0 without buffering or writing the rest of the stream.
+// - Walks subsequent top-level box headers without storing `mdat`/`free`/other payloads in RAM.
+// - Buffers only the first `moov` box (up to MAX_STREAM_MOOV_BYTES), whether it appears at the front (+faststart) or
+//   after a 499 MB `mdat` at the end of the file, and extracts durationMs and hasVideoTrack on finish().
+export function createVideoStreamProbe(maxMoovBytes: number = MAX_STREAM_MOOV_BYTES): VideoStreamProbe {
+  let container: VideoContainerStatus = 'pending';
+  let state: 'header' | 'ext_size' | 'ftyp_body' | 'moov_body' | 'skip_body' | 'done' = 'header';
+  const header = new Uint8Array(16);
+  let headerLen = 0;
+  let currentType = '';
+  let boxCount = 0;
+  let remaining = 0;
+  let ftypBuf: Uint8Array | null = null;
+  let ftypOffset = 0;
+
+  let moovCaptured = false;
+  let moovTooLarge = false;
+  let moovChunks: Uint8Array[] = [];
+  let moovBytes = 0;
+  let durationMs: number | null = null;
+  let videoTrack = false;
+
+  const parseMoov = () => {
+    if (moovCaptured) return;
+    moovCaptured = true;
+    const full = new Uint8Array(moovBytes);
+    let at = 0;
+    for (const part of moovChunks) {
+      full.set(part, at);
+      at += part.byteLength;
+    }
+    moovChunks = [];
+    durationMs = moovDurationMs(full, 0, full.byteLength);
+    videoTrack = moovHasVideoTrack(full, 0, full.byteLength);
+  };
+
+  const enterBody = (boxSize: number, headerSize: number) => {
+    const bodyLen = boxSize === 0 ? Number.POSITIVE_INFINITY : boxSize - headerSize;
+    if (boxCount === 0) {
+      if (currentType !== 'ftyp' || !Number.isFinite(boxSize) || boxSize < 16 || boxSize > MAX_FTYP_BYTES) {
+        container = 'invalid';
+        state = 'done';
+        return;
+      }
+      ftypBuf = new Uint8Array(boxSize);
+      ftypBuf.set(header.subarray(0, headerSize), 0);
+      ftypOffset = headerSize;
+      remaining = bodyLen;
+      state = 'ftyp_body';
+      return;
+    }
+    if (!Number.isFinite(bodyLen) && boxSize !== 0) {
+      state = 'done';
+      return;
+    }
+    if (bodyLen < 0) {
+      state = 'done';
+      return;
+    }
+    if (currentType === 'moov' && !moovCaptured && !moovTooLarge) {
+      if (bodyLen !== Number.POSITIVE_INFINITY && bodyLen > maxMoovBytes) {
+        moovTooLarge = true;
+        remaining = bodyLen;
+        state = remaining === 0 ? 'header' : 'skip_body';
+      } else if (bodyLen === 0) {
+        moovChunks = [];
+        moovBytes = 0;
+        parseMoov();
+        boxCount += 1;
+        state = boxCount >= MAX_BOXES ? 'done' : 'header';
+        headerLen = 0;
+        return;
+      } else {
+        moovChunks = [];
+        moovBytes = 0;
+        remaining = bodyLen;
+        state = 'moov_body';
+      }
+      return;
+    }
+    if (bodyLen === 0) {
+      boxCount += 1;
+      state = boxCount >= MAX_BOXES ? 'done' : 'header';
+      headerLen = 0;
+      return;
+    }
+    remaining = bodyLen;
+    state = 'skip_body';
+  };
+
+  const push = (chunk: Uint8Array): VideoContainerStatus => {
+    let offset = 0;
+    while (offset < chunk.byteLength && state !== 'done') {
+      if (state === 'header') {
+        const take = Math.min(8 - headerLen, chunk.byteLength - offset);
+        header.set(chunk.subarray(offset, offset + take), headerLen);
+        headerLen += take;
+        offset += take;
+        if (headerLen === 8) {
+          const size32 = readU32(header, 0);
+          currentType = fourcc(header, 4);
+          if (size32 === 1) {
+            state = 'ext_size';
+          } else if (size32 !== 0 && size32 < 8) {
+            if (boxCount === 0) container = 'invalid';
+            state = 'done';
+          } else {
+            enterBody(size32, 8);
+          }
+        }
+      } else if (state === 'ext_size') {
+        const take = Math.min(16 - headerLen, chunk.byteLength - offset);
+        header.set(chunk.subarray(offset, offset + take), headerLen);
+        headerLen += take;
+        offset += take;
+        if (headerLen === 16) {
+          const size64 = readU64(header, 8);
+          if (!Number.isSafeInteger(size64) || size64 < 16) {
+            if (boxCount === 0) container = 'invalid';
+            state = 'done';
+          } else {
+            enterBody(size64, 16);
+          }
+        }
+      } else if (state === 'ftyp_body') {
+        const take = Math.min(remaining, chunk.byteLength - offset);
+        ftypBuf?.set(chunk.subarray(offset, offset + take), ftypOffset);
+        ftypOffset += take;
+        remaining -= take;
+        offset += take;
+        if (remaining === 0) {
+          const detected = ftypBuf ? sniffVideo(ftypBuf) : null;
+          ftypBuf = null;
+          if (!detected) {
+            container = 'invalid';
+            state = 'done';
+          } else {
+            container = detected;
+            boxCount += 1;
+            headerLen = 0;
+            state = boxCount >= MAX_BOXES ? 'done' : 'header';
+          }
+        }
+      } else if (state === 'moov_body') {
+        const take = Math.min(remaining, chunk.byteLength - offset);
+        if (moovBytes + take > maxMoovBytes) {
+          moovTooLarge = true;
+          moovChunks = [];
+          moovBytes = 0;
+          remaining -= take;
+          offset += take;
+          if (remaining === 0) {
+            boxCount += 1;
+            headerLen = 0;
+            state = boxCount >= MAX_BOXES ? 'done' : 'header';
+          } else {
+            state = 'skip_body';
+          }
+        } else {
+          moovChunks.push(Uint8Array.from(chunk.subarray(offset, offset + take)));
+          moovBytes += take;
+          remaining -= take;
+          offset += take;
+          if (remaining === 0) {
+            parseMoov();
+            boxCount += 1;
+            headerLen = 0;
+            state = boxCount >= MAX_BOXES ? 'done' : 'header';
+          }
+        }
+      } else if (state === 'skip_body') {
+        const take = Math.min(remaining, chunk.byteLength - offset);
+        remaining -= take;
+        offset += take;
+        if (remaining === 0) {
+          boxCount += 1;
+          headerLen = 0;
+          state = boxCount >= MAX_BOXES ? 'done' : 'header';
+        }
+      }
+    }
+    return container;
+  };
+
+  return {
+    push,
+    status: () => container,
+    finish: () => {
+      // A moov box with size === 0 extends cleanly to EOF.
+      if (state === 'moov_body' && remaining === Number.POSITIVE_INFINITY && !moovCaptured && !moovTooLarge) {
+        parseMoov();
+      }
+      if (container !== 'video/mp4' && container !== 'video/quicktime') {
+        return { contentType: null, durationMs: null, hasVideoTrack: false, moovTooLarge };
+      }
+      return { contentType: container, durationMs, hasVideoTrack: videoTrack, moovTooLarge };
+    },
+  };
 }
 
 // An image's size as it is shown (#636): read from the header of a JPEG (its frame header, turned by its EXIF

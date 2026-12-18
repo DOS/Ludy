@@ -27,6 +27,8 @@ export interface PublicConfig {
   modules: string[];
   // presigned: files go to the bucket through a staging upload (plan §7.6); direct: through the kernel.
   uploads?: 'presigned' | 'direct';
+  // Active Social video upload ceiling in bytes (#414; defaults to MAX_SOCIAL_VIDEO_BYTES = 500 MiB).
+  socialVideoMaxBytes?: number;
   // The server can hand a platform a short-lived URL to fetch a post's images from, even with direct uploads (#2192);
   // older servers send none.
   platformMediaUrls?: boolean;

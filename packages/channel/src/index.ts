@@ -173,6 +173,10 @@ export interface PublishInput {
   // The bytes of one of content.media; throws when the file cannot be read. An adapter reads every image before its
   // first visible call, so a read failure is a rejection with nothing posted.
   readMedia(fileId: string): Promise<Uint8Array>;
+  // A verified streaming reader for one of content.media (#414), so video adapters can upload files over 100 MB in
+  // fixed-size chunks or streams without buffering the entire video in memory. Optional for unit tests that only stub
+  // readMedia; adapters fall back to readMedia when omitted.
+  openMedia?(fileId: string): Promise<{ size: number; chunks: AsyncIterable<Uint8Array> }>;
   // A short-lived public URL for one of content.media, for platforms that fetch images themselves (Instagram); null
   // when the deployment's storage cannot hand one out (local disk) or when pinnedOnly is set on an unpinned store.
   mediaUrl(fileId: string, options?: MediaUrlOptions): Promise<string | null>;
@@ -572,3 +576,12 @@ export class SandboxPublisher implements Publisher {
     return this.accounts.get(externalAccountId) ?? [];
   }
 }
+
+export {
+  closeMediaStream,
+  collectBoundedStream,
+  fixedMediaChunks,
+  mediaChunksToReadableStream,
+  rangedMediaChunks,
+  type MediaStream,
+} from './media-stream.ts';

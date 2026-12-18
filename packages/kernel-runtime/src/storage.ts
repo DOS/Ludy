@@ -25,6 +25,11 @@ export interface BlobDeleteOptions {
   retention?: 'expire';
 }
 
+export interface BlobStream {
+  size?: number | undefined;
+  chunks: AsyncIterable<Uint8Array>;
+}
+
 export interface BlobStore {
   // An org key must end in the sha256 of the bytes (a content address); any other key is refused.
   // Writes are create-only: a key that already holds the same bytes is accepted (a re-upload dedupes), and a key
@@ -37,6 +42,10 @@ export interface BlobStore {
   // without reading more than that; a store that ignores it is checked by readVerified after the read. A maxBytes that
   // is not a whole number of bytes (assertReadCap) is refused with a RangeError before anything is read (#1189).
   get(key: string, generation?: string | null, maxBytes?: number): Promise<Uint8Array>;
+  // Opens a stored blob as a stream of chunks without buffering the entire file in memory (#414). Refuses a declared
+  // or observed size over maxBytes with BlobTooLargeError. Absent on simple/mock stores; openVerified falls back to
+  // readVerified when omitted.
+  open?(key: string, generation?: string | null, maxBytes?: number): Promise<BlobStream>;
   // Reads a byte slice [start, end] (inclusive) of the blob.
   getRange?(key: string, start: number, end: number, generation?: string | null, maxBytes?: number): Promise<Uint8Array>;
   // Removes the blob; a missing key is not an error. With `retention: 'expire'` (a retention job removing data that must
@@ -286,6 +295,73 @@ export async function readVerified(store: BlobStore, ref: BlobRef, maxBytes?: nu
   if (maxBytes !== undefined && bytes.byteLength > maxBytes) throw new BlobTooLargeError(ref.key, maxBytes);
   if (sha256Hex(bytes) !== ref.sha256) throw new BlobIntegrityError(ref);
   return bytes;
+}
+
+// Verifies a stored blob's sha256 and optional size cap by streaming its chunks without buffering the file whole (#414).
+// Falls back to readVerified on stores that do not implement open().
+export async function verifyBlobStream(store: BlobStore, ref: BlobRef, maxBytes?: number): Promise<{ size: number }> {
+  assertReadCap(maxBytes);
+  if (!store.open) {
+    const bytes = await readVerified(store, ref, maxBytes);
+    return { size: bytes.byteLength };
+  }
+  const opened = await store.open(ref.key, ref.generation, maxBytes);
+  if (maxBytes !== undefined && opened.size !== undefined && opened.size > maxBytes) {
+    const it = opened.chunks[Symbol.asyncIterator]();
+    await it.return?.().catch(() => undefined);
+    throw new BlobTooLargeError(ref.key, maxBytes);
+  }
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of opened.chunks) {
+    size += chunk.byteLength;
+    if (maxBytes !== undefined && size > maxBytes) throw new BlobTooLargeError(ref.key, maxBytes);
+    hash.update(chunk);
+  }
+  if (hash.digest('hex') !== ref.sha256) throw new BlobIntegrityError(ref);
+  return { size };
+}
+
+// Opens a stored blob as a verified stream (#414): hashes the full object while streaming first so tampered or oversized
+// blobs fail closed (BlobIntegrityError / BlobTooLargeError) BEFORE a single byte is yielded to HTTP responses or
+// third-party publishers, then streams chunks with a second running sha256 check to catch any concurrent swap on an
+// unversioned store. Memory stays O(chunkSize) regardless of file size.
+export async function openVerified(
+  store: BlobStore,
+  ref: BlobRef,
+  maxBytes?: number,
+): Promise<{ size: number; chunks: AsyncIterable<Uint8Array> }> {
+  assertReadCap(maxBytes);
+  if (!store.open) {
+    const bytes = await readVerified(store, ref, maxBytes);
+    async function* single(): AsyncGenerator<Uint8Array> {
+      if (bytes.byteLength > 0) yield bytes;
+    }
+    return { size: bytes.byteLength, chunks: single() };
+  }
+  const { size } = await verifyBlobStream(store, ref, maxBytes);
+  const opened = await store.open(ref.key, ref.generation, maxBytes);
+  async function* verifiedChunks(): AsyncGenerator<Uint8Array> {
+    const hash = createHash('sha256');
+    let seen = 0;
+    const iterator = opened.chunks[Symbol.asyncIterator]();
+    try {
+      for (;;) {
+        const step = await iterator.next();
+        if (step.done) break;
+        const piece = step.value;
+        seen += piece.byteLength;
+        if (maxBytes !== undefined && seen > maxBytes) throw new BlobTooLargeError(ref.key, maxBytes);
+        if (seen > size) throw new BlobIntegrityError(ref);
+        hash.update(piece);
+        yield piece;
+      }
+      if (seen !== size || hash.digest('hex') !== ref.sha256) throw new BlobIntegrityError(ref);
+    } finally {
+      await iterator.return?.().catch(() => undefined);
+    }
+  }
+  return { size, chunks: verifiedChunks() };
 }
 
 // A read cap is a whole number of bytes, 0 or more; undefined reads uncapped. Each store checks it as well as
@@ -761,6 +837,47 @@ export class LocalDiskStore implements BlobStore {
       if (errorCode(error) === 'ENOENT') throw new BlobNotFoundError(key);
       throw error;
     }
+  }
+
+  // Streams a stored file in 64 KiB pieces without holding it whole in memory (#414). Refuses a file over maxBytes
+  // both from its initial stat() and while reading, and closes the file descriptor on completion, error, or early exit.
+  async open(key: string, _generation?: string | null, maxBytes?: number): Promise<BlobStream> {
+    assertReadCap(maxBytes);
+    const target = this.path(key);
+    let handle: FileHandle;
+    let fileSize: number;
+    try {
+      handle = await open(target, 'r');
+      try {
+        fileSize = (await handle.stat()).size;
+        if (maxBytes !== undefined && fileSize > maxBytes) {
+          throw new BlobTooLargeError(key, maxBytes);
+        }
+      } catch (error) {
+        await handle.close().catch(() => undefined);
+        throw error;
+      }
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') throw new BlobNotFoundError(key);
+      throw error;
+    }
+    const CHUNK_BYTES = 64 * 1024;
+    async function* chunks(): AsyncGenerator<Uint8Array> {
+      let seen = 0;
+      try {
+        for (;;) {
+          const buf = Buffer.allocUnsafe(CHUNK_BYTES);
+          const { bytesRead } = await handle.read(buf, 0, CHUNK_BYTES, null);
+          if (bytesRead === 0) return;
+          seen += bytesRead;
+          if (maxBytes !== undefined && seen > maxBytes) throw new BlobTooLargeError(key, maxBytes);
+          yield new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+        }
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
+    }
+    return { size: fileSize, chunks: chunks() };
   }
 
   async getRange(key: string, start: number, end: number, _generation?: string | null, maxBytes?: number): Promise<Uint8Array> {
