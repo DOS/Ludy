@@ -5,7 +5,6 @@
 import type { ProjectWorkloadSummary } from '@ludy/kernel-contract';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode, act, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -126,6 +125,13 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       createElement('a', { href: to, className: rest.className }, children),
   };
 });
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const { ProjectWorkloadView } = await import('../src/components/project-workload-panel.tsx');
 const { WorkloadCellDrillDownDrawer } = await import('../src/components/projects/project-workload-heatmap.tsx');

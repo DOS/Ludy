@@ -28071,7 +28071,6 @@ export const en = {
       },
       heatmapLegendLabel: 'Utilization legend',
       heatmapTaskCount: '{count} tasks',
-      heatmapCellAriaLabel: '{name}, week {week}: {pct}%, {estimated}h of {effective}h, {tasks} tasks',
       drillDownTitle: 'Weekly capacity details for {name}',
       drillDownSubtitle: 'Week {week} ({start} - {end})',
       drillDownCapacityTitle: 'Weekly capacity summary',

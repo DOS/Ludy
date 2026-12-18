@@ -28094,7 +28094,6 @@ export const vi = {
       },
       heatmapLegendLabel: 'Chú giải mức tải',
       heatmapTaskCount: '{count} việc',
-      heatmapCellAriaLabel: '{name}, tuần {week}: {pct}%, {estimated}h trên {effective}h, {tasks} việc',
       drillDownTitle: 'Chi tiết tải tuần của {name}',
       drillDownSubtitle: 'Tuần {week} ({start} - {end})',
       drillDownCapacityTitle: 'Tổng quan định mức tuần',

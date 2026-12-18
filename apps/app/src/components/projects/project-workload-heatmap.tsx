@@ -638,14 +638,6 @@ export function ProjectWorkloadHeatmap({
                           type="button"
                           onClick={() => onSelectCell(member, cell, week)}
                           aria-pressed={isSelected}
-                          aria-label={t('workload.heatmapCellAriaLabel', {
-                            name,
-                            week: String(week.isoWeek),
-                            pct: String(cell.utilizationPct),
-                            estimated: estHours,
-                            effective: effHours,
-                            tasks: String(cell.openTasks),
-                          })}
                           data-testid={`workload-heatmap-cell-${member.userId}-${cell.weekStart}`}
                           data-heat-band={cell.heatBand}
                           className={cn(
@@ -656,6 +648,9 @@ export function ProjectWorkloadHeatmap({
                             isDragOver && 'ring-2 ring-primary',
                           )}
                         >
+                          <span className="sr-only">
+                            {name}, {t('workload.weekLabel', { week: String(week.isoWeek) })}:{' '}
+                          </span>
                           <div className="flex w-full items-center justify-between gap-1.5 tabular-nums">
                             <span className="text-sm font-semibold text-foreground">
                               {String(cell.utilizationPct)}%
@@ -831,14 +826,6 @@ export function ProjectWorkloadHeatmap({
                       type="button"
                       onClick={() => onSelectCell(member, cell, week)}
                       aria-pressed={isSelected}
-                      aria-label={t('workload.heatmapCellAriaLabel', {
-                        name,
-                        week: String(week.isoWeek),
-                        pct: String(cell.utilizationPct),
-                        estimated: estHours,
-                        effective: effHours,
-                        tasks: String(cell.openTasks),
-                      })}
                       data-testid={`workload-heatmap-mobile-cell-${member.userId}-${cell.weekStart}`}
                       data-heat-band={cell.heatBand}
                       className={cn(
@@ -848,6 +835,7 @@ export function ProjectWorkloadHeatmap({
                         isSelected && 'ring-2 ring-ring',
                       )}
                     >
+                      <span className="sr-only">{name}: </span>
                       <div className="flex w-full items-center justify-between gap-1 tabular-nums">
                         <span className="font-medium text-foreground">
                           {t('workload.weekLabel', { week: String(week.isoWeek) })}
