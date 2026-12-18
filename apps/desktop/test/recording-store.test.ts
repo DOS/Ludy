@@ -420,13 +420,150 @@ describe('sealed recording store', () => {
       expect(secondList).toEqual([expect.objectContaining({ recordingId: 'rec-nocache', metaStatus: 'unavailable', meta: null })]);
       await expect(store.assemble('rec-nocache')).rejects.toThrow('RECORDING_KEY_UNAVAILABLE');
 
-      // Force writeFileAtomic rename failure by placing a directory at meta.seal and confirm meta.seal.tmp is unlinked.
+      // Force writeFileAtomic rename failure by placing a directory at meta.seal and confirm no .tmp files remain.
       available = true;
       const dir = join(root, 'recordings', 'rec-tmp-clean');
       await seed.prepareDir('rec-tmp-clean');
       await mkdir(join(dir, 'meta.seal'));
       await expect(seed.writeMeta('rec-tmp-clean', metaOf())).rejects.toThrow();
-      expect(await readdir(dir)).not.toContain('meta.seal.tmp');
+      expect((await readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+    });
+  });
+
+  it('assembles 305 pieces sequentially with max concurrent reads <= 1 and exact concatenated audio (#9969)', async () => {
+    await withRoot(async (root) => {
+      const pieceCount = 305;
+      const box = testBox();
+      const writer = createDiskRecordingStore(root, box);
+      await writer.prepareDir('rec-long');
+      const dir = join(root, 'recordings', 'rec-long');
+      const key = Buffer.from(box.decrypt(await readFile(join(dir, 'key.wrap'))), 'base64');
+      const expectedParts: Buffer[] = [];
+      try {
+        // Seed sealed pieces directly to avoid 1,200+ fsync calls in unit tests while keeping the exact on-disk format.
+        for (let seq = 0; seq < pieceCount; seq += 1) {
+          const chunk = Buffer.from(`piece-${String(seq).padStart(4, '0')}|`);
+          expectedParts.push(chunk);
+          await writeFile(join(dir, `${String(seq).padStart(6, '0')}.bin`), sealPiece(key, 'rec-long', seq, chunk));
+        }
+        await writeFile(join(dir, 'count.seal'), sealPiece(key, 'rec-long', -1, Buffer.from(String(pieceCount), 'utf8')));
+      } finally {
+        key.fill(0);
+      }
+
+      let activeReads = 0;
+      let maxConcurrentReads = 0;
+      let pieceReads = 0;
+      const reader = createDiskRecordingStore(root, box, {
+        readFile: async (path) => {
+          activeReads += 1;
+          maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
+          if (path.endsWith('.bin')) pieceReads += 1;
+          try {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            return await readFile(path);
+          } finally {
+            activeReads -= 1;
+          }
+        },
+      });
+
+      const assembled = await reader.assemble('rec-long');
+      expect(maxConcurrentReads).toBe(1);
+      expect(pieceReads).toBe(pieceCount);
+      expect(Buffer.from(assembled).equals(Buffer.concat(expectedParts))).toBe(true);
+    });
+  });
+
+  it('serializes overlapping appendChunk, writeMeta, assemble, and remove calls without .tmp collisions or key-zeroing races and keeps count.seal monotonic (#9969)', async () => {
+    await withRoot(async (root) => {
+      const store = createDiskRecordingStore(root, testBox());
+      await store.prepareDir('rec-overlap');
+
+      const order = [11, 0, 7, 3, 9, 1, 5, 10, 2, 8, 4, 6];
+      const expected = Buffer.concat(Array.from({ length: order.length }, (_, i) => Buffer.from(`chunk-${String(i).padStart(2, '0')};`)));
+      const tasks: Array<Promise<void>> = [];
+      for (const [index, seq] of order.entries()) {
+        tasks.push(store.appendChunk('rec-overlap', seq, Buffer.from(`chunk-${String(seq).padStart(2, '0')};`)));
+        if (index % 3 === 2) {
+          tasks.push(store.writeMeta('rec-overlap', { ...metaOf(), lengthSeconds: (index + 1) * 10 }));
+        }
+      }
+      await Promise.all(tasks);
+
+      const dir = join(root, 'recordings', 'rec-overlap');
+      expect((await readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+      expect(Buffer.from(await store.assemble('rec-overlap')).equals(expected)).toBe(true);
+
+      const listed = await store.list();
+      expect(listed).toEqual([expect.objectContaining({ recordingId: 'rec-overlap', metaStatus: 'ok', meta: expect.objectContaining({ lengthSeconds: 120 }) })]);
+
+      // Deleting the final piece proves count.seal stayed monotonically at 12 instead of regressing to 7 when seq 6 ran last.
+      await rm(join(dir, '000011.bin'));
+      await expect(store.assemble('rec-overlap')).rejects.toThrow('RECORDING_PIECES_MISSING');
+
+      // Overlapping assemble() followed by remove() must let assemble() finish before remove() zeroes the active key.
+      const delayedStore = createDiskRecordingStore(root, testBox(), {
+        readFile: async (path) => {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          return readFile(path);
+        },
+      });
+      await delayedStore.prepareDir('rec-assemble-remove');
+      await delayedStore.appendChunk('rec-assemble-remove', 0, Buffer.from('part-a'));
+      await delayedStore.appendChunk('rec-assemble-remove', 1, Buffer.from('part-b'));
+      const [assembledBeforeRemove] = await Promise.all([delayedStore.assemble('rec-assemble-remove'), delayedStore.remove('rec-assemble-remove')]);
+      expect(Buffer.from(assembledBeforeRemove).toString('utf8')).toBe('part-apart-b');
+      expect(await readdir(join(root, 'recordings'))).not.toContain('rec-assemble-remove');
+
+      // Overlapping appendChunk followed by remove must leave no orphaned directory behind.
+      await store.prepareDir('rec-remove-race');
+      await Promise.all([store.appendChunk('rec-remove-race', 0, PLAIN), store.remove('rec-remove-race')]);
+      expect(await readdir(join(root, 'recordings'))).not.toContain('rec-remove-race');
+    });
+  });
+
+  it('does not retain unwrapped AES-256 keys after assemble() on a disk-only recording while reusing active in-process keys (#9969)', async () => {
+    await withRoot(async (root) => {
+      const seed = createDiskRecordingStore(root, testBox());
+      await seed.prepareDir('rec-disk-only');
+      await seed.appendChunk('rec-disk-only', 0, PLAIN);
+
+      let available = true;
+      const baseBox = testBox(true);
+      const toggleBox: SecretBox = {
+        isAvailable: () => available,
+        encrypt: (plain) => baseBox.encrypt(plain),
+        decrypt: (blob) => baseBox.decrypt(blob),
+      };
+      const store = createDiskRecordingStore(root, toggleBox);
+
+      // First assemble succeeds transiently on a disk-only recording.
+      expect(Buffer.from(await store.assemble('rec-disk-only')).equals(PLAIN)).toBe(true);
+
+      // Locking SecretBox proves the unwrapped key was zeroed and not retained in memory.
+      available = false;
+      await expect(store.assemble('rec-disk-only')).rejects.toThrow('RECORDING_KEY_UNAVAILABLE');
+
+      // A failed assemble on a disk-only recording also leaves no cached key behind.
+      available = true;
+      const piecePath = join(root, 'recordings', 'rec-disk-only', '000000.bin');
+      const original = await readFile(piecePath);
+      const tampered = Buffer.from(original);
+      tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 0xff;
+      await writeFile(piecePath, tampered);
+      await expect(store.assemble('rec-disk-only')).rejects.toThrow('RECORDING_PIECE_INVALID');
+      await writeFile(piecePath, original);
+      available = false;
+      await expect(store.assemble('rec-disk-only')).rejects.toThrow('RECORDING_KEY_UNAVAILABLE');
+
+      // An active in-process recording created by this store still reuses its in-memory key.
+      available = true;
+      await store.prepareDir('rec-inproc');
+      await store.appendChunk('rec-inproc', 0, PLAIN);
+      available = false;
+      expect(Buffer.from(await store.assemble('rec-inproc')).equals(PLAIN)).toBe(true);
+      await store.remove('rec-inproc');
     });
   });
 });
