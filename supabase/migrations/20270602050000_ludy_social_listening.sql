@@ -541,7 +541,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS listening_item_source_ext_uq
 
 CREATE UNIQUE INDEX IF NOT EXISTS listening_item_orphan_ext_uq
   ON ludy_social.listening_item (org_id, ingest_channel, source_label, external_id)
-  WHERE source_id IS NULL;
+  WHERE source_id IS NULL AND ingest_channel = 'mcp_external';
 
 CREATE INDEX IF NOT EXISTS listening_item_org_status_pub_idx
   ON ludy_social.listening_item (org_id, status, published_at DESC, id DESC);

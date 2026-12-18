@@ -189,6 +189,25 @@ describe('social-listening-webhook helpers (#9894)', () => {
       () => nowMs,
     );
     expect(r2).toEqual({ status: 400, code: 'WEBHOOK_MALFORMED' });
+
+    const nulPayload = JSON.stringify({ externalId: 'ext-nul', platform: 'web', body: 'bad\u0000text' });
+    const r3 = await acceptSocialListeningWebhook(
+      runtime,
+      vault,
+      {
+        hookKey,
+        rawBody: nulPayload,
+        bodyBytes: Buffer.byteLength(nulPayload, 'utf8'),
+        signature: computeListeningWebhookSignature(secret, nowSec, nulPayload),
+        timestamp: nowSec,
+        delivery: 'd-nul',
+      },
+      sourceBudget,
+      new ListeningDeliveryReplayCache(),
+      billing,
+      () => nowMs,
+    );
+    expect(r3).toEqual({ status: 400, code: 'WEBHOOK_MALFORMED' });
   });
 });
 

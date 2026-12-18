@@ -454,7 +454,8 @@ export function notificationPath(slug: string, kind: SocialNotificationKind, pos
   // The late posts a long switch-off failed (#3462): the posts that need a person.
   if (kind === 'failed') return `/${slug}/social?tab=attention`;
   if (kind === 'assigned') return `/${slug}/social?assignee=me`;
-  if (kind === 'listening_urgent') return `/${slug}/social/listening`;
+  // Slice 2 (#9894) adds /social/listening; until then, link to the existing attention view rather than a 404.
+  if (kind === 'listening_urgent') return `/${slug}/social?tab=attention`;
   return `/${slug}/social/channels`;
 }
 

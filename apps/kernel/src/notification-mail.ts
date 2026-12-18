@@ -7,7 +7,7 @@ const oneLine = (text: string) => text.replace(/[\r\n\t]+/g, ' ').trim();
 // An app path the notification names: the org's post or channels page, a new post for a channel (a queue running
 // low, #1079), or the posts assigned to the reader (a bulk assignment, #1359), nothing else.
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const PATH = new RegExp(`^(?:/o)?/[a-z0-9][a-z0-9-]{0,62}/social(/(channels|listening|${UUID}|new\\?channel=${UUID})|\\?assignee=me|\\?tab=attention)$`);
+const PATH = new RegExp(`^(?:/o)?/[a-z0-9][a-z0-9-]{0,62}/social(/(channels|${UUID}|new\\?channel=${UUID})|\\?assignee=me|\\?tab=attention)$`);
 
 const LEAD: Record<string, string> = {
   review_requested: 'Có một bài đang chờ bạn duyệt.',

@@ -34,8 +34,10 @@ export const SOCIAL_LISTENING_MAX_SOURCES_PER_ORG = 20;
 export const SOCIAL_LISTENING_MAX_KEYWORDS = 20;
 export const SOCIAL_LISTENING_WEBHOOK_MAX_BATCH = 20;
 
-const zKeyword = z.string().trim().min(2).max(80);
-const zHttpUrl = z.url({ protocol: /^https?$/ }).max(2000);
+const noNul = (s: string) => !s.includes('\0');
+const zSafeText = (min: number, max: number) => z.string().trim().min(min).max(max).refine(noNul, 'NUL byte is not allowed');
+const zKeyword = zSafeText(2, 80);
+const zHttpUrl = z.url({ protocol: /^https?$/ }).max(2000).refine(noNul, 'NUL byte is not allowed');
 
 export const zSocialListeningSource = z.strictObject({
   id: zId,
@@ -169,13 +171,13 @@ export const zSocialListeningItemTriageAiOutput = z.strictObject({
 export type SocialListeningItemTriageAiOutput = z.infer<typeof zSocialListeningItemTriageAiOutput>;
 
 export const zSocialListeningWebhookItemPayload = z.strictObject({
-  externalId: z.string().trim().min(1).max(255),
-  platform: z.string().trim().min(1).max(64),
+  externalId: zSafeText(1, 255),
+  platform: zSafeText(1, 64),
   itemKind: z.enum(SOCIAL_LISTENING_ITEM_KINDS).default('mention'),
-  authorName: z.string().trim().max(160).nullable().optional(),
-  authorHandle: z.string().trim().max(160).nullable().optional(),
-  title: z.string().trim().max(300).nullable().optional(),
-  body: z.string().trim().min(1).max(4000),
+  authorName: zSafeText(0, 160).nullable().optional(),
+  authorHandle: zSafeText(0, 160).nullable().optional(),
+  title: zSafeText(0, 300).nullable().optional(),
+  body: zSafeText(1, 4000),
   externalUrl: zHttpUrl.nullable().optional(),
   rating: z.number().int().min(1).max(5).nullable().optional(),
   publishedAt: z.iso.datetime({ offset: true }).optional(),
@@ -191,14 +193,14 @@ export const zSocialListeningWebhookPayload = z.union([
 export type SocialListeningWebhookPayload = z.infer<typeof zSocialListeningWebhookPayload>;
 
 export const zSocialMcpListeningIngestInput = z.strictObject({
-  sourceLabel: z.string().trim().min(1).max(160),
-  externalId: z.string().trim().min(1).max(255),
-  platform: z.string().trim().min(1).max(64),
+  sourceLabel: zSafeText(1, 160),
+  externalId: zSafeText(1, 255),
+  platform: zSafeText(1, 64),
   itemKind: z.enum(SOCIAL_LISTENING_ITEM_KINDS).default('mention'),
-  authorName: z.string().trim().max(160).nullable().optional(),
-  authorHandle: z.string().trim().max(160).nullable().optional(),
-  title: z.string().trim().max(300).nullable().optional(),
-  body: z.string().trim().min(1).max(4000),
+  authorName: zSafeText(0, 160).nullable().optional(),
+  authorHandle: zSafeText(0, 160).nullable().optional(),
+  title: zSafeText(0, 300).nullable().optional(),
+  body: zSafeText(1, 4000),
   externalUrl: zHttpUrl.nullable().optional(),
   rating: z.number().int().min(1).max(5).nullable().optional(),
   publishedAt: z.iso.datetime({ offset: true }).optional(),

@@ -253,6 +253,45 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
       async (c) => (await c.query<{ n: string }>(`SELECT count(*) AS n FROM ludy_social.listening_source_secret WHERE org_id = $1`, [orgId])).rows[0]?.n,
     );
     expect(Number(secretsLeft)).toBe(0);
+
+    // 8. Deleting two same-named webhook sources that shared an external_id must both succeed (orphan unique index is MCP-only).
+    const dupIds = [randomUUID(), randomUUID()];
+    for (const sid of dupIds) {
+      const hk = randomBytes(24).toString('base64url');
+      const sec = randomBytes(32).toString('hex');
+      const s = vault.seal(sec, { orgId, provider: SOCIAL_LISTENING_BINDING_PROVIDER, externalAccountId: sid });
+      await api.execute(
+        'social.listening.source.create',
+        {
+          id: sid,
+          kind: 'webhook',
+          name: 'Reused Hook Name',
+          hookKeyHash: listeningHookKeyHash(hk),
+          secretHint: `...${sec.slice(-4)}`,
+          sealedSecret: { keyId: s.keyId, envelopeBase64: s.envelope.toString('base64') },
+        },
+        { actor: asUser(owner), orgId },
+      );
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_social.listening_item
+             (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, status)
+           VALUES ($1, $2, $3, 'webhook', 'Reused Hook Name', 'shared-ext-1', 'google_reviews', 'review', 'Replay item', now(), 'neutral', true, 'webhook', 'open')`,
+          [orgId, randomUUID(), sid],
+        ),
+      );
+      await api.execute('social.listening.source.remove', { id: sid }, { actor: asUser(owner), orgId });
+    }
+    const orphanedShared = await admin(
+      async (c) =>
+        (
+          await c.query<{ n: string }>(
+            `SELECT count(*) AS n FROM ludy_social.listening_item WHERE org_id = $1 AND source_id IS NULL AND external_id = 'shared-ext-1'`,
+            [orgId],
+          )
+        ).rows[0]?.n,
+    );
+    expect(Number(orphanedShared)).toBe(2);
   });
 
   it('enforces the 20-source per-org cap and redacts listening_item PII under PDPL erasure', async () => {
