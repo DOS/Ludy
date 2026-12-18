@@ -1548,6 +1548,42 @@ export interface ProjectPortalFeedbackDigestSource {
   feedback: ProjectPortalFeedbackDigestSourceItem[];
 }
 
+export interface ProjectPortalReplyDraftSource {
+  projectId: string;
+  portalLinkId: string;
+  projectName: string;
+  portalLabel: string;
+  todayVn: string;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  feedback: {
+    id: string;
+    verdict: ProjectPortalFeedbackVerdict;
+    authorName: string;
+    body: string | null;
+    tainted: true;
+    resolutionStatus: ProjectPortalFeedbackResolutionStatus;
+  };
+  portalTask: {
+    title: string | null;
+    summary: string | null;
+    status: PortalTaskStatus;
+    dueDay: string | null;
+  } | null;
+  linkedRevisionTaskStatus: PortalTaskStatus | null;
+  milestones: Array<{
+    name: string;
+    status: 'open' | 'completed' | 'archived';
+    targetDate: string | null;
+    totalTasks: number;
+    doneTasks: number;
+    progressPct: number;
+  }>;
+  deliverableFilenames: string[];
+  budgetHealth?: ProjectPortalStatusDraftBudgetHealth;
+}
+
 export const projectPortalFeedbackList = defineQuery({
   name: 'projects.portal.feedback.list',
   input: zProjectPortalFeedbackListInput,
@@ -3078,9 +3114,282 @@ export const projectPortalFeedbackDigestSource = defineQuery({
   },
 });
 
+export const projectPortalFeedbackReplyDraftSource = defineQuery({
+  name: 'projects.portal.feedback.reply_draft_source',
+  input: z.strictObject({
+    projectId: zId,
+    feedbackId: zId,
+  }),
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectPortalReplyDraftSource> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(project);
+
+    const feedbackRow = await ctx.trx
+      .selectFrom('ludy_projects.portal_feedback')
+      .select([
+        'id',
+        'portal_link_id',
+        'project_id',
+        'portal_task_id',
+        'verdict',
+        'author_name',
+        'body',
+        'resolution_status',
+        'linked_task_id',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.feedbackId)
+      .executeTakeFirst();
+    if (!feedbackRow) throw portalFeedbackNotFound();
+
+    const link = await loadPortalLink(ctx.trx, ctx.orgId, feedbackRow.portal_link_id);
+    if (link.project_id !== project.id) throw portalLinkNotFound();
+
+    // Hard Negative Boundary (#9788): reads ONLY allowlisted public-safe portal tables + non-monetary budget summary.
+    // NEVER reads project_expense, project_cost_rate, project_comms_message, task_comment, ludy_notes, or unshared tasks.
+    const [meta, budgetSummary, portalTaskRes, linkedRevisionRes, milestonesRes, deliverablesRes] = await Promise.all([
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+      loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
+      feedbackRow.portal_task_id
+        ? sql<{
+            title: string | null;
+            summary: string | null;
+            status: PortalTaskStatus;
+            due_day: string | null;
+          }>`
+            SELECT
+              CASE
+                WHEN m.from_meeting THEN pt.client_title
+                ELSE COALESCE(pt.client_title, t.title)
+              END AS title,
+              pt.client_summary AS summary,
+              t.status,
+              CASE
+                WHEN ${link.show_due_date}::boolean AND t.due IS NOT NULL
+                  THEN pg_catalog.to_char(t.due AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+                ELSE NULL
+              END AS due_day
+            FROM ludy_projects.portal_task pt
+            JOIN ludy_projects.project_task pjt
+              ON pjt.org_id = pt.org_id
+             AND pjt.project_id = pt.project_id
+             AND pjt.task_id = pt.task_id
+            JOIN ludy_kernel.task t
+              ON t.org_id = pt.org_id
+             AND t.id = pt.task_id
+            CROSS JOIN LATERAL (
+              SELECT COALESCE((
+                pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+                AND (
+                  pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+                  OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+                  OR (
+                    t.source_ref ->> 'type' = 'projects.roadmap_item'
+                    AND EXISTS (
+                      SELECT 1
+                      FROM ludy_projects.roadmap_signal rs
+                      WHERE rs.org_id = t.org_id
+                        AND rs.roadmap_item_id = CASE
+                          WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                        END
+                        AND rs.source_type = 'meetings.meeting'
+                    )
+                  )
+                )
+              ), false) AS from_meeting
+            ) m
+            WHERE pt.org_id = ${ctx.orgId}::uuid
+              AND pt.portal_link_id = ${link.id}::uuid
+              AND pt.project_id = ${project.id}::uuid
+              AND pt.id = ${feedbackRow.portal_task_id}::uuid
+              AND (pt.client_title IS NOT NULL OR NOT m.from_meeting)
+            LIMIT 1`.execute(ctx.trx)
+        : Promise.resolve({ rows: [] as Array<{ title: string | null; summary: string | null; status: PortalTaskStatus; due_day: string | null }> }),
+      feedbackRow.linked_task_id
+        ? sql<{ status: PortalTaskStatus }>`
+            SELECT lt.status
+            FROM ludy_projects.project_task pjt
+            JOIN ludy_kernel.task lt
+              ON lt.org_id = pjt.org_id
+             AND lt.id = pjt.task_id
+            WHERE pjt.org_id = ${ctx.orgId}::uuid
+              AND pjt.project_id = ${project.id}::uuid
+              AND pjt.task_id = ${feedbackRow.linked_task_id}::uuid
+            LIMIT 1`.execute(ctx.trx)
+        : Promise.resolve({ rows: [] as Array<{ status: PortalTaskStatus }> }),
+      sql<{
+        name: string;
+        status: 'open' | 'completed' | 'archived';
+        target_date: string | null;
+        total_tasks: number;
+        done_tasks: number;
+        progress_pct: number;
+      }>`
+        SELECT
+          pm.name,
+          pm.status,
+          CASE
+            WHEN ${link.show_due_date}::boolean AND pm.target_on IS NOT NULL
+              THEN pg_catalog.to_char(pm.target_on, 'YYYY-MM-DD')
+            ELSE NULL
+          END AS target_date,
+          pg_catalog.count(*)::int AS total_tasks,
+          pg_catalog.count(*) FILTER (WHERE t.status = 'done')::int AS done_tasks,
+          CASE
+            WHEN pg_catalog.count(*) > 0
+              THEN pg_catalog.round((pg_catalog.count(*) FILTER (WHERE t.status = 'done')::numeric * 100) / pg_catalog.count(*)::numeric)::int
+            ELSE 0
+          END AS progress_pct
+        FROM ludy_projects.portal_task pt
+        JOIN ludy_projects.project_task pjt
+          ON pjt.org_id = pt.org_id
+         AND pjt.project_id = pt.project_id
+         AND pjt.task_id = pt.task_id
+        JOIN ludy_kernel.task t
+          ON t.org_id = pt.org_id
+         AND t.id = pt.task_id
+        JOIN ludy_projects.project_milestone pm
+          ON pm.org_id = pjt.org_id
+         AND pm.project_id = pjt.project_id
+         AND pm.id = pjt.milestone_id
+        CROSS JOIN LATERAL (
+          SELECT COALESCE((
+            pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+            AND (
+              pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+              OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+              OR (
+                t.source_ref ->> 'type' = 'projects.roadmap_item'
+                AND EXISTS (
+                  SELECT 1
+                  FROM ludy_projects.roadmap_signal rs
+                  WHERE rs.org_id = t.org_id
+                    AND rs.roadmap_item_id = CASE
+                      WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                    END
+                    AND rs.source_type = 'meetings.meeting'
+                )
+              )
+            )
+          ), false) AS from_meeting
+        ) m
+        WHERE pt.org_id = ${ctx.orgId}::uuid
+          AND pt.portal_link_id = ${link.id}::uuid
+          AND pt.project_id = ${project.id}::uuid
+          AND (pt.client_title IS NOT NULL OR NOT m.from_meeting)
+        GROUP BY pm.id, pm.name, pm.status, pm.target_on, pm.sort_key, pm.created_at
+        ORDER BY pm.sort_key ASC, pm.created_at ASC, pm.id ASC
+        LIMIT 10`.execute(ctx.trx),
+      sql<{ filename: string }>`
+        SELECT ta.filename
+        FROM ludy_projects.task_attachment ta
+        JOIN ludy_projects.portal_task pt
+          ON pt.org_id = ta.org_id
+         AND pt.portal_link_id = ${link.id}::uuid
+         AND pt.project_id = ta.project_id
+         AND pt.task_id = ta.task_id
+        JOIN ludy_projects.project_task pjt
+          ON pjt.org_id = ta.org_id
+         AND pjt.project_id = ta.project_id
+         AND pjt.id = ta.project_task_id
+         AND pjt.task_id = ta.task_id
+        JOIN ludy_kernel.task t
+          ON t.org_id = ta.org_id
+         AND t.id = ta.task_id
+        CROSS JOIN LATERAL (
+          SELECT COALESCE((
+            pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+            AND (
+              pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+              OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+              OR (
+                t.source_ref ->> 'type' = 'projects.roadmap_item'
+                AND EXISTS (
+                  SELECT 1
+                  FROM ludy_projects.roadmap_signal rs
+                  WHERE rs.org_id = t.org_id
+                    AND rs.roadmap_item_id = CASE
+                      WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                    END
+                    AND rs.source_type = 'meetings.meeting'
+                )
+              )
+            )
+          ), false) AS from_meeting
+        ) m
+        WHERE ta.org_id = ${ctx.orgId}::uuid
+          AND ta.project_id = ${project.id}::uuid
+          AND ta.portal_curated = true
+          AND (pt.client_title IS NOT NULL OR NOT m.from_meeting)
+        ORDER BY
+          ${feedbackRow.portal_task_id ? sql`(pt.id = ${feedbackRow.portal_task_id}::uuid) DESC,` : sql``}
+          pt.sort_order ASC,
+          ta.created_at ASC,
+          ta.id ASC
+        LIMIT 12`.execute(ctx.trx),
+    ]);
+
+    // Strictly non-monetary client-safe budget health (zero internal cost/margin/expense/runway keys).
+    const budgetHealth: ProjectPortalStatusDraftBudgetHealth | undefined = budgetSummary.hasBudget
+      ? {
+          burnPct: budgetSummary.burnPct,
+          hoursBurnPct: budgetSummary.hoursBurnPct,
+          budgetHours: budgetSummary.budgetHours,
+          hoursUsed: budgetSummary.hoursUsed,
+          status: budgetSummary.status,
+        }
+      : undefined;
+
+    const taskRow = portalTaskRes.rows[0];
+    const portalTask = taskRow
+      ? {
+          title: taskRow.title && taskRow.title.trim().length > 0 ? taskRow.title : null,
+          summary: taskRow.summary,
+          status: taskRow.status,
+          dueDay: taskRow.due_day,
+        }
+      : null;
+
+    return {
+      projectId: project.id,
+      portalLinkId: link.id,
+      projectName: project.name,
+      portalLabel: link.label,
+      todayVn: meta.todayVn,
+      aiAllowed: ctx.role !== 'viewer',
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+      feedback: {
+        id: feedbackRow.id,
+        verdict: feedbackRow.verdict as ProjectPortalFeedbackVerdict,
+        authorName: feedbackRow.author_name,
+        body: feedbackRow.body,
+        tainted: true as const,
+        resolutionStatus: feedbackRow.resolution_status as ProjectPortalFeedbackResolutionStatus,
+      },
+      portalTask,
+      linkedRevisionTaskStatus: linkedRevisionRes.rows[0]?.status ?? null,
+      milestones: milestonesRes.rows.map((r) => ({
+        name: r.name,
+        status: r.status,
+        targetDate: r.target_date,
+        totalTasks: Number(r.total_tasks ?? 0),
+        doneTasks: Number(r.done_tasks ?? 0),
+        progressPct: Number(r.progress_pct ?? 0),
+      })),
+      deliverableFilenames: deliverablesRes.rows.map((r) => r.filename),
+      ...(budgetHealth ? { budgetHealth } : {}),
+    };
+  },
+});
+
 export const projectPortalQueries = [
   projectPortalLinkList,
   projectPortalFeedbackList,
   projectPortalStatusDraftSource,
   projectPortalFeedbackDigestSource,
+  projectPortalFeedbackReplyDraftSource,
 ] as const;

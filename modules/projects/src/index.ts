@@ -578,6 +578,7 @@ import {
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
+  projectPortalFeedbackReplyDraftSource,
   projectPortalFeedbackShareToComms,
   projectPortalLinkCreate,
   projectPortalLinkList,
@@ -595,6 +596,7 @@ import {
   projectPortalUpdateSaveDraft,
   type ProjectPortalFeedbackDigestSource,
   type ProjectPortalFeedbackDigestSourceItem,
+  type ProjectPortalReplyDraftSource,
   type ProjectPortalStatusDraftSource,
 } from './portal.ts';
 export {
@@ -603,6 +605,7 @@ export {
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
+  projectPortalFeedbackReplyDraftSource,
   projectPortalFeedbackShareToComms,
   projectPortalLinkCreate,
   projectPortalLinkList,
@@ -619,6 +622,7 @@ export {
   projectPortalUpdateSaveDraft,
   type ProjectPortalFeedbackDigestSource,
   type ProjectPortalFeedbackDigestSourceItem,
+  type ProjectPortalReplyDraftSource,
   type ProjectPortalStatusDraftSource,
 };
 export {

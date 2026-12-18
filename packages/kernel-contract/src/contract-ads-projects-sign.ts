@@ -442,6 +442,8 @@ import {
   zProjectPortalFeedbackConvertToTaskResult,
   zProjectPortalFeedbackDigestInput,
   zProjectPortalFeedbackDigestResult,
+  zProjectPortalFeedbackDraftReplyInput,
+  zProjectPortalFeedbackDraftReplyResult,
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
   zProjectPortalFeedbackReopenInput,
@@ -1489,6 +1491,9 @@ export const projectsContract = {
       digest: oc
         .input(zProjectPortalFeedbackDigestInput)
         .output(zProjectPortalFeedbackDigestResult),
+      draftReplyWithVy: oc
+        .input(zProjectPortalFeedbackDraftReplyInput)
+        .output(zProjectPortalFeedbackDraftReplyResult),
     },
     updateSaveDraft: oc
       .input(zProjectPortalUpdateSaveDraftInput.extend({ idempotencyKey: zId }))
