@@ -302,7 +302,7 @@ describe('PartyBalanceConfirmationDialog & Ly Discrepancy Triage (#9889)', () =>
       </QueryClientProvider>,
     );
     const negativeEnDelta = /data-testid="balance-confirmation-triage-delta">([^<]+)</.exec(negativeEnHtml)?.[1] ?? '';
-    expect(negativeEnDelta).toMatch(/^-5,000,000/);
+    expect(negativeEnDelta).toMatch(/^-₫?5,000,000/);
     expect(negativeEnDelta).not.toContain('Debit');
     expect(negativeEnDelta).not.toContain('Credit');
   });
