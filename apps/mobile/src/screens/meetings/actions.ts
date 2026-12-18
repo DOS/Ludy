@@ -781,7 +781,7 @@ function mapMeetingError<T>(
   if (code === 'TRANSLATE_OFF') {
     return { ok: false, reason: 'translate-off', code };
   }
-  if (code === 'TRANSLATION_NOTHING') {
+  if (code === 'TRANSLATION_NOTHING' || code === 'TRANSLATION_NOT_FOUND') {
     return { ok: false, reason: 'translation-nothing', code };
   }
   if (code === 'TRANSLATION_LANGUAGE_OFF') {
@@ -5416,7 +5416,7 @@ export async function loadMeetingTranslationStatus(
   if (!input.aiEnabled) {
     const from: 'vi' | 'en' = input.meetingLanguage === 'en' ? 'en' : 'vi';
     const other = defaultTranslationTargetFor(from);
-    const to = built.payload.to ?? other;
+    const to = built.payload.to && built.payload.to !== from ? built.payload.to : other;
     return {
       ok: true,
       value: {

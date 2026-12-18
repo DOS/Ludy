@@ -2289,10 +2289,6 @@ const NOT_FOUND_SCOPE_QUERY_PREFIXES: ReadonlySet<string> = new Set([
   'brief-facts',
   'tracker-week',
   'load-week',
-  'catch-up',
-  'translations',
-  'translation-status',
-  'minutes-versions',
 ]);
 
 const NOT_FOUND_MEETING_QUERY_PREFIXES: ReadonlySet<string> = new Set([
@@ -13077,6 +13073,11 @@ export function classifyCatchUpItemUrgency(
   return 'normal';
 }
 
+/** Sanitizes single-line share text by removing invisible chars, raw UUIDs, and em dashes. */
+function sanitizeShareSingleLine(raw: string | null | undefined): string {
+  return stripRecapUuids(cleanMeetingPlaceText(raw).replace(/\u2014/gu, '-'));
+}
+
 /** Formats Catch-Up items (plus optional Vy lines) as sanitized plain text with zero raw UUIDs. */
 export function formatCatchUpPlainText(input: {
   meetingTitle: string;
@@ -13089,7 +13090,7 @@ export function formatCatchUpPlainText(input: {
   if (!hasItems && vyLines.length === 0) return null;
 
   const sections: string[] = [];
-  const title = cleanMeetingPlaceText(input.meetingTitle);
+  const title = sanitizeShareSingleLine(input.meetingTitle);
   const heading = input.locale === 'vi' ? 'Cập nhật nhanh cuộc họp' : 'Meeting catch-up';
   sections.push(title ? `${heading}: ${title}` : heading);
 
@@ -13097,7 +13098,7 @@ export function formatCatchUpPlainText(input: {
     const label = input.locale === 'vi' ? 'Việc của bạn' : 'Your items';
     const lines = input.yourItems.map((item) => {
       const meta: string[] = [];
-      const due = item.whenDate ?? cleanMeetingPlaceText(item.when);
+      const due = item.whenDate ?? sanitizeShareSingleLine(item.when);
       if (due) meta.push(due);
       meta.push(
         item.status === 'accepted'
@@ -13108,7 +13109,7 @@ export function formatCatchUpPlainText(input: {
             ? 'Chờ xác nhận'
             : 'Pending confirmation',
       );
-      return `- ${cleanMeetingPlaceText(item.title)} (${meta.join(', ')})`;
+      return `- ${sanitizeShareSingleLine(item.title)} (${meta.join(', ')})`;
     });
     sections.push(`${label}:\n${lines.join('\n')}`);
   }
@@ -13124,7 +13125,7 @@ export function formatCatchUpPlainText(input: {
           : input.locale === 'vi'
             ? '[Việc cần làm]'
             : '[Action item]';
-      return `- ${cleanMeetingPlaceText(line.text)} ${citeLabel}`;
+      return `- ${sanitizeShareSingleLine(line.text)} ${citeLabel}`;
     });
     sections.push(`${label}:\n${lines.join('\n')}`);
   }
@@ -13728,16 +13729,16 @@ export function formatPublishedMinutesVersionForShare(input: {
   locale: Locale;
 }): string | null {
   const byKey = new Map(input.version.segments.map((s) => [s.key, s.text]));
-  const summary = byKey.get('summary')?.trim() ?? '';
+  const summary = sanitizeEmailBlockText(byKey.get('summary') ?? '');
   const decisions: string[] = [];
   const items: Array<{ id: string; text: string }> = [];
 
   for (const seg of input.version.segments) {
     if (seg.key.startsWith('decision:')) {
-      const cleaned = seg.text.trim();
+      const cleaned = sanitizeEmailBlockText(seg.text);
       if (cleaned) decisions.push(cleaned);
     } else if (seg.key.startsWith('item:')) {
-      const cleaned = seg.text.trim();
+      const cleaned = sanitizeEmailBlockText(seg.text);
       if (cleaned) items.push({ id: seg.key.slice('item:'.length), text: cleaned });
     }
   }
@@ -13747,11 +13748,11 @@ export function formatPublishedMinutesVersionForShare(input: {
   const isVi = input.version.language === 'vi' || (input.version.language !== 'en' && input.locale === 'vi');
   const sections: string[] = [];
   const headerLines: string[] = [];
-  const cleanTitle = cleanMeetingPlaceText(input.title);
+  const cleanTitle = sanitizeShareSingleLine(input.title);
   if (cleanTitle) headerLines.push(cleanTitle);
-  const heldAt = cleanMeetingPlaceText(input.heldAtLabel);
+  const heldAt = sanitizeShareSingleLine(input.heldAtLabel);
   if (heldAt) headerLines.push(heldAt);
-  const cleanPlace = cleanMeetingPlaceText(input.place);
+  const cleanPlace = sanitizeShareSingleLine(input.place);
   if (cleanPlace) headerLines.push(isVi ? `Địa điểm: ${cleanPlace}` : `Place: ${cleanPlace}`);
   if (headerLines.length > 0) sections.push(headerLines.join('\n'));
 
@@ -13769,9 +13770,9 @@ export function formatPublishedMinutesVersionForShare(input: {
       const metaRow = itemMetaById.get(entry.id.toLowerCase());
       const meta: string[] = [];
       if (metaRow) {
-        const owner = cleanShareOwner(metaRow.who);
+        const owner = sanitizeShareSingleLine(cleanShareOwner(metaRow.who));
         if (owner) meta.push(owner);
-        const due = metaRow.whenDate ?? cleanMeetingPlaceText(metaRow.when);
+        const due = metaRow.whenDate ?? sanitizeShareSingleLine(metaRow.when);
         if (due) meta.push(due);
       }
       return meta.length > 0 ? `- ${entry.text} (${meta.join(', ')})` : `- ${entry.text}`;

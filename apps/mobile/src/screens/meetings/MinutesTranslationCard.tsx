@@ -89,6 +89,9 @@ type QueryReasonError = Error & {
   retryAfterSeconds?: number | null;
 };
 
+const EMPTY_VERSIONS: readonly MinutesVersion[] = [];
+const EMPTY_TRANSLATIONS: readonly TranslationView[] = [];
+
 function formatNumberForLocale(value: number, locale: Locale): string {
   try {
     return new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : 'en-US').format(value);
@@ -108,6 +111,9 @@ function formatTranslationActionError(outcome: {
     return t('meetings.detail.error.rateLimitedWait', {
       seconds: String(outcome.retryAfterSeconds),
     });
+  }
+  if (outcome.reason === 'summary-busy') {
+    return t('meetings.detail.translation.error.busy');
   }
   return t(safeMeetingErrorKey(outcome.reason));
 }
@@ -509,15 +515,17 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         },
       );
       if (!outcome.ok) {
+        const err: QueryReasonError = new Error(outcome.reason);
+        err.reason = outcome.reason;
         if (isSameOnlineTenantEpoch(startEpoch)) {
           if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            revokedErrRef.current = err;
             onScopeRevokedRef.current();
           } else if (outcome.reason === 'not-found') {
+            notFoundErrRef.current = err;
             onMeetingNotFoundRef.current();
           }
         }
-        const err: QueryReasonError = new Error(outcome.reason);
-        err.reason = outcome.reason;
         throw err;
       }
       return outcome.value;
@@ -546,15 +554,17 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         },
       );
       if (!outcome.ok) {
+        const err: QueryReasonError = new Error(outcome.reason);
+        err.reason = outcome.reason;
         if (isSameOnlineTenantEpoch(startEpoch)) {
           if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            revokedErrRef.current = err;
             onScopeRevokedRef.current();
           } else if (outcome.reason === 'not-found') {
+            notFoundErrRef.current = err;
             onMeetingNotFoundRef.current();
           }
         }
-        const err: QueryReasonError = new Error(outcome.reason);
-        err.reason = outcome.reason;
         throw err;
       }
       return outcome.value;
@@ -593,15 +603,17 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         },
       );
       if (!outcome.ok) {
+        const err: QueryReasonError = new Error(outcome.reason);
+        err.reason = outcome.reason;
         if (isSameOnlineTenantEpoch(startEpoch)) {
           if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            revokedErrRef.current = err;
             onScopeRevokedRef.current();
           } else if (outcome.reason === 'not-found') {
+            notFoundErrRef.current = err;
             onMeetingNotFoundRef.current();
           }
         }
-        const err: QueryReasonError = new Error(outcome.reason);
-        err.reason = outcome.reason;
         throw err;
       }
       return outcome.value;
@@ -629,10 +641,10 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     }
   }, [versionsQuery.error, translationsQuery.error, statusQuery.error]);
 
-  const publishedVersions = versionsQuery.data?.versions ?? [];
+  const publishedVersions = versionsQuery.data?.versions ?? EMPTY_VERSIONS;
   const originalLang: 'vi' | 'en' = versionsQuery.data?.from ?? statusQuery.data?.from ?? meetingLanguage;
   const defaultOther = defaultTranslationTargetFor(originalLang);
-  const allTranslations = translationsQuery.data?.translations ?? [];
+  const allTranslations = translationsQuery.data?.translations ?? EMPTY_TRANSLATIONS;
   const freshPublishedTranslations = useMemo(
     () => allTranslations.filter((tr) => tr.stage === 'published' && !tr.stale),
     [allTranslations],
@@ -912,7 +924,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   }
 
   const estimateCost = statusQuery.data?.estimate?.cost
-    ? formatAskEstimateCost(statusQuery.data.estimate.cost)
+    ? formatAskEstimateCost(statusQuery.data.estimate.cost, locale)
     : null;
   const estimateTokens = statusQuery.data?.estimate
     ? statusQuery.data.estimate.inputTokens + statusQuery.data.estimate.outputTokens
@@ -941,7 +953,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
 
   return (
     <View style={{ gap: 12 }}>
-      {canViewVersions && (publishedVersions.length > 0 || canManageVersions) ? (
+      {canViewVersions && (publishedVersions.length > 0 || canManageVersions || versionsQuery.isError) ? (
         <View
           style={[
             styles.card,
@@ -949,6 +961,25 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           ]}
         >
           <SectionHeading>{t('meetings.detail.minutesVersion.title')}</SectionHeading>
+
+          {versionsQuery.isError ? (
+            <View style={{ gap: 8 }}>
+              <Banner tone="danger">
+                <Body tone="danger">
+                  {formatTranslationActionError({
+                    reason: versionsQuery.error.reason ?? 'refused',
+                    retryAfterSeconds: versionsQuery.error.retryAfterSeconds,
+                  })}
+                </Body>
+              </Banner>
+              <View style={{ alignSelf: 'flex-start' }}>
+                <SecondaryButton
+                  label={t('meetings.prep.retry')}
+                  onPress={() => void versionsQuery.refetch()}
+                />
+              </View>
+            </View>
+          ) : null}
 
           {publishedVersions.length > 0 ? (
             <View style={{ gap: 8 }}>
@@ -1111,6 +1142,23 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <ActivityIndicator accessibilityLabel={t('meetings.detail.translation.loading')} />
             <Body tone="muted">{t('meetings.detail.translation.loading')}</Body>
+          </View>
+        ) : translationsQuery.isError ? (
+          <View style={{ gap: 8 }}>
+            <Banner tone="danger">
+              <Body tone="danger">
+                {formatTranslationActionError({
+                  reason: translationsQuery.error.reason ?? 'refused',
+                  retryAfterSeconds: translationsQuery.error.retryAfterSeconds,
+                })}
+              </Body>
+            </Banner>
+            <View style={{ alignSelf: 'flex-start' }}>
+              <SecondaryButton
+                label={t('meetings.prep.retry')}
+                onPress={() => void translationsQuery.refetch()}
+              />
+            </View>
           </View>
         ) : (
           <View style={{ gap: 8 }}>

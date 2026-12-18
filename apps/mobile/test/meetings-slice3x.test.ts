@@ -247,9 +247,15 @@ describe('Slice 3x: Reader Catch-Up helpers & sanitization (#9775)', () => {
     expect(answer?.dropped).toBe(2);
 
     const plainVi = formatCatchUpPlainText({
-      meetingTitle: 'Họp giao ban',
+      meetingTitle: `Họp giao ban \u2014 ${MEETING_1}`,
       yourItems: status!.yourItems,
-      vyAnswer: answer,
+      vyAnswer: {
+        ...answer!,
+        lines: [
+          { text: `Đã chốt kế hoạch \u2014 ref ${ITEM_1}.`, cite: { kind: 'decision', index: 1 } },
+          { text: 'Bạn cần gửi báo giá Q1.', cite: { kind: 'item', itemId: ITEM_1 } },
+        ],
+      },
       locale: 'vi',
     });
     expect(plainVi).toContain('Gửi báo giá Q1');
@@ -399,16 +405,23 @@ describe('Slice 3x: Translation & Published Bilingual Minutes helpers (#9775)', 
     expect(versions?.versions).toHaveLength(1);
 
     const shareText = formatPublishedMinutesVersionForShare({
-      title: 'Họp triển khai Q1',
+      title: `Họp triển khai Q1 \u2014 ${MEETING_1}`,
       heldAtLabel: '18/12/2026 09:00',
-      place: 'Room A',
-      version: versions!.versions[0]!,
+      place: `Room A \u2014 ${TASK_1}`,
+      version: {
+        ...versions!.versions[0]!,
+        segments: [
+          { key: 'summary', text: `Reviewed Q1 milestones \u2014 ${MEETING_1}.` },
+          { key: 'decision:0', text: 'Ship phase 1 on Dec 25.' },
+          { key: `item:${ITEM_1}`, text: 'Send signed contract to partner@example.com' },
+        ],
+      },
       publishedItems: [
         { id: ITEM_1, who: 'Minh An', when: 'thứ Sáu', whenDate: '2026-12-20' },
       ],
       locale: 'vi',
     });
-    expect(shareText).toContain('Reviewed Q1 delivery milestones.');
+    expect(shareText).toContain('Reviewed Q1 milestones - .');
     expect(shareText).toContain('Ship phase 1 on Dec 25.');
     expect(shareText).toContain('Send signed contract to partner@example.com (Minh An, 2026-12-20)');
     expect(shareText).not.toMatch(UUID_RE);
@@ -541,6 +554,7 @@ describe('Slice 3x: Strict role, offline, AI-off, 401/403 & domain-error guards 
       ['CATCH_UP_OFF', 422, 'catch-up-off', 'meetings.detail.catchUp.error.off'],
       ['TRANSLATE_OFF', 422, 'translate-off', 'meetings.detail.translation.error.off'],
       ['TRANSLATION_NOTHING', 422, 'translation-nothing', 'meetings.detail.translation.error.nothing'],
+      ['TRANSLATION_NOT_FOUND', 404, 'translation-nothing', 'meetings.detail.translation.error.nothing'],
       ['TRANSLATION_LANGUAGE_OFF', 422, 'translation-language-off', 'meetings.detail.translation.error.languageOff'],
       ['TRANSLATE_RUNNING', 409, 'translate-running', 'meetings.detail.translation.error.running'],
       ['MINUTES_VERSION_STALE', 409, 'minutes-version-stale', 'meetings.detail.minutesVersion.modal.error.stale'],
@@ -616,11 +630,22 @@ describe('Slice 3x: Cache eviction, source hygiene & VI/EN i18n parity (#9775)',
     const kTranslations = ['meetings', 'translations', SERVER, ORG_A, USER_1, MEETING_1] as const;
     const kTransStatus = ['meetings', 'translation-status', SERVER, ORG_A, USER_1, MEETING_1, 'published', 'en'] as const;
     const kVersions = ['meetings', 'minutes-versions', SERVER, ORG_A, USER_1, MEETING_1] as const;
+    const kSiblingCatchUp = ['meetings', 'catch-up', SERVER, ORG_A, USER_1, MEETING_2] as const;
+    const kSiblingVersions = ['meetings', 'minutes-versions', SERVER, ORG_A, USER_1, MEETING_2] as const;
     const kOtherOrg = ['meetings', 'catch-up', SERVER, ORG_B, USER_1, MEETING_1] as const;
     const kOtherServer = ['meetings', 'minutes-versions', OTHER_SERVER, ORG_A, USER_1, MEETING_1] as const;
 
     const seed = () => {
-      for (const key of [kCatchUp, kTranslations, kTransStatus, kVersions, kOtherOrg, kOtherServer]) {
+      for (const key of [
+        kCatchUp,
+        kTranslations,
+        kTransStatus,
+        kVersions,
+        kSiblingCatchUp,
+        kSiblingVersions,
+        kOtherOrg,
+        kOtherServer,
+      ]) {
         qc.setQueryData(key, { seeded: true });
       }
     };
@@ -631,6 +656,9 @@ describe('Slice 3x: Cache eviction, source hygiene & VI/EN i18n parity (#9775)',
     expect(qc.getQueryData(kTranslations)).toBeUndefined();
     expect(qc.getQueryData(kTransStatus)).toBeUndefined();
     expect(qc.getQueryData(kVersions)).toBeUndefined();
+    // Sibling meeting in same org and other tenants remain intact on single-meeting not-found
+    expect(qc.getQueryData(kSiblingCatchUp)).toBeDefined();
+    expect(qc.getQueryData(kSiblingVersions)).toBeDefined();
     expect(qc.getQueryData(kOtherOrg)).toBeDefined();
     expect(qc.getQueryData(kOtherServer)).toBeDefined();
 
@@ -645,6 +673,7 @@ describe('Slice 3x: Cache eviction, source hygiene & VI/EN i18n parity (#9775)',
     expect(qc.getQueryData(kTranslations)).toBeUndefined();
     expect(qc.getQueryData(kTransStatus)).toBeUndefined();
     expect(qc.getQueryData(kVersions)).toBeUndefined();
+    expect(qc.getQueryData(kSiblingCatchUp)).toBeDefined();
     expect(qc.getQueryData(kOtherOrg)).toBeDefined();
     expect(qc.getQueryData(kOtherServer)).toBeDefined();
 
@@ -658,6 +687,8 @@ describe('Slice 3x: Cache eviction, source hygiene & VI/EN i18n parity (#9775)',
     expect(qc.getQueryData(kTranslations)).toBeUndefined();
     expect(qc.getQueryData(kTransStatus)).toBeUndefined();
     expect(qc.getQueryData(kVersions)).toBeUndefined();
+    expect(qc.getQueryData(kSiblingCatchUp)).toBeUndefined();
+    expect(qc.getQueryData(kSiblingVersions)).toBeUndefined();
     expect(qc.getQueryData(kOtherOrg)).toBeDefined();
     expect(qc.getQueryData(kOtherServer)).toBeDefined();
   });

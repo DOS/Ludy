@@ -3191,7 +3191,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const outcome = await setMeetingPlace(
         {
           client,
-          isOffline: isReadOnly,
+          isOffline: effectiveReadOnly,
           onKernelError: (err) => void session.reportKernelError(err),
         },
         {
@@ -3318,7 +3318,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       const outcome = await draftVoiceCues(
         {
           client,
-          isOffline: isReadOnly,
+          isOffline: effectiveReadOnly,
           onKernelError: (err) => void session.reportKernelError(err),
         },
         {
@@ -4149,8 +4149,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                     if (placeErrorText) setPlaceErrorText(null);
                     if (placeStaleError) setPlaceStaleError(false);
                   }}
-                  maxLength={MEETING_PLACE_MAX + 50}
-                  editable={!placePending && !isReadOnly}
+                  maxLength={MEETING_PLACE_MAX * 2}
+                  editable={!placePending && !effectiveReadOnly}
                   returnKeyType="done"
                   onSubmitEditing={() => void handleSubmitPlace()}
                   placeholder={t('meetings.detail.place.placeholder')}
@@ -4188,13 +4188,13 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                         : t('meetings.detail.place.save')
                     }
                     busy={placePending}
-                    disabled={placePending || isReadOnly}
+                    disabled={placePending || effectiveReadOnly}
                     onPress={() => void handleSubmitPlace()}
                   />
                   {meeting.place ? (
                     <SecondaryButton
                       label={t('meetings.detail.place.clear')}
-                      disabled={placePending || isReadOnly}
+                      disabled={placePending || effectiveReadOnly}
                       onPress={() => void handleSubmitPlace(null)}
                     />
                   ) : null}

@@ -169,26 +169,40 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     setIsStaleError(false);
   }, [currentScope]);
 
-  useEffect(() => {
-    if (visible) {
-      setSelectedLang(initialLanguage);
-      setSubmitError(null);
-      setIsStaleError(false);
-    }
-  }, [visible, initialLanguage]);
+  const wasVisibleRef = useRef(false);
+  const effectiveLang: TranslationTarget =
+    visible && !wasVisibleRef.current ? initialLanguage : selectedLang;
 
   const activeFresh = useMemo(
     () =>
       freshTranslations.find(
-        (tr) => tr.stage === 'published' && !tr.stale && tr.to === selectedLang,
+        (tr) => tr.stage === 'published' && !tr.stale && tr.to === effectiveLang,
       ) ?? null,
-    [freshTranslations, selectedLang],
+    [freshTranslations, effectiveLang],
   );
 
   const activePublished = useMemo(
-    () => publishedVersions.find((ver) => ver.language === selectedLang) ?? null,
-    [publishedVersions, selectedLang],
+    () => publishedVersions.find((ver) => ver.language === effectiveLang) ?? null,
+    [publishedVersions, effectiveLang],
   );
+
+  const activeFreshRef = useRef<TranslationView | null>(activeFresh);
+  const activePublishedRef = useRef<MinutesVersion | null>(activePublished);
+  activeFreshRef.current = activeFresh;
+  activePublishedRef.current = activePublished;
+
+  useEffect(() => {
+    if (visible && !wasVisibleRef.current) {
+      wasVisibleRef.current = true;
+      setSelectedLang(initialLanguage);
+      setSubmitError(null);
+      setIsStaleError(false);
+    } else if (!visible && wasVisibleRef.current) {
+      wasVisibleRef.current = false;
+      sourceLoadSeqRef.current += 1;
+      setSourceLoading(false);
+    }
+  }, [visible, initialLanguage]);
 
   function isSameOnlineTenantEpoch(startEpoch: number): boolean {
     const cur = session.state();
@@ -209,6 +223,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     }
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
+    const targetLang = effectiveLang;
     const seq = ++sourceLoadSeqRef.current;
     setSourceLoading(true);
     setSourceError(null);
@@ -224,7 +239,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       {
         meetingId,
         stage: 'published',
-        to: selectedLang,
+        to: targetLang,
         role,
         isRecorder,
         accessRevoked,
@@ -254,18 +269,26 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
         setSourceError(formatPublishError(outcome));
         return;
       }
+      const matchedFresh =
+        activeFreshRef.current && activeFreshRef.current.to === outcome.value.to
+          ? activeFreshRef.current
+          : null;
+      const matchedPublished =
+        activePublishedRef.current && activePublishedRef.current.language === outcome.value.to
+          ? activePublishedRef.current
+          : null;
       setSource(outcome.value);
       setDraft(
         prefillMinutesVersionDraft({
           sourceSegments: outcome.value.segments,
-          freshTranslation: activeFresh,
-          existingVersion: activePublished,
+          freshTranslation: matchedFresh,
+          existingVersion: matchedPublished,
         }),
       );
     });
   }, [
     visible,
-    selectedLang,
+    effectiveLang,
     reloadTick,
     currentScope,
     client,
@@ -274,8 +297,6 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     isRecorder,
     isReadOnly,
     accessRevoked,
-    activeFresh,
-    activePublished,
   ]);
 
   const missingCount = useMemo(() => {

@@ -245,16 +245,18 @@ export function CatchUpCard(props: CatchUpCardProps) {
         },
       );
       if (!outcome.ok) {
-        if (isSameOnlineTenantEpoch(startEpoch)) {
-          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            onScopeRevokedRef.current();
-          } else if (outcome.reason === 'not-found') {
-            onMeetingNotFoundRef.current();
-          }
-        }
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
         err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
+        if (isSameOnlineTenantEpoch(startEpoch)) {
+          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            revokedErrRef.current = err;
+            onScopeRevokedRef.current();
+          } else if (outcome.reason === 'not-found') {
+            notFoundErrRef.current = err;
+            onMeetingNotFoundRef.current();
+          }
+        }
         throw err;
       }
       return outcome.value;
@@ -382,7 +384,9 @@ export function CatchUpCard(props: CatchUpCardProps) {
   const yourItems = status?.yourItems ?? [];
   const hasShareable = yourItems.length > 0 || (vyAnswer?.state === 'written' && vyAnswer.lines.length > 0);
   const canRunVy = Boolean(status?.available && aiEnabled && !isReadOnly);
-  const estimateCost = status?.estimate?.cost ? formatAskEstimateCost(status.estimate.cost) : null;
+  const estimateCost = status?.estimate?.cost
+    ? formatAskEstimateCost(status.estimate.cost, locale)
+    : null;
   const estimateTokens = status?.estimate
     ? status.estimate.inputTokens + status.estimate.outputTokens
     : null;

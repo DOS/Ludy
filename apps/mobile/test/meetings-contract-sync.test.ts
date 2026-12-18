@@ -2779,7 +2779,7 @@ describe('Slice 3w: Today Hub, Morning/Weekly Digest Schedules & Calendar Read-E
 });
 
 describe('Slice 3x: Bilingual Minutes, Reader Catch-Up & Recorder Polish contract sync (#9775)', () => {
-  it('locks all 10 RPC schemas, constants, payload builders, sanitizers, and contract bindings', async () => {
+  it('locks all 11 RPC schemas, constants, payload builders, sanitizers, and contract bindings', async () => {
     const contract = await loadContract();
 
     // Constants parity
@@ -3021,7 +3021,7 @@ describe('Slice 3x: Bilingual Minutes, Reader Catch-Up & Recorder Polish contrac
       ).success,
     ).toBe(true);
 
-    // Lock contract source to confirm all 10 Slice 3x RPC bindings
+    // Lock contract source to confirm all 11 Slice 3x RPC bindings
     const meetingsContractSource = readFileSync(
       join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
       'utf8',
