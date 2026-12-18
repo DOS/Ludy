@@ -603,7 +603,7 @@ export const projectRetainerRolloverCycle = defineCommand({
   handler: async (ctx, input): Promise<ProjectRetainerRolloverCycleResult> => {
     const isSystem = ctx.actor.type === 'system';
     let userId: string | null = null;
-    if (isSystem) {
+    if (ctx.actor.type === 'system') {
       if (ctx.actor.component !== RETAINER_WORKER_COMPONENT) {
         throw new DomainError('FORBIDDEN', 403, 'Không có quyền thực hiện chuyển kỳ định kỳ tự động');
       }
