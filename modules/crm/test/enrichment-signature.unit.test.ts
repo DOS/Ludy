@@ -393,4 +393,37 @@ describe('enrichment-signature deterministic extractor (#9547)', () => {
       createCompany: true,
     });
   });
+
+  it('collapses phrasing, <output>, and custom inline elements while preserving block and table-cell boundaries (#9604)', () => {
+    expect(
+      stripSignatureHtml(
+        '<p>Output: erased<output>@</output>privacy.test | Custom: erased<x-custom-el data-x=">">@</x-custom-el>privacy.test</p><table><tr><td>Email:</td><td>erased<output>@</output>privacy.test</td></tr><tr><td>Hotline:</td><td>0900000007</td></tr></table>',
+      ),
+    ).toBe(
+      'Output: erased@privacy.test | Custom: erased@privacy.test\nEmail: erased@privacy.test\nHotline: 0900000007',
+    );
+
+    const suppressedDrafts = extractDeterministicSignatureCandidates({
+      party: emptyPerson({ id: 'p-output-sup', name: 'Pham Minh Duc' }),
+      messages: [
+        {
+          id: 'm-output-sup',
+          conversationId: 'c-output-sup',
+          conversationKind: 'email',
+          senderUnverified: false,
+          externalUserId: 'public@privacy.test',
+          body: '<p>Tran trong,<br>Email: erased<output>@</output>privacy.test | Alt: custom<x-inline>@</x-inline>privacy.test<br>Hotline: 0900000007</p>',
+        },
+      ],
+      quotes: [],
+      bookings: [],
+      orgCompanies: [],
+      takenTaxCodes: new Set(),
+      excludedEmails: ['erased@privacy.test', 'custom@privacy.test', 'public@privacy.test'],
+      excludedDomains: [],
+      excludedLocalTokens: [],
+    });
+    expect(suppressedDrafts.some((d) => d.field === 'email')).toBe(false);
+    expect(suppressedDrafts.find((d) => d.field === 'phone')?.proposedValue).toBe('0900000007');
+  });
 });

@@ -79,6 +79,49 @@ describe('pptx_pages_text extraction (#9552)', () => {
     expect(res.pages[0]).toEqual({ page: 1, text: 'Dòng một\nDòng hai\nMST\t0312345678\nBiểu đồ', notes: 'Ghi chú', hidden: false });
   });
 
+  it('preserves consecutive tabs for empty table cells and extracts only the first mc:Choice branch (#9569)', async () => {
+    const tableWithEmptyCells =
+      '<p:graphicFrame><a:graphic><a:graphicData><a:tbl>' +
+      '<a:tr>' +
+      '<a:tc><a:txBody>' + para('A') + '</a:txBody></a:tc>' +
+      '<a:tc><a:txBody><a:p><a:endParaRPr/></a:p></a:txBody></a:tc>' +
+      '<a:tc><a:txBody>' + para('C') + '</a:txBody></a:tc>' +
+      '</a:tr>' +
+      '<a:tr>' +
+      '<a:tc><a:txBody>' + para('X') + '</a:txBody></a:tc>' +
+      '<a:tc><a:txBody><a:p/></a:txBody></a:tc>' +
+      '<a:tc><a:txBody><a:p/></a:txBody></a:tc>' +
+      '<a:tc><a:txBody>' + para('Z') + '</a:txBody></a:tc>' +
+      '</a:tr>' +
+      '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>';
+
+    const multiChoice =
+      '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+      `<mc:Choice Requires="p15">${shape(para('Lựa chọn đầu'))}` +
+      '<mc:AlternateContent>' +
+      `<mc:Choice Requires="c15">${shape(para('Lồng nhau đầu'))}</mc:Choice>` +
+      `<mc:Choice Requires="c14">${shape(para('Lồng nhau hai'))}</mc:Choice>` +
+      `<mc:Fallback>${shape(para('Lồng nhau dự phòng'))}</mc:Fallback>` +
+      '</mc:AlternateContent>' +
+      '</mc:Choice>' +
+      `<mc:Choice Requires="p14">${shape(para('Lựa chọn hai'))}` +
+      '<mc:AlternateContent>' +
+      `<mc:Choice Requires="c15">${shape(para('Bên trong nhánh bỏ qua'))}</mc:Choice>` +
+      '</mc:AlternateContent>' +
+      '</mc:Choice>' +
+      `<mc:Fallback>${shape(para('Dự phòng'))}</mc:Fallback>` +
+      '</mc:AlternateContent>';
+
+    const secondBlock =
+      '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+      `<mc:Choice Requires="p15">${shape(para('Khối thứ hai nhánh 1'))}</mc:Choice>` +
+      `<mc:Choice Requires="p14">${shape(para('Khối thứ hai nhánh 2'))}</mc:Choice>` +
+      '</mc:AlternateContent>';
+
+    const res = await deckOf(buildDeck([{ file: 1, xml: slide(tableWithEmptyCells + multiChoice + secondBlock) }]));
+    expect(res.pages[0]?.text).toBe('A\t\tC\nX\t\t\tZ\nLựa chọn đầu\nLồng nhau đầu\nKhối thứ hai nhánh 1');
+  });
+
   it('marks hidden slides and falls back to file order when the slide list cannot be read', async () => {
     const hidden = await deckOf(buildDeck([{ file: 1, xml: slide(shape(para('Ẩn')), ' show="0"') }, { file: 2, xml: slide(shape(para('Hiện'))) }]));
     expect(hidden.pages.map((p) => p.hidden)).toEqual([true, false]);

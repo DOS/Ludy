@@ -44,6 +44,12 @@ function makeDossierIdemKey(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const DEFAULT_SELECTED_FIELDS: Record<CrmDossierApplyField, boolean> = {
+  tax_code: true,
+  website: true,
+  address: true,
+};
+
 interface ApplyOption {
   field: CrmDossierApplyField;
   value: string;
@@ -96,9 +102,7 @@ export function CompanyDossierPanel({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [requestMcpOnUpload, setRequestMcpOnUpload] = useState(false);
   const [selectedFields, setSelectedFields] = useState<Record<CrmDossierApplyField, boolean>>({
-    tax_code: true,
-    website: true,
-    address: true,
+    ...DEFAULT_SELECTED_FIELDS,
   });
   const [confirmOverwriteVerified, setConfirmOverwriteVerified] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -136,8 +140,20 @@ export function CompanyDossierPanel({
     await queryClient.invalidateQueries({ queryKey: orpc.crm.dossier.list.key() });
   };
 
+  const selectDossier = (id: string) => {
+    setSelectedId(id);
+    setConfirmOverwriteVerified(false);
+    setSelectedFields({ ...DEFAULT_SELECTED_FIELDS });
+  };
+
   const uploadMutation = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({
+      file,
+      requestExternalResearch,
+    }: {
+      file: File;
+      requestExternalResearch: boolean;
+    }) => {
       setActionError(null);
       setStatusNotice(null);
       setSkippedNotice(null);
@@ -145,12 +161,15 @@ export function CompanyDossierPanel({
         partyId,
         dealId,
         locale: locale === 'en' ? 'en' : 'vi',
-        requestExternalResearch: requestMcpOnUpload,
+        requestExternalResearch,
         idempotencyKey: makeDossierIdemKey('dossier-upload'),
       });
     },
-    onSuccess: async (created) => {
-      setSelectedId(created.id);
+    onSuccess: async (created, variables) => {
+      selectDossier(created.id);
+      if (variables.requestExternalResearch) {
+        setResearchPollingUntil(Date.now() + 60_000);
+      }
       await invalidateList();
     },
     onError: (err) => {
@@ -207,7 +226,7 @@ export function CompanyDossierPanel({
   const handleFiles = (files: FileList | null) => {
     const file = files?.[0];
     if (!file || uploadMutation.isPending) return;
-    uploadMutation.mutate(file);
+    uploadMutation.mutate({ file, requestExternalResearch: requestMcpOnUpload });
   };
 
   const handleApply = () => {
@@ -300,6 +319,7 @@ export function CompanyDossierPanel({
               checked={requestMcpOnUpload}
               onCheckedChange={(v) => setRequestMcpOnUpload(v === true)}
               disabled={uploadMutation.isPending}
+              data-testid="dossier-mcp-checkbox"
             />
             <Label htmlFor={mcpCheckId} className="min-h-11 flex items-center text-xs text-muted-foreground cursor-pointer">
               {t('requestMcpOnUpload')}
@@ -321,7 +341,14 @@ export function CompanyDossierPanel({
               size="sm"
               variant={activeDossier?.id === d.id ? 'default' : 'outline'}
               className={PHONE_TARGET}
-              onClick={() => setSelectedId(d.id)}
+              onClick={() => {
+                if (d.id === activeDossier?.id) return;
+                selectDossier(d.id);
+                setActionError(null);
+                setStatusNotice(null);
+                setSkippedNotice(null);
+              }}
+              data-testid={`dossier-history-${d.id}`}
             >
               {d.sourceFilename}
             </Button>
@@ -600,6 +627,7 @@ export function CompanyDossierPanel({
                           onCheckedChange={(v) =>
                             setSelectedFields((prev) => ({ ...prev, [opt.field]: v === true }))
                           }
+                          data-testid={`dossier-field-${opt.field}`}
                         />
                         <Label htmlFor={cbId} className="min-h-11 flex flex-col justify-center gap-0.5 text-xs cursor-pointer">
                           <span className="font-medium text-foreground">{applyFieldLabel(opt.field)}</span>
@@ -615,6 +643,7 @@ export function CompanyDossierPanel({
                       id={overwriteCheckId}
                       checked={confirmOverwriteVerified}
                       onCheckedChange={(v) => setConfirmOverwriteVerified(v === true)}
+                      data-testid="dossier-overwrite-checkbox"
                     />
                     <Label htmlFor={overwriteCheckId} className="min-h-11 flex items-center text-xs text-muted-foreground cursor-pointer">
                       {t('applyOverwriteLabel')}

@@ -195,15 +195,17 @@ function isHidden(xml: string): boolean {
   return false;
 }
 
-// The text runs of a slide or notes part. Field runs (slide numbers, dates) and the Fallback copy of alternate
-// content are skipped: they repeat or invent nothing the author wrote. Paragraphs, line breaks and table rows end a
-// line; table cells are separated by a tab, and the paragraphs within one cell by a space.
+// The text runs of a slide or notes part. Field runs (slide numbers, dates), non-first Choice branches, and the
+// Fallback copy of alternate content are skipped: they repeat or invent nothing the author wrote. Paragraphs, line
+// breaks and table rows end a line; table cells are separated by a tab, and the paragraphs within one cell by a space.
 function drawingText(xml: string, maxChars: number): string {
   const chunks: string[] = [];
   let total = 0;
   let inText = false;
   let skipped = 0;
   let cellDepth = 0;
+  const altStack: Array<{ hasChoice: boolean }> = [];
+  const choiceSkippedStack: boolean[] = [];
   let i = 0;
   const push = (s: string) => {
     chunks.push(s);
@@ -235,7 +237,27 @@ function drawingText(xml: string, maxChars: number): string {
     const gt = xml.indexOf('>', lt + 1);
     if (gt === -1) break;
     const { closing, selfClosing, local } = localTagName(xml.slice(lt + 1, gt));
-    if (local === 'fld' || local === 'Fallback') {
+    if (local === 'AlternateContent') {
+      if (closing) {
+        if (altStack.length > 0) altStack.pop();
+      } else if (!selfClosing) {
+        altStack.push({ hasChoice: false });
+      }
+    } else if (local === 'Choice') {
+      if (closing) {
+        const wasSkipped = choiceSkippedStack.pop();
+        if (wasSkipped && skipped > 0) skipped--;
+      } else if (selfClosing) {
+        const currentAlt = altStack.at(-1);
+        if (currentAlt !== undefined) currentAlt.hasChoice = true;
+      } else {
+        const currentAlt = altStack.at(-1);
+        const skipThisChoice = currentAlt !== undefined && currentAlt.hasChoice;
+        if (currentAlt !== undefined) currentAlt.hasChoice = true;
+        choiceSkippedStack.push(skipThisChoice);
+        if (skipThisChoice) skipped++;
+      }
+    } else if (local === 'fld' || local === 'Fallback') {
       if (closing) {
         if (skipped > 0) skipped--;
       } else if (!selfClosing) {
@@ -274,7 +296,13 @@ function cleanText(raw: string): string {
   const lines = kept
     .join('')
     .split('\n')
-    .map((line) => line.replace(/[\t ]+/g, (run) => (run.includes('\t') ? '\t' : ' ')).trim())
+    .map((line) =>
+      line
+        .split('\t')
+        .map((cell) => cell.replace(/ +/g, ' ').trim())
+        .join('\t')
+        .trim(),
+    )
     .filter((line) => line !== '');
   const joined = lines.join('\n');
   const max = EXTRACT_LIMITS.maxTextChars;
