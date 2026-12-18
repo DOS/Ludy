@@ -15698,8 +15698,8 @@ export const vi = {
       },
       workbench: {
         staleNotice: 'Biên bản chia sẻ đã thay đổi sau khi tạo hồ sơ ký này. Hãy tạo hồ sơ eSign mới cho bản mới nhất.',
-        signerReadinessEmail: '{total} người ký nội bộ sẵn sàng ({withEmail} qua email)',
-        signerReadinessMixed: '{total} người ký nội bộ sẵn sàng ({withEmail} qua email, {linkOnly} qua liên kết ký)',
+        signerReadinessEmail: '{total, plural, other {# người ký nội bộ sẵn sàng}} ({withEmail} qua email)',
+        signerReadinessMixed: '{total, plural, other {# người ký nội bộ sẵn sàng}} ({withEmail} qua email, {linkOnly} qua liên kết ký)',
         signerReadinessCapped: '(tối đa {max} người ký)',
       },
     },

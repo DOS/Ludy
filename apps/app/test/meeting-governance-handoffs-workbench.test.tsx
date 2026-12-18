@@ -185,7 +185,7 @@ vi.mock('../src/components/confirm-dialog.tsx', async () => {
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   const qc = new QC({
-    defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
+    defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity }, mutations: { retry: false } },
   });
   state.qc = qc;
 
@@ -203,6 +203,15 @@ vi.mock('../src/lib/api.ts', async () => {
                   state.ownerListCalls += 1;
                   const cursorId = (opts?.input as { afterId?: string } | undefined)?.afterId ?? 'first';
                   return state.ownerPages[cursorId] ?? { items: [], next: null };
+                }
+                if (route === 'meetings.minutesHr.list') {
+                  return { enabled: true, legalSignOffReady: true, items: [] };
+                }
+                if (route === 'meetings.briefDraft.list') {
+                  return { drafts: [] };
+                }
+                if (route === 'hr.recruiting.candidates.list' || route === 'hr.payroll.employees.list') {
+                  return [];
                 }
                 return {};
               },
@@ -581,6 +590,7 @@ describe('mounted governance & handoffs workbench DOM tests (#9883)', () => {
   });
 
   afterEach(async () => {
+    state.throwOnModules = false;
     setOrgModules(null);
     setActiveLocale('vi');
     await domHarness.teardownScopedDom();

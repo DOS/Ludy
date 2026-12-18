@@ -662,6 +662,7 @@ function ContactFactItem({
                 rows={5}
                 value={currentBody}
                 maxLength={DRAFT_MAX_CHARS}
+                disabled={busy}
                 onChange={(e) => {
                   clearFeedback();
                   if (editedText === null) editBaseRef.current = draft?.updatedAt ?? null;

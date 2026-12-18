@@ -236,7 +236,7 @@ export function execPlainTextCopyFallback(text: string): boolean {
   }
   document.body.appendChild(temp);
   try {
-    temp.focus?.();
+    temp.focus?.({ preventScroll: true });
     temp.select?.();
     temp.setSelectionRange?.(0, text.length);
     return document.execCommand('copy') === true;
