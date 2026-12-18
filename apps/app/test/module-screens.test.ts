@@ -91,6 +91,7 @@ describe('module screens against the router (#1652)', () => {
     expect(routes).toEqual([
       '/',
       '/-/b/$org/$type',
+      '/-/balance-confirm',
       '/-/doc-upload',
       '/-/extension/connect',
       '/-/intake',
@@ -138,6 +139,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/review': 'social',
       '/-/report': 'social',
       '/-/b/$org/$type': 'crm',
+      '/-/balance-confirm': 'finance',
       '/-/doc-upload': 'finance',
       '/-/quote': 'crm',
       '/-/minutes': 'meetings',
@@ -532,11 +534,11 @@ describe('a module turned off, outside /$slug (ADR-0031 §3, #1660)', () => {
     session.token = null;
     try {
       const publicRoutes = (Object.values(MODULE_SCREENS) as ModuleScreens[]).flatMap((m) => (m.outside ?? []).filter((r) => r.public).map((r) => r.path)).sort();
-      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/doc-upload', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/careers/$orgSlug']);
+      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/balance-confirm', '/-/doc-upload', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/careers/$orgSlug']);
       session.modules = ['kernel', 'finance', 'social', 'crm', 'sign', 'projects', 'notes', 'meetings', 'hr'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
       session.modules = ['kernel'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/balance-confirm', '/-/doc-upload', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
       // A signed-in screen still asks for a sign-in where its module runs.
       session.modules = ['kernel', 'social'];
       expect((await answer('/channels/oauth/x/callback')).path).toBe('/login');

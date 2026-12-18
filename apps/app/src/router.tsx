@@ -130,6 +130,7 @@ const SocialReviewPage = lazyRouteComponent(() => import('./routes/social-review
 const QuoteDocumentPage = lazyRouteComponent(() => import('./routes/quote-document.tsx'), 'QuoteDocumentPage');
 const MinutesPublicPage = lazyRouteComponent(() => import('./routes/minutes-page.tsx'), 'MinutesPublicPage');
 const DocumentRequestUploadPage = lazyRouteComponent(() => import('./routes/document-request-upload.tsx'), 'DocumentRequestUploadPage');
+const BalanceConfirmPage = lazyRouteComponent(() => import('./routes/balance-confirm.tsx'), 'BalanceConfirmPage');
 const SocialReportPage = lazyRouteComponent(() => import('./routes/social-report.tsx'), 'SocialReportPage');
 const BookingPage = lazyRouteComponent(() => import('./routes/booking-page.tsx'), 'BookingPage');
 const SocialPlanPrintPage = lazyRouteComponent(() => import('./routes/social-plan-print.tsx'), 'SocialPlanPrintPage');
@@ -403,6 +404,14 @@ const publicDocUploadRoute = createRoute({
   path: '/-/doc-upload',
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: DocumentRequestUploadPage,
+});
+
+// Public Finance online balance-confirmation page (#9889, Wave 5B-2): /-/balance-confirm#<token>, no account.
+const publicBalanceConfirmRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/-/balance-confirm',
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: BalanceConfirmPage,
 });
 
 // Public signing ceremony (#3325): /-/sign#<token>, no account. Token stays strictly in the URL hash fragment.
@@ -1526,6 +1535,7 @@ const routeTree = rootRoute.addChildren([
   quoteDocumentRoute,
   minutesPageRoute,
   publicDocUploadRoute,
+  publicBalanceConfirmRoute,
   signCeremonyRoute,
   signDirectRoute,
   signPublicHubRoute,
