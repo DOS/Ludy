@@ -10,7 +10,7 @@ import type { ShippingCarrierAdapter } from '@ludy/channel';
 import type { Db } from '@ludy/db';
 import type { SealedChannelCredential } from '@ludy/kernel';
 import { ENRICHMENT_BATCH_MAX_COMPANIES, IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
-import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { DomainError, moduleOffOf, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
@@ -68,6 +68,37 @@ export async function sweepCrmShipmentPii(deps: { runtime: Runtime; workerDb: Db
 export const CRM_ZNS_STALE_CRON = '*/30 * * * *';
 const ZNS_STALE_MAX_BATCHES = 20;
 const ZNS_STALE_ACTOR = { type: 'system' as const, component: 'crm.zns' };
+const QUOTE_SELF_ACCEPT_RECOVER_ORGS_BATCH = 500;
+const QUOTE_SELF_ACCEPT_RECOVER_MAX_BATCHES = 20;
+const QUOTE_SELF_ACCEPT_RECOVER_ACTOR = { type: 'system' as const, component: 'crm.quote.self_accept_recover' };
+
+// Periodic recovery sweep (#9750): creates the missing sales_order for any self-accepted quote whose initial
+// notify job failed or was skipped while CRM was turned off, so an accepted quote never stays stuck without an order.
+export async function sweepPendingQuoteSelfAccepts(deps: { runtime: Runtime; workerDb: Db }): Promise<{ orgs: number; recovered: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let recovered = 0;
+  for (let batch = 0; batch < QUOTE_SELF_ACCEPT_RECOVER_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id FROM ludy_crm.quote_self_accept_pending_orgs(${after}::uuid, ${QUOTE_SELF_ACCEPT_RECOVER_ORGS_BATCH}::int) ORDER BY org_id
+    `.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ recovered: number }>('crm.quote.public_accept_recover', {}, { actor: QUOTE_SELF_ACCEPT_RECOVER_ACTOR, orgId: row.org_id });
+        recovered += done.recovered;
+        orgs += 1;
+      } catch (error) {
+        if (moduleOffOf(error)) continue;
+        console.warn(`[crm-quote-self-accept-recover] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < QUOTE_SELF_ACCEPT_RECOVER_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, recovered };
+}
 
 // Walks active CRM-enabled orgs in id order by a cursor, so an org whose settling keeps failing never holds later ones back.
 // Keeps runtime.appOn as defense in depth in case CRM is switched off between listing and executing.

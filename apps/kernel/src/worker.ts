@@ -89,7 +89,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -2199,6 +2199,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work(QUEUES.crmZnsStale, { batchSize: 1 }, async () => {
       const { orgs, settled } = await sweepStaleZnsQueued({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (settled > 0) console.log(`[crm-zns-stale] settled ${settled} stale queued sends in ${orgs} orgs`);
+      const recovered = await sweepPendingQuoteSelfAccepts({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (recovered.recovered > 0) console.log(`[crm-quote-self-accept-recover] recovered ${recovered.recovered} self-accepted quote order(s) in ${recovered.orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmZnsStale, CRM_ZNS_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     // GHN shipments that stayed quoting or queued after claim (#8428): every 30 minutes, settle stale quoting as failed (redacting PII) and stale claimed queued as unknown.

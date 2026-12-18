@@ -33,6 +33,7 @@ import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import type { AuthUser } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
+import { sweepPendingQuoteSelfAccepts } from '../src/crm-worker.ts';
 import { finalizeQuoteSelfAcceptAndWake } from '../src/mcp-wake-quote.ts';
 import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
 import { quoteAcceptPublic, quoteView } from '../src/quote-link.ts';
@@ -87,6 +88,7 @@ suite('crm public quote optional items and customer self-accept on PostgreSQL (#
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
   let db: Db;
+  let workerDb: Db;
   let rt: Runtime;
   let worker: Runtime;
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
@@ -227,7 +229,8 @@ suite('crm public quote optional items and customer self-accept on PostgreSQL (#
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
     workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
+    workerDb = createDb(workerPool);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
     });
@@ -647,5 +650,35 @@ suite('crm public quote optional items and customer self-accept on PostgreSQL (#
     expect(done).toMatchObject({ createdOrder: true, dropped: true, stored: 0, handedOver: 0 });
     expect(done.orderId).toBeTruthy();
     expect(sendWake).not.toHaveBeenCalled();
+  });
+
+  it('recovers a self-accepted quote missing its sales order via sweepPendingQuoteSelfAccepts and stays idempotent', async () => {
+    const o = await setupOrg();
+    const { quote, link } = await o.makeSentWithLink([mandatoryLine(), optionalUnselectedLine()]);
+    await quoteAcceptPublic(rt, {
+      token: link.token,
+      selectedLineNos: [1, 2],
+      acceptedByName: 'Khách Khôi Phục',
+    });
+
+    // Simulate the initial notify job being skipped: quote is accepted, no sales_order yet.
+    const beforeOrders = await o.query<{ items: Array<{ id: string }> }>(o.member, 'crm.sales_order.list', {});
+    expect(beforeOrders.items).toHaveLength(0);
+
+    // Recovery sweep discovers the org via worker-only definer and creates the missing frozen sales order.
+    const swept = await sweepPendingQuoteSelfAccepts({ runtime: worker, workerDb });
+    expect(swept.recovered).toBeGreaterThanOrEqual(1);
+
+    const afterOrders = await o.query<{ items: Array<{ id: string; quoteId: string; total: string; acceptedVia: string | null }> }>(
+      o.member,
+      'crm.sales_order.list',
+      {},
+    );
+    expect(afterOrders.items).toHaveLength(1);
+    expect(afterOrders.items[0]).toMatchObject({ quoteId: quote.id, total: '5500000', acceptedVia: 'public_link' });
+
+    // Second sweep finds nothing left to recover (idempotent).
+    const second = await sweepPendingQuoteSelfAccepts({ runtime: worker, workerDb });
+    expect(second.recovered).toBe(0);
   });
 });

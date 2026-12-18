@@ -5,7 +5,7 @@
 // to active company grants holding `ludy.engage.write` when wake delivery is enabled.
 import { createHash } from 'node:crypto';
 import { CRM_QUOTE_ACCEPTED_WAKE_TYPE } from '@ludy/kernel-contract';
-import { DomainError, type Runtime } from '@ludy/kernel-runtime';
+import { DomainError, moduleOffOf, type Runtime } from '@ludy/kernel-runtime';
 import type { CrmQuoteSelfAcceptFinalizeResult } from '@ludy/mod-crm';
 import { wakeEvent } from './mcp-wake-body.ts';
 import type { WakeJob } from './mcp-wake.ts';
@@ -55,11 +55,20 @@ export async function finalizeQuoteSelfAcceptAndWake(
     handedOver: 0,
   };
   const ctx = { actor: ACTOR, orgId: job.orgId };
-  const finalized = await deps.runtime.execute<CrmQuoteSelfAcceptFinalizeResult | null>(
-    'crm.quote.public_accept_finalize',
-    { eventId: job.eventId, now: now().toISOString() },
-    ctx,
-  );
+  let finalized: CrmQuoteSelfAcceptFinalizeResult | null;
+  try {
+    finalized = await deps.runtime.execute<CrmQuoteSelfAcceptFinalizeResult | null>(
+      'crm.quote.public_accept_finalize',
+      { eventId: job.eventId, now: now().toISOString() },
+      ctx,
+    );
+  } catch (error) {
+    if (moduleOffOf(error)) {
+      console.log(`[mcp-wake-quote] ${job.eventId.slice(0, 8)} skipped (crm off for org ${job.orgId.slice(0, 8)}); recovery sweep will finalize when re-enabled`);
+      return result;
+    }
+    throw error;
+  }
   if (!finalized) return result;
   result.orderId = finalized.orderId;
   result.orderNumber = finalized.orderNumber;

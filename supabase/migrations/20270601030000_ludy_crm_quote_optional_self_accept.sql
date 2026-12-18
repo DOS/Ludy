@@ -580,7 +580,48 @@ REVOKE ALL ON FUNCTION ludy_crm.quote_link_accept(text, smallint[], text, text, 
 GRANT EXECUTE ON FUNCTION ludy_crm.quote_link_accept(text, smallint[], text, text, text) TO ludy_app;
 
 -- ---------------------------------------------------------------------------
--- 7. Register zero-PII engage.quote_accepted Dy wake event type
+-- 7. Worker-only org discovery for recovering self-accepted quotes missing a sales_order
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ludy_crm.quote_self_accept_pending_orgs(p_after uuid DEFAULT NULL, p_limit integer DEFAULT 500)
+RETURNS TABLE (org_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'CRM_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT DISTINCT q.org_id
+  FROM ludy_crm.quote q
+  JOIN ludy_kernel.tenant t ON t.org_id = q.org_id AND t.status = 'active'
+  WHERE q.status = 'accepted'
+    AND q.accepted_line_nos IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM ludy_crm.sales_order o
+      WHERE o.org_id = q.org_id AND o.quote_id = q.id
+    )
+    AND (p_after IS NULL OR q.org_id > p_after)
+    AND ludy_kernel.org_app_on(q.org_id, 'crm')
+  ORDER BY q.org_id ASC
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 500), 1), 500);
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_crm.quote_self_accept_pending_orgs(uuid, integer) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.quote_self_accept_pending_orgs(uuid, integer) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_crm.quote_self_accept_pending_orgs(uuid, integer) TO ludy_worker;
+
+-- ---------------------------------------------------------------------------
+-- 8. Register zero-PII engage.quote_accepted Dy wake event type
 -- ---------------------------------------------------------------------------
 -- migration-lint: cross-module #9750 registers engage.quote_accepted line wake type in ludy_kernel.mcp_wake_event_type
 INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, fields, adr) VALUES
