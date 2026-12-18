@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Accessible Create Channel dialog for Ludy Messenger (#9639, Refs #9274).
 import { useMutation } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MessengerChannelView, MessengerObjectType } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -41,6 +41,9 @@ export function CreateChannelDialog({
   const [name, setName] = useState('');
   const privateOnly = objectType === 'hr_leave_request';
   const [kind, setKind] = useState<'public' | 'private'>(privateOnly ? 'private' : 'public');
+  useEffect(() => {
+    setKind(privateOnly ? 'private' : 'public');
+  }, [privateOnly]);
   const effectiveKind: 'public' | 'private' = privateOnly ? 'private' : kind;
   const [description, setDescription] = useState('');
 

@@ -61,14 +61,20 @@ const zMessengerChannelCreateBase = z.strictObject({
   objectId: zId.optional(),
   memberIds: z.array(zId).max(100).optional(),
 });
-export const zMessengerChannelCreateInput = zMessengerChannelCreateBase.refine(
-  (v) => (v.objectType === undefined) === (v.objectId === undefined),
-  { message: 'objectType and objectId must be provided together' },
-);
+export const zMessengerChannelCreateInput = zMessengerChannelCreateBase
+  .refine((v) => (v.objectType === undefined) === (v.objectId === undefined), {
+    message: 'objectType and objectId must be provided together',
+  })
+  .refine((v) => v.objectType !== 'hr_leave_request' || v.kind === 'private', {
+    message: 'hr_leave_request threads must be private',
+  });
 export const zMessengerChannelCreateRpcInput = zMessengerChannelCreateBase
   .extend({ idempotencyKey: zClientIdempotencyKey.optional() })
   .refine((v) => (v.objectType === undefined) === (v.objectId === undefined), {
     message: 'objectType and objectId must be provided together',
+  })
+  .refine((v) => v.objectType !== 'hr_leave_request' || v.kind === 'private', {
+    message: 'hr_leave_request threads must be private',
   });
 export type MessengerChannelCreateInput = z.infer<typeof zMessengerChannelCreateInput>;
 

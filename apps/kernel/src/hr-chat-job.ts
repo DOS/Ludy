@@ -329,8 +329,25 @@ export async function runHrChatJob(
     return skipWith('HR_CHAT_RECIPIENT_REQUIRED');
   }
 
-  // Preserve queued external deliveries during temporary broker/key absence instead of permanently skipping them.
-  if (!deps.broker) return 'skipped';
+  // Defer external deliveries with backoff when no broker is configured so they never starve ludy_messenger rows.
+  if (!deps.broker) {
+    const deferred = await recordOutcome(deps, job.orgId, {
+      id: job.id,
+      outcome: 'begin',
+      httpStatus: null,
+      code: null,
+    });
+    if (!deferred) return 'skipped';
+    const nextRetryDelay = HR_CHAT_RETRY_DELAYS_MS[row.attempts] ?? 5 * 60_000;
+    await recordOutcome(deps, job.orgId, {
+      id: job.id,
+      outcome: 'failed',
+      httpStatus: null,
+      code: 'BROKER_NOT_CONFIGURED',
+      nextAttemptAt: new Date(Date.now() + nextRetryDelay).toISOString(),
+    });
+    return 'failed';
+  }
 
   const sealed = await deps.runtime.query<{ keyId: string; envelope: string } | null>(
     'hr.chat.target',

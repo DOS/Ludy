@@ -386,7 +386,7 @@ suite('HR Stage 37 S37-2 Ludy Messenger native HR channel and salary-free HR obj
       const ch = await runtime.execute<MessengerChannelView>(
         'messenger.channel.create',
         {
-          kind: 'public',
+          kind: objectType === 'hr_leave_request' ? 'private' : 'public',
           name: `Discuss ${objectType}`,
           objectType,
           objectId,
@@ -410,6 +410,28 @@ suite('HR Stage 37 S37-2 Ludy Messenger native HR channel and salary-free HR obj
       expect(posted.message.objectType).toBe(objectType);
       expect(posted.message.objectId).toBe(objectId);
     }
+
+    // Public hr_leave_request channels must be rejected at both contract and DB CHECK levels
+    await expect(
+      runtime.execute(
+        'messenger.channel.create',
+        {
+          kind: 'public',
+          name: 'Public leave forbidden',
+          objectType: 'hr_leave_request',
+          objectId: randomUUID(),
+        },
+        { actor: asUser('owner'), orgId },
+      ),
+    ).rejects.toThrow();
+
+    await expect(
+      sqlAdmin(
+        `INSERT INTO ludy_messenger.channel (org_id, kind, name, object_type, object_id)
+         VALUES ($1, 'public', 'Public leave DB forbidden', 'hr_leave_request', $2)`,
+        [orgId, randomUUID()],
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
 
     const baseChannel = await runtime.execute<MessengerChannelView>(
       'messenger.channel.create',
@@ -479,14 +501,15 @@ suite('HR Stage 37 S37-2 Ludy Messenger native HR channel and salary-free HR obj
       broker: null,
       publicUrl: 'https://app.ludy.vn',
     });
-    expect(sweepRes.skipped).toBe(1);
+    expect(sweepRes.failed).toBe(1);
 
-    const tgAfter = await sqlAdmin<{ status: string; last_error_code: string | null }>(
-      'SELECT status, last_error_code FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2',
+    const tgAfter = await sqlAdmin<{ status: string; last_error_code: string | null; next_attempt_at: Date | null }>(
+      'SELECT status, last_error_code, next_attempt_at FROM ludy_hr.chat_delivery WHERE org_id = $1 AND id = $2',
       [orgId, tgDelId],
     );
-    expect(tgAfter.rows[0]?.status).toBe('queued');
-    expect(tgAfter.rows[0]?.last_error_code).toBeNull();
+    expect(tgAfter.rows[0]?.status).toBe('failed');
+    expect(tgAfter.rows[0]?.last_error_code).toBe('BROKER_NOT_CONFIGURED');
+    expect(tgAfter.rows[0]?.next_attempt_at).not.toBeNull();
 
     // 2. Private Messenger channel stops receiving alerts when saved_by leaves the channel
     const privCh = await runtime.execute<MessengerChannelView>(

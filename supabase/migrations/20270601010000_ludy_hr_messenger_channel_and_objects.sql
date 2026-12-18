@@ -244,6 +244,13 @@ ALTER TABLE ludy_messenger.channel
     )
   );
 
+-- migration-lint: cross-module drops existing private-only leave thread CHECK before recreating (#9728).
+ALTER TABLE ludy_messenger.channel DROP CONSTRAINT IF EXISTS channel_hr_leave_private_ck;
+-- migration-lint: cross-module enforces private-only channels for hr_leave_request on ludy_messenger.channel (#9728).
+ALTER TABLE ludy_messenger.channel
+  ADD CONSTRAINT channel_hr_leave_private_ck
+  CHECK (object_type IS DISTINCT FROM 'hr_leave_request' OR kind = 'private');
+
 DO $$
 DECLARE
   v_con name;
