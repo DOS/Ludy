@@ -20,7 +20,8 @@ import { SOCIAL_IMAGE_TYPES, SOCIAL_VIDEO_TYPES } from '@ludy/kernel-contract';
 import { AGENDA_STATUSES } from '@ludy/mod-social/contract';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
-import { MediaTagEditor, TagFilter, Thumb, useLibrary, type LibraryItem } from '../components/social-media.tsx';
+import { MediaTagEditor, TagFilter, Thumb, UploadProgressPanel, useLibrary, type LibraryItem } from '../components/social-media.tsx';
+import { isUploadAborted, resolveSocialVideoMaxMb, type UploadProgress } from '../lib/social-upload.ts';
 import { PEXELS_URL, StockCredit, StockPhotoSearch, pexelsHref, useStockPhotosEnabled } from '../components/social-stock-photos.tsx';
 import { SocialBoard } from '../components/social-board.tsx';
 import { OpenComments } from '../components/social-activity.tsx';
@@ -163,7 +164,30 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
   const aiPhotos = useAiPhotos(canWrite && getConfig().aiEnabled === true);
   const [stock, setStock] = useState(false);
   const library = useLibrary(search, tag, true, false, archived);
-  const upload = useMutation({ mutationFn: (files: File[]) => uploadFiles(files, 'social'), onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['social-library'] }) });
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => uploadAbortRef.current?.abort(), []);
+  const upload = useMutation({
+    mutationFn: async (files: File[]) => {
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+      try {
+        return await uploadFiles(files, 'social', undefined, {
+          onProgress: setUploadProgress,
+          signal: controller.signal,
+        });
+      } finally {
+        if (uploadAbortRef.current === controller) uploadAbortRef.current = null;
+        setUploadProgress(null);
+      }
+    },
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['social-library'] }),
+  });
+  const cancelUpload = () => {
+    uploadAbortRef.current?.abort();
+    setUploadProgress(null);
+  };
+  const maxVideoMb = resolveSocialVideoMaxMb(getConfig().socialVideoMaxBytes);
   // Archive the files picked or opened, or restore them in the archived view (#1302).
   const archiveFiles = useMutation({
     // restore travels with the call, so a view switched meanwhile cannot change what it does or what it reports.
@@ -209,20 +233,23 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
                 if (files.length > 0) upload.mutate(files);
               }}
             />
-            <Button ref={uploadButton} variant="outline" loading={upload.isPending} onClick={() => picker.current?.click()}>
+            <Button ref={uploadButton} variant="outline" className="max-md:min-h-11" loading={upload.isPending} disabled={upload.isPending} onClick={() => picker.current?.click()}>
               {t('libraryUpload')}
             </Button>
             {stockEnabled && (
-              <Button variant="ghost" aria-expanded={stock} onClick={() => setStock(!stock)}>
+              <Button variant="ghost" className="max-md:min-h-11" aria-expanded={stock} onClick={() => setStock(!stock)}>
                 {t(stock ? 'stock.close' : 'stock.open')}
               </Button>
             )}
           </>
         )}
       </div>
+      {uploadProgress && <UploadProgressPanel progress={uploadProgress} onCancel={cancelUpload} />}
       {canWrite && !archived && stockEnabled && stock && <StockPhotoSearch />}
       <TagFilter value={tag} onChange={setTag} />
-      <p className="text-xs text-subtle-foreground">{t(archived ? 'libraryArchivedHint' : 'libraryHint')}</p>
+      <p className="text-xs text-subtle-foreground">
+        {archived ? t('libraryArchivedHint') : `${t('libraryHint')} ${t('imagesHint', { max: String(maxVideoMb) })}`}
+      </p>
       {canWrite && picked.length > 0 && (
         <StickyActionBar
           role="region"
@@ -267,7 +294,7 @@ function Library({ slug, canWrite }: { slug: string; canWrite: boolean }) {
           returnTo={() => draftsButton.current ?? uploadButton.current}
         />
       )}
-      {upload.error && <ErrorText>{errorMessage(upload.error)}</ErrorText>}
+      {upload.error && !isUploadAborted(upload.error) && <ErrorText>{errorMessage(upload.error)}</ErrorText>}
       {library.isLoading ? (
         <ListSkeleton rows={3} />
       ) : library.error ? (

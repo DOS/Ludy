@@ -8,12 +8,14 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  Share,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { normalizeServerUrl } from '../../config.ts';
 import { externalBrowser } from '../../platform/browser.ts';
+import { createSharePort, type SharePort } from '../../platform/share.ts';
 import {
   activeRecordingStore,
   clientFor,
@@ -41,6 +43,7 @@ import { fetchDeploymentAiEnabled, isValidUuid, type OrgRole } from '../conversa
 import {
   listMeetings,
   loadAgendaPrep,
+  loadMeetingsTodayFacts,
   loadUpcomingAgenda,
   searchMeetingTranscripts,
   type LoadedAgendaPrep,
@@ -50,17 +53,26 @@ import {
 import { evictMeetingFromSnapshot, type CachedMeetingsSnapshot } from './cache.ts';
 import { DecisionsView } from './DecisionsView.tsx';
 import { MeetingDetailScreen } from './MeetingDetailScreen.tsx';
+import { MeetingInsightsView } from './MeetingInsightsView.tsx';
 import {
   buildMeetingsListWebPath,
   buildRecordPrefillFromAgendaEvent,
   canRunTranscriptSearch,
   canShowDecisionsSubTabView,
+  canShowDigestSubTabView,
+  canShowInsightsSubTabView,
+  canUsePersonalMeetingSettings,
   clearRevokedMeetingsQueries,
+  countDistinctSearchMeetings,
+  countSearchHitsByStage,
   createMeetingSearchDebouncer,
   filterActiveUpcomingAgendaEvents,
+  filterSearchHitsByStage,
   formatMeetingDateTime,
   formatMeetingDuration,
+  formatSearchHitQuotePlainText,
   formatTranscriptClock,
+  groupSearchHitsByMeeting,
   MEETING_SEARCH_DEBOUNCE_MS,
   MEETING_SEARCH_HITS_MAX,
   MEETING_SEARCH_MAX,
@@ -81,15 +93,23 @@ import {
   type MeetingListItem,
   type MeetingSearchHit,
   type MeetingSearchResult,
+  type MeetingSearchStageFilter,
   type MeetingsListSubTab,
+  type MeetingsTodayFacts,
   type RecordMeetingPrefill,
   type UpcomingAgendaEvent,
 } from './model.ts';
+import { MeetingsOrgAdminModal } from './MeetingsOrgAdminModal.tsx';
+import { MeetingsPersonalSettingsModal } from './MeetingsPersonalSettingsModal.tsx';
+import { canManageOrgMeetingsAdmin } from './slice3y-model.ts';
 import { OpenActionsView } from './OpenActionsView.tsx';
 import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
 import type { MeetingRecordingScope } from './recording-queue.ts';
+import { TodayMeetingsHubCard } from './TodayMeetingsHubCard.tsx';
+import { copyOrShareQuoteText } from './transcript-search.ts';
 import { UpcomingMeetingsCard } from './UpcomingMeetingsCard.tsx';
+import { WeeklyDigestView } from './WeeklyDigestView.tsx';
 
 interface MeetingsListScreenProps {
   serverUrl: string;
@@ -137,6 +157,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const sharePort = useMemo<SharePort>(
+    () =>
+      createSharePort({
+        openShareSheet: (content) => Share.share(content),
+      }),
+    [],
+  );
 
   const activeRecording = useSyncExternalStore(activeRecordingStore.subscribe, activeRecordingStore.get);
   const isRecordingActive = activeRecording !== null;
@@ -158,12 +185,22 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [cachedSnapshot, setCachedSnapshot] = useState<CachedMeetingsSnapshot | null>(null);
   const [cacheLoaded, setCacheLoaded] = useState(false);
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
+  const [personalSettingsOpen, setPersonalSettingsOpen] = useState(false);
+  const [orgAdminOpen, setOrgAdminOpen] = useState(false);
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
   const [childRevocationReason, setChildRevocationReason] = useState<'module-disabled' | 'auth' | null>(null);
   const [agendaClockMs, setAgendaClockMs] = useState(() => Date.now());
+  const [searchStageFilter, setSearchStageFilter] = useState<MeetingSearchStageFilter>('all');
+  const [searchGroupedByMeeting, setSearchGroupedByMeeting] = useState(false);
+  const [copyingQuoteSegmentId, setCopyingQuoteSegmentId] = useState<string | null>(null);
+  const [searchQuoteFeedback, setSearchQuoteFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
 
   const mountedRef = useRef(true);
+  const quoteShareSeqRef = useRef(0);
   const debouncedQueryRef = useRef('');
   debouncedQueryRef.current = debouncedQuery;
   const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}`);
@@ -208,9 +245,16 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setCachedSnapshot(null);
     setCacheLoaded(false);
     setWebFeedback(null);
+    setPersonalSettingsOpen(false);
+    setOrgAdminOpen(false);
     setSubTab('meetings');
     setOpenActionsTotal(null);
     setChildRevocationReason(null);
+    quoteShareSeqRef.current += 1;
+    setSearchStageFilter('all');
+    setSearchGroupedByMeeting(false);
+    setCopyingQuoteSegmentId(null);
+    setSearchQuoteFeedback(null);
 
     if (!userId) {
       setCacheLoaded(true);
@@ -278,9 +322,13 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const handleRecordingUploaded = useCallback(() => {
     void Promise.all([
       qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'today', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
       qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'digest', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: ['meetings', 'load-week', serverUrl, orgSlug] }),
     ]);
   }, [qc, serverUrl, orgSlug]);
 
@@ -354,7 +402,14 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     debouncerRef.current.cancel();
     setRawQuery('');
     setDebouncedQuery('');
+    setSearchStageFilter('all');
+    setSearchQuoteFeedback(null);
   }
+
+  useEffect(() => {
+    setSearchStageFilter('all');
+    setSearchQuoteFeedback(null);
+  }, [debouncedQuery]);
 
   const aiEnabledQuery = useQuery<boolean>({
     queryKey: ['server-config-ai', serverUrl],
@@ -464,6 +519,67 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const errorReason = meetingsQuery.isError ? (meetingsQuery.error.reason ?? null) : null;
   const listScopeBlocked =
     errorReason === 'module-disabled' || errorReason === 'auth' || childRevocationReason !== null;
+  const canUsePersonalSettings = canUsePersonalMeetingSettings({ role });
+  const canManageOrgAdmin = canManageOrgMeetingsAdmin({ role });
+
+  const todayQueryKey = useMemo(
+    () => ['meetings', 'today', serverUrl, orgSlug, userId ?? ''] as const,
+    [serverUrl, orgSlug, userId],
+  );
+
+  const todayQuery = useQuery<MeetingsTodayFacts, Error & { reason?: MeetingActionFailureReason }>({
+    queryKey: todayQueryKey,
+    queryFn: async ({ signal }) => {
+      const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      const outcome = await loadMeetingsTodayFacts(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { role },
+      );
+
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+          clearRevokedMeetingsQueries(qc, {
+            serverUrl,
+            orgSlug,
+            preserveQueryKey: listQueryKey,
+          });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setChildRevocationReason(outcome.reason);
+          }
+        }
+        throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActiveTab && subTab === 'meetings' && canUsePersonalSettings && !listScopeBlocked,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  useEffect(() => {
+    return () => {
+      qc.removeQueries({ queryKey: todayQueryKey, exact: true });
+    };
+  }, [qc, todayQueryKey]);
+
+  useEffect(() => {
+    if (isReadOnly || listScopeBlocked) {
+      qc.removeQueries({ queryKey: todayQueryKey, exact: true });
+    }
+  }, [qc, todayQueryKey, isReadOnly, listScopeBlocked]);
 
   const upcomingAgendaQueryKey = useMemo(
     () => ['meetings', 'agenda', serverUrl, orgSlug, userId ?? ''] as const,
@@ -733,6 +849,38 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setSelectedMeetingId(hit.meetingId);
   }
 
+  async function handleCopySearchQuote(hit: MeetingSearchHit) {
+    if (copyingQuoteSegmentId !== null) return;
+    const quoteText = formatSearchHitQuotePlainText(hit);
+    if (quoteText === '') return;
+
+    const seq = ++quoteShareSeqRef.current;
+    const activeScope = scopeRef.current;
+    setCopyingQuoteSegmentId(hit.segmentId);
+    setSearchQuoteFeedback(null);
+    try {
+      const outcome = await copyOrShareQuoteText(
+        quoteText,
+        sharePort,
+        t('meetings.search.copyQuote'),
+      );
+      if (!mountedRef.current || scopeRef.current !== activeScope || quoteShareSeqRef.current !== seq) {
+        return;
+      }
+      if (outcome === 'copied') {
+        setSearchQuoteFeedback({ tone: 'info', text: t('meetings.search.quoteCopied') });
+      } else if (outcome === 'shared') {
+        setSearchQuoteFeedback({ tone: 'info', text: t('meetings.search.quoteShared') });
+      } else if (outcome === 'unavailable') {
+        setSearchQuoteFeedback({ tone: 'danger', text: t('meetings.search.quoteUnavailable') });
+      }
+    } finally {
+      if (mountedRef.current && scopeRef.current === activeScope && quoteShareSeqRef.current === seq) {
+        setCopyingQuoteSegmentId(null);
+      }
+    }
+  }
+
   const searchErrorReason = transcriptSearchQuery.isError ? (transcriptSearchQuery.error.reason ?? null) : null;
   const access = resolveMeetingsListAccessState({
     meetingsErrorReason: errorReason,
@@ -747,6 +895,8 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   useEffect(() => {
     if (isBlocked) {
       setOpenActionsTotal(null);
+      setPersonalSettingsOpen(false);
+      setOrgAdminOpen(false);
     }
   }, [isBlocked]);
 
@@ -756,6 +906,9 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     void meetingsQuery.refetch();
     if (!isReadOnly && !isBlocked) {
       void upcomingAgendaQuery.refetch();
+      if (canUsePersonalSettings) {
+        void todayQuery.refetch();
+      }
     }
     if (role !== 'viewer' && !isBlocked) {
       void prepQuery.refetch();
@@ -768,6 +921,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const handleInitialPrefillConsumed = useCallback(() => {
     setRecordPrefill(null);
   }, []);
+
+  function handleRecordTodayEvent(event: UpcomingAgendaEvent) {
+    if (!canUsePersonalSettings || isReadOnly || isBlocked) return;
+    if (activeRecordingStore.get() !== null) return;
+    if (event.meetingId) {
+      handleOpenMeetingById(event.meetingId);
+      return;
+    }
+    if (pendingAgendaIds.has(event.id.toLowerCase())) return;
+    setRecordPrefill(buildRecordPrefillFromAgendaEvent(event));
+    setRecordingOpen(true);
+  }
 
   function handleRecordUpcomingEvent(event: UpcomingAgendaEvent) {
     if (role === 'viewer' || isReadOnly || isBlocked) return;
@@ -884,6 +1049,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     !isBlocked && transcriptSearchQuery.data
       ? mergeSearchHitPages(transcriptSearchQuery.data.pages.map((p) => p.hits))
       : [];
+  const searchStageCounts = countSearchHitsByStage(transcriptHits);
+  const searchDistinctMeetingsCount = countDistinctSearchMeetings(transcriptHits);
+  const filteredTranscriptHits = filterSearchHitsByStage(transcriptHits, searchStageFilter);
+  const groupedTranscriptHits = searchGroupedByMeeting
+    ? groupSearchHitsByMeeting(filteredTranscriptHits)
+    : [];
   const lastTranscriptPage =
     !isBlocked && transcriptSearchQuery.data && transcriptSearchQuery.data.pages.length > 0
       ? transcriptSearchQuery.data.pages[transcriptSearchQuery.data.pages.length - 1] ?? null
@@ -931,6 +1102,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
             selected={subTab === 'decisions'}
             onPress={() => setSubTab('decisions')}
           />
+          <ChoiceChip
+            accessibilityRole="tab"
+            label={t('meetings.tabs.digest')}
+            selected={subTab === 'digest'}
+            onPress={() => setSubTab('digest')}
+          />
+          <ChoiceChip
+            accessibilityRole="tab"
+            label={t('meetings.tabs.insights')}
+            selected={subTab === 'insights'}
+            onPress={() => setSubTab('insights')}
+          />
         </View>
       ) : null}
     </View>
@@ -939,6 +1122,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   if (access.showOpenActionsView) {
     return (
       <OpenActionsView
+        key={`open-actions:${serverUrl}:${orgSlug}:${userId ?? ''}`}
         serverUrl={serverUrl}
         orgSlug={orgSlug}
         userId={userId}
@@ -970,6 +1154,53 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
         locale={locale}
         isReadOnly={isReadOnly}
         isActiveTab={isActiveTab && showDecisionsView}
+        headerContent={sharedHeader}
+        onOpenMeeting={handleOpenMeetingById}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
+      />
+    );
+  }
+
+  const showDigestView = canShowDigestSubTabView({ subTab, isBlocked });
+  if (showDigestView) {
+    return (
+      <WeeklyDigestView
+        key={`digest:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        aiEnabled={aiEnabled}
+        isReadOnly={isReadOnly}
+        isActiveTab={isActiveTab && showDigestView}
+        headerContent={sharedHeader}
+        onOpenMeeting={handleOpenMeetingById}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+        }}
+      />
+    );
+  }
+
+  const showInsightsView = canShowInsightsSubTabView({ subTab, isBlocked });
+  if (showInsightsView) {
+    return (
+      <MeetingInsightsView
+        key={`insights:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        isActiveTab={isActiveTab && showInsightsView}
         headerContent={sharedHeader}
         onOpenMeeting={handleOpenMeetingById}
         onScopeRevoked={(reason) => {
@@ -1048,6 +1279,18 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     onPress={handleRefreshMeetings}
                   />
                 ) : null}
+                {!isBlocked && canUsePersonalSettings ? (
+                  <SecondaryButton
+                    label={t('meetings.settings.openButton')}
+                    onPress={() => setPersonalSettingsOpen(true)}
+                  />
+                ) : null}
+                {!isBlocked && canManageOrgAdmin ? (
+                  <SecondaryButton
+                    label={t('meetings.admin.openButton')}
+                    onPress={() => setOrgAdminOpen(true)}
+                  />
+                ) : null}
                 <SecondaryButton label={t('meetings.openWeb')} onPress={() => void handleOpenWeb()} />
               </View>
             </View>
@@ -1088,6 +1331,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
               <Banner tone="danger">
                 <Body tone="danger">{t('meetings.error.generic')}</Body>
               </Banner>
+            ) : null}
+
+            {!isReadOnly && !isBlocked && canUsePersonalSettings && debouncedQuery === '' ? (
+              <TodayMeetingsHubCard
+                key={`today-hub:${serverUrl}:${orgSlug}:${userId ?? ''}`}
+                today={todayQuery.data ?? null}
+                isLoading={todayQuery.isPending && !isReadOnly}
+                isError={todayQuery.isError}
+                errorReason={todayQuery.isError ? (todayQuery.error.reason ?? null) : null}
+                isOffline={isReadOnly}
+                role={role}
+                locale={locale}
+                isRecordingActive={isRecordingActive}
+                pendingAgendaIds={pendingAgendaIds}
+                onOpenMeeting={handleOpenMeetingById}
+                onRecordEvent={handleRecordTodayEvent}
+                onOpenPersonalSettings={() => setPersonalSettingsOpen(true)}
+                onRetry={() => void todayQuery.refetch()}
+              />
             ) : null}
 
             {upcomingAgendaData && activeUpcomingEvents.length > 0 ? (
@@ -1175,63 +1437,253 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                     ) : null
                   ) : (
                     <View style={{ gap: 10 }}>
-                      {transcriptHits.map((hit) => {
-                        const clockLabel = formatTranscriptClock(hit.startSeconds) ?? '00:00';
-                        const heldLabel = formatDateTimeShort(hit.heldAt, locale);
-                        const parts = splitMatchedSnippetParts(hit.text, debouncedQuery);
-                        return (
-                          <Pressable
-                            key={hit.segmentId}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('meetings.search.hitA11y', {
-                              title: hit.meetingTitle,
-                              time: clockLabel,
-                              speaker: hit.speakerLabel,
-                              text: hit.text,
-                            })}
-                            onPress={() => handleOpenSearchHit(hit)}
-                            style={[
-                              styles.card,
-                              {
-                                minHeight: 48,
-                                borderColor: palette.border,
-                                backgroundColor: palette.surface,
-                              },
-                            ]}
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('meetings.search.summary', {
+                          hits: transcriptSearchQuery.hasNextPage
+                            ? `${transcriptHits.length}+`
+                            : String(transcriptHits.length),
+                          meetings: String(searchDistinctMeetingsCount),
+                        })}
+                      </Text>
+
+                      <View
+                        accessibilityLabel={t('meetings.search.stageFilterLabel')}
+                        style={styles.actionsRow}
+                      >
+                        <ChoiceChip
+                          label={t('meetings.search.stageAll', {
+                            count: String(searchStageCounts.all),
+                          })}
+                          selected={searchStageFilter === 'all'}
+                          onPress={() => setSearchStageFilter('all')}
+                        />
+                        <ChoiceChip
+                          label={t('meetings.search.stagePublished', {
+                            count: String(searchStageCounts.published),
+                          })}
+                          selected={searchStageFilter === 'published'}
+                          onPress={() => setSearchStageFilter('published')}
+                        />
+                        <ChoiceChip
+                          label={t('meetings.search.stageDraft', {
+                            count: String(searchStageCounts.draft),
+                          })}
+                          selected={searchStageFilter === 'draft'}
+                          onPress={() => setSearchStageFilter('draft')}
+                        />
+                      </View>
+
+                      <View
+                        accessibilityLabel={t('meetings.search.viewModeLabel')}
+                        style={styles.actionsRow}
+                      >
+                        <ChoiceChip
+                          label={t('meetings.search.viewFlat')}
+                          selected={!searchGroupedByMeeting}
+                          onPress={() => setSearchGroupedByMeeting(false)}
+                        />
+                        <ChoiceChip
+                          label={t('meetings.search.viewGrouped')}
+                          selected={searchGroupedByMeeting}
+                          onPress={() => setSearchGroupedByMeeting(true)}
+                        />
+                      </View>
+
+                      {searchQuoteFeedback ? (
+                        <Banner tone={searchQuoteFeedback.tone}>
+                          <Body
+                            tone={searchQuoteFeedback.tone === 'danger' ? 'danger' : 'normal'}
                           >
-                            <View style={styles.actionsRow}>
-                              <Badge label={clockLabel} tone="info" />
-                              {hit.stage === 'draft' ? (
-                                <Badge label={t('meetings.detail.draftBadge')} tone="warn" />
-                              ) : null}
-                            </View>
-                            <Text style={[styles.cardTitle, { color: palette.text }]}>
-                              {hit.meetingTitle}
-                            </Text>
-                            <Text style={[styles.meta, { color: palette.muted }]}>
-                              {`${heldLabel} · ${hit.speakerLabel}`}
-                            </Text>
-                            <Text numberOfLines={3} style={[styles.body, { color: palette.text }]}>
-                              {parts.map((part, idx) =>
-                                part.mark ? (
-                                  <Text
-                                    key={`${hit.segmentId}-m-${idx}`}
-                                    style={{
-                                      backgroundColor: palette.warningBg,
-                                      color: palette.warning,
-                                      fontWeight: '700',
-                                    }}
-                                  >
-                                    {part.text}
+                            {searchQuoteFeedback.text}
+                          </Body>
+                        </Banner>
+                      ) : null}
+
+                      {filteredTranscriptHits.length === 0 ? (
+                        <View style={{ gap: 8 }}>
+                          <Body tone="muted">{t('meetings.search.stageEmpty')}</Body>
+                          <SecondaryButton
+                            label={t('meetings.search.stageReset')}
+                            onPress={() => setSearchStageFilter('all')}
+                          />
+                        </View>
+                      ) : searchGroupedByMeeting ? (
+                        <View style={{ gap: 10 }}>
+                          {groupedTranscriptHits.map((group) => {
+                            const heldLabel = formatDateTimeShort(group.heldAt, locale);
+                            return (
+                              <View
+                                key={group.meetingId}
+                                style={[
+                                  styles.card,
+                                  {
+                                    borderColor: palette.border,
+                                    backgroundColor: palette.surface,
+                                    gap: 10,
+                                  },
+                                ]}
+                              >
+                                <View style={styles.row}>
+                                  <View style={{ flex: 1, gap: 2 }}>
+                                    <Text style={[styles.cardTitle, { color: palette.text }]}>
+                                      {group.meetingTitle}
+                                    </Text>
+                                    <Text style={[styles.meta, { color: palette.muted }]}>
+                                      {heldLabel}
+                                    </Text>
+                                  </View>
+                                  <Badge
+                                    label={t('meetings.search.groupHitCount', {
+                                      count: String(group.hits.length),
+                                    })}
+                                    tone="info"
+                                  />
+                                </View>
+
+                                {group.hits.map((hit) => {
+                                  const clockLabel = formatTranscriptClock(hit.startSeconds) ?? '00:00';
+                                  const parts = splitMatchedSnippetParts(hit.text, debouncedQuery);
+                                  return (
+                                    <View
+                                      key={hit.segmentId}
+                                      style={{
+                                        borderTopWidth: 1,
+                                        borderTopColor: palette.border,
+                                        paddingTop: 8,
+                                        gap: 8,
+                                      }}
+                                    >
+                                      <Pressable
+                                        accessibilityRole="button"
+                                        accessibilityLabel={t('meetings.search.hitA11y', {
+                                          title: hit.meetingTitle,
+                                          time: clockLabel,
+                                          speaker: hit.speakerLabel,
+                                          text: hit.text,
+                                        })}
+                                        onPress={() => handleOpenSearchHit(hit)}
+                                        style={{ minHeight: 48, gap: 6 }}
+                                      >
+                                        <View style={styles.actionsRow}>
+                                          <Badge label={clockLabel} tone="info" />
+                                          {hit.stage === 'draft' ? (
+                                            <Badge label={t('meetings.detail.draftBadge')} tone="warn" />
+                                          ) : null}
+                                        </View>
+                                        <Text style={[styles.meta, { color: palette.muted }]}>
+                                          {hit.speakerLabel}
+                                        </Text>
+                                        <Text numberOfLines={3} style={[styles.body, { color: palette.text }]}>
+                                          {parts.map((part, idx) =>
+                                            part.mark ? (
+                                              <Text
+                                                key={`${hit.segmentId}-gm-${idx}`}
+                                                style={{
+                                                  backgroundColor: palette.warningBg,
+                                                  color: palette.warning,
+                                                  fontWeight: '700',
+                                                }}
+                                              >
+                                                {part.text}
+                                              </Text>
+                                            ) : (
+                                              <Text key={`${hit.segmentId}-gm-${idx}`}>{part.text}</Text>
+                                            ),
+                                          )}
+                                        </Text>
+                                      </Pressable>
+                                      <SecondaryButton
+                                        label={t('meetings.search.copyQuote')}
+                                        accessibilityLabel={t('meetings.search.copyQuoteA11y', {
+                                          title: hit.meetingTitle,
+                                          time: clockLabel,
+                                        })}
+                                        busy={copyingQuoteSegmentId === hit.segmentId}
+                                        disabled={copyingQuoteSegmentId !== null}
+                                        onPress={() => void handleCopySearchQuote(hit)}
+                                      />
+                                    </View>
+                                  );
+                                })}
+                              </View>
+                            );
+                          })}
+                        </View>
+                      ) : (
+                        <View style={{ gap: 10 }}>
+                          {filteredTranscriptHits.map((hit) => {
+                            const clockLabel = formatTranscriptClock(hit.startSeconds) ?? '00:00';
+                            const heldLabel = formatDateTimeShort(hit.heldAt, locale);
+                            const parts = splitMatchedSnippetParts(hit.text, debouncedQuery);
+                            return (
+                              <View
+                                key={hit.segmentId}
+                                style={[
+                                  styles.card,
+                                  {
+                                    borderColor: palette.border,
+                                    backgroundColor: palette.surface,
+                                    gap: 8,
+                                  },
+                                ]}
+                              >
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={t('meetings.search.hitA11y', {
+                                    title: hit.meetingTitle,
+                                    time: clockLabel,
+                                    speaker: hit.speakerLabel,
+                                    text: hit.text,
+                                  })}
+                                  onPress={() => handleOpenSearchHit(hit)}
+                                  style={{ minHeight: 48, gap: 6 }}
+                                >
+                                  <View style={styles.actionsRow}>
+                                    <Badge label={clockLabel} tone="info" />
+                                    {hit.stage === 'draft' ? (
+                                      <Badge label={t('meetings.detail.draftBadge')} tone="warn" />
+                                    ) : null}
+                                  </View>
+                                  <Text style={[styles.cardTitle, { color: palette.text }]}>
+                                    {hit.meetingTitle}
                                   </Text>
-                                ) : (
-                                  <Text key={`${hit.segmentId}-m-${idx}`}>{part.text}</Text>
-                                ),
-                              )}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
+                                  <Text style={[styles.meta, { color: palette.muted }]}>
+                                    {`${heldLabel} · ${hit.speakerLabel}`}
+                                  </Text>
+                                  <Text numberOfLines={3} style={[styles.body, { color: palette.text }]}>
+                                    {parts.map((part, idx) =>
+                                      part.mark ? (
+                                        <Text
+                                          key={`${hit.segmentId}-m-${idx}`}
+                                          style={{
+                                            backgroundColor: palette.warningBg,
+                                            color: palette.warning,
+                                            fontWeight: '700',
+                                          }}
+                                        >
+                                          {part.text}
+                                        </Text>
+                                      ) : (
+                                        <Text key={`${hit.segmentId}-m-${idx}`}>{part.text}</Text>
+                                      ),
+                                    )}
+                                  </Text>
+                                </Pressable>
+                                <SecondaryButton
+                                  label={t('meetings.search.copyQuote')}
+                                  accessibilityLabel={t('meetings.search.copyQuoteA11y', {
+                                    title: hit.meetingTitle,
+                                    time: clockLabel,
+                                  })}
+                                  busy={copyingQuoteSegmentId === hit.segmentId}
+                                  disabled={copyingQuoteSegmentId !== null}
+                                  onPress={() => void handleCopySearchQuote(hit)}
+                                />
+                              </View>
+                            );
+                          })}
+                        </View>
+                      )}
 
                       {lastTranscriptPage?.capped ? (
                         <Text style={[styles.meta, { color: palette.muted }]}>
@@ -1338,6 +1790,41 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           );
         }}
       />
+      <MeetingsPersonalSettingsModal
+        visible={personalSettingsOpen && !isBlocked}
+        serverUrl={serverUrl}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        isReadOnly={isReadOnly}
+        onClose={() => setPersonalSettingsOpen(false)}
+        onScopeRevoked={(reason) => {
+          setChildRevocationReason(reason);
+          setCachedSnapshot(null);
+          setOpenActionsTotal(null);
+          setPersonalSettingsOpen(false);
+        }}
+      />
+      {canManageOrgAdmin ? (
+        <MeetingsOrgAdminModal
+          visible={orgAdminOpen && !isBlocked}
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isReadOnly={isReadOnly}
+          onClose={() => setOrgAdminOpen(false)}
+          onOpenMeeting={handleOpenMeetingById}
+          onScopeRevoked={(reason) => {
+            setChildRevocationReason(reason);
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setOrgAdminOpen(false);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

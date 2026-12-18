@@ -2,7 +2,16 @@
 // The "Sắp họp" card (B2, #3166): the agenda scope is asked for only when the member chooses it, a damaged answer draws no card, the line names the service of a join host and never an
 // address, and the client reads the next meetings from the one route the agenda scope opens, with the token, and nothing else.
 import { describe, expect, it } from 'vitest';
-import { AGENDA_SCOPE, agendaLine, agendaPrepUrl, readAgendaNext, readAgendaPrep, serviceOfHost, signInScopes } from '../src/agenda.ts';
+import {
+  AGENDA_SCOPE,
+  agendaLine,
+  agendaPrepUrl,
+  formatAgendaCountdown,
+  readAgendaNext,
+  readAgendaPrep,
+  serviceOfHost,
+  signInScopes,
+} from '../src/agenda.ts';
 import { connectUrl, newPkce } from '../src/auth.ts';
 import { createClient, LudyError } from '../src/api.ts';
 import { FEATURES } from '../src/features.ts';
@@ -156,5 +165,69 @@ describe('the client', () => {
     const refused = createClient('https://ludy.example', 'crx_token', async () => answer({ code: 'FORBIDDEN' }, 403));
     await expect(refused.agendaPrep()).rejects.toMatchObject({ status: 403 });
     expect(await createClient('https://ludy.example', 'crx_token', async () => answer({ json: { enabled: 1 } })).agendaPrep()).toBeNull();
+  });
+});
+
+describe('pre-recording agenda countdown badges (#9708)', () => {
+  const STARTS = '2026-12-17T10:00:00.000Z';
+  const ENDS = '2026-12-17T10:30:00.000Z';
+  const startMs = Date.parse(STARTS);
+
+  it('computes deterministic in_progress, imminent, and upcoming countdown labels in VI and EN', () => {
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs, VIETNAMESE.agendaCountdown)).toEqual({
+      tone: 'in_progress',
+      label: 'Đang diễn ra',
+    });
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs + 10 * 60_000, ENGLISH.agendaCountdown)).toEqual({
+      tone: 'in_progress',
+      label: 'In progress',
+    });
+
+    // Under 1 minute -> imminent "Starting soon".
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs - 30_000, VIETNAMESE.agendaCountdown)).toEqual({
+      tone: 'imminent',
+      label: 'Sắp bắt đầu',
+    });
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs - 59_999, ENGLISH.agendaCountdown)).toEqual({
+      tone: 'imminent',
+      label: 'Starting soon',
+    });
+
+    // 1..5 minutes -> imminent "In Xm".
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs - 60_000, VIETNAMESE.agendaCountdown)).toEqual({
+      tone: 'imminent',
+      label: 'Còn 1 phút',
+    });
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs - 5 * 60_000, ENGLISH.agendaCountdown)).toEqual({
+      tone: 'imminent',
+      label: 'In 5m',
+    });
+
+    // > 5 minutes -> upcoming minutes or hours + minutes.
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs - 6 * 60_000, VIETNAMESE.agendaCountdown)).toEqual({
+      tone: 'upcoming',
+      label: 'Còn 6 phút',
+    });
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs - 60 * 60_000, VIETNAMESE.agendaCountdown)).toEqual({
+      tone: 'upcoming',
+      label: 'Còn 1g',
+    });
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs - 90 * 60_000, VIETNAMESE.agendaCountdown)).toEqual({
+      tone: 'upcoming',
+      label: 'Còn 1g 30p',
+    });
+    expect(formatAgendaCountdown(STARTS, ENDS, startMs - 90 * 60_000, ENGLISH.agendaCountdown)).toEqual({
+      tone: 'upcoming',
+      label: 'In 1h 30m',
+    });
+  });
+
+  it('returns null when an event has ended or timestamps are invalid', () => {
+    expect(formatAgendaCountdown(STARTS, ENDS, Date.parse(ENDS), VIETNAMESE.agendaCountdown)).toBeNull();
+    expect(formatAgendaCountdown(STARTS, ENDS, Date.parse(ENDS) + 60_000, VIETNAMESE.agendaCountdown)).toBeNull();
+    expect(formatAgendaCountdown('bad', ENDS, startMs - 60_000, VIETNAMESE.agendaCountdown)).toBeNull();
+    expect(formatAgendaCountdown(STARTS, 'bad', startMs - 60_000, VIETNAMESE.agendaCountdown)).toBeNull();
+    expect(formatAgendaCountdown(ENDS, STARTS, startMs - 60_000, VIETNAMESE.agendaCountdown)).toBeNull();
+    expect(formatAgendaCountdown(STARTS, ENDS, Number.NaN, VIETNAMESE.agendaCountdown)).toBeNull();
   });
 });

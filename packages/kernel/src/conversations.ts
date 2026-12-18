@@ -159,7 +159,10 @@ import {
   zPersonalDataQuery,
   type ConversationPersonalDataItem,
   type ConversationPersonalDataResult,
+  type ConversationAttachmentKind,
+  type ConversationAttachmentType,
   type ConversationAttachmentView,
+  type ConversationEventAttachment,
   type ConversationAutoDraft,
   type ConversationBulkResult,
   type ConversationBulkSkipReason,
@@ -196,7 +199,7 @@ import { DomainError, conversationKey, defineCommand, defineQuery, newConversati
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
-import { deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals } from './conversation-erase.ts';
+import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -1211,6 +1214,14 @@ async function ingestEvents(
       FOR UPDATE OF m`.execute(ctx.trx);
   }
   const mutatingMsgIdsSeen = new Set<string>();
+  const bundleScrubQueue: BundleScrubQueue = {
+    removedMessageIds: [],
+    removedConversationIds: [],
+    editedMessageIds: [],
+    editedConversationIds: [],
+    supersededMessageIds: [],
+    supersededCutoffByConv: new Map(),
+  };
   for (let eventIdx = 0; eventIdx < events.length; eventIdx++) {
     const { event, eventNanos } = events[eventIdx]!;
     if (isEventBlocked(event, eventNanos)) {
@@ -1247,7 +1258,7 @@ async function ingestEvents(
       continue;
     }
     if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
-    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -1274,10 +1285,41 @@ async function ingestEvents(
       for (const entry of entries) {
         if (updatedIds.has(entry.id)) continue;
         out.duplicates--;
-        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch);
+        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
         if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
         else out[result]++;
       }
+    }
+  }
+  if (
+    bundleScrubQueue.removedMessageIds.length > 0 ||
+    bundleScrubQueue.editedMessageIds.length > 0 ||
+    bundleScrubQueue.supersededCutoffByConv.size > 0
+  ) {
+    // Acquire crm.dy_bundle_conv locks across ALL affected conversations in sorted order before locking any dy_action_bundle row.
+    await acquireDyBundleConvLocks(ctx, [
+      ...bundleScrubQueue.removedConversationIds,
+      ...bundleScrubQueue.editedConversationIds,
+      ...bundleScrubQueue.supersededCutoffByConv.keys(),
+    ]);
+    if (bundleScrubQueue.removedMessageIds.length > 0) {
+      await scrubRemovedInboundBundles(ctx, {
+        messageIds: bundleScrubQueue.removedMessageIds,
+        conversationIds: bundleScrubQueue.removedConversationIds,
+      });
+    }
+    if (bundleScrubQueue.editedMessageIds.length > 0) {
+      await scrubRemovedInboundBundles(ctx, {
+        messageIds: bundleScrubQueue.editedMessageIds,
+        conversationIds: bundleScrubQueue.editedConversationIds,
+        mode: 'edited',
+      });
+    }
+    if (bundleScrubQueue.supersededCutoffByConv.size > 0) {
+      await scrubSupersededInboundBundles(ctx, {
+        cutoffByConversation: bundleScrubQueue.supersededCutoffByConv,
+        excludingMessageIds: bundleScrubQueue.supersededMessageIds,
+      });
     }
   }
   // The audit row holds counts only: the reserved keys are the worker's to write and are never recorded.
@@ -1687,19 +1729,22 @@ async function staleDrafts(ctx: CommandContext, conversationId: string | readonl
 // The pending rows of a message's images (CV5c, #2357), each with a blob key of its own reserved now. An image is named by the platform's address
 // (`source_url`) or, where its bytes need the connection's token, by a provider-scoped reference (`source_ref`, #3131): one of the two, both personal data
 // in the same life (cleared when the bytes are stored, deleted at six days).
-async function addAttachments(ctx: CommandContext, messageId: string, connectionId: string, kind: ConversationKind, images: ReadonlyArray<{ url: string } | { mediaRef: string }>): Promise<void> {
+async function addAttachments(ctx: CommandContext, messageId: string, connectionId: string, kind: ConversationKind, attachments: ReadonlyArray<ConversationEventAttachment>): Promise<void> {
   await ctx.trx
     .insertInto('ludy_kernel.conversation_attachment')
     .values(
-      images.map((a) => ({
+      attachments.map((a, index) => ({
         org_id: ctx.orgId,
         message_id: messageId,
         channel_connection_id: connectionId,
         kind,
+        media_kind: a.kind,
+        file_name: a.fileName ?? null,
+        duration_seconds: a.durationSeconds ?? null,
         source_url: 'url' in a ? a.url : null,
         source_ref: 'mediaRef' in a ? a.mediaRef : null,
         storage_key: conversationKey(ctx.orgId, newConversationBlobId()),
-        created_at: ctx.now,
+        created_at: new Date(ctx.now.getTime() + index),
       })),
     )
     .execute();
@@ -1987,17 +2032,26 @@ type MailImageSlot = { attachmentId: string; storageKey: string };
 
 // The rows of a mail's images (#2758), reserved with no source address: the worker already holds the bytes, so nothing is fetched. Each has a blob
 // key of its own, as for a platform's image, and the worker writes the bytes under it and records them (attachment_record).
-async function reserveMailImages(ctx: CommandContext, messageId: string, connectionId: string, count: number): Promise<MailImageSlot[]> {
+async function reserveMailImages(
+  ctx: CommandContext,
+  messageId: string,
+  connectionId: string,
+  count: number,
+  meta?: ConversationEvent['mailAttachments'],
+): Promise<MailImageSlot[]> {
   const rows = await ctx.trx
     .insertInto('ludy_kernel.conversation_attachment')
     .values(
-      // Each row is a millisecond after the one before it: the thread and a redelivery order the images by created_at, and ids made in one
+      // Each row is a millisecond after the one before it: the thread and a redelivery order the attachments by created_at, and ids made in one
       // millisecond are not in order.
       Array.from({ length: count }, (_, i) => ({
         org_id: ctx.orgId,
         message_id: messageId,
         channel_connection_id: connectionId,
         kind: 'email' as const,
+        media_kind: meta?.[i]?.mediaKind ?? 'image',
+        file_name: meta?.[i]?.fileName ?? null,
+        duration_seconds: meta?.[i]?.durationSeconds ?? null,
         storage_key: conversationKey(ctx.orgId, newConversationBlobId()),
         created_at: new Date(ctx.now.getTime() + i),
       })),
@@ -2393,6 +2447,15 @@ async function syncObservedHideState(
   }
 }
 
+interface BundleScrubQueue {
+  removedMessageIds: string[];
+  removedConversationIds: string[];
+  editedMessageIds: string[];
+  editedConversationIds: string[];
+  supersededMessageIds: string[];
+  supersededCutoffByConv: Map<string, Date | null>;
+}
+
 async function ingestEvent(
   ctx: CommandContext,
   connectionId: string,
@@ -2407,6 +2470,7 @@ async function ingestEvent(
   observedTs: TimestampValue | null = null,
   receivedTs: TimestampValue | null = null,
   observedInBatch: Set<string> = new Set(),
+  bundleScrubQueue?: BundleScrubQueue,
 ): Promise<'stored' | 'duplicates' | 'ignored' | 'deferred'> {
   // The platform says a message of ours did not reach the customer (WhatsApp's status `failed`, #3131): it only marks the stored outbound message with that
   // platform id, and never makes a message, a thread or an identity.
@@ -2453,6 +2517,15 @@ async function ingestEvent(
       await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('message_id', '=', existing.id).execute();
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
+      if (bundleScrubQueue) {
+        bundleScrubQueue.removedMessageIds.push(existing.id);
+        bundleScrubQueue.removedConversationIds.push(existing.conversation_id);
+      } else {
+        await scrubRemovedInboundBundles(ctx, {
+          messageIds: [existing.id],
+          conversationIds: [existing.conversation_id],
+        });
+      }
     } else if (!event.removed && !existing.platform_removed_at) {
       const willEdit = Boolean(event.edited && existing.direction === 'in' && event.text !== '' && event.text !== existing.body);
       const willSyncHide = Boolean(event.hidden !== undefined && existing.direction === 'in');
@@ -2506,6 +2579,16 @@ async function ingestEvent(
           .where('id', '=', existing.id)
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
+        if (bundleScrubQueue) {
+          bundleScrubQueue.editedMessageIds.push(existing.id);
+          bundleScrubQueue.editedConversationIds.push(existing.conversation_id);
+        } else {
+          await scrubRemovedInboundBundles(ctx, {
+            messageIds: [existing.id],
+            conversationIds: [existing.conversation_id],
+            mode: 'edited',
+          });
+        }
       }
       if (willSyncHide && event.hidden !== undefined) {
         await syncObservedHideState(ctx, existing, event.hidden, observedTs, receivedTs, observedInBatch);
@@ -2914,7 +2997,9 @@ async function ingestEvent(
       // A customer's text is tainted external text; the org's own message seen as an echo is its own.
       tainted: event.direction === 'in',
       email_refs: event.kind === 'email' ? [...new Set(event.refs ?? [])] : [],
-      sender_verified: event.kind === 'email' ? event.verified === true : null,
+      sender_verified: event.kind === 'email' ? event.verified === true : (event.verified === false ? false : null),
+      from_bot: event.direction === 'in' && event.fromBot === true,
+      is_history_sync: event.direction === 'in' && observedTs !== null,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -2927,8 +3012,10 @@ async function ingestEvent(
   // bytes are stored, at six days at the latest) and a blob key of its own reserved now, so the row always names its blob. The relay hands
   // them to the worker. The message keeps the placeholder text it was stored with until then, and for good when the fetch cannot be made.
   if (event.direction === 'in' && event.attachments && event.attachments.length > 0) await addAttachments(ctx, stored.id, connectionId, event.kind, event.attachments);
-  // A mail's images (#2758): one reserved row each, for the worker to write its bytes under; the thread shows each once it is stored.
-  if (event.kind === 'email' && event.direction === 'in' && event.mailImages) reserved.push(...(await reserveMailImages(ctx, stored.id, connectionId, event.mailImages)));
+  // A mail's attachments (#2758, #9833): one reserved row each, for the worker to write its bytes under; the thread shows each once it is stored.
+  if (event.kind === 'email' && event.direction === 'in' && event.mailImages) {
+    reserved.push(...(await reserveMailImages(ctx, stored.id, connectionId, event.mailImages, event.mailAttachments)));
+  }
   // A draft answers the message that was last when it was asked for: a newer message of the thread (a customer's, or the org's own written in the platform's
   // inbox, which answers it) makes it stale, its text dropped (a new draft may be made).
   await staleDrafts(ctx, conversation.id);
@@ -2986,6 +3073,37 @@ async function ingestEvent(
   // them would be a notice for each reader.
   if (inbound && status === 'new' && (conversation.status !== 'new' || conversation.last_seq === 0) && (event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS)) {
     await routeNewConversation(ctx, conversation.id, conversation.assignee_user_id, seq);
+  }
+  if (
+    inbound &&
+    !event.removed &&
+    !event.edited &&
+    !predatesResolution &&
+    (event.kind === 'email' || event.kind === 'direct')
+  ) {
+    const verifiedInbound = event.kind === 'email' ? event.verified === true : !unverifiedSender && event.verified !== false;
+    if (bundleScrubQueue && !event.hidden && !event.fromBot && verifiedInbound) {
+      bundleScrubQueue.supersededMessageIds.push(stored.id);
+      const prevCutoff = bundleScrubQueue.supersededCutoffByConv.get(conversation.id);
+      if (observedTs === null) {
+        bundleScrubQueue.supersededCutoffByConv.set(conversation.id, null);
+      } else if (prevCutoff !== null && (prevCutoff === undefined || activityAt.getTime() > prevCutoff.getTime())) {
+        bundleScrubQueue.supersededCutoffByConv.set(conversation.id, activityAt);
+      }
+    }
+    const resolvedPartyId = (event.kind === 'email' ? event.verified !== true : unverifiedSender) ? null : (conversation.party_id ?? linked?.party_id ?? null);
+    await ctx.emit('kernel.conversation.inbound_recorded', {
+      conversationId: conversation.id,
+      messageId: stored.id,
+      kind: event.kind,
+      provider,
+      partyId: resolvedPartyId,
+      occurredAt: activityAt.toISOString(),
+      isAutoReply: false,
+      fromBot: event.fromBot === true,
+      senderVerified: event.kind === 'email' ? event.verified === true : !unverifiedSender && resolvedPartyId !== null,
+      isHistorySync: observedTs !== null,
+    });
   }
   return 'stored';
 }
@@ -3346,23 +3464,75 @@ export const conversationGet = defineQuery({
       const found = await ctx.trx.selectFrom('ludy_kernel.conversation_identity').select(['id', 'display_name', 'external_user_id']).where('org_id', '=', ctx.orgId).where('id', 'in', authorIds).execute();
       for (const a of found) authors.set(a.id, { name: a.display_name, tail: a.external_user_id.slice(-4) });
     }
-    // The stored images of these messages, as the reader's own rule shows them (row-level security: the image is read by those who read its
-    // message, and by nobody else, whatever route they ask by).
+    // The stored and refused attachments of these messages, as the reader's own rule shows them (row-level security: an attachment is read
+    // by those who read its message, and by nobody else, whatever route they ask by). Attachments linked to an erased person party or
+    // erased conversation identity are never returned.
     const images = new Map<string, ConversationAttachmentView[]>();
     if (messages.length > 0) {
-      const found = await ctx.trx
-        .selectFrom('ludy_kernel.conversation_attachment')
-        .select(['id', 'message_id', 'content_type', 'width', 'height'])
-        .where('org_id', '=', ctx.orgId)
-        .where('state', '=', 'stored')
-        .where('message_id', 'in', messages.map((m) => m.id))
-        .orderBy('created_at')
-        .orderBy('id')
-        .execute();
-      for (const a of found) {
-        const list = images.get(a.message_id) ?? [];
-        list.push({ id: a.id, contentType: a.content_type as ConversationAttachmentView['contentType'], width: a.width, height: a.height });
-        images.set(a.message_id, list);
+      let partyOrIdentityErased = false;
+      if (row.party_id || row.identity_id) {
+        const { rows: erasedCheck } = await sql<{ erased: boolean }>`
+          SELECT (
+            EXISTS (
+              SELECT 1 FROM ludy_kernel.party p
+               WHERE p.org_id = ${ctx.orgId}::uuid
+                 AND p.id = ${row.party_id ?? null}::uuid
+                 AND p.erased_at IS NOT NULL
+            )
+            OR EXISTS (
+              SELECT 1 FROM ludy_kernel.conversation_identity i
+               LEFT JOIN ludy_kernel.party ip ON ip.org_id = i.org_id AND ip.id = i.party_id
+               WHERE i.org_id = ${ctx.orgId}::uuid
+                 AND i.id = ${row.identity_id ?? null}::uuid
+                 AND (i.erased_at IS NOT NULL OR ip.erased_at IS NOT NULL)
+            )
+          ) AS erased`.execute(ctx.trx);
+        partyOrIdentityErased = erasedCheck[0]?.erased === true;
+      }
+      if (!partyOrIdentityErased) {
+        // Also exclude attachments authored by a commenter whose identity or linked party is erased (comment_thread).
+        const erasedAuthorIdentities = new Set<string>();
+        const authorIds = [...new Set(messages.map((m) => m.author_identity_id).filter((id): id is string => id !== null))];
+        if (authorIds.length > 0) {
+          const { rows: erasedAuthors } = await sql<{ id: string }>`
+            SELECT i.id
+              FROM ludy_kernel.conversation_identity i
+              LEFT JOIN ludy_kernel.party p ON p.org_id = i.org_id AND p.id = i.party_id
+             WHERE i.org_id = ${ctx.orgId}::uuid
+               AND i.id = ANY(${authorIds}::uuid[])
+               AND (i.erased_at IS NOT NULL OR p.erased_at IS NOT NULL)`.execute(ctx.trx);
+          for (const ea of erasedAuthors) erasedAuthorIdentities.add(ea.id);
+        }
+        const visibleMessageIds = messages
+          .filter((m) => m.author_identity_id === null || !erasedAuthorIdentities.has(m.author_identity_id))
+          .map((m) => m.id);
+        if (visibleMessageIds.length > 0) {
+          const found = await ctx.trx
+            .selectFrom('ludy_kernel.conversation_attachment')
+            .select(['id', 'message_id', 'media_kind', 'state', 'content_type', 'file_name', 'size_bytes', 'width', 'height', 'duration_seconds', 'failure_code'])
+            .where('org_id', '=', ctx.orgId)
+            .where('state', 'in', ['stored', 'failed'])
+            .where('message_id', 'in', visibleMessageIds)
+            .orderBy('created_at')
+            .orderBy('id')
+            .execute();
+          for (const a of found) {
+            const list = images.get(a.message_id) ?? [];
+            list.push({
+              id: a.id,
+              mediaKind: a.media_kind as ConversationAttachmentKind,
+              state: a.state as 'stored' | 'failed',
+              contentType: (a.content_type as ConversationAttachmentType | null) ?? null,
+              fileName: a.file_name,
+              sizeBytes: a.size_bytes,
+              width: a.width,
+              height: a.height,
+              durationSeconds: a.duration_seconds,
+              failureCode: a.failure_code,
+            });
+            images.set(a.message_id, list);
+          }
+        }
       }
     }
     const notes = await ctx.trx
@@ -6222,11 +6392,11 @@ export const conversationRetentionSet = defineCommand({
 // Callers must lock affected conversation rows FOR UPDATE before calling so openDraft cannot race with the DELETE/UPDATE snapshot.
 async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: readonly string[]): Promise<number> {
   if (authorIdentityIds.length === 0) return 0;
-  const { rows } = await sql<{ count: string }>`
+  const { rows } = await sql<{ id: string; conversation_id: string }>`
     WITH gone AS (
       DELETE FROM ludy_kernel.conversation_message m
       WHERE m.org_id = ${ctx.orgId}::uuid AND m.author_identity_id = ANY(${authorIdentityIds}::uuid[])
-      RETURNING m.conversation_id
+      RETURNING m.id, m.conversation_id
     ),
     staled AS (
       UPDATE ludy_kernel.conversation_draft d
@@ -6235,8 +6405,14 @@ async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: re
         AND d.conversation_id IN (SELECT DISTINCT conversation_id FROM gone)
         AND d.state IN ('requested', 'live')
     )
-    SELECT pg_catalog.count(*)::text AS count FROM gone`.execute(ctx.trx);
-  return Number(rows[0]?.count ?? 0);
+    SELECT id, conversation_id FROM gone`.execute(ctx.trx);
+  if (rows.length > 0) {
+    await scrubRemovedInboundBundles(ctx, {
+      messageIds: rows.map((r) => r.id),
+      conversationIds: rows.map((r) => r.conversation_id),
+    });
+  }
+  return rows.length;
 }
 
 // Erases one customer at the org's request (a data subject asking, or the org's own decision): every thread of the person whose
@@ -6393,8 +6569,9 @@ export const conversationEraseContact = defineCommand({
       )
       SELECT ${sql.raw(CONVERSATION_COLUMNS.join(', '))}
       FROM locked
-      WHERE id = ${convPeek.id}::uuid`.execute(ctx.trx);
-    const conversation = lockedConvs.rows[0];
+      ORDER BY id`.execute(ctx.trx);
+    const conversation = lockedConvs.rows.find((row) => row.id === convPeek.id);
+    const lockedConvIds = lockedConvs.rows.map((row) => row.id);
     if (!conversation) throw notFound();
     let subject = conversation.identity_id;
     if (input.messageId) {
@@ -6411,10 +6588,23 @@ export const conversationEraseContact = defineCommand({
     if (subject !== subjectPeek || (subjectRowPeek && !k1Row && !plainRow)) {
       throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
     }
+    // Lock child conversation_message rows BEFORE crm.dy_bundle_conv so deleteThreads/deleteAuthoredMessages follow
+    // channel_connection -> conversation -> conversation_message -> crm.dy_bundle_conv -> dy_action_bundle.
+    if (lockedConvIds.length > 0) {
+      await sql`
+        SELECT m.id FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.conversation_id = ANY (${lockedConvIds}::uuid[])
+        ORDER BY m.id
+        FOR UPDATE OF m`.execute(ctx.trx);
+    }
+    const prelockedPartyConvSet = new Set(lockedConvIds);
+    await lockSourceConversationParties(ctx, lockedConvIds);
+    await acquireDyBundleConvLocks(ctx, lockedConvIds);
     const erased =
       targetIds.length > 0
-        ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`, prelockedYtIds)
-        : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`, prelockedYtIds);
+        ? await deleteThreads(ctx, sql`c.identity_id = ANY(${targetIds}::uuid[])`, prelockedYtIds, prelockedPartyConvSet)
+        : await deleteThreads(ctx, sql`c.id = ${conversation.id}::uuid`, prelockedYtIds, prelockedPartyConvSet);
     if (subject) {
       // What the customer wrote in other people's comment threads goes too, wherever it is (a reply is stored with the thread, not with
       // its author), and any live or requested drafts on those locked threads go stale atomically inside PostgreSQL.
@@ -6847,9 +7037,19 @@ export const conversationPurgeExpired = defineCommand({
         FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
       rows = lockedRes.rows;
     }
-    const erased = rows.length > 0 ? await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`) : { threads: 0, messages: 0 };
+    const rowIds = rows.map((r) => r.id);
+    // Lock all child messages of already-locked expired threads BEFORE expiredTtMsgs (which locks/deletes
+    // TikTok Shop messages via SKIP LOCKED) so conversation_message row locks never invert with ingestEvents.
+    if (rowIds.length > 0) {
+      await sql`
+        SELECT m.id FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.conversation_id = ANY (${rowIds}::uuid[])
+        ORDER BY m.id
+        FOR UPDATE OF m`.execute(ctx.trx);
+    }
     // Active TikTok Shop threads (#8186) can still carry older individual messages past the 90-day buyer-data ceiling;
-    // purge those expired messages in bounded batches while keeping the recent portion of the thread intact.
+    // purge those expired messages in bounded batches before acquiring sorted crm.dy_bundle_conv locks and deleting threads.
     const expiredTtMsgs = await sql<{ id: string; conversation_id: string }>`
       SELECT m.id, m.conversation_id
       FROM ludy_kernel.conversation_message m
@@ -6857,31 +7057,68 @@ export const conversationPurgeExpired = defineCommand({
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND cc.provider = 'tiktok_shop'
         AND m.sent_at < ${tiktokCutoffSql}
+        AND (${rowIds.length === 0}::boolean OR NOT (m.conversation_id = ANY (${rowIds}::uuid[])))
       ORDER BY m.sent_at, m.id
       LIMIT ${input.limit}
       FOR UPDATE OF m SKIP LOCKED`.execute(ctx.trx);
     let purgedTtMessages = 0;
     let emptiedTtThreads = 0;
+    let goneRows: Array<{ id: string; conversation_id: string }> = [];
+    let affectedConvIds: string[] = [];
+    let emptyTtIds: string[] = [];
     if (expiredTtMsgs.rows.length > 0) {
       const msgIds = expiredTtMsgs.rows.map((r) => r.id);
-      const affectedConvIds = [...new Set(expiredTtMsgs.rows.map((r) => r.conversation_id))];
-      const { rows: goneRows } = await sql<{ n: string }>`
+      affectedConvIds = [...new Set(expiredTtMsgs.rows.map((r) => r.conversation_id))];
+      const delRes = await sql<{ id: string; conversation_id: string }>`
         WITH gone AS (
           DELETE FROM ludy_kernel.conversation_message m
           WHERE m.org_id = ${ctx.orgId}::uuid AND m.id = ANY (${msgIds}::uuid[])
-          RETURNING m.id
+          RETURNING m.id, m.conversation_id
         )
-        SELECT count(*)::text AS n FROM gone`.execute(ctx.trx);
-      purgedTtMessages = Number(goneRows[0]?.n ?? 0);
+        SELECT id, conversation_id FROM gone`.execute(ctx.trx);
+      goneRows = delRes.rows;
+      purgedTtMessages = goneRows.length;
       if (purgedTtMessages > 0) {
-        // If trimming expired messages left any TikTok Shop thread with zero messages remaining, delete that empty thread shell too.
-        const emptyRemoved = await deleteThreads(
-          ctx,
-          sql`c.id = ANY (${affectedConvIds}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = c.org_id AND m.conversation_id = c.id)`,
-        );
-        emptiedTtThreads = emptyRemoved.threads;
-        await eraseGoneProposals(ctx);
+        const emptyLockRes = await sql<{ id: string }>`
+          SELECT c.id
+          FROM ludy_kernel.conversation c
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.id = ANY (${affectedConvIds}::uuid[])
+            AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = c.org_id AND m.conversation_id = c.id)
+          ORDER BY c.id
+          FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
+        emptyTtIds = emptyLockRes.rows.map((r) => r.id);
       }
+    }
+    const deleteConvTargets = [...rowIds, ...emptyTtIds];
+    const allConvLockTargets = [...deleteConvTargets, ...affectedConvIds];
+    const prelockedPartyConvSet = new Set(deleteConvTargets);
+    if (deleteConvTargets.length > 0) {
+      await lockSourceConversationParties(ctx, deleteConvTargets);
+    }
+    if (allConvLockTargets.length > 0) {
+      await acquireDyBundleConvLocks(ctx, allConvLockTargets);
+    }
+    const prelockedYtSet = new Set(allLockedYtIds);
+    const erased =
+      rowIds.length > 0
+        ? await deleteThreads(ctx, sql`c.id = ANY (${rowIds}::uuid[])`, prelockedYtSet, prelockedPartyConvSet)
+        : { threads: 0, messages: 0 };
+    if (emptyTtIds.length > 0) {
+      const emptyRemoved = await deleteThreads(
+        ctx,
+        sql`c.id = ANY (${emptyTtIds}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = c.org_id AND m.conversation_id = c.id)`,
+        prelockedYtSet,
+        prelockedPartyConvSet,
+      );
+      emptiedTtThreads = emptyRemoved.threads;
+    }
+    if (purgedTtMessages > 0) {
+      await scrubRemovedInboundBundles(ctx, {
+        messageIds: goneRows.map((r) => r.id),
+        conversationIds: affectedConvIds,
+      });
+      await eraseGoneProposals(ctx);
     }
     const totalThreads = erased.threads + emptiedTtThreads;
     const totalMessages = erased.messages + purgedTtMessages;
@@ -7667,15 +7904,18 @@ export const conversationAttachmentRequest = defineCommand({
 export interface AttachmentSource {
   connectionId: string;
   provider: string;
-  // Where the image is: the platform's address, or (#3131) the provider-scoped reference its adapter turns into bytes with the connection's credential. Exactly
+  mediaKind: ConversationAttachmentKind;
+  fileName: string | null;
+  durationSeconds: number | null;
+  // Where the attachment is: the platform's address, or (#3131) the provider-scoped reference its adapter turns into bytes with the connection's credential. Exactly
   // one is set. Personal data, read here for the one fetch and put nowhere.
   sourceUrl: string | null;
   mediaRef: string | null;
   storageKey: string;
 }
 
-// What the fetch needs, for a pending image of an active connection; null when there is nothing to fetch (the image was erased, dropped,
-// or already stored), so a job that outlived its row stops.
+// What the fetch needs, for a pending attachment of an active connection; null when there is nothing to fetch (the attachment was erased,
+// dropped, already stored, or belongs to an erased person/identity), so a job that outlived its row stops.
 export const conversationAttachmentSource = defineQuery({
   name: 'kernel.conversation.attachment_source',
   input: zConversationAttachmentSource,
@@ -7683,16 +7923,40 @@ export const conversationAttachmentSource = defineQuery({
   handler: async (ctx, input): Promise<AttachmentSource | null> => {
     const row = await ctx.trx
       .selectFrom('ludy_kernel.conversation_attachment')
-      .select(['channel_connection_id', 'state', 'source_url', 'source_ref', 'storage_key'])
+      .select(['channel_connection_id', 'message_id', 'media_kind', 'file_name', 'duration_seconds', 'state', 'source_url', 'source_ref', 'storage_key'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.attachmentId)
       .executeTakeFirst();
     if (!row || row.state !== 'pending' || (!row.source_url && !row.source_ref)) return null;
+    const { rows: erasedCheck } = await sql<{ erased: boolean }>`
+      SELECT EXISTS (
+        SELECT 1
+          FROM ludy_kernel.conversation_message m
+          JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+          LEFT JOIN ludy_kernel.party cp ON cp.org_id = c.org_id AND cp.id = c.party_id
+          LEFT JOIN ludy_kernel.conversation_identity ci ON ci.org_id = c.org_id AND ci.id = c.identity_id
+          LEFT JOIN ludy_kernel.party cip ON cip.org_id = ci.org_id AND cip.id = ci.party_id
+          LEFT JOIN ludy_kernel.conversation_identity mi ON mi.org_id = m.org_id AND mi.id = m.author_identity_id
+          LEFT JOIN ludy_kernel.party mip ON mip.org_id = mi.org_id AND mip.id = mi.party_id
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND m.id = ${row.message_id}::uuid
+           AND (
+             cp.erased_at IS NOT NULL
+             OR ci.erased_at IS NOT NULL
+             OR cip.erased_at IS NOT NULL
+             OR mi.erased_at IS NOT NULL
+             OR mip.erased_at IS NOT NULL
+           )
+      ) AS erased`.execute(ctx.trx);
+    if (erasedCheck[0]?.erased === true) return null;
     const connection = await connectionOf(ctx, row.channel_connection_id);
     if (!connection || connection.status !== 'active') return null;
     return {
       connectionId: row.channel_connection_id,
       provider: connection.provider,
+      mediaKind: row.media_kind as ConversationAttachmentKind,
+      fileName: row.file_name,
+      durationSeconds: row.duration_seconds,
       sourceUrl: row.source_url,
       mediaRef: row.source_url ? null : row.source_ref,
       storageKey: row.storage_key,
@@ -7702,8 +7966,8 @@ export const conversationAttachmentSource = defineQuery({
 
 // Records what the fetch came to. Stored: the bytes are in the store under the reserved key, so the row becomes final, the address is cleared
 // and the message lists it. Failed: asking again later (the row stays and the relay hands it out again after the retry time, up to five
-// tries) or never (the row goes, with its address, and the message keeps its placeholder). A row that is gone (the customer was erased, the
-// message removed, the six days passed) records nothing: the blob the fetch wrote is then queued by the row's own deletion and removed.
+// tries), user-visible refusal (keepRefusal: state = 'failed', source cleared, failure_code kept so Hộp thư shows why it was refused), or
+// permanent drop (the row goes, with its address, and the message keeps its placeholder).
 export const conversationAttachmentRecord = defineCommand({
   name: 'kernel.conversation.attachment_record',
   input: zConversationAttachmentRecord,
@@ -7715,7 +7979,7 @@ export const conversationAttachmentRecord = defineCommand({
     requireSystem(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_kernel.conversation_attachment')
-      .select(['message_id', 'state'])
+      .select(['message_id', 'state', 'media_kind', 'file_name', 'duration_seconds'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.attachmentId)
       .forUpdate()
@@ -7726,6 +7990,9 @@ export const conversationAttachmentRecord = defineCommand({
         .updateTable('ludy_kernel.conversation_attachment')
         .set({
           state: 'stored',
+          media_kind: input.mediaKind ?? row.media_kind,
+          file_name: input.fileName !== undefined ? input.fileName : row.file_name,
+          duration_seconds: input.durationSeconds !== undefined ? input.durationSeconds : row.duration_seconds,
           source_url: null,
           source_ref: null,
           generation: input.generation,
@@ -7749,7 +8016,22 @@ export const conversationAttachmentRecord = defineCommand({
       return { recorded: true };
     }
     if (!input.retry) {
-      await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('id', '=', input.attachmentId).execute();
+      if (input.keepRefusal) {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_attachment')
+          .set({
+            state: 'failed',
+            source_url: null,
+            source_ref: null,
+            failure_code: input.code,
+            failed_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.attachmentId)
+          .execute();
+      } else {
+        await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('id', '=', input.attachmentId).execute();
+      }
     } else {
       // A fetch that was made and may be asked again: it counts as a try (five at most; a hand-out that no job ran does not).
       await ctx.trx
@@ -7759,22 +8041,24 @@ export const conversationAttachmentRecord = defineCommand({
         .where('id', '=', input.attachmentId)
         .execute();
     }
-    ctx.audit({ attachment_id: input.attachmentId, outcome: input.retry ? 'retry' : 'dropped', code: input.code });
+    ctx.audit({ attachment_id: input.attachmentId, outcome: input.retry ? 'retry' : input.keepRefusal ? 'failed' : 'dropped', code: input.code });
     return { recorded: true };
   },
 });
 
 export interface AttachmentFile {
   id: string;
-  contentType: string;
+  mediaKind: ConversationAttachmentKind;
+  contentType: ConversationAttachmentType;
+  fileName: string | null;
   sizeBytes: number;
   sha256: string;
   generation: string;
   storageKey: string;
 }
 
-// The stored image the caller may read, for the authenticated route that serves its bytes. Row-level security is the whole rule: an image of
-// a message the caller cannot read is not found, the same answer as one that does not exist.
+// The stored attachment the caller may read, for the authenticated route that serves its bytes. Row-level security is the whole rule:
+// an attachment of a message the caller cannot read (or belonging to an erased party/identity) is not found, the same 404 as nonexistent.
 export const conversationAttachmentGet = defineQuery({
   name: 'kernel.conversation.attachment_get',
   input: zConversationAttachmentGet,
@@ -7782,13 +8066,47 @@ export const conversationAttachmentGet = defineQuery({
   handler: async (ctx, input): Promise<AttachmentFile> => {
     const row = await ctx.trx
       .selectFrom('ludy_kernel.conversation_attachment')
-      .select(['id', 'content_type', 'size_bytes', 'sha256', 'generation', 'storage_key'])
+      .select(['id', 'message_id', 'media_kind', 'content_type', 'file_name', 'size_bytes', 'sha256', 'generation', 'storage_key'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.attachmentId)
       .where('state', '=', 'stored')
       .executeTakeFirst();
-    if (!row || !row.content_type || row.size_bytes === null || !row.sha256 || !row.generation) throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy ảnh này');
-    return { id: row.id, contentType: row.content_type, sizeBytes: row.size_bytes, sha256: row.sha256, generation: row.generation, storageKey: row.storage_key };
+    if (!row || !row.content_type || row.size_bytes === null || !row.sha256 || !row.generation) {
+      throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    }
+    const { rows: erasedCheck } = await sql<{ erased: boolean }>`
+      SELECT EXISTS (
+        SELECT 1
+          FROM ludy_kernel.conversation_message m
+          JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+          LEFT JOIN ludy_kernel.party cp ON cp.org_id = c.org_id AND cp.id = c.party_id
+          LEFT JOIN ludy_kernel.conversation_identity ci ON ci.org_id = c.org_id AND ci.id = c.identity_id
+          LEFT JOIN ludy_kernel.party cip ON cip.org_id = ci.org_id AND cip.id = ci.party_id
+          LEFT JOIN ludy_kernel.conversation_identity mi ON mi.org_id = m.org_id AND mi.id = m.author_identity_id
+          LEFT JOIN ludy_kernel.party mip ON mip.org_id = mi.org_id AND mip.id = mi.party_id
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND m.id = ${row.message_id}::uuid
+           AND (
+             cp.erased_at IS NOT NULL
+             OR ci.erased_at IS NOT NULL
+             OR cip.erased_at IS NOT NULL
+             OR mi.erased_at IS NOT NULL
+             OR mip.erased_at IS NOT NULL
+           )
+      ) AS erased`.execute(ctx.trx);
+    if (erasedCheck[0]?.erased === true) {
+      throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    }
+    return {
+      id: row.id,
+      mediaKind: row.media_kind as ConversationAttachmentKind,
+      contentType: row.content_type as ConversationAttachmentType,
+      fileName: row.file_name,
+      sizeBytes: row.size_bytes,
+      sha256: row.sha256,
+      generation: row.generation,
+      storageKey: row.storage_key,
+    };
   },
 });
 

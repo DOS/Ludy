@@ -10,10 +10,13 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  CRM_QUOTE_SELF_ACCEPTED_EVENT,
   SALES_ORDER_PAGE_SIZE,
   vietnamToday,
+  zId,
   zQuoteAccept,
   zQuoteDecline,
+  zQuoteSelfAcceptedEventPayload,
   zSalesOrderCancel,
   zSalesOrderDeliver,
   zSalesOrderListQuery,
@@ -138,13 +141,17 @@ export const quoteAccept = defineCommand({
     if (!quote.issuer_entity_id || !quote.buyer_name) throw new DomainError('QUOTE_INCOMPLETE', 422, 'Báo giá chưa đủ thông tin người bán và người mua');
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', quote.id)
       .orderBy('line_no')
       .execute();
-    // The stored totals must be the sums of the stored lines: a quote changed behind the command's back is refused, not repaired.
-    const sums = sumLineTotals(lines.map((l) => ({ amount: l.amount, vatAmount: l.vat_amount })));
+    // Manual acceptance confirms the quote's frozen default selection (pre-migration rows default selected = true;
+    // post-migration quotes already compute stored totals over selected lines only). accepted_line_nos stays NULL
+    // (NotGranted for tenant UPDATE) so loadLines falls back to l.selected, matching the exact sales_order_line set.
+    const orderLines = lines.filter((l) => l.kind === 'text' || l.selected);
+    // The stored totals must be the sums of the selected lines: a quote changed behind the command's back is refused, not repaired.
+    const sums = sumLineTotals(orderLines.filter((l) => l.kind === 'item').map((l) => ({ amount: l.amount, vatAmount: l.vat_amount })));
     if (!money(quote.subtotal).equals(sums.subtotal) || !money(quote.vat_amount).equals(sums.vatAmount) || !money(quote.total).equals(sums.total) || !money(quote.total).greaterThan(0)) {
       throw new DomainError('QUOTE_TOTALS_MISMATCH', 409, 'Tổng tiền của báo giá không khớp các dòng; hãy mở lại báo giá');
     }
@@ -254,11 +261,11 @@ export const quoteAccept = defineCommand({
         if (code === '23505' && constraint === 'sales_order_number_uq') throw new DomainError('ORDER_NUMBER_TAKEN', 409, 'Số đơn hàng này đã có; hãy thử lại');
         throw error;
       });
-    if (lines.length > 0) {
+    if (orderLines.length > 0) {
       await ctx.trx
         .insertInto('ludy_crm.sales_order_line')
         .values(
-          lines.map((l) => ({
+          orderLines.map((l) => ({
             org_id: ctx.orgId,
             order_id: orderId,
             line_no: l.line_no,
@@ -287,7 +294,7 @@ export const quoteAccept = defineCommand({
       orderId,
       dealId: quote.deal_id,
       partyId: quote.party_id,
-      lines: lines.length,
+      lines: orderLines.length,
       ...(input.acceptedVia ? { acceptedVia: input.acceptedVia } : {}),
       ...(acceptedEnvelopeId ? { acceptedEnvelopeId } : {}),
     });
@@ -319,6 +326,351 @@ export const quoteDecline = defineCommand({
     ctx.audit({ quoteId: quote.id, dealId: quote.deal_id, partyId: quote.party_id, hasReason: reason !== null });
     await ctx.activity('kernel.party', quote.party_id, 'quote.declined', 'Ghi nhận khách từ chối báo giá');
     return { quoteId: quote.id, status: 'declined', orderId: null, orderNumber: null };
+  },
+});
+
+const QUOTE_SELF_ACCEPT_WAKE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const QUOTE_SELF_ACCEPT_WAKE_GRANTS_MAX = 20;
+const QUOTE_SELF_ACCEPT_RECOVER_BATCH = 50;
+
+export interface CrmQuoteSelfAcceptFinalizeResult {
+  quoteId: string;
+  dealId: string;
+  orderId: string;
+  orderNumber: string;
+  acceptedOn: string;
+  createdOrder: boolean;
+  grants: string[];
+  dropped: boolean;
+}
+
+interface SelfAcceptedQuoteRow {
+  id: string;
+  deal_id: string;
+  party_id: string;
+  status: string;
+  issuer_entity_id: string | null;
+  buyer_name: string | null;
+  buyer_tax_code: string | null;
+  buyer_address: string | null;
+  buyer_email: string | null;
+  subtotal: string;
+  vat_amount: string;
+  total: string;
+  accepted_line_nos: number[] | null;
+  accepted_at: Date | null;
+  decided_at: Date | null;
+  created_by: string;
+  updated_by: string | null;
+}
+
+/**
+ * Shared helper that creates the frozen sales order (`accepted_via = 'public_link'`) for a self-accepted quote
+ * if it does not already exist. Uses the exact same stored-line sum parity check (`sumLineTotals`) as both
+ * `ludy_crm.quote_link_accept(...)` and manual `crm.quote.accept` so an accepted quote never gets stuck without an order.
+ */
+async function ensurePublicAcceptedSalesOrder(
+  ctx: CommandContext,
+  quote: SelfAcceptedQuoteRow,
+  acceptedOn: string,
+): Promise<{ orderId: string; orderNumber: string; createdOrder: boolean; selectedLineCount: number }> {
+  const existingOrder = await ctx.trx
+    .selectFrom('ludy_crm.sales_order')
+    .select(['id', 'number'])
+    .where('org_id', '=', ctx.orgId)
+    .where('quote_id', '=', quote.id)
+    .executeTakeFirst();
+  if (existingOrder) {
+    return {
+      orderId: existingOrder.id,
+      orderNumber: existingOrder.number,
+      createdOrder: false,
+      selectedLineCount: quote.accepted_line_nos?.length ?? 0,
+    };
+  }
+  if (!quote.accepted_line_nos || quote.accepted_line_nos.length === 0) {
+    throw new DomainError('QUOTE_SELECTION_EMPTY', 422, 'Vui lòng chọn ít nhất một mục hàng để chấp nhận báo giá');
+  }
+  if (!quote.issuer_entity_id || !quote.buyer_name) {
+    throw new DomainError('QUOTE_INCOMPLETE', 422, 'Báo giá chưa đủ thông tin người bán và người mua');
+  }
+  const lines = await ctx.trx
+    .selectFrom('ludy_crm.quote_line')
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
+    .where('org_id', '=', ctx.orgId)
+    .where('quote_id', '=', quote.id)
+    .orderBy('line_no')
+    .execute();
+
+  const itemByNo = new Map<number, (typeof lines)[number]>();
+  for (const line of lines) {
+    if (line.kind === 'item') itemByNo.set(line.line_no, line);
+  }
+
+  const selectedSet = new Set<number>();
+  for (const lineNo of quote.accepted_line_nos) {
+    if (selectedSet.has(lineNo) || !itemByNo.has(lineNo)) {
+      throw new DomainError('QUOTE_LINE_SELECTION_INVALID', 422, 'Danh sách mục hàng được chọn không hợp lệ');
+    }
+    selectedSet.add(lineNo);
+  }
+  for (const line of itemByNo.values()) {
+    if (!line.optional && !selectedSet.has(line.line_no)) {
+      throw new DomainError('QUOTE_MANDATORY_LINE_REQUIRED', 422, 'Không thể bỏ chọn các mục bắt buộc trong báo giá');
+    }
+  }
+
+  const selectedItems = lines.filter((l) => l.kind === 'item' && selectedSet.has(l.line_no));
+  if (selectedItems.length === 0) {
+    throw new DomainError('QUOTE_SELECTION_EMPTY', 422, 'Vui lòng chọn ít nhất một mục hàng để chấp nhận báo giá');
+  }
+
+  // Verify selected-line stored amounts sum to the persisted NUMERIC totals using decimal.js (parity with quote_link_accept and manual quoteAccept).
+  const totals = sumLineTotals(selectedItems.map((l) => ({ amount: l.amount, vatAmount: l.vat_amount })));
+  if (
+    !money(quote.subtotal).equals(totals.subtotal) ||
+    !money(quote.vat_amount).equals(totals.vatAmount) ||
+    !money(quote.total).equals(totals.total) ||
+    !money(totals.total).greaterThan(0)
+  ) {
+    throw new DomainError('QUOTE_TOTALS_MISMATCH', 409, 'Tổng tiền của báo giá không khớp các dòng');
+  }
+
+  const orderLines = lines.filter((l) => l.kind === 'text' || selectedSet.has(l.line_no));
+  const ownerUserId = quote.updated_by ?? quote.created_by;
+  const orderId = randomUUID();
+  const allocated = await ctx.numbering.allocate({
+    legalEntityId: quote.issuer_entity_id,
+    docType: 'crm.sales_order',
+    documentDate: acceptedOn,
+    targetType: 'crm.sales_order',
+    targetId: orderId,
+  });
+  const year = /^\d{4}/.test(allocated.periodKey) ? allocated.periodKey.slice(0, 4) : acceptedOn.slice(0, 4);
+  const orderNumber = `DH-${year}-${String(allocated.number).padStart(4, '0')}`;
+
+  await ctx.trx
+    .insertInto('ludy_crm.sales_order')
+    .values({
+      org_id: ctx.orgId,
+      id: orderId,
+      quote_id: quote.id,
+      deal_id: quote.deal_id,
+      party_id: quote.party_id,
+      issuer_entity_id: quote.issuer_entity_id,
+      number: orderNumber,
+      order_date: acceptedOn,
+      buyer_name: quote.buyer_name,
+      buyer_tax_code: quote.buyer_tax_code,
+      buyer_address: quote.buyer_address,
+      buyer_email: quote.buyer_email,
+      subtotal: totals.subtotal,
+      vat_amount: totals.vatAmount,
+      total: totals.total,
+      accepted_via: 'public_link',
+      created_by: ownerUserId,
+    })
+    .execute();
+
+  if (orderLines.length > 0) {
+    await ctx.trx
+      .insertInto('ludy_crm.sales_order_line')
+      .values(
+        orderLines.map((l) => ({
+          org_id: ctx.orgId,
+          order_id: orderId,
+          line_no: l.line_no,
+          kind: l.kind,
+          description: l.description,
+          unit: l.unit,
+          quantity: l.quantity,
+          unit_price: l.unit_price,
+          discount_percent: l.discount_percent,
+          vat_rate: l.vat_rate,
+          amount: l.amount,
+          vat_amount: l.vat_amount,
+          stock_item_id: l.stock_item_id,
+        })),
+      )
+      .execute();
+  }
+  await ctx.activity('kernel.party', quote.party_id, 'quote.self_accepted', 'Khách hàng tự chấp nhận báo giá qua liên kết');
+  await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
+
+  return { orderId, orderNumber, createdOrder: true, selectedLineCount: selectedItems.length };
+}
+
+const zQuotePublicAcceptFinalizeInput = z.strictObject({
+  eventId: zId,
+  now: z.iso.datetime({ offset: true }),
+});
+
+/**
+ * Worker finalization for public quote customer self-accept (#9750, docs/plan/crm-quotes.md §8, §10 QT-8/O1).
+ * Runs atomically inside Runtime.execute() on ludy_worker from the zero-PII `crm.quote.self_accepted` outbox event
+ * emitted by `ludy_crm.quote_link_accept(...)`. Verifies selected-line totals with decimal.js (@ludy/l10n-vn),
+ * creates the frozen sales order (`accepted_via = 'public_link'`) with selected lines only (idempotent on retry),
+ * writes audit/activity/ZNS trigger, and resolves active company grants for zero-PII `engage.quote_accepted` Dy wake.
+ * Core order creation always succeeds even when AI/wake is off or the event is older than the 24h wake freshness window.
+ */
+export const quotePublicAcceptFinalize = defineCommand({
+  name: 'crm.quote.public_accept_finalize',
+  input: zQuotePublicAcceptFinalizeInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<CrmQuoteSelfAcceptFinalizeResult | null> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới hoàn tất đơn hàng từ báo giá công khai');
+    }
+    const event = await ctx.trx
+      .selectFrom('ludy_kernel.outbox_event')
+      .select(['type', 'payload', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.eventId)
+      .executeTakeFirst();
+    if (!event || event.type !== CRM_QUOTE_SELF_ACCEPTED_EVENT) return null;
+    const payload = zQuoteSelfAcceptedEventPayload.parse(event.payload);
+
+    const quote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select([
+        'id',
+        'deal_id',
+        'party_id',
+        'status',
+        'issuer_entity_id',
+        'buyer_name',
+        'buyer_tax_code',
+        'buyer_address',
+        'buyer_email',
+        'subtotal',
+        'vat_amount',
+        'total',
+        'accepted_line_nos',
+        'accepted_at',
+        'decided_at',
+        'created_by',
+        'updated_by',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', payload.quoteId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!quote || quote.status !== 'accepted' || !quote.accepted_line_nos || quote.accepted_line_nos.length === 0) {
+      return null;
+    }
+
+    const ensured = await ensurePublicAcceptedSalesOrder(ctx, quote, payload.acceptedOn);
+
+    const stale = Date.parse(input.now) - event.created_at.getTime() > QUOTE_SELF_ACCEPT_WAKE_MAX_AGE_MS;
+    const grants = stale
+      ? []
+      : (
+          await sql<{ grant_id: string }>`
+            SELECT grant_id FROM ludy_kernel.mcp_wake_company_targets(${ctx.orgId}::uuid, ${QUOTE_SELF_ACCEPT_WAKE_GRANTS_MAX}::int)
+          `.execute(ctx.trx)
+        ).rows.map((r) => r.grant_id);
+
+    // Zero-PII audit row: IDs and counts only, never customer name, note, or amounts.
+    ctx.audit({
+      eventId: input.eventId,
+      quoteId: quote.id,
+      orderId: ensured.orderId,
+      dealId: quote.deal_id,
+      partyId: quote.party_id,
+      linkId: payload.linkId,
+      selectedLines: ensured.selectedLineCount,
+      acceptedVia: 'public_link',
+      createdOrder: ensured.createdOrder,
+      dropped: stale,
+      grants: grants.length,
+    });
+
+    return {
+      quoteId: quote.id,
+      dealId: quote.deal_id,
+      orderId: ensured.orderId,
+      orderNumber: ensured.orderNumber,
+      acceptedOn: payload.acceptedOn,
+      createdOrder: ensured.createdOrder,
+      grants,
+      dropped: stale,
+    };
+  },
+});
+
+const zQuotePublicAcceptRecoverInput = z.strictObject({});
+
+/**
+ * Periodic recovery command (#9750): creates the missing frozen sales_order for any self-accepted quote whose
+ * initial notify job was dropped (e.g. CRM briefly switched off or transient worker failure). Idempotent.
+ */
+export const quotePublicAcceptRecover = defineCommand({
+  name: 'crm.quote.public_accept_recover',
+  input: zQuotePublicAcceptRecoverInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx): Promise<{ recovered: number }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới khôi phục đơn hàng báo giá công khai');
+    }
+    const pending = await ctx.trx
+      .selectFrom('ludy_crm.quote as q')
+      .select([
+        'q.id',
+        'q.deal_id',
+        'q.party_id',
+        'q.status',
+        'q.issuer_entity_id',
+        'q.buyer_name',
+        'q.buyer_tax_code',
+        'q.buyer_address',
+        'q.buyer_email',
+        'q.subtotal',
+        'q.vat_amount',
+        'q.total',
+        'q.accepted_line_nos',
+        'q.accepted_at',
+        'q.decided_at',
+        'q.created_by',
+        'q.updated_by',
+      ])
+      .where('q.org_id', '=', ctx.orgId)
+      .where('q.status', '=', 'accepted')
+      .where('q.accepted_line_nos', 'is not', null)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('ludy_crm.sales_order as o')
+              .select('o.id')
+              .whereRef('o.org_id', '=', 'q.org_id')
+              .whereRef('o.quote_id', '=', 'q.id'),
+          ),
+        ),
+      )
+      .orderBy('q.accepted_at', 'asc')
+      .limit(QUOTE_SELF_ACCEPT_RECOVER_BATCH)
+      .forUpdate()
+      .skipLocked()
+      .execute();
+
+    let recovered = 0;
+    const recoveredIds: string[] = [];
+    for (const quote of pending) {
+      const acceptedAt = quote.accepted_at ?? quote.decided_at ?? ctx.now;
+      const acceptedOn = vietnamToday(acceptedAt);
+      const ensured = await ensurePublicAcceptedSalesOrder(ctx, quote, acceptedOn);
+      if (ensured.createdOrder) {
+        recovered += 1;
+        recoveredIds.push(quote.id);
+      }
+    }
+    if (recovered > 0) {
+      ctx.audit({ recovered, quoteIds: recoveredIds, acceptedVia: 'public_link' });
+    }
+    return { recovered };
   },
 });
 
@@ -696,5 +1048,5 @@ export const salesOrderUndeliver = defineCommand({
   },
 });
 
-export const salesOrderCommands = [quoteAccept, quoteDecline, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
+export const salesOrderCommands = [quoteAccept, quoteDecline, quotePublicAcceptFinalize, quotePublicAcceptRecover, salesOrderCancel, salesOrderDeliver, salesOrderUndeliver];
 export const salesOrderQueries = [salesOrderGet, salesOrderList, dealSalesOrders, salesOrderHandoff];

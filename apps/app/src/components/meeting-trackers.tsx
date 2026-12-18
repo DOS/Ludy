@@ -14,7 +14,14 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  copyInsightsText,
+  filterTrackerTerms,
+  formatMeetingTrackerHits,
+  formatWeeklyTrackerReport,
+} from '../lib/meeting-insights-workbench.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 // A sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
@@ -55,6 +62,12 @@ function AlertSwitch() {
 /** The card of a meeting's page: the tracked words that came up in it. Absent when no word is tracked, none came up, or the read failed (as after the text retention date). */
 export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { meetingId: string; onJump: (seconds: number) => void; redactedEpoch?: number }) {
   const t = useTranslations('meetings.trackers');
+  const [termFilter, setTermFilter] = useState('');
+  const composingRef = useRef(false);
+  const copy = useCopyFeedback(copyInsightsText);
+  useEffect(() => {
+    setTermFilter('');
+  }, [meetingId]);
   const query = useQuery({ ...orpc.meetings.tracker.hits.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   // A redaction changes the lines, so the counts are read again.
   useEffect(() => {
@@ -68,6 +81,17 @@ export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { m
     seen.current = transcript.dataUpdatedAt;
   }, [transcript.dataUpdatedAt]);
   if (query.error || !query.data || query.data.hits.length === 0) return null;
+
+  const hits = query.data.hits;
+  const showFilter = hits.length >= 2;
+  const visibleHits = showFilter ? filterTrackerTerms(hits, termFilter) : hits;
+  const segments = transcript.data?.segments ?? [];
+  const copyText = formatMeetingTrackerHits(visibleHits, segments, clock, {
+    title: t('title'),
+    times: (count) => t('times', { count }),
+    more: t('more'),
+  });
+
   return (
     <Card data-testid="meeting-tracker-hits">
       <CardHeader>
@@ -76,25 +100,80 @@ export function MeetingTrackerHits({ meetingId, onJump, redactedEpoch = 0 }: { m
         </CardTitle>
         <CardDescription className="text-xs text-muted-foreground">{t('desc')}</CardDescription>
       </CardHeader>
-      <CardContent>
-        <ul className="divide-y">
-          {query.data.hits.map((h) => (
-            <li key={h.id} className="space-y-1 py-2 text-sm" data-testid="tracker-hit">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <span className="font-medium">{h.term}</span>
-                <span className="text-xs text-muted-foreground">{t('times', { count: h.count })}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-1 text-xs">
-                {h.seconds.map((s) => (
-                  <button key={s} type="button" className="rounded border px-1.5 py-0.5 font-mono underline max-md:min-h-11" aria-label={t('jump', { time: clock(s) })} onClick={() => onJump(s)}>
-                    {clock(s)}
-                  </button>
-                ))}
-                {h.more && <span className="text-muted-foreground">{t('more')}</span>}
-              </div>
-            </li>
-          ))}
-        </ul>
+      <CardContent className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {showFilter && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Input
+                type="search"
+                aria-label={t('filterLabel')}
+                placeholder={t('filterPlaceholder')}
+                value={termFilter}
+                maxLength={60}
+                onChange={(e) => setTermFilter(e.target.value)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false;
+                }}
+                onBlur={() => {
+                  composingRef.current = false;
+                }}
+                onKeyDown={(e) => {
+                  const isComposing =
+                    composingRef.current ||
+                    Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) ||
+                    e.keyCode === 229;
+                  if (e.key === 'Escape' && !isComposing && termFilter !== '') {
+                    e.preventDefault();
+                    setTermFilter('');
+                  }
+                }}
+                className="h-8 w-56 max-md:min-h-11"
+                data-testid="tracker-hits-filter"
+              />
+              {termFilter !== '' && (
+                <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setTermFilter('')} data-testid="tracker-hits-filter-clear">
+                  {t('filterClear')}
+                </Button>
+              )}
+            </div>
+          )}
+          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={copyText === ''} onClick={() => copy.run(copyText)} data-testid="tracker-hits-copy">
+            {copy.state === 'copied' ? t('copiedHits') : t('copyHits')}
+          </Button>
+          <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="tracker-hits-copy-status">
+            {copy.state === 'copied' ? t('copiedHitsStatus') : copy.state === 'failed' ? t('copyFailed') : null}
+          </span>
+        </div>
+        {visibleHits.length === 0 ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" data-testid="tracker-hits-filter-empty">
+            <span>{t('filterEmpty')}</span>
+            <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setTermFilter('')} data-testid="tracker-hits-filter-reset">
+              {t('filterReset')}
+            </Button>
+          </div>
+        ) : (
+          <ul className="divide-y">
+            {visibleHits.map((h) => (
+              <li key={h.id} className="space-y-1 py-2 text-sm" data-testid="tracker-hit">
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="font-medium">{h.term}</span>
+                  <span className="text-xs text-muted-foreground">{t('times', { count: h.count })}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1 text-xs">
+                  {h.seconds.map((s) => (
+                    <button key={s} type="button" className="rounded border px-1.5 py-0.5 font-mono underline max-md:min-h-11" aria-label={t('jump', { time: clock(s) })} onClick={() => onJump(s)}>
+                      {clock(s)}
+                    </button>
+                  ))}
+                  {h.more && <span className="text-muted-foreground">{t('more')}</span>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </CardContent>
     </Card>
   );
@@ -155,10 +234,30 @@ function TermEditor() {
 export function TrackersWeek({ slug }: { slug: string }) {
   const t = useTranslations('meetings.trackers');
   const [weeksBack, setWeeksBack] = useState(0);
+  const [termFilter, setTermFilter] = useState('');
+  const composingRef = useRef(false);
+  const copy = useCopyFeedback(copyInsightsText);
+  useEffect(() => {
+    setTermFilter('');
+  }, [weeksBack]);
   const orgQuery = useQuery(orpc.org.get.queryOptions());
   const canEdit = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
   const week = useQuery({ ...orpc.meetings.tracker.week.queryOptions({ input: { weeksBack } }), ...READ_ONCE, placeholderData: keepPreviousData });
   const data = week.data;
+  const showFilter = Boolean(data && data.tracked > 0 && data.terms.length >= 2);
+  const visibleTerms = data ? (showFilter ? filterTrackerTerms(data.terms, termFilter) : data.terms) : [];
+  const reportText =
+    data && data.tracked > 0 && visibleTerms.length > 0
+      ? formatWeeklyTrackerReport(data, visibleTerms, {
+          title: t('weekTitle'),
+          range: t('range', { from: data.weekStart, to: data.weekEnd, meetings: data.meetings }),
+          times: (count) => t('times', { count }),
+          inMeeting: (count) => t('inMeeting', { count }),
+          moreMeetings: (count) => t('moreMeetings', { count }),
+          cut: t('cut'),
+        })
+      : '';
+
   return (
     <Card data-testid="trackers-week">
       <CardHeader>
@@ -192,27 +291,84 @@ export function TrackersWeek({ slug }: { slug: string }) {
                 {t('noHits')}
               </p>
             ) : (
-              <ul className="divide-y" data-testid="trackers-terms">
-                {data.terms.map((w) => (
-                  <li key={w.id} className="space-y-1 py-2 text-sm" data-testid="trackers-term">
-                    <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="font-medium">{w.term}</span>
-                      <span className="text-xs text-muted-foreground">{t('times', { count: w.count })}</span>
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  {showFilter && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Input
+                        type="search"
+                        aria-label={t('filterLabel')}
+                        placeholder={t('filterPlaceholder')}
+                        value={termFilter}
+                        maxLength={60}
+                        onChange={(e) => setTermFilter(e.target.value)}
+                        onCompositionStart={() => {
+                          composingRef.current = true;
+                        }}
+                        onCompositionEnd={() => {
+                          composingRef.current = false;
+                        }}
+                        onBlur={() => {
+                          composingRef.current = false;
+                        }}
+                        onKeyDown={(e) => {
+                          const isComposing =
+                            composingRef.current ||
+                            Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) ||
+                            e.keyCode === 229;
+                          if (e.key === 'Escape' && !isComposing && termFilter !== '') {
+                            e.preventDefault();
+                            setTermFilter('');
+                          }
+                        }}
+                        className="h-8 w-56 max-md:min-h-11"
+                        data-testid="trackers-week-filter"
+                      />
+                      {termFilter !== '' && (
+                        <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setTermFilter('')} data-testid="trackers-week-filter-clear">
+                          {t('filterClear')}
+                        </Button>
+                      )}
                     </div>
-                    <ul className="space-y-0.5 text-xs">
-                      {w.meetings.map((m) => (
-                        <li key={m.meetingId}>
-                          <Link to="/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`text-link underline ${PHONE_TARGET}`}>
-                            {m.title}
-                          </Link>
-                          <span className="text-muted-foreground"> {t('inMeeting', { count: m.count })}</span>
-                        </li>
-                      ))}
-                      {w.moreMeetings > 0 && <li className="text-muted-foreground">{t('moreMeetings', { count: w.moreMeetings })}</li>}
-                    </ul>
-                  </li>
-                ))}
-              </ul>
+                  )}
+                  <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={reportText === ''} onClick={() => copy.run(reportText)} data-testid="trackers-week-copy">
+                    {copy.state === 'copied' ? t('copiedWeekReport') : t('copyWeekReport')}
+                  </Button>
+                  <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="trackers-week-copy-status">
+                    {copy.state === 'copied' ? t('copiedWeekReportStatus') : copy.state === 'failed' ? t('copyFailed') : null}
+                  </span>
+                </div>
+                {visibleTerms.length === 0 ? (
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" data-testid="trackers-week-filter-empty">
+                    <span>{t('filterEmpty')}</span>
+                    <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setTermFilter('')} data-testid="trackers-week-filter-reset">
+                      {t('filterReset')}
+                    </Button>
+                  </div>
+                ) : (
+                  <ul className="divide-y" data-testid="trackers-terms">
+                    {visibleTerms.map((w) => (
+                      <li key={w.id} className="space-y-1 py-2 text-sm" data-testid="trackers-term">
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="font-medium">{w.term}</span>
+                          <span className="text-xs text-muted-foreground">{t('times', { count: w.count })}</span>
+                        </div>
+                        <ul className="space-y-0.5 text-xs">
+                          {w.meetings.map((m) => (
+                            <li key={m.meetingId}>
+                              <Link to="/$slug/meetings/$id" params={{ slug, id: m.meetingId }} className={`text-link underline ${PHONE_TARGET}`}>
+                                {m.title}
+                              </Link>
+                              <span className="text-muted-foreground"> {t('inMeeting', { count: m.count })}</span>
+                            </li>
+                          ))}
+                          {w.moreMeetings > 0 && <li className="text-muted-foreground">{t('moreMeetings', { count: w.moreMeetings })}</li>}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
             )}
             {data.cut && <p className="text-xs text-muted-foreground">{t('cut')}</p>}
           </section>

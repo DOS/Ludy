@@ -14,15 +14,25 @@ import {
 import { projectsToday } from './today.ts';
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
+  projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectCashGapBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
-import { projectsOkrLinkedProjects } from './okr-alignment.ts';
-export {
+import {
   projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
+  type ProjectOkrRiskBriefInputs,
+} from './okr-alignment.ts';
+export {
+  projectsCashGapBriefInputs,
+  projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  type ProjectCashGapBriefInputs,
+  type ProjectOkrRiskBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 };
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
@@ -50,6 +60,7 @@ import {
   projectExpenseQueries,
   projectExpenseUpdate,
 } from './expenses.ts';
+import { projectRetainerCommands, projectRetainerQueries } from './retainer.ts';
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
@@ -158,6 +169,10 @@ import {
   projectMilestoneUpdate,
 } from './milestones.ts';
 import {
+  projectMilestoneBridgeCommands,
+  projectMilestoneBridgeQueries,
+} from './milestone-billing-bridge.ts';
+import {
   projectIssueTemplateCommands,
   projectIssueTemplateCreate,
   projectIssueTemplateDelete,
@@ -224,11 +239,15 @@ import {
 } from './time.ts';
 import {
   PROJECT_WORKLOAD_CSV_HEADERS,
+  PROJECT_WORKLOAD_NEAR_LIMIT_PCT,
   buildWorkloadCsv,
   buildWorkloadWeekBuckets,
+  classifyWorkloadHeatBand,
+  computeCellProjectBreakdown,
   computeMemberWeekAvailability,
   computeOverloadState,
   computeWeekWorkingCalendar,
+  computeWorkloadUtilizationPct,
   isoWeekInfo,
   isoWeekStart,
   listVietnamHolidaysInWindow,
@@ -237,6 +256,7 @@ import {
   projectWorkloadExportCsv,
   projectWorkloadRebalance,
   projectWorkloadRebalanceAssistSource,
+  projectWorkloadRebalanceBatch,
   projectWorkloadSummary,
   projectsWorkloadCommands,
   projectsWorkloadQueries,
@@ -247,11 +267,15 @@ import {
 
 export {
   PROJECT_WORKLOAD_CSV_HEADERS,
+  PROJECT_WORKLOAD_NEAR_LIMIT_PCT,
   buildWorkloadCsv,
   buildWorkloadWeekBuckets,
+  classifyWorkloadHeatBand,
+  computeCellProjectBreakdown,
   computeMemberWeekAvailability,
   computeOverloadState,
   computeWeekWorkingCalendar,
+  computeWorkloadUtilizationPct,
   isoWeekInfo,
   isoWeekStart,
   listVietnamHolidaysInWindow,
@@ -260,6 +284,7 @@ export {
   projectWorkloadExportCsv,
   projectWorkloadRebalance,
   projectWorkloadRebalanceAssistSource,
+  projectWorkloadRebalanceBatch,
   projectWorkloadSummary,
   type MemberWeekAvailability,
   type ProjectWorkloadRebalanceAssistSource,
@@ -553,6 +578,7 @@ import {
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
+  projectPortalFeedbackReplyDraftSource,
   projectPortalFeedbackShareToComms,
   projectPortalLinkCreate,
   projectPortalLinkList,
@@ -570,6 +596,7 @@ import {
   projectPortalUpdateSaveDraft,
   type ProjectPortalFeedbackDigestSource,
   type ProjectPortalFeedbackDigestSourceItem,
+  type ProjectPortalReplyDraftSource,
   type ProjectPortalStatusDraftSource,
 } from './portal.ts';
 export {
@@ -578,6 +605,7 @@ export {
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackList,
   projectPortalFeedbackReply,
+  projectPortalFeedbackReplyDraftSource,
   projectPortalFeedbackShareToComms,
   projectPortalLinkCreate,
   projectPortalLinkList,
@@ -594,6 +622,7 @@ export {
   projectPortalUpdateSaveDraft,
   type ProjectPortalFeedbackDigestSource,
   type ProjectPortalFeedbackDigestSourceItem,
+  type ProjectPortalReplyDraftSource,
   type ProjectPortalStatusDraftSource,
 };
 export {
@@ -762,6 +791,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectBulkCommands,
   ...projectGoalCommands,
   ...projectMilestoneCommands,
+  ...projectMilestoneBridgeCommands,
   ...projectIssueTemplateCommands,
   ...projectSubIssueCommands,
   ...projectTaskAttachmentCommands,
@@ -782,6 +812,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectAutomationCommands,
   ...projectCalendarFeedCommands,
   ...projectExpenseCommands,
+  ...projectRetainerCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -797,6 +828,8 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectEmbedQueries,
   projectsToday,
   projectsOkrLinkedProjects,
+  projectsOkrRiskBriefInputs,
+  projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
   projectWeeklyStatusSource,
@@ -817,6 +850,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectSavedViewQueries,
   ...projectGoalQueries,
   ...projectMilestoneQueries,
+  ...projectMilestoneBridgeQueries,
   ...projectIssueTemplateQueries,
   projectIssueTriageSuggestSource,
   ...projectSubIssueQueries,
@@ -838,4 +872,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectAutomationQueries,
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
+  ...projectRetainerQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

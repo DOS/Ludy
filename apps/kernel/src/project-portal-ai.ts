@@ -7,24 +7,32 @@ import {
   AiBudgetExhaustedError,
   AiMeterMissingError,
   buildDeterministicPortalFeedbackDigest,
+  buildDeterministicPortalReplyDraft,
   filterPortalStatusTasksForVy,
+  withAiScope,
+  type AiMeter,
   type InboxReader,
+  type PortalReplyDraftFallbackReason,
   type PortalStatusDraftFacts,
   type ProjectPortalFeedbackDigestFallbackReason,
   type ProjectPortalFeedbackDigestInput,
+  type ProjectPortalReplyDraftInput,
 } from '@ludy/agent';
 import type {
   ProjectPortalFeedbackDigestResult,
+  ProjectPortalFeedbackDraftReplyResult,
+  ProjectPortalReplyDraftTone,
   ProjectPortalUpdateDraftWithVyResult,
 } from '@ludy/kernel-contract';
 import type {
   ProjectPortalFeedbackDigestSource,
+  ProjectPortalReplyDraftSource,
   ProjectPortalStatusDraftSource,
 } from '@ludy/mod-projects';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface ProjectPortalAi {
-  reader: Partial<Pick<InboxReader, 'portalStatusDraft' | 'projectPortalFeedbackDigest'>> | null;
+  reader: Partial<Pick<InboxReader, 'portalStatusDraft' | 'projectPortalFeedbackDigest' | 'projectPortalReplyDraft'>> | null;
   budget: DraftBudget;
 }
 
@@ -157,6 +165,98 @@ export async function preparePortalFeedbackDigest(
       return fallback('budget_exceeded');
     }
     console.error('[project-portal-ai] feedbackDigest failed', error instanceof Error ? error.name : typeof error);
+    return fallback('unavailable');
+  } finally {
+    ticket.release();
+  }
+}
+
+export interface PreparePortalReplyDraftOptions {
+  tone: ProjectPortalReplyDraftTone;
+  locale: 'vi' | 'en';
+  meter?: AiMeter | null | undefined;
+}
+
+export async function preparePortalReplyDraft(
+  ai: ProjectPortalAi,
+  orgId: string,
+  userId: string,
+  source: ProjectPortalReplyDraftSource,
+  options: PreparePortalReplyDraftOptions,
+): Promise<ProjectPortalFeedbackDraftReplyResult> {
+  const { tone, locale } = options;
+  const input: ProjectPortalReplyDraftInput = {
+    locale,
+    tone,
+    today: source.todayVn,
+    projectName: source.projectName,
+    portalLabel: source.portalLabel,
+    feedback: source.feedback,
+    portalTask: source.portalTask,
+    linkedRevisionTaskStatus: source.linkedRevisionTaskStatus,
+    milestones: source.milestones,
+    deliverableFilenames: source.deliverableFilenames,
+    ...(source.budgetHealth ? { budgetHealth: source.budgetHealth } : {}),
+  };
+
+  const fallback = (
+    fallbackReason: PortalReplyDraftFallbackReason,
+  ): ProjectPortalFeedbackDraftReplyResult => ({
+    projectId: source.projectId,
+    portalLinkId: source.portalLinkId,
+    feedbackId: source.feedback.id,
+    tone,
+    locale,
+    draftReply: buildDeterministicPortalReplyDraft(input),
+    source: 'deterministic',
+    fallbackReason,
+    tainted: true,
+    humanApprovalRequired: true,
+  });
+
+  // Viewers, kill-switch, or unconfigured AI never spend AI budget and get deterministic templates.
+  if (!ai.reader?.projectPortalReplyDraft || source.aiStopped || source.aiAllowed === false) {
+    return fallback('ai_off');
+  }
+  if (source.aiBudgetSpent) {
+    return fallback('budget_exceeded');
+  }
+
+  const ticket = ai.budget.take(orgId, userId);
+  if (!ticket.allowed) {
+    return fallback('unavailable');
+  }
+
+  const runReader = () => ai.reader!.projectPortalReplyDraft!(input);
+
+  try {
+    const out = options.meter
+      ? await withAiScope({ orgId, meter: options.meter }, runReader)
+      : await runReader();
+    if (out.source === 'deterministic' && out.fallbackReason !== 'leak_refused') {
+      ticket.refund?.();
+    }
+    return {
+      projectId: source.projectId,
+      portalLinkId: source.portalLinkId,
+      feedbackId: source.feedback.id,
+      tone,
+      locale,
+      draftReply: out.draftReply,
+      source: out.source,
+      ...(out.fallbackReason ? { fallbackReason: out.fallbackReason } : {}),
+      tainted: true,
+      humanApprovalRequired: true,
+    };
+  } catch (error: unknown) {
+    ticket.refund?.();
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return fallback('budget_exceeded');
+    }
+    console.error('[project-portal-ai] replyDraft failed', error instanceof Error ? error.name : typeof error);
     return fallback('unavailable');
   } finally {
     ticket.release();

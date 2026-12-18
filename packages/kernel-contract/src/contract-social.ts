@@ -86,6 +86,7 @@ import {
   zSocialReviewLinkLive,
   zSocialReviewReply,
   zSocialReviewReplyInput,
+  zSocialReviewResolveResult,
   zSocialReviewPlanCreate,
   zSocialReviewPlanLink,
   zSocialActivityItem,
@@ -676,6 +677,9 @@ export const socialContract = {
     revoke: oc.input(z.strictObject({ linkId: zId })).output(z.object({ linkId: zId, postId: zId.nullable() })),
     // The team's reply under a client's answer (#1301), members and above; null or empty text clears it.
     reply: oc.input(zSocialReviewReplyInput).output(z.object({ feedbackId: zId, postId: zId, reply: zSocialReviewReply.nullable() })),
+    // Mark a client review feedback comment resolved or reopen it (#9796), editors+ (members and above).
+    resolve: oc.input(z.strictObject({ feedbackId: zId })).output(zSocialReviewResolveResult),
+    reopen: oc.input(z.strictObject({ feedbackId: zId })).output(zSocialReviewResolveResult),
   },
   // The media library (S9): the org's post images, newest first, and the posts that show one. Members tag files and
   // the list filters by one tag, whatever its case (#904); tags lists the org's tags for the filter.

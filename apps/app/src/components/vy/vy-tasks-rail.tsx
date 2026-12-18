@@ -13,6 +13,10 @@ export interface TaskItem {
   timestamp: string;
   sourceRecords: { id: string; name: string; type: string }[];
   planSteps: string[];
+  // An in-app path the task opens instead of the task detail (Ly's HR watches, #9729).
+  href?: string;
+  // The coworker who prepared the item, shown under its title.
+  owner?: string;
 }
 
 interface VyTasksRailProps {
@@ -67,13 +71,19 @@ export function VyTasksRail({ filter, onFilterChange, tasks, onSelectTask }: VyT
                     onSelectTask(task);
                   }
                 }}
-                className="w-full text-left p-4 hover:bg-muted/50 transition-all motion-reduce:transition-none duration-300 ease-out flex flex-col gap-2 group @container motion-safe:starting:opacity-0 motion-safe:starting:translate-y-2 opacity-100 translate-y-0"
+                data-testid={task.href ? 'vy-rail-hr-watch' : 'vy-rail-task'}
+                className="w-full min-h-11 text-left p-4 hover:bg-muted/50 transition-all motion-reduce:transition-none duration-300 ease-out flex flex-col gap-2 group @container motion-safe:starting:opacity-0 motion-safe:starting:translate-y-2 opacity-100 translate-y-0"
               >
                 <div className="flex items-start justify-between gap-2">
                   <span className="text-sm font-medium text-foreground group-hover:text-primary transition-colors motion-reduce:transition-none">
                     {task.title}
                   </span>
                 </div>
+                {task.owner ? (
+                  <span className="text-xs text-muted-foreground" data-testid="vy-rail-task-owner">
+                    {t('preparedBy', { name: task.owner })}
+                  </span>
+                ) : null}
                 <div className="flex items-center justify-between w-full">
                   <span className="text-xs text-muted-foreground">{task.timestamp}</span>
                   {task.status === 'needsInput' && <Badge variant="destructive">{t('filters.needsInput')}</Badge>}

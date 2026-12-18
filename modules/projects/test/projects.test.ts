@@ -198,7 +198,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 174 commands and 102 queries with consistent module prefix', () => {
+  it('exports all 175 commands and 102 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -294,9 +294,15 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.meta_field.update',
       'projects.milestone.create',
       'projects.milestone.delete',
+      'projects.milestone.link_acceptance_envelope',
+      'projects.milestone.request_billing_proposal',
+      'projects.milestone.sync_collection_from_event',
       'projects.milestone.update',
+      'projects.milestone.update_billing',
       'projects.portal.feedback.convert_to_task',
+      'projects.portal.feedback.reopen',
       'projects.portal.feedback.reply',
+      'projects.portal.feedback.resolve',
       'projects.portal.feedback.share_to_comms',
       'projects.portal.link.create',
       'projects.portal.link.revoke',
@@ -317,6 +323,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.set_status',
       'projects.project.update',
       'projects.recurring.advance',
+      'projects.retainer.rollover_cycle',
+      'projects.retainer.update_config',
       'projects.roadmap.announcement.create',
       'projects.roadmap.announcement.delete',
       'projects.roadmap.announcement.publish',
@@ -377,6 +385,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.weekly_status.send_mail',
       'projects.weekly_status.share_note',
       'projects.workload.rebalance',
+      'projects.workload.rebalance_batch',
     ]);
     expect(projectsQueries.map((q) => q.name).sort()).toEqual([
       'projects.ai_meta',
@@ -393,6 +402,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
       'projects.calendar_feed.get',
+      'projects.cash_gap.brief_inputs',
       'projects.comms.ai_digest_source',
       'projects.comms.attachment.download_meta',
       'projects.comms.attachment.list',
@@ -439,9 +449,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.meta_field.ai_schema_source',
       'projects.meta_field.list',
       'projects.milestone.list',
+      'projects.milestone.live_billing_status',
       'projects.okr.linked_projects',
+      'projects.okr.risk_brief_inputs',
       'projects.portal.feedback.digest_source',
       'projects.portal.feedback.list',
+      'projects.portal.feedback.reply_draft_source',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',
       'projects.portfolio.executive_brief_inputs',
@@ -452,6 +465,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.get',
       'projects.project.list',
       'projects.project.titles',
+      'projects.retainer.status',
       'projects.roadmap.ai_changelog_source',
       'projects.roadmap.ai_dedupe_source',
       'projects.roadmap.ai_signal_match_source',
@@ -504,7 +518,9 @@ describe('@ludy/mod-projects (#2591)', () => {
         (command.name.startsWith('projects.portal.') &&
           command.name !== 'projects.portal.otp_mail_data' &&
           command.name !== 'projects.portal.feedback.share_to_comms' &&
-          command.name !== 'projects.portal.feedback.convert_to_task')
+          command.name !== 'projects.portal.feedback.convert_to_task' &&
+          command.name !== 'projects.portal.feedback.resolve' &&
+          command.name !== 'projects.portal.feedback.reopen')
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('external');
@@ -526,6 +542,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.column.delete' ||
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||
+        command.name === 'projects.retainer.rollover_cycle' ||
         command.name === 'projects.roadmap.item.convert_to_task' ||
         command.name === 'projects.comms.message.convert_to_task' ||
         command.name === 'projects.portal.feedback.convert_to_task' ||
@@ -535,6 +552,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.apply_inbound_event' ||
         command.name === 'projects.github.create_issue' ||
         command.name === 'projects.workload.rebalance' ||
+        command.name === 'projects.workload.rebalance_batch' ||
         command.name.startsWith('projects.tasks_from_note.') ||
         command.name.startsWith('projects.tasks_from_source.') ||
         command.name.startsWith('projects.kickoff_from_note.') ||

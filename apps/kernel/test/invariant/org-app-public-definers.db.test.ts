@@ -46,17 +46,8 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-// #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed_events(text) graduated to CHECKED.
-// Batch 77 Step 0 (#9796, #9750, #9725): pre-register public-link definers graduating on Batch 77 dev -> main promotion.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  { fn: 'ludy_social.review_feedback_add_pinned(text,text,text,text,uuid,real,real,integer)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true, reason: '#9796 (pinned review feedback definer, Batch 77 Step 0)', expires: '2027-06-30' },
-  { fn: 'ludy_social.review_plan_feedback_add_pinned(text,uuid,text,text,text,uuid,real,real,integer)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true, reason: '#9796 (pinned plan review feedback definer, Batch 77 Step 0)', expires: '2027-06-30' },
-  { fn: 'ludy_crm.quote_link_accept(text,smallint[],text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true, reason: '#9750 (public CRM quote self-accept definer, Batch 77 Step 0)', expires: '2027-06-30' },
-  { fn: 'ludy_finance.public_page_org(text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true, reason: '#9725 (public Finance document-request org resolver, Batch 77 Step 0)', expires: '2027-06-30' },
-  { fn: 'ludy_finance.document_request_public_view(text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true, reason: '#9725 (public Finance document-request view definer, Batch 77 Step 0)', expires: '2027-06-30' },
-  { fn: 'ludy_finance.document_request_public_preflight(text,uuid)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true, reason: '#9725 (public Finance document-request upload preflight definer, Batch 77 Step 0)', expires: '2027-06-30' },
-  { fn: 'ludy_finance.document_request_public_record_upload(text,uuid,text,text,integer,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true, reason: '#9725 (public Finance document-request upload record definer, Batch 77 Step 0)', expires: '2027-06-30' },
-];
+// #9796: ludy_social.review_feedback_add_pinned and review_plan_feedback_add_pinned graduated to CHECKED.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -110,9 +101,9 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
   ],
   [
-    'ludy_meetings.org_minutes_version_sha256(uuid,uuid)',
-    'sealed-context STABLE read-only zero-text bytea SHA-256 scalar definer (requires ctx_org_id, ctx_actor_type = agent, whole-org scope *, grantor, org_app_on meetings, visibility org, published stage, unexpired text_retention_date); returns only a 32-byte digest of published minutes, never meeting text or PII; reachable only from Runtime-gated meetings.mcp.visible_ids which acquires lockDyBundleMeeting (#9313)',
-    { reason: '#9313 (locked in-tx zero-text bytea SHA-256 minutesVersion digest for MCP bundle staging, Step 1 PR #9445)', expires: '2027-06-30' },
+    'ludy_hr.is_active_location_manager(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    { reason: '#9861 (Stage 38A S38A-1 branch-manager RLS helper definer, Step 1 PR pending)', expires: '2027-03-31' },
   ],
 ];
 
@@ -131,11 +122,14 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_link_file(text,uuid)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.review_feedback_add(text,text,text,text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.review_plan_feedback_add(text,uuid,text,text,text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.review_feedback_add_pinned(text,text,text,text,uuid,real,real,integer)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.review_plan_feedback_add_pinned(text,uuid,text,text,text,uuid,real,real,integer)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_feed_events(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'booking-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_event_type(text,text)', app: 'crm', mode: 'direct', entitlement: 'sql_helper', secdef: true, appExecutable: false },
   { fn: 'ludy_crm.booking_manage_find(text,text,text)', app: 'crm', mode: 'direct', entitlement: 'sql_helper', secdef: true, appExecutable: false },
   { fn: 'ludy_crm.quote_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.quote_link_logo(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.quote_link_accept(text,smallint[],text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'quote-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
@@ -250,6 +244,10 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_hr.public_preboarding_resolve_org(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_preboarding_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_preboarding_submit(text,jsonb)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.public_page_org(text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.document_request_public_view(text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.document_request_public_preflight(text,uuid)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.document_request_public_record_upload(text,uuid,text,text,integer,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -515,6 +513,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.oauth_state_create(text,text,text,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.org_app_on(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.party_link_for_tax_code(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.personal_data_erase_conversation_attachments(uuid[],text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; sealed owner-only PDPL erasure for conversation_attachment, #9833)'],
   ['ludy_kernel.personal_data_redact_activity(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.proposal_approve(uuid,integer,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.proposal_execution_recorded(uuid,uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
@@ -596,6 +595,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.morning_brief_lines_erase(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.morning_brief_lines_erase_for(text,text,uuid[],boolean,uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_meetings.org_busy_reasons(uuid,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.org_minutes_version_sha256(uuid,uuid)', 'sealed-context STABLE read-only zero-text bytea SHA-256 scalar definer (requires ctx_org_id, ctx_actor_type = agent, whole-org scope *, grantor, org_app_on meetings, visibility org, published stage, unexpired text_retention_date); returns only a 32-byte digest of published minutes, never meeting text or PII; reachable only from Runtime-gated meetings.mcp.visible_ids which acquires lockDyBundleMeeting (#9313)'],
   ['ludy_meetings.personal_erase(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_meetings.personal_matches(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.personal_note_counts(text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

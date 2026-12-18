@@ -249,6 +249,16 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t(`text.sign_scheduled_send_failed_${signScheduledSendFailedReason(n.detail.code)}`, {
           time: n.detail.scheduledFor ? f.dateTime(n.detail.scheduledFor) : '',
         });
+      case 'hr.approval_waiting':
+        return t('text.hr_approval_waiting');
+      case 'hr.attendance_reminder':
+        return t('text.hr_attendance_reminder');
+      case 'hr.timesheet_published':
+        return t('text.hr_timesheet_published');
+      case 'hr.shift_published':
+        return t('text.hr_shift_published');
+      case 'hr.payslip_published':
+        return t('text.hr_payslip_published');
       case 'kernel.personal_data_notice':
         return [
           Number(n.detail.notes ?? 0) + Number(n.detail.todos ?? 0) > 0
@@ -350,6 +360,16 @@ export function useNotificationTitle() {
         return titles('sign_approval_changes_requested');
       case 'sign.scheduled_send_failed':
         return titles('sign_scheduled_send_failed');
+      case 'hr.approval_waiting':
+        return titles('hr_approval_waiting');
+      case 'hr.attendance_reminder':
+        return titles('hr_attendance_reminder');
+      case 'hr.timesheet_published':
+        return titles('hr_timesheet_published');
+      case 'hr.shift_published':
+        return titles('hr_shift_published');
+      case 'hr.payslip_published':
+        return titles('hr_payslip_published');
       default:
         return t('text.other');
     }
@@ -548,6 +568,46 @@ export function NotificationTargetLink({
     case 'signEnvelopes':
       return (
         <Link to="/$slug/sign/envelopes" params={{ slug }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'hrApprovals':
+      return (
+        <Link to="/$slug/hr/attendance" params={{ slug }} search={{ tab: 'approvals' } as never} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'hrCheckin':
+      return (
+        <Link to="/$slug/hr/my" params={{ slug }} search={{ tab: 'checkin' }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'hrTimesheet':
+      return (
+        <Link
+          to="/$slug/hr/my"
+          params={{ slug }}
+          search={{ tab: 'timesheet', ...(target.timesheetPeriodId ? { timesheetPeriodId: target.timesheetPeriodId } : {}) }}
+          {...shared}
+        >
+          {children}
+        </Link>
+      );
+    case 'hrShifts':
+      return (
+        <Link to="/$slug/hr/my" params={{ slug }} search={{ tab: 'shifts' }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'hrPayslips':
+      return (
+        <Link
+          to="/$slug/hr/my"
+          params={{ slug }}
+          search={{ tab: 'payslips', ...(target.runId ? { runId: target.runId } : {}) }}
+          {...shared}
+        >
           {children}
         </Link>
       );

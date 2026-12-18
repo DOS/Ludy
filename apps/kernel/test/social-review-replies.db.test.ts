@@ -334,7 +334,7 @@ suite('social review replies on PostgreSQL (#1301, #930)', () => {
       );
       return rows.filter((r) => r.can).map((r) => r.col);
     });
-    expect(privileges).toEqual(['reply_body', 'replied_by', 'replied_at']);
+    expect(privileges).toEqual(['reply_body', 'replied_by', 'replied_at', 'resolved_at', 'resolved_by']);
   });
 
   it('adds no post to a plan from a tenant path but the definer, once, for the link maker (#930)', async () => {

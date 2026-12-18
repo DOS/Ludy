@@ -61,6 +61,11 @@ vi.mock('../src/lib/org-modules.ts', () => ({
 }));
 
 vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children, to, ...rest }: { children?: React.ReactNode; to?: string } & Record<string, unknown>) => (
+    <a href={typeof to === 'string' ? to : '#'} {...rest}>
+      {children}
+    </a>
+  ),
   useParams: () => ({ slug: 'demo-org' }),
   useNavigate: () => vi.fn(),
   useSearch: () => ({}),

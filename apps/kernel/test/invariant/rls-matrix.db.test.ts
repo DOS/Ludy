@@ -155,28 +155,19 @@ const MACHINERY = new Set([
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
-  // #2474 (Batch 77 Step 0): org ad-draft style preference profile for Uy.
-  'ludy_ads.ad_style_profile',
+  // #2474 Step 0 (#9752) -> Step 1: ludy_ads.ad_style_profile graduated to active RLS checks.
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #9550 Step 0 (#9555) -> Step 1: ludy_crm.activity_log graduated to active RLS checks.
   // #9552 Step 0 (#9611) -> Step 1: ludy_crm.company_dossier graduated to active RLS checks.
-  // #9313 (Step 0): event-driven Dy pre-staged action bundles (applied/dismissed/expired by humans or retention, inserted only by system worker or sealed mcp_engage_write). Lands before its table.
-  'ludy_crm.dy_action_bundle',
+  // #9313 Step 0 -> Step 1: ludy_crm.dy_action_bundle graduated to active RLS checks.
   // #9548 Step 0 (#9557) -> Step 1: ludy_crm.enrichment_connector, ludy_crm.enrichment_connector_secret, and ludy_crm.enrichment_external_proposal graduated to active RLS checks.
   // #9546 Step 0 (#9554) -> Step 1: ludy_crm.enrichment_run and ludy_crm.enrichment_schedule graduated to active RLS checks.
   // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
-  // #9795 (Batch 77 Step 0): explicit proven PDPL consent for customer WhatsApp template notices.
-  'ludy_crm.party_whatsapp_consent',
-  // #9751 (Batch 77 Step 0): wake-driven Dy pre-meeting brief drafts.
-  'ludy_crm.pre_meeting_brief',
-  // #9314 (Batch 77 Step 0): per-rep Dy writing style profile.
-  'ludy_crm.rep_style_profile',
-  // #9795 (Batch 77 Step 0): WhatsApp Business outbound templates, org config, and monthly cap send ledger.
-  'ludy_crm.whatsapp_template',
-  'ludy_crm.whatsapp_template_config',
-  'ludy_crm.whatsapp_template_send',
+  // #9314 Step 0 (#9697) -> Step 1: ludy_crm.rep_style_profile graduated to active RLS checks.
+  // #9751 Step 0 (#9754) -> Step 1: ludy_crm.pre_meeting_brief graduated to active RLS checks.
+  // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -209,6 +200,9 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
+  // Stage 38A HR (#9861, Step 0): multi-branch work locations and shift staffing headcount targets. Lands before their tables.
+  'ludy_hr.shift_staffing_target',
+  'ludy_hr.work_location',
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
@@ -366,10 +360,12 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.shift_assignment', () => 'false'], // HR, as above.
   ['ludy_hr.shift_open_claim', () => 'false'], // HR Stage 18 (#7863, #7864): closed to agent and sealed contexts; owner/admin/L1 and linked self-employee open-shift claims run only in a user context.
   ['ludy_hr.shift_open_slot', () => 'false'], // HR Stage 18 (#7863, #7864): closed to agent and sealed contexts; owner/admin/L1 and linked active employee open-slot reads run only in a user context.
+  ['ludy_hr.shift_staffing_target', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch-manager shift staffing targets run only in a user context.
   ['ludy_hr.shift_swap_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_template', () => 'false'], // HR, as above.
   ['ludy_hr.timesheet_confirmation', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked self-employee monthly timesheet confirmations run only in a user context.
   ['ludy_hr.timesheet_period', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked active employee period reads run only in a user context.
+  ['ludy_hr.work_location', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch/employee work location reads run only in a user context.
   ['ludy_hr.workplace_geofence', () => 'false'], // HR, as above.
   ['ludy_kernel.calendar_connection', () => 'false'], // A member's own connection.
   ['ludy_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
@@ -635,10 +631,12 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.shift_assignment', 'false'],
   ['ludy_hr.shift_open_claim', 'false'],
   ['ludy_hr.shift_open_slot', 'false'],
+  ['ludy_hr.shift_staffing_target', 'false'],
   ['ludy_hr.shift_swap_request', 'false'],
   ['ludy_hr.shift_template', 'false'],
   ['ludy_hr.timesheet_confirmation', 'false'],
   ['ludy_hr.timesheet_period', 'false'],
+  ['ludy_hr.work_location', 'false'],
   ['ludy_hr.workplace_geofence', 'false'],
   // What Vy keeps about one member (ADR-0049 decision 3, stage A): the member's alone. The system context, an owner, an admin, another member and an org-chart agent read and write none; the cases are in member-vy-private.db.test.ts.
   // A member's own recordings a meeting platform offered (meetings integrations C1, #3173): the member's alone; the worker's system context reads and writes nothing (its writers are definers).
@@ -1039,6 +1037,9 @@ let hrAssetSeq = 0;
 // Stage 7A shift templates and roster dates (#5216): unique template codes and work dates across seeded and probed rows.
 let hrShiftTemplateSeq = 0;
 const hrShiftTemplateCode = () => `SHIFT_${String(++hrShiftTemplateSeq).padStart(4, '0')}`;
+// Stage 38A multi-branch work locations (#9861): unique branch codes per entity across seeded and probed rows.
+let hrWorkLocationSeq = 0;
+const hrWorkLocationCode = () => `LOC_${String(++hrWorkLocationSeq).padStart(4, '0')}`;
 let hrShiftDateSeq = 0;
 const hrShiftDate = () => new Date(Date.UTC(2026, 0, 1 + hrShiftDateSeq++)).toISOString().slice(0, 10);
 // A pay run (#2531) is unique per entity and month: each seeded one takes the next month from January 2000.
@@ -1980,7 +1981,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #2474 (Batch 77 Step 0): lightweight PDPL-safe org ad-draft style preference memory for Uy (PRIMARY KEY (org_id, id), UNIQUE (org_id),
+  // #2474 (Step 1, graduated from Step 0 #9752): lightweight PDPL-safe org ad-draft style preference memory for Uy (PRIMARY KEY (org_id, id), UNIQUE (org_id),
   // apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields).
   'ludy_ads.ad_style_profile': {
     noInsertControl: 'one row per org (PRIMARY KEY (org_id, id), UNIQUE (org_id)); owners/admins manage via ads.style_profile.set and drafters update hints on AI draft edits (ads-style-profile.db.test.ts tests it)',
@@ -2299,7 +2300,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-stale-deals.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
-  // #9313 (Step 0): event-driven Dy pre-staged action bundles (staged only by system worker or sealed engage MCP context; updated only by owner/admin/member or system; DELETE revoked). Lands in PENDING_TABLES before its migration.
+  // #9313 (Step 1): event-driven Dy pre-staged action bundles (staged only by system worker or sealed engage MCP context; updated only by owner/admin/member or system; DELETE revoked).
   'ludy_crm.dy_action_bundle': {
     noInsertControl: 'only the system worker or sealed engage MCP context stages Dy action bundles; a user context is refused (crm-dy-bundles.db.test.ts tests it)',
     make: (o) => {
@@ -2469,7 +2470,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'lifecycle_stage = lifecycle_stage' },
   },
-  // #9795 (Batch 77 Step 0): explicit proven PDPL consent for customer WhatsApp template notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
+  // #9795 (WhatsApp Business outbound templates, step 0): explicit proven PDPL consent for customer WhatsApp template notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
   'ludy_crm.party_whatsapp_consent': {
     make: (o) => {
       const partyId = randomUUID();
@@ -2509,7 +2510,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A stage of the CRM pipeline (#2225): open stages only here, since an org has one won and one lost stage at most.
   'ludy_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },
-  // #9751 (Batch 77 Step 0): wake-driven Dy pre-meeting brief drafts (PRIMARY KEY (org_id, id), UNIQUE (org_id, target_kind, target_id, target_starts_at),
+  // #9751 (Step 0): wake-driven Dy pre-meeting brief drafts (PRIMARY KEY (org_id, id), UNIQUE (org_id, target_kind, target_id, target_starts_at),
   // apply_tenant_rls, RESTRICTIVE member_vy_sealed_closed, INSERT by system worker only, UPDATE by owner/admin/member or system, DELETE revoked). Lands in PENDING_TABLES before its migration.
   'ludy_crm.pre_meeting_brief': {
     noInsertControl: 'only the system worker stages wake-driven pre-meeting briefs; a user context is refused (crm-pre-meeting-brief.db.test.ts tests it)',
@@ -2616,7 +2617,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-quotes.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
-  // #9314 (Batch 77 Step 0): lightweight PDPL-safe per-rep writing style memory (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id), apply_tenant_rls,
+  // #9314 (Step 1, graduated from Step 0 #9697): lightweight PDPL-safe per-rep writing style memory (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id), apply_tenant_rls,
   // RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields).
   'ludy_crm.rep_style_profile': {
     noInsertControl: 'one row per member (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id)); a rep writes their own via crm.rep_style.set (crm-rep-style.db.test.ts tests it)',
@@ -2831,7 +2832,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #9795 (Batch 77 Step 0): per-notice-type owner/admin-approved fixed WhatsApp template and switch (UNIQUE (org_id, notice_type), default off). Lands in PENDING_TABLES before its migration.
+  // #9795 (WhatsApp Business outbound templates, step 0): per-notice-type owner/admin-approved fixed WhatsApp template and switch (UNIQUE (org_id, notice_type), default off). Lands in PENDING_TABLES before its migration.
   'ludy_crm.whatsapp_template': {
     noInsertControl: 'at most four rows per org (UNIQUE (org_id, notice_type)); only owner/admin with fresh MFA writes it through crm.whatsapp.template_set (crm-whatsapp-templates.db.test.ts tests it)',
     make: (o) => ({
@@ -2851,7 +2852,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #9795 (Batch 77 Step 0): one row per org (UNIQUE (org_id)) holding master enable switch, monthly VND cap, default unit cost, and optional WhatsApp channel connection. Lands in PENDING_TABLES before its migration.
+  // #9795 (WhatsApp Business outbound templates, step 0): one row per org (UNIQUE (org_id)) holding master enable switch, monthly VND cap, default unit cost, and optional WhatsApp channel connection. Lands in PENDING_TABLES before its migration.
   'ludy_crm.whatsapp_template_config': {
     noInsertControl: 'one row per org (UNIQUE (org_id)); only owner/admin with fresh MFA writes it through crm.whatsapp.config_set (crm-whatsapp-templates.db.test.ts tests it)',
     make: (o) => {
@@ -2876,7 +2877,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #9795 (Batch 77 Step 0): monthly VND cap ledger and delivery state per WhatsApp template send (stores org-keyed phone_hash only, never raw phone). Lands in PENDING_TABLES before its migration.
+  // #9795 (WhatsApp Business outbound templates, step 0): monthly VND cap ledger and delivery state per WhatsApp template send (stores org-keyed phone_hash only, never raw phone). Lands in PENDING_TABLES before its migration.
   'ludy_crm.whatsapp_template_send': {
     make: (o) => {
       const eventType = randomUUID();
@@ -6199,6 +6200,35 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #9861 (Stage 38A, Step 0): shift staffing headcount target per legal entity, optional work location/department, shift template, and optional day of week (owner/admin and branch-manager scope in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.shift_staffing_target': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const template = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_hr.shift_template',
+            values: {
+              org_id: o.id,
+              id: template,
+              code: hrShiftTemplateCode(),
+              name: 'RLS matrix staffing shift',
+              start_minute: 480,
+              end_minute: 1020,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          shift_template_id: template,
+          min_headcount: 1,
+          target_headcount: 2,
+        },
+      };
+    },
+  },
   // #5216 (Stage 7A): 1-step employee shift swap request (owner/admin, L1 department manager scope, and linked requester/target employee in a user context; system and agent contexts read and write none).
   'ludy_hr.shift_swap_request': {
     update: { set: 'updated_at = updated_at' },
@@ -6291,6 +6321,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         month: payrollMonth(),
       },
     }),
+  },
+  // #9861 (Stage 38A, Step 0): multi-branch work location per legal entity (owner/admin management and branch/employee reads in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.work_location': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const code = hrWorkLocationCode();
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          code,
+          name: `RLS matrix ${code}`,
+        },
+      };
+    },
   },
   // #5423 (Stage 8B): opt-in GPS and WiFi geofence of a workplace (owners and admins in a user context; system and agent contexts read and write none). enabled=false avoids unique collisions across matrix rows.
   'ludy_hr.workplace_geofence': {

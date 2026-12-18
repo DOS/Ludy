@@ -73,6 +73,7 @@ const UNSUPPORTED_PLACEHOLDER = '[Khách gửi tin nhắn đính kèm]';
 interface WaMedia {
   id?: unknown;
   caption?: unknown;
+  filename?: unknown;
 }
 interface WaMessage {
   id?: unknown;
@@ -82,6 +83,7 @@ interface WaMessage {
   type?: unknown;
   text?: { body?: unknown } | null;
   image?: WaMedia | null;
+  audio?: WaMedia | null;
   video?: WaMedia | null;
   document?: WaMedia | null;
   button?: { text?: unknown } | null;
@@ -122,46 +124,69 @@ function atOf(value: unknown, now: number): string | null {
   return ms >= Date.UTC(2020, 0, 1) && ms <= now + WHATSAPP_CLOCK_SKEW_MS ? new Date(ms).toISOString() : null;
 }
 
+const FILE_NAME_MAX = 255;
 const captionOf = (media: WaMedia | null | undefined): string => (typeof media?.caption === 'string' ? clean(media.caption).trim().slice(0, TEXT_MAX) : '');
+const fileNameOf = (media: WaMedia | null | undefined): string | undefined => {
+  if (typeof media?.filename !== 'string') return undefined;
+  const cleaned = clean(media.filename).replaceAll(/[\r\n\t/\\]/g, ' ').replaceAll(/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g, '').trim().slice(0, FILE_NAME_MAX);
+  return cleaned !== '' ? cleaned : undefined;
+};
 
-function textOf(message: WaMessage): { text: string; images: Array<{ kind: 'image'; mediaRef: string }> } | null {
+type WaAttachment = { kind: 'image' | 'audio' | 'video' | 'file'; mediaRef: string; fileName?: string };
+
+function textOf(message: WaMessage): { text: string; attachments: WaAttachment[] } | null {
   const type = typeof message.type === 'string' ? message.type : '';
   switch (type) {
     case 'text': {
       const body = typeof message.text?.body === 'string' ? clean(message.text.body).slice(0, TEXT_MAX) : '';
-      return { text: body.trim() === '' ? '[Khách gửi tin nhắn trống]' : body, images: [] };
+      return { text: body.trim() === '' ? '[Khách gửi tin nhắn trống]' : body, attachments: [] };
     }
     case 'image': {
       const id = idOf(message.image?.id, MEDIA_ID);
       const caption = captionOf(message.image);
-      return { text: caption !== '' ? caption : (PLACEHOLDERS.image as string), images: id ? [{ kind: 'image', mediaRef: id }] : [] };
+      return { text: caption !== '' ? caption : (PLACEHOLDERS.image as string), attachments: id ? [{ kind: 'image', mediaRef: id }] : [] };
     }
-    case 'video':
+    case 'audio': {
+      const id = idOf(message.audio?.id, MEDIA_ID);
+      return { text: PLACEHOLDERS.audio as string, attachments: id ? [{ kind: 'audio', mediaRef: id }] : [] };
+    }
+    case 'video': {
+      const id = idOf(message.video?.id, MEDIA_ID);
+      const caption = captionOf(message.video);
+      return {
+        text: caption !== '' ? `${caption}\n${PLACEHOLDERS.video as string}`.slice(0, TEXT_MAX) : (PLACEHOLDERS.video as string),
+        attachments: id ? [{ kind: 'video', mediaRef: id }] : [],
+      };
+    }
     case 'document': {
-      const caption = captionOf(type === 'video' ? message.video : message.document);
-      return { text: caption !== '' ? `${caption}\n${PLACEHOLDERS[type] as string}`.slice(0, TEXT_MAX) : (PLACEHOLDERS[type] as string), images: [] };
+      const id = idOf(message.document?.id, MEDIA_ID);
+      const caption = captionOf(message.document);
+      const fileName = fileNameOf(message.document);
+      return {
+        text: caption !== '' ? `${caption}\n${PLACEHOLDERS.document as string}`.slice(0, TEXT_MAX) : (PLACEHOLDERS.document as string),
+        attachments: id ? [{ kind: 'file', mediaRef: id, ...(fileName ? { fileName } : {}) }] : [],
+      };
     }
-    case 'audio':
     case 'sticker':
     case 'location':
     case 'contacts':
     case 'order':
-      return { text: PLACEHOLDERS[type] as string, images: [] };
+      return { text: PLACEHOLDERS[type] as string, attachments: [] };
     case 'button': {
       const title = typeof message.button?.text === 'string' ? clean(message.button.text).trim().slice(0, TEXT_MAX) : '';
-      return { text: title !== '' ? title : UNSUPPORTED_PLACEHOLDER, images: [] };
+      return { text: title !== '' ? title : UNSUPPORTED_PLACEHOLDER, attachments: [] };
     }
     case 'interactive': {
       const reply = message.interactive?.button_reply?.title ?? message.interactive?.list_reply?.title;
       const title = typeof reply === 'string' ? clean(reply).trim().slice(0, TEXT_MAX) : '';
-      return { text: title !== '' ? title : UNSUPPORTED_PLACEHOLDER, images: [] };
+      return { text: title !== '' ? title : UNSUPPORTED_PLACEHOLDER, attachments: [] };
     }
     // A reaction opens nothing (the customer reacted to a message), and a system notice (a changed number) is not a message.
     case 'reaction':
     case 'system':
       return null;
     default:
-      return { text: UNSUPPORTED_PLACEHOLDER, images: [] };
+      return { text: UNSUPPORTED_PLACEHOLDER, attachments: [] };
   }
 }
 
@@ -225,7 +250,7 @@ export function parseWhatsAppNotices(body: Uint8Array, now: number = Date.now())
           contact: { id: customer, ...(name ? { name } : {}) },
           text: content.text,
           at,
-          ...(content.images.length > 0 ? { attachments: content.images.slice(0, IMAGES_MAX) } : {}),
+          ...(content.attachments.length > 0 ? { attachments: content.attachments.slice(0, IMAGES_MAX) } : {}),
         });
       }
       for (const status of Array.isArray(value.statuses) ? value.statuses : []) {
@@ -315,6 +340,33 @@ const UNDELIVERABLE = 131026;
 const NOT_ALLOWED_RECIPIENT = 131030;
 const RATE_LIMITED = new Set([130429, 131048, 131056, 133016]);
 const PERMISSION = new Set([131005, 131031, 131037, 133010]);
+// Meta WhatsApp template & billing deterministic refusals (message never sent; safe to release VND cap reservation).
+const TEMPLATE_FAILED = new Set([131042, 132000, 132001, 132005, 132007, 132012, 132015, 132016]);
+const WA_TEMPLATE_NAME = /^[a-z0-9_]{1,128}$/;
+const WA_LANGUAGE_CODE = /^[a-z]{2}(_[A-Z]{2})?$/;
+const WA_TEMPLATE_PHONE = /^\d{8,15}$/;
+const WA_TEMPLATE_MAX_PARAMS = 12;
+const WA_TEMPLATE_PARAM_MAX_LEN = 250;
+
+export interface WhatsAppTemplateSendInput {
+  secret: string;
+  externalAccountId: string;
+  phone: string;
+  templateName: string;
+  languageCode: string;
+  bodyParams: readonly string[];
+}
+
+export type WhatsAppTemplateSendResult =
+  | { kind: 'sent'; msgId: string }
+  | { kind: 'failed'; code: string; message?: string }
+  | { kind: 'unknown'; code: string; message?: string };
+
+function sanitizeTemplateParam(value: string): string {
+  // Meta WhatsApp template parameters forbid newlines, tabs, and 4+ consecutive spaces.
+  const collapsed = clean(value).replace(/[\r\n\t]+/g, ' ').replace(/ {4,}/g, '   ').trim().slice(0, WA_TEMPLATE_PARAM_MAX_LEN);
+  return collapsed === '' ? '-' : collapsed;
+}
 
 function sendError(error: unknown): ConversationCallResult {
   if (error instanceof GraphError) {
@@ -371,6 +423,54 @@ export class WhatsAppConversations implements ConversationAdapter {
       return { kind: 'accepted', externalId: id };
     } catch (error) {
       return sendError(error);
+    }
+  }
+
+  // Sends ONE pre-approved WhatsApp Business template message (#9795) through the allowlisted Meta Graph host.
+  // Never retried blindly: deterministic provider refusals return 'failed' (releasing the reserved monthly VND cap),
+  // while ambiguous/5xx/network outcomes return 'unknown' (still counting against the monthly VND cap).
+  async sendTemplate(input: WhatsAppTemplateSendInput): Promise<WhatsAppTemplateSendResult> {
+    const secret = whatsappSecretOf(input.secret);
+    if (!secret) return { kind: 'failed', code: 'NO_WHATSAPP_TOKEN' };
+    if (!PHONE_NUMBER_ID.test(input.externalAccountId)) return { kind: 'failed', code: 'BAD_PHONE_NUMBER_ID' };
+    if (!WA_TEMPLATE_PHONE.test(input.phone)) return { kind: 'failed', code: 'WA_BAD_RECIPIENT' };
+    if (!WA_TEMPLATE_NAME.test(input.templateName)) return { kind: 'failed', code: 'WA_BAD_TEMPLATE' };
+    if (!WA_LANGUAGE_CODE.test(input.languageCode)) return { kind: 'failed', code: 'WA_BAD_LANGUAGE' };
+    if (input.bodyParams.length > WA_TEMPLATE_MAX_PARAMS) return { kind: 'failed', code: 'WA_TOO_MANY_PARAMS' };
+    const parameters = input.bodyParams.map((p) => ({ type: 'text' as const, text: sanitizeTemplateParam(p) }));
+    const template: Record<string, unknown> = {
+      name: input.templateName,
+      language: { code: input.languageCode },
+      ...(parameters.length > 0 ? { components: [{ type: 'body', parameters }] } : {}),
+    };
+    try {
+      const answer = await this.graph.call<{ messages?: Array<{ id?: unknown }> }>('POST', `${input.externalAccountId}/messages`, {
+        token: secret.accessToken,
+        json: {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: input.phone,
+          type: 'template',
+          template,
+        },
+      });
+      const id = answer.messages?.[0]?.id;
+      if (typeof id !== 'string' || id === '' || id.length > MESSAGE_ID_MAX) {
+        return { kind: 'unknown', code: 'WA_NO_MESSAGE_ID' };
+      }
+      return { kind: 'sent', msgId: id };
+    } catch (error) {
+      if (error instanceof GraphError && error.code !== undefined && TEMPLATE_FAILED.has(error.code)) {
+        return { kind: 'failed', code: `WA_${error.code}` };
+      }
+      const mapped = sendError(error);
+      if (mapped.kind === 'rejected') {
+        if (mapped.error === 'rate_limited' && !(error instanceof GraphError && error.code !== undefined)) {
+          return { kind: 'unknown', code: mapped.code ?? 'WA_RATE_LIMITED' };
+        }
+        return { kind: 'failed', code: mapped.code ?? `WA_${mapped.error.toUpperCase()}` };
+      }
+      return { kind: 'unknown', code: mapped.kind === 'unknown' && mapped.code ? mapped.code : 'WA_UNKNOWN' };
     }
   }
 

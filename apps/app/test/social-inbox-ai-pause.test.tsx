@@ -1334,7 +1334,7 @@ describe('Inbox AI pause and draft settings sync (#3673)', () => {
       hideRequest: null,
       hideErrorCode: null,
       privateReplyConversationId: null,
-      attachments: [{ id: 'att-img-1', contentType: 'image/png', width: 120, height: 80 }],
+      attachments: [{ id: 'att-img-1', mediaKind: 'image', state: 'stored', contentType: 'image/png', fileName: null, sizeBytes: 1024, width: 120, height: 80, durationSeconds: null, failureCode: null }],
     };
     state.queries = [];
     wrap(<MessageRow message={imageMsg} detail={imageDetail} members={[]} userId="u1" canWrite={false} contact="Lan" imageEnabled={false} />);

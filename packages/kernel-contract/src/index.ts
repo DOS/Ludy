@@ -84,14 +84,18 @@ export * from './audit.ts';
 export * from './sort-key.ts';
 export * from './crm-activity-log.ts';
 export * from './crm-attention.ts';
+export * from './crm-coworker-telemetry.ts';
 export * from './crm-deals.ts';
 export * from './crm-dossier.ts';
+export * from './crm-dy-bundles.ts';
 export * from './crm-enrichment.ts';
 export * from './crm-followup.ts';
 export * from './crm-booking-prep.ts';
 export * from './crm-meeting-brief.ts';
 export * from './crm-meeting-facts.ts';
+export * from './crm-pre-meeting-brief.ts';
 export * from './crm-quotes.ts';
+export * from './crm-rep-style.ts';
 export * from './crm-sales-orders.ts';
 export * from './crm-sales-week.ts';
 export * from './crm-targets.ts';
@@ -149,10 +153,11 @@ export const SOCIAL_DOCUMENT_TYPES = ['application/pdf'];
 // the type it reads from the bytes against this list, with the 25 MB cap of a document. It keeps the name it had when
 // it held images only; SOCIAL_PHOTO_TYPES is the images alone.
 export const SOCIAL_IMAGE_TYPES = [...SOCIAL_PHOTO_TYPES, ...SOCIAL_DOCUMENT_TYPES];
-// Videos for Social posts (#409): MP4 and QuickTime, up to 100 MB (a staged upload grant allows at most that), at most
-// 3 hours long. The server reads the type and the duration from the file itself.
+// Videos for Social posts (#409, #414): MP4 and QuickTime, up to 500 MB (streamed through storage so large videos
+// never buffer whole in memory; a staged upload grant allows at most this ceiling), at most 3 hours long. The server
+// reads the type and the duration from the file itself.
 export const SOCIAL_VIDEO_TYPES = ['video/mp4', 'video/quicktime'];
-export const MAX_SOCIAL_VIDEO_BYTES = 100 * 1024 * 1024;
+export const MAX_SOCIAL_VIDEO_BYTES = 500 * 1024 * 1024;
 export const MAX_SOCIAL_VIDEO_MS = 3 * 3600 * 1000;
 // Meeting audio and video (issue #2576, ADR-0047, meetings plan M2): audio up to 300 MB, video up to 2 GB.
 export const MAX_MEETING_AUDIO_BYTES = 300 * 1024 * 1024;
@@ -321,6 +326,7 @@ export * from './ads-autoboost.ts';
 export * from './ads-boost.ts';
 export * from './ads-campaign.ts';
 export * from './ads-manage.ts';
+export * from './ads-style-profile.ts';
 export * from './email.ts';
 export * from './email-lint.ts';
 export * from './email-text.ts';
@@ -367,3 +373,4 @@ export * from './finance-document-request.ts';
 export * from './finance-debt-offset.ts';
 export * from './finance-voucher-print.ts';
 export * from './finance-books-health.ts';
+export * from './hr-notifications.ts';

@@ -3,6 +3,8 @@
 import { z } from 'zod';
 import { zId, zLocalDate } from './schemas.ts';
 
+export const DOCUMENT_REQUEST_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
 export const zDocumentRequestChannel = z.enum(['email', 'zalo_copy', 'link']);
 export type DocumentRequestChannel = z.infer<typeof zDocumentRequestChannel>;
 
@@ -21,8 +23,17 @@ export const zDocumentRequestCreateInput = z.object({
   dueDate: zLocalDate.optional(),
   remindEveryDays: z.number().int().min(1).max(30).optional(),
   note: z.string().trim().max(2000).optional(),
+  generateLink: z.boolean().optional(),
+  maxUploads: z.number().int().min(1).max(50).optional(),
 });
 export type DocumentRequestCreateInput = z.infer<typeof zDocumentRequestCreateInput>;
+
+export const zDocumentRequestCreateResult = z.object({
+  id: zId,
+  uploadToken: z.string().regex(DOCUMENT_REQUEST_TOKEN_PATTERN).optional(),
+  linkExpiresAt: z.string().nullable().optional(),
+});
+export type DocumentRequestCreateResult = z.infer<typeof zDocumentRequestCreateResult>;
 
 export const zDocumentRequestCancelInput = z.object({
   requestId: zId,
@@ -33,6 +44,30 @@ export const zDocumentRequestRemindInput = z.object({
   requestId: zId,
 });
 export type DocumentRequestRemindInput = z.infer<typeof zDocumentRequestRemindInput>;
+
+export const zDocumentRequestLinkRotateInput = z.object({
+  requestId: zId,
+});
+export type DocumentRequestLinkRotateInput = z.infer<typeof zDocumentRequestLinkRotateInput>;
+
+export const zDocumentRequestLinkRotateResult = z.object({
+  requestId: zId,
+  uploadToken: z.string().regex(DOCUMENT_REQUEST_TOKEN_PATTERN),
+  linkExpiresAt: z.string(),
+});
+export type DocumentRequestLinkRotateResult = z.infer<typeof zDocumentRequestLinkRotateResult>;
+
+export const zDocumentRequestLinkRevokeInput = z.object({
+  requestId: zId,
+});
+export type DocumentRequestLinkRevokeInput = z.infer<typeof zDocumentRequestLinkRevokeInput>;
+
+export const zDocumentRequestLinkRevokeResult = z.object({
+  requestId: zId,
+  revoked: z.boolean(),
+  linkRevokedAt: z.string(),
+});
+export type DocumentRequestLinkRevokeResult = z.infer<typeof zDocumentRequestLinkRevokeResult>;
 
 export const zDocumentRequestListInput = z.object({
   legalEntityId: zId,
@@ -56,6 +91,11 @@ export const zDocumentRequestRow = z.object({
   created_by: zId.nullable(),
   created_at: z.string(),
   updated_at: z.string(),
+  hasActiveLink: z.boolean(),
+  linkExpiresAt: z.string().nullable(),
+  linkRevokedAt: z.string().nullable(),
+  uploadCount: z.number().int().nonnegative(),
+  maxUploads: z.number().int().min(1).max(50),
 });
 export type DocumentRequestRow = z.infer<typeof zDocumentRequestRow>;
 
@@ -75,15 +115,40 @@ export const zDocumentRequestByBankLineRow = z.object({
   recipient_name: z.string(),
   recipient_email: z.string().nullable(),
   matched_document_id: zId.nullable(),
+  hasActiveLink: z.boolean(),
+  linkExpiresAt: z.string().nullable(),
+  linkRevokedAt: z.string().nullable(),
+  uploadCount: z.number().int().nonnegative(),
+  maxUploads: z.number().int().min(1).max(50),
+  receivedCount: z.number().int().nonnegative(),
 });
 export type DocumentRequestByBankLineRow = z.infer<typeof zDocumentRequestByBankLineRow>;
 
+export const zDocumentRequestPublicItem = z.strictObject({
+  id: zId,
+  bankDate: zLocalDate,
+  amount: z.string(),
+  description: z.string(),
+  status: zDocumentRequestItemStatus,
+  receivedCount: z.number().int().nonnegative(),
+});
+export type DocumentRequestPublicItem = z.infer<typeof zDocumentRequestPublicItem>;
 
+export const zDocumentRequestPublicView = z.strictObject({
+  orgName: z.string(),
+  dueDate: zLocalDate,
+  note: z.string().nullable(),
+  status: zDocumentRequestStatus,
+  uploadCount: z.number().int().nonnegative(),
+  maxUploads: z.number().int().min(1).max(50),
+  items: z.array(zDocumentRequestPublicItem),
+});
+export type DocumentRequestPublicView = z.infer<typeof zDocumentRequestPublicView>;
 
-
-
-
-
-
-
-
+export const zDocumentRequestPublicUploadResult = z.strictObject({
+  uploaded: z.literal(true),
+  itemId: zId.nullable(),
+  uploadCount: z.number().int().nonnegative(),
+  maxUploads: z.number().int().min(1).max(50),
+});
+export type DocumentRequestPublicUploadResult = z.infer<typeof zDocumentRequestPublicUploadResult>;

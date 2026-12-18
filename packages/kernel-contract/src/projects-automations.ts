@@ -160,6 +160,7 @@ export const PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES = [
   'draft_subtasks',
   'draft_release_notes',
   'draft_portal_reply',
+  'create_milestone_invoice_draft',
 ] as const;
 export type ProjectAutomationProposalActionType = (typeof PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES)[number];
 export const zProjectAutomationProposalActionType = z.enum(PROJECT_AUTOMATION_PROPOSAL_ACTION_TYPES);
@@ -552,6 +553,7 @@ export const zProjectAutomationProposal = z.object({
   ruleId: zId.nullable(),
   runId: zId.nullable(),
   taskId: zId.nullable(),
+  milestoneId: zId.nullable().optional(),
   actionType: zProjectAutomationProposalActionType,
   title: z.string().nullable(),
   reason: z.string().nullable(),
@@ -576,6 +578,7 @@ export const zProjectAutomationProposalsListInput = z.strictObject({
   proposalId: zId.optional(),
   status: zProjectAutomationProposalStatus.optional(),
   taskId: zId.optional(),
+  milestoneId: zId.optional(),
   limit: z
     .number()
     .int()
@@ -594,6 +597,7 @@ export const zProjectAutomationProposalCreateFields = z.strictObject({
   ruleId: zId.nullable().optional(),
   runId: zId.nullable().optional(),
   taskId: zId.nullable().optional(),
+  milestoneId: zId.nullable().optional(),
   actionType: zProjectAutomationProposalActionType,
   title: z.string().trim().max(PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX).nullable().optional(),
   reason: z.string().trim().max(PROJECT_AUTOMATION_REASON_MAX).nullable().optional(),
@@ -930,6 +934,8 @@ export const zProjectAutomationRecordEsignCompletedResult = z.strictObject({
   channelId: zId.nullable(),
   threadId: zId.nullable(),
   messageId: zId.nullable(),
+  milestoneId: zId.nullable().optional(),
+  proposalId: zId.nullable().optional(),
 });
 export type ProjectAutomationRecordEsignCompletedResult = z.infer<typeof zProjectAutomationRecordEsignCompletedResult>;
 

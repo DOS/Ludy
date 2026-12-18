@@ -36,7 +36,7 @@ import { ReviewLinks } from '../components/social-review-links.tsx';
 import { archiveBlock, mayArchive } from '../lib/social-archive.ts';
 import { PostActivity } from '../components/social-activity.tsx';
 import { ConversationInbox, SandboxCommentButton } from '../components/conversation-inbox.tsx';
-import { boardMedia } from '../components/social-comment-pins.tsx';
+import { boardMedia, clientBoardPins } from '../components/social-comment-pins.tsx';
 import { ReviewChanges } from '../components/social-review-diff.tsx';
 import { PreReviewFindings } from '../components/social-pre-review.tsx';
 import { PostVersions } from '../components/social-post-versions.tsx';
@@ -4203,6 +4203,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
   const [reviewing, setReviewing] = useState(false);
   const [noneLeft, setNoneLeft] = useState(false);
   const reviewList = useQuery({ ...orpc.social.posts.list.queryOptions({ input: reviewInput }), enabled: canDecide && reviewing, refetchInterval: noneLeft ? 30_000 : false });
+  const reviewLinksList = useQuery(orpc.social.reviewLinks.list.queryOptions({ input: { postId } }));
   useEffect(() => {
     if (post.data?.variants.some((v) => v.status === 'in_review')) setReviewing(true);
   }, [post.data]);
@@ -4351,6 +4352,12 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
           />
   );
   const autoRepost = canWrite && !archived && p.recurrenceSourceId === null ? <AutoRepostPanel post={p} published={published} onDone={refresh} /> : null;
+  const pinMediaList = boardMedia(
+    p.media,
+    p.variants.map((v) => ({ variantId: v.id, channel: names.get(v.connectionId) ?? providerName(v.provider), ownMedia: v.ownMedia, media: v.media })),
+  );
+  const boardFileIds = new Set(pinMediaList.map((m) => m.fileId));
+  const clientPins = clientBoardPins(reviewLinksList.data?.feedback ?? [], boardFileIds);
 
   return (
     <MediaReplace.Provider value={fixEverywhere}>
@@ -4533,7 +4540,13 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
             <TextVariationsCard key={`${JSON.stringify(p.textVariations)}:${p.textVariationNext}`} post={p} onDone={refresh} />
           )}
           {/* Once every channel is out or dropped there is nothing left to send to a client for approval (#3656): the links still live and the answers stay. */}
-          <ReviewLinks postId={p.id} canDecide={canDecide} canReply={canWrite} canCreate={p.variants.some((v) => !['published', 'removed', 'cancelled'].includes(v.status))} />
+          <ReviewLinks
+            postId={p.id}
+            canDecide={canDecide}
+            canReply={canWrite}
+            canCreate={p.variants.some((v) => !['published', 'removed', 'cancelled'].includes(v.status))}
+            boardFileIds={boardFileIds}
+          />
           {team && <AssignCard post={p} canEdit={canDecide || (canWrite && p.authorUserId !== null && p.authorUserId === userId)} />}
           {team && <PostVersions
             postId={p.id}
@@ -4699,8 +4712,9 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
           // An accepted suggestion (#1236) waits for the edits on this page to be saved or dropped.
           suggestionsLocked={dirty || stale}
           className="lg:col-span-2"
-          // The images and videos comments can be pinned to (#1180): the post's as saved, then each channel's own.
-          media={boardMedia(p.media, p.variants.map((v) => ({ variantId: v.id, channel: names.get(v.connectionId) ?? providerName(v.provider), ownMedia: v.ownMedia, media: v.media })))}
+          // The images and videos comments can be pinned to (#1180, #9796): the post's as saved, then each channel's own.
+          media={pinMediaList}
+          clientPins={clientPins}
         />
       </div>
     </div>

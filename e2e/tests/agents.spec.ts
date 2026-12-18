@@ -11,7 +11,7 @@ test('the agents screen asks for a second factor in place, then does what was as
   await signUp(page, newEmail('agents'));
   await createOrg(page, 'Công ty Đội ngũ AI');
   await openApp(page, 'Ludy AI');
-  await page.getByRole('navigation').getByRole('link', { name: 'Đồng nghiệp AI' }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Đồng nghiệp AI' }).click();
   await expect(page.getByRole('heading', { name: 'Đội ngũ AI' })).toBeVisible();
   await page.getByRole('tab', { name: 'Sơ đồ & Quyền hạn' }).click();
 

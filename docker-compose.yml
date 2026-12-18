@@ -168,6 +168,8 @@ services:
       AUTH_OAUTH_CLIENT_ID: ${AUTH_OAUTH_CLIENT_ID:-}
       AUTH_SIGN_IN: ${AUTH_SIGN_IN:-}
       AUTH_OAUTH_NAME: ${AUTH_OAUTH_NAME:-}
+      # External OIDC/JWT organization sync (ADR-0068, #9821): off by default so self-hosted stacks stay standalone; set to jwt when the identity provider emits verified organizations claims.
+      EXTERNAL_ORG_SYNC_MODE: ${EXTERNAL_ORG_SYNC_MODE:-off}
       # R3 (approve, membership changes) needs MFA in the last 5 minutes; the app asks for a code, or to enable
       # two-factor first. off is accepted on localhost only.
       AUTH_STEP_UP: ${AUTH_STEP_UP:-required}

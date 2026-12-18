@@ -14,16 +14,21 @@ import {
   zTodayItems,
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
+  type ProjectHealthStatus,
+  type ProjectMilestoneBillingStatus,
+  type ProjectMilestoneStatus,
   type TodayItem,
   type TodayTitle,
 } from '@ludy/kernel-contract';
 import {
+  Decimal,
   computeProjectBudgetSummaryFromTotals,
   computeProjectMarginSummaryFromTotals,
   effectiveProjectBudgetBurnFloorInt,
   money,
 } from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { fetchHrOkrAlignment, hrModuleAvailable } from './okr-bridge.ts';
 import { canManageProject } from './shared.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -31,8 +36,43 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DAY_MS = 86_400_000;
 const PROJECT_TODAY_ROW_LIMIT = 500;
 const PROJECT_TODAY_BUDGET_LIMIT = 200;
+const PROJECT_TODAY_OKR_LIMIT = 200;
+const PROJECT_TODAY_MILESTONE_BILLING_LIMIT = 500;
+const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
+
+export interface ProjectTodayMilestoneBillingRow {
+  milestoneId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  status: ProjectMilestoneStatus;
+  billableAmount: string;
+  billingCurrency: ProjectBudgetCurrency;
+  billingStatus: ProjectMilestoneBillingStatus;
+  billingDueOn: string | null;
+  acceptedAt: Date | string | null;
+  billedAmount: string | null;
+  collectedAmount: string | null;
+  taskCount: number;
+  doneTaskCount: number;
+}
+
+export interface ProjectTodayOkrSlipRow {
+  projectId: string;
+  ownerUserId: string | null;
+  hrOkrObjectiveId: string;
+  healthStatus: ProjectHealthStatus | null;
+  targetOn: string | null;
+  overdueTasks: number;
+  slippingMilestones: number;
+  billingMode: ProjectBillingMode | null;
+  budgetAmount: string | null;
+  budgetCurrency: ProjectBudgetCurrency;
+  budgetHours: string | null;
+  billableMinutes: number;
+  spentAmount: string;
+}
 
 export interface ProjectTodayBudgetRow {
   projectId: string;
@@ -105,6 +145,8 @@ export function projectsTodayItemsOf(
     now: Date;
     totalCount?: number | undefined;
     budgetRows?: readonly ProjectTodayBudgetRow[] | undefined;
+    okrSlipRows?: readonly ProjectTodayOkrSlipRow[] | undefined;
+    milestoneBillingRows?: readonly ProjectTodayMilestoneBillingRow[] | undefined;
   },
 ): TodayItem[] {
   const { userId, role, now } = options;
@@ -256,6 +298,154 @@ export function projectsTodayItemsOf(
         },
       });
     }
+  }
+
+  // Deterministic 0-LLM Company OKR slipping-project alerts for managers/project owners (Wave 27 Slice 3, #9638).
+  // Carries objective UUID in id/href and numeric slipping count only (zero project or OKR text).
+  const slippingProjectsByOkr = new Map<string, Set<string>>();
+  for (const okrRow of options.okrSlipRows ?? []) {
+    if (!canManageProject(role, userId, okrRow.ownerUserId)) continue;
+    const budgetSummary = computeProjectBudgetSummaryFromTotals(
+      {
+        billingMode: okrRow.billingMode,
+        budgetAmount: okrRow.budgetAmount,
+        budgetCurrency: okrRow.budgetCurrency,
+        budgetHours: okrRow.budgetHours,
+      },
+      {
+        billableMinutes: okrRow.billableMinutes,
+        spentAmount: okrRow.spentAmount,
+      },
+    );
+    const isSlipping =
+      okrRow.healthStatus === 'at_risk' ||
+      okrRow.healthStatus === 'off_track' ||
+      okrRow.overdueTasks > 0 ||
+      okrRow.slippingMilestones > 0 ||
+      budgetSummary.status === 'warning_80' ||
+      budgetSummary.status === 'over_100' ||
+      (okrRow.targetOn !== null && okrRow.targetOn < todayVn);
+    if (!isSlipping) continue;
+    const set = slippingProjectsByOkr.get(okrRow.hrOkrObjectiveId) ?? new Set<string>();
+    set.add(okrRow.projectId);
+    slippingProjectsByOkr.set(okrRow.hrOkrObjectiveId, set);
+  }
+  for (const [objectiveId, projectIds] of slippingProjectsByOkr) {
+    const count = projectIds.size;
+    if (count <= 0) continue;
+    prioritized.push({
+      priority: 1,
+      sortMs: -count,
+      dedupeKey: `okr-slip:${objectiveId}`,
+      taskId: '',
+      projectId: objectiveId,
+      item: {
+        kind: 'flag',
+        app: 'projects',
+        id: `okr-slip:${objectiveId}`,
+        title: { key: 'projects.okrSlippingProjects', params: { count } },
+        count,
+        severity: 'warn',
+        href: `/projects?view=portfolio&okr=${encodeURIComponent(objectiveId)}`,
+      },
+    });
+  }
+
+  // Deterministic 0-LLM PII-free Milestone Cash-Gap alerts for managers/project owners (Wave 28A Slice 3, #9734).
+  // Emits counts and single-currency money totals only (never mixes VND/USD/EUR, zero project/milestone free text).
+  const acceptedStaleCutoffMs = nowMs - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS;
+  let pendingAcceptanceCount = 0;
+  const pendingAcceptanceCurrencies = new Set<ProjectBudgetCurrency>();
+  let pendingAcceptanceTotalDec = money('0');
+  let billingOverdueCount = 0;
+  const billingOverdueCurrencies = new Set<ProjectBudgetCurrency>();
+  let billingOverdueTotalDec = money('0');
+
+  for (const msRow of options.milestoneBillingRows ?? []) {
+    if (!canManageProject(role, userId, msRow.ownerUserId)) continue;
+    if (msRow.status === 'archived') continue;
+    const billableDec = money(msRow.billableAmount);
+    if (!billableDec.isFinite() || billableDec.lessThanOrEqualTo(0)) continue;
+
+    const isPendingAcceptance =
+      (msRow.status === 'completed' || (msRow.taskCount > 0 && msRow.doneTaskCount === msRow.taskCount)) &&
+      (msRow.billingStatus === 'none' || msRow.billingStatus === 'ready_for_acceptance');
+    if (isPendingAcceptance) {
+      pendingAcceptanceCount += 1;
+      pendingAcceptanceCurrencies.add(msRow.billingCurrency);
+      pendingAcceptanceTotalDec = pendingAcceptanceTotalDec.plus(billableDec);
+    }
+
+    const isDueOverdue =
+      msRow.billingDueOn !== null && msRow.billingDueOn < todayVn && msRow.billingStatus !== 'collected';
+    const acceptedMs = msRow.acceptedAt !== null ? toDate(msRow.acceptedAt).getTime() : null;
+    const isAcceptedStale =
+      msRow.billingStatus === 'accepted' &&
+      acceptedMs !== null &&
+      !Number.isNaN(acceptedMs) &&
+      acceptedMs < acceptedStaleCutoffMs;
+    if (isDueOverdue || isAcceptedStale) {
+      const collectedDec = msRow.collectedAmount !== null ? money(msRow.collectedAmount) : money('0');
+      const targetDec =
+        (msRow.billingStatus === 'invoiced' || msRow.billingStatus === 'partially_collected') &&
+        msRow.billedAmount !== null
+          ? money(msRow.billedAmount)
+          : billableDec;
+      const remainingDec = targetDec.greaterThan(collectedDec) ? targetDec.minus(collectedDec) : money('0');
+      billingOverdueCount += 1;
+      billingOverdueCurrencies.add(msRow.billingCurrency);
+      billingOverdueTotalDec = billingOverdueTotalDec.plus(remainingDec);
+    }
+  }
+
+  if (billingOverdueCount > 0) {
+    const singleCurrency =
+      billingOverdueCurrencies.size === 1 ? ([...billingOverdueCurrencies][0] ?? null) : null;
+    const formattedTotal = billingOverdueTotalDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+    const includeMoney =
+      singleCurrency !== null && billingOverdueTotalDec.greaterThan(0) && TODAY_AMOUNT_RE.test(formattedTotal);
+    prioritized.push({
+      priority: 0,
+      sortMs: -billingOverdueCount,
+      dedupeKey: 'milestone-billing-overdue',
+      taskId: '',
+      projectId: '',
+      item: {
+        kind: 'flag',
+        app: 'projects',
+        id: 'milestone-billing-overdue',
+        title: { key: 'projects.milestoneBillingOverdue', params: { count: billingOverdueCount } },
+        count: billingOverdueCount,
+        severity: 'warn',
+        ...(includeMoney ? { amount: formattedTotal, currency: singleCurrency } : {}),
+        href: '/projects?view=portfolio',
+      },
+    });
+  }
+
+  if (pendingAcceptanceCount > 0) {
+    const singleCurrency =
+      pendingAcceptanceCurrencies.size === 1 ? ([...pendingAcceptanceCurrencies][0] ?? null) : null;
+    const formattedTotal = pendingAcceptanceTotalDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+    const includeMoney =
+      singleCurrency !== null && pendingAcceptanceTotalDec.greaterThan(0) && TODAY_AMOUNT_RE.test(formattedTotal);
+    prioritized.push({
+      priority: 1,
+      sortMs: -pendingAcceptanceCount,
+      dedupeKey: 'milestone-pending-acceptance',
+      taskId: '',
+      projectId: '',
+      item: {
+        kind: 'flag',
+        app: 'projects',
+        id: 'milestone-pending-acceptance',
+        title: { key: 'projects.milestonePendingAcceptance', params: { count: pendingAcceptanceCount } },
+        count: pendingAcceptanceCount,
+        severity: 'warn',
+        ...(includeMoney ? { amount: formattedTotal, currency: singleCurrency } : {}),
+        href: '/projects?view=portfolio',
+      },
+    });
   }
 
   for (const row of rows) {
@@ -502,8 +692,9 @@ export const projectsToday = defineQuery({
       ctx.role === 'owner' || ctx.role === 'admin'
         ? sql<boolean>`TRUE`
         : sql<boolean>`p.owner_user_id = ${userId}`;
+    const acceptedStaleCutoff = new Date(now.getTime() - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS);
 
-    const [rows, budgetAggRes] = await Promise.all([
+    const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes] = await Promise.all([
       base
         .select([
           't.id as taskId',
@@ -633,6 +824,166 @@ export const projectsToday = defineQuery({
           AND ${isBudgetManagerExpr}
         ORDER BY p.updated_at DESC, p.id ASC
         LIMIT ${PROJECT_TODAY_BUDGET_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS: private projects invisible to the caller never enter this read.
+      sql<{
+        project_id: string;
+        owner_user_id: string | null;
+        hr_okr_objective_id: string;
+        health_status: string | null;
+        target_on: string | null;
+        billing_mode: string | null;
+        budget_amount: string | null;
+        budget_currency: string;
+        budget_hours: string | null;
+        overdue_tasks: number;
+        slipping_milestones: number;
+        billable_minutes: number;
+        spent_amount: string;
+      }>`
+        SELECT
+          p.id AS project_id,
+          p.owner_user_id,
+          p.hr_okr_objective_id,
+          p.health_status,
+          p.target_on::text AS target_on,
+          p.billing_mode,
+          p.budget_amount::text AS budget_amount,
+          p.budget_currency,
+          p.budget_hours::text AS budget_hours,
+          COALESCE(ts.overdue_tasks, 0)::int AS overdue_tasks,
+          COALESCE(ms.slipping_milestones, 0)::int AS slipping_milestones,
+          COALESCE(te_agg.billable_minutes, 0)::int AS billable_minutes,
+          COALESCE(te_agg.spent_amount, 0)::text AS spent_amount
+        FROM ludy_projects.project p
+        LEFT JOIN LATERAL (
+          SELECT pg_catalog.count(t.id)::int AS overdue_tasks
+          FROM ludy_projects.project_task pt
+          JOIN ludy_kernel.task t
+            ON t.org_id = pt.org_id
+           AND t.id = pt.task_id
+          WHERE pt.org_id = p.org_id
+            AND pt.project_id = p.id
+            AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+            AND t.due IS NOT NULL
+            AND (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ${todayVn}::date
+        ) ts ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT pg_catalog.count(*)::int AS slipping_milestones
+          FROM ludy_projects.project_milestone pm
+          WHERE pm.org_id = p.org_id
+            AND pm.project_id = p.id
+            AND pm.status NOT IN ('completed', 'archived')
+            AND pm.target_on IS NOT NULL
+            AND pm.target_on < ${todayVn}::date
+        ) ms ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.sum(CASE WHEN te.billable THEN te.duration_minutes ELSE 0 END) AS billable_minutes,
+            pg_catalog.sum(
+              CASE
+                WHEN te.billable AND te.hourly_rate IS NOT NULL
+                THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 2)
+                ELSE 0
+              END
+            ) AS spent_amount
+          FROM ludy_projects.time_entry te
+          WHERE te.org_id = p.org_id
+            AND te.project_id = p.id
+            AND te.ended_at IS NOT NULL
+            AND te.duration_minutes IS NOT NULL
+            AND te.duration_minutes > 0
+            AND (
+              te.task_id IS NULL
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_kernel.task t
+                WHERE t.org_id = te.org_id
+                  AND t.id = te.task_id
+              )
+            )
+        ) te_agg ON TRUE
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND p.hr_okr_objective_id IS NOT NULL
+          AND ${isBudgetManagerExpr}
+        ORDER BY p.updated_at DESC, p.id ASC
+        LIMIT ${PROJECT_TODAY_OKR_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS & manager-only visibility: private projects invisible to the caller never enter this read.
+      sql<{
+        milestone_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        status: string;
+        billable_amount: string;
+        billing_currency: string;
+        billing_status: string;
+        billing_due_on: string | null;
+        accepted_at: Date | string | null;
+        billed_amount: string | null;
+        collected_amount: string | null;
+        task_count: number;
+        done_task_count: number;
+      }>`
+        SELECT
+          pm.id AS milestone_id,
+          pm.project_id,
+          p.owner_user_id,
+          pm.status,
+          pm.billable_amount::text AS billable_amount,
+          pm.billing_currency,
+          pm.billing_status,
+          pm.billing_due_on::text AS billing_due_on,
+          pm.accepted_at,
+          pm.billed_amount::text AS billed_amount,
+          pm.collected_amount::text AS collected_amount,
+          COALESCE(tc.task_count, 0)::int AS task_count,
+          COALESCE(tc.done_task_count, 0)::int AS done_task_count
+        FROM ludy_projects.project_milestone pm
+        JOIN ludy_projects.project p
+          ON p.org_id = pm.org_id
+         AND p.id = pm.project_id
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.count(t.id)::int AS task_count,
+            pg_catalog.count(t.id) FILTER (WHERE t.status = 'done')::int AS done_task_count
+          FROM ludy_projects.project_task pt
+          JOIN ludy_kernel.task t
+            ON t.org_id = pt.org_id
+           AND t.id = pt.task_id
+          WHERE pt.org_id = pm.org_id
+            AND pt.project_id = pm.project_id
+            AND pt.milestone_id = pm.id
+        ) tc ON TRUE
+        WHERE pm.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND pm.status <> 'archived'
+          AND pm.billable_amount IS NOT NULL
+          AND pm.billable_amount > 0
+          AND ${isBudgetManagerExpr}
+          AND (
+            (
+              (
+                pm.status = 'completed'
+                OR (COALESCE(tc.task_count, 0) > 0 AND COALESCE(tc.done_task_count, 0) = COALESCE(tc.task_count, 0))
+              )
+              AND pm.billing_status IN ('none', 'ready_for_acceptance')
+            )
+            OR (
+              pm.billing_due_on IS NOT NULL
+              AND pm.billing_due_on < ${todayVn}::date
+              AND pm.billing_status <> 'collected'
+            )
+            OR (
+              pm.billing_status = 'accepted'
+              AND pm.accepted_at IS NOT NULL
+              AND pm.accepted_at < ${acceptedStaleCutoff}
+            )
+          )
+        ORDER BY pm.billing_due_on ASC NULLS LAST, pm.id ASC
+        LIMIT ${PROJECT_TODAY_MILESTONE_BILLING_LIMIT}`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -652,17 +1003,68 @@ export const projectsToday = defineQuery({
       hasExplicitCostRate: Boolean(r.has_explicit_cost_rate),
     }));
 
+    let okrSlipRows: ProjectTodayOkrSlipRow[] = [];
+    if (okrSlipRes.rows.length > 0 && (await hrModuleAvailable(ctx))) {
+      const objectiveIds = Array.from(new Set(okrSlipRes.rows.map((r) => r.hr_okr_objective_id))).slice(0, 200);
+      const { hrAvailable, objectives } = await fetchHrOkrAlignment(ctx, {
+        includeArchived: false,
+        objectiveIds,
+      });
+      if (hrAvailable && objectives.length > 0) {
+        const activeObjectiveIds = new Set(
+          objectives
+            .filter((o) => o.scope === 'company' && o.status !== 'completed' && o.status !== 'archived')
+            .map((o) => o.id),
+        );
+        okrSlipRows = okrSlipRes.rows
+          .filter((r) => activeObjectiveIds.has(r.hr_okr_objective_id))
+          .map((r) => ({
+            projectId: r.project_id,
+            ownerUserId: r.owner_user_id,
+            hrOkrObjectiveId: r.hr_okr_objective_id,
+            healthStatus: (r.health_status ?? null) as ProjectHealthStatus | null,
+            targetOn: r.target_on,
+            overdueTasks: Number(r.overdue_tasks ?? 0),
+            slippingMilestones: Number(r.slipping_milestones ?? 0),
+            billingMode: r.billing_mode as ProjectBillingMode | null,
+            budgetAmount: r.budget_amount,
+            budgetCurrency: r.budget_currency as ProjectBudgetCurrency,
+            budgetHours: r.budget_hours,
+            billableMinutes: Number(r.billable_minutes ?? 0),
+            spentAmount: r.spent_amount ?? '0',
+          }));
+      }
+    }
+
     let totalCount: number | undefined;
     if (rows.length === PROJECT_TODAY_ROW_LIMIT) {
       const countRow = await base.select(sql<string>`count(DISTINCT t.id)::text`.as('total')).executeTakeFirst();
       totalCount = Number(countRow?.total ?? rows.length);
     }
 
+    const milestoneBillingRows: ProjectTodayMilestoneBillingRow[] = milestoneBillingRes.rows.map((r) => ({
+      milestoneId: r.milestone_id,
+      projectId: r.project_id,
+      ownerUserId: r.owner_user_id,
+      status: r.status as ProjectMilestoneStatus,
+      billableAmount: r.billable_amount,
+      billingCurrency: r.billing_currency as ProjectBudgetCurrency,
+      billingStatus: r.billing_status as ProjectMilestoneBillingStatus,
+      billingDueOn: r.billing_due_on,
+      acceptedAt: r.accepted_at,
+      billedAmount: r.billed_amount,
+      collectedAmount: r.collected_amount,
+      taskCount: Number(r.task_count ?? 0),
+      doneTaskCount: Number(r.done_task_count ?? 0),
+    }));
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
       now,
       budgetRows,
+      okrSlipRows,
+      milestoneBillingRows,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },

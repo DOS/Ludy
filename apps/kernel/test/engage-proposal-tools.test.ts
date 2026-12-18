@@ -35,6 +35,7 @@ const TOOLS: Record<string, string> = {
   ludy_booking_rebook_invite: 'crm.booking.rebook_invite_approved',
   ludy_booking_zns_remind: 'crm.booking.zns_remind_approved',
   ludy_order_zns_notify: 'crm.order.zns_notify_approved',
+  ludy_whatsapp_template_send: 'crm.whatsapp.template_send_approved',
   ludy_order_shipment_create: 'crm.order.shipment_create_approved',
   ludy_sales_order_deliver: 'crm.sales_order.deliver_approved',
   ludy_sales_order_cancel: 'crm.sales_order.cancel_approved',
@@ -56,9 +57,9 @@ const ADS_TOOLS = Object.entries(TOOLS).filter(([, c]) => c.startsWith('ads.')).
 const names = (actor: UserActor) => listed(actor).map((t) => t.name).filter((n) => n in TOOLS);
 
 describe('the Engage proposal tools (#3863)', () => {
-  it('has one tool for each of the 31 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
+  it('has one tool for each of the 32 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
     expect(Object.values(TOOLS).sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(Object.values(TOOLS)).toHaveLength(31);
+    expect(Object.values(TOOLS)).toHaveLength(32);
     for (const raised of ['ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend']) expect(Object.values(TOOLS).join(' ')).not.toContain(raised);
   });
 
@@ -73,7 +74,7 @@ describe('the Engage proposal tools (#3863)', () => {
 
   it('makes each a write descriptor under its twin\'s scope, with a strict argument schema, a module where the app can be switched off, and a description that says it only asks', () => {
     const all = listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((t) => t.name in TOOLS);
-    expect(all.length).toBe(31);
+    expect(all.length).toBe(32);
     for (const tool of all) {
       const twin = ENGAGE_PROPOSALS.find((p) => p.command === TOOLS[tool.name]);
       expect(tool.writeScope, tool.name).toBe(twin?.scope);
@@ -95,6 +96,7 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_sales_order_deliver')).toBe('crm');
     expect(module('ludy_sales_order_cancel')).toBe('crm');
     expect(module('ludy_order_zns_notify')).toBe('crm');
+    expect(module('ludy_whatsapp_template_send')).toBe('crm');
     expect(module('ludy_email_campaign_schedule')).toBe('email');
     expect(module('ludy_email_contact_invite')).toBe('email');
     for (const tool of ADS_TOOLS) expect(module(tool), tool).toBe('ads');

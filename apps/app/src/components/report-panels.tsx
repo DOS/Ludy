@@ -20,6 +20,7 @@ import { adsRange, hasFigures } from '../lib/ads.ts';
 import { client, errorMessage, orpc } from '../lib/api.ts';
 import { pipelineTotals } from '../lib/reports.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+import { CoworkerTelemetrySection } from './coworker-telemetry-section.tsx';
 import { SalesTargetCard } from './sales-target-card.tsx';
 import { SocialMetrics } from './social-metrics.tsx';
 import { ConversationDraftOutcomesPanel } from './conversation-draft-outcomes.tsx';
@@ -338,6 +339,9 @@ export function SalesPanel({ slug }: { slug: string }) {
       )}
       <div className="mt-4">
         <SalesTargetCard />
+      </div>
+      <div className="mt-4">
+        <CoworkerTelemetrySection />
       </div>
     </section>
   );

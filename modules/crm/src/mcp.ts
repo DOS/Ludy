@@ -26,14 +26,15 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
-import { resolvePartyZnsConsents } from '@ludy/kernel';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { computeMcpSourceSnapshotToken, resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, requireMcpGrant, type QueryContext } from '@ludy/kernel-runtime';
 import { DAY_MS, LOOKAHEAD_DAYS, isoSlot, slotReads, spreadSlots, typeSlots, zSuggestWindow } from './agent.ts';
 import { verifiedZaloSharedPhones } from './booking-zns.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
+import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
 import { buyerOf, loadDeliveries as loadOrderDeliveries, loadLines as loadOrderLines, orderNotFound } from './sales-orders.ts';
 
@@ -228,10 +229,15 @@ export interface McpQuoteLine {
   vatRate: string | number | null;
   amount: string;
   vatAmount: string;
+  optional: boolean;
+  selected: boolean;
 }
 export interface McpQuoteFull extends McpQuote {
   notes: string | null;
   terms: string | null;
+  acceptedByName: string | null;
+  acceptedNote: string | null;
+  acceptedAt: string | null;
   buyer: { name: string; taxCode: string | null } | null;
   lines: McpQuoteLine[];
 }
@@ -301,6 +307,9 @@ export const mcpQuote = defineQuery({
       ...quoteOf(rest),
       notes: line(full.notes, LONG_TEXT_MAX),
       terms: line(full.terms, LONG_TEXT_MAX),
+      acceptedByName: line(full.acceptedByName ?? null, TEXT_MAX),
+      acceptedNote: line(full.acceptedNote ?? null, LONG_TEXT_MAX),
+      acceptedAt: full.acceptedAt ?? null,
       buyer: full.buyer === null ? null : { name: plainLine(full.buyer.name, TEXT_MAX), taxCode: line(full.buyer.taxCode, 30) },
       lines: full.lines.map((l) => ({
         lineNo: l.lineNo,
@@ -313,6 +322,8 @@ export const mcpQuote = defineQuery({
         vatRate: l.vatRate,
         amount: l.amount,
         vatAmount: l.vatAmount,
+        optional: l.optional ?? false,
+        selected: l.selected ?? true,
       })),
     };
   },
@@ -871,4 +882,252 @@ export const mcpBookingSlots = defineQuery({
   },
 });
 
-export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpQuotes, mcpQuote, mcpQuotePresets, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];
+export interface McpDealContext {
+  deal: McpDeal;
+  party: {
+    id: string;
+    kind: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+  } | null;
+  quotes: Array<{
+    id: string;
+    number: string | null;
+    revision: number;
+    status: string;
+    expired: boolean;
+    total: string;
+    validUntil: string;
+    sentAt: string | null;
+    firstViewedAt: string | null;
+  }>;
+  openNextSteps: Array<{
+    id: string;
+    reason: string;
+    sinceOn: string;
+    snoozedUntil: string | null;
+  }>;
+  recentBundles: Array<{
+    id: string;
+    status: DyBundleStatus;
+    sourceKind: DyBundleSourceKind;
+    origin: DyBundleOrigin;
+    editedBeforeApprove: boolean;
+    createdAt: string;
+    expiresAt: string;
+  }>;
+  conversations: Array<{
+    id: string;
+    kind: string;
+    status: string;
+    subject: string | null;
+    lastMessageAt: string | null;
+    lastInboundAt: string | null;
+  }>;
+  publishedMeetings: Array<{
+    id: string;
+    title: string;
+    publishedAt: string;
+    sourceSnapshotToken: string;
+  }>;
+  tainted: true;
+}
+
+/**
+ * `ludy_deal_context`: composite company-grant read returning one deal, canonical contact summary, recent quotes,
+ * open next steps, recent pre-staged Dy action bundles, recent party conversations, and visible published
+ * meetings (each with its `sourceSnapshotToken`) in a single MCP call (#9313).
+ * Gated strictly to company grants holding `ludy.engage.write` (`GRANTORS`). All text is scrubbed via plainLine and marked `tainted: true`.
+ */
+export const mcpDealContext = defineQuery({
+  name: 'crm.mcp.deal_context',
+  input: zMcpDealContextInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpDealContext> => {
+    requireMcpGrant(ctx, { companyOnly: true, scope: 'ludy.engage.write' });
+    const row = await dealBase(ctx).select('d.source_conversation_id').where('d.id', '=', input.dealId).executeTakeFirst();
+    if (!row) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
+    const deal = dealOf(row);
+    const meetingsOn = ctx.installed('meetings') && (ctx.appEnabled ? await ctx.appEnabled('meetings') : true);
+
+    const [partyRes, quotesRes, stepsRes, bundlesRes, convsRes, meetingsRes] = await Promise.all([
+      sql<{
+        id: string;
+        kind: string;
+        name: string;
+        email: string | null;
+        phone: string | null;
+        email_trust: string | null;
+        phone_trust: string | null;
+        erased: boolean;
+      }>`
+        SELECT k.id,
+               k.kind,
+               k.name,
+               k.email,
+               k.phone,
+               k.email_trust,
+               k.phone_trust,
+               (p.erased_at IS NOT NULL OR k.erased_at IS NOT NULL OR p.name = ${ERASED_PARTY_NAME} OR k.name = ${ERASED_PARTY_NAME}) AS erased
+        FROM ludy_kernel.party p
+        JOIN ludy_kernel.party k ON k.org_id = p.org_id AND k.id = coalesce(p.duplicate_of, p.id) AND k.duplicate_of IS NULL
+        WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${deal.partyId}::uuid
+        LIMIT 1`.execute(ctx.trx),
+      sql<{
+        id: string;
+        number: string | null;
+        revision: number;
+        status: string;
+        expired: boolean;
+        total: string;
+        valid_until: string;
+        sent_at: Date | null;
+        first_viewed_at: Date | null;
+      }>`
+        SELECT q.id,
+               q.number,
+               q.revision,
+               q.status,
+               (q.status = 'sent' AND q.valid_until < (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS expired,
+               q.total::text AS total,
+               q.valid_until::text AS valid_until,
+               q.sent_at,
+               q.first_viewed_at
+        FROM ludy_crm.quote q
+        JOIN ludy_kernel.party qp ON qp.org_id = q.org_id AND qp.id = q.party_id
+        JOIN ludy_kernel.party dp ON dp.org_id = q.org_id AND dp.id = ${deal.partyId}::uuid
+        WHERE q.org_id = ${ctx.orgId}::uuid
+          AND q.deal_id = ${deal.id}::uuid
+          AND coalesce(qp.duplicate_of, qp.id) = coalesce(dp.duplicate_of, dp.id)
+        ORDER BY q.created_at DESC, q.id DESC
+        LIMIT 5`.execute(ctx.trx),
+      sql<{ id: string; reason: string; since_on: string; snoozed_until: Date | null }>`
+        SELECT n.id, n.reason, n.since_on::text AS since_on, n.snoozed_until
+        FROM ludy_crm.deal_next_step n
+        WHERE n.org_id = ${ctx.orgId}::uuid
+          AND n.deal_id = ${deal.id}::uuid
+          AND n.status = 'open'
+        ORDER BY n.since_on ASC, n.id ASC
+        LIMIT 10`.execute(ctx.trx),
+      sql<{
+        id: string;
+        status: DyBundleStatus;
+        source_kind: DyBundleSourceKind;
+        origin: DyBundleOrigin;
+        edited_before_approve: boolean;
+        created_at: Date;
+        expires_at: Date;
+      }>`
+        SELECT id, status, source_kind, origin, edited_before_approve, created_at, expires_at
+        FROM ludy_crm.dy_action_bundle
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND deal_id = ${deal.id}::uuid
+          AND status <> 'expired'
+        ORDER BY created_at DESC, id DESC
+        LIMIT 5`.execute(ctx.trx),
+      sql<{
+        id: string;
+        kind: string;
+        status: string;
+        subject: string | null;
+        last_message_at: Date | null;
+        last_inbound_at: Date | null;
+      }>`
+        SELECT c.id, c.kind, c.status, c.subject, c.last_message_at, c.last_inbound_at
+        FROM ludy_kernel.conversation c
+        LEFT JOIN ludy_kernel.party p ON p.org_id = c.org_id AND p.id = c.party_id
+        LEFT JOIN ludy_kernel.party dp ON dp.org_id = c.org_id AND dp.id = ${deal.partyId}::uuid
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND (
+            c.id = ${row.source_conversation_id ?? null}::uuid
+            OR coalesce(p.duplicate_of, p.id) = coalesce(dp.duplicate_of, dp.id)
+          )
+        ORDER BY coalesce(c.last_message_at, c.created_at) DESC, c.id DESC
+        LIMIT 5`.execute(ctx.trx),
+      input.meetingId && meetingsOn
+        ? ctx
+            .query<{
+              meetingSnapshots?: Array<{ id: string; title: string; publishedAt: string; minutesVersion: string }>;
+            }>('meetings.mcp.visible_ids', {
+              meetingIds: [input.meetingId],
+            })
+            .catch((error: unknown) => {
+              if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+                return { status: 'recovered' as const };
+              }
+              throw error;
+            })
+        : Promise.resolve({ status: 'recovered' as const }),
+    ]);
+
+    const partyRow = partyRes.rows[0];
+    const party =
+      partyRow && !partyRow.erased
+        ? {
+            id: partyRow.id,
+            kind: partyRow.kind,
+            name: plainLine(partyRow.name, TEXT_MAX),
+            email: partyRow.email_trust === 'unverified' ? null : line(partyRow.email, 254),
+            phone: partyRow.phone_trust === 'unverified' ? null : line(partyRow.phone, 40),
+          }
+        : null;
+
+    return {
+      deal,
+      party,
+      quotes: quotesRes.rows.map((q) => ({
+        id: q.id,
+        number: q.number,
+        revision: q.revision,
+        status: q.status,
+        expired: q.expired,
+        total: q.total,
+        validUntil: q.valid_until,
+        sentAt: q.sent_at ? iso(q.sent_at) : null,
+        firstViewedAt: q.first_viewed_at ? iso(q.first_viewed_at) : null,
+      })),
+      openNextSteps: stepsRes.rows.map((s) => ({
+        id: s.id,
+        reason: s.reason,
+        sinceOn: s.since_on,
+        snoozedUntil: s.snoozed_until ? iso(s.snoozed_until) : null,
+      })),
+      recentBundles: bundlesRes.rows.map((b) => ({
+        id: b.id,
+        status: b.status,
+        sourceKind: b.source_kind,
+        origin: b.origin,
+        editedBeforeApprove: b.edited_before_approve,
+        createdAt: iso(b.created_at),
+        expiresAt: iso(b.expires_at),
+      })),
+      conversations: convsRes.rows.map((c) => ({
+        id: c.id,
+        kind: c.kind,
+        status: c.status,
+        subject: line(c.subject, TEXT_MAX),
+        lastMessageAt: c.last_message_at ? iso(c.last_message_at) : null,
+        lastInboundAt: c.last_inbound_at ? iso(c.last_inbound_at) : null,
+      })),
+      publishedMeetings:
+        meetingsRes.status === 'ok'
+          ? (meetingsRes.value.meetingSnapshots ?? []).map((m) => ({
+              id: m.id,
+              title: plainLine(m.title, TEXT_MAX),
+              publishedAt: m.publishedAt,
+              sourceSnapshotToken: computeMcpSourceSnapshotToken({
+                orgId: ctx.orgId,
+                sourceKind: 'meeting_published',
+                scopeId: m.id,
+                canonicalVersion: m.minutesVersion,
+              }),
+            }))
+          : [],
+      tainted: true,
+    };
+  },
+});
+
+export const mcpCrmQueries = [mcpDeals, mcpDeal, mcpDealContext, mcpQuotes, mcpQuote, mcpQuotePresets, mcpSalesOrders, mcpSalesOrder, mcpBookings, mcpBookingSlots];

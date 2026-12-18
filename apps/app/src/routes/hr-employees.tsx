@@ -4,7 +4,7 @@
 // only: the server, the database's policies and the menu all say so. Every read of this data is a sensitive query that leaves an audit row first, so the screen asks once and
 // never refetches by itself (no refetch on focus, no polling).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRouter } from '@tanstack/react-router';
+import { Link, useRouter } from '@tanstack/react-router';
 import { startTransition, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -23,7 +23,7 @@ import {
   type LegalEntity,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
@@ -110,6 +110,8 @@ import {
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, MoneyText, PageCanvas, PageHeader, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import { useListPeekNav, isInteractiveRowTarget } from '../lib/list-peek-nav.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -1144,18 +1146,33 @@ export function LeaveApprovalQueue() {
                     <Badge variant="outline">{tm(`leave.kinds.${r.kind}`)}</Badge>
                     <Badge variant="secondary">{tm(`leave.statuses.${r.status}`)}</Badge>
                   </div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    className={PHONE_TARGET}
-                    data-peek-trigger={r.id}
-                    data-testid="hr-leave-queue-peek-btn"
-                    aria-label={t('peek.inspectOf', { name: r.employeeName })}
-                    onClick={() => peek.openPeek(r.id)}
-                  >
-                    {t('peek.inspect')}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(() => {
+                      const orgSlug = getCurrentOrg();
+                      return orgSlug ? (
+                        <Link
+                          to={messengerObjectThreadPath(orgSlug, 'hr_leave_request', r.id) as never}
+                          onClick={(event) => event.stopPropagation()}
+                          className={buttonVariants({ variant: 'ghost', size: 'xs', className: PHONE_TARGET })}
+                          data-testid="hr-leave-messenger-link"
+                        >
+                          {t('leaveQueue.discussInMessenger')}
+                        </Link>
+                      ) : null;
+                    })()}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className={PHONE_TARGET}
+                      data-peek-trigger={r.id}
+                      data-testid="hr-leave-queue-peek-btn"
+                      aria-label={t('peek.inspectOf', { name: r.employeeName })}
+                      onClick={() => peek.openPeek(r.id)}
+                    >
+                      {t('peek.inspect')}
+                    </Button>
+                  </div>
                 </div>
                 {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
                   <p className="text-xs text-muted-foreground tabular-nums">
@@ -2101,7 +2118,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             />
             <HrRecognitionDisciplineWorkspace employees={allRows} entities={entities} />
             <HrAppraisalCyclesPanel entities={entities} />
-            <HrOkrPanel mode="manager" />
+            <HrOkrPanel mode="manager" slug={org.data?.slug ?? observedSlug} />
             <HrOneOnOnePanel mode="manager" />
           </TabsContent>
         )}

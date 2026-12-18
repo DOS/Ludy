@@ -15,8 +15,12 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { orpc } from '../lib/api.ts';
+import { copyInsightsText } from '../lib/meeting-insights-workbench.ts';
+import { computeZaloBudget, formatZaloCopyFallback, selectAllZaloKeys } from '../lib/meeting-share-governance-workbench.ts';
 import { putReplyHandoff } from '../lib/reply-handoff.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 const ZALO = 'zalo_oa';
 // A customer with many Zalo threads is rare; the panel offers the latest few.
@@ -112,7 +116,7 @@ export function MeetingZalo({
   const lists = useQueries({ queries: partyIds.map((partyId) => ({ ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }), ...FRESH, retry: false })) });
   const threads = zaloThreadsOf(lists.map((q) => q.data));
   if (!on || threads.length === 0) return null;
-  return <ZaloPanel title={title} summary={summary} decisions={decisions} items={items} threads={threads} idPrefix={idPrefix} />;
+  return <ZaloPanel key={meetingId} title={title} summary={summary} decisions={decisions} items={items} threads={threads} idPrefix={idPrefix} />;
 }
 
 function ZaloPanel({
@@ -145,6 +149,7 @@ function ZaloPanel({
   const [tickedItems, setTickedItems] = useState<readonly string[]>([]);
   const [storageFailed, setStorageFailed] = useState(false);
   const [opening, setOpening] = useState(false);
+  const copyFallback = useCopyFeedback(copyInsightsText);
 
   const index = Math.max(0, threads.findIndex((th) => th.id === picked));
   const thread = threads[index];
@@ -176,6 +181,12 @@ function ZaloPanel({
   // A thread that cannot be read now (access taken away, a network error) is not offered: the button stays off and says the channel cannot be answered from here.
   const reason = failed ? 'not_supported' : detail ? (!detail.reply.allowed ? (detail.reply.reason ?? 'not_supported') : expired ? 'window_closed' : null) : null;
   const canOpen = allowed && draft.hasLines && draft.fits && !opening;
+  const budget = computeZaloBudget(draft.length, MEETING_ZALO_DRAFT_MAX);
+  const allDecisionsSelected = decisions.length > 0 && decisions.every((d) => tickedDecisions.includes(d));
+  const anyDecisionsSelected = decisions.some((d) => tickedDecisions.includes(d));
+  const itemIds = items.map((it) => it.id);
+  const allItemsSelected = itemIds.length > 0 && itemIds.every((id) => tickedItems.includes(id));
+  const anyItemsSelected = itemIds.some((id) => tickedItems.includes(id));
   const name = (i: number): string => {
     const d = details[i]?.data as ConversationDetail | undefined;
     return t('threadOption', { name: d?.conversation.contact.partyName ?? d?.conversation.contact.displayName ?? t('noName'), channel: d?.conversation.channel.displayName ?? 'Zalo' });
@@ -205,7 +216,7 @@ function ZaloPanel({
           <label htmlFor={`${idPrefix}zalo-thread`} className="text-xs font-medium text-muted-foreground">
             {t('thread')}
           </label>
-          <NativeSelect id={`${idPrefix}zalo-thread`} value={thread.id} onChange={(e) => setPicked(e.target.value)}>
+          <NativeSelect id={`${idPrefix}zalo-thread`} className={PHONE_TARGET} value={thread.id} onChange={(e) => setPicked(e.target.value)}>
             {threads.map((th, i) => (
               <NativeSelectOption key={th.id} value={th.id}>
                 {name(i)}
@@ -217,8 +228,32 @@ function ZaloPanel({
       {decisions.length > 0 && (
         <fieldset className="space-y-1">
           <legend className="text-xs font-medium text-muted-foreground">{t('decisions')}</legend>
+          <div className="flex flex-wrap items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={PHONE_TARGET}
+              disabled={allDecisionsSelected}
+              onClick={() => setTickedDecisions(selectAllZaloKeys(decisions))}
+              data-testid="meeting-zalo-decisions-select-all"
+            >
+              {t('selectAll')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={PHONE_TARGET}
+              disabled={!anyDecisionsSelected}
+              onClick={() => setTickedDecisions([])}
+              data-testid="meeting-zalo-decisions-clear-all"
+            >
+              {t('clearAll')}
+            </Button>
+          </div>
           {decisions.map((d, i) => (
-            <label key={`d${i}`} className="flex items-start gap-2 text-sm">
+            <label key={`d${i}`} className={`flex items-start gap-2 text-sm ${PHONE_TARGET}`}>
               <Checkbox checked={tickedDecisions.includes(d)} onCheckedChange={(on) => setTickedDecisions(toggle(tickedDecisions, d, on === true))} />
               <span className="min-w-0 whitespace-pre-wrap break-words">{d}</span>
             </label>
@@ -228,8 +263,32 @@ function ZaloPanel({
       {items.length > 0 && (
         <fieldset className="space-y-1">
           <legend className="text-xs font-medium text-muted-foreground">{t('items')}</legend>
+          <div className="flex flex-wrap items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={PHONE_TARGET}
+              disabled={allItemsSelected}
+              onClick={() => setTickedItems(selectAllZaloKeys(itemIds))}
+              data-testid="meeting-zalo-items-select-all"
+            >
+              {t('selectAll')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={PHONE_TARGET}
+              disabled={!anyItemsSelected}
+              onClick={() => setTickedItems([])}
+              data-testid="meeting-zalo-items-clear-all"
+            >
+              {t('clearAll')}
+            </Button>
+          </div>
           {items.map((it) => (
-            <label key={it.id} className="flex items-start gap-2 text-sm">
+            <label key={it.id} className={`flex items-start gap-2 text-sm ${PHONE_TARGET}`}>
               <Checkbox checked={tickedItems.includes(it.id)} onCheckedChange={(on) => setTickedItems(toggle(tickedItems, it.id, on === true))} />
               <span className="min-w-0 break-words">
                 {it.title}
@@ -241,7 +300,7 @@ function ZaloPanel({
       )}
       {summary !== null && summary.trim() !== '' && (
         <div className="space-y-1">
-          <label className="flex items-start gap-2 text-sm">
+          <label className={`flex items-start gap-2 text-sm ${PHONE_TARGET}`}>
             <Checkbox checked={includeSummary} onCheckedChange={(on) => setIncludeSummary(on === true)} />
             <span>{t('summary')}</span>
           </label>
@@ -253,21 +312,67 @@ function ZaloPanel({
           {t('preview')}
         </label>
         <Textarea id={`${idPrefix}zalo-preview`} readOnly rows={Math.min(12, Math.max(4, draft.text.split('\n').length))} value={draft.text} />
-        <p className={draft.fits ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>{t('count', { count: String(draft.length), max: String(MEETING_ZALO_DRAFT_MAX) })}</p>
+        <div className="space-y-1">
+          <div
+            role="meter"
+            aria-label={t('budgetLabel')}
+            aria-valuemin={0}
+            aria-valuemax={budget.max}
+            aria-valuenow={Math.min(budget.length, budget.max)}
+            aria-valuetext={t('count', { count: String(draft.length), max: String(MEETING_ZALO_DRAFT_MAX) })}
+            className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+            data-testid="meeting-zalo-budget"
+            data-tone={budget.tone}
+          >
+            <div
+              className={`h-full transition-all ${budget.tone === 'over' ? 'bg-destructive' : budget.tone === 'near' ? 'bg-warning' : 'bg-primary'}`}
+              style={{ width: `${budget.percent}%` }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className={draft.fits ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>{t('count', { count: String(draft.length), max: String(MEETING_ZALO_DRAFT_MAX) })}</p>
+            <p className={budget.tone === 'over' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'} data-testid="meeting-zalo-budget-remaining">
+              {budget.remaining >= 0
+                ? t('budgetRemaining', { count: String(budget.remaining) })
+                : t('budgetOver', { count: String(Math.abs(budget.remaining)) })}
+            </p>
+          </div>
+        </div>
         {!draft.fits && <ErrorText>{t('tooLong')}</ErrorText>}
         {!draft.hasLines && <p className="text-xs text-muted-foreground">{t('nothing')}</p>}
       </div>
       {!detail && !failed && <p className="text-xs text-muted-foreground">{t('loading')}</p>}
       {reason !== null && (
-        <p className="text-xs text-foreground" role="status" data-testid="meeting-zalo-closed">
-          {t('closed', { reason: tc(`replyBlocked.${reason}` as never) })}
-        </p>
+        <div className="space-y-1">
+          <p className="text-xs text-foreground" role="status" data-testid="meeting-zalo-closed">
+            {t('closed', { reason: tc(`replyBlocked.${reason}` as never) })}
+          </p>
+          <p className="text-xs text-muted-foreground" data-testid="meeting-zalo-copy-fallback-hint">
+            {t('copyFallbackHint')}
+          </p>
+        </div>
       )}
       {storageFailed && <ErrorText>{t('storageFailed')}</ErrorText>}
       <p className="text-xs text-muted-foreground">{t('sendNote')}</p>
-      <Button type="button" size="sm" disabled={!canOpen} loading={opening} onClick={open} data-testid="meeting-zalo-open">
-        {t('open')}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" size="sm" className={PHONE_TARGET} disabled={!canOpen} loading={opening} onClick={open} data-testid="meeting-zalo-open">
+          {t('open')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={PHONE_TARGET}
+          disabled={!draft.hasLines}
+          onClick={() => copyFallback.run(formatZaloCopyFallback(draft.text))}
+          data-testid="meeting-zalo-copy"
+        >
+          {t('copyFallback')}
+        </Button>
+      </div>
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="meeting-zalo-copy-status">
+        {copyFallback.state === 'copied' ? t('copied') : copyFallback.state === 'failed' ? t('copyFailed') : ''}
+      </p>
     </section>
   );
 }

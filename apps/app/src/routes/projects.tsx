@@ -441,10 +441,18 @@ export function ProjectsPage() {
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [goalFilter, setGoalFilter] = useState('');
-  const [hrOkrFilter, setHrOkrFilter] = useState('');
+  const [hrOkrFilter, setHrOkrFilter] = useState(() => {
+    if (typeof window === 'undefined' || !window.location) return '';
+    const okr = new URLSearchParams(window.location.search).get('okr') ?? '';
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(okr) ? okr : '';
+  });
   const [search, setSearch] = useState('');
+  const prevProjectsSlugRef = useRef(slug);
   useEffect(() => {
-    setHrOkrFilter('');
+    if (prevProjectsSlugRef.current !== slug) {
+      prevProjectsSlugRef.current = slug;
+      setHrOkrFilter('');
+    }
   }, [slug]);
   const [portfolioHealth, setPortfolioHealth] = useState<PortfolioHealthFilter>('all');
   const [portfolioOwner, setPortfolioOwner] = useState('');
@@ -2363,7 +2371,12 @@ export function ProjectDetailView({
   const openCount = tasks.filter((item) => item.status !== 'done' && item.status !== 'cancelled').length;
   const completedTasks = tasks
     .filter((item) => item.status === 'done' && !isOptimisticTaskPending(activeQueryClient, item.id))
-    .map((item) => ({ id: item.id, title: item.title, tainted: item.tainted }));
+    .map((item) => ({
+      id: item.id,
+      title: item.title,
+      tainted: item.tainted,
+      milestoneId: item.milestoneId ?? null,
+    }));
   const doneCount = completedTasks.length;
   const boardFiltered =
     Boolean(positionId) ||
@@ -4131,6 +4144,13 @@ export function ProjectDetailView({
         <ProjectTimeTab
           slug={slug}
           projectId={project.id}
+          project={{
+            id: project.id,
+            name: project.name,
+            status: project.status,
+            visibility: project.visibility,
+            clientPartyId: project.clientPartyId ?? null,
+          }}
           canWrite={project.canWrite}
           tasks={resolveTimeTabTasks({
             boardFiltered,
@@ -5027,8 +5047,16 @@ export function ProjectDetailView({
         open={milestonesOpen}
         onOpenChange={setMilestonesOpen}
         projectId={project.id}
+        projectName={project.name}
+        projectStatus={project.status}
+        projectVisibility={project.visibility}
+        clientPartyId={project.clientPartyId ?? null}
+        completedTasks={completedTasks}
+        slug={slug}
+        projectCurrency={project.budgetCurrency}
         activeMilestones={board.milestones ?? []}
         canManage={project.canManage && project.status !== 'archived'}
+        canViewFinancials={project.canManage}
         goalsEnabled={board.goalsEnabled === true}
         selectedMilestoneId={milestoneFilter}
         onFilterMilestone={(nextMilestoneId) => {

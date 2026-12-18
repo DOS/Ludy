@@ -10,14 +10,9 @@ const APP_DISPLAY_NAME: Record<string, string> = {
 
 export async function openApp(page: Page, name: string): Promise<void> {
   const targetName = APP_DISPLAY_NAME[name] ?? name;
-  const nav = page.getByRole('navigation');
-  const directList = nav.getByRole('list', { name: 'Ứng dụng' });
-  if ((await directList.count()) > 0 && (await directList.isVisible())) {
-    await directList.getByRole('link', { name: targetName, exact: true }).click();
-    return;
-  }
-  await nav.getByTestId('app-switcher-trigger').click();
-  const popover = page.getByTestId('app-switcher-popover');
-  await expect(popover).toBeVisible();
-  await popover.getByRole('link', { name: targetName, exact: true }).click();
+  const nav = page.getByRole('navigation', { name: 'Ứng dụng' });
+  const link = nav.getByRole('link', { name: new RegExp('^' + targetName), exact: false });
+  await link.click();
+  // Wait for the route transition to complete so the sidebar is rendered before continuing
+  await expect(link).toHaveAttribute('aria-current', 'page');
 }

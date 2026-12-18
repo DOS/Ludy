@@ -26,6 +26,8 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
+import { completedTasksOfBoard } from './project-acceptance-sign-handoff.tsx';
+import type { MilestoneBillingDrawerProject } from './projects/milestone-billing-drawer.tsx';
 import { ProjectBudgetSection } from './projects/project-budget-card.tsx';
 import { ProjectExpensesCard } from './projects/project-expenses-card.tsx';
 import { ProjectTimeBillingHandoffDialog } from './projects/project-time-billing-handoff-dialog.tsx';
@@ -1142,6 +1144,7 @@ export function TaskTimeTrackingPanel({
 export function ProjectTimeTab({
   slug,
   projectId,
+  project,
   canWrite,
   tasks,
   tasksError,
@@ -1152,6 +1155,7 @@ export function ProjectTimeTab({
 }: {
   slug?: string | undefined;
   projectId: string;
+  project?: MilestoneBillingDrawerProject | undefined;
   canWrite: boolean;
   tasks: readonly ProjectTaskCard[];
   tasksError?: unknown;
@@ -1623,11 +1627,15 @@ export function ProjectTimeTab({
           <ProjectBudgetSection
             projectId={projectId}
             slug={slug}
+            project={project}
+            completedTasks={completedTasksOfBoard(tasks)}
             timeZone={timeZone}
             summary={summary.budgetSummary}
             marginSummary={summary.marginSummary}
+            milestoneBillingSummary={summary.milestoneBillingSummary}
             defaultHourlyCostRate={summary.defaultHourlyCostRate}
             canManage={effectiveCanWrite && summary.canManageProject}
+            canViewFinancials={summary.canManageProject}
           />
 
           <ProjectExpensesCard

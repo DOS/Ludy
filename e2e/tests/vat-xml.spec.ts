@@ -24,7 +24,7 @@ test('export the VAT return of a month as the HTKK XML of form 01/GTGT', async (
     await signInNewUser(page, newEmail('vatxml'));
   });
   const slug = await createOrg(page, ORG_NAME);
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('the XML export waits for the org tax code', async () => {
     await openApp(page, 'Tài chính');
@@ -34,7 +34,7 @@ test('export the VAT return of a month as the HTKK XML of form 01/GTGT', async (
   });
 
   await test.step('set the org tax code in Settings', async () => {
-    await page.getByRole('navigation').getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
     await page.getByRole('button', { name: 'Nhập', exact: true }).click();
     const form = page.getByRole('form', { name: 'Mã số thuế' });
     await form.getByLabel('Mã số thuế').fill(SELLER_TAX_CODE);

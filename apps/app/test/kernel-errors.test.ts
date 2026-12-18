@@ -203,6 +203,10 @@ const NOT_SHOWN: Record<string, string> = {
   PREFS_VERSION_CHANGED: 'public email unsubscribe',
   // Unauthenticated public bio image concurrency saturation (#8199): answered directly on /b/:slug/img/:file with 503 + Retry-After, never shown in the SPA.
   BUSY: 'public bio image',
+  // System/MCP-only staging refusals for event-driven Dy action bundles (#9313): never raised by SPA screens.
+  BUNDLE_STAGE_CONFLICT: 'crm dy bundle stage',
+  CONVERSATION_REQUIRED: 'crm dy bundle stage',
+  PARTY_MISMATCH: 'crm dy bundle stage',
 };
 
 function sources(dir: string): string[] {

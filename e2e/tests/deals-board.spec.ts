@@ -41,7 +41,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
   await openApp(page, 'CRM');
-  await page.getByRole('navigation').getByRole('link', { name: 'Cơ hội' }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cơ hội' }).click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
   const board = page.getByTestId('deal-board');
 

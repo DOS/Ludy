@@ -4,8 +4,9 @@
 // - Who: owners, admins and members, a user only, with a whole-books scope (as finance.party.invoice_summary): a partial scope gets SIGNAL_PARTIAL_VIEW_CODE and no amount.
 // - invoiced: from the e-invoice draft lines that carry the order (source_kind 'crm.sales_order'): none, draft (none issued), issued (every drafted line issued) or partly.
 // - The documents: the sale documents in the books (not voided) of the drafts' buyers whose lines carry the order (purchase_line.source_*, carried when the issued invoice was recorded).
-// - openAmount, state and dueDate: finance.aging's own rule, through the same loader (loadCustomers): each customer's 131 balance laid over its sales invoices, oldest paid first, each due
-//   at the invoice date plus the customer's terms, else the org's; what is left on the order's documents is what the order still owes, so the chip never contradicts the aging card.
+// - openAmount, state, dueDate, estimated, undatedAmount: finance.aging's own rule, through the same loader (loadCustomers): each customer's 131 balance laid over its sales invoices,
+//   oldest paid first, each due at the invoice date plus the customer's terms, else the org's; what is left on the order's documents is what the order still owes, so the chip never
+//   contradicts the aging card. When the customer also has an undated 131 balance (`customer.receivable.other > 0`, #9257), the item carries `estimated: true` and `undatedAmount`.
 // Cost: one read of the draft lines by the unique (org_id, source_kind, source_id, source_line_no) index, one read of the drafts' buyers' sale documents joined to their lines by the
 // document key, then the reminders' loader for those customers only, once per legal entity holding one of the documents. At most SALES_ORDER_SETTLEMENT_ORDERS_MAX orders.
 import { sql } from 'kysely';
@@ -48,18 +49,20 @@ export function invoicedOf(states: readonly string[] | undefined): SalesOrderSet
   return issued === states.length ? 'issued' : 'partly';
 }
 
-// The order's state from its documents and what is still owed on them (the aging's open invoices).
+// The order's state from its documents, what is still owed on them (the aging's open invoices), and any undated 131 balance on the order's customer(s).
 export function settlementOf(
   documentCount: number,
   issuedTotal: InstanceType<typeof Decimal>,
   open: readonly OpenOnDocument[],
-): Pick<SalesOrderSettlementItem, 'openAmount' | 'state' | 'dueDate'> {
+  undatedAmount?: InstanceType<typeof Decimal>,
+): Pick<SalesOrderSettlementItem, 'openAmount' | 'state' | 'dueDate' | 'estimated' | 'undatedAmount'> {
   if (documentCount === 0) return { openAmount: '0', state: 'not_invoiced', dueDate: null };
+  const estimate = undatedAmount?.greaterThan(0) ? { estimated: true, undatedAmount: canonical(undatedAmount) } : {};
   const openAmount = open.reduce((sum, o) => sum.plus(money(o.amountDue)), new Decimal(0));
-  if (!openAmount.greaterThan(0)) return { openAmount: '0', state: 'paid', dueDate: null };
+  if (!openAmount.greaterThan(0)) return { openAmount: '0', state: 'paid', dueDate: null, ...estimate };
   const dueDate = open.map((o) => o.dueDate).sort()[0] ?? null;
   const state = open.some((o) => o.daysOverdue > 0) ? 'overdue' : openAmount.lessThan(issuedTotal) ? 'partly_paid' : 'unpaid';
-  return { openAmount: canonical(openAmount), state, dueDate };
+  return { openAmount: canonical(openAmount), state, dueDate, ...estimate };
 }
 
 export const salesOrderSettlementQuery = defineQuery({
@@ -79,24 +82,22 @@ export const salesOrderSettlementQuery = defineQuery({
     for (const id of input.orderIds) if (!asked.has(id.toLowerCase())) asked.set(id.toLowerCase(), id);
     const orderIds = [...asked.keys()];
 
-    // The drafted lines of the orders, with the draft's state and buyer.
+    // The drafted lines of the orders, with the draft's state.
     const draftLines = await ctx.trx
       .selectFrom('ludy_finance.einvoice_draft_line as l')
       .innerJoin('ludy_finance.einvoice_draft as d', (join) => join.onRef('d.org_id', '=', 'l.org_id').onRef('d.legal_entity_id', '=', 'l.legal_entity_id').onRef('d.id', '=', 'l.draft_id'))
-      .select(['l.source_id', 'd.state', 'd.buyer_party_id'])
+      .select(['l.source_id', 'd.state'])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.source_kind', '=', ORDER_SOURCE_KIND)
       .where('l.source_id', 'in', orderIds)
       .execute();
     const statesByOrder = new Map<string, string[]>();
-    const buyers = new Set<string>();
     for (const r of draftLines) {
       if (r.source_id === null) continue;
       const key = r.source_id.toLowerCase();
       const states = statesByOrder.get(key) ?? [];
       states.push(r.state);
       statesByOrder.set(key, states);
-      if (r.buyer_party_id !== null) buyers.add(r.buyer_party_id);
     }
 
     // The buyers' sale documents in the books whose lines carry one of the orders; a party and the parties marked as its duplicates are one customer.
@@ -120,6 +121,7 @@ export const salesOrderSettlementQuery = defineQuery({
 
     // What is still owed on each document, by the aging's own loader, for those customers only and once per legal entity.
     const openByDocument = new Map<string, OpenOnDocument>();
+    const undatedByCustomer = new Map<string, InstanceType<typeof Decimal>>();
     if (documents.length > 0) {
       const today = await databaseToday(ctx.trx);
       const parties = [...new Set(documents.map((d) => d.partyId))];
@@ -127,6 +129,10 @@ export const salesOrderSettlementQuery = defineQuery({
         for (const customer of await loadCustomers(ctx, entity, today, parties)) {
           for (const inv of customer.receivable.open) {
             openByDocument.set(inv.id.toLowerCase(), { amountDue: inv.amountDue, dueDate: inv.dueDate, daysOverdue: inv.daysOverdue });
+          }
+          const other = money(customer.receivable.other);
+          if (other.greaterThan(0)) {
+            undatedByCustomer.set(`${entity.toLowerCase()}:${customer.partyId.toLowerCase()}`, other);
           }
         }
       }
@@ -139,11 +145,17 @@ export const salesOrderSettlementQuery = defineQuery({
         const left = openByDocument.get(d.documentId);
         return left ? [left] : [];
       });
+      const customerKeys = new Set(mine.map((d) => `${d.legalEntityId.toLowerCase()}:${d.partyId.toLowerCase()}`));
+      let undated = new Decimal(0);
+      for (const key of customerKeys) {
+        const other = undatedByCustomer.get(key);
+        if (other) undated = undated.plus(other);
+      }
       return {
         orderId: asked.get(orderId) ?? orderId,
         invoiced: invoicedOf(statesByOrder.get(orderId)),
         issuedTotal: canonical(issuedTotal),
-        ...settlementOf(mine.length, issuedTotal, open),
+        ...settlementOf(mine.length, issuedTotal, open, undated),
       };
     });
     return zSalesOrderSettlement.parse({ items });

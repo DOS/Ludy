@@ -4,16 +4,17 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
-import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
+import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
 import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
+import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } from './hr-notification-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
@@ -29,6 +30,7 @@ import { archiveSource, expandArchive, recordArchiveFailure, type ArchiveSource 
 import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.ts';
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
+import { PROJECTS_RETAINER_SWEEP_MS, sweepProjectsRetainerCycles } from './projects-retainer-worker.ts';
 import { PROJECTS_COMMS_SCHEDULED_SWEEP_MS, sweepProjectsCommsScheduled } from './projects-comms-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
 import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
@@ -89,7 +91,8 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
+import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
@@ -98,6 +101,7 @@ import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS,
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
 import { wakeMinutesPublished } from './mcp-wake-minutes.ts';
 import { wakeDossierRequested } from './mcp-wake-dossier.ts';
+import { finalizeQuoteSelfAcceptAndWake } from './mcp-wake-quote.ts';
 import { wakeProposalDecided } from './mcp-wake-proposal.ts';
 import { MCP_WAKE_SWEEP_CRON, MCP_WAKE_SWEEP_EXPIRE_SECONDS, runWakeSweep } from './mcp-wake-sweep.ts';
 import { engageWakeFeed } from './mcp-wake-engage.ts';
@@ -263,6 +267,7 @@ export const NOTIFY_COMMANDS: ReadonlyMap<string, { module: string; command: str
   ...KERNEL_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'kernel', command: 'kernel.notification.dispatch' }]),
   ...FINANCE_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'finance', command: 'finance.notification.dispatch' }]),
   ...SIGN_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'sign', command: 'sign.notification.dispatch' }]),
+  ...HR_NOTIFYING_EVENTS.map((type): [string, { module: string; command: string }] => [type, { module: 'hr', command: 'hr.notification.dispatch' }]),
   // The recorder's "minutes draft ready" notice and its mail (#3730).
   [SUMMARY_READY_EVENT, { module: 'meetings', command: 'meetings.summary.ready_notice' }],
   // A tracked word in the minutes of a new meeting, for the members who opted in and read it (#4873).
@@ -271,6 +276,7 @@ export const NOTIFY_COMMANDS: ReadonlyMap<string, { module: string; command: str
 const NOTIFY_RETRY_LIMIT = 3;
 // A booking's confirmation (#1318): a failure retries soon, since the visitor's page is waiting on it.
 const BOOKING_RETRY_LIMIT = 3;
+const HR_NOTIFYING_SET: ReadonlySet<string> = new Set(HR_NOTIFYING_EVENTS);
 const NOTIFYING: ReadonlySet<string> = new Set(NOTIFYING_EVENTS);
 // Team chat alerts (#863): one job per alerting event, never retried. pg-boss refuses a second job with the same
 // singleton key in the same slot of this many seconds, even once the first is done, so a relay batch sent again after a
@@ -358,6 +364,11 @@ interface BookingZnsRemindJob {
   orgId: string;
   sendId: string;
   noticeType?: string;
+}
+
+interface WhatsAppTemplateSendJob {
+  orgId: string;
+  sendId: string;
 }
 
 interface CrmEnrichmentBatchJob {
@@ -957,6 +968,8 @@ export interface WorkerDeps {
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
   // AI (a request is settled as none with the code AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
+  // Event-driven Dy pre-staged action bundle writer (#9313); null stages deterministic fallback templates.
+  dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
   // Dy's words before a customer booking (#6512): the model that writes a short summary and points from a contact's deal facts; null prepares every booking as facts alone.
   bookingBriefReader?: Pick<InboxReader, 'meetingBrief'> | null;
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
@@ -2016,6 +2029,86 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
     });
+    // WhatsApp Business outbound template delivery (#9795): re-verifies all guards inside DB, claims atomically with
+    // PDPL consent/erasure re-check before HTTP, sends via allowlisted Meta Graph API strictly outside any DB
+    // transaction (or opt-in non-production stub settled as 'simulated' with zero cap spend), and settles outcomes.
+    await boss.work<WhatsAppTemplateSendJob>(QUEUES.crmWhatsAppTemplateSend, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, sendId } = job.data;
+      if (!(await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) return;
+      const actor = { type: 'system' as const, component: 'crm.whatsapp.template' };
+      const payload = await deps.runtime.query<{
+        sendId: string;
+        transportMode: 'live' | 'stub';
+        channelConnectionId: string | null;
+        externalAccountId: string | null;
+        phone: string;
+        templateName: string;
+        languageCode: string;
+        bodyParams: string[];
+      } | null>('crm.whatsapp.template_send_read', { sendId }, { actor, orgId });
+      if (!payload) {
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND', onlyUnclaimed: true }, { actor, orgId });
+        return;
+      }
+      const adapter = deps.channels?.conversationAdapters?.whatsapp;
+      if (payload.transportMode === 'stub') {
+        if (adapter?.sendTemplate || !isWhatsAppTemplateStubAllowed()) {
+          // Refuse stub mode whenever live WhatsApp credentials exist or the explicit non-production switch is off.
+          await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: 'WHATSAPP_CHANNEL_REQUIRED', onlyUnclaimed: true }, { actor, orgId });
+          return;
+        }
+        const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.whatsapp.template_send_claim', { sendId }, { actor, orgId });
+        if (!claim.claimed) return;
+        await deps.runtime.execute(
+          'crm.whatsapp.template_send_settle',
+          { sendId, status: 'simulated', providerMsgId: null, errorCode: 'STUB_SIMULATED' },
+          { actor, orgId },
+        );
+        return;
+      }
+      const broker = deps.channels?.broker;
+      if (!broker || !adapter?.sendTemplate || !payload.channelConnectionId || !payload.externalAccountId) {
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: 'WHATSAPP_NOT_CONFIGURED', onlyUnclaimed: true }, { actor, orgId });
+        return;
+      }
+      let secret: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        secret = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'WHATSAPP_CREDENTIAL_ERROR';
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true }, { actor, orgId });
+        return;
+      }
+      const claim = await deps.runtime.execute<{ claimed: boolean }>('crm.whatsapp.template_send_claim', { sendId }, { actor, orgId });
+      if (!claim.claimed) return;
+      let result;
+      try {
+        result = await adapter.sendTemplate({
+          secret,
+          externalAccountId: payload.externalAccountId,
+          phone: payload.phone,
+          templateName: payload.templateName,
+          languageCode: payload.languageCode,
+          bodyParams: payload.bodyParams,
+        });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'WHATSAPP_NETWORK_ERROR';
+        await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'unknown', errorCode: code.slice(0, 64) }, { actor, orgId });
+        return;
+      }
+      await deps.runtime.execute(
+        'crm.whatsapp.template_send_settle',
+        {
+          sendId,
+          status: result.kind,
+          providerMsgId: result.kind === 'sent' ? result.msgId : null,
+          errorCode: result.kind === 'sent' ? null : result.code,
+        },
+        { actor, orgId },
+      );
+    });
     // GHN shipping fee quote (#6823): calls GHN's read-only fee quote API using the org's sealed GHN token.
     await boss.work<{ orgId: string; shipmentId: string }>(QUEUES.crmOrderShipmentQuote, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
@@ -2148,6 +2241,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work(QUEUES.crmDealStale, { batchSize: 1 }, async () => {
       const { orgs, raised } = await raiseCrmNextSteps({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (raised > 0) console.log(`[crm-deal-stale] raised ${raised} next steps in ${orgs} orgs`);
+      const expired = await sweepExpiredDyBundles({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (expired.expired > 0) console.log(`[crm-dy-bundle-expire] expired ${expired.expired} bundles in ${expired.orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmDealStale, CRM_DEAL_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     // Dy's brief before a customer booking (#6512): every 15 minutes, the confirmed bookings with a known contact that start within 18 hours, in the orgs that turned it on. A missed tick needs
@@ -2163,6 +2258,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           // Then the words of the bookings that have ended or been cancelled are cleared (data minimization).
           const ended = await sweepBookingPrepEnded({ runtime: deps.runtime, workerDb: deps.workerDb });
           if (ended.cleared > 0) console.log(`[crm-booking-prep] cleared the words of ${ended.cleared} ended or cancelled bookings in ${ended.orgs} orgs`);
+          // Wake-driven Dy pre-meeting brief drafts (#9751): stage upcoming booking & org-visible CRM meeting briefs, then scrub expired ones.
+          const preBriefs = await sweepPreMeetingBriefs({ runtime: deps.runtime, workerDb: deps.workerDb, reader: deps.bookingBriefReader ?? null, meter: deps.bookingBriefReader ? aiMeter : null });
+          if (preBriefs.staged > 0) console.log(`[crm-pre-meeting-brief] staged ${preBriefs.staged} briefs in ${preBriefs.orgs} orgs`);
+          const preBriefsExpired = await sweepPreMeetingBriefsExpired({ runtime: deps.runtime, workerDb: deps.workerDb });
+          if (preBriefsExpired.expired > 0) console.log(`[crm-pre-meeting-brief] expired ${preBriefsExpired.expired} briefs in ${preBriefsExpired.orgs} orgs`);
         } finally {
           await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.crm-booking-prep', 0))`.execute(db);
         }
@@ -2193,8 +2293,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work(QUEUES.crmZnsStale, { batchSize: 1 }, async () => {
       const { orgs, settled } = await sweepStaleZnsQueued({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (settled > 0) console.log(`[crm-zns-stale] settled ${settled} stale queued sends in ${orgs} orgs`);
+      const recovered = await sweepPendingQuoteSelfAccepts({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (recovered.recovered > 0) console.log(`[crm-quote-self-accept-recover] recovered ${recovered.recovered} self-accepted quote order(s) in ${recovered.orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmZnsStale, CRM_ZNS_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // WhatsApp Business outbound template sends that stayed queued after claim (#9795): settle as unknown after 30 minutes.
+    await boss.work(QUEUES.crmWhatsAppTemplateStale, { batchSize: 1 }, async () => {
+      const { orgs, settled } = await sweepStaleWhatsAppTemplateQueued({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (settled > 0) console.log(`[crm-whatsapp-template-stale] settled ${settled} stale queued sends in ${orgs} orgs`);
+    });
+    await boss.schedule(QUEUES.crmWhatsAppTemplateStale, CRM_WHATSAPP_TEMPLATE_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     // GHN shipments that stayed quoting or queued after claim (#8428): every 30 minutes, settle stale quoting as failed (redacting PII) and stale claimed queued as unknown.
     await boss.work(QUEUES.crmOrderShipmentStale, { batchSize: 1 }, async () => {
       const { orgs, settled } = await sweepStaleOrderShipments({ runtime: deps.runtime, workerDb: deps.workerDb });
@@ -2229,6 +2337,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.crmBookingPrep);
     await dropCron(QUEUES.crmOrderShipmentTrack);
     await dropCron(QUEUES.crmZnsStale);
+    await dropCron(QUEUES.crmWhatsAppTemplateStale);
     await dropCron(QUEUES.crmOrderShipmentStale);
     await dropCron(QUEUES.crmEnrichmentBatchSweep);
   }
@@ -2637,6 +2746,31 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       expireInSeconds: PUSH_JOB_EXPIRE_SECONDS,
     });
   };
+  // Event-driven Dy pre-staged action bundles (#9313): registered after wakeBroker/sendWake initialization.
+  await boss.work<DyBundleEvalJob>(QUEUES.crmDyBundleEval, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    const wakeActive = Boolean(wakeBroker && wakeBroker.id !== 'none');
+    await runDyBundleEval(
+      {
+        runtime: deps.runtime,
+        hasAiWriter: deps.dyBundleWriter !== null && deps.dyBundleWriter !== undefined,
+        wakeEnabled: wakeActive,
+        ...(wakeActive ? { sendWake } : {}),
+      },
+      job.data,
+    );
+  });
+  await boss.work<DyBundleGenerateJob>(QUEUES.crmDyBundleGenerate, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    await runDyBundleGenerate(
+      {
+        runtime: deps.runtime,
+        dyBundleWriter: deps.dyBundleWriter ?? null,
+        meter: deps.dyBundleWriter ? aiMeter : null,
+      },
+      job.data,
+    );
+  });
   if (wakeBroker && wakeBroker.id !== 'none') {
     await boss.work<WakeJob>(QUEUES.mcpWake, { batchSize: 1, includeMetadata: true }, async ([job]) => {
       if (!job) return;
@@ -3695,6 +3829,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (done.stored > 0 || done.dropped) console.log(`[mcp-wake-dossier] ${job.data.eventId.slice(0, 8)} stored ${done.stored}, handed over ${done.handedOver}${done.dropped ? ', dropped (older than 24 hours or dossier missing)' : ''}`);
       return;
     }
+    // Public quote customer self-accept finalization and zero-PII Dy wake (#9750):
+    // Always creates the frozen sales order inside Runtime.execute() even when wake/AI is off.
+    if (job.data.type === CRM_QUOTE_SELF_ACCEPTED_EVENT) {
+      if (!deps.runtime.installed('crm')) return;
+      const done = await finalizeQuoteSelfAcceptAndWake(
+        { runtime: deps.runtime, send: wakeBroker && wakeBroker.id !== 'none' ? sendWake : null },
+        { orgId: job.data.orgId, eventId: job.data.eventId },
+      );
+      if (done.createdOrder || done.stored > 0 || done.dropped) {
+        console.log(
+          `[mcp-wake-quote] ${job.data.eventId.slice(0, 8)} order=${done.orderNumber ?? 'none'} created=${done.createdOrder} stored=${done.stored} handedOver=${done.handedOver}${done.dropped ? ' (wake dropped >24h)' : ''}`,
+        );
+      }
+      return;
+    }
     if (job.data.type === PROJECT_AUTOMATION_WAKE_EVENT) {
       if (!deps.runtime.installed('projects') || !wakeBroker || wakeBroker.id === 'none') return;
       const done = await wakeProjectsAutomation({ runtime: deps.runtime, send: sendWake }, { orgId: job.data.orgId, eventId: job.data.eventId });
@@ -3725,7 +3874,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.warn(`[kernel-push] ${job.data.eventId.slice(0, 8)} not queued`, error instanceof Error ? error.name : 'error');
       }
     }
-    if (deps.nativePush && job.data.type === 'kernel.proposal.created') void nativePushSweep(job.data.orgId);
+    if (deps.nativePush && (job.data.type === 'kernel.proposal.created' || HR_NOTIFYING_SET.has(job.data.type))) {
+      void nativePushSweep(job.data.orgId);
+    }
   });
 
   // Mobile native push (#4883): send content-free notification payloads via the configured NativePushSender adapter.
@@ -4006,6 +4157,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     ? setInterval(() => void projectsRecurringSweep(), PROJECTS_RECURRING_SWEEP_MS)
     : null;
   void projectsRecurringSweep();
+
+  // Opt-in retainer cycle rollovers (#9792, Refs #9790): every 15 minutes, generate due billable cycle milestones.
+  let projectsRetainer = false;
+  const projectsRetainerSweep = async () => {
+    if (projectsRetainer || !deps.runtime.installed('projects')) return;
+    projectsRetainer = true;
+    try {
+      const created = await sweepProjectsRetainerCycles({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (created > 0) console.log(`[projects-retainer] created ${created}`);
+    } catch (error) {
+      console.error('[projects-retainer] sweep', error instanceof Error ? error.name : 'error');
+    } finally {
+      projectsRetainer = false;
+    }
+  };
+  const projectsRetainerTimer = deps.runtime.installed('projects')
+    ? setInterval(() => void projectsRetainerSweep(), PROJECTS_RETAINER_SWEEP_MS)
+    : null;
+  void projectsRetainerSweep();
 
   // Scheduled project comms messages (Refs #8340): every minute, publish due async messages.
   let projectsCommsScheduled = false;
@@ -4301,7 +4471,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   let hrChatSweeping = false;
   const hrChatBroker = channels && channels.broker.id !== 'none' ? channels.broker : null;
   const hrChatSweep = async () => {
-    if (hrChatSweeping || stopped || !hrChatBroker) return;
+    if (hrChatSweeping || stopped) return;
     hrChatSweeping = true;
     try {
       await runHrChatSweep({
@@ -4317,7 +4487,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     }
   };
   const hrChatTimer =
-    deps.runtime.installed('hr') && hrChatBroker ? setInterval(() => void hrChatSweep(), 30_000) : null;
+    deps.runtime.installed('hr') ? setInterval(() => void hrChatSweep(), 30_000) : null;
   if (hrChatTimer) {
     hrChatTimer.unref();
   }
@@ -4326,7 +4496,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   let hrChatRemindersSweeping = false;
   let hrChatRemindersCursorOrgId: string | null = null;
   const hrChatRemindersSweep = async () => {
-    if (hrChatRemindersSweeping || stopped || !hrChatBroker) return;
+    if (hrChatRemindersSweeping || stopped) return;
     hrChatRemindersSweeping = true;
     try {
       const totals = await runHrChatRemindersSweep({
@@ -4342,11 +4512,37 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     }
   };
   const hrChatRemindersTimer =
-    deps.runtime.installed('hr') && hrChatBroker
+    deps.runtime.installed('hr')
       ? setInterval(() => void hrChatRemindersSweep(), HR_CHAT_REMINDERS_SWEEP_MS)
       : null;
   if (hrChatRemindersTimer) {
     hrChatRemindersTimer.unref();
+  }
+
+  let hrNotificationRemindersSweeping = false;
+  let hrNotificationRemindersCursorOrgId: string | null = null;
+  const hrNotificationRemindersSweep = async () => {
+    if (hrNotificationRemindersSweeping || stopped) return;
+    hrNotificationRemindersSweeping = true;
+    try {
+      const totals = await runHrNotificationRemindersSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        cursorOrgId: hrNotificationRemindersCursorOrgId,
+        ...(deps.nativePush ? { onNotifiedOrg: (orgId) => void nativePushSweep(orgId) } : {}),
+      });
+      hrNotificationRemindersCursorOrgId = totals.nextCursorOrgId;
+    } catch (error) {
+      console.error('[hr-notification-reminders] sweep', error instanceof Error ? error.name : typeof error);
+    } finally {
+      hrNotificationRemindersSweeping = false;
+    }
+  };
+  const hrNotificationRemindersTimer = deps.runtime.installed('hr')
+    ? setInterval(() => void hrNotificationRemindersSweep(), HR_NOTIFICATION_REMINDERS_SWEEP_MS)
+    : null;
+  if (hrNotificationRemindersTimer) {
+    hrNotificationRemindersTimer.unref();
   }
 
   // Meetings (#2579): the shred references of meetings a person deleted are written to the archive store, and the ciphertext objects and file rows of every
@@ -5521,6 +5717,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   },
                 );
               }
+              if (crm && row.type === 'crm.whatsapp.template_send_queued') {
+                const sendId = String(row.payload.send_id ?? row.payload.sendId ?? '');
+                if (!sendId) return null;
+                return boss.send(
+                  QUEUES.crmWhatsAppTemplateSend,
+                  { orgId: row.org_id, sendId } satisfies WhatsAppTemplateSendJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmWhatsAppTemplateSend, sendId),
+                    retryLimit: 0,
+                  },
+                );
+              }
               if (crm && row.type === 'crm.order.shipment_quote_requested') {
                 const shipmentId = String(row.payload.shipment_id ?? row.payload.shipmentId ?? '');
                 if (!shipmentId) return null;
@@ -5536,6 +5744,47 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   singletonKey: jobKey(row.org_id, QUEUES.crmOrderShipmentCreate, shipmentId),
                   retryLimit: 0,
                 });
+              }
+              if (crm && row.type === 'crm.dy_bundle.generate_requested') {
+                const genParsed = zDyBundleGenerateRequestedEvent.safeParse(row.payload);
+                if (!genParsed.success) return null;
+                return boss.send(
+                  QUEUES.crmDyBundleGenerate,
+                  { orgId: row.org_id, ...genParsed.data } satisfies DyBundleGenerateJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmDyBundleGenerate, genParsed.data.bundleKey),
+                    retryLimit: 2,
+                    retryDelay: 15,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (crm && row.type === 'kernel.conversation.inbound_recorded') {
+                const evParsed = zConversationInboundRecordedEvent.safeParse(row.payload);
+                if (evParsed.success) {
+                  await boss.send(
+                    QUEUES.crmDyBundleEval,
+                    { orgId: row.org_id, eventId: row.event_id, sourceKind: 'deal_inbound', payload: evParsed.data } satisfies DyBundleEvalJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.crmDyBundleEval, row.event_id),
+                      retryLimit: 2,
+                      retryDelay: 10,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
+              if (crm && deps.runtime.installed('meetings') && row.type === MINUTES_PUBLISHED_EVENT) {
+                await boss.send(
+                  QUEUES.crmDyBundleEval,
+                  { orgId: row.org_id, eventId: row.event_id, sourceKind: 'meeting_published' } satisfies DyBundleEvalJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmDyBundleEval, row.event_id),
+                    retryLimit: 2,
+                    retryDelay: 10,
+                    retryBackoff: true,
+                  },
+                );
               }
               if (crm && row.type === 'crm.enrichment.batch_scan_requested') {
                 const runId = String(row.payload.run_id ?? row.payload.runId ?? '');
@@ -5604,6 +5853,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               // Tier 2 MCP deep research wake for a partner company dossier (#9552): zero-PII dossier_id + requested_on only.
               if (row.type === CRM_DOSSIER_REQUESTED_EVENT && deps.runtime.installed('crm') && wakeBroker && wakeBroker.id !== 'none') {
+                await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
+                  retryLimit: NOTIFY_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                });
+              }
+              // Public quote customer self-accept order finalization & Dy wake (#9750): runs even when wake/AI is off.
+              if (row.type === CRM_QUOTE_SELF_ACCEPTED_EVENT && deps.runtime.installed('crm')) {
                 await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
                   singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
                   retryLimit: NOTIFY_RETRY_LIMIT,
@@ -6010,6 +6268,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       ? { certificateCode: row.payload.certificateCode.trim() }
                       : {}),
                   };
+                } else if (
+                  row.type === PAYMENT_COLLECTION_RECEIVED_EVENT &&
+                  typeof row.payload.intentId === 'string' &&
+                  typeof row.payload.amount === 'string' &&
+                  (row.payload.currency === undefined ||
+                    row.payload.currency === 'VND' ||
+                    row.payload.currency === 'USD' ||
+                    row.payload.currency === 'EUR')
+                ) {
+                  // Cross-app Finance payment collection webhook -> Projects milestone collection sync (#9733).
+                  // Guarded by runtime.appOn(orgId, 'projects', { fresh: true }) inside runProjectsAutomationDispatchJob.
+                  dispatchJob = {
+                    kind: 'payment_collection_received',
+                    orgId: row.org_id,
+                    eventId: row.event_id,
+                    intentId: row.payload.intentId,
+                    amount: row.payload.amount,
+                    ...(row.payload.currency !== undefined ? { currency: row.payload.currency } : {}),
+                    ...(typeof row.payload.paidAt === 'string' ? { paidAt: row.payload.paidAt } : {}),
+                    ...(typeof row.payload.provider === 'string' && row.payload.provider.trim().length > 0
+                      ? { provider: row.payload.provider.trim().slice(0, 32) }
+                      : {}),
+                  };
                 }
                 if (dispatchJob) {
                   const singletonId =
@@ -6347,6 +6628,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (evergreenTimer) clearInterval(evergreenTimer);
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);
+    if (projectsRetainerTimer) clearInterval(projectsRetainerTimer);
     if (projectsCommsScheduledTimer) clearInterval(projectsCommsScheduledTimer);
     if (reminderTimer) clearInterval(reminderTimer);
     if (queueLowTimer) clearInterval(queueLowTimer);
@@ -6367,6 +6649,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (resealTimer) clearInterval(resealTimer);
     if (hrChatTimer) clearInterval(hrChatTimer);
     if (hrChatRemindersTimer) clearInterval(hrChatRemindersTimer);
+    if (hrNotificationRemindersTimer) clearInterval(hrNotificationRemindersTimer);
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);

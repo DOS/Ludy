@@ -44,6 +44,7 @@ import {
   CaptureCancelledError,
   PROCESS_LOOPBACK_UNSUPPORTED,
   ProcessLoopbackUnsupportedError,
+  type CaptureAudioHealth,
   type CaptureModule,
   type CapturePiece,
   type CaptureSource,
@@ -131,9 +132,11 @@ export interface PillViewState {
   eventDetached: boolean;
   /** True on macOS when a silent-loopback warning can be resolved in System Settings -> System Audio Recording Only. */
   macAudioSettingsAvailable?: boolean;
+  /** Live quantized App + Mic audio health badges shown on the recording pill (#9839). */
+  audioHealth?: CaptureAudioHealth;
   /** Number of timestamped bookmarks and quick notes saved during this recording session. */
   notesCount?: number;
-  /** True while the collapsible 1-line Quick Note bar is expanded below the pill bar. */
+  /** True while the collapsible 2-row Quick Note bar is expanded below the pill bar. */
   notesExpanded?: boolean;
   /** Short transient status feedback for the latest bookmark or quick note action. */
   noteStatus?: string | null;
@@ -155,13 +158,17 @@ export interface AgendaSuggestionView {
   suggestedId: string | null;
 }
 
-/** Pill window height: base bar, plus optional Quick Note bar and status line, plus calendar event row, plus warning allowance and optional macOS settings button. */
+/** Pill window height: base bar, plus optional live audio health row, expanded 2-row Quick Note bar and status line, calendar event row, warning allowance, and optional macOS settings button. */
 export function pillWindowHeight(
-  state: Pick<PillViewState, 'warning' | 'eventTitle' | 'macAudioSettingsAvailable' | 'notesExpanded' | 'noteStatus'>,
+  state: Pick<
+    PillViewState,
+    'warning' | 'eventTitle' | 'macAudioSettingsAvailable' | 'notesExpanded' | 'noteStatus' | 'audioHealth'
+  >,
 ): number {
   return (
     68 +
-    (state.notesExpanded ? 52 : 0) +
+    (state.audioHealth ? 28 : 0) +
+    (state.notesExpanded ? 64 : 0) +
     (state.noteStatus ? 24 : 0) +
     (state.eventTitle ? 56 : 0) +
     (state.warning ? 64 : 0) +
@@ -172,7 +179,10 @@ export function pillWindowHeight(
 /** Top-right workArea position for the pill window with 16 px margin, clamped inside workArea bounds. */
 export function pillWindowBounds(
   workArea: { x: number; y: number; width: number; height: number },
-  state: Pick<PillViewState, 'warning' | 'eventTitle' | 'macAudioSettingsAvailable' | 'notesExpanded' | 'noteStatus'>,
+  state: Pick<
+    PillViewState,
+    'warning' | 'eventTitle' | 'macAudioSettingsAvailable' | 'notesExpanded' | 'noteStatus' | 'audioHealth'
+  >,
 ): { x: number; y: number; width: number; height: number } {
   const width = PILL_WINDOW_WIDTH;
   const height = pillWindowHeight(state);
@@ -368,6 +378,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     recordingId: string;
     meetingId: string;
     title: string;
+    source: CaptureSource;
     session: CaptureSessionInfo;
     startedAt: number;
     paused: boolean;
@@ -380,6 +391,11 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     elapsedTimer: unknown;
     warning: string | null;
     macAudioSettingsAvailable: boolean;
+    silentLoopback: boolean;
+    silentMic: boolean;
+    micMissing: boolean;
+    recoveryWarning: string | null;
+    audioHealth: CaptureAudioHealth;
     eventTitle: string | null;
     eventDetached: boolean;
     noteQueue: LiveNoteQueue;
@@ -471,6 +487,48 @@ export function createCaptureController(deps: CaptureControllerDeps) {
   const elapsedMsOf = (run: NonNullable<typeof active>, atMs = now()): number =>
     run.bankedMs + (run.activeSince !== null ? Math.max(0, atMs - run.activeSince) : 0);
 
+  const computeActiveWarning = (run: {
+    silentLoopback: boolean;
+    silentMic: boolean;
+    micMissing: boolean;
+    recoveryWarning: string | null;
+  }): { warning: string | null; macAudioSettingsAvailable: boolean } => {
+    if (run.silentLoopback) {
+      const isMac = platform === 'darwin';
+      return {
+        warning: isMac ? MAC_SILENT_LOOPBACK_WARNING_TEXT : SILENT_WARNING_TEXT['silent-loopback'],
+        macAudioSettingsAvailable: isMac,
+      };
+    }
+    if (run.silentMic || run.micMissing) {
+      return {
+        warning: SILENT_WARNING_TEXT['silent-mic'],
+        macAudioSettingsAvailable: false,
+      };
+    }
+    if (run.recoveryWarning) {
+      return {
+        warning: run.recoveryWarning,
+        macAudioSettingsAvailable: false,
+      };
+    }
+    return { warning: null, macAudioSettingsAvailable: false };
+  };
+
+  const reconcileActiveWarning = (run: NonNullable<typeof active>, healthChanged = false): void => {
+    const next = computeActiveWarning(run);
+    const warningChanged = run.warning !== next.warning;
+    const settingsChanged = run.macAudioSettingsAvailable !== next.macAudioSettingsAvailable;
+    run.warning = next.warning;
+    run.macAudioSettingsAvailable = next.macAudioSettingsAvailable;
+    if (warningChanged) {
+      deps.onTrayState({ warning: next.warning });
+    }
+    if (warningChanged || settingsChanged || healthChanged) {
+      deps.ui.updatePill(pillView(run, elapsedMsOf(run)));
+    }
+  };
+
   const pillView = (run: NonNullable<typeof active>, elapsedMs: number): PillViewState => ({
     meetingId: run.meetingId,
     title: run.title,
@@ -480,6 +538,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     eventTitle: run.eventTitle,
     eventDetached: run.eventDetached,
     ...(run.macAudioSettingsAvailable ? { macAudioSettingsAvailable: true } : {}),
+    audioHealth: { ...run.audioHealth },
     ...(run.notesCount > 0 ? { notesCount: run.notesCount } : {}),
     ...(run.notesExpanded ? { notesExpanded: true } : {}),
     ...(run.noteStatus ? { noteStatus: run.noteStatus } : {}),
@@ -635,7 +694,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         }).catch(() => undefined),
       ]);
     };
-    let initialWarning: string | null = null;
+    const initialCaptureState: { micMissing: boolean; audioHealth: CaptureAudioHealth | null } = {
+      micMissing: false,
+      audioHealth: null,
+    };
     try {
       if (prevCleanup) {
         await raceStartAbort(prevCleanup, startAttempt.controller.signal);
@@ -710,22 +772,81 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           },
           onSilentAlert(kind) {
             if (!active || active.paused) return;
-            const isMacSilentLoopback = kind === 'silent-loopback' && platform === 'darwin';
-            const warning = isMacSilentLoopback ? MAC_SILENT_LOOPBACK_WARNING_TEXT : SILENT_WARNING_TEXT[kind];
-            active.warning = warning;
-            if (isMacSilentLoopback) active.macAudioSettingsAvailable = true;
-            deps.onTrayState({ warning });
+            let healthChanged = false;
+            if (kind === 'silent-loopback') {
+              active.silentLoopback = true;
+              if (active.source !== 'microphone' && active.audioHealth.app !== 'silent') {
+                active.audioHealth = { ...active.audioHealth, app: 'silent' };
+                healthChanged = true;
+              }
+            } else {
+              if (active.source === 'system-audio') return;
+              active.silentMic = true;
+              if (!active.micMissing && active.audioHealth.mic !== 'silent') {
+                active.audioHealth = { ...active.audioHealth, mic: 'silent' };
+                healthChanged = true;
+              }
+            }
+            reconcileActiveWarning(active, healthChanged);
+          },
+          onSilentRecovered(kind) {
+            if (!active || active.paused) return;
+            let healthChanged = false;
+            if (kind === 'silent-loopback') {
+              const wasSilent = active.silentLoopback;
+              active.silentLoopback = false;
+              if (active.source !== 'microphone' && active.audioHealth.app === 'silent') {
+                active.audioHealth = { ...active.audioHealth, app: 'active' };
+                healthChanged = true;
+              }
+              if (!wasSilent && !healthChanged) return;
+            } else {
+              if (active.source === 'system-audio') return;
+              const wasSilent = active.silentMic;
+              active.silentMic = false;
+              if (!active.micMissing && active.audioHealth.mic === 'silent') {
+                active.audioHealth = { ...active.audioHealth, mic: 'active' };
+                healthChanged = true;
+              }
+              if (!wasSilent && !healthChanged) return;
+            }
+            reconcileActiveWarning(active, healthChanged);
+          },
+          onAudioHealth(health) {
+            if (!active) {
+              initialCaptureState.audioHealth = health;
+              return;
+            }
+            if (active.paused) return;
+            const nextHealth: CaptureAudioHealth = {
+              app: active.source === 'microphone' ? 'off' : health.app === 'silent' ? 'silent' : 'active',
+              mic:
+                active.source === 'system-audio'
+                  ? 'off'
+                  : active.micMissing
+                    ? 'missing'
+                    : health.mic === 'missing'
+                      ? 'missing'
+                      : health.mic === 'silent'
+                        ? 'silent'
+                        : 'active',
+            };
+            if (nextHealth.app === active.audioHealth.app && nextHealth.mic === active.audioHealth.mic) return;
+            active.audioHealth = nextHealth;
             deps.ui.updatePill(pillView(active, elapsedMsOf(active)));
           },
           onMicMissing() {
-            const warning = SILENT_WARNING_TEXT['silent-mic'];
+            if (draft.source === 'system-audio') return;
             if (!active) {
-              initialWarning = warning;
+              initialCaptureState.micMissing = true;
               return;
             }
-            active.warning = warning;
-            deps.onTrayState({ warning });
-            deps.ui.updatePill(pillView(active, elapsedMsOf(active)));
+            const healthChanged = active.audioHealth.mic !== 'missing';
+            active.micMissing = true;
+            if (healthChanged) {
+              active.audioHealth = { ...active.audioHealth, mic: 'missing' };
+            }
+            reconcileActiveWarning(active, healthChanged);
           },
           onUnexpectedEnd(reason) {
             if (active && (phase === 'recording' || phase === 'paused') && !active.stopPromise) {
@@ -757,7 +878,26 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       }
       if (pendingStart === startAttempt) pendingStart = null;
       // Not saved: the recording goes on, and the member is told it could not be recovered if the app is cut short (the warning of the pill and the tray).
-      if (!metaSaved && deps.recordingStore.keepsOnDisk(recordingId)) initialWarning ??= RECOVERY_WARNING_TEXT;
+      const recoveryWarning = !metaSaved && deps.recordingStore.keepsOnDisk(recordingId) ? RECOVERY_WARNING_TEXT : null;
+      const resolvedAudioHealth: CaptureAudioHealth = {
+        app: draft.source === 'microphone' ? 'off' : initialCaptureState.audioHealth?.app === 'silent' ? 'silent' : 'active',
+        mic:
+          draft.source === 'system-audio'
+            ? 'off'
+            : initialCaptureState.micMissing
+              ? 'missing'
+              : initialCaptureState.audioHealth?.mic === 'missing'
+                ? 'missing'
+                : initialCaptureState.audioHealth?.mic === 'silent'
+                  ? 'silent'
+                  : 'active',
+      };
+      const initialComputedWarning = computeActiveWarning({
+        silentLoopback: false,
+        silentMic: false,
+        micMissing: initialCaptureState.micMissing,
+        recoveryWarning,
+      });
 
       const heartbeatTimer = setTimer(() => {
         if (!active) return;
@@ -817,6 +957,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         recordingId,
         meetingId: created.meetingId,
         title,
+        source: draft.source,
         session,
         startedAt,
         paused: false,
@@ -827,8 +968,13 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         liveSender: draft.liveNotes ? liveQueue : null,
         heartbeatTimer,
         elapsedTimer,
-        warning: initialWarning,
-        macAudioSettingsAvailable: false,
+        warning: initialComputedWarning.warning,
+        macAudioSettingsAvailable: initialComputedWarning.macAudioSettingsAvailable,
+        silentLoopback: false,
+        silentMic: false,
+        micMissing: initialCaptureState.micMissing,
+        recoveryWarning,
+        audioHealth: resolvedAudioHealth,
         // Only an event the person chose or confirmed was sent as agendaId; the window never sends a bare suggestion.
         eventTitle: draft.agendaId ? (agendaEvents.find((e) => e.id === draft.agendaId)?.title ?? DEFAULT_EVENT_TITLE) : null,
         eventDetached: false,
@@ -847,7 +993,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       phase = 'recording';
       rememberedSummaryTemplate = summaryTemplate;
       void Promise.resolve(deps.onSummaryTemplateUsed?.(summaryTemplate, session)).catch(() => undefined);
-      deps.onTrayState({ phase: 'recording', meetingTitle: title, elapsedMs: 0, warning: initialWarning });
+      deps.onTrayState({ phase: 'recording', meetingTitle: title, elapsedMs: 0, warning: active.warning });
       deps.ui.closeConsent();
       deps.ui.showPill(pillView(active, 0));
       return { ok: true, meetingId: created.meetingId };
@@ -958,8 +1104,22 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     if (active !== run || run.stopPromise || !run.paused) {
       return { ok: false };
     }
+    const prevWarning = run.warning;
+    run.silentLoopback = false;
+    run.silentMic = false;
+    run.audioHealth = {
+      app: run.source === 'microphone' ? 'off' : 'active',
+      mic: run.source === 'system-audio' ? 'off' : run.micMissing ? 'missing' : 'active',
+    };
+    const nextWarning = computeActiveWarning(run);
+    run.warning = nextWarning.warning;
+    run.macAudioSettingsAvailable = nextWarning.macAudioSettingsAvailable;
     const elapsedMs = elapsedMsOf(run, atMs);
-    deps.onTrayState({ phase: 'paused', elapsedMs });
+    deps.onTrayState({
+      phase: 'paused',
+      elapsedMs,
+      ...(run.warning !== prevWarning ? { warning: run.warning } : {}),
+    });
     deps.ui.updatePill(pillView(run, elapsedMs));
     return { ok: true };
   }

@@ -31,12 +31,9 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), and #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611).
-const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// #9313 (Step 0): ludy_crm.dy_action_bundle allows INSERT-only staging of pending tainted action bundles under mcp_engage_write (graduates to ENGAGE_TABLES in Step 1).
-const ENGAGE_TABLES_PENDING: readonly string[] = [
-  'ludy_crm.dy_action_bundle',
-];
+// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), and #9313 Step 1 (`ludy_crm.dy_action_bundle`).
+const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
+const ENGAGE_TABLES_PENDING: readonly string[] = [];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -704,6 +701,95 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       refused('change booking email', await attempt(`UPDATE ludy_crm.booking SET email = 'forged@example.test' WHERE org_id = $1 AND id = $2`, [orgId, bEnded]));
       refused('change booking rebook_invited_at', await attempt(`UPDATE ludy_crm.booking SET rebook_invited_at = now(), rebook_invited_by = $3 WHERE org_id = $1 AND id = $2`, [orgId, bEnded, users.owner]));
       refused('cancel booking via mcp_engage_write', await attempt(`UPDATE ludy_crm.booking SET status = 'cancelled', cancelled_at = now() WHERE org_id = $1 AND id = $2`, [orgId, bFuture]));
+    });
+  });
+
+  it('lets the engage context stage only pending tainted sales Dy action bundles with stamped ai_grant_id and refuses builtin/non-pending/applied/update/delete/cross-org (#9313)', async () => {
+    const g = await grant(orgId, users.owner);
+    const systemBundleId = randomUUID();
+    const mcpBundleId = randomUUID();
+    const sourceId = randomUUID();
+    const validItems = JSON.stringify({
+      dealNote: { summary: 'Khách hỏi giá triển khai', nextStep: 'Gửi báo giá', dueOn: '2030-01-10' },
+      replyDraft: null,
+      proposedTask: null,
+    });
+    await q(
+      `INSERT INTO ludy_crm.dy_action_bundle (
+         org_id, id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at,
+         idempotency_key, origin, coworker, tainted, status, items, expires_at
+       ) VALUES ($1, $2, $3, $4, NULL, 'meeting_published', $5, now(), $6, 'builtin', 'sales', true, 'pending', $7::jsonb, now() + interval '7 days')`,
+      [orgId, systemBundleId, s.deal, s.party, sourceId, `sys-${systemBundleId}`, validItems],
+    );
+
+    await inWrite(g, ENGAGE, async (attempt, c) => {
+      // Positive: pending tainted sales origin='mcp' row inserts cleanly and guard stamps forged ai_grant_id to active grant g.
+      const forgedGrant = randomUUID();
+      expect(
+        await attempt(
+          `INSERT INTO ludy_crm.dy_action_bundle (
+             org_id, id, deal_id, party_id, conversation_id, source_kind, source_id, source_occurred_at,
+             idempotency_key, origin, coworker, tainted, ai_grant_id, status, items, expires_at
+           ) VALUES ($1, $2, $3, $4, $5, 'deal_inbound', $6, now(), $7, 'mcp', 'sales', true, $8, 'pending', $9::jsonb, now() + interval '7 days')`,
+          [orgId, mcpBundleId, s.deal, s.party, s.conv, sourceId, `mcp-${mcpBundleId}`, forgedGrant, validItems],
+        ),
+      ).toBeNull();
+      const stamped = (await c.query<{ ai_grant_id: string }>(`SELECT ai_grant_id FROM ludy_crm.dy_action_bundle WHERE org_id = $1 AND id = $2`, [orgId, mcpBundleId])).rows[0];
+      expect(stamped?.ai_grant_id).toBe(g);
+
+      // Negative inserts: builtin origin, untainted, applied/dismissed status, non-empty applied_items, edited_before_approve=true, decided_by set, DEFAULT VALUES, cross-org.
+      refused(
+        'dy_action_bundle builtin origin from mcp',
+        await attempt(
+          `INSERT INTO ludy_crm.dy_action_bundle (org_id, id, deal_id, party_id, source_kind, source_id, source_occurred_at, origin, coworker, tainted, status, items, expires_at)
+           VALUES ($1, $2, $3, $4, 'meeting_published', $5, now(), 'builtin', 'sales', true, 'pending', $6::jsonb, now() + interval '7 days')`,
+          [orgId, randomUUID(), s.deal, s.party, sourceId, validItems],
+        ),
+      );
+      refused(
+        'dy_action_bundle untainted mcp insert',
+        await attempt(
+          `INSERT INTO ludy_crm.dy_action_bundle (org_id, id, deal_id, party_id, source_kind, source_id, source_occurred_at, origin, coworker, tainted, status, items, expires_at)
+           VALUES ($1, $2, $3, $4, 'meeting_published', $5, now(), 'mcp', 'sales', false, 'pending', $6::jsonb, now() + interval '7 days')`,
+          [orgId, randomUUID(), s.deal, s.party, sourceId, validItems],
+        ),
+      );
+      refused(
+        'dy_action_bundle non-pending applied insert',
+        await attempt(
+          `INSERT INTO ludy_crm.dy_action_bundle (org_id, id, deal_id, party_id, source_kind, source_id, source_occurred_at, origin, coworker, tainted, status, applied_items, decided_by, decided_at, items, expires_at)
+           VALUES ($1, $2, $3, $4, 'meeting_published', $5, now(), 'mcp', 'sales', true, 'applied', ARRAY['deal_note']::text[], $6, now(), $7::jsonb, now() + interval '7 days')`,
+          [orgId, randomUUID(), s.deal, s.party, sourceId, users.owner, validItems],
+        ),
+      );
+      refused(
+        'dy_action_bundle edited_before_approve=true on insert',
+        await attempt(
+          `INSERT INTO ludy_crm.dy_action_bundle (org_id, id, deal_id, party_id, source_kind, source_id, source_occurred_at, origin, coworker, tainted, status, edited_before_approve, items, expires_at)
+           VALUES ($1, $2, $3, $4, 'meeting_published', $5, now(), 'mcp', 'sales', true, 'pending', true, $6::jsonb, now() + interval '7 days')`,
+          [orgId, randomUUID(), s.deal, s.party, sourceId, validItems],
+        ),
+      );
+      refused('dy_action_bundle DEFAULT VALUES', await attempt(`INSERT INTO ludy_crm.dy_action_bundle DEFAULT VALUES`));
+      refused(
+        'dy_action_bundle cross-org insert',
+        await attempt(
+          `INSERT INTO ludy_crm.dy_action_bundle (org_id, id, deal_id, party_id, source_kind, source_id, source_occurred_at, origin, coworker, tainted, status, items, expires_at)
+           VALUES ($1, $2, $3, $4, 'meeting_published', $5, now(), 'mcp', 'sales', true, 'pending', $6::jsonb, now() + interval '7 days')`,
+          [otherOrg, randomUUID(), s.deal, s.party, sourceId, validItems],
+        ),
+      );
+
+      // Negative updates & deletes: sealed MCP write context cannot approve, dismiss, edit, or delete bundles.
+      refused(
+        'dy_action_bundle approve from mcp',
+        await attempt(`UPDATE ludy_crm.dy_action_bundle SET status = 'applied', applied_items = ARRAY['deal_note']::text[], decided_by = $2, decided_at = now() WHERE org_id = $3 AND id = $1`, [systemBundleId, users.owner, orgId]),
+      );
+      refused(
+        'dy_action_bundle dismiss from mcp',
+        await attempt(`UPDATE ludy_crm.dy_action_bundle SET status = 'dismissed', decided_by = $2, decided_at = now() WHERE org_id = $3 AND id = $1`, [mcpBundleId, users.owner, orgId]),
+      );
+      await kept('dy_action_bundle delete from mcp', c, attempt, 'ludy_crm.dy_action_bundle', systemBundleId);
     });
   });
 

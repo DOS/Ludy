@@ -23,8 +23,9 @@ describe('quote acceptance inputs', () => {
     expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedVia: 'chat', acceptedEnvelopeId: envelopeId }).success).toBe(false);
     expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedOn: '08/11/2026' }).success).toBe(false);
     expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedVia: 'carrier pigeon' }).success).toBe(false);
+    expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, acceptedVia: 'public_link' }).success).toBe(false);
     expect(zQuoteAccept.safeParse({ quoteId: id(), version: 1, total: '1' }).success).toBe(false);
-    expect(QUOTE_ACCEPTED_VIA).toEqual(['chat', 'email', 'phone', 'in_person', 'other', 'esign']);
+    expect(QUOTE_ACCEPTED_VIA).toEqual(['chat', 'email', 'phone', 'in_person', 'other', 'esign', 'public_link']);
   });
 
   it('excludes esign and acceptedEnvelopeId from AI proposal acceptance inputs', () => {

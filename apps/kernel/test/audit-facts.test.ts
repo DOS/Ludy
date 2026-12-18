@@ -135,6 +135,10 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/social/src/bulk-edit.ts': {
     'skipped <- result.skipped.map((s) => ({ post_id: s.postId, reason: s.reason }))': 'the post ids left out and why',
     'reason <- s.reason': "why a post was left out, a code of the bulk edit result (a closed set)",
+    '...facts <- facts': 'audit wrapper parameter spreading the caller-supplied audit keys, not ludy_crm.pre_meeting_brief.facts (#9751)',
+  },
+  'modules/meetings/src/live-assemble.ts': {
+    'missingSeqs <- missing.slice(0, 50)': 'integer sequence numbers of missing live audio chunks derived from local assemble plan object named facts, not ludy_crm.pre_meeting_brief.facts (#9751)',
   },
   'modules/social/src/evergreen.ts': { "reason <- ' '": 'why evergreen was switched off, a code written out at the call' },
   'modules/social/src/publish-hold.ts': {
@@ -144,12 +148,18 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/social/src/recurring.ts': { 'reason <- reason': 'why a recurrence was switched off, a code of the caller (a closed set)' },
   'modules/social/src/remove.ts': { 'reason <- reason = input.reason ? input.reason : null': "why a variant removal was asked, a member's free text (ludy_social.post_variant.remove_reason), in the audit log as before and not in the personal-data registry: #4109" },
   'packages/kernel/src/calendar-connections.ts': { 'reason <- input.reason': "why a calendar connection was revoked or marked, the command's own input, in the audit log as before; free text not in the personal-data registry: #4109" },
-  'packages/kernel/src/commands.ts': { 'signature_reason <- signature.reason': "the reason of an inbound mail's signature check, a code of the verifier (a closed set)" },
+  'packages/kernel/src/commands.ts': {
+    'signature_reason <- signature.reason': "the reason of an inbound mail's signature check, a code of the verifier (a closed set)",
+    // Not classified before ludy_crm.dy_action_bundle.items (#9313) made the name `items` one; bulk-approve audit facts carry outcome counts and proposal metadata, never Dy action bundle items.
+    "approved <- results.filter((r) => r.outcome === ' ').length": 'count of proposals approved in the bulk batch, never Dy action bundle items',
+    "refused <- results.filter((r) => r.outcome === ' ').length": 'count of proposals refused in the bulk batch, never Dy action bundle items',
+    "items <- results.map((r, i) => { const accept_unverified_signature = input.items[i]?.acceptUnverifiedSignature === true; return r.outcome === ' ' ? { id: r.id, outcome: r.outcome, accept_unverified_signature } : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule, accept_unverified_signature }; })": 'proposal ids, outcome codes, rule codes, and signature flags from bulk approval, never Dy action bundle items',
+  },
   'packages/kernel/src/numbering.ts': { 'reason <- input.reason': "the reason a document number was voided, a member's free text, in the audit log as before and not in the personal-data registry: #4109" },
   'modules/ads/src/launch-run.ts': { 'reason <- reason': "why a launch step was dropped, 'stale' or 'settled'" },
   'modules/crm/src/sales-orders.ts': {
     'hasReason <- reason !== null': 'whether a decline gave a reason, a boolean',
-    'lines <- lines.length': 'count of sales order lines copied from an accepted quote',
+    'lines <- orderLines.length': 'count of sales order lines copied from an accepted quote',
   },
   'modules/finance/src/period-lock.ts': { 'reason <- input.reason': "why a period was locked, a member's free text, in the audit log as before and not in the personal-data registry: #4109" },
   'modules/finance/src/stock.ts': { 'reason <- input.reason': "why a stock move was reversed (#2618), a member's free text, in the audit log as the period lock's and the voided number's reasons are, and not in the personal-data registry: #4109" },
@@ -197,12 +207,25 @@ const ALLOWED: Record<string, Record<string, string>> = {
   },
   'modules/meetings/src/live-notes.ts': { 'lines <- lines = 0': 'count of live transcript lines copied in this tick' },
   'modules/meetings/src/live-run.ts': { 'lines <- pending.lines.length': 'count of pending live transcript lines queued for summary' },
-  'modules/meetings/src/results.ts': { 'lines <- lines = 0': 'count of draft transcript lines published' },
+  'modules/meetings/src/results.ts': {
+    'lines <- lines = 0': 'count of draft transcript lines published',
+    'items <- items.length': 'count of published action items, never Dy action bundle items',
+  },
   'modules/meetings/src/speaker.ts': { 'lines <- renamed.length': 'count of draft transcript lines updated when naming a speaker' },
   'modules/meetings/src/translate-run.ts': { 'lines <- batch.length': 'count of transcript lines queued in this translation batch' },
   // Not classified before ludy_kernel.party.job_title (#6495) made `jobTitle` a classified column name; neither fact carries the string value, only a boolean presence flag.
   'modules/hr/src/employees.ts': { 'hasJobTitle <- input.jobTitle !== undefined': 'whether a job title was passed when creating an employee, a boolean' },
   'modules/hr/src/recruiting.ts': { 'hasJobTitle <- jobTitle !== null': 'whether a job title was set when hiring a candidate, a boolean' },
+  // Not classified before ludy_crm.dy_action_bundle.items (#9313) made the name `items` one; each fact below holds counts, key ids, or internal batch item metadata, never Dy action bundle items.
+  'packages/kernel/src/subject-key-reseal.ts': {
+    'from_key_ids <- [...new Set(input.items.map((i) => i.fromKeyId))].sort()': 'key ids replaced during envelope key resealing, never Dy action bundle items',
+    'key_ids <- [...new Set(input.items.map((i) => i.keyId))].sort()': 'new key ids written during envelope key resealing, never Dy action bundle items',
+  },
+  'modules/finance/src/stock-close.ts': { 'items <- built.worked.items.length': 'count of stock items closed in the period, never Dy action bundle items' },
+  'modules/finance/src/stock-export.ts': { 'items <- input.items': 'count of stock items exported (validated integer), never Dy action bundle items' },
+  'modules/finance/src/stock-opening.ts': { 'items <- prepared.length': 'count of opening stock items recorded, never Dy action bundle items' },
+  'modules/hr/src/contract-conversion.ts': { 'items <- [...auditEntries]': 'employee ids, employment ids, contract types, and boolean flags from contract conversion, never Dy action bundle items' },
+  'modules/meetings/src/redact.ts': { 'targetIds <- targetIds = [...new Set(input.items.map((i) => i.targetId))].sort()': 'redacted meeting target ids, never Dy action bundle items' },
 };
 
 // An expression with every auditValue(...) call cut out (blanked, so offsets keep).
@@ -842,7 +865,8 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
         const value = declared ? (declared[1] as string) : listed;
         if (declared) expect(new RegExp(`\\b${value}\\s*(?::[^=;]+)?= ${escape(declared[2] as string)}`).test(code), `${file}: ${entry}`).toBe(true);
         const shorthand = key === value && new RegExp(`[{,]\\s*${key}\\s*[,}]`).test(code);
-        expect(shorthand || code.includes(`${key}: ${value}`), `${file}: ${entry}`).toBe(true);
+        const spread = key === `...${value}` && code.includes(key);
+        expect(shorthand || spread || code.includes(`${key}: ${value}`), `${file}: ${entry}`).toBe(true);
       }
     }
   });
@@ -875,10 +899,10 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
       ].join('\n');
     expect(check(loop('auditValue(PARTY, field, before[field])'))).toEqual([]);
     expect(check(loop('before[field]'))).toEqual(['previous: the value reads a field of the row before by a computed key outside auditValue(...)']);
-    // An index into something that is not a row (`input.items[i]`, a const map of names) is not a column read.
-    expect(check("const field = { tax_code: 'taxCode' } as const;\nctx.audit({ changed: changed.map((k) => field[k]), item: input.items[i] });")).toEqual([]);
+    // An index into something that is not a row (`input.entries[i]`, a const map of names) is not a column read.
+    expect(check("const field = { tax_code: 'taxCode' } as const;\nctx.audit({ changed: changed.map((k) => field[k]), item: input.entries[i] });")).toEqual([]);
     // Objects pushed or set into a built container are read as facts; a Map's key that names a column needs auditValue.
-    expect(check('const facts = [];\nfacts.push({ email: value });\nctx.audit({ facts });')).toEqual(['email: the key names a classified column and its value is not auditValue(...)']);
+    expect(check('const entries = [];\nentries.push({ email: value });\nctx.audit({ entries });')).toEqual(['email: the key names a classified column and its value is not auditValue(...)']);
     expect(check("const m = new Map<string, string>();\nm.set('tax_code', before.code);\nctx.audit({ m });")).toEqual(['m: m.tax_code is a classified column and its value is not auditValue(...)']);
     expect(check('ctx.audit({ previous: { [field]: before.tax_code } });')).toEqual(['[field]: the value reads the classified column tax_code outside auditValue(...)']);
     expect(check('ctx.audit({ previous: { [party.email]: true } });')).toEqual(['[party.email]: the value reads the classified column email outside auditValue(...)']);
@@ -887,7 +911,7 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
     expect(check('function targetFact(targetId: string) { return { targetId }; }\nctx.audit({ ...targetFact(party.email) });')).toEqual([
       '...targetFact(...): the value reads the classified column email outside auditValue(...)',
     ]);
-    expect(check('const facts = {};\nfunction unrelated() { const facts = {}; facts.email = party.email; }\nctx.audit({ facts });')).toEqual([]);
+    expect(check('const entries = {};\nfunction unrelated() { const entries = {}; entries.email = party.email; }\nctx.audit({ entries });')).toEqual([]);
     expect(check("const m = new Map<string, number>();\nm.set(column, rows);\nctx.audit({ erased: Object.fromEntries(m) });")).toEqual([]);
     expect(check(loop('before.tax_code'))).toEqual(['previous: the value reads the classified column tax_code outside auditValue(...)']);
     expect(check(["const values = [];", 'values.push(party.email);', 'ctx.audit({ values });'].join('\n'))).toEqual(['values: the value reads the classified column email outside auditValue(...)']);
@@ -996,7 +1020,7 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
     expect(check("ctx.audit({ code: row['tax_code'] });")).toEqual(['code: the value reads the classified column tax_code by name outside auditValue(...)']);
     expect(check("ctx.audit({ kind: auditValue(PARTY, 'kind', before.tax_code) });")).toEqual(['kind: auditValue names kind but reads tax_code']);
     // A wrapper: the facts of each call are its own, and one not written out is refused.
-    const wrapper = ['function audit(ctx: CommandContext, result: R, facts: Record<string, unknown>) {', '  ctx.audit({ ...facts, done: result.done.length });', '}'].join('\n');
+    const wrapper = ['function audit(ctx: CommandContext, result: R, meta: Record<string, unknown>) {', '  ctx.audit({ ...meta, done: result.done.length });', '}'].join('\n');
     expect(check(`${wrapper}\naudit(ctx, result, { add: input.add });`)).toEqual([]);
     expect(check(`${wrapper}\naudit(ctx, result, { email: input.email });`)).toEqual(['email: the key names a classified column and its value is not auditValue(...)']);
     expect(check(`${wrapper}\naudit(ctx, result, someFacts);`)).toEqual(['audit(...): audit passes its argument to ctx.audit; write the facts out as an object literal at the call']);
@@ -1007,8 +1031,8 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
     // A parameter the helper masks itself does not make it a wrapper; one with no call in its file cannot be read.
     const record = "function record(ctx: C, code: string) {\n  ctx.audit({ previous: auditValue(PARTY, 'tax_code', code) });\n}";
     expect(check(`${record}\nrecord(ctx, party.tax_code);`)).toEqual([]);
-    expect(check('export function record(ctx: C, facts: F) {\n  ctx.audit({ ...facts });\n}')).toEqual([
-      'record(...): record passes its parameter facts to ctx.audit and has no call in this file to read',
+    expect(check('export function record(ctx: C, meta: F) {\n  ctx.audit({ ...meta });\n}')).toEqual([
+      'record(...): record passes its parameter meta to ctx.audit and has no call in this file to read',
     ]);
   });
 
@@ -1021,7 +1045,7 @@ describe('audit facts and classified columns (#1626, #1632)', () => {
     expect(check(`${aliased}\nctx.audit({ previous: before.code });`)).toEqual(['previous: the value reads the classified column tax_code as code outside auditValue(...)']);
     expect(check(`${aliased}\nctx.audit({ partyId: before.id });`)).toEqual([]);
     // What a name is given after its declaration: an assignment, a merge, Object.assign, a declaration with no value.
-    expect(check('let facts = { id };\nfacts = { ...facts, email: p.email };\nctx.audit(facts);')).toEqual([
+    expect(check('let meta = { id };\nmeta = { ...meta, email: p.email };\nctx.audit(meta);')).toEqual([
       'email: the key names a classified column and its value is not auditValue(...)',
     ]);
     expect(check('let previous = {};\nprevious = { code: p.tax_code };\nctx.audit({ previous });')).toEqual([

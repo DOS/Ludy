@@ -6,6 +6,7 @@
 // Money is a decimal string in the account's currency, never a number.
 import { z } from 'zod';
 import { zAdsManageStateView } from './ads-manage.ts';
+import { zAdsStylePromptProfile } from './ads-style-profile.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 // The objectives of the first slice (owner Q4): none needs a pixel, a customer list or a lead form.
@@ -528,6 +529,8 @@ export const zAdsCampaignDraftSource = z.strictObject({
   // The caps in force that apply to this account (its own and the org's), each a decimal in the account's currency.
   dailyCaps: z.array(z.string().regex(/^\d{1,16}(\.\d{1,2})?$/)),
   monthlyCaps: z.array(z.string().regex(/^\d{1,16}(\.\d{1,2})?$/)),
+  // Optional bounded org ad-draft preference profile for Uy (#2474); null/omitted when untouched.
+  adStyle: zAdsStylePromptProfile.nullable().optional(),
 });
 export type AdsCampaignDraftSource = z.infer<typeof zAdsCampaignDraftSource>;
 

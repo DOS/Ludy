@@ -72,6 +72,180 @@ const DEFAULT_MEETING_LANGUAGE: MeetingLanguage = 'vi';
 const ALLOWED_MEETING_VISIBILITIES = ['attendees', 'org'] as const;
 const DEFAULT_MEETING_VISIBILITY: MeetingVisibility = 'attendees';
 const TITLE_REQUIRED_ERROR = 'Vui lòng nhập tên cuộc họp trước khi ghi.';
+const CONSENT_TITLE_MAX_CHARS = 200;
+const MINUTE_MS = 60_000;
+const IMMINENT_BEFORE_MS = 5 * 60_000;
+
+const GENERIC_WINDOW_TITLES: ReadonlySet<string> = new Set([
+  'zoom',
+  'zoom workplace',
+  'zoom meeting',
+  'microsoft teams',
+  'teams',
+  'zalo',
+  'zalo pc',
+  'slack',
+  'meeting',
+  'huddle',
+]);
+
+const KNOWN_APP_TITLE_LABELS = [
+  'Zoom Workplace',
+  'Zoom Meeting',
+  'Zoom',
+  'Microsoft Teams',
+  'Teams',
+  'Zalo PC',
+  'Zalo',
+  'Slack',
+] as const;
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Strips generic app-name suffixes/prefixes from a detected meeting window title so users can fill
+ * a clean meeting title in 1 click without importing any runtime module (#9717).
+ */
+export function cleanOfferedWindowTitle(
+  win: Pick<OfferedWindowView, 'appName' | 'title'> | null | undefined,
+): string | null {
+  if (!win || typeof win.title !== 'string') return null;
+  let cleaned = win.title.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+
+  const appLabels = new Set<string>(KNOWN_APP_TITLE_LABELS);
+  if (typeof win.appName === 'string' && win.appName.trim().length > 0) {
+    appLabels.add(win.appName.trim());
+  }
+  const sortedLabels = [...appLabels].sort((a, b) => b.length - a.length);
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    let changed = false;
+    for (const label of sortedLabels) {
+      const escaped = escapeRegExp(label);
+      const suffixRe = new RegExp(`\\s*(?:-|\\u2013|\\||:)\\s*${escaped}$`, 'i');
+      const prefixRe = new RegExp(`^${escaped}\\s*(?:-|\\u2013|\\||:)\\s*`, 'i');
+      const withoutSuffix = cleaned.replace(suffixRe, '').trim();
+      if (withoutSuffix !== cleaned) {
+        cleaned = withoutSuffix;
+        changed = true;
+      }
+      const withoutPrefix = cleaned.replace(prefixRe, '').trim();
+      if (withoutPrefix !== cleaned) {
+        cleaned = withoutPrefix;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  cleaned = cleaned.slice(0, CONSENT_TITLE_MAX_CHARS).trim();
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+  if (GENERIC_WINDOW_TITLES.has(lower)) return null;
+  if (typeof win.appName === 'string' && lower === win.appName.trim().toLowerCase()) return null;
+  return cleaned;
+}
+
+/**
+ * Formats a deterministic countdown label for Consent's upcoming agenda suggestion & dropdown items
+ * (mirrors home-model.ts without adding any runtime import under ludy-desktop://ui/, #9717).
+ */
+export function formatConsentAgendaCountdown(
+  startsAt: string,
+  endsAt: string,
+  nowMs: number = Date.now(),
+): { readonly kind: 'in-progress' | 'imminent' | 'upcoming'; readonly label: string } | null {
+  if (!Number.isFinite(nowMs) || startsAt.length === 0) return null;
+  const startsAtMs = Date.parse(startsAt);
+  if (Number.isNaN(startsAtMs)) return null;
+  const endsAtMs = endsAt.length > 0 ? Date.parse(endsAt) : Number.NaN;
+  const hasValidEnd = !Number.isNaN(endsAtMs) && endsAtMs > startsAtMs;
+
+  if (nowMs >= startsAtMs) {
+    if (hasValidEnd && nowMs < endsAtMs) {
+      return { kind: 'in-progress', label: 'Đang diễn ra' };
+    }
+    return null;
+  }
+
+  const deltaMs = startsAtMs - nowMs;
+  if (deltaMs < MINUTE_MS) {
+    return { kind: 'imminent', label: 'Sắp bắt đầu' };
+  }
+
+  const minutes = Math.ceil(deltaMs / MINUTE_MS);
+  const label =
+    minutes < 60
+      ? `Còn ${minutes} phút`
+      : minutes % 60 === 0
+        ? `Còn ${Math.floor(minutes / 60)} giờ`
+        : `Còn ${Math.floor(minutes / 60)} giờ ${minutes % 60} phút`;
+
+  if (deltaMs <= IMMINENT_BEFORE_MS) {
+    return { kind: 'imminent', label };
+  }
+  return { kind: 'upcoming', label };
+}
+
+/**
+ * Reports the single remaining required prerequisite blocking #submit-btn before recording starts (#9717).
+ * Order matches the form's top-to-bottom validation rules cleanly with zero AI calls.
+ */
+export function consentStartBlocker(input: {
+  title: string;
+  joinUrl?: string;
+  consentMethod: string;
+  consentAgreed: boolean;
+  strictConsentPolicy?: boolean;
+  systemFallbackRequired?: boolean;
+  fallbackConfirmed?: boolean;
+  isMicOnly?: boolean;
+}): {
+  readonly kind: 'title' | 'joinUrl' | 'consentMethod' | 'consentAgreed' | 'systemFallback';
+  readonly message: string;
+} | null {
+  if (input.title.trim().length === 0) {
+    return {
+      kind: 'title',
+      message: 'Còn thiếu: nhập tên cuộc họp trước khi bắt đầu ghi.',
+    };
+  }
+  const rawJoinUrl = (input.joinUrl ?? '').trim();
+  if (rawJoinUrl.length > 0 && !isValidHttpsJoinUrl(rawJoinUrl)) {
+    return {
+      kind: 'joinUrl',
+      message: 'Còn thiếu: liên kết cuộc họp phải bắt đầu bằng https:// hoặc để trống.',
+    };
+  }
+  const strict = Boolean(input.strictConsentPolicy);
+  if (
+    !(ALLOWED_CONSENT_METHODS as readonly string[]).includes(input.consentMethod) ||
+    (strict && input.consentMethod === 'told_at_start')
+  ) {
+    return {
+      kind: 'consentMethod',
+      message: strict
+        ? 'Còn thiếu: chọn cách báo trước bằng khung chat, thư mời hoặc văn bản.'
+        : 'Còn thiếu: chọn cách đã báo cho người tham gia.',
+    };
+  }
+  if (!input.consentAgreed) {
+    return {
+      kind: 'consentAgreed',
+      message: 'Còn thiếu: đánh dấu xác nhận đã thông báo và người tham gia đồng ý ghi âm.',
+    };
+  }
+  if (input.systemFallbackRequired && !input.isMicOnly && !input.fallbackConfirmed) {
+    return {
+      kind: 'systemFallback',
+      message: 'Còn thiếu: đánh dấu xác nhận ghi toàn bộ âm thanh máy tính (hoặc chọn Ghi âm trực tiếp).',
+    };
+  }
+  return null;
+}
 
 export const QUICK_TITLE_COPY: Record<MeetingLanguage, { label: string; ariaLabel: string }> = {
   vi: {
@@ -140,6 +314,48 @@ function isValidHttpsJoinUrl(raw: string): boolean {
   }
 }
 
+const SUMMARY_TEMPLATE_LABELS: Record<BuiltInSummaryTemplate, string> = {
+  general: 'Tóm tắt chung',
+  briefing: 'Họp giao ban',
+  customer: 'Họp khách hàng',
+  supplier: 'Họp với nhà cung cấp',
+  one_on_one: 'Họp 1:1',
+};
+
+const MEETING_LANGUAGE_LABELS: Record<MeetingLanguage, string> = {
+  vi: 'Tiếng Việt',
+  en: 'English',
+};
+
+const MEETING_VISIBILITY_LABELS: Record<MeetingVisibility, string> = {
+  attendees: 'Người dự họp',
+  org: 'Toàn công ty',
+};
+
+function cleanSingleLine(raw: string | null | undefined): string {
+  return typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+}
+
+/**
+ * Formats the live collapsed options summary shown in Consent's <details class="template-disclosure"> summary (#9839).
+ */
+export function formatConsentOptionsSummary(input: {
+  summaryTemplate: BuiltInSummaryTemplate | string;
+  language: MeetingLanguage | string;
+  visibility: MeetingVisibility | string;
+  projectName?: string | null;
+  partyName?: string | null;
+}): string {
+  const parts = [
+    SUMMARY_TEMPLATE_LABELS[normalizeSummaryTemplate(input.summaryTemplate)],
+    MEETING_LANGUAGE_LABELS[normalizeMeetingLanguage(input.language)],
+    MEETING_VISIBILITY_LABELS[normalizeMeetingVisibility(input.visibility)],
+    cleanSingleLine(input.projectName),
+    cleanSingleLine(input.partyName),
+  ].filter((part) => part !== '');
+  return parts.join(' · ');
+}
+
 export const CONSENT_UI_ORIGIN = 'ludy-desktop://ui';
 
 export function bootConsentUi(): void {
@@ -168,7 +384,11 @@ export function bootConsentUi(): void {
   const agendaHint = document.getElementById('agenda-hint')!;
   const titleInput = document.getElementById('title-input') as HTMLInputElement;
   const quickTitleBtn = document.getElementById('quick-title') as HTMLButtonElement | null;
+  const windowTitleFillWrap = document.getElementById('window-title-fill-wrap');
+  const windowTitleFillBtn = document.getElementById('window-title-fill') as HTMLButtonElement | null;
+  const windowTitlePreview = document.getElementById('window-title-preview');
   const summaryTemplateSelect = document.getElementById('summary-template-select') as HTMLSelectElement | null;
+  const optionsSummaryEl = document.getElementById('consent-options-summary');
   const meetingLangVi = document.getElementById('meeting-lang-vi') as HTMLInputElement | null;
   const meetingLangEn = document.getElementById('meeting-lang-en') as HTMLInputElement | null;
   const meetingVisAttendees = document.getElementById('meeting-vis-attendees') as HTMLInputElement | null;
@@ -191,6 +411,7 @@ export function bootConsentUi(): void {
   const fallbackConfirm = document.getElementById('fallback-confirm') as HTMLInputElement;
   const errorBox = document.getElementById('error-box')!;
   const macSettingsBtn = document.getElementById('mac-settings-btn') as HTMLButtonElement | null;
+  const startReadinessHint = document.getElementById('start-readiness-hint');
   const refreshBtn = document.getElementById('refresh-btn') as HTMLButtonElement;
   const cancelBtn = document.getElementById('cancel-btn') as HTMLButtonElement;
   const submitBtn = document.getElementById('submit-btn') as HTMLButtonElement;
@@ -235,6 +456,64 @@ export function bootConsentUi(): void {
 
   const chosenAgendaId = (): string | undefined => agendaSelect.selectedOptions[0]?.dataset.agendaId;
 
+  const selectedOfferedWindow = (): OfferedWindowView | null => {
+    const chosen = windowSelect.value;
+    if (!current || !chosen.startsWith('pid:')) return null;
+    const pid = Number(chosen.slice(4));
+    if (!Number.isInteger(pid)) return null;
+    return current.windows.find((w) => w.pid === pid) ?? null;
+  };
+
+  let pendingWindowTitle: string | null = null;
+
+  const syncWindowTitleFill = () => {
+    const cleaned = cleanOfferedWindowTitle(selectedOfferedWindow());
+    const differs = cleaned !== null && cleaned !== titleInput.value.trim();
+    pendingWindowTitle = differs ? cleaned : null;
+    if (!windowTitleFillWrap || !windowTitleFillBtn) return;
+    if (pendingWindowTitle) {
+      windowTitleFillBtn.textContent = 'Dùng tên cửa sổ họp';
+      windowTitleFillBtn.setAttribute?.('aria-label', `Dùng tên cửa sổ họp: ${pendingWindowTitle}`);
+      if (windowTitlePreview) windowTitlePreview.textContent = pendingWindowTitle;
+      windowTitleFillWrap.classList.remove('hidden');
+    } else {
+      if (windowTitlePreview) windowTitlePreview.textContent = '';
+      windowTitleFillWrap.classList.add('hidden');
+    }
+  };
+
+  const syncStartReadiness = () => {
+    const busy = Boolean(current?.busy);
+    const blocker = consentStartBlocker({
+      title: titleInput.value,
+      joinUrl: joinUrlInput.value,
+      consentMethod: consentMethod.value,
+      consentAgreed: consentAgreed.checked,
+      strictConsentPolicy: Boolean(current?.strictConsentPolicy),
+      systemFallbackRequired: Boolean(current?.systemFallbackRequired),
+      fallbackConfirmed: fallbackConfirm.checked,
+      isMicOnly: windowSelect.value === 'mic-only',
+    });
+    submitBtn.disabled = busy || blocker !== null;
+    submitBtn.textContent = busy ? 'Đang chuẩn bị...' : 'Bắt đầu ghi âm';
+    if (!startReadinessHint) return;
+    if (!busy && blocker) {
+      if (startReadinessHint.textContent !== blocker.message) {
+        startReadinessHint.textContent = blocker.message;
+      }
+      startReadinessHint.dataset.blocker = blocker.kind;
+      startReadinessHint.classList.remove('hidden');
+      submitBtn.setAttribute?.('aria-describedby', 'start-readiness-hint');
+    } else {
+      if (startReadinessHint.textContent !== '') {
+        startReadinessHint.textContent = '';
+      }
+      delete startReadinessHint.dataset.blocker;
+      startReadinessHint.classList.add('hidden');
+      submitBtn.removeAttribute?.('aria-describedby');
+    }
+  };
+
   // Question block and hint under the drop-down. Nothing is attached here: only the drop-down value is ever sent.
   const renderSuggestion = () => {
     const state = current;
@@ -245,7 +524,9 @@ export function bootConsentUi(): void {
     const ask = Boolean(state?.agendaEnabled && suggested && nothingChosen && !answeredSuggestions.has(suggested.id ?? ''));
     if (ask && suggested) {
       suggestTitle.textContent = suggested.title;
-      suggestDetail.textContent = `${clockOf(suggested.startsAt)} đến ${clockOf(suggested.endsAt)}${suggested.joinHost ? `, ${suggested.joinHost}` : ''}`;
+      const countdown = formatConsentAgendaCountdown(suggested.startsAt, suggested.endsAt);
+      const baseDetail = `${clockOf(suggested.startsAt)} đến ${clockOf(suggested.endsAt)}${suggested.joinHost ? `, ${suggested.joinHost}` : ''}`;
+      suggestDetail.textContent = countdown ? `${baseDetail} · ${countdown.label}` : baseDetail;
       suggestBox.classList.remove('hidden');
     } else {
       suggestBox.classList.add('hidden');
@@ -262,6 +543,41 @@ export function bootConsentUi(): void {
       lastAutoFilledTitle = selected.dataset.title;
     }
     renderSuggestion();
+    syncWindowTitleFill();
+    syncOptionsSummary();
+    syncStartReadiness();
+  };
+
+  const selectedMeetingLanguage = (): MeetingLanguage =>
+    normalizeMeetingLanguage(meetingLangEn?.checked ? 'en' : meetingLangVi?.checked ? 'vi' : DEFAULT_MEETING_LANGUAGE);
+
+  const selectedMeetingVisibility = (): MeetingVisibility =>
+    normalizeMeetingVisibility(meetingVisOrg?.checked ? 'org' : meetingVisAttendees?.checked ? 'attendees' : DEFAULT_MEETING_VISIBILITY);
+
+  const selectedLinkTargetName = (
+    select: HTMLSelectElement | null,
+    items: readonly LinkTargetOptionView[] | undefined,
+  ): string | null => {
+    if (!select || select.value === '') return null;
+    const fromState = items?.find((item) => item.id === select.value)?.name;
+    if (fromState) return fromState;
+    const fromDom = select.selectedOptions?.[0]?.textContent;
+    return fromDom && fromDom !== 'Không chọn' ? fromDom : null;
+  };
+
+  const syncOptionsSummary = () => {
+    if (!optionsSummaryEl) return;
+    const summaryText = formatConsentOptionsSummary({
+      summaryTemplate: summaryTemplateSelect ? summaryTemplateSelect.value : DEFAULT_SUMMARY_TEMPLATE,
+      language: selectedMeetingLanguage(),
+      visibility: selectedMeetingVisibility(),
+      projectName: selectedLinkTargetName(projectSelect, current?.linkTargets?.projects),
+      partyName: selectedLinkTargetName(partySelect, current?.linkTargets?.parties),
+    });
+    if (optionsSummaryEl.textContent !== summaryText) {
+      optionsSummaryEl.textContent = summaryText;
+      optionsSummaryEl.setAttribute?.('title', summaryText);
+    }
   };
 
   const renderState = (state: ConsentView) => {
@@ -281,6 +597,8 @@ export function bootConsentUi(): void {
     windowSelect.appendChild(micOpt);
     if (prevWin && Array.from(windowSelect.options).some((o) => o.value === prevWin)) {
       windowSelect.value = prevWin;
+    } else if (windowSelect.options.length > 0) {
+      windowSelect.value = windowSelect.options[0]!.value;
     }
     if (lastAudioSource !== '' && windowSelect.value !== lastAudioSource) {
       fallbackConfirm.checked = false;
@@ -321,7 +639,10 @@ export function bootConsentUi(): void {
       state.agendaEvents.forEach((ev, idx) => {
         const opt = document.createElement('option');
         opt.value = String(idx);
-        opt.textContent = `${clockOf(ev.startsAt)} - ${ev.title}`;
+        const countdown = formatConsentAgendaCountdown(ev.startsAt, ev.endsAt);
+        opt.textContent = countdown
+          ? `${clockOf(ev.startsAt)} - ${ev.title} (${countdown.label})`
+          : `${clockOf(ev.startsAt)} - ${ev.title}`;
         opt.dataset.title = ev.title;
         if (ev.id) opt.dataset.agendaId = ev.id;
         agendaSelect.appendChild(opt);
@@ -417,8 +738,9 @@ export function bootConsentUi(): void {
         macSettingsBtn.classList.add('hidden');
       }
     }
-    submitBtn.disabled = state.busy;
-    submitBtn.textContent = state.busy ? 'Đang chuẩn bị...' : 'Bắt đầu ghi âm';
+    syncWindowTitleFill();
+    syncOptionsSummary();
+    syncStartReadiness();
   };
 
   windowSelect.addEventListener('change', () => {
@@ -426,6 +748,8 @@ export function bootConsentUi(): void {
       fallbackConfirm.checked = false;
       lastAudioSource = windowSelect.value;
     }
+    syncWindowTitleFill();
+    syncStartReadiness();
   });
   const handleTitleInput = () => {
     lastAutoFilledTitle = null;
@@ -433,6 +757,9 @@ export function bootConsentUi(): void {
     if (errorBox.textContent === TITLE_REQUIRED_ERROR) {
       showError(null);
     }
+    syncWindowTitleFill();
+    syncOptionsSummary();
+    syncStartReadiness();
   };
   titleInput.addEventListener('input', handleTitleInput);
   quickTitleBtn?.addEventListener('click', () => {
@@ -448,12 +775,40 @@ export function bootConsentUi(): void {
     }
     titleInput.focus?.();
   });
+  windowTitleFillBtn?.addEventListener('click', () => {
+    if (!pendingWindowTitle) return;
+    titleInput.value = pendingWindowTitle;
+    handleTitleInput();
+    if (typeof Event === 'function' && typeof titleInput.dispatchEvent === 'function') {
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    titleInput.focus?.();
+  });
   summaryTemplateSelect?.addEventListener('change', () => {
     summaryTemplateUserChanged = true;
+    syncOptionsSummary();
   });
-  joinUrlInput.addEventListener('input', () => setFieldInvalid(joinUrlInput, false));
-  consentMethod.addEventListener('change', () => setFieldInvalid(consentMethod, false));
-  consentAgreed.addEventListener('change', () => setFieldInvalid(consentAgreed, false));
+  meetingLangVi?.addEventListener('change', syncOptionsSummary);
+  meetingLangEn?.addEventListener('change', syncOptionsSummary);
+  meetingVisAttendees?.addEventListener('change', syncOptionsSummary);
+  meetingVisOrg?.addEventListener('change', syncOptionsSummary);
+  projectSelect?.addEventListener('change', syncOptionsSummary);
+  partySelect?.addEventListener('change', syncOptionsSummary);
+  joinUrlInput.addEventListener('input', () => {
+    setFieldInvalid(joinUrlInput, false);
+    syncStartReadiness();
+  });
+  consentMethod.addEventListener('change', () => {
+    setFieldInvalid(consentMethod, false);
+    syncStartReadiness();
+  });
+  consentAgreed.addEventListener('change', () => {
+    setFieldInvalid(consentAgreed, false);
+    syncStartReadiness();
+  });
+  fallbackConfirm.addEventListener('change', () => {
+    syncStartReadiness();
+  });
 
   agendaSelect.addEventListener('change', applyAgendaChoice);
 
@@ -480,13 +835,24 @@ export function bootConsentUi(): void {
   langToggle.addEventListener('click', () => {
     noticeLang = noticeLang === 'vi' ? 'en' : 'vi';
     copyStatus.textContent = '';
+    copyStatus.classList.remove('is-error');
     renderNotice();
   });
 
   copyBtn.addEventListener('click', () => {
-    void bridge.consentCopyNotice(noticeLang).then(() => {
-      copyStatus.textContent = 'Đã sao chép thông báo vào bộ nhớ tạm.';
-    });
+    void bridge
+      .consentCopyNotice(noticeLang)
+      .then(() => {
+        copyStatus.classList.remove('is-error');
+        copyStatus.textContent =
+          consentMethod.value === 'in_call_chat'
+            ? 'Đã sao chép thông báo vào bộ nhớ tạm.'
+            : 'Đã sao chép thông báo. Sau khi dán vào khung chat, hãy chọn "Đã dán thông báo vào khung chat cuộc họp".';
+      })
+      .catch(() => {
+        copyStatus.classList.add('is-error');
+        copyStatus.textContent = 'Không sao chép được thông báo. Hãy thử lại hoặc tự chọn nội dung bên trên.';
+      });
   });
 
   refreshBtn.addEventListener('click', () => {
@@ -515,17 +881,13 @@ export function bootConsentUi(): void {
     if (meetingLangEn) meetingLangEn.checked = false;
     if (meetingVisAttendees) meetingVisAttendees.checked = true;
     if (meetingVisOrg) meetingVisOrg.checked = false;
+    syncOptionsSummary();
   };
-
-  const selectedMeetingLanguage = (): MeetingLanguage =>
-    normalizeMeetingLanguage(meetingLangEn?.checked ? 'en' : meetingLangVi?.checked ? 'vi' : DEFAULT_MEETING_LANGUAGE);
-
-  const selectedMeetingVisibility = (): MeetingVisibility =>
-    normalizeMeetingVisibility(meetingVisOrg?.checked ? 'org' : meetingVisAttendees?.checked ? 'attendees' : DEFAULT_MEETING_VISIBILITY);
 
   const cancelConsent = () => {
     fallbackConfirm.checked = false;
     resetPickers();
+    syncStartReadiness();
     void bridge.consentCancel();
   };
 

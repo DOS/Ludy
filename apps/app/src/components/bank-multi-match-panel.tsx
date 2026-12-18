@@ -9,12 +9,13 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BankLine, BankMultiMatch, BankMultiMatchAllocation } from '@ludy/kernel-contract';
+import type { BankLine, BankMultiMatch, BankMultiMatchAllocation, CashVoucherRequest } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -71,59 +72,126 @@ export function previewAllocation(match: BankMultiMatch, allocations: readonly B
   return { rest: new Map([...rest].map(([k, v]) => [k, fromUnits(v)])), lineOver, invoiceOver, fit };
 }
 
-function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMultiMatch; onDone: () => void }) {
+export interface MultiMatchSubmitDeps {
+  pendingLineIds: readonly string[];
+  partyId: string;
+  allocations: readonly BankMultiMatchAllocation[];
+  pendingDrafts: Record<string, CashVoucherRequest>;
+  keys: Record<string, string>;
+  nextKey: () => string;
+  checkCandidates: (input: {
+    bankLineIds: string[];
+    partyId: string;
+    allocations: BankMultiMatchAllocation[];
+  }) => Promise<{ drafts: ReadonlyArray<{ bankLineId: string; request: CashVoucherRequest }> }>;
+  requestProposal: (input: {
+    command: 'finance.voucher.record';
+    idempotencyKey: string;
+    input: CashVoucherRequest;
+  }) => Promise<{ proposalId: string }>;
+  onAsked: (entry: { bankLineId: string; proposalId: string }) => void;
+  onPendingDraftChange?: (lineId: string, draft: CashVoucherRequest | null) => void;
+}
+
+// Submit multi-match voucher requests one line at a time. Uncertain failures (network/timeout/5xx) keep the draft and
+// idempotency key so a retry replays the exact same request without duplicating a proposal; deterministic server
+// refusals (4xx) clear the rejected draft and rotate the key so editing amounts and retrying checks fresh drafts.
+export async function submitMultiMatchLines(deps: MultiMatchSubmitDeps): Promise<void> {
+  const { pendingDrafts, keys, nextKey, checkCandidates, requestProposal, onAsked, onPendingDraftChange } = deps;
+
+  const setPending = (lineId: string, draft: CashVoucherRequest | null) => {
+    if (draft) {
+      pendingDrafts[lineId] = draft;
+    } else {
+      delete pendingDrafts[lineId];
+    }
+    onPendingDraftChange?.(lineId, draft);
+  };
+
+  const sendDraft = async (lineId: string, draft: CashVoucherRequest) => {
+    setPending(lineId, draft);
+    const key = keys[lineId] ?? nextKey();
+    keys[lineId] = key;
+    try {
+      const result = await requestProposal({ command: 'finance.voucher.record', idempotencyKey: key, input: draft });
+      onAsked({ bankLineId: lineId, proposalId: result.proposalId });
+      keys[lineId] = nextKey();
+      setPending(lineId, null);
+    } catch (error) {
+      if (isServerRefusal(error)) {
+        keys[lineId] = nextKey();
+        setPending(lineId, null);
+      }
+      throw error;
+    }
+  };
+
+  const remaining = [...deps.pendingLineIds];
+  // Recover any uncertain request whose response was lost using its preserved draft and idempotency key.
+  for (let i = 0; i < remaining.length; i++) {
+    const lineId = remaining[i];
+    if (!lineId) continue;
+    const draft = pendingDrafts[lineId];
+    if (!draft) continue;
+    await sendDraft(lineId, draft);
+    remaining.splice(i, 1);
+    i--;
+  }
+
+  if (remaining.length === 0) return;
+
+  const ids = new Set(remaining);
+  const checked = await checkCandidates({
+    bankLineIds: remaining,
+    partyId: deps.partyId,
+    allocations: deps.allocations.filter((a) => ids.has(a.bankLineId)),
+  });
+  for (const draft of checked.drafts) {
+    await sendDraft(draft.bankLineId, draft.request);
+  }
+}
+
+export function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMultiMatch; onDone: () => void }) {
   const t = useTranslations('bank.multiMatch');
   const f = useFormat();
+  const idBase = useId();
   const initial = useMemo(() => Object.fromEntries(match.allocations.map((a) => [keyOf(a.bankLineId, a.invoiceId), a.amount])), [match]);
   const [amounts, setAmounts] = useState<Record<string, string>>(initial);
   const manyToOne = match.mode === 'many_to_one';
   const [target, setTarget] = useState(() => (manyToOne ? (match.allocations[0]?.invoiceId ?? '') : ''));
-  // One idempotency key per line's request, renewed once it succeeds, so a retry never makes a second proposal.
-  const [keys, setKeys] = useState<Record<string, string>>(() => Object.fromEntries(match.lines.map((l) => [l.id, crypto.randomUUID()])));
+  // One idempotency key per line's request, renewed once it succeeds or is deterministically refused, so a retry never makes a second proposal.
+  const keysRef = useRef<Record<string, string>>(Object.fromEntries(match.lines.map((l) => [l.id, crypto.randomUUID()])));
   const [asked, setAsked] = useState<Array<{ bankLineId: string; proposalId: string }>>([]);
   // N-1 puts every line on the one chosen invoice; 1-N puts the one line on any of them.
   const shown = manyToOne ? match.invoices.filter((i) => i.id === target) : match.invoices;
   const allocations = allocationsFromAmounts({ ...match, invoices: shown }, amounts);
   const preview = previewAllocation({ ...match, invoices: shown }, allocations);
   const pending = match.lines.filter((l) => !asked.some((a) => a.bankLineId === l.id));
-  const draftsRef = useRef<Record<string, any>>({});
+  const draftsRef = useRef<Record<string, CashVoucherRequest>>({});
+  const [pendingRecovery, setPendingRecovery] = useState<Record<string, true>>({});
 
   const send = useMutation({
     // Only the lines not asked yet are checked and sent, so a retry after a partial failure picks up where it stopped.
-    mutationFn: async () => {
-      const remaining = [...pending];
-      // Khôi phục kết quả của yêu cầu chưa rõ trạng thái bằng khóa cũ
-      for (let i = 0; i < remaining.length; i++) {
-        const line = remaining[i];
-        if (!line) continue;
-        const draft = draftsRef.current[line.id];
-        if (!draft) continue;
-        const key = keys[line.id] ?? crypto.randomUUID();
-        const result = await client.inbox.request({ command: 'finance.voucher.record', idempotencyKey: key, input: draft });
-        setAsked((prev) => [...prev, { bankLineId: line.id, proposalId: result.proposalId }]);
-        setKeys((prev) => ({ ...prev, [line.id]: crypto.randomUUID() }));
-        delete draftsRef.current[line.id];
-        remaining.splice(i, 1);
-        i--;
-      }
-
-      if (remaining.length === 0) return;
-
-      const ids = new Set(remaining.map((l) => l.id));
-      const checked = await client.bank.multiMatchCandidates({
-        bankLineIds: remaining.map((l) => l.id),
+    mutationFn: () =>
+      submitMultiMatchLines({
+        pendingLineIds: pending.map((l) => l.id),
         partyId: match.partyId,
-        allocations: allocations.filter((a) => ids.has(a.bankLineId)),
-      });
-      for (const draft of checked.drafts) {
-        draftsRef.current[draft.bankLineId] = draft.request;
-        const key = keys[draft.bankLineId] ?? crypto.randomUUID();
-        const result = await client.inbox.request({ command: 'finance.voucher.record', idempotencyKey: key, input: draft.request });
-        setAsked((prev) => [...prev, { bankLineId: draft.bankLineId, proposalId: result.proposalId }]);
-        setKeys((prev) => ({ ...prev, [draft.bankLineId]: crypto.randomUUID() }));
-        delete draftsRef.current[draft.bankLineId];
-      }
-    },
+        allocations,
+        pendingDrafts: draftsRef.current,
+        keys: keysRef.current,
+        nextKey: () => crypto.randomUUID(),
+        checkCandidates: (input) => client.bank.multiMatchCandidates(input),
+        requestProposal: (input) => client.inbox.request(input),
+        onAsked: (entry) => setAsked((prev) => [...prev, entry]),
+        onPendingDraftChange: (lineId, draft) =>
+          setPendingRecovery((prev) => {
+            if (draft) return prev[lineId] ? prev : { ...prev, [lineId]: true };
+            if (!prev[lineId]) return prev;
+            const next = { ...prev };
+            delete next[lineId];
+            return next;
+          }),
+      }),
     // A lost response may have created a proposal, so that case reconciles; a refusal changed nothing. After success the
     // screen refreshes when the person closes the panel, so the links to the proposals stay in view until then.
     onError: (error) => {
@@ -131,6 +199,7 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
     },
   });
 
+  const editingLocked = send.isPending || Object.keys(pendingRecovery).length > 0;
   const blocked = allocations.length === 0 || preview.lineOver || preview.invoiceOver;
   const finished = pending.length === 0;
   const close = () => {
@@ -139,18 +208,18 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
   };
   const amountInput = (bankLineId: string, invoiceId: string, label: string) => {
     const k = keyOf(bankLineId, invoiceId);
-    const inputId = `mm-${k}`;
+    const inputId = `${idBase}-mm-${k}`;
     return (
-      <li key={k} className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
-        <label htmlFor={inputId} className="min-w-0 flex-1 text-foreground">
+      <li key={k} className="flex flex-col gap-2 rounded-md border border-border p-2 sm:flex-row sm:items-center">
+        <label htmlFor={inputId} className="min-w-0 flex-1 break-words text-foreground">
           {label}
         </label>
         <Input
           id={inputId}
           inputMode="numeric"
-          className="min-h-11 w-40 text-right tabular-nums"
+          className="min-h-11 w-full text-right tabular-nums sm:w-40"
           value={amounts[k] ?? ''}
-          disabled={asked.some((a) => a.bankLineId === bankLineId)}
+          disabled={editingLocked || asked.some((a) => a.bankLineId === bankLineId)}
           data-testid="bank-multi-match-amount"
           onChange={(e) => {
             const next = e.target.value.replace(/[^\d]/g, '').slice(0, 15);
@@ -180,7 +249,7 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
             <NativeSelect
               className="mt-1 min-h-11 w-full"
               value={target}
-              disabled={asked.length > 0}
+              disabled={editingLocked || asked.length > 0}
               data-testid="bank-multi-match-target"
               onChange={(e) => {
                 const invoiceId = e.target.value;
@@ -212,9 +281,10 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
       <ul className="space-y-1" aria-live="polite">
         {match.lines.map((l) => {
           const rest = preview.rest.get(l.id.toLowerCase()) ?? '0';
+          const over = rest.startsWith('-');
           return (
-            <li key={l.id} className="text-foreground" data-testid="bank-multi-match-rest">
-              {rest.startsWith('-')
+            <li key={l.id} className={over ? 'text-destructive' : 'text-foreground'} data-testid="bank-multi-match-rest">
+              {over
                 ? t('lineOver', { date: f.date(l.date), amount: f.money(l.amount), over: f.money(rest.slice(1)) })
                 : t('lineRest', { date: f.date(l.date), amount: f.money(l.amount), rest: f.money(rest) })}
             </li>
@@ -268,6 +338,7 @@ function MultiMatchBody({ slug, line, otherLines, onClose }: { slug: string; lin
   const t = useTranslations('bank.multiMatch');
   const f = useFormat();
   const idBase = useId();
+  const partyInputId = `${idBase}-party`;
   const [partyId, setPartyId] = useState('');
   const [extra, setExtra] = useState<string[]>([]);
   const inflow = !line.amount.startsWith('-');
@@ -284,10 +355,18 @@ function MultiMatchBody({ slug, line, otherLines, onClose }: { slug: string; lin
     <section className="mt-2 rounded-md border border-border p-3 text-xs" aria-label={t('title')} data-testid="bank-multi-match-panel">
       <p className="font-medium text-foreground">{t('title')}</p>
       <p className="mt-1 text-muted-foreground">{t('hint')}</p>
-      <label className="mt-2 block">
-        <span className="text-subtle-foreground">{t('party')}</span>
-        <PartyCombobox value={partyId} noneLabel={t('noParty')} testId="bank-multi-match-party" onChange={setPartyId} />
-      </label>
+      <div className="mt-2">
+        <Label htmlFor={partyInputId} className="text-xs font-normal text-subtle-foreground">
+          {t('party')}
+        </Label>
+        <PartyCombobox
+          value={partyId}
+          noneLabel={t('noParty')}
+          inputProps={{ id: partyInputId }}
+          testId="bank-multi-match-party"
+          onChange={setPartyId}
+        />
+      </div>
       {sameSide.length > 0 && (
         <fieldset className="mt-2">
           <legend className="text-subtle-foreground">{t('addLines', { max: EXTRA_LINES_MAX })}</legend>
@@ -303,7 +382,7 @@ function MultiMatchBody({ slug, line, otherLines, onClose }: { slug: string; lin
                     disabled={!checked && extra.length >= EXTRA_LINES_MAX}
                     onCheckedChange={(next) => setExtra((prev) => (next ? [...prev, l.id] : prev.filter((x) => x !== l.id)))}
                   />
-                  <label htmlFor={id} className="text-foreground">
+                  <label htmlFor={id} className="min-w-0 break-words text-foreground">
                     {t('lineOption', { date: f.date(l.date), amount: f.money(l.amount.replace(/^-/, '')), description: l.description.slice(0, 80) })}
                   </label>
                 </li>

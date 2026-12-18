@@ -26,6 +26,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { accountOf, columnsOf, contextBase } from './campaign-draft.ts';
 import { flightDays, maxSpendOf } from './campaign-plan.ts';
 import { addDays, currencyDecimals, todayIn } from './domain.ts';
+import { loadAdStyleForOrg } from './style-profile.ts';
 
 const DRAFTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 type Db = Pick<CommandContext, 'trx' | 'orgId'>;
@@ -209,6 +210,7 @@ export const adsCampaignDraftSource = defineQuery({
     const base = await contextBase(ctx, account.id);
     // A cap in another currency is never compared with this account's amounts.
     const inCurrency = base.caps.filter((c) => c.currency === account.currency);
+    const adStyle = await loadAdStyleForOrg(ctx.trx, ctx.orgId);
     return {
       requestId: row.id,
       adAccountId: row.ad_account_id,
@@ -221,6 +223,7 @@ export const adsCampaignDraftSource = defineQuery({
       today: todayIn(account.timeZone ?? 'UTC', new Date()),
       dailyCaps: inCurrency.filter((c) => c.period === 'daily').map((c) => c.amount),
       monthlyCaps: inCurrency.filter((c) => c.period === 'monthly').map((c) => c.amount),
+      ...(adStyle ? { adStyle } : {}),
     };
   },
 });

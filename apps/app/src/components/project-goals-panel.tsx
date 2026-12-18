@@ -459,9 +459,16 @@ export function ProjectGoalLinksBreakdown({
 }
 
 async function invalidateGoalQueries(): Promise<void> {
+  const hrOkrTreeKey =
+    typeof (orpc as { hr?: { okr?: { tree?: { key?: () => unknown[] } } } }).hr?.okr?.tree?.key === 'function'
+      ? orpc.hr.okr.tree.key()
+      : null;
   await Promise.all([
     invalidateQueriesWithOptimisticGuard(queryClient, { queryKey: orpc.projects.key() }),
     invalidateQueriesWithOptimisticGuard(queryClient, { queryKey: orpc.tasks.key() }),
+    ...(hrOkrTreeKey
+      ? [invalidateQueriesWithOptimisticGuard(queryClient, { queryKey: hrOkrTreeKey })]
+      : []),
   ]);
 }
 

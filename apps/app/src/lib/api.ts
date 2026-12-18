@@ -4,7 +4,8 @@ import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
 import { mediaUploadQuery, needsAudioExtraction } from './meeting-upload.ts';
-import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_SOCIAL_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, TRANSCRIPT_EXTRACT_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type TranscriptExtractReady, type TranscriptExtractResponse, type UploadPurpose } from '@ludy/kernel-contract';
+import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, TRANSCRIPT_EXTRACT_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type TranscriptExtractReady, type TranscriptExtractResponse, type UploadPurpose } from '@ludy/kernel-contract';
+import { isSocialVideoFile, isUploadAborted, resolveSocialVideoMaxBytes, resolveSocialVideoMaxMb, type UploadFilesOptions } from './social-upload.ts';
 import { activeLocale, translator } from '../i18n/runtime.ts';
 import { apiUrl, serverOrigin } from './api-base.ts';
 import { postAttachmentFile } from './attachments.ts';
@@ -160,10 +161,15 @@ export async function fetchFile(fileId: string): Promise<Blob> {
   return (await apiFetch(`/api/files/${fileId}`)).blob();
 }
 
-// A customer's image of a conversation message (#2357): the kernel streams it after the same authorization as the thread (a member who may
-// not read the thread gets a 404), and it is shown as an image only, from an object URL, never as a page.
-export async function fetchConversationImage(attachmentId: string): Promise<Blob> {
-  return (await apiFetch(`/api/conversations/attachments/${attachmentId}`)).blob();
+// A customer's attachment of a conversation message (#2357, #9833): the kernel streams it after the same authorization as the
+// thread (a member who may not read the thread gets a 404). Documents always download as attachments; images/audio/video are
+// shown from object URLs with strict sandbox CSP and never rendered as HTML.
+export async function fetchConversationImage(
+  attachmentId: string,
+  options: { download?: boolean } = {},
+): Promise<Blob> {
+  const query = options.download ? '?download=1' : '';
+  return (await apiFetch(`/api/conversations/attachments/${encodeURIComponent(attachmentId)}${query}`)).blob();
 }
 
 export async function uploadNoteAttachment(
@@ -239,11 +245,12 @@ export async function importTodoistCsv(
 
 type Uploaded = { fileId: string; duplicate: boolean };
 
-// A Social upload may be a video of up to 100 MB (#409); the server checks each type's own limit.
+// A Social upload may be a video of up to SOCIAL_VIDEO_MAX_BYTES (default 500 MB, #414); the server checks each type's own limit.
 // An import spreadsheet (#465) is at most 10 MB. Meeting audio up to 300 MB, video up to 2 GB (#2576).
+const socialMaxBytes = () => resolveSocialVideoMaxBytes(getConfig().socialVideoMaxBytes);
 const maxBytesFor = (purpose: UploadPurpose) =>
   purpose === 'social'
-    ? MAX_SOCIAL_VIDEO_BYTES
+    ? socialMaxBytes()
     : purpose === 'import'
       ? MAX_IMPORT_BYTES
       : purpose === 'meeting_audio'
@@ -255,8 +262,91 @@ const tooLarge = (file: File, purpose: UploadPurpose) =>
   purpose === 'meeting_audio' || purpose === 'meeting_video'
     ? new ClientError('FILE_TOO_LARGE', (t) => t('kernelErrors.codes.FILE_TOO_LARGE'))
     : purpose === 'social'
-    ? new ClientError('inbox.socialFileTooLarge', (t) => t('inbox.socialFileTooLarge', { name: file.name }))
-    : new ClientError('inbox.fileTooLarge', (t) => t('inbox.fileTooLarge', { name: file.name }));
+      ? new ClientError('inbox.socialFileTooLarge', (t) => t('inbox.socialFileTooLarge', { name: file.name, max: String(resolveSocialVideoMaxMb(getConfig().socialVideoMaxBytes)) }))
+      : new ClientError('inbox.fileTooLarge', (t) => t('inbox.fileTooLarge', { name: file.name }));
+
+function abortError(): DOMException {
+  return new DOMException('Upload aborted', 'AbortError');
+}
+
+// Sends an upload body with real byte-level progress and instant cancellation via XMLHttpRequest (#414).
+// Falls back to fetch() in environments without XMLHttpRequest (for example Node unit tests).
+async function sendWithProgress(input: {
+  url: string;
+  body: XMLHttpRequestBodyInit;
+  headers?: Record<string, string>;
+  credentials: 'omit' | 'same-origin';
+  onProgress?: ((loaded: number, total: number) => void) | undefined;
+  signal?: AbortSignal | undefined;
+  expectJson?: boolean;
+}): Promise<{ ok: boolean; status: number; json: unknown; response: Response | null }> {
+  if (input.signal?.aborted) throw abortError();
+  if (typeof XMLHttpRequest === 'undefined') {
+    const response = await fetch(input.url, {
+      method: 'POST',
+      body: input.body as BodyInit,
+      ...(input.headers ? { headers: input.headers } : {}),
+      credentials: input.credentials,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    const json = input.expectJson ? await response.clone().json().catch(() => null) : null;
+    return { ok: response.ok, status: response.status, json, response };
+  }
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    const cleanup = () => {
+      input.signal?.removeEventListener('abort', onAbort);
+    };
+    xhr.open('POST', input.url);
+    xhr.withCredentials = false;
+    if (input.headers) {
+      for (const [k, v] of Object.entries(input.headers)) xhr.setRequestHeader(k, v);
+    }
+    if (input.onProgress && xhr.upload) {
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          input.onProgress?.(event.loaded, event.total);
+        }
+      };
+    }
+    xhr.onload = () => {
+      cleanup();
+      const status = xhr.status;
+      const ok = status >= 200 && status < 300;
+      let json: unknown = null;
+      if (input.expectJson || !ok) {
+        try {
+          json = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        } catch {
+          json = null;
+        }
+      }
+      const headers = new Headers();
+      const contentType = xhr.getResponseHeader('content-type');
+      if (contentType) headers.set('content-type', contentType);
+      const retryAfter = xhr.getResponseHeader('retry-after');
+      if (retryAfter) headers.set('retry-after', retryAfter);
+      const requestId = xhr.getResponseHeader('x-request-id');
+      if (requestId) headers.set('x-request-id', requestId);
+      const responseStatus = status || 500;
+      // 204/205/304 are null-body statuses (S3 presigned POST returns 204): passing "" throws TypeError in Response().
+      const isNullBody = responseStatus === 204 || responseStatus === 205 || responseStatus === 304;
+      const response = new Response(isNullBody ? null : xhr.responseText, { status: responseStatus, headers });
+      resolve({ ok, status, json, response });
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new TypeError('Network request failed'));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    input.signal?.addEventListener('abort', onAbort, { once: true });
+    xhr.send(input.body);
+  });
+}
 
 // Staged upload for meeting audio or video (#2576): grants uploadId and sends bytes to bucket staging.
 export async function stageMediaUpload(file: File, purpose: 'meeting_audio' | 'meeting_video'): Promise<string> {
@@ -368,10 +458,13 @@ async function uploadStaged(
   purpose: UploadPurpose,
   legalEntityId?: string,
   orgSlug?: string | null,
+  onBytes?: ((loaded: number, total: number) => void) | undefined,
+  signal?: AbortSignal | undefined,
 ): Promise<Uploaded> {
   if (file.size > maxBytesFor(purpose)) throw tooLarge(file, purpose);
+  if (signal?.aborted) throw abortError();
   const orgOpt = orgSlug !== undefined ? { orgSlug } : {};
-  const grant = (await (await apiFetch('/api/files/uploads', { ...orgOpt, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ purpose }) })).json()) as {
+  const grant = (await (await apiFetch('/api/files/uploads', { ...orgOpt, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ purpose }), ...(signal ? { signal } : {}) })).json()) as {
     uploadId: string;
     url: string;
     fields: Record<string, string>;
@@ -381,8 +474,22 @@ async function uploadStaged(
   // The file goes last: S3 ignores fields after it.
   form.append('file', file);
   // No credentials or Ludy headers: the form's signature is the only authorization the bucket sees.
-  const stored = await fetch(grant.url, { method: 'POST', body: form, credentials: 'omit' }).catch(() => null);
-  if (!stored?.ok) throw new ClientError('inbox.storageUploadFailed', (t) => t('inbox.storageUploadFailed', { name: file.name }));
+  let storedOk = false;
+  try {
+    const stored = await sendWithProgress({
+      url: grant.url,
+      body: form,
+      credentials: 'omit',
+      onProgress: onBytes,
+      signal,
+    });
+    storedOk = stored.ok;
+  } catch (error) {
+    if (isUploadAborted(error)) throw error;
+    storedOk = false;
+  }
+  if (!storedOk) throw new ClientError('inbox.storageUploadFailed', (t) => t('inbox.storageUploadFailed', { name: file.name }));
+  onBytes?.(file.size, file.size);
   // A busy kernel refuses the completion without using the grant, so the same completion is retried.
   const response = await retryWhileBusy(() =>
     apiFetch(`/api/files/uploads/${grant.uploadId}/complete`, {
@@ -390,6 +497,7 @@ async function uploadStaged(
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ filename: file.name, purpose, ...(legalEntityId ? { legalEntityId } : {}) }),
+      ...(signal ? { signal } : {}),
     }),
   );
   return (await response.json()) as Uploaded;
@@ -429,30 +537,95 @@ export async function uploadAgreement(file: File): Promise<string> {
   return first.fileId;
 }
 
-// purpose social: images for a Social post (#372); purpose import: a spreadsheet for a module's import (#465). Both are
-// stored but never read as documents.
+// purpose social: images and videos for a Social post (#372, #414); purpose import: a spreadsheet for a module's import (#465).
+// Both are stored but never read as documents. Social videos on direct storage stream as raw bodies (POST /api/files?purpose=social)
+// with byte-level progress and AbortSignal cancellation so >100 MB videos never buffer in RAM on the server.
 export async function uploadFiles(
   files: File[],
   purpose: UploadPurpose = 'document',
   orgSlug?: string | null,
+  options?: UploadFilesOptions,
 ): Promise<{ files: Uploaded[] }> {
+  const signal = options?.signal;
+  const report = (fileIndex: number, file: File, loaded: number, total: number) => {
+    if (!options?.onProgress) return;
+    const safeTotal = Math.max(1, total || file.size || 1);
+    const clampedLoaded = Math.min(safeTotal, Math.max(0, loaded));
+    options.onProgress({
+      loaded: clampedLoaded,
+      total: safeTotal,
+      percent: Math.min(100, Math.round((clampedLoaded / safeTotal) * 100)),
+      fileIndex,
+      fileCount: files.length,
+      filename: file.name,
+    });
+  };
   if (getConfig().uploads === 'presigned') {
     const results: Uploaded[] = [];
-    for (const file of files) results.push(await uploadStaged(file, purpose, undefined, orgSlug));
+    for (const [index, file] of files.entries()) {
+      report(index, file, 0, file.size);
+      results.push(await uploadStaged(file, purpose, undefined, orgSlug, (loaded, total) => report(index, file, loaded, total), signal));
+      report(index, file, file.size, file.size);
+    }
     return { files: results };
   }
   const orgOpt = orgSlug !== undefined ? { orgSlug } : {};
+  const resolvedOrg = orgSlug === undefined ? getCurrentOrg() : orgSlug;
   const send = async (batch: File[]) => {
     const form = new FormData();
     form.append('purpose', purpose);
     for (const file of batch) form.append('file', file);
-    return (await (await retryWhileBusy(() => apiFetch('/api/files', { ...orgOpt, method: 'POST', body: form }))).json()) as { files: Uploaded[] };
+    return (await (await retryWhileBusy(() => apiFetch('/api/files', { ...orgOpt, method: 'POST', body: form, ...(signal ? { signal } : {}) }))).json()) as { files: Uploaded[] };
   };
-  // Social files go one per request, so a video's body stays within the server's limit.
+  const sendSocialDirect = async (file: File, index: number): Promise<Uploaded[]> => {
+    const useRawVideo = isSocialVideoFile(file);
+    report(index, file, 0, file.size);
+    if (useRawVideo || options?.onProgress || signal) {
+      const uploaded = await retryWhileBusy(async () => {
+        if (signal?.aborted) throw abortError();
+        const headers = await orgHeaders(resolvedOrg);
+        let url: string;
+        let body: XMLHttpRequestBodyInit;
+        if (useRawVideo) {
+          const query = new URLSearchParams({ purpose: 'social', filename: file.name });
+          url = apiUrl(`/api/files?${query.toString()}`);
+          headers['content-type'] = file.type === 'video/quicktime' ? 'video/quicktime' : file.type === 'video/mp4' ? 'video/mp4' : 'application/octet-stream';
+          body = file;
+        } else {
+          url = apiUrl('/api/files');
+          const form = new FormData();
+          form.append('purpose', 'social');
+          form.append('file', file);
+          body = form;
+        }
+        const out = await sendWithProgress({
+          url,
+          body,
+          headers,
+          credentials: 'same-origin',
+          onProgress: (loaded, total) => report(index, file, loaded, total),
+          signal,
+          expectJson: true,
+        });
+        if (!out.ok) {
+          throw await apiErrorFromResponse(out.response ?? new Response(null, { status: out.status || 500 }));
+        }
+        return (out.json as { files: Uploaded[] }).files;
+      });
+      report(index, file, file.size, file.size);
+      return uploaded;
+    }
+    const out = (await send([file])).files;
+    report(index, file, file.size, file.size);
+    return out;
+  };
+  // Social files go one per request, so a video streams cleanly within the server's limit.
   if (purpose !== 'social') return send(files);
   for (const file of files) if (file.size > maxBytesFor(purpose)) throw tooLarge(file, purpose);
   const results: Uploaded[] = [];
-  for (const file of files) results.push(...(await send([file])).files);
+  for (const [index, file] of files.entries()) {
+    results.push(...(await sendSocialDirect(file, index)));
+  }
   return { files: results };
 }
 

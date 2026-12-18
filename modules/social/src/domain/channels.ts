@@ -916,7 +916,7 @@ export const CAPABILITIES: Readonly<Record<Provider, ChannelCapabilities>> = {
     provider: 'sandbox',
     body: { max: 1000, count: 'codepoints', required: false },
     title: null,
-    media: { min: 0, max: 4, kinds: ['image', 'video'], mixed: false, maxVideos: 1, imageTypes: ANY_IMAGE, maxImageBytes: 8 * MB, maxVideoBytes: 100 * MB, maxVideoSeconds: null },
+    media: { min: 0, max: 4, kinds: ['image', 'video'], mixed: false, maxVideos: 1, imageTypes: ANY_IMAGE, maxImageBytes: 8 * MB, maxVideoBytes: 500 * MB, maxVideoSeconds: null },
     maxLinks: null,
     scrapesLinkPreview: true,
     unverified: [],

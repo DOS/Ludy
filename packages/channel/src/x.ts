@@ -10,6 +10,7 @@
 import type { AccountMetricsInput, AccountMetricsResult, CommentInput, CommentResult, RepostInput, ConnectedAccount, MetricsInput, MetricsResult, Publisher, PublishInput, PublishResult, ReconcileInput, ReconcileResult, Refresher, RemoveInput, RemoveResult, RetrySafety } from './index.ts';
 import { commentResult, removeResult } from './comment.ts';
 import { DUPLICATE_CONTENT, holdsLink } from './text.ts';
+import { closeMediaStream, fixedMediaChunks, type MediaStream } from './media-stream.ts';
 import { allowlistedFetch, ConnectorError, type AuthorizeInput, type ExchangeInput, type Fetch, type OAuthConnector } from './oauth.ts';
 
 export const X_HOSTS = ['api.x.com'] as const;
@@ -519,9 +520,14 @@ export class XPublisher implements Publisher {
     const video = media[0];
     if (!video || media.length !== 1) return { kind: 'rejected', error: 'bad_request', code: 'ONE_VIDEO_REQUIRED' };
     if (!VIDEO_TYPES.includes(video.mime)) return { kind: 'rejected', error: 'bad_request', code: 'VIDEO_TYPE' };
-    let bytes: Uint8Array;
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
     try {
-      bytes = await input.readMedia(video.fileId);
+      if (input.openMedia) {
+        stream = await input.openMedia(video.fileId);
+      } else {
+        bytes = await input.readMedia(video.fileId);
+      }
     } catch {
       return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
     }
@@ -529,20 +535,33 @@ export class XPublisher implements Publisher {
     // it nothing is visible yet, so the call stops as transient instead of posting after the job recorded unknown.
     const budgetEnd = Date.now() + this.budgetMs;
     const late = (): PublishResult => ({ kind: 'rejected', error: 'transient', code: 'VIDEO_TOO_SLOW' });
+    const totalBytes = stream ? stream.size : (bytes as Uint8Array).byteLength;
     let id: string;
     try {
       const init = await this.client.call<{ data?: { id?: unknown } }>('POST', '/media/upload/initialize', token, {
-        json: { media_type: video.mime, total_bytes: bytes.byteLength, media_category: 'tweet_video' },
+        json: { media_type: video.mime, total_bytes: totalBytes, media_category: 'tweet_video' },
       });
       const got = init?.data?.id;
       if (typeof got !== 'string' || !MEDIA_ID.test(got)) return { kind: 'rejected', error: 'transient', code: 'NO_MEDIA_ID' };
       id = got;
-      for (let i = 0, start = 0; start < bytes.byteLength; i++, start += VIDEO_CHUNK) {
-        if (Date.now() >= budgetEnd) return late();
-        const form = new FormData();
-        form.set('segment_index', String(i));
-        form.set('media', new Blob([bytes.slice(start, start + VIDEO_CHUNK)], { type: 'application/octet-stream' }));
-        await this.client.call('POST', `/media/upload/${id}/append`, token, { form });
+      if (stream) {
+        let segment = 0;
+        for await (const chunk of fixedMediaChunks(stream.chunks, VIDEO_CHUNK)) {
+          if (Date.now() >= budgetEnd) return late();
+          const form = new FormData();
+          form.set('segment_index', String(segment++));
+          form.set('media', new Blob([new Uint8Array(chunk)], { type: 'application/octet-stream' }));
+          await this.client.call('POST', `/media/upload/${id}/append`, token, { form });
+        }
+      } else {
+        const buf = bytes as Uint8Array;
+        for (let i = 0, start = 0; start < buf.byteLength; i++, start += VIDEO_CHUNK) {
+          if (Date.now() >= budgetEnd) return late();
+          const form = new FormData();
+          form.set('segment_index', String(i));
+          form.set('media', new Blob([buf.slice(start, start + VIDEO_CHUNK)], { type: 'application/octet-stream' }));
+          await this.client.call('POST', `/media/upload/${id}/append`, token, { form });
+        }
       }
       const finished = await this.client.call<{ data?: { processing_info?: ProcessingInfo } }>('POST', `/media/upload/${id}/finalize`, token);
       let info = finished?.data?.processing_info;
@@ -560,6 +579,8 @@ export class XPublisher implements Publisher {
       }
     } catch (error) {
       return beforePost(publishResult(error));
+    } finally {
+      await closeMediaStream(stream);
     }
     if (Date.now() >= budgetEnd) return late();
     return this.post(token, textOf(input.content), [id], extras);

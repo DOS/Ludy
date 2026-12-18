@@ -2749,6 +2749,10 @@ export const runApprove = defineCommand({
       .where('payroll_run_id', '=', run.id)
       .where('status', '=', 'scheduled')
       .execute();
+    await ctx.emit('hr.payslip.published', {
+      runId: run.id,
+      legalEntityId: run.legal_entity_id,
+    });
     ctx.audit({ runId: run.id, month: run.month, lines: lines.length, rules: used.length, flaggedLines: flagged, approval: auditValue(RUN, 'approval', totals) });
     return { runId: run.id, lines: lines.length };
   },

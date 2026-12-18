@@ -65,6 +65,7 @@ import {
   type VoucherProblem,
 } from './domain/cash-voucher.ts';
 import { loadOpenForeignInvoices, lockFxDocument, lockFxPartyBalance, resolveFxSettlements } from './fx-settlement.ts';
+import { validateVoucherInvoiceAllocations } from './invoice-allocations.ts';
 import { canonical } from './domain/money.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { firstNegativeAfter, negativeCashCheck } from './domain/cash-balance.ts';
@@ -372,6 +373,17 @@ export async function buildVoucherProposal(
     ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
     ...(fxSettlements[i] ? { fxSettlement: fxSettlements[i] } : {}),
   }));
+  const invoiceAllocations = input.invoiceAllocations?.map((a) => ({ documentId: a.documentId, amount: a.amount }));
+  if (invoiceAllocations && invoiceAllocations.length > 0) {
+    await validateVoucherInvoiceAllocations(ctx, {
+      type: input.type,
+      date: input.date,
+      legalEntityId,
+      partyGroupId,
+      lines: proposalLines,
+      invoiceAllocations,
+    });
+  }
   // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
   await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines }, { legalEntityId, date: input.date });
   const total = voucherTotal(input.lines);
@@ -385,6 +397,7 @@ export async function buildVoucherProposal(
     description: input.description.trim(),
     lines: proposalLines,
     total: voucherTotal(input.lines),
+    ...(invoiceAllocations && invoiceAllocations.length > 0 ? { invoiceAllocations } : {}),
     ...(checks.length > 0 ? { checks } : {}),
     ...(input.bankLineId ? { bankLineId: input.bankLineId } : {}),
     ...(input.counterBankLineId ? { counterBankLineId: input.counterBankLineId } : {}),
@@ -465,6 +478,8 @@ export async function recordVoucherPayload(
   // Posting: the entity's books are locked before the first read of them (the accounts below, the pay checks after): a switch of regime cannot commit in between.
   await lockBooks(ctx, legalEntityId);
   const fxDocIds = [...new Set(payload.lines.flatMap((l) => (l.fxSettlement ? [l.fxSettlement.documentId.toLowerCase()] : [])))].sort();
+  const allocDocIds = [...new Set((payload.invoiceAllocations ?? []).map((a) => a.documentId.toLowerCase()))].sort();
+  const lockedDocIds = [...new Set([...fxDocIds, ...allocDocIds])].sort();
   const extraFxAccounts = payload.lines.flatMap((l) => (l.fxSettlement?.fxDiffAccount ? [l.fxSettlement.fxDiffAccount] : []));
   await refuseChangedBooks(ctx, payload, legalEntityId, [payload.cashAccount, ...payload.lines.map((l) => l.account), ...extraFxAccounts]);
   await checkVoucherAccounts(ctx, payload, { legalEntityId, date: payload.date });
@@ -472,10 +487,10 @@ export async function recordVoucherPayload(
   const partyGroupId = party ? (party.duplicate_of ?? party.id) : null;
   const controlPrefix = isInflow(payload.type) ? '131' : '331';
   const touchesPartyLedger = payload.lines.some((l) => l.account.startsWith(controlPrefix));
-  if ((fxDocIds.length > 0 || touchesPartyLedger) && partyGroupId) {
+  if ((lockedDocIds.length > 0 || touchesPartyLedger) && partyGroupId) {
     await lockFxPartyBalance(ctx, legalEntityId, isInflow(payload.type) ? 'sale' : 'purchase', partyGroupId);
   }
-  for (const docId of fxDocIds) await lockFxDocument(ctx, docId);
+  for (const docId of lockedDocIds) await lockFxDocument(ctx, docId);
   if (fxDocIds.length > 0) {
     const recomputed = await resolveFxSettlements(ctx, {
       type: payload.type,
@@ -506,6 +521,16 @@ export async function recordVoucherPayload(
         throw new DomainError('FX_SETTLEMENT_STALE', 409, 'Số dư hoặc tỷ giá quy đổi của hóa đơn ngoại tệ đã thay đổi từ khi lập đề xuất; hãy lập lại chứng từ');
       }
     }
+  }
+  if (payload.invoiceAllocations && payload.invoiceAllocations.length > 0) {
+    await validateVoucherInvoiceAllocations(ctx, {
+      type: payload.type,
+      date: payload.date,
+      legalEntityId,
+      partyGroupId,
+      lines: payload.lines,
+      invoiceAllocations: payload.invoiceAllocations,
+    });
   }
   const journal = buildVoucherJournalEntries(payload);
   if (!journalIsBalanced(journal)) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');

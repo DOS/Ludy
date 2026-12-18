@@ -95,6 +95,8 @@ import {
   zProjectDetail,
   zProjectListInput,
   zProjectListResult,
+  zProjectOkrRiskBriefInput,
+  zProjectOkrRiskBriefResult,
   zProjectPortfolioExecutiveBriefInput,
   zProjectPortfolioExecutiveBriefResult,
   zProjectPortfolioOverviewInput,
@@ -154,6 +156,8 @@ import {
   zProjectWorkloadExportCsvResult,
   zProjectWorkloadRebalanceAssistInput,
   zProjectWorkloadRebalanceAssistResult,
+  zProjectWorkloadRebalanceBatchInput,
+  zProjectWorkloadRebalanceBatchResult,
   zProjectWorkloadRebalanceFields,
   zProjectWorkloadRebalanceResult,
   zProjectWorkloadSummary,
@@ -212,8 +216,13 @@ import {
   zProjectExpenseUpdateFields,
   validProjectExpenseUpdateInput,
   PROJECT_EXPENSE_UPDATE_ISSUE,
+  zProjectRetainerRolloverCycleInput,
+  zProjectRetainerRolloverCycleResult,
   zProjectRetainerRolloverInput,
   zProjectRetainerRolloverResult,
+  zProjectRetainerStatusInput,
+  zProjectRetainerStatusResult,
+  zProjectRetainerUpdateConfigInput,
   zProjectBudgetHealthBriefInput,
   zProjectBudgetHealthBriefResult,
   zProjectTimeUpdateFields,
@@ -237,7 +246,13 @@ import {
   zProjectMilestoneCreateInput,
   zProjectMilestoneDeleteInput,
   zProjectMilestoneDeleteResult,
+  zProjectMilestoneLinkAcceptanceEnvelopeInput,
+  zProjectMilestoneLiveBillingStatusInput,
+  zProjectMilestoneLiveBillingStatusResult,
   zProjectMilestoneMutateResult,
+  zProjectMilestoneRequestBillingProposalInput,
+  zProjectMilestoneRequestBillingProposalResult,
+  zProjectMilestoneUpdateBillingInput,
   zProjectMilestoneUpdateFields,
   zProjectMilestonesListInput,
   zProjectMilestonesListResult,
@@ -323,6 +338,8 @@ import {
   zProjectWeeklyStatusSendMailInput,
   zProjectWeeklyStatusSendMailResult,
   zProjectWeeklyStatusShareNoteInput,
+  zProjectCashGapBriefInput,
+  zProjectCashGapBriefResult,
 } from './projects.ts';
 import {
   PROJECT_CUSTOM_FIELD_OPTIONS_ISSUE,
@@ -425,10 +442,15 @@ import {
   zProjectPortalFeedbackConvertToTaskResult,
   zProjectPortalFeedbackDigestInput,
   zProjectPortalFeedbackDigestResult,
+  zProjectPortalFeedbackDraftReplyInput,
+  zProjectPortalFeedbackDraftReplyResult,
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
+  zProjectPortalFeedbackReopenInput,
   zProjectPortalFeedbackReplyInput,
   zProjectPortalFeedbackReplyResult,
+  zProjectPortalFeedbackResolutionResult,
+  zProjectPortalFeedbackResolveInput,
   zProjectPortalFeedbackShareToCommsInput,
   zProjectPortalFeedbackShareToCommsResult,
   zProjectPortalLinkCreateInput,
@@ -599,6 +621,7 @@ import {
   zAdsLaunchRetryCall,
   zAdsLaunchStopCall,
 } from './ads-campaign.ts';
+import { zAdsStyleProfile, zAdsStyleProfileSetCall } from './ads-style-profile.ts';
 import {
   zEmailAudience,
   zEmailAudienceCreateCall,
@@ -632,6 +655,8 @@ import {
   zEmailCampaignPickWinnerCall,
   zEmailCampaignRefCall,
   zEmailCampaignScheduleCall,
+  zEmailCampaignSendTimeSuggestInput,
+  zEmailCampaignSendTimeSuggestion,
   zEmailCampaignTestSendCall,
   zEmailCampaignTestSendResult,
   zEmailCampaignUpdateCall,
@@ -751,6 +776,7 @@ export const emailContract = {
   submitCampaign: oc.input(zEmailCampaignRefCall).output(zEmailCampaign),
   decideCampaign: oc.input(zEmailCampaignDecideCall).output(zEmailCampaignDetail),
   scheduleCampaign: oc.input(zEmailCampaignScheduleCall).output(zEmailCampaign),
+  suggestCampaignSendTime: oc.input(zEmailCampaignSendTimeSuggestInput).output(zEmailCampaignSendTimeSuggestion),
   pickCampaignWinner: oc.input(zEmailCampaignPickWinnerCall).output(zEmailCampaignDetail),
   pauseCampaign: oc.input(zEmailCampaignRefCall).output(zEmailCampaign),
   resumeCampaign: oc.input(zEmailCampaignRefCall).output(zEmailCampaign),
@@ -810,6 +836,9 @@ export const adsContract = {
   // The thresholds of those flags: owners and admins read them and set them (nothing spends or changes by it).
   flagSettings: oc.output(zAdsFlagSettings),
   setFlagSettings: oc.input(zAdsFlagSettingCall).output(zAdsFlagSettings),
+  // Lightweight PDPL-safe org ad-draft preference memory for Uy (#2474): drafters read; owners and admins adjust or reset.
+  styleProfile: oc.output(zAdsStyleProfile),
+  setStyleProfile: oc.input(zAdsStyleProfileSetCall).output(zAdsStyleProfile),
   requestChange: oc.input(zAdsChangeRequest).output(z.object({ proposalId: zId })),
   // Campaign drafts (W1, #2295): one campaign with its ad set and ad, built and checked here; nothing leaves Ludy. Owners, admins and members
   // draft (a member limited to some legal entities sees those entities' accounts only); submitting a draft for approval is requestChange
@@ -866,6 +895,8 @@ export const projectsContract = {
   list: oc.input(zProjectListInput).output(zProjectListResult),
   portfolioOverview: oc.input(zProjectPortfolioOverviewInput).output(zProjectPortfolioOverviewResult),
   portfolioExecutiveBrief: oc.input(zProjectPortfolioExecutiveBriefInput).output(zProjectPortfolioExecutiveBriefResult),
+  okrRiskBrief: oc.input(zProjectOkrRiskBriefInput).output(zProjectOkrRiskBriefResult),
+  cashGapBrief: oc.input(zProjectCashGapBriefInput).output(zProjectCashGapBriefResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
   scheduleAssist: oc.input(zProjectScheduleAssistInput).output(zProjectScheduleAssistResult),
@@ -968,6 +999,9 @@ export const projectsContract = {
   rebalanceTask: oc
     .input(zProjectWorkloadRebalanceFields.extend({ idempotencyKey: zId }).refine(validWorkloadRebalanceInput, PROJECT_WORKLOAD_REBALANCE_ISSUE))
     .output(zProjectWorkloadRebalanceResult),
+  rebalanceBatch: oc
+    .input(zProjectWorkloadRebalanceBatchInput.extend({ idempotencyKey: zId }))
+    .output(zProjectWorkloadRebalanceBatchResult),
   workloadRebalanceAssist: oc.input(zProjectWorkloadRebalanceAssistInput).output(zProjectWorkloadRebalanceAssistResult),
   exportWorkloadCsv: oc.input(zProjectWorkloadExportCsvInput).output(zProjectWorkloadExportCsvResult),
   task: {
@@ -1238,6 +1272,18 @@ export const projectsContract = {
           .refine(validMilestoneUpdateInput, PROJECT_MILESTONE_UPDATE_ISSUE),
       )
       .output(zProjectMilestoneMutateResult),
+    updateBilling: oc
+      .input(zProjectMilestoneUpdateBillingInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMilestoneMutateResult),
+    linkAcceptanceEnvelope: oc
+      .input(zProjectMilestoneLinkAcceptanceEnvelopeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMilestoneMutateResult),
+    requestBillingProposal: oc
+      .input(zProjectMilestoneRequestBillingProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectMilestoneRequestBillingProposalResult),
+    liveBillingStatus: oc
+      .input(zProjectMilestoneLiveBillingStatusInput)
+      .output(zProjectMilestoneLiveBillingStatusResult),
     delete: oc
       .input(zProjectMilestoneDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectMilestoneDeleteResult),
@@ -1318,6 +1364,15 @@ export const projectsContract = {
     .input(zProjectTimeUnmarkBilledInput.extend({ idempotencyKey: zId }))
     .output(zProjectTimeUnmarkBilledResult),
   retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
+  retainer: {
+    getStatus: oc.input(zProjectRetainerStatusInput).output(zProjectRetainerStatusResult),
+    updateConfig: oc
+      .input(zProjectRetainerUpdateConfigInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerStatusResult),
+    rolloverCycle: oc
+      .input(zProjectRetainerRolloverCycleInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerRolloverCycleResult),
+  },
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
   expenses: {
     list: oc.input(zProjectExpenseListInput).output(zProjectExpenseListResult),
@@ -1430,9 +1485,18 @@ export const projectsContract = {
       convertToTask: oc
         .input(zProjectPortalFeedbackConvertToTaskInput.extend({ idempotencyKey: zId }))
         .output(zProjectPortalFeedbackConvertToTaskResult),
+      resolve: oc
+        .input(zProjectPortalFeedbackResolveInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalFeedbackResolutionResult),
+      reopen: oc
+        .input(zProjectPortalFeedbackReopenInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalFeedbackResolutionResult),
       digest: oc
         .input(zProjectPortalFeedbackDigestInput)
         .output(zProjectPortalFeedbackDigestResult),
+      draftReplyWithVy: oc
+        .input(zProjectPortalFeedbackDraftReplyInput)
+        .output(zProjectPortalFeedbackDraftReplyResult),
     },
     updateSaveDraft: oc
       .input(zProjectPortalUpdateSaveDraftInput.extend({ idempotencyKey: zId }))

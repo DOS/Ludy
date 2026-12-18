@@ -27,7 +27,7 @@ test('Team tasks: one name, one filter popover, the keys, and the first row on a
     await page.goto(`/${slug}/tasks`);
     await expect(page.getByRole('heading', { name: 'Việc nhóm', level: 1 })).toBeVisible();
     // The menu item is "Việc" (lean nav F4, #4794); the screen's own name, its H1 and tab title, stays "Việc nhóm".
-    await expect(page.getByRole('navigation').getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
     await expect(page).toHaveTitle(/Việc nhóm/);
     await expect(page.getByRole('main')).not.toContainText('sơ đồ');
   });

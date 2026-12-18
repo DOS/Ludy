@@ -15,6 +15,7 @@ import {
   QUOTE_TEXT_MAX,
   QUOTE_UNIT_MAX,
   SIGN_BY_SOURCE_MAX,
+  vietnamToday,
   zQuoteLineInput,
   type Deal,
   type Quote,
@@ -31,6 +32,7 @@ import {
 import { sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
@@ -68,12 +70,14 @@ interface LineDraft {
   discount: string;
   vatRate: string;
   stockItemId: string | null;
+  optional: boolean;
+  selected: boolean;
   // Taken from the sales coworker's suggestion in this editor and not saved yet: marked until the person saves.
   suggested?: boolean;
 }
 
 let nextKey = 1;
-const blank = (kind: 'item' | 'text', vatRate: string): LineDraft => ({ key: nextKey++, kind, description: '', unit: '', quantity: '1', unitPrice: '', discount: '', vatRate, stockItemId: null });
+const blank = (kind: 'item' | 'text', vatRate: string): LineDraft => ({ key: nextKey++, kind, description: '', unit: '', quantity: '1', unitPrice: '', discount: '', vatRate, stockItemId: null, optional: false, selected: true });
 const decimal = (value: string): string => value.trim().replace(',', '.');
 
 function fromQuote(quote: Quote): LineDraft[] {
@@ -87,6 +91,8 @@ function fromQuote(quote: Quote): LineDraft[] {
     discount: l.discountPercent === '0' ? '' : l.discountPercent,
     vatRate: l.vatRate ?? '10%',
     stockItemId: l.stockItemId,
+    optional: l.optional ?? false,
+    selected: l.selected ?? true,
   }));
 }
 
@@ -101,6 +107,7 @@ function toInput(line: LineDraft): QuoteLineInput {
     ...(line.discount.trim() ? { discountPercent: decimal(line.discount) } : {}),
     vatRate: line.vatRate,
     stockItemId: line.stockItemId,
+    ...(line.optional ? { optional: true, selected: line.selected } : {}),
   };
 }
 
@@ -129,7 +136,7 @@ export function QuoteSuggestions({ dealId, room, vat, onApply }: { dealId: strin
   const use = (lines: SuggestedLine[]) => {
     const take = lines.slice(0, Math.max(0, room));
     if (take.length === 0) return;
-    onApply(take.map((l) => ({ key: nextKey++, kind: 'item', description: l.description, unit: l.unit ?? '', quantity: l.quantity, unitPrice: l.unitPrice ?? '', discount: '', vatRate: l.vatRate ?? vat, stockItemId: null, suggested: true })));
+    onApply(take.map((l) => ({ key: nextKey++, kind: 'item', description: l.description, unit: l.unit ?? '', quantity: l.quantity, unitPrice: l.unitPrice ?? '', discount: '', vatRate: l.vatRate ?? vat, stockItemId: null, optional: false, selected: true, suggested: true })));
     setShown((current) => current.filter((l) => !take.includes(l)));
     setApplied(true);
   };
@@ -258,7 +265,7 @@ export function QuoteEditor({
     patch(line.key, hint && !line.unitPrice ? { description, unit: line.unit || (hint.unit ?? ''), unitPrice: hint.unitPrice, vatRate: hint.vatRate } : { description });
   };
 
-  // The totals as the server will compute them (the same rule), shown while typing.
+  // The totals as the server will compute them (the same rule), summing selected item lines only while typing.
   // Empty or in-progress numeric fields preview as zero explicitly at the UI boundary; submission and server persistence remain strict.
   const computed = lines.map((l) => {
     if (l.kind === 'text') return { amount: '0', vatAmount: '0' };
@@ -270,7 +277,7 @@ export function QuoteEditor({
     });
     return preview ?? { amount: '0', vatAmount: '0' };
   });
-  const totals = sumLineTotals(computed);
+  const totals = sumLineTotals(computed.filter((_, i) => lines[i]?.kind === 'item' && lines[i]?.selected !== false));
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -299,6 +306,18 @@ export function QuoteEditor({
       </div>
       <p className="text-sm text-muted-foreground">{t('editor.for', { party: quote.partyName, deal: quote.dealTitle })}</p>
       {readOnly && <p className="text-sm text-muted-foreground">{t('editor.readOnly')}</p>}
+      {readOnly && quote.status === 'accepted' && quote.acceptedByName && (
+        <section className="space-y-1 rounded-md border border-border bg-muted/40 p-3 text-sm" data-testid="quote-self-accepted-record">
+          <p className="font-medium text-foreground">{t('editor.selfAcceptedTitle')}</p>
+          <p className="text-muted-foreground">{t('editor.selfAcceptedBy', { name: quote.acceptedByName })}</p>
+          {quote.acceptedAt && (
+            <p className="text-muted-foreground">{t('editor.selfAcceptedAt', { time: formatDate(vietnamToday(new Date(quote.acceptedAt)), locale) })}</p>
+          )}
+          {quote.acceptedNote && (
+            <p className="break-words whitespace-pre-line text-muted-foreground">{t('editor.selfAcceptedNote', { note: quote.acceptedNote })}</p>
+          )}
+        </section>
+      )}
       <QuoteSignedBanner
         quote={quote}
         canEdit={canEdit}
@@ -344,6 +363,8 @@ export function QuoteEditor({
                   discount: '',
                   vatRate: preset.vatRate,
                   stockItemId: null,
+                  optional: false,
+                  selected: true,
                 },
               ].slice(0, QUOTE_LINES_MAX),
             )
@@ -395,8 +416,51 @@ export function QuoteEditor({
               </>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-6">
-              {line.suggested && <Badge variant="outline">{t('suggest.badge')}</Badge>}
-              <span className="text-sm tabular-nums text-muted-foreground">{line.kind === 'item' ? t('editor.lineAmount', { amount: money(computed[i]?.amount ?? '0') }) : t('editor.textLine')}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {line.suggested && <Badge variant="outline">{t('suggest.badge')}</Badge>}
+                {line.kind === 'item' && !readOnly && (
+                  <>
+                    <label className="inline-flex min-h-11 md:min-h-8 cursor-pointer items-center gap-2 text-xs text-foreground">
+                      <Checkbox
+                        checked={line.optional}
+                        onCheckedChange={(checked) => {
+                          const isOpt = Boolean(checked);
+                          patch(line.key, { optional: isOpt, selected: isOpt ? line.selected : true });
+                        }}
+                        data-testid={`quote-line-optional-${i + 1}`}
+                      />
+                      <span>{t('editor.optional')}</span>
+                    </label>
+                    {line.optional && (
+                      <label className="inline-flex min-h-11 md:min-h-8 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                        <Checkbox
+                          checked={line.selected}
+                          onCheckedChange={(checked) => patch(line.key, { selected: Boolean(checked) })}
+                          data-testid={`quote-line-selected-${i + 1}`}
+                        />
+                        <span>{t('editor.selectedByDefault')}</span>
+                      </label>
+                    )}
+                  </>
+                )}
+                {line.kind === 'item' && readOnly && line.optional && (
+                  <>
+                    <Badge variant="outline">{t('editor.optionalBadge')}</Badge>
+                    <Badge variant={line.selected ? 'secondary' : 'outline'} data-testid={`quote-line-selection-state-${i + 1}`}>
+                      {quote.status === 'accepted'
+                        ? line.selected
+                          ? t('editor.optionalSelected')
+                          : t('editor.optionalNotSelected')
+                        : line.selected
+                          ? t('editor.selectedByDefault')
+                          : t('editor.notSelectedByDefault')}
+                    </Badge>
+                  </>
+                )}
+                <span className={`text-sm tabular-nums ${line.kind === 'item' && !line.selected ? 'text-muted-foreground line-through' : 'text-muted-foreground'}`}>
+                  {line.kind === 'item' ? t('editor.lineAmount', { amount: money(computed[i]?.amount ?? '0') }) : t('editor.textLine')}
+                </span>
+              </div>
               {!readOnly && (
                 <div className="flex gap-1">
                   <Button type="button" size="sm" variant="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('editor.moveUp', { n: String(i + 1) })}>

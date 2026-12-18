@@ -14,6 +14,8 @@ import {
   type ProjectAutomationGoalHealthValue,
   type ProjectAutomationRecordEsignCompletedResult,
   type ProjectAutomationTriggerEvent,
+  type ProjectBudgetCurrency,
+  type ProjectMilestoneSyncCollectionResult,
   normalizeSafeHttpsAutomationUrl,
 } from '@ludy/kernel-contract';
 import { egressFetch, type EgressOptions, type Runtime } from '@ludy/kernel-runtime';
@@ -65,9 +67,21 @@ export interface ProjectsAutomationEsignAcceptanceJob {
   certificateCode?: string;
 }
 
+export interface ProjectsAutomationPaymentCollectionJob {
+  kind: 'payment_collection_received';
+  orgId: string;
+  eventId: string;
+  intentId: string;
+  amount: string;
+  currency?: ProjectBudgetCurrency;
+  paidAt?: string;
+  provider?: string;
+}
+
 export type ProjectsAutomationDispatchJob =
   | ProjectsAutomationRuleDispatchJob
-  | ProjectsAutomationEsignAcceptanceJob;
+  | ProjectsAutomationEsignAcceptanceJob
+  | ProjectsAutomationPaymentCollectionJob;
 
 export interface ProjectsAutomationWebhookJob {
   orgId: string;
@@ -286,6 +300,22 @@ export async function runProjectsAutomationDispatchJob(
       { actor: ACTOR, orgId: job.orgId },
     );
     return { applied: res.recorded ? 1 : 0, deferredLocked: 0 };
+  }
+
+  if (job.kind === 'payment_collection_received') {
+    const res = await deps.runtime.execute<ProjectMilestoneSyncCollectionResult>(
+      'projects.milestone.sync_collection_from_event',
+      {
+        eventId: job.eventId,
+        intentId: job.intentId,
+        amount: job.amount,
+        ...(job.currency ? { currency: job.currency } : {}),
+        ...(job.paidAt ? { paidAt: job.paidAt } : {}),
+        ...(job.provider ? { provider: job.provider } : {}),
+      },
+      { actor: ACTOR, orgId: job.orgId },
+    );
+    return { applied: res.updated ? 1 : 0, deferredLocked: 0 };
   }
 
   if (isProjectAutomationMeetingTrigger(job.triggerEvent)) return runMeetingDispatch(deps, job);

@@ -13,7 +13,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { POSTED_IN_APP, SENT_TO_APP, TIKTOK_NO_POST_ID, WORDPRESS_DRAFT, WORDPRESS_PENDING, mentionsForEditing, mentionsForStoring } from '@ludy/mod-social/contract';
 import { cn } from '@ludy/ui/lib/utils';
 import { CommentBody, MentionBox, useMemberNames, type Picked } from './social-mentions.tsx';
-import { PinBoard, boardPins, clockOf, commentAnchor, revealMarker, useMediaLabels, type DraftPin, type PinMedia } from './social-comment-pins.tsx';
+import { PinBoard, boardPins, clockOf, commentAnchor, revealMarker, useMediaLabels, type BoardPin, type DraftPin, type PinMedia } from './social-comment-pins.tsx';
 import { Thumb } from './social-media.tsx';
 import { TickedChecks } from './social-review-checklist.tsx';
 import { SuggestionView } from './social-suggest.tsx';
@@ -167,6 +167,7 @@ export function PostActivity({
   canWrite,
   className,
   media = [],
+  clientPins = [],
   suggestionsLocked = false,
 }: {
   postId: string;
@@ -174,6 +175,7 @@ export function PostActivity({
   canWrite: boolean;
   className?: string;
   media?: readonly PinMedia[];
+  clientPins?: readonly BoardPin[];
   suggestionsLocked?: boolean;
 }) {
   const t = useTranslations('social.activity');
@@ -217,7 +219,7 @@ export function PostActivity({
         <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
         <p className="text-xs text-subtle-foreground">{t('hint')}</p>
       </div>
-      <PinBoard media={media} pins={pins} draft={draft} onDraft={pickPin} canPin={canWrite} />
+      <PinBoard media={media} pins={[...pins, ...clientPins]} draft={draft} onDraft={pickPin} canPin={canWrite} />
       {canWrite && (
         <form
           className="space-y-2"

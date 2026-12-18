@@ -45,6 +45,7 @@ import {
   versionOf,
   type BlobListing,
   type BlobRef,
+  type BlobStream,
   type BlobDeleteOptions,
   type BlobStore,
   type DirectTransfers,
@@ -130,9 +131,9 @@ const CONFLICT_RETRIES = 3;
 // ListObjectsV2 returns at most 1000 keys per page; the sweep deletes this many keys at a time.
 const LIST_PAGE = 1000;
 const SWEEP_DELETES_IN_FLIGHT = 10;
-// The most a platform fetch URL checks by sha256 before signing: a Social video is the largest file (100 MB), and the
-// read has to end well inside a publish call's default timeout (60 s), so a slow or stalled store ends it, not the job.
-const FETCH_VERIFY_MAX_BYTES = 100 * 1024 * 1024;
+// The most a platform fetch URL checks by sha256 before signing: a Social video is the largest file (500 MB, #414),
+// streamed through sha256 without buffering in memory.
+const FETCH_VERIFY_MAX_BYTES = 500 * 1024 * 1024;
 const FETCH_VERIFY_TIMEOUT_MS = 45_000;
 // The slowest read-back the staged commit tolerates when it hashes an object it just copied (GCS and R2 confirm no part checksums, so every upload is read back in full): the total deadline of that read
 // is the size over this rate, never less than FETCH_VERIFY_TIMEOUT_MS (a 2 GB video: 2048 s). The per-chunk idle timer still ends a stall at once; this ends a stream that keeps trickling (#5815).
@@ -795,6 +796,73 @@ export class S3BlobStore implements BlobStore {
     return (await this.fetch(key, this.pinned(generation), maxBytes)).bytes;
   }
 
+  // Streams a stored object (pinned to its recorded version when versioned) without buffering it whole in memory (#414).
+  // Calling close() or iterator.return() before the first next() immediately cancels the S3 body stream to avoid socket leaks.
+  async open(key: string, generation?: string | null, maxBytes?: number): Promise<BlobStream> {
+    assertStorageKey(key);
+    assertReadCap(maxBytes);
+    const versionId = this.pinned(generation);
+    let out;
+    try {
+      out = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: key, ...(versionId ? { VersionId: versionId } : {}) }),
+      );
+    } catch (error) {
+      if (isMissingObject(error)) throw new BlobNotFoundError(key);
+      if (httpStatus(error) === 403) throw new BlobStoreAccessError(this.bucket, key, error);
+      throw error;
+    }
+    if (!out.Body) throw new BlobNotFoundError(key);
+    const stream = out.Body.transformToWebStream();
+    if (maxBytes !== undefined && out.ContentLength !== undefined && out.ContentLength > maxBytes) {
+      await stream.cancel().catch(() => undefined);
+      throw new BlobTooLargeError(key, maxBytes);
+    }
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let closed = false;
+    const closeStream = async () => {
+      if (closed) return;
+      closed = true;
+      if (reader) {
+        await reader.cancel().catch(() => undefined);
+      } else {
+        await stream.cancel().catch(() => undefined);
+      }
+    };
+    const chunks: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]() {
+        let seen = 0;
+        return {
+          async next() {
+            if (closed) return { done: true as const, value: undefined };
+            if (!reader) reader = stream.getReader();
+            try {
+              const { done, value } = await reader.read();
+              if (done) {
+                await closeStream();
+                return { done: true as const, value: undefined };
+              }
+              seen += value.byteLength;
+              if (maxBytes !== undefined && seen > maxBytes) {
+                await closeStream();
+                throw new BlobTooLargeError(key, maxBytes);
+              }
+              return { done: false as const, value };
+            } catch (error) {
+              await closeStream();
+              throw error;
+            }
+          },
+          async return() {
+            await closeStream();
+            return { done: true as const, value: undefined };
+          },
+        };
+      },
+    };
+    return { ...(out.ContentLength !== undefined ? { size: out.ContentLength } : {}), chunks, close: closeStream };
+  }
+
   // Reads a byte slice [start, end] (inclusive) via S3 GetObject with Range header.
   async getRange(key: string, start: number, end: number, generation?: string | null, maxBytes?: number): Promise<Uint8Array> {
     assertStorageKey(key);
@@ -1199,22 +1267,49 @@ export class S3BlobStore implements BlobStore {
       await stream.cancel().catch(() => undefined);
       throw new BlobTooLargeError(key, maxBytes);
     }
-    async function* chunks(): AsyncGenerator<Uint8Array> {
-      const reader = stream.getReader();
-      let size = 0;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) return;
-          size += value.byteLength;
-          if (size > maxBytes) throw new BlobTooLargeError(key, maxBytes);
-          yield value;
-        }
-      } finally {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let closed = false;
+    const closeStream = async () => {
+      if (closed) return;
+      closed = true;
+      if (reader) {
         await reader.cancel().catch(() => undefined);
+      } else {
+        await stream.cancel().catch(() => undefined);
       }
-    }
-    return { size: out.ContentLength, chunks: chunks() };
+    };
+    const chunks: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]() {
+        let size = 0;
+        return {
+          async next() {
+            if (closed) return { done: true as const, value: undefined };
+            if (!reader) reader = stream.getReader();
+            try {
+              const { done, value } = await reader.read();
+              if (done) {
+                await closeStream();
+                return { done: true as const, value: undefined };
+              }
+              size += value.byteLength;
+              if (size > maxBytes) {
+                await closeStream();
+                throw new BlobTooLargeError(key, maxBytes);
+              }
+              return { done: false as const, value };
+            } catch (error) {
+              await closeStream();
+              throw error;
+            }
+          },
+          async return() {
+            await closeStream();
+            return { done: true as const, value: undefined };
+          },
+        };
+      },
+    };
+    return { size: out.ContentLength, chunks };
   }
 
   // Streams the staged object through sha256 and a byte count, and stops reading as soon as it passes maxBytes.

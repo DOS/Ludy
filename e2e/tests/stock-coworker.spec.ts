@@ -19,7 +19,7 @@ test('with AI off the coworker says so, the line is assigned by hand, and nothin
   await page.goto('/');
   await signUp(page, newEmail('stock-coworker'));
   const slug = await createOrg(page, 'Công ty Kho E2E');
-  const nav = page.getByRole('navigation');
+  const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('post an invoice whose first line is on 156, so it is a goods line that matches no item', async () => {
     await openApp(page, 'Tài chính');

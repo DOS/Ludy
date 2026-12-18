@@ -241,22 +241,32 @@ const EN_CARDINAL = `(?:one|${EN_CARDINAL_NO_ONE})`;
 const EN_SCALE = '(?:hundred|thousand|million|billion|trillion|dozen|half)';
 const EN_UNIT_MODIFIER =
   '(?:business|working|work|calendar|banking|trading|market|court|statutory|consecutive|successive|full|complete|whole|entire|prior|advance|notice|additional|extra|remaining|initial|grace|waiting|trial|probation|cooling-off|fiscal|contract|billing)';
+// arm, bad, ban, che, dem, luc and sit are retired or fund codes (an old Argentine peso, the two Bosnian dinars, the Swiss WIR euro,
+// the Deutsche Mark, the Luxembourg convertible franc, the Slovenian tolar) that only some engines list in
+// Intl.supportedValuesOf (JavaScriptCore under Bun does, V8 does not); kept out so a plain word ("ban", "lúc" typed as "luc", "bad") is never read as a currency (#2872).
 const AMBIGUOUS_LOWERCASE_CURRENCIES: ReadonlySet<string> = new Set([
   'all',
+  'arm',
+  'bad',
   'bam',
+  'ban',
   'bob',
   'btn',
+  'che',
   'cop',
   'crc',
   'cup',
   'cve',
+  'dem',
   'ern',
   'gel',
+  'luc',
   'mad',
   'mop',
   'pen',
   'php',
   'rub',
+  'sit',
   'sos',
   'svc',
   'top',

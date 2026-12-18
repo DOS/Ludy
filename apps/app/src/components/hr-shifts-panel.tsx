@@ -2,6 +2,7 @@
 // HR Stage 7A (#5216): Embedded weekly shift roster, shift template manager,
 // 1-step shift swap approval queue, and Ly coverage suggestion panel inside /hr/attendance.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import {
   startTransition,
   useCallback,
@@ -26,7 +27,7 @@ import {
   type HrShiftTemplateView,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
@@ -39,6 +40,7 @@ import { HrShiftScheduleAiPanel } from './hr-shift-schedule-ai-panel.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -818,6 +820,19 @@ export function HrShiftsPanel({
                 {t('seedDefaultsBtn')}
               </Button>
             )}
+            {(() => {
+              const orgSlug = getCurrentOrg();
+              const rosterObjectId = roster?.legalEntityId || legalEntityId;
+              return orgSlug && rosterObjectId ? (
+                <Link
+                  to={messengerObjectThreadPath(orgSlug, 'hr_shift_roster', rosterObjectId) as never}
+                  className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                  data-testid="hr-shifts-messenger-link"
+                >
+                  {t('discussInMessenger')}
+                </Link>
+              ) : null;
+            })()}
             <Button
               type="button"
               variant="outline"

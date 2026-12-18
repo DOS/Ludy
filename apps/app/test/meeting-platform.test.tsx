@@ -564,6 +564,61 @@ describe('PlatformRecordings (Meetings tab)', () => {
     client.current.setQueryData(KEYS.recordings, [recording({ status: 'failed', errorCode: 'a_code_from_a_newer_server' })]);
     expect(renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />))).toContain(esc(en.meetings.platform.errors.unknown));
   });
+
+  it('renders non-zero status bucket chips (All default), multi-provider chips, title search at >= 4 rows, manual Refresh when connected, and 44px phone targets (#9838)', () => {
+    reset();
+    client.current.setQueryData(KEYS.connections, [connection()]);
+    client.current.setQueryData(KEYS.recordings, [
+      recording({ id: 'r-ready', provider: 'zoom', title: 'Họp tuần 1' }),
+      recording({ id: 'r-prog', provider: 'google_meet', title: 'Họp tuần 2', status: 'importing', meetingId: 'm1' }),
+      recording({ id: 'r-done', provider: 'zoom', title: 'Họp tuần 3', status: 'imported', meetingId: 'm2' }),
+      recording({ id: 'r-fail', provider: 'microsoft_teams', title: 'Họp tuần 4', status: 'failed', errorCode: 'download_failed' }),
+    ]);
+    const html = renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />));
+    expect(html).toContain('data-testid="meeting-recordings-refresh"');
+    expect(html).toContain('data-testid="meeting-recordings-filters"');
+    const allBtn = /<button[^>]*data-testid="meeting-recordings-filter-all"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(allBtn).toContain('aria-pressed="true"');
+    expect(allBtn).toContain('max-md:min-h-11');
+    expect(html).toContain('data-testid="meeting-recordings-filter-ready"');
+    expect(html).toContain('data-testid="meeting-recordings-filter-in_progress"');
+    expect(html).toContain('data-testid="meeting-recordings-filter-imported"');
+    expect(html).toContain('data-testid="meeting-recordings-filter-failed"');
+    // Zero-count blocked bucket is hidden.
+    expect(html).not.toContain('data-testid="meeting-recordings-filter-blocked"');
+    // Multi-provider chips and search input appear.
+    expect(html).toContain('data-testid="meeting-recordings-provider-filters"');
+    expect(html).toContain('data-testid="meeting-recordings-provider-zoom"');
+    expect(html).toContain('data-testid="meeting-recordings-provider-google_meet"');
+    expect(html).toContain('data-testid="meeting-recordings-provider-microsoft_teams"');
+    expect(html).toContain('data-testid="meeting-recordings-search"');
+    // Import and Retry carry >= 44px phone targets.
+    const importBtn = /<button[^>]*data-testid="meeting-recording-import"[^>]*>/.exec(html)?.[0] ?? '';
+    const retryBtn = /<button[^>]*data-testid="meeting-recording-retry"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(importBtn).toContain('max-md:min-h-11');
+    expect(retryBtn).toContain('max-md:min-h-11');
+
+    // Single provider + fewer than 4 rows hides provider chips and search; no connection hides Refresh.
+    client.current.setQueryData(KEYS.connections, []);
+    client.current.setQueryData(KEYS.recordings, [recording({ id: 'only', provider: 'zoom' })]);
+    const single = renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />));
+    expect(single).not.toContain('data-testid="meeting-recordings-refresh"');
+    expect(single).not.toContain('data-testid="meeting-recordings-provider-filters"');
+    expect(single).not.toContain('data-testid="meeting-recordings-search"');
+
+    // Viewers, unknown org role, and expired-only connections hide Refresh (kernel refresh requires editor role + active connection).
+    client.current.setQueryData(KEYS.connections, [connection({ status: 'active' })]);
+    client.current.setQueryData(['org', 'get'], { role: 'viewer' });
+    expect(renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />))).not.toContain('data-testid="meeting-recordings-refresh"');
+    client.current.removeQueries({ queryKey: ['org', 'get'] });
+    expect(renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />))).not.toContain('data-testid="meeting-recordings-refresh"');
+    client.current.setQueryData(['org', 'get'], { role: 'member' });
+    client.current.setQueryData(KEYS.connections, [connection({ status: 'expired' })]);
+    expect(renderToStaticMarkup(wrap(<PlatformRecordings slug="acme" />))).not.toContain('data-testid="meeting-recordings-refresh"');
+
+    // VI/EN i18n key parity for recordings.
+    expect(Object.keys(viMessages.meetings.platform.recordings).sort()).toEqual(Object.keys(en.meetings.platform.recordings).sort());
+  });
 });
 
 describe('ImportForm (the "Nhập" dialog)', () => {

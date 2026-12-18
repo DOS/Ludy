@@ -22,6 +22,8 @@ import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { appendNoteLine, noteLineFor } from '../lib/series-notes.ts';
+import { formatContextHistory } from '../lib/meeting-series-workbench.ts';
+import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useMe } from './conversation-inbox.tsx';
 import { memberLabel } from './meeting-results.tsx';
@@ -89,6 +91,7 @@ export function MeetingContextHistory({
   });
   const { members } = useMe();
   const [selectedScope, setSelectedScope] = useState<string | null>(null);
+  const copy = useCopyFeedback();
 
   const data = history.data;
   if (!data || data.meetings.length === 0) return null;
@@ -99,6 +102,9 @@ export function MeetingContextHistory({
     : null;
   const visibleMeetings = filterContextHistoryMeetings(data.meetings, effectiveScope);
   const counts = summarizeContextHistoryMeetings(visibleMeetings);
+  const whoOf = (item: SeriesOpenItem) => (item.whoUserId ? memberLabel(members, item.whoUserId, item.who) : (item.assigneeSeat ?? item.who));
+  // The copy is what the card shows under the current filter (#9743): no item whose task the caller cannot read, no raw id, no extra read.
+  const copyContext = () => copy.run(formatContextHistory(visibleMeetings, whoOf, { decisions: t('decisionsHeading'), openItems: t('openItemsHeading') }));
 
   return (
     <Card data-testid="meeting-context-history">
@@ -125,6 +131,14 @@ export function MeetingContextHistory({
           >
             {t('decisionsRegisterLink')}
           </Link>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" onClick={copyContext} data-testid="context-history-copy">
+            {t('copyContext')}
+          </Button>
+          <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="context-history-copy-status">
+            {copy.state === 'copied' ? t('copied') : copy.state === 'failed' ? t('copyFailed') : null}
+          </span>
         </div>
         {filterableScopes.length > 1 && (
           <div
