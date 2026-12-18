@@ -829,7 +829,6 @@ export const projectMilestoneSyncCollectionFromEvent = defineCommand({
       'created_at',
     ]),
   ],
-  target: () => null,
   handler: async (ctx, input): Promise<ProjectMilestoneSyncCollectionResult> => {
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới đồng bộ khoản thu cho cột mốc');

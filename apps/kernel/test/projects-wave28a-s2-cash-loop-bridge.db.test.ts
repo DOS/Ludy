@@ -559,7 +559,7 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
       return { draft: draft.rows[0], journals: journals.rows[0]!.cnt };
     });
     expect(financeDbState.draft?.state).toBe('draft');
-    expect(financeDbState.draft?.total).toBe('27000000');
+    expect(financeDbState.draft?.total).toBe('27000000.0000');
     expect(financeDbState.journals).toBe(0);
 
     // 10. Duplicate request_billing_proposal on already-invoiced milestone throws 409 MILESTONE_ALREADY_INVOICED.
