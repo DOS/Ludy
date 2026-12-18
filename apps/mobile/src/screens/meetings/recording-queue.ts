@@ -93,6 +93,7 @@ export interface QueuedMeetingRecording {
   agendaId?: string | null;
   agendaLinkFailed?: boolean;
   pendingNotes?: PendingRecordingNote[];
+  notesFlushSkipped?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -449,6 +450,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
       : null;
   const agendaLinkFailed = obj.agendaLinkFailed === true;
   const pendingNotes = sanitizePendingRecordingNotes(obj.pendingNotes);
+  const notesFlushSkipped = pendingNotes.length > 0 && obj.notesFlushSkipped === true;
 
   return {
     id: obj.id.trim().slice(0, 80),
@@ -482,6 +484,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     ...(agendaId ? { agendaId } : {}),
     ...(agendaLinkFailed ? { agendaLinkFailed: true } : {}),
     ...(pendingNotes.length > 0 ? { pendingNotes } : {}),
+    ...(notesFlushSkipped ? { notesFlushSkipped: true } : {}),
     createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : 0,
     updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
   };

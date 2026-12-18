@@ -2338,10 +2338,12 @@ describe('recording uploader retry passes, clearAll ordering, notesAppend classi
       pendingNotes: [{ elapsedSeconds: 15, text: 'Ghi chú khi server cũ' }],
     });
 
-    // Explicit retry drops unavailable pendingNotes so audio upload succeeds instead of looping forever.
+    // Explicit retry skips the unavailable notesAppend step so audio upload succeeds without looping forever,
+    // while keeping pendingNotes + notesFlushSkipped intact so user notes are never silently lost.
     const retried = await controller.retryItem(SCOPE, 'rec-1', { isOffline: true });
     expect(retried[0]?.status).toBe('queued');
-    expect(retried[0]?.pendingNotes).toBeUndefined();
+    expect(retried[0]?.notesFlushSkipped).toBe(true);
+    expect(retried[0]?.pendingNotes).toEqual([{ elapsedSeconds: 15, text: 'Ghi chú khi server cũ' }]);
 
     const second = await controller.drain(SCOPE, { force: true });
     expect(second.uploadedCount).toBe(1);
@@ -2349,6 +2351,8 @@ describe('recording uploader retry passes, clearAll ordering, notesAppend classi
     expect(notesAppendCalls).toBe(1);
     expect(second.items[0]?.status).toBe('uploaded');
     expect(second.items[0]?.serverFileId).toBe(FILE_ID);
+    expect(second.items[0]?.notesFlushSkipped).toBe(true);
+    expect(second.items[0]?.pendingNotes).toEqual([{ elapsedSeconds: 15, text: 'Ghi chú khi server cũ' }]);
 
     // Genuine MEETING_NOT_FOUND on notesAppend triggers startOver on retry while preserving pendingNotes.
     const storeMissing = createMeetingRecordingQueueStore(memoryStore());

@@ -620,7 +620,8 @@ export async function uploadMeetingRecordingToServer(
     }
   }
 
-  let remainingNotes = sanitizePendingRecordingNotes(input.item.pendingNotes);
+  let remainingNotes =
+    input.item.notesFlushSkipped === true ? [] : sanitizePendingRecordingNotes(input.item.pendingNotes);
   let meetingId = input.item.serverMeetingId;
   const client =
     !meetingId || pendingAgendaId !== null || remainingNotes.length > 0
@@ -1180,13 +1181,17 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
 
             if (outcome.ok) {
               const {
-                pendingNotes: _clearedNotes,
+                pendingNotes: existingPendingNotes,
+                notesFlushSkipped: existingNotesFlushSkipped,
                 agendaId: _clearedAgenda,
                 mediaUploaded: _clearedMediaUploaded,
                 ...rest
               } = target;
+              const preserveSkippedNotes =
+                existingNotesFlushSkipped === true && Boolean(existingPendingNotes && existingPendingNotes.length > 0);
               const updated: QueuedMeetingRecording = {
                 ...rest,
+                ...(preserveSkippedNotes ? { pendingNotes: existingPendingNotes, notesFlushSkipped: true } : {}),
                 status: 'uploaded',
                 serverMeetingId: outcome.meetingId,
                 serverFileId: outcome.fileId,
@@ -1301,6 +1306,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       forcePass = queuedRedrain.force;
     }
 
+    // Offline drains return early above without deleting pendingRedrain so queued online drains still chain.
     if (stoppedReason !== 'completed') {
       pendingRedrain.delete(key);
     }
@@ -1308,6 +1314,7 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
       deps.store.markScopeForRecovery(scope);
     }
     const finalItems = isActive(scope, startEpoch) ? await deps.store.load(scope) : [];
+    // Offline drains return early above without deleting pendingRedrain so queued online drains still chain.
     if (stoppedReason !== 'completed') {
       pendingRedrain.delete(key);
     }
@@ -1367,17 +1374,20 @@ export function createMeetingRecordingController(deps: MeetingRecordingControlle
     const startOver =
       (target.lastErrorCode === 'MEETING_NOT_FOUND' && target.serverMeetingId !== null) ||
       (target.lastErrorCode === 'IDEMPOTENCY_MISMATCH' && target.serverMeetingId === null);
-    // On an explicit retry after NOTES_APPEND_UNAVAILABLE, drop unsupported pendingNotes so audio upload succeeds instead of looping forever.
-    const dropUnavailableNotes = target.lastErrorCode === 'NOTES_APPEND_UNAVAILABLE';
+    // On an explicit retry after NOTES_APPEND_UNAVAILABLE, skip the unsupported notesAppend step so audio upload
+    // succeeds without looping forever while preserving pendingNotes + notesFlushSkipped on the entry.
+    const skipUnavailableNotes =
+      target.lastErrorCode === 'NOTES_APPEND_UNAVAILABLE' || target.notesFlushSkipped === true;
     const {
       agendaLinkFailed: _resetFailed,
-      pendingNotes: existingNotes,
+      notesFlushSkipped: _existingNotesFlushSkipped,
       mediaUploaded: existingMediaUploaded,
       ...baseTarget
     } = target;
+    const hasPendingNotes = Boolean(baseTarget.pendingNotes && baseTarget.pendingNotes.length > 0);
     return {
       ...baseTarget,
-      ...(!dropUnavailableNotes && existingNotes && existingNotes.length > 0 ? { pendingNotes: existingNotes } : {}),
+      ...(skipUnavailableNotes && hasPendingNotes ? { notesFlushSkipped: true } : {}),
       ...(!startOver && existingMediaUploaded === true ? { mediaUploaded: true } : {}),
       ...(startOver ? { serverMeetingId: null, serverFileId: null, createKey: createIdempotencyKey(deps.crypto) } : {}),
       status: 'queued',
