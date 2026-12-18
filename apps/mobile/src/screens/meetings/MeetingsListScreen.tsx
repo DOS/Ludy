@@ -99,7 +99,9 @@ import {
   type RecordMeetingPrefill,
   type UpcomingAgendaEvent,
 } from './model.ts';
+import { MeetingsOrgAdminModal } from './MeetingsOrgAdminModal.tsx';
 import { MeetingsPersonalSettingsModal } from './MeetingsPersonalSettingsModal.tsx';
+import { canManageOrgMeetingsAdmin } from './slice3y-model.ts';
 import { OpenActionsView } from './OpenActionsView.tsx';
 import { PreMeetingPrepCard } from './PreMeetingPrepCard.tsx';
 import { RecordMeetingScreen } from './RecordMeetingScreen.tsx';
@@ -184,6 +186,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const [cacheLoaded, setCacheLoaded] = useState(false);
   const [webFeedback, setWebFeedback] = useState<string | null>(null);
   const [personalSettingsOpen, setPersonalSettingsOpen] = useState(false);
+  const [orgAdminOpen, setOrgAdminOpen] = useState(false);
   const [subTab, setSubTab] = useState<MeetingsSubTab>('meetings');
   const [openActionsTotal, setOpenActionsTotal] = useState<number | null>(null);
   const [childRevocationReason, setChildRevocationReason] = useState<'module-disabled' | 'auth' | null>(null);
@@ -243,6 +246,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     setCacheLoaded(false);
     setWebFeedback(null);
     setPersonalSettingsOpen(false);
+    setOrgAdminOpen(false);
     setSubTab('meetings');
     setOpenActionsTotal(null);
     setChildRevocationReason(null);
@@ -516,6 +520,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
   const listScopeBlocked =
     errorReason === 'module-disabled' || errorReason === 'auth' || childRevocationReason !== null;
   const canUsePersonalSettings = canUsePersonalMeetingSettings({ role });
+  const canManageOrgAdmin = canManageOrgMeetingsAdmin({ role });
 
   const todayQueryKey = useMemo(
     () => ['meetings', 'today', serverUrl, orgSlug, userId ?? ''] as const,
@@ -891,6 +896,7 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
     if (isBlocked) {
       setOpenActionsTotal(null);
       setPersonalSettingsOpen(false);
+      setOrgAdminOpen(false);
     }
   }, [isBlocked]);
 
@@ -1277,6 +1283,12 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
                   <SecondaryButton
                     label={t('meetings.settings.openButton')}
                     onPress={() => setPersonalSettingsOpen(true)}
+                  />
+                ) : null}
+                {!isBlocked && canManageOrgAdmin ? (
+                  <SecondaryButton
+                    label={t('meetings.admin.openButton')}
+                    onPress={() => setOrgAdminOpen(true)}
                   />
                 ) : null}
                 <SecondaryButton label={t('meetings.openWeb')} onPress={() => void handleOpenWeb()} />
@@ -1794,6 +1806,25 @@ export function MeetingsListScreen(props: MeetingsListScreenProps) {
           setPersonalSettingsOpen(false);
         }}
       />
+      {canManageOrgAdmin ? (
+        <MeetingsOrgAdminModal
+          visible={orgAdminOpen && !isBlocked}
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isReadOnly={isReadOnly}
+          onClose={() => setOrgAdminOpen(false)}
+          onOpenMeeting={handleOpenMeetingById}
+          onScopeRevoked={(reason) => {
+            setChildRevocationReason(reason);
+            setCachedSnapshot(null);
+            setOpenActionsTotal(null);
+            setOrgAdminOpen(false);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

@@ -14,6 +14,34 @@ import {
   HIGHLIGHTS_PER_MEMBER_MAX,
 } from '../src/screens/meetings/highlights.ts';
 import {
+  buildGlossaryAddPayload,
+  buildGlossaryRemovePayload,
+  buildGlossaryUpdatePayload,
+  buildMeetingReminderDraft,
+  buildMinutesLinkSwitchSetPayload,
+  buildReminderWordsInput,
+  cleanGlossaryTermText,
+  GLOSSARY_TERM_DIGITS_MAX,
+  GLOSSARY_TERM_MAX,
+  GLOSSARY_TERMS_MAX,
+  glossaryTermProblem,
+  ORG_MINUTES_LINKS_MAX,
+  REMINDER_CLOSING_MAX,
+  REMINDER_GREETING_MAX,
+  REMINDER_ITEMS_MAX,
+  REMINDER_MAX_CHARS,
+  REMINDER_WORDS_AI_STATES,
+  reminderLateOf,
+  sanitizeGlossaryDone,
+  sanitizeGlossaryTerms,
+  sanitizeOrgMinutesLinks,
+  sanitizeOverdueItems,
+  sanitizeReminderWording,
+  sanitizeSpeakingStyle,
+  SPEAKING_STYLE_SPEAKERS_MAX,
+  SPEAKING_STYLE_TOP,
+} from '../src/screens/meetings/slice3y-model.ts';
+import {
   ACTION_ITEM_TEXT_MAX,
   ACTION_ITEM_TITLE_MAX,
   AGENDA_LIST_MAX,
@@ -3037,5 +3065,225 @@ describe('Slice 3x: Bilingual Minutes, Reader Catch-Up & Recorder Polish contrac
     expect(meetingsContractSource).toContain('get: oc.input(zMeetingRef).output(zMinutesVersions)');
     expect(meetingsContractSource).toContain('publish: oc.input(zMinutesVersionPublish).output(zMinutesVersionPublished)');
     expect(meetingsContractSource).toContain('unpublish: oc.input(zMinutesVersionUnpublish).output(zMinutesVersionUnpublished)');
+  });
+
+  it('keeps Slice 3y Overdue Reminder, Speaking Style, Org Glossary & Org Minutes Links synced with @ludy/kernel-contract (#9817)', async () => {
+    const contract = await import(
+      pathToFileURL(join(REPO_ROOT, 'packages/kernel-contract/src/index.ts')).href
+    );
+
+    // Constants parity
+    expect(REMINDER_ITEMS_MAX).toBe(contract.REMINDER_ITEMS_MAX);
+    expect(REMINDER_MAX_CHARS).toBe(contract.MEETING_REMINDER_DRAFT_MAX);
+    expect(REMINDER_GREETING_MAX).toBe(contract.REMINDER_GREETING_MAX);
+    expect(REMINDER_CLOSING_MAX).toBe(contract.REMINDER_CLOSING_MAX);
+    expect(REMINDER_WORDS_AI_STATES).toEqual(contract.REMINDER_WORDS_AI_STATES);
+    expect(SPEAKING_STYLE_SPEAKERS_MAX).toBe(contract.SPEAKING_STYLE_SPEAKERS_MAX);
+    expect(SPEAKING_STYLE_TOP).toBe(contract.SPEAKING_STYLE_TOP);
+    expect(GLOSSARY_TERM_MAX).toBe(contract.GLOSSARY_TERM_MAX);
+    expect(GLOSSARY_TERMS_MAX).toBe(contract.GLOSSARY_TERMS_MAX);
+    expect(GLOSSARY_TERM_DIGITS_MAX).toBe(contract.GLOSSARY_TERM_DIGITS_MAX);
+    expect(ORG_MINUTES_LINKS_MAX).toBe(contract.ORG_MINUTES_LINKS_MAX);
+
+    const MEETING_ID = '00000000-0000-4000-8000-000000000971';
+    const ITEM_ID = '00000000-0000-4000-8000-000000000972';
+    const TERM_ID = '00000000-0000-4000-8000-000000000973';
+    const LINK_ID = '00000000-0000-4000-8000-000000000974';
+
+    // 1. meetings.reminder.overdueItems & meetings.reminder.words + pure draft/lateness parity
+    for (const days of [0, 1, 3, 4, 10, 11, 45]) {
+      expect(reminderLateOf(days)).toBe(contract.reminderLateOf(days));
+    }
+
+    const labels = {
+      greeting: 'Chào anh/chị,',
+      line: (title: string, due: string) => `Em xin nhắc việc "${title}" (hạn ${due}).`,
+      closing: 'Anh/chị xem giúp em khi tiện nhé.',
+    };
+    expect(
+      buildMeetingReminderDraft({ title: 'Gửi hợp đồng Q4', dueOn: '2026-12-01', labels }),
+    ).toEqual(
+      contract.buildMeetingReminderDraft({ title: 'Gửi hợp đồng Q4', dueOn: '2026-12-01', labels }),
+    );
+    expect(
+      buildMeetingReminderDraft({ title: 'Invalid day', dueOn: '2026-02-30', labels }),
+    ).toEqual(
+      contract.buildMeetingReminderDraft({ title: 'Invalid day', dueOn: '2026-02-30', labels }),
+    );
+
+    expect(
+      contract.zReminderOverdueItems.safeParse(
+        sanitizeOverdueItems(
+          {
+            meetingId: MEETING_ID,
+            items: [{ itemId: ITEM_ID, title: 'Gửi hợp đồng Q4', dueOn: '2026-12-01' }],
+          },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+
+    const wordsInput = buildReminderWordsInput({ late: 'week', language: 'vi' });
+    expect(wordsInput.ok).toBe(true);
+    if (wordsInput.ok) {
+      expect(contract.zReminderWordsAsk.safeParse(wordsInput.payload).success).toBe(true);
+    }
+    expect(
+      contract.zReminderWording.safeParse(
+        sanitizeReminderWording({
+          ai: 'used',
+          words: { greeting: 'Chào anh/chị,', closing: 'Cảm ơn anh/chị rất nhiều.' },
+        }),
+      ).success,
+    ).toBe(true);
+    expect(
+      contract.zReminderWording.safeParse(sanitizeReminderWording({ ai: 'off', words: null }))
+        .success,
+    ).toBe(true);
+
+    // 2. meetings.speakingStyle.get
+    expect(contract.zSpeakingStyleInput.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+    expect(
+      contract.zSpeakingStyle.safeParse(
+        sanitizeSpeakingStyle(
+          {
+            meetingId: MEETING_ID,
+            stage: 'published',
+            speakers: [
+              {
+                speaker: 'Minh An',
+                seconds: 142.5,
+                words: 310,
+                wordsPerMinute: 131,
+                fillerWords: 6,
+                fillerShare: 6 / 310,
+                fillerTop: [
+                  { word: 'ờm', count: 4 },
+                  { word: 'à', count: 2 },
+                ],
+                longestStretchSeconds: 38.2,
+              },
+              {
+                speaker: 'Lan Chi',
+                seconds: 6.4,
+                words: 12,
+                wordsPerMinute: null,
+                fillerWords: 0,
+                fillerShare: 0,
+                fillerTop: [],
+                longestStretchSeconds: 6.4,
+              },
+            ],
+          },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+
+    // 3. meetings.glossary.{list,add,update,remove} + glossaryTermProblem parity
+    const termSamples = [
+      '',
+      'a'.repeat(GLOSSARY_TERM_MAX + 1),
+      '1234',
+      'user@example.com',
+      'user\uFF20example.com',
+      'https://example.test',
+      'www.example.org',
+      'Order 12345',
+      'SKU 2026',
+      'Ludy OS',
+      'VAT 8%',
+    ];
+    for (const sample of termSamples) {
+      const cleaned = cleanGlossaryTermText(sample);
+      expect(glossaryTermProblem(cleaned) === null, `term=${sample}`).toBe(
+        contract.glossaryTermProblem(cleaned) === null,
+      );
+    }
+
+    expect(contract.zGlossaryList.safeParse({}).success).toBe(true);
+    const addBuilt = buildGlossaryAddPayload('  Ludy\u200B  OS  ');
+    expect(addBuilt.ok).toBe(true);
+    if (addBuilt.ok) {
+      expect(contract.zGlossaryAdd.safeParse(addBuilt.payload).success).toBe(true);
+    }
+    const updateBuilt = buildGlossaryUpdatePayload({ termId: TERM_ID, term: 'VAT 8%' });
+    expect(updateBuilt.ok).toBe(true);
+    if (updateBuilt.ok) {
+      expect(contract.zGlossaryUpdate.safeParse(updateBuilt.payload).success).toBe(true);
+    }
+    const removeBuilt = buildGlossaryRemovePayload(TERM_ID);
+    expect(removeBuilt.ok).toBe(true);
+    if (removeBuilt.ok) {
+      expect(contract.zGlossaryRemove.safeParse(removeBuilt.payload).success).toBe(true);
+    }
+    expect(
+      contract.zGlossaryTerms.safeParse(
+        sanitizeGlossaryTerms({
+          terms: [
+            {
+              id: TERM_ID,
+              term: 'Ludy OS',
+              createdAt: '2026-12-18T05:00:00.000Z',
+              updatedAt: '2026-12-18T05:00:00.000Z',
+            },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
+    expect(contract.zGlossaryDone.safeParse(sanitizeGlossaryDone({ termId: TERM_ID })).success).toBe(
+      true,
+    );
+
+    // 4. meetings.minutesLink.switch.set & meetings.minutesLink.orgList
+    expect(
+      contract.zMinutesLinkSwitch.safeParse(buildMinutesLinkSwitchSetPayload(true)).success,
+    ).toBe(true);
+    expect(contract.zOrgMinutesLinkListInput.safeParse({}).success).toBe(true);
+    expect(
+      contract.zOrgMinutesLinkList.safeParse(
+        sanitizeOrgMinutesLinks({
+          items: [
+            {
+              id: LINK_ID,
+              meetingId: MEETING_ID,
+              meetingTitle: 'Họp giao ban tuần',
+              canOpenMeeting: true,
+              createdByName: 'Minh An',
+              createdAt: '2026-12-18T05:00:00.000Z',
+              expiresAt: '2027-01-17T05:00:00.000Z',
+              views: 3,
+              firstViewedAt: '2026-12-18T06:00:00.000Z',
+            },
+            {
+              id: '00000000-0000-4000-8000-000000000975',
+              meetingId: '00000000-0000-4000-8000-000000000976',
+              meetingTitle: null,
+              canOpenMeeting: false,
+              createdByName: 'Lan Chi',
+              createdAt: '2026-12-18T05:10:00.000Z',
+              expiresAt: '2027-01-17T05:10:00.000Z',
+              views: null,
+              firstViewedAt: null,
+            },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
+
+    // Lock contract source to confirm all 9 Slice 3y RPC bindings
+    const meetingsContractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
+      'utf8',
+    );
+    expect(meetingsContractSource).toContain('overdueItems: oc.input(zMeetingRef).output(zReminderOverdueItems)');
+    expect(meetingsContractSource).toContain('words: oc.input(zReminderWordsAsk).output(zReminderWording)');
+    expect(meetingsContractSource).toContain('speakingStyle: { get: oc.input(zSpeakingStyleInput).output(zSpeakingStyle) }');
+    expect(meetingsContractSource).toContain('list: oc.input(zGlossaryList).output(zGlossaryTerms)');
+    expect(meetingsContractSource).toContain('add: oc.input(zGlossaryAdd).output(zGlossaryDone)');
+    expect(meetingsContractSource).toContain('update: oc.input(zGlossaryUpdate).output(zGlossaryDone)');
+    expect(meetingsContractSource).toContain('remove: oc.input(zGlossaryRemove).output(zGlossaryDone)');
+    expect(meetingsContractSource).toContain('set: oc.input(zMinutesLinkSwitch).output(zMinutesLinkSwitch)');
+    expect(meetingsContractSource).toContain('orgList: oc.input(zOrgMinutesLinkListInput).output(zOrgMinutesLinkList)');
   });
 });

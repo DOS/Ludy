@@ -90,8 +90,10 @@ import { MeetingTranscriptEditModal } from './MeetingTranscriptEditModal.tsx';
 import { MinutesLinkCard } from './MinutesLinkCard.tsx';
 import { MinutesTranslationCard } from './MinutesTranslationCard.tsx';
 import { NextMeetingCard } from './NextMeetingCard.tsx';
+import { OverdueReminderCard } from './OverdueReminderCard.tsx';
 import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
+import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
 import {
   aggregateSpeakers,
@@ -1194,6 +1196,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'context-history', serverUrl, orgSlug] }),
+        qc.invalidateQueries({
+          queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+          exact: true,
+        }),
       ]);
     } finally {
       if (acceptingItemRef.current === item.id) {
@@ -2818,6 +2824,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       queryKey: ['meetings', 'minutes-versions', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
+    qc.removeQueries({
+      queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'speaking-style', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
     setEditingSegment(null);
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
@@ -2883,6 +2897,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     });
     void qc.invalidateQueries({
       queryKey: ['meetings', 'minutes-versions', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'speaking-style', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
     void qc.invalidateQueries({
@@ -3555,6 +3577,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'context-history', serverUrl, orgSlug] }),
+        qc.invalidateQueries({
+          queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+          exact: true,
+        }),
       ]);
     }
 
@@ -3654,6 +3680,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'context-history', serverUrl, orgSlug] }),
+        qc.invalidateQueries({
+          queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+          exact: true,
+        }),
       ]);
     } finally {
       if (deletingItemRef.current === item.id) {
@@ -3926,6 +3956,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
           qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
           qc.invalidateQueries({ queryKey: ['meetings', 'context-history', serverUrl, orgSlug] }),
+          qc.invalidateQueries({
+            queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+            exact: true,
+          }),
         ]);
       }
     } finally {
@@ -4370,6 +4404,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
                   userId={userId}
                   role={role}
                   isRecorder={effectiveIsRecorder}
+                  hasPublishedMinutes={hasPublishedMinutes}
+                  resultsRestricted={resultsRestricted}
+                  locale={locale}
+                  aiEnabled={aiEnabled}
+                  isReadOnly={effectiveReadOnly}
+                  hasLiveDetail={Boolean(liveData?.meeting)}
+                  accessRevoked={accessRevoked}
+                  sharePort={activeSharePort}
+                  onScopeRevoked={handleScopeRevokedFromDraft}
+                  onMeetingNotFound={handleMeetingNotFoundFromDraft}
+                />
+              ) : null}
+
+              {role !== 'viewer' && hasPublishedMinutes && !resultsRestricted ? (
+                <OverdueReminderCard
+                  key={`overdue-reminder:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+                  meetingId={meetingId}
+                  serverUrl={serverUrl}
+                  orgSlug={orgSlug}
+                  userId={userId}
+                  role={role}
                   hasPublishedMinutes={hasPublishedMinutes}
                   resultsRestricted={resultsRestricted}
                   locale={locale}
@@ -4956,6 +5011,27 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               hasLiveDetail={Boolean(liveData?.meeting)}
               accessRevoked={accessRevoked}
               onJumpToSecond={handleJumpToChapter}
+              onScopeRevoked={handleScopeRevokedFromDraft}
+              onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
+          {role !== 'viewer' && Boolean(meeting.hasTranscript || transcriptSegments.length > 0) ? (
+            <SpeakingStyleCard
+              key={`speaking-style:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              meetingTitle={meeting.title}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
+              transcriptSignature={transcriptSignature}
+              locale={locale}
+              isReadOnly={effectiveReadOnly}
+              hasLiveDetail={Boolean(liveData?.meeting)}
+              accessRevoked={accessRevoked}
+              sharePort={activeSharePort}
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
             />

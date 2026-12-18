@@ -16,6 +16,30 @@ import {
   type MeetingHighlights,
 } from './highlights.ts';
 import {
+  buildGlossaryAddPayload,
+  buildGlossaryRemovePayload,
+  buildGlossaryUpdatePayload,
+  buildMinutesLinkSwitchSetPayload,
+  buildReminderWordsInput,
+  canManageOrgMeetingsAdmin,
+  canViewOverdueReminderCard,
+  canViewSpeakingStyleCard,
+  sanitizeGlossaryDone,
+  sanitizeGlossaryTerms,
+  sanitizeOrgMinutesLinks,
+  sanitizeOverdueItems,
+  sanitizeReminderWording,
+  sanitizeSpeakingStyle,
+  type GlossaryDone,
+  type GlossaryTerms,
+  type OrgMinutesLinksGovernanceState,
+  type ReminderLanguage,
+  type ReminderLate,
+  type ReminderOverdueItems,
+  type ReminderWording,
+  type SpeakingStyle,
+} from './slice3y-model.ts';
+import {
   ACTION_ITEM_TITLE_MAX,
   appendNoteLineToBody,
   buildActionItemCreatePayload,
@@ -804,6 +828,15 @@ function mapMeetingError<T>(
   }
   if (code === 'MINUTES_VERSION_SEGMENTS_INVALID') {
     return { ok: false, reason: 'minutes-version-segments-invalid', code };
+  }
+  if (code === 'GLOSSARY_TERM_TAKEN') {
+    return { ok: false, reason: 'glossary-term-taken', code };
+  }
+  if (code === 'GLOSSARY_TERM_NOT_FOUND') {
+    return { ok: false, reason: 'glossary-term-not-found', code };
+  }
+  if (code === 'GLOSSARY_MAX') {
+    return { ok: false, reason: 'glossary-max', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -5623,6 +5656,273 @@ export async function unpublishMeetingMinutesVersion(
     const parsed = sanitizeMinutesVersionUnpublished(raw);
     if (!parsed) return { ok: false, reason: 'refused' };
     return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads published open overdue action items for a meeting (`meetings.reminder.overdueItems`).
+ * Non-viewer readers on published minutes only; works 100% with AI off.
+ */
+export async function loadMeetingOverdueItems(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    hasPublishedMinutes: boolean;
+    resultsRestricted?: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<ReminderOverdueItems>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (
+    !canViewOverdueReminderCard({
+      role: input.role,
+      hasPublishedMinutes: input.hasPublishedMinutes,
+      resultsRestricted: input.resultsRestricted,
+      accessRevoked: input.accessRevoked,
+    })
+  ) {
+    return { ok: false, reason: 'minutes-not-published' };
+  }
+  const trimmed = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (!isValidUuid(trimmed)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.reminder.overdueItems({ meetingId: trimmed });
+    const parsed = sanitizeOverdueItems(raw, trimmed);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Requests optional Vy wording (greeting + closing only) for an overdue reminder
+ * (`meetings.reminder.words`). Skips the RPC cleanly when `aiEnabled === false`.
+ */
+export async function loadMeetingReminderWords(
+  deps: MeetingActionDeps,
+  input: {
+    late: ReminderLate;
+    language: ReminderLanguage;
+    role: OrgRole;
+    aiEnabled: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<ReminderWording>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  const built = buildReminderWordsInput({ late: input.late, language: input.language });
+  if (!built.ok) return { ok: false, reason: built.reason };
+  if (!input.aiEnabled) {
+    return { ok: true, value: { ai: 'off', words: null } };
+  }
+
+  try {
+    const raw = await deps.client.meetings.reminder.words(built.payload);
+    const parsed = sanitizeReminderWording(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads factual per-speaker talk-time and speaking-style counts (`meetings.speakingStyle.get`).
+ * Non-viewer readers when transcript exists; works 100% with AI off.
+ */
+export async function loadMeetingSpeakingStyle(
+  deps: MeetingActionDeps,
+  input: {
+    meetingId: string;
+    role: OrgRole;
+    hasTranscript: boolean;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<SpeakingStyle>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (
+    !canViewSpeakingStyleCard({
+      role: input.role,
+      hasTranscript: input.hasTranscript,
+      accessRevoked: input.accessRevoked,
+    })
+  ) {
+    return { ok: false, reason: 'transcript-empty' };
+  }
+  const trimmed = typeof input.meetingId === 'string' ? input.meetingId.trim() : '';
+  if (!isValidUuid(trimmed)) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.speakingStyle.get({ meetingId: trimmed });
+    const parsed = sanitizeSpeakingStyle(raw, trimmed);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Lists the organization's Meetings glossary (`meetings.glossary.list`).
+ * Owner/admin only: fires zero RPCs for `member` and `viewer`. Works 100% with AI off.
+ */
+export async function loadOrgGlossaryTerms(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole },
+): Promise<MeetingActionOutcome<GlossaryTerms>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+
+  try {
+    const raw = await deps.client.meetings.glossary.list({});
+    const parsed = sanitizeGlossaryTerms(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Adds a term to the organization's Meetings glossary (`meetings.glossary.add`).
+ * Owner/admin only; validates term client-side before sending.
+ */
+export async function addOrgGlossaryTerm(
+  deps: MeetingActionDeps,
+  input: { term: string; role: OrgRole },
+): Promise<MeetingActionOutcome<GlossaryDone>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  const built = buildGlossaryAddPayload(input.term);
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.glossary.add(built.payload);
+    const parsed = sanitizeGlossaryDone(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Updates an existing term in the organization's Meetings glossary (`meetings.glossary.update`).
+ * Owner/admin only; validates term client-side before sending.
+ */
+export async function updateOrgGlossaryTerm(
+  deps: MeetingActionDeps,
+  input: { termId: string; term: string; role: OrgRole },
+): Promise<MeetingActionOutcome<GlossaryDone>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  const built = buildGlossaryUpdatePayload({ termId: input.termId, term: input.term });
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.glossary.update(built.payload);
+    const parsed = sanitizeGlossaryDone(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Removes a term from the organization's Meetings glossary (`meetings.glossary.remove`).
+ * Owner/admin only; requires explicit `confirmed: true`.
+ */
+export async function removeOrgGlossaryTerm(
+  deps: MeetingActionDeps,
+  input: { termId: string; role: OrgRole; confirmed: boolean },
+): Promise<MeetingActionOutcome<GlossaryDone>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  if (input.confirmed !== true) return { ok: false, reason: 'invalid-input' };
+  const built = buildGlossaryRemovePayload(input.termId);
+  if (!built.ok) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.glossary.remove(built.payload);
+    const parsed = sanitizeGlossaryDone(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the org-wide external minutes-link switch and live links audit list
+ * (`meetings.minutesLink.switch.get` + `meetings.minutesLink.orgList`).
+ * Owner/admin only: fires zero RPCs for `member` and `viewer`.
+ */
+export async function loadOrgMinutesLinksGovernance(
+  deps: MeetingActionDeps,
+  input: { role: OrgRole },
+): Promise<MeetingActionOutcome<OrgMinutesLinksGovernanceState>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+
+  try {
+    const [switchState, orgListRaw] = await Promise.all([
+      deps.client.meetings.minutesLink.switch.get({}),
+      deps.client.meetings.minutesLink.orgList({}),
+    ]);
+    if (!switchState || typeof switchState.enabled !== 'boolean') {
+      return { ok: false, reason: 'refused' };
+    }
+    const parsed = sanitizeOrgMinutesLinks(orgListRaw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return {
+      ok: true,
+      value: {
+        enabled: switchState.enabled,
+        items: parsed.items,
+      },
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Toggles the org-wide external minutes-link kill switch (`meetings.minutesLink.switch.set`).
+ * Owner/admin only; requires explicit `confirmed: true`.
+ */
+export async function setOrgMinutesLinkSwitch(
+  deps: MeetingActionDeps,
+  input: { enabled: boolean; role: OrgRole; confirmed: boolean },
+): Promise<MeetingActionOutcome<MinutesLinkSwitch>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.role === 'viewer') return { ok: false, reason: 'viewer' };
+  if (!canManageOrgMeetingsAdmin({ role: input.role })) return { ok: false, reason: 'auth' };
+  if (input.confirmed !== true) return { ok: false, reason: 'invalid-input' };
+
+  try {
+    const raw = await deps.client.meetings.minutesLink.switch.set(
+      buildMinutesLinkSwitchSetPayload(input.enabled),
+    );
+    if (!raw || typeof raw.enabled !== 'boolean') {
+      return { ok: false, reason: 'refused' };
+    }
+    return { ok: true, value: { enabled: raw.enabled } };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
