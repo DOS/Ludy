@@ -2,30 +2,24 @@
 // Checklist card for selecting which pages/accounts from a multi-account OAuth grant to connect (#9012, #9890).
 // Brand-new candidates start unchecked so dozens of unwanted pages or unfunded ad accounts are never imported in one click.
 import { Link } from '@tanstack/react-router';
-import { ExternalLink, TriangleAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   OAUTH_MAX_ACCOUNTS_PER_GRANT,
   metaAdAccountBillingUrl,
   metaAdAccountNumericId,
-  type OAuthCandidateBillingWarning,
+  type OAuthSelectionCandidate,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { isAdOAuthProvider, isAdWriteOAuthProvider } from '../lib/ads.ts';
 import { ErrorText } from './ui.tsx';
 
-export interface OAuthPickerCandidate {
-  externalAccountId: string;
-  displayName: string;
-  alreadyConnected: boolean;
-  hasPaymentMethod?: boolean;
-  billingWarning?: OAuthCandidateBillingWarning;
-}
+export type OAuthPickerCandidate = OAuthSelectionCandidate;
 
 export function filterOAuthCandidates(
   candidates: readonly OAuthPickerCandidate[],
@@ -202,7 +196,9 @@ export function SocialOAuthPicker({
                   ? ta('oauth.accountDisabled')
                   : null;
 
-            const warningId = warningText ? `oauth-picker-warning-${candidate.externalAccountId}` : undefined;
+            const warningId = warningText
+              ? `oauth-picker-warning-${candidate.externalAccountId.replace(/[^A-Za-z0-9_-]/g, '_')}`
+              : undefined;
 
             return (
               <div
@@ -248,7 +244,7 @@ export function SocialOAuthPicker({
                     data-testid={`oauth-picker-warning-${candidate.externalAccountId}`}
                   >
                     <p className="flex items-start gap-1.5 font-medium">
-                      <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                      <ProjectIcon name="alertTriangle" className="mt-0.5 size-3.5 shrink-0" />
                       <span>{warningText}</span>
                     </p>
                     {missingPayment && isWriteAds && (
@@ -263,7 +259,7 @@ export function SocialOAuthPicker({
                         data-testid={`oauth-picker-billing-link-${candidate.externalAccountId}`}
                       >
                         <span>{ta('oauth.openMetaBilling')}</span>
-                        <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+                        <ProjectIcon name="externalLink" className="size-3.5 shrink-0" />
                       </a>
                     )}
                   </div>

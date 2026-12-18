@@ -7240,8 +7240,8 @@ suite('ads on PostgreSQL (#2217)', () => {
         );
         expect(unfundedRows).toEqual([]);
 
-        // 2) Single-account read grant with missing payment method still enters status: 'select' (not auto-connected),
-        // whereas single-account grant with payment method auto-connects immediately.
+        // 2) Single-account read grant with missing payment method or billing warning enters status: 'select' (not auto-connected),
+        // whereas single-account grant with a healthy payment method auto-connects immediately.
         META_GRANT.accounts = [
           { id: 'act_9913', name: 'Single Unfunded', hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
         ];
@@ -7250,6 +7250,16 @@ suite('ads on PostgreSQL (#2217)', () => {
         expect(singleUnfunded.finished?.body.status).toBe('select');
         expect(singleUnfunded.finished?.body.candidates).toEqual([
           { externalAccountId: 'act_9913', displayName: 'Single Unfunded', alreadyConnected: false, hasPaymentMethod: false, billingWarning: 'missing_payment_method' },
+        ]);
+
+        META_GRANT.accounts = [
+          { id: 'act_9915', name: 'Single Unsettled', hasPaymentMethod: true, billingWarning: 'payment_unsettled' },
+        ];
+        const singleUnsettled = await grant(owner, { selectIds: null });
+        expect(singleUnsettled.finished?.status).toBe(200);
+        expect(singleUnsettled.finished?.body.status).toBe('select');
+        expect(singleUnsettled.finished?.body.candidates).toEqual([
+          { externalAccountId: 'act_9915', displayName: 'Single Unsettled', alreadyConnected: false, hasPaymentMethod: true, billingWarning: 'payment_unsettled' },
         ]);
 
         META_GRANT.accounts = [{ id: 'act_9914', name: 'Single Funded', hasPaymentMethod: true }];

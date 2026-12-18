@@ -64,7 +64,7 @@ export interface MetaAdAccountBillingStatus {
 const isNonZeroFundingId = (value: unknown): boolean => {
   if (typeof value === 'string') {
     const trimmed = value.trim();
-    return trimmed.length > 0 && trimmed !== '0';
+    return trimmed.length > 0 && !/^0+$/.test(trimmed);
   }
   if (typeof value === 'number') return Number.isFinite(value) && value > 0;
   return false;

@@ -419,6 +419,10 @@ describe('the Meta ad connection', () => {
       hasPaymentMethod: false,
       billingWarning: 'missing_payment_method',
     });
+    expect(inspectMetaAdAccountBilling({ funding_source: '000', account_status: 1 })).toEqual({
+      hasPaymentMethod: false,
+      billingWarning: 'missing_payment_method',
+    });
     expect(inspectMetaAdAccountBilling({ funding_source: '99887766', account_status: 3 })).toEqual({
       hasPaymentMethod: true,
       billingWarning: 'payment_unsettled',

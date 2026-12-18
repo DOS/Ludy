@@ -6762,7 +6762,9 @@ export function createRpcHandler(
           }
           const shouldSelect =
             multiAccount &&
-            (pickerPool.length > 1 || (isAdProviderId(input.provider) && pickerPool.some((a) => a.hasPaymentMethod === false)));
+            (pickerPool.length > 1 ||
+              (isAdProviderId(input.provider) &&
+                pickerPool.some((a) => a.hasPaymentMethod === false || a.billingWarning !== undefined)));
           if (shouldSelect) {
             let existingIds: Set<string>;
             if (isAdProviderId(input.provider)) {
