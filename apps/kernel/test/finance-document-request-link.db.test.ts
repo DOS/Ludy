@@ -899,6 +899,28 @@ suite('finance document request public upload link (#9725)', () => {
       return r.rows[0]!.id;
     });
 
+    // 5a. Negative security test (#9824): ludy_app in ludy_tenant context with ludy.file_generation_refresh='1'
+    // MUST still be blocked by file_guard (FILE_IMMUTABLE, 42501) from mutating generation on a deleted-original row.
+    await expect(
+      (async () => {
+        const c = await pool.connect();
+        try {
+          await c.query('BEGIN');
+          await c.query('SELECT ludy_kernel.enter_context($1::uuid, $2::uuid)', [ownerId, orgId]);
+          await c.query("SELECT pg_catalog.set_config('ludy.file_generation_refresh', '1', true)");
+          await c.query(
+            `UPDATE ludy_kernel.file
+             SET generation = 's3:tampered-by-tenant', original_deleted_at = NULL
+             WHERE org_id = $1 AND id = $2`,
+            [orgId, deletedFileId],
+          );
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+          c.release();
+        }
+      })(),
+    ).rejects.toMatchObject({ code: '42501', message: 'FILE_IMMUTABLE' });
+
     const resurrectRes = await postUpload({
       token,
       fileBytes: deletedPdfBytes,

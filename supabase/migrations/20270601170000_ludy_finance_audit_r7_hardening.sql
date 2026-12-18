@@ -27,7 +27,7 @@ BEGIN
      AND NOT (OLD.original_deleted_at IS NOT NULL
               AND NEW.original_deleted_at IS NULL
               AND NEW.generation IS NOT NULL
-              AND SESSION_USER <> CURRENT_USER
+              AND pg_catalog.pg_has_role(CURRENT_USER, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID), 'USAGE')
               AND pg_catalog.current_setting('ludy.file_generation_refresh', true) = '1') THEN
     RAISE EXCEPTION 'FILE_IMMUTABLE' USING ERRCODE = '42501', DETAIL = 'a file reference (key, generation, sha256) never changes';
   END IF;
