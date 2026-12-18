@@ -1142,8 +1142,6 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
       active.pumpPromise = pumpPieces(active);
       phase = 'recording';
-      rememberedSummaryTemplate = summaryTemplate;
-      void Promise.resolve(deps.onSummaryTemplateUsed?.(summaryTemplate, session)).catch(() => undefined);
       if (earlyUnexpectedEnd !== null) {
         const stopReason = earlyUnexpectedEnd === 'device_lost' ? 'mic_lost' : 'unknown';
         const earlyError =
@@ -1164,6 +1162,8 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         deps.ui.updateConsentState(currentView({ busy: false, error: earlyError }));
         return { ok: false, error: earlyError };
       }
+      rememberedSummaryTemplate = summaryTemplate;
+      void Promise.resolve(deps.onSummaryTemplateUsed?.(summaryTemplate, session)).catch(() => undefined);
       deps.onTrayState({ phase: 'recording', meetingTitle: title, elapsedMs: 0, warning: active.warning });
       deps.ui.closeConsent();
       deps.ui.showPill(pillView(active, 0));

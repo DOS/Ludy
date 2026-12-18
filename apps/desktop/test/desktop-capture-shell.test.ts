@@ -732,6 +732,52 @@ describe('desktop-capture start() re-entrancy guard & bounded worker startup tim
     await modLateAbort.start('microphone', '');
     await modLateAbort.stop();
 
+    // Case 5: workerReady arriving after startupTimeoutMs but within workerReadyTimeoutMs (e.g. OS permission prompt) succeeds.
+    const delayedReadyHandlers = new Set<(res: { ok: boolean; error?: string; micMissing?: boolean }) => void>();
+    const delayedStopHandlers = new Set<() => void>();
+    let delayedReadyTimer: ReturnType<typeof setTimeout> | undefined;
+    const modPermissionWindow = createDesktopCaptureModule({
+      isPackaged: false,
+      resourcesPath: '',
+      platform: 'win32',
+      startupTimeoutMs: 25,
+      workerReadyTimeoutMs: 200,
+      bridge: {
+        async openWorkerWindow() {
+          return {
+            webContentsId: 95,
+            sendStart: () => {
+              delayedReadyTimer = setTimeout(() => {
+                delayedReadyHandlers.forEach((cb) => cb({ ok: true }));
+              }, 50);
+            },
+            sendStop: () => {
+              queueMicrotask(() => delayedStopHandlers.forEach((cb) => cb()));
+            },
+            sendPcm: () => undefined,
+            close: () => {
+              if (delayedReadyTimer !== undefined) clearTimeout(delayedReadyTimer);
+            },
+          };
+        },
+        armSystemFallback: () => undefined,
+        disarmSystemFallback: () => undefined,
+        onWorkerReady: (cb) => {
+          delayedReadyHandlers.add(cb);
+          return () => delayedReadyHandlers.delete(cb);
+        },
+        onWorkerStopped: (cb) => {
+          delayedStopHandlers.add(cb);
+          return () => delayedStopHandlers.delete(cb);
+        },
+        onWorkerChunk: () => () => undefined,
+        onWorkerLevels: () => () => undefined,
+        onWorkerEnded: () => () => undefined,
+      },
+    });
+    await modPermissionWindow.start('microphone', '');
+    await modPermissionWindow.stop();
+
     await mod.start('microphone', '');
     await mod.stop();
     expect(workerClosed).toBe(4);

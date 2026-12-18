@@ -118,6 +118,7 @@ export interface DesktopCaptureDeps {
   resolveMacHelperPath?: (options: { isPackaged: boolean; resourcesPath: string }) => string | null;
   requestMicPermission?: () => Promise<boolean>;
   startupTimeoutMs?: number;
+  workerReadyTimeoutMs?: number;
   maxQueuedPieces?: number;
   platform?: NodeJS.Platform;
   darwinRelease?: string;
@@ -237,6 +238,10 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
     deps.resolveMacHelperPath ??
     ((opts: { isPackaged: boolean; resourcesPath: string }) => resolveMacHelperPath({ ...opts, platform }));
   const startupTimeoutMs = deps.startupTimeoutMs ?? 10_000;
+  // Separate longer default for workerReadyPromise so first-run OS mic/screen permission prompts (>10 s) do not spuriously time out;
+  // callers passing startupTimeoutMs explicitly (e.g. fast tests) still bound both stages unless workerReadyTimeoutMs is overridden.
+  const workerReadyTimeoutMs =
+    deps.workerReadyTimeoutMs ?? (deps.startupTimeoutMs !== undefined ? deps.startupTimeoutMs : 60_000);
   const maxQueuedPieces = deps.maxQueuedPieces ?? MAX_QUEUED_PIECES;
   let helper: ChildProcessWithoutNullStreams | null = null;
   let queue: AsyncPieceQueue | null = null;
@@ -839,8 +844,8 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           });
           await raceAbortWithTimeout(
             helperContext ? Promise.race([workerReadyPromise, helperContext.waitForEarlyExit()]) : workerReadyPromise,
-            startupTimeoutMs,
-            () => new Error(`Capture worker ready timed out (${startupTimeoutMs} ms)`),
+            workerReadyTimeoutMs,
+            () => new Error(`Capture worker ready timed out (${workerReadyTimeoutMs} ms)`),
             signal,
           );
         } finally {
