@@ -695,7 +695,7 @@ export const zOrderZnsSendView = z.strictObject({
   id: z.string(),
   noticeType: z.enum(ORDER_ZNS_NOTICE_TYPES),
   lead: z.enum(['auto', 'one_off']),
-  status: z.enum(['queued', 'sent', 'failed', 'unknown']),
+  status: z.enum(['queued', 'sent', 'simulated', 'failed', 'unknown']),
   costVnd: z.string(),
   monthKey: z.string(),
   errorCode: z.string().nullable(),
@@ -785,6 +785,9 @@ export function normalizeWhatsAppPhone(raw: string | null | undefined): string |
   if (/^84[35789]\d{8}$/.test(digits)) {
     return digits;
   }
+  if (digits.startsWith('84')) {
+    return null;
+  }
   if (hasPlus && /^[1-9]\d{7,14}$/.test(digits)) {
     return digits;
   }
@@ -859,7 +862,7 @@ export const zWhatsAppTemplateSendView = z.strictObject({
   languageCode: z.string(),
   costVnd: z.string(),
   monthKey: z.string(),
-  status: z.enum(['queued', 'sent', 'failed', 'unknown']),
+  status: z.enum(['queued', 'sent', 'simulated', 'failed', 'unknown']),
   transportMode: z.enum(['live', 'stub']),
   providerMsgId: z.string().nullable(),
   errorCode: z.string().nullable(),

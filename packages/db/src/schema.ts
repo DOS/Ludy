@@ -1768,7 +1768,7 @@ export type CrmPartyZnsConsentTable = Refine<
 >;
 export const WHATSAPP_TEMPLATE_NOTICE_TYPES = ['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt'] as const;
 export const PARTY_WHATSAPP_CONSENT_SOURCES = ['manual', 'whatsapp_opt_in'] as const;
-export const WHATSAPP_TEMPLATE_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
+export const WHATSAPP_TEMPLATE_SEND_STATUSES = ['queued', 'sent', 'simulated', 'failed', 'unknown'] as const;
 export const WHATSAPP_TEMPLATE_TRANSPORT_MODES = ['live', 'stub'] as const;
 export type CrmWhatsappTemplateConfigTable = G.CrmWhatsappTemplateConfigTable;
 export type CrmWhatsappTemplateTable = Refine<

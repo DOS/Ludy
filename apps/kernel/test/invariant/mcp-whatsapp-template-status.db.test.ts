@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { McpWhatsAppTemplateStatus } from '@ludy/kernel-contract';
+import { WHATSAPP_TEMPLATE_PER_PHONE_MONTHLY_MAX, type McpWhatsAppTemplateStatus } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -24,7 +24,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', impo
 const suite = ADMIN ? describe : describe.skip;
 const CANARY_TOKEN = 'whatsapp-cloud-canary-token-9795';
 const CANARY_PREVIEW = 'CANARY-WA-TEMPLATE-PREVIEW-9795';
-const CANARY_PHONE = '0900000095';
+const CANARY_PHONE = '0900000003';
 const CANARY_NAME = 'Canary Buyer WhatsApp 9795';
 const DECIMAL_2 = /^\d+\.\d{2}$/;
 const EXPECTED_KEYS = [
@@ -189,7 +189,7 @@ suite('who reaches crm.mcp.whatsapp_template_status, and what it gives back (#97
       queuedCount: 0,
       failedCount: 0,
       unknownCount: 0,
-      perPhoneMonthlyMax: 3,
+      perPhoneMonthlyMax: WHATSAPP_TEMPLATE_PER_PHONE_MONTHLY_MAX,
       enabledNoticeTypes: ['order_confirmation'],
       noticeCostsVnd: {
         booking_confirmation: null,

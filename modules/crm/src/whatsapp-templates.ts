@@ -42,6 +42,19 @@ const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 
 export const WHATSAPP_TEMPLATE_SEND_QUEUED_EVENT = 'crm.whatsapp.template_send_queued';
+const WHATSAPP_STALE_BATCH = 100;
+const WHATSAPP_UNCLAIMED_TIMEOUT_HOURS = 6;
+
+// Local/dev/test stub transport is strictly opt-in and unconditionally refused in production.
+export function isWhatsAppTemplateStubAllowed(): boolean {
+  if (process.env.NODE_ENV === 'production') return false;
+  return (
+    process.env.LUDY_WHATSAPP_TEMPLATE_STUB === '1'
+    || process.env.WHATSAPP_TEMPLATE_STUB === '1'
+    || process.env.NODE_ENV === 'test'
+    || Boolean(process.env.VITEST)
+  );
+}
 export const WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES = 30;
 export const WHATSAPP_TEMPLATE_STALE_ORGS_BATCH = 200;
 
@@ -382,6 +395,12 @@ export const whatsappTemplateConfigSet = defineCommand({
       if (!conn || conn.provider !== 'whatsapp' || conn.status !== 'active') {
         throw new DomainError('WHATSAPP_CHANNEL_INACTIVE', 422, 'Cần chọn một kết nối WhatsApp Business đang hoạt động của tổ chức');
       }
+    } else if (input.enabled && !isWhatsAppTemplateStubAllowed()) {
+      throw new DomainError(
+        'WHATSAPP_CHANNEL_REQUIRED',
+        422,
+        'Cần chọn một kết nối WhatsApp Business đang hoạt động trước khi bật gửi mẫu tin',
+      );
     }
 
     await lockOrgWhatsAppCap(ctx);
@@ -563,6 +582,22 @@ export const partyConfirmWhatsAppConsent = defineCommand({
     const source = input.consentSource ?? 'manual';
     const userId = ctx.actor.userId;
 
+    const prior = await ctx.trx
+      .selectFrom('ludy_crm.party_whatsapp_consent')
+      .select(['revoked_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', '=', party.id)
+      .executeTakeFirst();
+    if (prior?.revoked_at !== null && prior?.revoked_at !== undefined) {
+      if ((ctx.role !== 'owner' && ctx.role !== 'admin') || !hasFreshMfa(ctx.actor)) {
+        throw new DomainError(
+          'WHATSAPP_CONSENT_REVOKED_REQUIRES_ADMIN_MFA',
+          403,
+          'Khách đã thu hồi đồng ý WhatsApp trước đó; cần chủ sở hữu hoặc quản trị viên xác thực 2FA gần nhất để ghi nhận đồng ý mới',
+        );
+      }
+    }
+
     await ctx.trx
       .insertInto('ludy_crm.party_whatsapp_consent')
       .values({
@@ -591,7 +626,12 @@ export const partyConfirmWhatsAppConsent = defineCommand({
       )
       .execute();
 
-    ctx.audit({ partyId: party.id, consentSource: source, consentVersion: WHATSAPP_TEMPLATE_CONSENT_VERSION });
+    ctx.audit({
+      partyId: party.id,
+      consentSource: source,
+      consentVersion: WHATSAPP_TEMPLATE_CONSENT_VERSION,
+      ...(prior?.revoked_at ? { previousRevokedAt: prior.revoked_at.toISOString() } : {}),
+    });
     return { partyId: party.id, consentProven: true, consentSource: source };
   },
 });
@@ -658,7 +698,7 @@ export const whatsappTemplateSend = defineCommand({
     input,
   ): Promise<{
     sendId: string;
-    status: 'queued' | 'sent' | 'unknown';
+    status: 'queued' | 'sent' | 'simulated' | 'unknown';
     costVnd: string;
     monthKey: string;
     transportMode: 'live' | 'stub';
@@ -673,6 +713,13 @@ export const whatsappTemplateSend = defineCommand({
     }
 
     const transportMode: 'live' | 'stub' = cfg.channel_connection_id ? 'live' : 'stub';
+    if (!cfg.channel_connection_id && !isWhatsAppTemplateStubAllowed()) {
+      throw new DomainError(
+        'WHATSAPP_CHANNEL_REQUIRED',
+        409,
+        'Chưa chọn kết nối WhatsApp Business đang hoạt động cho tổ chức',
+      );
+    }
     if (cfg.channel_connection_id && (cfg.channel_provider !== 'whatsapp' || cfg.channel_status !== 'active')) {
       throw new DomainError('WHATSAPP_CHANNEL_INACTIVE', 409, 'Kết nối WhatsApp Business của tổ chức hiện không hoạt động');
     }
@@ -750,9 +797,12 @@ export const whatsappTemplateSend = defineCommand({
       .select(['id', 'status', 'cost_vnd', 'month_key', 'transport_mode'])
       .where('org_id', '=', ctx.orgId)
       .where('idempotency_key', '=', idempotencyKey)
-      .where('status', 'in', ['queued', 'sent', 'unknown'])
+      .where('status', 'in', ['queued', 'sent', 'simulated', 'unknown'])
       .executeTakeFirst();
-    if (existing && (existing.status === 'queued' || existing.status === 'sent' || existing.status === 'unknown')) {
+    if (
+      existing
+      && (existing.status === 'queued' || existing.status === 'sent' || existing.status === 'simulated' || existing.status === 'unknown')
+    ) {
       return {
         sendId: existing.id,
         status: existing.status,
@@ -997,7 +1047,8 @@ export const whatsappTemplateSendRead = defineQuery({
   },
 });
 
-// System claim executed immediately before outbound HTTP delivery (prevents duplicate dispatch).
+// System claim executed immediately before outbound HTTP delivery (prevents duplicate dispatch and atomically
+// re-verifies PDPL consent and non-erased party status inside the claim transaction).
 export const whatsappTemplateSendClaim = defineCommand({
   name: 'crm.whatsapp.template_send_claim',
   input: z.strictObject({ sendId: zId }),
@@ -1005,25 +1056,55 @@ export const whatsappTemplateSendClaim = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx, input): Promise<{ claimed: boolean }> => {
-    const updated = await ctx.trx
+    const sendId = input.sendId.toLowerCase();
+    const { rows: claimedRows } = await sql<{ id: string }>`
+      UPDATE ludy_crm.whatsapp_template_send AS s
+      SET claimed_at = ${ctx.now}
+      FROM ludy_kernel.party AS p,
+           ludy_crm.party_whatsapp_consent AS c
+      WHERE s.org_id = ${ctx.orgId}::uuid
+        AND s.id = ${sendId}::uuid
+        AND s.status = 'queued'
+        AND s.claimed_at IS NULL
+        AND p.org_id = s.org_id
+        AND p.id = s.party_id
+        AND p.erased_at IS NULL
+        AND c.org_id = s.org_id
+        AND c.party_id = s.party_id
+        AND c.revoked_at IS NULL
+        AND c.phone_hash = s.phone_hash
+      RETURNING s.id`.execute(ctx.trx);
+    if (claimedRows.length > 0) {
+      return { claimed: true };
+    }
+    // If the row is still unclaimed and queued, consent was revoked or the party was erased between read and claim:
+    // settle as failed immediately so the cap reservation is released and no outbound message is sent.
+    const refused = await ctx.trx
       .updateTable('ludy_crm.whatsapp_template_send')
-      .set({ claimed_at: ctx.now })
+      .set({
+        status: 'failed',
+        error_code: 'CONSENT_OR_ERASURE_CHANGED',
+        settled_at: ctx.now,
+      })
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.sendId.toLowerCase())
+      .where('id', '=', sendId)
       .where('status', '=', 'queued')
       .where('claimed_at', 'is', null)
       .returning('id')
       .executeTakeFirst();
-    return { claimed: Boolean(updated) };
+    if (refused) {
+      ctx.audit({ sendId: refused.id, status: 'failed', errorCode: 'CONSENT_OR_ERASURE_CHANGED' });
+    }
+    return { claimed: false };
   },
 });
 
-// System settle after delivery attempt: 'failed' automatically releases the reserved monthly VND cap; 'sent'/'unknown' keep it.
+// System settle after delivery attempt: 'failed' and 'simulated' release the reserved monthly VND cap; 'sent'/'unknown' keep it.
 export const whatsappTemplateSendSettle = defineCommand({
   name: 'crm.whatsapp.template_send_settle',
   input: z.strictObject({
     sendId: zId,
-    status: z.enum(['sent', 'failed', 'unknown']),
+    status: z.enum(['sent', 'simulated', 'failed', 'unknown']),
     providerMsgId: z.string().max(300).nullable().optional(),
     errorCode: z.string().max(80).nullable().optional(),
     onlyUnclaimed: z.boolean().optional(),
@@ -1032,11 +1113,12 @@ export const whatsappTemplateSendSettle = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx, input): Promise<{ settled: boolean }> => {
+    const providerMsgId = input.status === 'sent' ? (input.providerMsgId ?? null) : null;
     let q = ctx.trx
       .updateTable('ludy_crm.whatsapp_template_send')
       .set({
         status: input.status,
-        provider_msg_id: input.providerMsgId ?? null,
+        provider_msg_id: providerMsgId,
         error_code: input.errorCode ?? null,
         settled_at: ctx.now,
       })
@@ -1054,7 +1136,9 @@ export const whatsappTemplateSendSettle = defineCommand({
   },
 });
 
-// System stale sweep: settles claimed-and-still-queued rows past WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES as 'unknown' (still counts toward cap).
+// System stale sweep (batched, ordered):
+// 1. Settles claimed-and-still-queued rows past WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES as 'unknown' (retains cap).
+// 2. Settles long-unclaimed queued rows (past 6h or from a prior month) as 'failed' (releases cap and idempotency key).
 export const whatsappTemplateStaleSettle = defineCommand({
   name: 'crm.whatsapp.template_stale_settle',
   input: z.strictObject({}),
@@ -1062,24 +1146,57 @@ export const whatsappTemplateStaleSettle = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx): Promise<{ settled: number }> => {
-    const cutoff = new Date(ctx.now.getTime() - WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES * 60_000);
-    const updated = await ctx.trx
-      .updateTable('ludy_crm.whatsapp_template_send')
-      .set({
-        status: 'unknown',
-        error_code: 'STALE_QUEUED',
-        settled_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('status', '=', 'queued')
-      .where('claimed_at', 'is not', null)
-      .where('claimed_at', '<', cutoff)
-      .returning('id')
-      .execute();
-    if (updated.length > 0) {
-      ctx.audit({ settled: updated.length });
+    const claimedCutoff = new Date(ctx.now.getTime() - WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES * 60_000);
+    const unclaimedCutoff = new Date(ctx.now.getTime() - WHATSAPP_UNCLAIMED_TIMEOUT_HOURS * 3_600_000);
+    const currentMonthKey = znsMonthKey(ctx.now);
+
+    const { rows: claimedSettled } = await sql<{ id: string }>`
+      WITH target AS (
+        SELECT id
+        FROM ludy_crm.whatsapp_template_send
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND status = 'queued'
+          AND claimed_at IS NOT NULL
+          AND claimed_at < ${claimedCutoff}
+        ORDER BY claimed_at ASC
+        LIMIT ${WHATSAPP_STALE_BATCH}
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE ludy_crm.whatsapp_template_send AS s
+      SET status = 'unknown',
+          error_code = 'STALE_QUEUED',
+          settled_at = ${ctx.now}
+      FROM target
+      WHERE s.org_id = ${ctx.orgId}::uuid
+        AND s.id = target.id
+      RETURNING s.id`.execute(ctx.trx);
+
+    const { rows: unclaimedSettled } = await sql<{ id: string }>`
+      WITH target AS (
+        SELECT id
+        FROM ludy_crm.whatsapp_template_send
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND status = 'queued'
+          AND claimed_at IS NULL
+          AND (created_at < ${unclaimedCutoff} OR month_key < ${currentMonthKey})
+        ORDER BY created_at ASC
+        LIMIT ${WHATSAPP_STALE_BATCH}
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE ludy_crm.whatsapp_template_send AS s
+      SET status = 'failed',
+          error_code = 'STALE_UNCLAIMED',
+          settled_at = ${ctx.now}
+      FROM target
+      WHERE s.org_id = ${ctx.orgId}::uuid
+        AND s.id = target.id
+      RETURNING s.id`.execute(ctx.trx);
+
+    const total = claimedSettled.length + unclaimedSettled.length;
+    if (total > 0) {
+      ctx.audit({ settled: total, claimedUnknown: claimedSettled.length, unclaimedFailed: unclaimedSettled.length });
     }
-    return { settled: updated.length };
+    return { settled: total };
   },
 });
 

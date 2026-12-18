@@ -78,6 +78,7 @@ describe('declared risk and side effects (#1563)', () => {
       'crm.booking.zns_remind',
       'crm.order.zns_notify',
       'crm.order.zns_auto_queue',
+      'crm.whatsapp.template_send',
       'crm.order.shipment_quote_request',
       'crm.order.shipment_create',
       'crm.event_type.create',

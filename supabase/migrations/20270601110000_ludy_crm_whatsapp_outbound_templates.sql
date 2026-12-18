@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS ludy_crm.whatsapp_template_send (
   month_key text NOT NULL CHECK (month_key ~ '^\d{4}-\d{2}$'),
   idempotency_key text NOT NULL CHECK (pg_catalog.char_length(idempotency_key) BETWEEN 1 AND 160),
   cost_vnd numeric(18, 2) NOT NULL CHECK (cost_vnd > 0),
-  status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sent', 'failed', 'unknown')),
+  status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sent', 'simulated', 'failed', 'unknown')),
   transport_mode text NOT NULL DEFAULT 'live' CHECK (transport_mode IN ('live', 'stub')),
   provider_msg_id text CHECK (provider_msg_id IS NULL OR pg_catalog.char_length(provider_msg_id) <= 300),
   error_code text CHECK (error_code IS NULL OR pg_catalog.char_length(error_code) <= 80),
@@ -114,6 +114,9 @@ CREATE TABLE IF NOT EXISTS ludy_crm.whatsapp_template_send (
     (notice_type IN ('order_confirmation', 'payment_receipt') AND order_id IS NOT NULL AND booking_id IS NULL)
   )
 );
+
+CREATE INDEX IF NOT EXISTS whatsapp_template_send_org_created_idx
+  ON ludy_crm.whatsapp_template_send (org_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS whatsapp_template_send_month_idx
   ON ludy_crm.whatsapp_template_send (org_id, month_key, status);
@@ -138,15 +141,19 @@ CREATE INDEX IF NOT EXISTS whatsapp_template_send_phone_month_idx
 
 CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_template_send_idem_uq
   ON ludy_crm.whatsapp_template_send (org_id, idempotency_key)
-  WHERE status IN ('queued', 'sent', 'unknown');
+  WHERE status IN ('queued', 'sent', 'simulated', 'unknown');
 
 CREATE INDEX IF NOT EXISTS whatsapp_template_send_stale_claimed_idx
   ON ludy_crm.whatsapp_template_send (claimed_at)
   WHERE status = 'queued' AND claimed_at IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS whatsapp_template_send_stale_unclaimed_idx
+  ON ludy_crm.whatsapp_template_send (created_at)
+  WHERE status = 'queued' AND claimed_at IS NULL;
+
 SELECT ludy_kernel.apply_tenant_rls('ludy_crm.whatsapp_template_send');
 
--- 5. Worker-only definer listing active CRM orgs with claimed-and-stale queued WhatsApp template sends.
+-- 5. Worker-only definer listing active CRM orgs with stale queued WhatsApp template sends (claimed or long-unclaimed).
 CREATE OR REPLACE FUNCTION ludy_crm.whatsapp_template_stale_queued_orgs(p_before timestamptz, p_after uuid, p_limit integer)
 RETURNS TABLE(org_id uuid)
 LANGUAGE sql
@@ -159,8 +166,10 @@ AS $$
     ON t.org_id = s.org_id
    AND t.status = 'active'
   WHERE s.status = 'queued'
-    AND s.claimed_at IS NOT NULL
-    AND s.claimed_at < p_before
+    AND (
+      (s.claimed_at IS NOT NULL AND s.claimed_at < p_before)
+      OR (s.claimed_at IS NULL AND s.created_at < p_before - interval '6 hours')
+    )
     AND ludy_kernel.org_app_on(s.org_id, 'crm')
     AND (p_after IS NULL OR s.org_id > p_after)
   ORDER BY s.org_id

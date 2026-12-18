@@ -279,7 +279,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
 
     expect(await worker.execute('crm.whatsapp.template_send_claim', { sendId: first.sendId }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ claimed: true });
     expect(await worker.execute('crm.whatsapp.template_send_claim', { sendId: first.sendId }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ claimed: false });
-    await worker.execute('crm.whatsapp.template_send_settle', { sendId: first.sendId, status: 'sent', providerMsgId: `wa_stub_${first.sendId}` }, { actor: SYSTEM, orgId: a.orgId });
+    await worker.execute('crm.whatsapp.template_send_settle', { sendId: first.sendId, status: 'sent', providerMsgId: `wamid.live.${first.sendId}` }, { actor: SYSTEM, orgId: a.orgId });
 
     // Second send reserves another 400.00 VND (800.00 / 900.00 used). Third send hits monthly cap!
     const second = await app.execute<{ sendId: string }>(
@@ -315,8 +315,29 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
       app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-revoked' }, { actor: asUser(a.member), orgId: a.orgId }),
     ).rejects.toMatchObject({ code: 'WHATSAPP_CONSENT_REVOKED', status: 409 });
 
-    // Re-confirming consent then erasing party refuses sends with PARTY_ERASED.
-    await app.execute('crm.party.confirm_whatsapp_consent', { partyId: a.partyId }, { actor: asUser(a.member), orgId: a.orgId });
+    // Re-confirming revoked consent requires owner/admin with fresh MFA (plain member is refused with 403).
+    await expect(
+      app.execute('crm.party.confirm_whatsapp_consent', { partyId: a.partyId }, { actor: asUser(a.member), orgId: a.orgId }),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_CONSENT_REVOKED_REQUIRES_ADMIN_MFA', status: 403 });
+    await app.execute('crm.party.confirm_whatsapp_consent', { partyId: a.partyId }, { actor: asUser(a.adminUser, true), orgId: a.orgId });
+
+    // Simulated stub settlement records status='simulated' with provider_msg_id=null and does not charge spentVnd or sentCount.
+    const simSend = await app.execute<{ sendId: string }>(
+      'crm.whatsapp.template_send',
+      { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-sim' },
+      { actor: asUser(a.member), orgId: a.orgId },
+    );
+    expect(await worker.execute('crm.whatsapp.template_send_claim', { sendId: simSend.sendId }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ claimed: true });
+    await worker.execute(
+      'crm.whatsapp.template_send_settle',
+      { sendId: simSend.sendId, status: 'simulated', providerMsgId: null, errorCode: 'STUB_SIMULATED' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    const cfgAfterSim = await app.query<WhatsAppTemplateConfigView>('crm.whatsapp.config', {}, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(cfgAfterSim.spentVnd).toBe('800.00');
+    expect(cfgAfterSim.sentCount).toBe(1);
+
+    // Erasing party refuses sends with PARTY_ERASED.
     await admin((c) => c.query('UPDATE ludy_kernel.party SET erased_at = now(), phone = NULL WHERE org_id = $1 AND id = $2', [a.orgId, a.partyId]));
     await expect(
       app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId, idempotencyKey: 'order-confirm-erased' }, { actor: asUser(a.member), orgId: a.orgId }),
@@ -351,7 +372,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
       app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId }, { actor: asUser(b.owner), orgId: b.orgId }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
 
-    // Worker re-check returns null if consent is revoked after queueing; stale claimed rows settle as unknown while unclaimed stay queued.
+    // Worker re-check returns null if consent is revoked after queueing, AND claim refuses atomically even if read already ran.
     await app.execute('crm.party.confirm_whatsapp_consent', { partyId: b.partyId }, { actor: asUser(b.owner), orgId: b.orgId });
     const postRevoke = await app.execute<{ sendId: string }>(
       'crm.whatsapp.template_send',
@@ -362,9 +383,16 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     expect(
       await worker.query('crm.whatsapp.template_send_read', { sendId: postRevoke.sendId }, { actor: SYSTEM, orgId: b.orgId }),
     ).toBeNull();
-    await worker.execute('crm.whatsapp.template_send_settle', { sendId: postRevoke.sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND', onlyUnclaimed: true }, { actor: SYSTEM, orgId: b.orgId });
+    // Even if claim is invoked directly after revocation, claim atomically refuses and settles failed!
+    expect(
+      await worker.execute('crm.whatsapp.template_send_claim', { sendId: postRevoke.sendId }, { actor: SYSTEM, orgId: b.orgId }),
+    ).toEqual({ claimed: false });
+    const postRevokeRow = await admin((c) =>
+      c.query<{ status: string; error_code: string | null }>('SELECT status, error_code FROM ludy_crm.whatsapp_template_send WHERE org_id = $1 AND id = $2', [b.orgId, postRevoke.sendId]),
+    );
+    expect(postRevokeRow.rows[0]).toMatchObject({ status: 'failed', error_code: 'CONSENT_OR_ERASURE_CHANGED' });
 
-    await app.execute('crm.party.confirm_whatsapp_consent', { partyId: b.partyId }, { actor: asUser(b.owner), orgId: b.orgId });
+    await app.execute('crm.party.confirm_whatsapp_consent', { partyId: b.partyId }, { actor: asUser(b.owner, true), orgId: b.orgId });
     const staleSend = await app.execute<{ sendId: string }>(
       'crm.whatsapp.template_send',
       { noticeType: 'order_confirmation', orderId: b.orderId, idempotencyKey: 'stale-send-1' },
@@ -375,9 +403,17 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
       { noticeType: 'order_confirmation', orderId: b.orderId, idempotencyKey: 'unclaimed-send-1' },
       { actor: asUser(b.owner), orgId: b.orgId },
     );
+    const abandonedSend = await app.execute<{ sendId: string }>(
+      'crm.whatsapp.template_send',
+      { noticeType: 'order_confirmation', orderId: b.orderId, idempotencyKey: 'abandoned-send-1' },
+      { actor: asUser(b.owner), orgId: b.orgId },
+    );
     await worker.execute('crm.whatsapp.template_send_claim', { sendId: staleSend.sendId }, { actor: SYSTEM, orgId: b.orgId });
     await admin((c) =>
       c.query(`UPDATE ludy_crm.whatsapp_template_send SET claimed_at = now() - interval '45 minutes' WHERE org_id = $1 AND id = $2`, [b.orgId, staleSend.sendId]),
+    );
+    await admin((c) =>
+      c.query(`UPDATE ludy_crm.whatsapp_template_send SET created_at = now() - interval '7 hours' WHERE org_id = $1 AND id = $2`, [b.orgId, abandonedSend.sendId]),
     );
     // Definer is ludy_worker-only (ludy_app gets 42501).
     await expect(
@@ -388,15 +424,16 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     );
     expect(staleOrgs.rows.map((r) => r.org_id)).toContain(b.orgId);
     const settledStale = await worker.execute<{ settled: number }>('crm.whatsapp.template_stale_settle', {}, { actor: SYSTEM, orgId: b.orgId });
-    expect(settledStale.settled).toBe(1);
+    expect(settledStale.settled).toBe(2);
     const staleRows = await admin((c) =>
       c.query<{ id: string; status: string; error_code: string | null }>(
         'SELECT id, status, error_code FROM ludy_crm.whatsapp_template_send WHERE org_id = $1 AND id = ANY($2::uuid[])',
-        [b.orgId, [staleSend.sendId, unclaimedSend.sendId]],
+        [b.orgId, [staleSend.sendId, unclaimedSend.sendId, abandonedSend.sendId]],
       ),
     );
     expect(staleRows.rows.find((r) => r.id === staleSend.sendId)).toMatchObject({ status: 'unknown', error_code: 'STALE_QUEUED' });
     expect(staleRows.rows.find((r) => r.id === unclaimedSend.sendId)).toMatchObject({ status: 'queued', error_code: null });
+    expect(staleRows.rows.find((r) => r.id === abandonedSend.sendId)).toMatchObject({ status: 'failed', error_code: 'STALE_UNCLAIMED' });
   });
 
   it('enforces Dy MCP proposal approval workflow, MCP read scoping, and per-phone monthly ceiling', async () => {

@@ -3,6 +3,7 @@ import { bookingFeedCommands, bookingFeedQueries } from './booking-feed.ts';
 import { bookingZnsCommands, bookingZnsQueries } from './booking-zns.ts';
 import { orderZnsCommands, orderZnsQueries } from './order-zns.ts';
 import { whatsappTemplateCommands, whatsappTemplateQueries } from './whatsapp-templates.ts';
+export { isWhatsAppTemplateStubAllowed } from './whatsapp-templates.ts';
 import { shippingCommands, shippingQueries } from './shipping.ts';
 import { bookingCommands, bookingQueries } from './bookings.ts';
 import {

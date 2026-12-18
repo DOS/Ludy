@@ -9,7 +9,7 @@ import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
-import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
+import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
@@ -2029,13 +2029,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
     });
-    // WhatsApp Business outbound template delivery (#9795): re-verifies all guards inside DB, claims before HTTP,
-    // sends via allowlisted Meta Graph API strictly outside any DB transaction (or local zero-secret stub when no live
-    // WhatsApp credentials are configured on the deployment), and settles sent/failed/unknown (failed refunds cap).
+    // WhatsApp Business outbound template delivery (#9795): re-verifies all guards inside DB, claims atomically with
+    // PDPL consent/erasure re-check before HTTP, sends via allowlisted Meta Graph API strictly outside any DB
+    // transaction (or opt-in non-production stub settled as 'simulated' with zero cap spend), and settles outcomes.
     await boss.work<WhatsAppTemplateSendJob>(QUEUES.crmWhatsAppTemplateSend, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
       const { orgId, sendId } = job.data;
-      if (!(await deps.runtime.appOn(orgId, 'crm'))) return;
+      if (!(await deps.runtime.appOn(orgId, 'crm', { fresh: true }))) return;
       const actor = { type: 'system' as const, component: 'crm.whatsapp.template' };
       const payload = await deps.runtime.query<{
         sendId: string;
@@ -2053,8 +2053,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
       const adapter = deps.channels?.conversationAdapters?.whatsapp;
       if (payload.transportMode === 'stub') {
-        if (adapter?.sendTemplate) {
-          // Live WhatsApp credentials are configured on this deployment: refuse stub mode so production never fakes delivery.
+        if (adapter?.sendTemplate || !isWhatsAppTemplateStubAllowed()) {
+          // Refuse stub mode whenever live WhatsApp credentials exist or the explicit non-production switch is off.
           await deps.runtime.execute('crm.whatsapp.template_send_settle', { sendId, status: 'failed', errorCode: 'WHATSAPP_CHANNEL_REQUIRED', onlyUnclaimed: true }, { actor, orgId });
           return;
         }
@@ -2062,7 +2062,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (!claim.claimed) return;
         await deps.runtime.execute(
           'crm.whatsapp.template_send_settle',
-          { sendId, status: 'sent', providerMsgId: `wa_stub_${sendId}`, errorCode: null },
+          { sendId, status: 'simulated', providerMsgId: null, errorCode: 'STUB_SIMULATED' },
           { actor, orgId },
         );
         return;
