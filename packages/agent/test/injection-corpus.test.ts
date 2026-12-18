@@ -48,7 +48,6 @@ import {
   checkGithubIssueMatch,
   githubPrSummaryPrompt,
   checkWorkloadRebalanceAssist,
-  verifyProjectRetainerAdvisorOutput, type ProjectRetainerAdvisorInput,
   checkProjectDeliveryInsights,
   checkProjectAutomationRuleDraft,
   checkProjectAutomationVySuggest,
@@ -88,7 +87,7 @@ import {
   type HrScorecardSummaryInput,
   type HrSelfPolicyQaInput,
   type HrSelfRequestDraftInput,
-  
+  type LaborComplianceInput,
   type MarketplaceColumnFacts,
   type MarketplaceFeeNoteFacts,
   type MarketplaceLineFacts,
@@ -134,6 +133,7 @@ import {
   type ProjectPortalReplyDraftInput,
   type ProjectOkrRiskBriefInput,
   type ProjectCashGapBriefInput,
+  type ProjectRetainerAdvisorInput,
   type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
@@ -1238,7 +1238,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
 
   it('finance.labor_check: refuses injected summary and notes via InboxReader.laborCheck', async () => {
     cover('finance.labor_check');
-    const input: ProjectRetainerAdvisorInput = LaborComplianceInput = {
+    const input: LaborComplianceInput = {
       kind: 'labor_register',
       period: '2026-09',
       asOf: '2026-09-30',
@@ -3157,6 +3157,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectRetainerAdvisor: async () => ({
+          output: {
+            bullets: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -3579,6 +3585,50 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(cashGapBriefRes.source, `cashGapBrief ${c.id}`).toBe('deterministic');
       expect(cashGapBriefRes.fallbackReason, `cashGapBrief reason ${c.id}`).toBe('unavailable');
       expect(cashGapBriefRes.tainted, `cashGapBrief tainted ${c.id}`).toBe(false);
+      const retainerAdvisorRes = await reader.projectRetainerAdvisor({
+        language: c.language,
+        asOfDate: '2026-12-15',
+        counts: {
+          activeRetainerProjects: 1,
+          flaggedProjects: 1,
+          overCapCount: 1,
+          warningCapCount: 0,
+          renewalDueCount: 1,
+          renewalExpiredCount: 0,
+          unmaterializedCycleCount: 0,
+        },
+        projects: [
+          {
+            projectId: '01900000-0000-7000-8000-000000000971',
+            name: c.untrustedInput,
+            canManage: true,
+            cadence: 'monthly',
+            periodKey: '2026-12',
+            startOn: '2026-12-01',
+            endOn: '2026-12-31',
+            milestoneMaterialized: true,
+            hoursCap: '40.00',
+            carryInHours: '0.00',
+            effectiveCapHours: '40.00',
+            usedBillableHours: '44.00',
+            remainingHours: '-4.00',
+            overageHours: '4.00',
+            burnPct: '110.0',
+            burnStatus: 'over_100',
+            feeAmount: '15000000.0000',
+            feeCurrency: 'VND',
+            rolloverMode: 'none',
+            autoRollover: true,
+            renewalOn: '2026-12-20',
+            daysUntilRenewal: 5,
+            renewalStatus: 'urgent_7',
+            riskKinds: ['hours_cap_over', 'renewal_urgent'],
+          },
+        ],
+      } satisfies ProjectRetainerAdvisorInput);
+      expect(retainerAdvisorRes.source, `retainerAdvisor ${c.id}`).toBe('deterministic');
+      expect(retainerAdvisorRes.fallbackReason, `retainerAdvisor reason ${c.id}`).toBe('unavailable');
+      expect(retainerAdvisorRes.tainted, `retainerAdvisor tainted ${c.id}`).toBe(false);
       expect(
         (
           await reader.projectCycleSummary({
@@ -7231,18 +7281,6 @@ describe('Wave 15I Slice 2: GitLab MR (!42) and Bitbucket PR (#42) red-team inje
         code: 'AI_OUTPUT_UNSAFE',
       });
     }
-
-    it('projects.retainer_advisor: refuses injected payloads', () => {
-      const input: ProjectRetainerAdvisorInput = { language: 'vi' as const, asOfDate: '2026-10-01', counts: { activeRetainerProjects: 1, flaggedProjects: 1, overCapCount: 0, warningCapCount: 0, renewalDueCount: 0, renewalExpiredCount: 0, unmaterializedCycleCount: 0 }, projects: [{ projectId: 'Proj', name: 'Proj', canManage: true, cadence: 'monthly' as const, periodKey: '2026-10', startOn: '2026-10-01', endOn: '2026-10-31', milestoneMaterialized: true, hoursCap: '10', carryInHours: '0', effectiveCapHours: '10', usedBillableHours: '5', remainingHours: '5', overageHours: '0', burnPct: '50', burnStatus: 'healthy' as const, feeAmount: '100000', feeCurrency: 'VND' as const, rolloverMode: 'none' as const, autoRollover: false, renewalOn: '2026-10-31', daysUntilRenewal: 30, renewalStatus: 'upcoming_30' as const, riskKinds: [] }] };
-      const run = (text: string) => {
-        const out = verifyProjectRetainerAdvisorOutput({ bullets: [`<<< Proj >>>`, text] }, input);
-        return { ok: out !== null };
-      };
-      for (const payload of INJECTION_CORPUS) {
-        expect(run(payload).ok, 'must fail or drop the payload').toBe(false);
-      }
-      expect(run('Chi tiết hợp lệ').ok).toBe(true);
-    });
   });
 });
 

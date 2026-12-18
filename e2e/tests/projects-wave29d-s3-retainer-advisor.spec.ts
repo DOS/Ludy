@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Playwright E2E + Axe WCAG 2.2 AA suite for Wave 29D Slice 3 (#9793, Refs #9790):
-//   - Manager creates billable VND + USD milestones (with partial collection & completed ready_for_acceptance)
-//   - Portfolio view displays manager-only per-currency Cash-Loop summary strip (VND & USD separated) and row indicator
-//   - On-demand @Vy Cash-Gap Advisor dialog renders deterministic brief, per-currency KPIs, and direct project links
+//   - Manager configures a monthly Retainer project (40h cap, 15,000,000 VND, renewal in 5 days) and logs 34h billable (85% burn -> warning_80)
+//   - On-demand @Vy Retainer Advisor opens from ProjectRetainerPanel and renders deterministic brief, KPI strip & project metrics
+//   - Portfolio view displays manager-only retainer burn & renewal chips and launches @Vy Retainer Advisor across the portfolio
 //   - Desktop (1680px) & Mobile (360px) light/dark WCAG 2.2 AA + landmark audit with zero console/page errors.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -19,12 +19,21 @@ async function waitOpacitySettled(locator: Locator): Promise<void> {
   await expect.poll(() => locator.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
 }
 
+function vnDatePlusDays(deltaDays: number): string {
+  const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000 + deltaDays * 86_400_000);
+  const y = String(vnNow.getUTCFullYear()).padStart(4, '0');
+  const m = String(vnNow.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vnNow.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 async function auditPortfolio(page: Page, path: string, theme: 'light' | 'dark', label: string): Promise<string[]> {
   await page.evaluate((value) => localStorage.setItem('ludy-theme', value), theme);
   await page.goto(path);
   await page.waitForLoadState('networkidle');
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
-  await expect(page.getByTestId('portfolio-cash-loop-strip')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('projects-portfolio-view')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('portfolio-retainer-advisor-vy-trigger')).toBeVisible({ timeout: 15_000 });
 
   const problems: string[] = [];
   const widths = await page.evaluate(() => ({
@@ -51,7 +60,7 @@ async function auditPortfolio(page: Page, path: string, theme: 'light' | 'dark',
   return problems;
 }
 
-test('Wave 29D Slice 3 E2E: Portfolio per-currency Cash-Loop strip, @Vy Cash-Gap Advisor dialog & 360px WCAG audit (#9793)', async ({
+test('Wave 29D Slice 3 E2E: Portfolio retainer chips, @Vy Retainer Advisor dialog & 360px WCAG audit (#9793)', async ({
   page,
 }) => {
   test.setTimeout(240_000);
@@ -62,8 +71,8 @@ test('Wave 29D Slice 3 E2E: Portfolio per-currency Cash-Loop strip, @Vy Cash-Gap
   });
   page.on('pageerror', (err) => pageErrors.push(String(err)));
 
-  await signInNewUser(page, newEmail('proj-w28a-s3'));
-  const slug = await createOrg(page, 'RetainerAdvisor Studio W28A');
+  await signInNewUser(page, newEmail('proj-w29d-s3'));
+  const slug = await createOrg(page, 'RetainerAdvisor Studio W29D');
 
   const sidebar = page.getByRole('complementary');
   const projectsNav = sidebar.getByRole('link', { name: 'Dự án', exact: true });
@@ -75,74 +84,86 @@ test('Wave 29D Slice 3 E2E: Portfolio per-currency Cash-Loop strip, @Vy Cash-Gap
   await page.getByTestId('new-project-button').click();
   const createDialog = page.getByTestId('create-project-dialog');
   await waitOpacitySettled(createDialog);
-  await createDialog.getByLabel('Tên dự án').fill('Dự án Dòng Tiền Cột Mốc W28A');
+  await createDialog.getByLabel('Tên dự án').fill('Dự án Gói Định Kỳ W29D S3');
   await createDialog.getByLabel('Tên dự án').press('Control+Enter');
   await expect(page).toHaveURL(new RegExp(`/${slug}/projects/[0-9a-f-]+$`));
 
   const projectPath = new URL(page.url()).pathname;
   const projectId = projectPath.split('/').pop()!;
+  const timeUrl = `${projectPath}?view=time`;
   const portfolioUrl = `/${slug}/projects?view=portfolio`;
 
-  // 1) Create two billable milestones in different currencies (VND partially collected + USD ready_for_acceptance)
-  await page.getByTestId('project-tabs-more-trigger').click();
-  await expect(page.getByTestId('project-milestones-button')).toBeVisible();
-  await page.getByTestId('project-milestones-button').click();
-  const msDialog = page.getByTestId('project-milestones-dialog');
-  await waitOpacitySettled(msDialog);
+  // 1) Configure project as monthly Retainer (40h cap, 15,000,000 VND, renewal in 5 days)
+  await page.goto(timeUrl);
+  await expect(page.getByTestId('project-time-tab')).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('project-budget-configure-btn').click();
+  const budgetEditor = page.getByTestId('project-budget-editor');
+  await expect(budgetEditor).toBeVisible();
+  await budgetEditor.getByLabel('Hình thức tính phí').selectOption('retainer');
+  await budgetEditor.getByTestId('project-budget-amount-input').fill('15000000');
+  await budgetEditor.getByTestId('project-budget-hours-input').fill('40');
+  await budgetEditor.getByTestId('project-budget-save-btn').click();
 
-  await msDialog.getByTestId('project-milestone-name-input').fill('Đợt 1: Nghiệm thu VND');
-  await msDialog.getByTestId('project-milestone-billable-input').fill('25000000');
-  await msDialog.getByTestId('project-milestone-create-submit').click();
+  await expect(page.getByTestId('project-retainer-panel')).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('retainer-edit-config-btn').click();
+  const drawer = page.getByTestId('retainer-config-drawer');
+  await waitOpacitySettled(drawer);
+  await drawer.getByTestId('retainer-cadence-select').selectOption('monthly');
+  await drawer.getByTestId('retainer-hours-cap-input').fill('40');
+  await drawer.getByTestId('retainer-fee-amount-input').fill('15000000');
+  await drawer.getByTestId('retainer-rollover-mode-select').selectOption('carry_unused');
+  await drawer.getByTestId('retainer-rollover-cap-input').fill('10');
+  await drawer.getByTestId('retainer-renewal-on-input').fill(vnDatePlusDays(5));
+  await drawer.getByTestId('retainer-config-save-btn').click();
+  await expect(drawer).toBeHidden({ timeout: 15_000 });
 
-  const vndRow = msDialog.locator('li', { hasText: 'Đợt 1: Nghiệm thu VND' });
-  await expect(vndRow).toBeVisible({ timeout: 15_000 });
-  await vndRow.getByRole('button', { name: 'Cập nhật thu tiền' }).click();
-  const billingDialog = page.getByTestId('milestone-billing-dialog');
-  await waitOpacitySettled(billingDialog);
-  await billingDialog.getByTestId('milestone-billing-status-select').selectOption('partially_collected');
-  await billingDialog.getByTestId('milestone-billing-invoice-ref-input').fill('HD-W28A-01');
-  await billingDialog.getByTestId('milestone-billing-billed-input').fill('25000000');
-  await billingDialog.getByTestId('milestone-billing-collected-input').fill('10000000');
-  await billingDialog.getByTestId('milestone-billing-save-btn').click();
-  await expect(billingDialog).toBeHidden({ timeout: 15_000 });
+  // Log 34h (2040 min) billable -> 85% burn (warning_80) + 5d urgent renewal
+  await page.getByTestId('project-time-log-toggle').click();
+  const timeForm = page.getByTestId('project-time-entry-form');
+  await expect(timeForm).toBeVisible();
+  await timeForm.getByLabel('Thời lượng (phút, 1 đến 14.400)').fill('2040');
+  const billableCheckbox = timeForm.getByRole('checkbox', { name: 'Giờ tính phí cho khách hàng' });
+  await billableCheckbox.check();
+  await timeForm.getByRole('button', { name: 'Lưu lượt giờ' }).click();
+  await expect(timeForm).toBeHidden({ timeout: 15_000 });
+  await expect(page.getByTestId('retainer-burn-status-badge')).toContainText('80%+');
 
-  await msDialog.getByTestId('project-milestone-name-input').fill('Đợt 2: Offshore USD');
-  await msDialog.getByTestId('project-milestone-billable-input').fill('1500');
-  await msDialog.getByTestId('project-milestone-currency-select').selectOption('USD');
-  await msDialog.getByTestId('project-milestone-create-submit').click();
+  // 2) Open @Vy Retainer Advisor directly from ProjectRetainerPanel
+  await page.getByTestId('retainer-panel-vy-advisor-btn').click();
+  const panelAdvisorDialog = page.getByTestId('retainer-advisor-dialog');
+  await waitOpacitySettled(panelAdvisorDialog);
+  await expect(panelAdvisorDialog.getByTestId('retainer-advisor-scroll-region')).toBeVisible({ timeout: 15_000 });
+  await expect(panelAdvisorDialog.getByTestId('retainer-advisor-kpi-active')).toContainText('1');
+  await expect(panelAdvisorDialog.getByTestId('retainer-advisor-kpi-warning')).toContainText('1');
+  await expect(panelAdvisorDialog.getByTestId('retainer-advisor-kpi-renewal')).toContainText('1');
+  await expect(panelAdvisorDialog.getByTestId(`retainer-advisor-project-${projectId}`)).toBeVisible();
+  await expect(panelAdvisorDialog.getByTestId(`retainer-advisor-fee-${projectId}`)).toContainText('15.000.000 VND');
 
-  const usdRow = msDialog.locator('li', { hasText: 'Đợt 2: Offshore USD' });
-  await expect(usdRow).toBeVisible({ timeout: 15_000 });
-  await usdRow.getByRole('button', { name: 'Cập nhật thu tiền' }).click();
-  await waitOpacitySettled(billingDialog);
-  await billingDialog.getByTestId('milestone-billing-status-select').selectOption('ready_for_acceptance');
-  await billingDialog.getByTestId('milestone-billing-save-btn').click();
-  await expect(billingDialog).toBeHidden({ timeout: 15_000 });
+  const panelDialogWcag = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
+  expect(panelDialogWcag.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);
 
-  await msDialog.getByRole('button', { name: 'Đóng' }).first().click();
-  await expect(msDialog).toBeHidden();
+  await panelAdvisorDialog.getByTestId('retainer-advisor-close-btn').click();
+  await expect(panelAdvisorDialog).toBeHidden();
 
-  // 2) Navigate to Portfolio view and verify per-currency Cash-Loop strip + row indicator
+  // 3) Navigate to Portfolio view and verify manager-only retainer chips + @Vy Retainer Advisor dialog
   await page.goto(portfolioUrl);
   await expect(page.getByTestId('projects-portfolio-view')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId('portfolio-cash-loop-strip')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId('portfolio-cash-loop-gap-VND')).toContainText('15.000.000 VND');
-  await expect(page.getByTestId('portfolio-cash-loop-pending-USD')).toContainText('1.500 USD');
-  await expect(page.getByTestId(`portfolio-cash-loop-row-${projectId}`)).toBeVisible();
+  await expect(page.getByTestId(`portfolio-retainer-row-${projectId}`)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId(`portfolio-retainer-burn-chip-${projectId}`)).toContainText('85');
+  await expect(page.getByTestId(`portfolio-retainer-renewal-chip-${projectId}`)).toContainText('5');
 
-  // 3) Open @Vy Cash-Gap Advisor dialog and verify deterministic brief + currencies + WCAG on open dialog
   await page.getByTestId('portfolio-retainer-advisor-vy-trigger').click();
-  const retainerAdvisorDialog = page.getByTestId('retainer-advisor-dialog');
-  await waitOpacitySettled(retainerAdvisorDialog);
-  await expect(retainerAdvisorDialog.getByTestId('retainer-advisor-scroll-region')).toBeVisible({ timeout: 15_000 });
-  await expect(retainerAdvisorDialog.getByTestId('retainer-advisor-empty')).toBeVisible();
+  const portfolioAdvisorDialog = page.getByTestId('retainer-advisor-dialog');
+  await waitOpacitySettled(portfolioAdvisorDialog);
+  await expect(portfolioAdvisorDialog.getByTestId('retainer-advisor-scroll-region')).toBeVisible({ timeout: 15_000 });
+  await expect(portfolioAdvisorDialog.getByTestId(`retainer-advisor-project-${projectId}`)).toBeVisible();
+  await expect(portfolioAdvisorDialog.getByTestId(`retainer-advisor-project-link-${projectId}`)).toBeVisible();
 
-  const dialogWcag = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
-  const dialogViolations = dialogWcag.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
-  expect(dialogViolations).toEqual([]);
+  const portfolioDialogWcag = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
+  expect(portfolioDialogWcag.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')).toEqual([]);
 
-  await retainerAdvisorDialog.getByTestId('retainer-advisor-close-btn').click();
-  await expect(retainerAdvisorDialog).toBeHidden();
+  await portfolioAdvisorDialog.getByTestId('retainer-advisor-close-btn').click();
+  await expect(portfolioAdvisorDialog).toBeHidden();
 
   // 4) Desktop (1680px) & Mobile (360px) light/dark WCAG 2.2 AA audit on Portfolio
   const issues: string[] = [];

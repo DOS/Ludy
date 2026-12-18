@@ -118,7 +118,7 @@ function ProjectRetainerAdvisorDialogContent({
   activeProjectIdRef.current = projectId;
   const prevSlugRef = useRef(slug);
   const requestSeqRef = useRef(0);
-  const fetchedOnMountRef = useRef(false);
+  const fetchedKeyRef = useRef<string | null>(null);
 
   const [advisor, setAdvisor] = useState<ProjectRetainerAdvisorResult | null>(initialAdvisor);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -203,14 +203,17 @@ function ProjectRetainerAdvisorDialogContent({
       setAdvisor(initialAdvisor);
       return;
     }
-    if (!fetchedOnMountRef.current) {
-      fetchedOnMountRef.current = true;
+    const fetchKey = `${slug}:${locale}:${projectId ?? ''}`;
+    if (fetchedKeyRef.current !== fetchKey) {
+      fetchedKeyRef.current = fetchKey;
+      setActionError(null);
+      setCopyStatus(null);
       generateMutate({
         language: locale,
         ...(projectId ? { projectId } : {}),
       });
     }
-  }, [initialAdvisor, generateMutate, locale, projectId]);
+  }, [initialAdvisor, generateMutate, slug, locale, projectId]);
 
   const handleCopy = async () => {
     if (!advisor) return;
@@ -369,7 +372,7 @@ function ProjectRetainerAdvisorDialogContent({
                       : null;
                     const renewalText = (() => {
                       if (!proj.renewalOn || proj.daysUntilRenewal === null) return null;
-                      const formattedDate = f.date(`${proj.renewalOn}T00:00:00Z`);
+                      const formattedDate = f.date(proj.renewalOn);
                       if (proj.renewalStatus === 'expired') {
                         return tr('projectRenewalExpired', {
                           days: String(Math.abs(proj.daysUntilRenewal)),

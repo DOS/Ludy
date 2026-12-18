@@ -330,7 +330,7 @@ async function buildProjectRetainerStatus(
     const hoursCap = currentRow?.retainer_hours_cap_snapshot ?? project.retainer_hours_cap;
 
     let carryInHours = '0.00';
-    if (currentRow?.retainer_carry_in_hours !== null && currentRow?.retainer_carry_in_hours !== undefined) {
+    if (currentRow !== null) {
       carryInHours = formatRetainerHoursOutput(currentRow.retainer_carry_in_hours) ?? '0.00';
     } else if (project.retainer_rollover_mode === 'carry_unused') {
       const priorCycle = cycles.find(
@@ -1259,7 +1259,7 @@ export async function loadActiveRetainerHealthBatch(
 
     const hoursCap = currentRow?.retainer_hours_cap_snapshot ?? project.retainer_hours_cap;
     let carryInHours = '0.00';
-    if (currentRow?.retainer_carry_in_hours !== null && currentRow?.retainer_carry_in_hours !== undefined) {
+    if (currentRow !== null) {
       carryInHours = formatRetainerHoursOutput(currentRow.retainer_carry_in_hours) ?? '0.00';
     } else if (project.retainer_rollover_mode === 'carry_unused') {
       const priorEnd = subtractOneIsoDay(currentWindow.startOn);
@@ -1389,6 +1389,37 @@ export const projectRetainerAdvisorInputs = defineQuery({
     const aiStopped = meta?.ai_stopped === true;
     const aiBudgetSpent = meta?.budget_spent === true;
 
+    const emptyInputs = (truncated = false): ProjectRetainerAdvisorInputs => ({
+      asOfDate,
+      counts: {
+        activeRetainerProjects: 0,
+        flaggedProjects: 0,
+        overCapCount: 0,
+        warningCapCount: 0,
+        renewalDueCount: 0,
+        renewalExpiredCount: 0,
+        unmaterializedCycleCount: 0,
+      },
+      projects: [],
+      includesPrivateProjects: false,
+      aiAllowed,
+      aiStopped,
+      aiBudgetSpent,
+      truncated,
+    });
+
+    // Viewers are never managers and must never receive internal retainer telemetry or trigger AI spend.
+    if (!aiAllowed) {
+      return emptyInputs();
+    }
+
+    const isManagerExpr =
+      ctx.role === 'owner' || ctx.role === 'admin'
+        ? sql<boolean>`TRUE`
+        : userId !== null
+          ? sql<boolean>`p.owner_user_id = ${userId}::uuid`
+          : sql<boolean>`FALSE`;
+
     let projectQuery = ctx.trx
       .selectFrom('ludy_projects.project as p')
       .select([
@@ -1408,7 +1439,8 @@ export const projectRetainerAdvisorInputs = defineQuery({
       .where('p.org_id', '=', ctx.orgId)
       .where('p.is_template', '=', false)
       .where('p.status', '=', 'active')
-      .where('p.billing_mode', '=', 'retainer');
+      .where('p.billing_mode', '=', 'retainer')
+      .where(isManagerExpr);
 
     if (input.projectId !== undefined) {
       projectQuery = projectQuery.where('p.id', '=', input.projectId);
@@ -1421,27 +1453,12 @@ export const projectRetainerAdvisorInputs = defineQuery({
       .execute();
 
     const listTruncated = rawRows.length > PROJECT_LIST_LIMIT;
-    const projectRows = listTruncated ? rawRows.slice(0, PROJECT_LIST_LIMIT) : rawRows;
+    const projectRows = (listTruncated ? rawRows.slice(0, PROJECT_LIST_LIMIT) : rawRows).filter((r) =>
+      canManageProject(ctx.role, userId, r.owner_user_id),
+    );
 
     if (projectRows.length === 0) {
-      return {
-        asOfDate,
-        counts: {
-          activeRetainerProjects: 0,
-          flaggedProjects: 0,
-          overCapCount: 0,
-          warningCapCount: 0,
-          renewalDueCount: 0,
-          renewalExpiredCount: 0,
-          unmaterializedCycleCount: 0,
-        },
-        projects: [],
-        includesPrivateProjects: false,
-        aiAllowed,
-        aiStopped,
-        aiBudgetSpent,
-        truncated: false,
-      };
+      return emptyInputs(listTruncated);
     }
 
     const healthMap = await loadActiveRetainerHealthBatch(

@@ -1960,6 +1960,12 @@ export function createRpcHandler(
                   conversationReader.projectPortalFeedbackDigest.bind(conversationReader),
               }
             : {}),
+          ...(conversationReader.projectPortalReplyDraft
+            ? {
+                projectPortalReplyDraft:
+                  conversationReader.projectPortalReplyDraft.bind(conversationReader),
+              }
+            : {}),
         }
       : null,
     suggestionBudget(),

@@ -4602,7 +4602,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         (out) =>
           isRecord(out) &&
-          out.output === 'ai' &&
+          out.source === 'ai' &&
           out.tainted === true &&
           Array.isArray(out.bullets) &&
           out.bullets.length >= 2,
@@ -4627,7 +4627,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             projects: [
               {
                 projectId: '11111111-1111-4111-8111-111111111111',
-                name: 'Vận hành SME',
+                name: corpusAt(7).untrustedInput,
                 canManage: true,
                 cadence: 'monthly',
                 periodKey: '2026-12',

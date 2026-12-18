@@ -1101,7 +1101,7 @@ export function ProjectRetainerPanel({
           <p className="text-xs text-muted-foreground">{t('retainerPanelDesc')}</p>
         </div>
 
-        {data && (
+        {allowManage && data && (
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
@@ -1114,7 +1114,7 @@ export function ProjectRetainerPanel({
               <ProjectIcon name="sparkles" />
               {tra('triggerBtn')}
             </Button>
-            {allowManage && canRollover && (
+            {canRollover && (
               <Button
                 type="button"
                 variant="default"
@@ -1129,18 +1129,16 @@ export function ProjectRetainerPanel({
                 {t('retainerRolloverBtn')}
               </Button>
             )}
-            {allowManage && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setDrawerOpen(true)}
-                className="min-h-11 text-xs md:min-h-9"
-                data-testid="retainer-edit-config-btn"
-              >
-                {data.configured ? t('retainerEditConfigBtn') : t('retainerConfigureBtn')}
-              </Button>
-            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setDrawerOpen(true)}
+              className="min-h-11 text-xs md:min-h-9"
+              data-testid="retainer-edit-config-btn"
+            >
+              {data.configured ? t('retainerEditConfigBtn') : t('retainerConfigureBtn')}
+            </Button>
           </div>
         )}
       </div>

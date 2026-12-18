@@ -6,7 +6,7 @@
 //   - Deterministic AI-off, AI-on tainted, viewer forbidden, and healthy empty states
 //   - Accessible focusable scroll region (tabIndex=0, role="region", aria-label) and >= 44px mobile touch targets
 //   - Cross-org switch (#9331) and cache-epoch (#9364) guards discard stale in-flight retainerAdvisor responses
-//   - Manager-only Portfolio Cash-Loop strip (VND + USD separated) & row indicator vs non-manager redaction.
+//   - Manager-only Portfolio retainer burn & renewal chips + @Vy trigger vs non-manager redaction.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -154,9 +154,9 @@ const SAMPLE_BRIEF: ProjectRetainerAdvisorResult = {
   aiState: 'off',
   source: 'deterministic',
   tainted: false,
-  title: 'Tóm tắt khoảng hở dòng tiền',
-  bullets: ['Bullet 1', 'Bullet 2'],
-  markdown: '# Markdown',
+  title: 'Đánh giá sức khỏe và gia hạn gói định kỳ (13/07/2026)',
+  bullets: ['Cảnh báo gói định kỳ: 2/2 gói cần rà soát.', 'Project 1 vượt 100% hạn mức giờ.'],
+  markdown: '# Đánh giá sức khỏe và gia hạn gói định kỳ',
   counts: {
     activeRetainerProjects: 2,
     flaggedProjects: 2,
@@ -256,7 +256,7 @@ const wrap = (locale: 'vi' | 'en', node: ReactNode) => (
   </QueryClientProvider>
 );
 
-describe('Wave 29D Slice 3: ProjectRetainerAdvisorDialog, Portfolio Cash-Loop UI, and i18n (#9793)', () => {
+describe('Wave 29D Slice 3: ProjectRetainerAdvisorDialog, Portfolio Retainer Chips UI, and i18n (#9793)', () => {
   beforeEach(() => {
     state.client.clear();
     state.currentOrg = 'org-a';
@@ -310,11 +310,10 @@ describe('Wave 29D Slice 3: ProjectRetainerAdvisorDialog, Portfolio Cash-Loop UI
     expect(detHtml).toContain('tabindex="0"');
     expect(detHtml).toContain('role="region"');
     expect(detHtml).toContain('min-h-11');
-    
-    
-    
+    expect(detHtml).toContain('data-testid="retainer-advisor-kpi-strip"');
+    expect(detHtml).toContain('data-testid="retainer-advisor-kpi-active"');
+    expect(detHtml).toContain('data-testid="retainer-advisor-fee-11111111-1111-4111-8111-111111111111"');
     expect(detHtml).toContain('/org-a/projects/11111111-1111-4111-8111-111111111111?view=time');
-    
     expect(detHtml).not.toContain('Hỏi Ly');
 
     const aiHtml = renderToStaticMarkup(
@@ -370,14 +369,14 @@ describe('Wave 29D Slice 3: ProjectRetainerAdvisorDialog, Portfolio Cash-Loop UI
         await Promise.resolve();
       });
 
-      
-      
+      expect(container.textContent).not.toContain(SAMPLE_BRIEF.title);
+      expect(container.textContent).not.toContain(SAMPLE_BRIEF.bullets[0]!);
     } finally {
       await domHarness.teardownScopedDom();
     }
   });
 
-  it('renders manager-only per-currency Cash-Loop strip, row indicator, and Vy trigger in PortfolioView and hides all for non-managers', () => {
+  it('renders manager-only retainer burn & renewal chips and Vy trigger in PortfolioView and hides all for non-managers', () => {
     const managerOverview: ProjectPortfolioOverviewResult = {
       asOfDate: '2026-07-13',
       projects: [SAMPLE_PROJECT],
@@ -420,11 +419,9 @@ describe('Wave 29D Slice 3: ProjectRetainerAdvisorDialog, Portfolio Cash-Loop UI
       ),
     );
     expect(mgrHtml).toContain('data-testid="portfolio-retainer-row-11111111-1111-4111-8111-111111111111"');
-    
-    
-    
+    expect(mgrHtml).toContain('data-testid="portfolio-retainer-burn-chip-11111111-1111-4111-8111-111111111111"');
+    expect(mgrHtml).toContain('data-testid="portfolio-retainer-renewal-chip-11111111-1111-4111-8111-111111111111"');
     expect(mgrHtml).toContain('data-testid="portfolio-retainer-advisor-vy-trigger"');
-    
     expect(mgrHtml).not.toContain('Hỏi Ly');
 
     const nonManagerOverview: ProjectPortfolioOverviewResult = {
@@ -454,7 +451,8 @@ describe('Wave 29D Slice 3: ProjectRetainerAdvisorDialog, Portfolio Cash-Loop UI
       ),
     );
     expect(nonMgrHtml).not.toContain('data-testid="portfolio-retainer-row-11111111-1111-4111-8111-111111111111"');
-    
+    expect(nonMgrHtml).not.toContain('data-testid="portfolio-retainer-burn-chip-11111111-1111-4111-8111-111111111111"');
+    expect(nonMgrHtml).not.toContain('data-testid="portfolio-retainer-renewal-chip-11111111-1111-4111-8111-111111111111"');
     expect(nonMgrHtml).not.toContain('data-testid="portfolio-retainer-advisor-vy-trigger"');
   });
 });

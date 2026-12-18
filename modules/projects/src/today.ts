@@ -51,6 +51,7 @@ export const STUCK_WAITING_DAYS = 3;
 
 export interface ProjectTodayRetainerRow {
   projectId: string;
+  ownerUserId: string | null;
   burnStatus: ProjectRetainerBurnStatus;
   renewalStatus: ProjectRetainerRenewalStatus;
 }
@@ -317,21 +318,22 @@ export function projectsTodayItemsOf(
   // Deterministic 0-LLM Company OKR slipping-project alerts for managers/project owners (Wave 27 Slice 3, #9638).
   // Carries objective UUID in id/href and numeric slipping count only (zero project or OKR text).
 
-  // Deterministic 0-LLM PII-free Retainer burn & renewal alerts for org managers only (owner/admin; Wave 29D Slice 3, #9793).
-  // Members and viewers receive zero retainer Today alerts. Emits numeric counts only (zero project/client free text).
-  if (role === 'owner' || role === 'admin') {
+  // Deterministic 0-LLM PII-free Retainer burn & renewal alerts for managers/project owners (Wave 29D Slice 3, #9793).
+  // Ordinary non-managing members and viewers receive zero retainer Today alerts. Emits numeric counts only (zero project/client free text).
+  {
     let retainerCapOverCount = 0;
     let retainerCapWarningCount = 0;
     let retainerRenewalDueCount = 0;
 
     for (const r of options.retainerRows ?? []) {
+      if (!canManageProject(role, userId, r.ownerUserId)) continue;
       if (r.burnStatus === 'over_100') {
-        retainerCapOverCount++;
+        retainerCapOverCount += 1;
       } else if (r.burnStatus === 'warning_80') {
-        retainerCapWarningCount++;
+        retainerCapWarningCount += 1;
       }
       if (r.renewalStatus === 'expired' || r.renewalStatus === 'urgent_7' || r.renewalStatus === 'upcoming_30') {
-        retainerRenewalDueCount++;
+        retainerRenewalDueCount += 1;
       }
     }
 
@@ -339,50 +341,55 @@ export function projectsTodayItemsOf(
       prioritized.push({
         priority: 0,
         sortMs: -70,
-        dedupeKey: `retainer_cap_over`,
+        dedupeKey: 'retainer-hours-cap-over',
         taskId: '',
         projectId: '',
         item: {
           kind: 'flag',
           app: 'projects',
-          id: `retainer-cap-over`,
+          id: 'retainer-hours-cap-over',
           title: { key: 'projects.retainerHoursCapOver', params: { count: retainerCapOverCount } },
+          count: retainerCapOverCount,
           severity: 'block',
-          href: '/projects?tab=projects',
+          href: '/projects?view=portfolio',
         },
       });
-    } else if (retainerCapWarningCount > 0) {
+    }
+
+    if (retainerCapWarningCount > 0) {
       prioritized.push({
         priority: 1,
         sortMs: -69,
-        dedupeKey: `retainer_cap_warn`,
+        dedupeKey: 'retainer-hours-cap-warning',
         taskId: '',
         projectId: '',
         item: {
           kind: 'flag',
           app: 'projects',
-          id: `retainer-cap-warn`,
+          id: 'retainer-hours-cap-warning',
           title: { key: 'projects.retainerHoursCapWarning', params: { count: retainerCapWarningCount } },
+          count: retainerCapWarningCount,
           severity: 'warn',
-          href: '/projects?tab=projects',
+          href: '/projects?view=portfolio',
         },
       });
     }
 
     if (retainerRenewalDueCount > 0) {
       prioritized.push({
-        priority: 0,
+        priority: 1,
         sortMs: -71,
-        dedupeKey: `retainer_renewal_due`,
+        dedupeKey: 'retainer-renewal-due',
         taskId: '',
         projectId: '',
         item: {
           kind: 'flag',
           app: 'projects',
-          id: `retainer-renewal-due`,
+          id: 'retainer-renewal-due',
           title: { key: 'projects.retainerRenewalDue', params: { count: retainerRenewalDueCount } },
-          severity: 'block',
-          href: '/projects?tab=projects',
+          count: retainerRenewalDueCount,
+          severity: 'warn',
+          href: '/projects?view=portfolio',
         },
       });
     }
@@ -1071,14 +1078,14 @@ export const projectsToday = defineQuery({
         ORDER BY pm.billing_due_on ASC NULLS LAST, pm.id ASC
         LIMIT ${PROJECT_TODAY_MILESTONE_BILLING_LIMIT}`.execute(ctx.trx),
 
-      // Strictly org-manager-only (owner/admin) & caller RLS retainer aggregate (Wave 29D Slice 3, #9793).
-      // Private projects invisible to the caller never enter this read; members and viewers receive [].
+      // Strictly caller ludy_tenant RLS & manager-only visibility (Wave 29D Slice 3, #9793).
+      // Private projects invisible to the caller never enter this read; non-managing members and viewers receive [].
       (async (): Promise<ProjectTodayRetainerRow[]> => {
-        if (ctx.role !== 'owner' && ctx.role !== 'admin') return [];
         const activeRetainers = await ctx.trx
           .selectFrom('ludy_projects.project as p')
           .select([
             'p.id',
+            'p.owner_user_id',
             'p.retainer_cadence',
             'p.retainer_hours_cap',
             'p.retainer_rollover_mode',
@@ -1089,6 +1096,7 @@ export const projectsToday = defineQuery({
           .where('p.is_template', '=', false)
           .where('p.status', '=', 'active')
           .where('p.billing_mode', '=', 'retainer')
+          .where(isBudgetManagerExpr)
           .orderBy('p.updated_at', 'desc')
           .orderBy('p.id', 'asc')
           .limit(PROJECT_TODAY_RETAINER_LIMIT)
@@ -1113,6 +1121,7 @@ export const projectsToday = defineQuery({
           if (!entry) continue;
           out.push({
             projectId: r.id,
+            ownerUserId: r.owner_user_id,
             burnStatus: entry.burn.burnStatus,
             renewalStatus: entry.burn.renewalStatus,
           });

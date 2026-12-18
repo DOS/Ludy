@@ -612,6 +612,15 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectRetainerAdvisor: async () => ({
+      output: {
+        bullets: [
+          'Co 1 goi dich vu dinh ky dang hoat dong can ra soat voi 1 goi vuot 100% han muc gio.',
+          'Du an Vận hành SME trong ky 2026-12 da dung 42 gio tren han muc 40 gio (105%, vuot 2 gio) voi phi 15.000.000 VND.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [

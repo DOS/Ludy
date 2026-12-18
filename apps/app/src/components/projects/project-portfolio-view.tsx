@@ -967,78 +967,71 @@ export function ProjectPortfolioView({
                                   !project.retainerSummary) ? (
                                 <span className="text-xs text-muted-foreground">-</span>
                               ) : null}
-                              {project.canManage && project.retainerSummary && (
-                                <div
-                                  className="flex flex-wrap items-center gap-1"
-                                  data-testid={`portfolio-retainer-row-${project.id}`}
-                                >
-                                  {project.retainerSummary.burnPct !== null ? (
-                                    <Badge
-                                      variant={
-                                        project.retainerSummary.burnStatus === 'over_100'
-                                          ? 'destructive'
-                                          : project.retainerSummary.burnStatus === 'warning_80'
-                                            ? 'warning'
-                                            : project.retainerSummary.burnStatus === 'healthy'
-                                              ? 'success'
-                                              : 'outline'
-                                      }
-                                      className="text-xs tabular-nums"
-                                      data-testid={`portfolio-retainer-burn-chip-${project.id}`}
-                                    >
-                                      {project.retainerSummary.burnStatus === 'over_100'
-                                        ? tra('rowChipBurnOver', {
-                                            pct:
-                                              locale === 'vi'
-                                                ? project.retainerSummary.burnPct.replace('.', ',')
-                                                : project.retainerSummary.burnPct,
-                                          })
-                                        : tra('rowChipBurnPct', {
-                                            pct:
-                                              locale === 'vi'
-                                                ? project.retainerSummary.burnPct.replace('.', ',')
-                                                : project.retainerSummary.burnPct,
-                                          })}
-                                    </Badge>
-                                  ) : (
-                                    <Badge
-                                      variant="outline"
-                                      className="text-xs tabular-nums"
-                                      data-testid={`portfolio-retainer-burn-chip-${project.id}`}
-                                    >
-                                      {tra('rowChipNoCap', {
-                                        hours: formatDecimalHours(
-                                          project.retainerSummary.usedBillableHours,
-                                          locale,
-                                        ),
-                                      })}
-                                    </Badge>
-                                  )}
-                                  {project.retainerSummary.renewalStatus !== 'none' && (
-                                    <Badge
-                                      variant={
-                                        project.retainerSummary.renewalStatus === 'expired'
-                                          ? 'destructive'
-                                          : 'warning'
-                                      }
-                                      className="text-xs tabular-nums"
-                                      data-testid={`portfolio-retainer-renewal-chip-${project.id}`}
-                                    >
-                                      {project.retainerSummary.renewalStatus === 'expired'
-                                        ? tra('rowChipRenewalExpired')
-                                        : project.retainerSummary.daysUntilRenewal === 0
-                                          ? tra('rowChipRenewalToday')
-                                          : project.retainerSummary.renewalStatus === 'urgent_7'
-                                            ? tra('rowChipRenewalUrgent', {
-                                                days: String(project.retainerSummary.daysUntilRenewal ?? 0),
-                                              })
-                                            : tra('rowChipRenewalUpcoming', {
-                                                days: String(project.retainerSummary.daysUntilRenewal ?? 0),
-                                              })}
-                                    </Badge>
-                                  )}
-                                </div>
-                              )}
+                              {project.canManage && project.retainerSummary && (() => {
+                                const retainer = project.retainerSummary;
+                                const burnPct = retainer.burnPct;
+                                const formattedPct =
+                                  burnPct !== null
+                                    ? locale === 'vi'
+                                      ? burnPct.replace('.', ',')
+                                      : burnPct
+                                    : null;
+                                return (
+                                  <div
+                                    className="flex flex-wrap items-center gap-1"
+                                    data-testid={`portfolio-retainer-row-${project.id}`}
+                                  >
+                                    {formattedPct !== null ? (
+                                      <Badge
+                                        variant={
+                                          retainer.burnStatus === 'over_100'
+                                            ? 'destructive'
+                                            : retainer.burnStatus === 'warning_80'
+                                              ? 'warning'
+                                              : retainer.burnStatus === 'healthy'
+                                                ? 'success'
+                                                : 'outline'
+                                        }
+                                        className="text-xs tabular-nums"
+                                        data-testid={`portfolio-retainer-burn-chip-${project.id}`}
+                                      >
+                                        {retainer.burnStatus === 'over_100'
+                                          ? tra('rowChipBurnOver', { pct: formattedPct })
+                                          : tra('rowChipBurnPct', { pct: formattedPct })}
+                                      </Badge>
+                                    ) : (
+                                      <Badge
+                                        variant="outline"
+                                        className="text-xs tabular-nums"
+                                        data-testid={`portfolio-retainer-burn-chip-${project.id}`}
+                                      >
+                                        {tra('rowChipNoCap', {
+                                          hours: formatDecimalHours(retainer.usedBillableHours, locale),
+                                        })}
+                                      </Badge>
+                                    )}
+                                    {retainer.renewalStatus !== 'none' && (
+                                      <Badge
+                                        variant={retainer.renewalStatus === 'expired' ? 'destructive' : 'warning'}
+                                        className="text-xs tabular-nums"
+                                        data-testid={`portfolio-retainer-renewal-chip-${project.id}`}
+                                      >
+                                        {retainer.renewalStatus === 'expired'
+                                          ? tra('rowChipRenewalExpired')
+                                          : retainer.daysUntilRenewal === 0
+                                            ? tra('rowChipRenewalToday')
+                                            : retainer.renewalStatus === 'urgent_7'
+                                              ? tra('rowChipRenewalUrgent', {
+                                                  days: String(retainer.daysUntilRenewal ?? 0),
+                                                })
+                                              : tra('rowChipRenewalUpcoming', {
+                                                  days: String(retainer.daysUntilRenewal ?? 0),
+                                                })}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                               {project.canManage && project.milestoneBillingSummary?.hasBillableMilestones && (
                                 <div
                                   className="flex flex-wrap items-center gap-1"
