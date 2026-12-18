@@ -186,6 +186,12 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/quote/accept':
+    'public CRM quote direct customer self-accept (#9750, Batch 77 Step 0): 43-char fragment token in POST JSON body (never URL), per-IP and per-token-hash rate limits, 4 KB cap, no-store/no-referrer headers, publicPageAllowed -> opaque 404, atomic server-side NUMERIC recalculation and worker Runtime.execute order finalization',
+  '/api/finance/document-request/view':
+    'public Finance document-request upload link view (#9725, Batch 77 Step 0): POST JSON body with 43-char 256-bit capability token (never in URL), stored only as SHA-256 link_token_hash, enforces publicPageAllowed -> uniform opaque 404, per-IP and per-token-hash rate limits, 2 KiB body cap, no-store/no-referrer/nosniff/noindex headers',
+  '/api/finance/document-request/upload':
+    'public Finance document-request upload link file submission (#9725, Batch 77 Step 0): POST multipart/form-data with 43-char 256-bit capability token (never in URL), enforces publicPageAllowed -> uniform opaque 404, per-IP + per-token-hash rate limits and ConcurrencySemaphore before bodyLimit, 10 MiB cap, magic-byte sniffType allowlist, safeFilename',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

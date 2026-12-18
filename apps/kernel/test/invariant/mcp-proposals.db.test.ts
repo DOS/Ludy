@@ -138,6 +138,8 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'email.contact.invite_approved': 'ludy.engage.write',
       // #8311 (graduated from ENGAGE_TWINS_PENDING): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click.
       'kernel.party.fill_contact_approved': 'ludy.engage.write',
+      // #9795 (Batch 77 Step 0): proposal-only twin that sends one fixed approved WhatsApp Business outbound template notice within the monthly VND cap and proven PDPL consent (R2: runs only from an approved proposal, as the approver).
+      'crm.whatsapp.template_send_approved': 'ludy.engage.write',
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
