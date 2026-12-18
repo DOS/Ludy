@@ -37058,6 +37058,8 @@ export const vi = {
       BANK_LINE_MATCHED: 'Dòng sao kê này đã có chứng từ',
       BANK_MULTI_MATCH_INVALID: 'Số tiền phân bổ không khớp với dòng sao kê hoặc vượt quá số còn lại của hóa đơn.',
       BANK_MULTI_MATCH_LINES: 'Chỉ được chọn thêm tối đa 9 dòng sao kê khác cho một lần đối chiếu.',
+      INVOICE_ALLOCATION_INVALID: 'Phân bổ hóa đơn không hợp lệ, bị trùng, vượt quá dòng công nợ 131/331 hoặc tham chiếu hóa đơn không hợp lệ.',
+      INVOICE_ALLOCATION_OVERSETTLED: 'Số tiền phân bổ vượt quá số còn nợ hiện tại của hóa đơn hoặc số dư công nợ đối tượng; hãy lập lại chứng từ.',
       BANK_LINK_NOT_FOUND: 'Không tìm thấy liên kết đang hiệu lực để gỡ.',
       VOUCHER_NOT_FOUND: 'Không tìm thấy chứng từ trong cùng đơn vị; hãy tải lại trang.',
       VOUCHER_ALREADY_ATTACHED: 'Chứng từ này đã gắn với một dòng sao kê khác.',

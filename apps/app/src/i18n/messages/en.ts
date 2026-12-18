@@ -37034,6 +37034,8 @@ export const en = {
       BANK_LINE_MATCHED: 'This statement line already has a voucher.',
       BANK_MULTI_MATCH_INVALID: 'The allocated amounts do not match the statement lines or exceed the open amount of an invoice.',
       BANK_MULTI_MATCH_LINES: 'You can select at most 9 other statement lines for a single match.',
+      INVOICE_ALLOCATION_INVALID: 'The invoice allocation is invalid, duplicated, exceeds the 131/331 voucher lines, or references an unavailable invoice.',
+      INVOICE_ALLOCATION_OVERSETTLED: 'The allocated amount exceeds the invoice open balance or party balance; recreate the voucher.',
       BANK_LINK_NOT_FOUND: 'Active bank-voucher link not found.',
       VOUCHER_NOT_FOUND: 'Voucher not found in this entity. Reload the page.',
       VOUCHER_ALREADY_ATTACHED: 'This voucher is already attached to another statement line.',

@@ -30,11 +30,13 @@ suite('bank lines matched with several invoices, or several lines with one invoi
   let other: { orgId: string; owner: string };
   let entity = '';
   let branch = '';
-  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
-  const parties: Record<'A' | 'B', string> = { A: '', B: '' };
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) });
+  const parties: Record<'A' | 'B' | 'C', string> = { A: '', B: '', C: '' };
   let otherParty = '';
   const lines: Record<string, string> = {};
   const invoices: Record<string, string> = {};
+  let ft1ProposalId = '';
+  const nToOneProposalIds: string[] = [];
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -82,6 +84,10 @@ suite('bank lines matched with several invoices, or several lines with one invoi
   ) => rt.query<BankMultiMatch>('finance.bank.multi_match_candidates', { bankLineIds, partyId, ...(allocations ? { allocations } : {}) }, { actor: asUser(as.member ?? as.owner), orgId: as.orgId });
   const request = (input: unknown) =>
     rt.execute<{ proposalId: string }>('kernel.proposal.request', { command: 'finance.voucher.record', input }, { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() });
+  const approve = async (proposalId: string) => {
+    const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
+    return rt.execute('kernel.proposal.approve', { id: proposalId, revision: detail.revision }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
+  };
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -107,20 +113,36 @@ suite('bank lines matched with several invoices, or several lines with one invoi
     entity = (await admin((c) => c.query<{ id: string }>('SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))).rows[0]?.id as string;
     branch = (await admin((c) => c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh', 'branch', $2) RETURNING id::text AS id`, [orgId, owner]))).rows[0]
       ?.id as string;
-    for (const [key, name] of [['A', 'Khách A'], ['B', 'Khách B']] as const) {
+    for (const [key, name] of [['A', 'Khách A'], ['B', 'Khách B'], ['C', 'Khách C']] as const) {
       parties[key] = randomUUID();
       await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, $3)`, [orgId, parties[key], name]));
     }
-    // A owes 11 000 000 on three invoices; B owes 4 000 000 on one. The branch also invoiced A, which the main entity's lines never see.
+    // A owes 11 000 000 on three invoices; B owes 4 000 000 on one; C owes 4 000 000 on one. The branch also invoiced A, which the main entity's lines never see.
     await invoice('1', orgId, entity, parties.A, '2026-09-01', '2200000');
     await invoice('2', orgId, entity, parties.A, '2026-09-10', '3300000');
     await invoice('3', orgId, entity, parties.A, '2026-09-20', '5500000');
     await invoice('4', orgId, entity, parties.B, '2026-09-05', '4000000');
+    await invoice('5', orgId, entity, parties.C, '2026-09-05', '4000000');
     await invoice('9', orgId, branch, parties.A, '2026-09-02', '7700000');
 
     await rt.execute(
       'finance.bank.import',
-      { bankAccount: '1121', filename: 'sao-ke.xlsx', legalEntityId: entity, rows: [row('7.700.000', 'FT1'), row('1.500.000', 'FT3'), row('2.500.000', 'FT4'), row('3.000.000', 'FT5'), row('2.000.000', 'FT6'), row('4.000.000', 'FT7')] },
+      {
+        bankAccount: '1121',
+        filename: 'sao-ke.xlsx',
+        legalEntityId: entity,
+        rows: [
+          row('7.700.000', 'FT1'),
+          row('1.500.000', 'FT3'),
+          row('2.500.000', 'FT4'),
+          row('3.000.000', 'FT5'),
+          row('2.000.000', 'FT6'),
+          row('4.000.000', 'FT7'),
+          row('3.300.000', 'FT8'),
+          row('4.000.000', 'FT9'),
+          row('4.000.000', 'FT10'),
+        ],
+      },
       { actor: asUser(o.member), orgId, idempotencyKey: randomUUID() },
     );
     await rt.execute('finance.bank.import', { bankAccount: '1121', filename: 'chi-nhanh.xlsx', legalEntityId: branch, rows: [row('1.000.000', 'BR1')] }, { actor: asUser(o.member), orgId, idempotencyKey: randomUUID() });
@@ -161,7 +183,12 @@ suite('bank lines matched with several invoices, or several lines with one invoi
       { account: '131', amount: '2200000', memo: 'Thu tiền hóa đơn C26T1' },
       { account: '131', amount: '5500000', memo: 'Thu tiền hóa đơn C26T3' },
     ]);
+    expect(draft.invoiceAllocations).toEqual([
+      { documentId: invoices['1'], amount: '2200000' },
+      { documentId: invoices['3'], amount: '5500000' },
+    ]);
     const asked = await request(draft);
+    ft1ProposalId = asked.proposalId;
     const [kept] = await admin(async (c) => (await c.query<{ status: string }>(`SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [o.orgId, asked.proposalId])).rows);
     expect(kept?.status).toBe('pending');
     // The line is held by the pending proposal: a second match is refused until it is decided.
@@ -176,7 +203,10 @@ suite('bank lines matched with several invoices, or several lines with one invoi
       { bankLineId: lines.FT4, invoiceId: invoices['4'], amount: '2500000' },
     ]);
     expect(made.drafts.map((d) => d.request.lines)).toEqual([[{ account: '131', amount: '1500000', memo: 'Thu tiền hóa đơn C26T4' }], [{ account: '131', amount: '2500000', memo: 'Thu tiền hóa đơn C26T4' }]]);
-    for (const d of made.drafts) await request(d.request);
+    for (const d of made.drafts) {
+      const asked = await request(d.request);
+      nToOneProposalIds.push(asked.proposalId);
+    }
   });
 
   it('refuses an allocation over a line or over an invoice, with exact decimal sums', async () => {
@@ -216,5 +246,105 @@ suite('bank lines matched with several invoices, or several lines with one invoi
   it('never reads another org: its lines and parties are not found', async () => {
     await expect(match([lines.FT7!], parties.A, undefined, other)).rejects.toMatchObject({ code: 'BANK_LINE_NOT_FOUND', status: 404 });
     await expect(match([lines.FT7!], otherParty)).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+  });
+
+  it('persists 1-N invoiceAllocations so namedReceiptsByDocument keeps invoice #2 open, and reversing restores #1 and #3 (#9193)', async () => {
+    await approve(ft1ProposalId);
+    // Invoices #1 (2.2M) and #3 (5.5M) were explicitly allocated by FT1: only #2 (3.3M) stays open (not #3 newest-first).
+    const next = await match([lines.FT8!], parties.A);
+    expect(next.fit).toBe('exact');
+    expect(next.invoices.map((i) => [i.number, i.open])).toEqual([['2', '3300000']]);
+    expect(next.allocations).toEqual([{ bankLineId: lines.FT8, invoiceId: invoices['2'], amount: '3300000' }]);
+
+    // Reversing the approved voucher restores #1 and #3 as open.
+    const [entry] = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT j.id::text AS id
+               FROM ludy_finance.cash_voucher v
+               JOIN ludy_finance.journal_entry j ON j.org_id = v.org_id AND j.source_type = 'finance.cash_voucher' AND j.source_id = v.id
+              WHERE v.org_id = $1 AND v.proposal_id = $2`,
+            [o.orgId, ft1ProposalId],
+          )
+        ).rows,
+    );
+    const revAsked = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.journal.reverse', input: { entryId: entry?.id, entryDate: '2026-10-05', reason: 'Ghi nhầm phân bổ' } },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await approve(revAsked.proposalId);
+
+    const restored = await match([lines.FT8!], parties.A);
+    expect(restored.invoices.map((i) => [i.number, i.open])).toEqual([
+      ['1', '2200000'],
+      ['2', '3300000'],
+      ['3', '5500000'],
+    ]);
+  });
+
+  it('re-checks invoiceAllocations at approval so two pending proposals cannot double-allocate one invoice (#9193)', async () => {
+    const m1 = await match([lines.FT9!], parties.C);
+    const m2 = await match([lines.FT10!], parties.C);
+    const p1 = await request(m1.drafts[0]!.request);
+    const p2 = await request(m2.drafts[0]!.request);
+
+    await approve(p1.proposalId);
+    await expect(approve(p2.proposalId)).rejects.toMatchObject({ code: 'INVOICE_ALLOCATION_OVERSETTLED', status: 409 });
+  });
+
+  it('approves N-1 partial proposals sequentially when their allocations fit the invoice open amount (#9193)', async () => {
+    for (const proposalId of nToOneProposalIds) await approve(proposalId);
+    const after = await match([lines.FT7!], parties.B);
+    expect(after.fit).toBe('none');
+    expect(after.invoices).toEqual([]);
+  });
+
+  it('refuses invalid invoiceAllocations at prepare time (#9193)', async () => {
+    // Duplicate documentId
+    await expect(
+      request({
+        type: 'cash_receipt',
+        date: '2026-10-05',
+        cashAccount: '1111',
+        partyId: parties.A,
+        description: 'Thu trùng hóa đơn',
+        lines: [{ account: '131', amount: '2200000' }],
+        invoiceAllocations: [
+          { documentId: invoices['1']!, amount: '1100000' },
+          { documentId: invoices['1']!, amount: '1100000' },
+        ],
+        legalEntityId: entity,
+      }),
+    ).rejects.toMatchObject({ code: 'INVOICE_ALLOCATION_INVALID', status: 422, details: { problems: ['DUPLICATE_ALLOCATION'] } });
+
+    // Allocation exceeds 131 control lines
+    await expect(
+      request({
+        type: 'cash_receipt',
+        date: '2026-10-05',
+        cashAccount: '1111',
+        partyId: parties.A,
+        description: 'Phân bổ vượt dòng 131',
+        lines: [{ account: '131', amount: '1000000' }],
+        invoiceAllocations: [{ documentId: invoices['1']!, amount: '2200000' }],
+        legalEntityId: entity,
+      }),
+    ).rejects.toMatchObject({ code: 'INVOICE_ALLOCATION_INVALID', status: 422, details: { problems: ['EXCEEDS_CONTROL_LINES'] } });
+
+    // Invoice from another legal entity (branch)
+    await expect(
+      request({
+        type: 'cash_receipt',
+        date: '2026-10-05',
+        cashAccount: '1111',
+        partyId: parties.A,
+        description: 'Phân bổ sai pháp nhân',
+        lines: [{ account: '131', amount: '1000000' }],
+        invoiceAllocations: [{ documentId: invoices['9']!, amount: '1000000' }],
+        legalEntityId: entity,
+      }),
+    ).rejects.toMatchObject({ code: 'INVOICE_ALLOCATION_INVALID', status: 422, details: { problems: ['UNKNOWN_INVOICE'] } });
   });
 });
