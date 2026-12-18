@@ -180,16 +180,24 @@ describe('Slice 3z actions tests', () => {
 
   it('clearRevokedMeetingsQueries sweeps Slice 3z query keys', async () => {
     const { clearRevokedMeetingsQueries } = await import('../src/screens/meetings/model.ts');
-    let removedKeys: string[][] = [];
+    let predicate: ((query: any) => boolean) | undefined;
     const mockQc = {
       removeQueries: (opts: any) => {
-        removedKeys.push(opts.queryKey);
+        if (opts.queryKey?.[0] === 'meetings' && opts.predicate) {
+          predicate = opts.predicate;
+        }
       }
     };
     clearRevokedMeetingsQueries(mockQc as any, { serverUrl: 'url', orgSlug: 'slug' });
-    const keys = removedKeys.map(k => k[1]);
-    expect(keys).toContain('org-settings');
-    expect(keys).toContain('admin-templates');
-    expect(keys).toContain('consent-policy');
-    expect(keys).toContain('minutes-esign');
+    expect(predicate).toBeDefined();
+    
+    // Should match
+    expect(predicate!({ queryKey: ['meetings', 'org-settings', 'url', 'slug'] })).toBe(true);
+    expect(predicate!({ queryKey: ['meetings', 'admin-templates', 'url', 'slug'] })).toBe(true);
+    expect(predicate!({ queryKey: ['meetings', 'consent-policy', 'url', 'slug'] })).toBe(true);
+    expect(predicate!({ queryKey: ['meetings', 'minutes-esign', 'url', 'slug'] })).toBe(true);
+    
+    // Should not match other orgs
+    expect(predicate!({ queryKey: ['meetings', 'org-settings', 'url', 'slug-other'] })).toBe(false);
+    expect(predicate!({ queryKey: ['meetings', 'org-settings', 'url-other', 'slug'] })).toBe(false);
   });

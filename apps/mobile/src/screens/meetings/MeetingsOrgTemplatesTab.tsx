@@ -129,12 +129,16 @@ const filtered = useMemo(() => {
 
     setSubmitting(true);
     let ok = false;
-    if (editingId === 'new') {
-      ok = await onCreate({ name: cleanName, sections: cleanSections });
-    } else {
-      ok = await onUpdate(editingId!, { name: cleanName, sections: cleanSections });
+    try {
+      if (editingId === 'new') {
+        ok = await onCreate({ name: cleanName, sections: cleanSections });
+      } else {
+        ok = await onUpdate(editingId!, { name: cleanName, sections: cleanSections });
+      }
+    } finally {
+      if (mountedRef.current) setSubmitting(false);
     }
-    setSubmitting(false);
+    if (!mountedRef.current) return;
     if (ok) setEditingId(null);
   }
 
