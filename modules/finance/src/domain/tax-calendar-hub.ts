@@ -37,6 +37,7 @@ export interface FctAssessmentCalendarInput {
   id: string;
   period: string;
   status: 'draft' | 'posted' | 'voided';
+  contractMode?: 'gross' | 'net' | undefined;
   citAmountVnd: string;
   vatAmountVnd: string;
   supplierPaymentDate: string | null;
@@ -198,7 +199,11 @@ export function taxCalendarBounds(
     const resolvedYear = year ?? todayYear;
     const from = `${resolvedYear}-01-01`;
     const to = `${resolvedYear}-12-31`;
-    return { year: resolvedYear, from, to, recurringFrom: from };
+    // Apply the same profileSince / today floor as the 90d view so orgs with a mid-year profile
+    // or no saved profile do not get false overdue filings for earlier months of the year.
+    const floor = profileSince ?? today;
+    const recurringFrom = floor > from ? floor : from;
+    return { year: resolvedYear, from, to, recurringFrom };
   }
   const overdueFloor = addCalendarDays(today, -TAX_CALENDAR_OVERDUE_LOOKBACK_DAYS);
   const to = addCalendarDays(today, TAX_CALENDAR_HORIZON_90D);
@@ -309,7 +314,7 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
   // 1. Recurring statutory obligations from taxDues(settings, from, to)
   const entityIsDefault = input.entityIsDefault ?? true;
   const entityCreatedVnDate = input.entityCreatedVnDate ?? null;
-  const dues = taxDues(input.profile, bounds.recurringFrom, bounds.to);
+  const dues = bounds.recurringFrom <= bounds.to ? taxDues(input.profile, bounds.recurringFrom, bounds.to) : [];
   for (const d of dues) {
     // Non-default entities only owe periods ending on or after the day the entity was created (mirroring taxDuesOf).
     if (!entityIsDefault && entityCreatedVnDate !== null && d.periodEnd < entityCreatedVnDate) {
@@ -472,7 +477,9 @@ export function buildTaxCalendarHub(input: BuildTaxCalendarHubInput): TaxCalenda
     const mb = monthBounds(g.earliestEventDate.slice(0, 7));
 
     items.push({
-      id: receipt ? `fct_withholding:${g.period}:${g.dueDate}:filed` : `fct_withholding:${g.period}:${g.dueDate}`,
+      id: receipt
+        ? `fct_withholding:${g.period}:${g.dueDate}:filed:${receipt.id}`
+        : `fct_withholding:${g.period}:${g.dueDate}`,
       obligation: 'fct_withholding',
       period: g.period,
       periodStart: input.fctCadence === 'monthly' ? mb.start : g.earliestEventDate,
@@ -598,6 +605,8 @@ export function deriveFctCashForecastEstimates(
 
   for (const a of assessments) {
     if (a.status === 'voided') continue;
+    // A draft GROSS FCT is still inside TK 331 until posted (Dr 331 / Cr 33382), so skip it to avoid double-counting.
+    if (a.status === 'draft' && a.contractMode === 'gross') continue;
     const { eventDate } = resolveFctEventDate(a);
     const receipt = fctReceiptsByKey.get(receiptKey('fct_01_ntnn', a.period));
     if (receipt && receipt.submittedOn >= eventDate) continue;

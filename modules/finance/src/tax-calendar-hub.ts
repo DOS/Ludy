@@ -105,6 +105,7 @@ export async function loadActiveFctAssessments(
       'a.id',
       'a.period',
       'a.status',
+      'a.contract_mode',
       'a.cit_amount_vnd',
       'a.vat_amount_vnd',
       'a.created_at',
@@ -138,6 +139,7 @@ export async function loadActiveFctAssessments(
     id: r.id,
     period: r.period,
     status: r.status === 'posted' ? 'posted' : 'draft',
+    contractMode: r.contract_mode === 'gross' ? 'gross' : 'net',
     citAmountVnd: r.cit_amount_vnd,
     vatAmountVnd: r.vat_amount_vnd,
     supplierPaymentDate: r.supplier_payment_date,
@@ -310,7 +312,8 @@ export async function financeTaxCalendarHub(
   };
 
   const bounds = taxCalendarBounds(today, horizon, input.year, profileSince);
-  const statutoryDues = taxDues(profileSettings, bounds.recurringFrom, bounds.to);
+  const statutoryDues =
+    bounds.recurringFrom <= bounds.to ? taxDues(profileSettings, bounds.recurringFrom, bounds.to) : [];
   const distinctPeriods = [...new Set(statutoryDues.map((d) => d.period))];
 
   const [doneRows, receiptsData, fctData, canMarkObligation] = await Promise.all([

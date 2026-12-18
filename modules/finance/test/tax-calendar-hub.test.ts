@@ -183,7 +183,7 @@ describe('buildTaxCalendarHub unified timeline & readiness (#9886)', () => {
         vatFilingPeriod: 'month',
         pitFilingPeriod: null,
         fiscalYearEndMonth: 12,
-        since: null,
+        since: '2026-06-01',
       },
       doneKeys: new Set(),
       receiptsByKey: new Map(),
@@ -191,6 +191,8 @@ describe('buildTaxCalendarHub unified timeline & readiness (#9886)', () => {
       fctAssessments: sampleFct,
     });
 
+    // Mid-year profile (since 2026-06-01): earlier months of 2026 (due before 2026-06-01) are not reported as false overdue.
+    expect(hub.items.some((i) => i.dueDate < '2026-06-01')).toBe(false);
     // Monthly FCT for 2026-10-05 -> due 2026-11-20
     const fctItem = hub.items.find((i) => i.obligation === 'fct_withholding');
     expect(fctItem?.dueDate).toBe('2026-11-20');
@@ -327,12 +329,25 @@ describe('Cash Forecast FCT integration (#9886)', () => {
         id: '0192f0aa-5555-7222-8333-944445555002',
         period: '2026-10',
         status: 'posted',
+        contractMode: 'net',
         citAmountVnd: '4000000',
         vatAmountVnd: '1000000',
         supplierPaymentDate: '2026-10-06', // covered by 2026-10-12 receipt -> skipped
         journalEntryDate: null,
         invoiceDate: null,
         createdAtVnDate: '2026-10-06',
+      },
+      {
+        id: '0192f0aa-5555-7222-8333-944445555003',
+        period: '2026-10',
+        status: 'draft',
+        contractMode: 'gross',
+        citAmountVnd: '2000000',
+        vatAmountVnd: '2000000',
+        supplierPaymentDate: '2026-10-16', // draft GROSS still in TK 331 -> skipped to avoid double-counting
+        journalEntryDate: null,
+        invoiceDate: null,
+        createdAtVnDate: '2026-10-16',
       },
     ];
 
