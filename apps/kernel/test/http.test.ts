@@ -1122,6 +1122,7 @@ describe('ZIP uploads (bulk intake, #314)', () => {
     config: loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' }),
     runtime: {
       installed: () => true,
+      appOn: async () => true,
       modules: () => ['kernel', 'finance'],
       forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'member' }],
       execute: async (name: string, input: Record<string, unknown>) => {
@@ -1289,6 +1290,7 @@ describe('uploads through the kernel (#432)', () => {
   const executed: string[] = [];
   const runtime = {
     installed: () => true,
+    appOn: async () => true,
     modules: () => ['kernel', 'finance'],
     forUser: async () => [{ orgId, slug: 'acme', name: 'Acme', role: 'member' }],
     execute: async (name: string) => {

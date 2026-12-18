@@ -16,6 +16,7 @@ import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
 import {
+  MAX_SOCIAL_VIDEO_BYTES,
   MODULE_IDS,
   TRANSLATION_FLAGGED_TARGETS,
   YOUTUBE_ORG_DAILY_BUDGET_MAX,
@@ -933,6 +934,11 @@ const schema = z.object({
   // The most bytes crove-media accepts for one recording (its own MEDIA_MAX_INPUT_BYTES, which compose gives both with one value; #2989): a meeting upload over it is
   // refused (413 FILE_TOO_LARGE) before it is read, and a staged grant is clamped to it, instead of after a full upload. Unset: the plan's limits only (300 MB audio, 2 GB video).
   MEDIA_MAX_INPUT_BYTES: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.coerce.number().int().min(1024).max(2 * 1024 * 1024 * 1024).optional()),
+  // Deployment cap on Social video uploads in bytes (#414; 1 MiB to MAX_SOCIAL_VIDEO_BYTES = 500 MiB). Unset: MAX_SOCIAL_VIDEO_BYTES.
+  SOCIAL_VIDEO_MAX_BYTES: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.coerce.number().int().min(1024 * 1024).max(MAX_SOCIAL_VIDEO_BYTES).default(MAX_SOCIAL_VIDEO_BYTES),
+  ),
   // How long one call to crove-media may take, in ms: its own MEDIA_TIMEOUT_MS (default 300000) plus a margin. Unset: 315000. Raise both for a 2 GB video.
   MEDIA_CALL_TIMEOUT_MS: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.coerce.number().int().min(1000).max(2_000_000).optional()),
   // Extract jobs the worker runs at once (#2119), each one reading a file and, for a PDF or a photo, calling the AI. Unset:

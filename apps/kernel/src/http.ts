@@ -85,9 +85,11 @@ import {
   archiveKey,
   EXTENSION_SCOPES,
   fileKey,
+  openVerified,
   putFile,
   readVerified,
   sha256Hex,
+  stagedWriteFor,
   decryptBlobChunks,
   generateMediaDataKey,
   hasFreshMfa,
@@ -559,7 +561,7 @@ import {
 import type { ConversationReader } from './conversations-ai.ts';
 import type { TaxCodeLookup } from './tax-lookup.ts';
 import type { PortalSync } from './portal-sync.ts';
-import { hasVideoTrack, imageSize, sniffVideo, videoDurationMs, type ImageSize } from './media-probe.ts';
+import { createVideoStreamProbe, hasVideoTrack, imageSize, sniffVideo, videoDurationMs, type ImageSize } from './media-probe.ts';
 import { safeFilename, sniffType } from './sniff.ts';
 import { sniffConversationImage } from './conversation-media.ts';
 import { formatAttachmentContentDisposition } from './attachment-helpers.ts';
@@ -1021,6 +1023,44 @@ function held(bytes: Uint8Array, release: () => void): ReadableStream<Uint8Array
   });
 }
 
+// Streams verified blob chunks directly to an HTTP response while holding the large-transfer slot until EOF or cancel (#414).
+function heldStream(chunks: AsyncIterable<Uint8Array>, release: () => void, close?: () => Promise<void>): ReadableStream<Uint8Array> {
+  let released = false;
+  const done = () => {
+    if (released) return;
+    released = true;
+    clearTimeout(timer);
+    release();
+  };
+  const timer = setTimeout(done, 15 * 60_000);
+  timer.unref();
+  const iterator = chunks[Symbol.asyncIterator]();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const step = await iterator.next();
+        if (step.done) {
+          controller.close();
+          await close?.().catch(() => undefined);
+          done();
+          return;
+        }
+        controller.enqueue(step.value);
+      } catch (error) {
+        await iterator.return?.().catch(() => undefined);
+        await close?.().catch(() => undefined);
+        done();
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      await iterator.return?.().catch(() => undefined);
+      await close?.().catch(() => undefined);
+      done();
+    },
+  });
+}
+
 function body(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
@@ -1341,8 +1381,13 @@ const ADS_DELETION_PER_MINUTE = 60;
 // Quote PDFs one member may take a minute (#2695).
 const QUOTE_PDFS_PER_MINUTE = 30;
 const MAX_FILES_PER_UPLOAD = 5;
-// A Social video (#409) is one file of up to 100 MB; a batch of documents stays under 60 MB.
-const UPLOAD_BODY_LIMIT = MAX_SOCIAL_VIDEO_BYTES + 2 * 1024 * 1024;
+// Multipart POST /api/files buffers the form whole (parseBody), so it stays capped at 100 MiB (+ 2 MiB overhead).
+// Larger Social videos (> 100 MiB up to SOCIAL_VIDEO_MAX_BYTES = 500 MiB, #414) stream as a raw request body or
+// through presigned staging without buffering in RAM.
+const MULTIPART_SOCIAL_VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+const UPLOAD_BODY_LIMIT = MULTIPART_SOCIAL_VIDEO_MAX_BYTES + 2 * 1024 * 1024;
+const RAW_SOCIAL_VIDEO_CONTENT_TYPE = /^(?:video\/(?:mp4|quicktime)|application\/octet-stream)(?:;|$)/i;
+const SOCIAL_VIDEO_SNIFF_MAX_BYTES = 4096;
 // What a completion refused for lack of a slot tells the client to wait; the grant stays unused for 5 minutes.
 export const UPLOAD_BUSY_RETRY_SECONDS = 3;
 export const EXPORT_BUSY_RETRY_SECONDS = 5;
@@ -1608,6 +1653,8 @@ export function createHttpApp(deps: HttpDeps) {
       mcpEnabled: deps.oauth !== undefined,
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
+      // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
+      socialVideoMaxBytes: config.SOCIAL_VIDEO_MAX_BYTES,
       // The store can sign a short-lived URL for a platform that fetches media (Zalo OA, Instagram, Threads), also when
       // uploads are direct (R2, #2192): the composer then lets those channels take images.
       platformMediaUrls: Boolean(store.fetchUrls),
@@ -6462,6 +6509,8 @@ export function createHttpApp(deps: HttpDeps) {
     return runtime.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
   }
 
+  const socialVideoMaxBytes = Math.min(config.SOCIAL_VIDEO_MAX_BYTES, MAX_SOCIAL_VIDEO_BYTES);
+
   async function ingest(
     user: AuthUser,
     orgId: string,
@@ -6490,7 +6539,7 @@ export function createHttpApp(deps: HttpDeps) {
       }
       if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá 25 MB`);
     } else if (video) {
-      if (bytes.byteLength > MAX_SOCIAL_VIDEO_BYTES) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá 100 MB`);
+      if (bytes.byteLength > socialVideoMaxBytes) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(socialVideoMaxBytes)}`);
       const ms = videoDurationMs(bytes);
       if (ms === null || ms === 0) throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: không đọc được thời lượng video`);
       if (!hasVideoTrack(bytes)) throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: tệp không có hình, chỉ có âm thanh`);
@@ -6531,6 +6580,139 @@ export function createHttpApp(deps: HttpDeps) {
       },
       { actor: actorOf(user), orgId },
     );
+  }
+
+  // Streams a Social video upload (up to socialVideoMaxBytes, #414) directly into StagedWrite (local temp file + hard
+  // link/rename, or S3 8 MiB multipart + server-side CopyObject) with running SHA-256 and streaming MP4/MOV box probing:
+  // validates the leading ftyp container on chunk 0, enforces org upload quota before writing bytes, skips mdat payloads
+  // in O(1) RAM, verifies duration/video track from moov, and aborts/cleans up any partial write on error or disconnect.
+  async function ingestSocialVideoStream(input: {
+    user: AuthUser;
+    orgId: string;
+    name: string;
+    source: AsyncIterable<Uint8Array>;
+    declaredLength: number;
+    maxBytes: number;
+    leadingChunks?: readonly Uint8Array[];
+  }): Promise<{ fileId: string; duplicate: boolean }> {
+    const { user, orgId, name, declaredLength, maxBytes } = input;
+    const cap = Math.min(maxBytes, socialVideoMaxBytes);
+    if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) {
+      throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+    }
+    if (declaredLength > cap) {
+      throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(cap)}`);
+    }
+    const probe = createVideoStreamProbe();
+    const iterator = input.source[Symbol.asyncIterator]();
+    const heldLeading: Uint8Array[] = [];
+    let total = 0;
+    let streamDone = false;
+    const nextPiece = async (): Promise<IteratorResult<Uint8Array>> => {
+      try {
+        return await iterator.next();
+      } catch (error) {
+        if (error instanceof BlobTooLargeError) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(cap)}`);
+        throw error;
+      }
+    };
+    const pushLeading = (piece: Uint8Array) => {
+      if (piece.byteLength === 0) return;
+      total += piece.byteLength;
+      if (total > cap) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(cap)}`);
+      if (total > declaredLength) {
+        throw new DomainError('BAD_REQUEST', 400, `Tệp có ${total} byte, không khớp kích thước đã khai báo (${declaredLength} byte)`);
+      }
+      heldLeading.push(piece);
+      probe.push(piece);
+    };
+    try {
+      for (const piece of input.leadingChunks ?? []) {
+        pushLeading(piece);
+        if (probe.status() === 'invalid') {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: bài đăng chỉ nhận ảnh JPG, PNG, WEBP và video MP4, MOV`);
+        }
+      }
+      while (probe.status() === 'pending') {
+        const step = await nextPiece();
+        if (step.done) {
+          streamDone = true;
+          break;
+        }
+        pushLeading(step.value);
+        if (probe.status() === 'invalid') {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: bài đăng chỉ nhận ảnh JPG, PNG, WEBP và video MP4, MOV`);
+        }
+      }
+      if (total === 0) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+      const detected = probe.status();
+      if (detected !== 'video/mp4' && detected !== 'video/quicktime') {
+        throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: bài đăng chỉ nhận ảnh JPG, PNG, WEBP và video MP4, MOV`);
+      }
+
+      // Enforce the org's 24h upload quota BEFORE writing bytes to disk or S3.
+      await admitUploadBytes(user, orgId, declaredLength);
+
+      const write = await stagedWriteFor(store, `org/${orgId}`);
+      try {
+        for (const piece of heldLeading) {
+          await write.write(piece);
+        }
+        heldLeading.length = 0;
+        while (!streamDone) {
+          const step = await nextPiece();
+          if (step.done) break;
+          const piece = step.value;
+          if (piece.byteLength === 0) continue;
+          total += piece.byteLength;
+          if (total > cap) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá ${sizeText(cap)}`);
+          if (total > declaredLength) {
+            throw new DomainError('BAD_REQUEST', 400, `Tệp có ${total} byte, không khớp kích thước đã khai báo (${declaredLength} byte)`);
+          }
+          probe.push(piece);
+          await write.write(piece);
+        }
+        if (total !== declaredLength) {
+          throw new DomainError('BAD_REQUEST', 400, `Tệp có ${total} byte, không khớp kích thước đã khai báo (${declaredLength} byte)`);
+        }
+        const probed = probe.finish();
+        if (!probed.contentType) {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: bài đăng chỉ nhận ảnh JPG, PNG, WEBP và video MP4, MOV`);
+        }
+        if (probed.moovTooLarge) {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: phần tiêu đề video quá lớn, không đọc được`);
+        }
+        if (probed.durationMs === null || probed.durationMs === 0) {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: không đọc được thời lượng video`);
+        }
+        if (!probed.hasVideoTrack) {
+          throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: tệp không có hình, chỉ có âm thanh`);
+        }
+        if (probed.durationMs > MAX_SOCIAL_VIDEO_MS) {
+          throw new DomainError('VIDEO_TOO_LONG', 422, `${name}: video dài quá 3 giờ`);
+        }
+        const stored = await write.commit(({ sha256 }) => fileKey(orgId, sha256), probed.contentType);
+        return await runtime.execute<{ fileId: string; duplicate: boolean }>(
+          'kernel.file.ingest',
+          {
+            filename: safeFilename(name, probed.contentType),
+            contentType: probed.contentType,
+            sizeBytes: stored.size,
+            sha256: stored.sha256,
+            storageKey: stored.key,
+            generation: stored.generation,
+            source: 'social',
+            durationMs: probed.durationMs,
+          },
+          { actor: actorOf(user), orgId },
+        );
+      } catch (error) {
+        await write.abort().catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      await iterator.return?.().catch(() => undefined);
+    }
   }
 
   // A body larger than a document may be (a Social video) is held whole in memory while it is hashed and stored, so
@@ -6579,6 +6761,9 @@ export function createHttpApp(deps: HttpDeps) {
     if (purpose === 'sign_document' && !(await requireAppOn(orgId, 'sign'))) {
       throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
     }
+    if (purpose === 'social' && runtime.installed('social') && !(await requireAppOn(orgId, 'social'))) {
+      throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
+    }
     return purpose;
   }
 
@@ -6592,10 +6777,29 @@ export function createHttpApp(deps: HttpDeps) {
     return { user, orgId: membership.orgId };
   }
 
+  const assertUploadOrigin = (c: Context) => {
+    const origin = c.req.header('origin');
+    if (origin === undefined) return;
+    const reqOrigin = new URL(c.req.url).origin;
+    const publicOrigin = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL).origin : null;
+    const appOrigin = config.APP_URL !== undefined && URL.canParse(config.APP_URL) ? new URL(config.APP_URL).origin : null;
+    const permitted =
+      origin === reqOrigin ||
+      origin === publicOrigin ||
+      origin === appOrigin ||
+      config.CORS_ALLOWED_ORIGINS.includes(origin);
+    if (!permitted) {
+      throw new DomainError('FORBIDDEN', 403, 'Nguồn gốc yêu cầu tải lên không hợp lệ');
+    }
+  };
+
+  const isRawSocialVideoUpload = (c: Context): boolean =>
+    c.req.query('purpose') === 'social' && RAW_SOCIAL_VIDEO_CONTENT_TYPE.test(c.req.header('content-type') ?? '');
+
   // Every body this route reads holds a slot from before its first byte until the answer (#432): a large slot when it
-  // may be larger than a batch of documents (no length, or more than 25 MB), otherwise a direct-upload slot. The slot
-  // is taken in front of bodyLimit, which reads a body without a length whole before the handler runs, and after the
-  // membership check, so only a member who may upload can hold one.
+  // may be larger than a batch of documents (no length, raw social video stream, or more than 25 MB), otherwise a
+  // direct-upload slot. The slot is taken in front of bodyLimit, which reads a body without a length whole before the
+  // handler runs, and after the membership check, so only a member who may upload can hold one.
   const directUploads = deps.directUploads ?? new ConcurrencyLimiter({ total: 2 * config.UPLOAD_COMPLETE_CONCURRENCY });
   const uploaders = new WeakMap<Context, { user: AuthUser; orgId: string }>();
   const uploadSlot: MiddlewareHandler<{ Variables: { user: AuthUser } }> = async (c, next) => {
@@ -6607,7 +6811,7 @@ export function createHttpApp(deps: HttpDeps) {
     }
     // Like bodyLimit, a length counts only without Transfer-Encoding.
     const length = c.req.header('transfer-encoding') === undefined ? Number(c.req.header('content-length')) : Number.NaN;
-    const slots = !Number.isFinite(length) || length > MAX_UPLOAD_BYTES + 1024 * 1024 ? large : directUploads;
+    const slots = isRawSocialVideoUpload(c) || !Number.isFinite(length) || length > MAX_UPLOAD_BYTES + 1024 * 1024 ? large : directUploads;
     const release = slots.tryAcquire(who.user.userId);
     if (!release) return problem(c, busy(c));
     uploaders.set(c, who);
@@ -6617,12 +6821,51 @@ export function createHttpApp(deps: HttpDeps) {
       release();
     }
   };
+  const multipartFilesBodyLimit = bodyLimit({ maxSize: UPLOAD_BODY_LIMIT });
+  const filesBodyLimit: MiddlewareHandler<{ Variables: { user: AuthUser } }> = (c, next) =>
+    isRawSocialVideoUpload(c) ? next() : multipartFilesBodyLimit(c, next);
   // Bytes through the kernel: always on local disk, and still accepted with S3 (the server hashes them either way).
-  app.post('/api/files', uploadSlot, bodyLimit({ maxSize: UPLOAD_BODY_LIMIT }), async (c) => {
+  // Raw Social video bodies (?purpose=social with Content-Type video/mp4, video/quicktime, or application/octet-stream)
+  // stream directly into StagedWrite up to SOCIAL_VIDEO_MAX_BYTES without buffering the file in RAM (#414).
+  app.post('/api/files', uploadSlot, filesBodyLimit, async (c) => {
     try {
       const who = uploaders.get(c);
       if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
       const { user, orgId } = who;
+      if (isRawSocialVideoUpload(c)) {
+        if (user.extension) {
+          throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+        }
+        assertUploadOrigin(c);
+        await uploadPurposeFor('social', orgId);
+        if (c.req.header('transfer-encoding') !== undefined) {
+          throw new DomainError('BAD_REQUEST', 400, 'Tải video trực tiếp cần tiêu đề Content-Length hợp lệ');
+        }
+        const rawLength = c.req.header('content-length');
+        if (!rawLength || !/^\d+$/.test(rawLength.trim())) {
+          throw new DomainError('BAD_REQUEST', 400, 'Tải video trực tiếp cần tiêu đề Content-Length hợp lệ');
+        }
+        const declaredLength = Number(rawLength.trim());
+        if (!Number.isSafeInteger(declaredLength) || declaredLength < 1) {
+          throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+        }
+        if (declaredLength > socialVideoMaxBytes) {
+          throw new DomainError('TOO_LARGE', 413, `Video vượt quá ${sizeText(socialVideoMaxBytes)}`);
+        }
+        const rawBody = c.req.raw.body;
+        if (!rawBody) throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+        const rawFilename = c.req.query('filename');
+        const filename = typeof rawFilename === 'string' && rawFilename.trim() ? rawFilename.trim().slice(0, 255) : 'video.mp4';
+        const stored = await ingestSocialVideoStream({
+          user,
+          orgId,
+          name: filename,
+          source: streamPieces(rawBody as ReadableStream<Uint8Array>, mediaStallMs),
+          declaredLength,
+          maxBytes: socialVideoMaxBytes,
+        });
+        return c.json({ files: [stored] });
+      }
       const body = await c.req.parseBody({ all: true });
       const files = ([] as unknown[]).concat(body.file ?? []).filter((f): f is File => f instanceof File);
       const purpose = await uploadPurposeFor(body.purpose, orgId);
@@ -6632,6 +6875,7 @@ export function createHttpApp(deps: HttpDeps) {
       const legalEntityId = uploadEntity(body.legalEntityId);
       if (files.length === 0) throw new DomainError('NO_FILE', 400, 'Chưa chọn tệp');
       if (files.length > MAX_FILES_PER_UPLOAD) throw new DomainError('TOO_MANY_FILES', 413, `Tối đa ${MAX_FILES_PER_UPLOAD} tệp mỗi lần`);
+      const multipartSocialCap = Math.min(socialVideoMaxBytes, MULTIPART_SOCIAL_VIDEO_MAX_BYTES);
       const results = [];
       for (const file of files) {
         // With presigned uploads a document comes this way only up to DIRECT_UPLOAD_MAX_BYTES (#432); the SPA sends a
@@ -6639,8 +6883,10 @@ export function createHttpApp(deps: HttpDeps) {
         if (purpose === 'document' && store.direct && file.size > DIRECT_UPLOAD_MAX_BYTES) {
           throw new DomainError('TOO_LARGE', 413, `${file.name} lớn hơn ${DIRECT_UPLOAD_MAX_BYTES / (1024 * 1024)} MB; máy chủ này nhận tệp lớn qua kho lưu trữ (POST /api/files/uploads)`);
         }
-        // A Social video may be up to 100 MB; ingest checks the size against the type it reads from the bytes.
-        if (file.size > (purpose === 'social' ? MAX_SOCIAL_VIDEO_BYTES : MAX_UPLOAD_BYTES)) throw new DomainError('TOO_LARGE', 413, `${file.name} vượt quá ${purpose === 'social' ? 100 : 25} MB`);
+        // Multipart forms buffer in RAM, so Social videos over 100 MB must use raw streaming or staged upload (#414).
+        if (file.size > (purpose === 'social' ? multipartSocialCap : MAX_UPLOAD_BYTES)) {
+          throw new DomainError('TOO_LARGE', 413, `${file.name} vượt quá ${purpose === 'social' ? sizeText(multipartSocialCap) : '25 MB'}`);
+        }
         const bytes = new Uint8Array(await file.arrayBuffer());
         results.push(await ingest(user, orgId, file.name, bytes, sha256Hex(bytes), purpose, legalEntityId));
       }
@@ -6657,7 +6903,7 @@ export function createHttpApp(deps: HttpDeps) {
   // most UPLOAD_COMPLETE_CONCURRENCY of them at once, and one user at most half of them (issue #223).
   const completes = deps.uploadCompletes ?? new ConcurrencyLimiter({ total: config.UPLOAD_COMPLETE_CONCURRENCY });
 
-  // Step 1: a single-use grant and a presigned POST form for a random staging key, 5 minutes, 1 byte to 25 MB.
+  // Step 1: a single-use grant and a presigned POST form for a random staging key, 5 minutes, 1 byte to maxBytes.
   app.post('/api/files/uploads', bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
     try {
       if (!direct) throw noDirect();
@@ -6668,8 +6914,13 @@ export function createHttpApp(deps: HttpDeps) {
         actor: actorOf(user),
         orgId,
       });
-      // A meeting's media grant is no larger than crove-media takes (#2989): a recording over it is refused here, before the browser sends it to the bucket.
-      const grantBytes = purpose === 'meeting_audio' || purpose === 'meeting_video' ? Math.min(grant.maxBytes, meetingMediaCap(purpose === 'meeting_video' ? 'video' : 'audio')) : grant.maxBytes;
+      // A meeting's media grant is no larger than crove-media takes (#2989), and a Social grant respects SOCIAL_VIDEO_MAX_BYTES (#414).
+      const grantBytes =
+        purpose === 'meeting_audio' || purpose === 'meeting_video'
+          ? Math.min(grant.maxBytes, meetingMediaCap(purpose === 'meeting_video' ? 'video' : 'audio'))
+          : purpose === 'social'
+            ? Math.min(grant.maxBytes, socialVideoMaxBytes)
+            : grant.maxBytes;
       const form = await direct.presignUpload(grant.stagingKey, grantBytes);
       c.header('cache-control', 'private, no-store');
       return c.json({ uploadId: grant.uploadId, url: form.url, fields: form.fields, expiresAt: form.expiresAt.toISOString(), maxBytes: form.maxBytes });
@@ -6701,7 +6952,7 @@ export function createHttpApp(deps: HttpDeps) {
         release();
         throw new DomainError('INVALID_PURPOSE', 400, 'Tệp phương tiện cuộc họp phải được ghi nhận qua kênh meetings để mã hóa đầu-cuối');
       }
-      // A Social upload may be a video of up to 100 MB: it also takes a large slot, before the grant is used.
+      // A Social upload may be a video of up to SOCIAL_VIDEO_MAX_BYTES: it also takes a large slot, before the grant is used.
       const releaseLarge = purpose === 'social' ? large.tryAcquire(user.userId) : () => undefined;
       if (!releaseLarge) {
         release();
@@ -6720,8 +6971,91 @@ export function createHttpApp(deps: HttpDeps) {
           if (claim.purpose === 'meeting_audio' || claim.purpose === 'meeting_video') {
             throw new DomainError('INVALID_PURPOSE', 400, 'Mục đích tệp không khớp với lượt đăng ký tải lên');
           }
+          // Streamed Social completion (#414): inspect leading bytes via openStaged so MP4/MOV videos up to 500 MB
+          // stream straight through StagedWrite without ever buffering the full video in RAM, while images/PDFs
+          // remain bounded by MAX_UPLOAD_BYTES (25 MB) and flow through ingest() unchanged.
+          if (purpose === 'social' && direct.openStaged) {
+            const cap = Math.min(claim.maxBytes, socialVideoMaxBytes);
+            const opened = await direct.openStaged(claim.stagingKey, cap).catch((error: unknown) => {
+              if (error instanceof BlobNotFoundError) throw new DomainError('UPLOAD_MISSING', 409, 'Chưa nhận được tệp cho lượt tải lên này');
+              throw error;
+            });
+            if (opened.size === 0) {
+              const it = opened.chunks[Symbol.asyncIterator]();
+              await it.return?.().catch(() => undefined);
+              throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+            }
+            const iterator = opened.chunks[Symbol.asyncIterator]();
+            const leading: Uint8Array[] = [];
+            let leadingBytes = 0;
+            let done = false;
+            try {
+              while (leadingBytes < SOCIAL_VIDEO_SNIFF_MAX_BYTES) {
+                const step = await iterator.next();
+                if (step.done) {
+                  done = true;
+                  break;
+                }
+                if (step.value.byteLength === 0) continue;
+                leading.push(step.value);
+                leadingBytes += step.value.byteLength;
+              }
+            } catch (error) {
+              await iterator.return?.().catch(() => undefined);
+              throw error;
+            }
+            if (leadingBytes === 0) {
+              await iterator.return?.().catch(() => undefined);
+              throw new DomainError('NO_FILE', 400, 'Tệp rỗng');
+            }
+            const head = Buffer.concat(leading);
+            const isVideo = sniffVideo(head) !== null;
+            if (isVideo) {
+              const rest: AsyncIterable<Uint8Array> = {
+                [Symbol.asyncIterator]: () => (done ? { next: async () => ({ done: true as const, value: undefined }), return: async () => ({ done: true as const, value: undefined }) } : iterator),
+              };
+              return c.json(
+                await ingestSocialVideoStream({
+                  user,
+                  orgId,
+                  name: filename,
+                  source: rest,
+                  declaredLength: opened.size,
+                  maxBytes: cap,
+                  leadingChunks: leading,
+                }),
+              );
+            }
+            // Non-video Social uploads (images and LinkedIn PDFs) are capped at MAX_UPLOAD_BYTES (25 MB).
+            const nonVideoCap = Math.min(cap, MAX_UPLOAD_BYTES);
+            if (opened.size > nonVideoCap || leadingBytes > nonVideoCap) {
+              await iterator.return?.().catch(() => undefined);
+              throw new DomainError('TOO_LARGE', 413, `${filename} vượt quá 25 MB`);
+            }
+            const parts: Uint8Array[] = [...leading];
+            let total = leadingBytes;
+            try {
+              while (!done) {
+                const step = await iterator.next();
+                if (step.done) break;
+                if (step.value.byteLength === 0) continue;
+                total += step.value.byteLength;
+                if (total > nonVideoCap) throw new DomainError('TOO_LARGE', 413, `${filename} vượt quá 25 MB`);
+                parts.push(step.value);
+              }
+            } finally {
+              await iterator.return?.().catch(() => undefined);
+            }
+            const bytes = new Uint8Array(total);
+            let at = 0;
+            for (const part of parts) {
+              bytes.set(part, at);
+              at += part.byteLength;
+            }
+            return c.json(await ingest(user, orgId, filename, bytes, sha256Hex(bytes), purpose, legalEntityId));
+          }
           // A document is read up to 25 MB whatever its grant allowed.
-          const staged = await direct.readStaged(claim.stagingKey, Math.min(claim.maxBytes, purpose === 'social' ? MAX_SOCIAL_VIDEO_BYTES : MAX_UPLOAD_BYTES)).catch((error: unknown) => {
+          const staged = await direct.readStaged(claim.stagingKey, Math.min(claim.maxBytes, purpose === 'social' ? socialVideoMaxBytes : MAX_UPLOAD_BYTES)).catch((error: unknown) => {
             if (error instanceof BlobNotFoundError) throw new DomainError('UPLOAD_MISSING', 409, 'Chưa nhận được tệp cho lượt tải lên này');
             throw error;
           });
@@ -6765,35 +7099,36 @@ export function createHttpApp(deps: HttpDeps) {
       if (presigned) {
         return new Response(null, { status: 302, headers: { location: presigned, 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' } });
       }
-      // A file larger than a document (a Social video) is read whole to check its hash: it takes a large slot.
-      let releaseLarge: (() => void) | null = null;
-      if (Number(file.size_bytes) > MAX_UPLOAD_BYTES) {
-        releaseLarge = large.tryAcquire(user.userId);
-        if (!releaseLarge) throw busy(c);
-      }
-      let bytes: Uint8Array;
-      try {
-        bytes = await readVerified(store, ref);
-      } catch (error) {
-        releaseLarge?.();
-        throw error;
-      }
-      // A large body keeps its slot until it is handed to the connection (or the client goes away).
-      const payload = releaseLarge ? held(bytes, releaseLarge) : body(bytes);
       const isSignAttachment = file.source === 'sign_attachment';
-      return new Response(payload, {
-        headers: {
-          'content-type': file.content_type,
-          'content-disposition': isSignAttachment
-            ? `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`
-            : `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
-          'content-security-policy': isSignAttachment
-            ? "default-src 'none'; sandbox"
-            : "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
-          'x-content-type-options': 'nosniff',
-          'cache-control': 'private, no-store',
-        },
-      });
+      const responseHeaders: Record<string, string> = {
+        'content-type': file.content_type,
+        'content-disposition': isSignAttachment
+          ? `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`
+          : `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+        'content-security-policy': isSignAttachment
+          ? "default-src 'none'; sandbox"
+          : "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'private, no-store',
+      };
+      // A file larger than a document (a Social video, #414) verifies its sha256 while streaming and streams directly
+      // to the response without buffering the whole blob in RAM, holding a large slot until the stream finishes.
+      const recordedSize = Number(file.size_bytes);
+      if (recordedSize > MAX_UPLOAD_BYTES) {
+        const releaseLarge = large.tryAcquire(user.userId);
+        if (!releaseLarge) throw busy(c);
+        try {
+          const cap = Number.isSafeInteger(recordedSize) && recordedSize >= 0 ? recordedSize : undefined;
+          const verified = await openVerified(store, ref, cap);
+          responseHeaders['content-length'] = String(verified.size);
+          return new Response(heldStream(verified.chunks, releaseLarge, verified.close), { headers: responseHeaders });
+        } catch (error) {
+          releaseLarge();
+          throw error;
+        }
+      }
+      const bytes = await readVerified(store, ref);
+      return new Response(body(bytes), { headers: responseHeaders });
     } catch (error) {
       return problem(c, error);
     }
@@ -6802,21 +7137,7 @@ export function createHttpApp(deps: HttpDeps) {
   // Isolated note attachments (#3561, docs/plan/notes-v2.md V2-5, owner decision A3, ADR-0037):
   // never touches ludy_kernel.file, refuses extension tokens (403), checks Origin on POST, streams <= 25 MiB,
   // and serves downloads with strict sandbox CSP, X-Content-Type-Options: nosniff, and safe Content-Disposition.
-  const assertNoteUploadOrigin = (c: Context) => {
-    const origin = c.req.header('origin');
-    if (origin === undefined) return;
-    const reqOrigin = new URL(c.req.url).origin;
-    const publicOrigin = URL.canParse(config.PUBLIC_URL) ? new URL(config.PUBLIC_URL).origin : null;
-    const appOrigin = config.APP_URL !== undefined && URL.canParse(config.APP_URL) ? new URL(config.APP_URL).origin : null;
-    const permitted =
-      origin === reqOrigin ||
-      origin === publicOrigin ||
-      origin === appOrigin ||
-      config.CORS_ALLOWED_ORIGINS.includes(origin);
-    if (!permitted) {
-      throw new DomainError('FORBIDDEN', 403, 'Nguồn gốc yêu cầu tải lên không hợp lệ');
-    }
-  };
+  const assertNoteUploadOrigin = assertUploadOrigin;
 
   app.post('/api/notes/:noteId/attachments', uploadSlot, async (c) => {
     try {

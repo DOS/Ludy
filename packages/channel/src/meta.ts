@@ -8,6 +8,7 @@
 // long-lived user token has no expiry timer, so it is sealed as is; the user token is dropped.
 import { createHmac } from 'node:crypto';
 import { OAuthHubError } from './oauth-hub.ts';
+import { closeMediaStream, collectBoundedStream, mediaChunksToReadableStream, type MediaStream } from './media-stream.ts';
 import type {
   CommentInput,
   CommentResult,
@@ -217,6 +218,22 @@ export class Graph {
     if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error, retryAfterMs);
   }
 
+  // Streams an Instagram Reel or video Story directly to Meta's resumable upload host without buffering whole in RAM (#414).
+  async uploadInstagramStream(containerId: string, token: string, size: number, chunks: AsyncIterable<Uint8Array>, timeoutMs: number): Promise<void> {
+    if (!/^\d{1,32}$/.test(containerId)) throw new GraphError(400, { message: 'bad container id' });
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      headers: { authorization: `OAuth ${token}`, offset: '0', file_size: String(size), 'content-type': 'application/octet-stream' },
+      body: mediaChunksToReadableStream(chunks),
+      duplex: 'half',
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+    const response = await this.fetch(`https://${META_RUPLOAD_HOST}/ig-api-upload/${this.version}/${containerId}`, init);
+    const retryAfterMs = businessUseCaseRetryMs(response.headers);
+    const json = await readGraphJson<{ success?: unknown; error?: GraphErrorBody }>(response, retryAfterMs);
+    if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error, retryAfterMs);
+  }
+
   // The bytes of a video started with upload_phase=start (#644), to Meta's upload host, in one request. The address is
   // built from the video id Meta answered, never taken from the answer.
   async upload(videoId: string, token: string, bytes: Uint8Array, timeoutMs: number): Promise<void> {
@@ -227,6 +244,22 @@ export class Graph {
       body: new Uint8Array(bytes),
       signal: AbortSignal.timeout(timeoutMs),
     });
+    const retryAfterMs = businessUseCaseRetryMs(response.headers);
+    const json = await readGraphJson<{ success?: unknown; error?: GraphErrorBody }>(response, retryAfterMs);
+    if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error, retryAfterMs);
+  }
+
+  // Streams a Facebook Page Story or Reel directly to Meta's resumable upload host without buffering whole in RAM (#414).
+  async uploadStream(videoId: string, token: string, size: number, chunks: AsyncIterable<Uint8Array>, timeoutMs: number): Promise<void> {
+    if (!/^\d{1,32}$/.test(videoId)) throw new GraphError(400, { message: 'bad video id' });
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      headers: { authorization: `OAuth ${token}`, offset: '0', file_size: String(size), 'content-type': 'application/octet-stream' },
+      body: mediaChunksToReadableStream(chunks),
+      duplex: 'half',
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+    const response = await this.fetch(`https://${META_RUPLOAD_HOST}/video-upload/${this.version}/${videoId}`, init);
     const retryAfterMs = businessUseCaseRetryMs(response.headers);
     const json = await readGraphJson<{ success?: unknown; error?: GraphErrorBody }>(response, retryAfterMs);
     if (!response.ok || !json || json.error || json.success !== true) throw new GraphError(response.status, json?.error, retryAfterMs);
@@ -687,15 +720,30 @@ export class FacebookPagePublisher implements Publisher {
     const video = media[0];
     if (!video || media.length !== 1) return { kind: 'rejected', error: 'bad_request', code: 'ONE_VIDEO_REQUIRED' };
     const cover = videoCoverOf(input.settings);
-    let bytes: Uint8Array;
+    const SINGLE_POST_MAX = 25 * 1024 * 1024;
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
     let thumb: Uint8Array | null = null;
     try {
-      bytes = await input.readMedia(video.fileId);
+      if (input.openMedia) {
+        const opened = await input.openMedia(video.fileId);
+        if (opened.size <= SINGLE_POST_MAX) {
+          bytes = await collectBoundedStream(opened.chunks, opened.size, SINGLE_POST_MAX);
+        } else {
+          stream = opened;
+        }
+      } else {
+        bytes = await input.readMedia(video.fileId);
+      }
       if (cover && 'fileId' in cover) thumb = await input.readMedia(cover.fileId);
     } catch {
+      await closeMediaStream(stream);
       return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
     }
     const title = videoTitle(input.content);
+    if (stream) {
+      return this.publishResumableFeedVideo(input, token, video.mime, stream, title, thumb);
+    }
     const body = new FormData();
     if (title) body.set('title', title);
     body.set('description', feedMessage(input.content));
@@ -704,13 +752,119 @@ export class FacebookPagePublisher implements Publisher {
       const type = coverImageType(thumb);
       body.set('thumb', new Blob([new Uint8Array(thumb)], { type }), type === 'image/png' ? 'cover.png' : 'cover.jpg');
     }
-    body.set('source', new Blob([new Uint8Array(bytes)], { type: video.mime }), video.mime === 'video/quicktime' ? 'video.mov' : 'video.mp4');
+    body.set('source', new Blob([new Uint8Array(bytes as Uint8Array)], { type: video.mime }), video.mime === 'video/quicktime' ? 'video.mov' : 'video.mp4');
     try {
       const answer = await this.graph.call<FeedAnswer>('POST', `${input.externalAccountId}/videos`, { token, multipart: body, video: true, timeoutMs: VIDEO_UPLOAD_TIMEOUT_MS });
       if (typeof answer.id !== 'string' || !/^\d{1,32}$/.test(answer.id)) return { kind: 'unknown', code: 'NO_VIDEO_ID' };
       return { kind: 'accepted', externalId: `${input.externalAccountId}_${answer.id}`, url: `https://www.facebook.com/${input.externalAccountId}/videos/${answer.id}` };
     } catch (error) {
       return graphPublishResult(error);
+    }
+  }
+
+  // Resumable chunked video upload to /{page}/videos for videos over 25 MB (#414): start -> transfer chunks requested
+  // by Meta's start_offset/end_offset (capped at 16 MiB per chunk read) -> finish, keeping worker memory bounded.
+  private async publishResumableFeedVideo(
+    input: PublishInput,
+    token: string,
+    mime: string,
+    stream: MediaStream,
+    title: string | null,
+    thumb: Uint8Array | null,
+  ): Promise<PublishResult> {
+    const page = input.externalAccountId;
+    const filename = mime === 'video/quicktime' ? 'video.mov' : 'video.mp4';
+    const iterator = stream.chunks[Symbol.asyncIterator]();
+    let current: Uint8Array | null = null;
+    let currentOffset = 0;
+    const readExact = async (length: number): Promise<Uint8Array> => {
+      const out = new Uint8Array(length);
+      let written = 0;
+      while (written < length) {
+        if (!current || currentOffset >= current.byteLength) {
+          const step = await iterator.next();
+          if (step.done) throw new Error(`video stream ended early: expected ${length}, got ${written}`);
+          current = step.value;
+          currentOffset = 0;
+          if (current.byteLength === 0) continue;
+        }
+        const take = Math.min(length - written, current.byteLength - currentOffset);
+        out.set(current.subarray(currentOffset, currentOffset + take), written);
+        written += take;
+        currentOffset += take;
+      }
+      return out;
+    };
+    let finishing = false;
+    try {
+      const started = await this.graph.call<{ upload_session_id?: unknown; video_id?: unknown; start_offset?: unknown; end_offset?: unknown }>('POST', `${page}/videos`, {
+        token,
+        form: { upload_phase: 'start', file_size: String(stream.size) },
+        video: true,
+      });
+      const sessionId = typeof started.upload_session_id === 'string' ? started.upload_session_id : '';
+      const videoId = typeof started.video_id === 'string' ? started.video_id : '';
+      if (!sessionId || !/^\d{1,32}$/.test(videoId)) return { kind: 'rejected', error: 'transient', code: 'NO_VIDEO_ID' };
+      let startOffset = Number(started.start_offset ?? 0);
+      let endOffset = Number(started.end_offset ?? stream.size);
+      let cursor = 0;
+      const MAX_FB_CHUNK = 16 * 1024 * 1024;
+      while (startOffset < stream.size) {
+        if (!Number.isInteger(startOffset) || !Number.isInteger(endOffset) || startOffset !== cursor || endOffset <= startOffset || endOffset > stream.size) {
+          return { kind: 'rejected', error: 'transient', code: 'BAD_UPLOAD_OFFSET' };
+        }
+        const chunkLen = Math.min(endOffset - startOffset, MAX_FB_CHUNK);
+        const chunk = await readExact(chunkLen);
+        const form = new FormData();
+        form.set('upload_phase', 'transfer');
+        form.set('upload_session_id', sessionId);
+        form.set('start_offset', String(startOffset));
+        form.set('video_file_chunk', new Blob([new Uint8Array(chunk)], { type: mime }), filename);
+        const transferred = await this.graph.call<{ start_offset?: unknown; end_offset?: unknown }>('POST', `${page}/videos`, {
+          token,
+          multipart: form,
+          video: true,
+          timeoutMs: VIDEO_UPLOAD_TIMEOUT_MS,
+        });
+        cursor += chunkLen;
+        startOffset = Number(transferred.start_offset ?? cursor);
+        endOffset = Number(transferred.end_offset ?? stream.size);
+      }
+      // Drain to EOF so any trailing integrity check in openVerified completes before finishing the post.
+      for (;;) {
+        const step = await iterator.next();
+        if (step.done) break;
+      }
+      const finishForm = new FormData();
+      finishForm.set('upload_phase', 'finish');
+      finishForm.set('upload_session_id', sessionId);
+      if (title) finishForm.set('title', title);
+      finishForm.set('description', feedMessage(input.content));
+      finishForm.set('published', 'true');
+      if (thumb) {
+        const type = coverImageType(thumb);
+        finishForm.set('thumb', new Blob([new Uint8Array(thumb)], { type }), type === 'image/png' ? 'cover.png' : 'cover.jpg');
+      }
+      // Nothing is published on Facebook until upload_phase=finish is sent.
+      finishing = true;
+      const finished = await this.graph.call<{ success?: unknown }>('POST', `${page}/videos`, {
+        token,
+        multipart: finishForm,
+        video: true,
+        timeoutMs: VIDEO_UPLOAD_TIMEOUT_MS,
+      });
+      if (finished.success !== true) return { kind: 'unknown', code: 'NO_VIDEO_ID' };
+      return { kind: 'accepted', externalId: `${page}_${videoId}`, url: `https://www.facebook.com/${page}/videos/${videoId}` };
+    } catch (error) {
+      const result = graphPublishResult(error);
+      if (finishing) return result;
+      if (!(error instanceof GraphError)) return { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' };
+      return result.kind === 'rejected'
+        ? result
+        : { kind: 'rejected', error: 'transient', ...(result.kind === 'unknown' && result.code ? { code: result.code } : {}) };
+    } finally {
+      await iterator.return?.().catch(() => undefined);
+      await closeMediaStream(stream);
     }
   }
 
@@ -769,21 +923,32 @@ export class FacebookPagePublisher implements Publisher {
 
   // upload_phase=start on a Story or Reel edge, then the bytes: the video id, or why nothing was posted.
   private async startVideo(input: PublishInput, token: string, edge: string, video: { fileId: string }): Promise<{ videoId: string } | { rejected: PublishResult }> {
-    let bytes: Uint8Array;
+    let bytes: Uint8Array | null = null;
+    let stream: MediaStream | null = null;
     try {
-      bytes = await input.readMedia(video.fileId);
+      if (input.openMedia) {
+        stream = await input.openMedia(video.fileId);
+      } else {
+        bytes = await input.readMedia(video.fileId);
+      }
     } catch {
       return { rejected: { kind: 'rejected', error: 'bad_request', code: 'MEDIA_UNREADABLE' } };
     }
     try {
       const started = await this.graph.call<{ video_id?: unknown }>('POST', edge, { token, form: { upload_phase: 'start' } });
       if (typeof started.video_id !== 'string' || !/^\d{1,32}$/.test(started.video_id)) return { rejected: { kind: 'rejected', error: 'transient', code: 'NO_VIDEO_ID' } };
-      await this.graph.upload(started.video_id, token, bytes, VIDEO_UPLOAD_TIMEOUT_MS);
+      if (stream) {
+        await this.graph.uploadStream(started.video_id, token, stream.size, stream.chunks, VIDEO_UPLOAD_TIMEOUT_MS);
+      } else {
+        await this.graph.upload(started.video_id, token, bytes as Uint8Array, VIDEO_UPLOAD_TIMEOUT_MS);
+      }
       return { videoId: started.video_id };
     } catch (error) {
       const result = graphPublishResult(error);
       // Nothing is published before the finish call, so an unclear answer here is a failure to retry.
       return { rejected: result.kind === 'rejected' ? result : { kind: 'rejected', error: 'transient', ...(result.kind === 'unknown' && result.code ? { code: result.code } : {}) } };
+    } finally {
+      await closeMediaStream(stream);
     }
   }
 

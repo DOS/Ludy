@@ -12,6 +12,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { client, errorMessage, fetchFile, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { mediaRuleProviders } from '../lib/social.ts';
+import { isUploadAborted, resolveSocialVideoMaxMb, type UploadProgress } from '../lib/social-upload.ts';
 import { drawWatermark, watermarkName } from '../lib/social-watermark.ts';
 import { ErrorText, Spinner } from './ui.tsx';
 import { CropPanel } from './social-crop.tsx';
@@ -313,6 +314,44 @@ export async function askAltText(fileId: string, locale: string, connectionIds?:
 // The media with a suggestion in one image's alt text field; the other images as they are, and nothing if it is gone.
 export const withSuggestedAlt = (media: MediaItem[], fileId: string, altText: string): MediaItem[] => media.map((x) => (x.fileId === fileId ? { ...x, altText } : x));
 
+// Accessible upload progress bar + cancel control for large Social media uploads (#414).
+export function UploadProgressPanel({
+  progress,
+  onCancel,
+}: {
+  progress: UploadProgress;
+  onCancel: () => void;
+}) {
+  const t = useTranslations('social');
+  const label =
+    progress.fileCount > 1
+      ? t('uploadProgressMulti', { current: String(progress.fileIndex + 1), total: String(progress.fileCount), name: progress.filename })
+      : t('uploadProgressLabel', { name: progress.filename });
+  return (
+    <div className="space-y-1.5 rounded-md border border-border bg-muted/40 p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-xs text-foreground">{label}</span>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-xs font-medium text-foreground tabular-nums">{progress.percent}%</span>
+          <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11" onClick={onCancel}>
+            {t('uploadCancel')}
+          </Button>
+        </div>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuenow={progress.percent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="h-2 w-full overflow-hidden rounded-full bg-muted"
+      >
+        <div className="h-full bg-primary transition-[width] duration-150" style={{ width: `${progress.percent}%` }} />
+      </div>
+    </div>
+  );
+}
+
 // onAiUsed: when given (a post's media), an image's alt text may be suggested by AI (#817, #1121): the suggestion fills
 // the field for the member to edit, nothing is saved until the post is, and the post is then AI-assisted (tainted).
 // connectionIds: the channels the images go to, whose strictest alt-text limit the suggestion keeps within.
@@ -372,19 +411,37 @@ export function MediaField({
   // The image being cropped (#636), by its file: moving or removing images while the panel is open never retargets it.
   const [cropping, setCropping] = useState<string | null>(null);
   const croppingItem = cropping === null ? undefined : media.find((m) => m.fileId === cropping);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => uploadAbortRef.current?.abort(), []);
   const upload = useMutation({
     mutationFn: async (files: File[]) => {
       const room = MAX_POST_MEDIA - media.length;
       const chosen = files.slice(0, Math.max(0, room));
-      const { files: stored } = await uploadFiles(chosen, 'social');
-      const sizes = await Promise.all(chosen.map(measure));
-      return stored.map((s, i) => ({ fileId: s.fileId, altText: '', mime: chosen[i]?.type ?? '', sizeBytes: chosen[i]?.size ?? 0, filename: chosen[i]?.name ?? null, ...sizes[i] }));
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+      try {
+        const { files: stored } = await uploadFiles(chosen, 'social', undefined, {
+          onProgress: setUploadProgress,
+          signal: controller.signal,
+        });
+        const sizes = await Promise.all(chosen.map(measure));
+        return stored.map((s, i) => ({ fileId: s.fileId, altText: '', mime: chosen[i]?.type ?? '', sizeBytes: chosen[i]?.size ?? 0, filename: chosen[i]?.name ?? null, ...sizes[i] }));
+      } finally {
+        if (uploadAbortRef.current === controller) uploadAbortRef.current = null;
+        setUploadProgress(null);
+      }
     },
     onSuccess: (added) => {
       onChange([...media, ...added.filter((a) => !media.some((m) => m.fileId === a.fileId))]);
       void queryClient.invalidateQueries({ queryKey: ['social-library'] });
     },
   });
+  const cancelUpload = () => {
+    uploadAbortRef.current?.abort();
+    setUploadProgress(null);
+  };
+  const maxVideoMb = resolveSocialVideoMaxMb(getConfig().socialVideoMaxBytes);
   const move = (i: number, by: number) => {
     const next = [...media];
     const [item] = next.splice(i, 1);
@@ -471,17 +528,18 @@ export function MediaField({
           if (files.length > 0) upload.mutate(files);
         }}
       />
-      <Button variant="outline" size="sm" loading={upload.isPending} disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
+      <Button variant="outline" size="sm" className="max-md:min-h-11" loading={upload.isPending} disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
         {t('addImages')}
       </Button>
-      <Button variant="ghost" size="sm" disabled={disabled} aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>
+      <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={disabled} aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>
         {t(browsing ? 'libraryClose' : 'libraryOpen')}
       </Button>
       {stockEnabled && (
-        <Button variant="ghost" size="sm" disabled={disabled} aria-expanded={stock} onClick={() => setStock(!stock)}>
+        <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={disabled} aria-expanded={stock} onClick={() => setStock(!stock)}>
           {t(stock ? 'stock.close' : 'stock.open')}
         </Button>
       )}
+      {uploadProgress && <UploadProgressPanel progress={uploadProgress} onCancel={cancelUpload} />}
       {browsing && !disabled && <LibraryPicker media={media} onChange={onChange} />}
       {stock && stockEnabled && !disabled && (
         <StockPhotoSearch
@@ -495,9 +553,9 @@ export function MediaField({
         />
       )}
       <p className="text-xs text-subtle-foreground">
-        {[t('imagesHint'), ...mediaRuleProviders(providers).map((p) => t(`imagesRule.${p}`))].join(' ')}
+        {[t('imagesHint', { max: String(maxVideoMb) }), ...mediaRuleProviders(providers).map((p) => t(`imagesRule.${p}`))].join(' ')}
       </p>
-      {upload.error && <ErrorText>{errorMessage(upload.error)}</ErrorText>}
+      {upload.error && !isUploadAborted(upload.error) && <ErrorText>{errorMessage(upload.error)}</ErrorText>}
       {describe.error && <ErrorText>{errorMessage(describe.error)}</ErrorText>}
       {stamp.error && <ErrorText>{errorMessage(stamp.error)}</ErrorText>}
     </div>
