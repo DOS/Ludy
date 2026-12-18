@@ -158,11 +158,31 @@ function serializeMeetingTerminal<T>(meetingId: string, fn: () => Promise<T>): P
 }
 
 async function closeOffscreenOnce(meetingId?: string): Promise<void> {
-  if (meetingId !== undefined) {
-    if (closedOffscreenIds.has(meetingId)) return;
+  if (meetingId !== undefined && closedOffscreenIds.has(meetingId)) return;
+  let closed = true;
+  if (typeof chrome.offscreen?.closeDocument === 'function') {
+    closed = await chrome.offscreen.closeDocument().then(
+      () => true,
+      () => false,
+    );
+  }
+  if (meetingId !== undefined && closed) {
     addBoundedSet(closedOffscreenIds, meetingId);
   }
-  await closeOffscreen();
+}
+
+async function removeMatchingRecordingKey(meetingId: string): Promise<boolean> {
+  let currentRec: RecordingState | undefined;
+  let readOk = true;
+  try {
+    currentRec = (await chrome.storage.local.get(RECORDING_KEY))[RECORDING_KEY] as RecordingState | undefined;
+  } catch {
+    readOk = false;
+  }
+  if (!readOk || currentRec?.meetingId === meetingId) {
+    return removeRecordingKeyWithRetry();
+  }
+  return true;
 }
 
 async function recordUploadedRecentMeetingOnce(input: {
@@ -331,7 +351,7 @@ async function markLost(lost: LostState): Promise<void> {
     const pendingScope =
       pendingStartScopes.get(lost.meetingId) ??
       storedScope ??
-      (ownsRecording ? (capturedInFlightScope ?? inFlightStartScope) : null);
+      (ownsRecording ? capturedInFlightScope : null);
     const orgId = cachedRecording?.orgId ?? pendingScope?.orgId;
     const tokenId = cachedRecording?.tokenId ?? pendingScope?.tokenId;
     const address = cachedRecording?.address ?? pendingScope?.address ?? state.apiAddress;
@@ -512,12 +532,14 @@ async function start(request: StartRequest): Promise<StartReply> {
     reply = await sendCaptureStartToOffscreen(message);
   } catch {
     await closeOffscreen();
+    await setBadge(null).catch(() => undefined);
     return { ok: false, reason: 'setup' };
   } finally {
     if (inFlightStartScope === scope) inFlightStartScope = null;
   }
   if (!reply.ok) {
     await closeOffscreen();
+    await setBadge(null).catch(() => undefined);
     return reply;
   }
   const recording: RecordingState = {
@@ -533,10 +555,7 @@ async function start(request: StartRequest): Promise<StartReply> {
   setBoundedMap(activeRecordings, reply.meetingId, recording);
   if (stoppedRecordingIds.has(reply.meetingId)) {
     await serializeMeetingTerminal(reply.meetingId, async () => {
-      const currentRec = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
-      if (currentRec?.meetingId === reply.meetingId) {
-        await removeRecordingKeyWithRetry().catch(() => undefined);
-      }
+      await removeMatchingRecordingKey(reply.meetingId).catch(() => undefined);
       await setBadge(null).catch(() => undefined);
       await closeOffscreenOnce(reply.meetingId).catch(() => undefined);
     });
@@ -554,10 +573,7 @@ async function start(request: StartRequest): Promise<StartReply> {
       await chrome.runtime.sendMessage({ target: 'offscreen', type: 'capture-stop' }).catch(() => undefined);
     }
     await serializeMeetingTerminal(reply.meetingId, async () => {
-      const currentRec = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
-      if (currentRec?.meetingId === reply.meetingId) {
-        await removeRecordingKeyWithRetry().catch(() => undefined);
-      }
+      await removeMatchingRecordingKey(reply.meetingId).catch(() => undefined);
       await closeOffscreenOnce(reply.meetingId).catch(() => undefined);
       await setBadge(null).catch(() => undefined);
     });
@@ -565,10 +581,7 @@ async function start(request: StartRequest): Promise<StartReply> {
   }
   if (stoppedRecordingIds.has(reply.meetingId)) {
     await serializeMeetingTerminal(reply.meetingId, async () => {
-      const currentRec = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
-      if (currentRec?.meetingId === reply.meetingId) {
-        await removeRecordingKeyWithRetry().catch(() => undefined);
-      }
+      await removeMatchingRecordingKey(reply.meetingId).catch(() => undefined);
       if (uploadedRecordingIds.has(reply.meetingId)) {
         await chrome.storage.local.remove(pendingScopeKey(reply.meetingId)).catch(() => undefined);
       }
@@ -701,11 +714,7 @@ async function runStop(): Promise<StopReply> {
   if (existing) setBoundedMap(activeRecordings, existing.meetingId, existing);
   if (existing && stoppedRecordingIds.has(existing.meetingId)) {
     return serializeMeetingTerminal(existing.meetingId, async () => {
-      const currentRec = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
-      let removed = true;
-      if (currentRec?.meetingId === existing.meetingId) {
-        removed = await removeRecordingKeyWithRetry();
-      }
+      const removed = await removeMatchingRecordingKey(existing.meetingId);
       await setBadge(null).catch(() => undefined);
       await closeOffscreenOnce(existing.meetingId).catch(() => undefined);
       return removed ? { ok: false, reason: 'idle' } : { ok: false, reason: 'error' };
@@ -729,11 +738,7 @@ async function runStop(): Promise<StopReply> {
       if (existing) {
         recordStoppedRecordingId(existing.meetingId);
         return serializeMeetingTerminal(existing.meetingId, async () => {
-          const currentRec = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
-          let removed = true;
-          if (currentRec?.meetingId === existing.meetingId) {
-            removed = await removeRecordingKeyWithRetry();
-          }
+          const removed = await removeMatchingRecordingKey(existing.meetingId);
           await setBadge(null).catch(() => undefined);
           return removed ? { ok: false, reason: 'idle' } : { ok: false, reason: 'error' };
         });

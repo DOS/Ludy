@@ -584,4 +584,59 @@ describe('background worker capture races and no-receiver cleanup (#9996)', () =
     expect(otherErrorReply).toEqual({ ok: false, reason: 'error' });
     expect(bgOtherError.storageData[RECORDING_KEY]).toMatchObject({ meetingId: TEST_MEETING_ID });
   });
+
+  it('never leaks an unrelated in-flight start org/token scope onto a duplicate lost event for an already-stopped meeting', async () => {
+    const captureStartSent = createDeferred<void>();
+    const startReplyDeferred = createDeferred<{ ok: true; meetingId: string; startedAt: number; micMissing: boolean }>();
+
+    const bg = await bootBackgroundWorker({
+      getContexts: async () => [],
+      fetchMock: makeFetchOk(),
+      sendMessage: async (msg) => {
+        if (msg.type === 'capture-start') {
+          captureStartSent.resolve();
+          return startReplyDeferred.promise;
+        }
+        return { ok: false, reason: 'idle' };
+      },
+    });
+
+    // First, an old recording (without org scope) was already lost/stopped.
+    await bg.sendAsync({
+      type: 'lost',
+      reason: 'unknown',
+      meetingId: TEST_MEETING_ID,
+      title: 'Old Unscoped Call',
+      uploaded: false,
+    });
+    expect(bg.storageData[pendingScopeKey(TEST_MEETING_ID)]).toBeUndefined();
+
+    // Now a new recording starts for org-1 / tok-1.
+    const startPromise = bg.sendAsync(makeStartRequest('stream-org1-new'));
+    await captureStartSent.promise;
+
+    // Duplicate late lost arrives for the old already-stopped meeting while the new start is in flight.
+    await bg.sendAsync({
+      type: 'lost',
+      reason: 'unknown',
+      meetingId: TEST_MEETING_ID,
+      title: 'Old Unscoped Call',
+      uploaded: false,
+    });
+
+    // Must NOT stamp org-1 / tok-1 onto the unrelated old meeting's LOST_KEY or pendingScopeKey.
+    expect(bg.storageData[pendingScopeKey(TEST_MEETING_ID)]).toBeUndefined();
+    expect((bg.storageData[LOST_KEY] as { orgId?: string; tokenId?: string } | undefined)?.orgId).toBeUndefined();
+    expect((bg.storageData[LOST_KEY] as { orgId?: string; tokenId?: string } | undefined)?.tokenId).toBeUndefined();
+
+    // New start completes cleanly for TEST_MEETING_ID_2.
+    startReplyDeferred.resolve({
+      ok: true,
+      meetingId: TEST_MEETING_ID_2,
+      startedAt: 1_700_000_000_000,
+      micMissing: false,
+    });
+    expect(await startPromise).toMatchObject({ ok: true, meetingId: TEST_MEETING_ID_2 });
+    expect(bg.storageData[RECORDING_KEY]).toMatchObject({ meetingId: TEST_MEETING_ID_2, orgId: 'org-1', tokenId: 'tok-1' });
+  });
 });
