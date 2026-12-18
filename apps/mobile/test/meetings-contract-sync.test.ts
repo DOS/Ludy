@@ -26,6 +26,10 @@ import {
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
   buildChatRecapWriteInput,
+  buildFollowupDraftInput,
+  buildFollowupNoteInput,
+  buildFollowupSendPayload,
+  buildFollowupWordingInput,
   buildMinutesShareUrl,
   buildRecordPrefillFromAgendaEvent,
   buildOpenActionsInput,
@@ -52,6 +56,22 @@ import {
   DIGEST_MEETINGS_MAX,
   digestFactsKeyOf,
   digestPageFactsKey,
+  FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY,
+  FOLLOWUP_CLOSING_MAX,
+  FOLLOWUP_GREETING_MAX,
+  FOLLOWUP_HINT_MAX,
+  FOLLOWUP_LEAD_MAX,
+  FOLLOWUP_NOTE_MAX,
+  FOLLOWUP_RECIPIENTS_MAX,
+  FOLLOWUP_REPLIES_MAX,
+  FOLLOWUP_REPLY_ITEMS_MAX,
+  FOLLOWUP_REPLY_MESSAGE_CHARS_MAX,
+  FOLLOWUP_REPLY_MESSAGES_MAX,
+  FOLLOWUP_REPLY_QUOTE_CHARS_MAX,
+  FOLLOWUP_SENDS_PER_MEETING_PER_DAY,
+  FOLLOWUP_STAGES,
+  FOLLOWUP_STYLES,
+  FOLLOWUP_SUBJECT_MAX,
   foldSpeakerName,
   hasDisallowedTranscriptWordChars,
   ITEMS_PER_MEETING_MAX,
@@ -64,6 +84,7 @@ import {
   MINUTES_LINKS_MAX,
   MINUTES_PAGE_PATH,
   MINUTES_TOKEN_PATTERN,
+  normalizeFollowupEmail,
   OPEN_ACTION_OWNER_SCOPES,
   OPEN_ACTIONS_OFFSET_MAX,
   OPEN_ACTIONS_SEARCH_MAX,
@@ -83,6 +104,14 @@ import {
   RESULT_SUMMARY_MAX,
   sanitizeChatRecapAnswer,
   sanitizeChatRecapStatus,
+  sanitizeFollowupDraft,
+  sanitizeFollowupNoteAnswer,
+  sanitizeFollowupNoteStatus,
+  sanitizeFollowupReplies,
+  sanitizeFollowupReplyCheckAnswer,
+  sanitizeFollowupReplyStatus,
+  sanitizeFollowupSent,
+  sanitizeFollowupWording,
   SECTION_TEXT_MAX,
   SECTIONS_MAX,
   SERIES_ITEMS_MAX,
@@ -156,6 +185,23 @@ interface ContractExports {
   digestLines: (facts: unknown) => Array<{ date: string; meeting: string; text: string }>;
   DIRECT_UPLOAD_MAX_BYTES: number;
   factsKeyOf: (texts: readonly string[]) => string;
+  FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY: number;
+  FOLLOWUP_CLOSING_MAX: number;
+  FOLLOWUP_GREETING_MAX: number;
+  FOLLOWUP_HINT_MAX: number;
+  FOLLOWUP_LEAD_MAX: number;
+  FOLLOWUP_NOTE_MAX: number;
+  FOLLOWUP_RECIPIENTS_MAX: number;
+  FOLLOWUP_REPLIES_MAX: number;
+  FOLLOWUP_REPLY_ITEMS_MAX: number;
+  FOLLOWUP_REPLY_MESSAGE_CHARS_MAX: number;
+  FOLLOWUP_REPLY_MESSAGES_MAX: number;
+  FOLLOWUP_REPLY_QUOTE_CHARS_MAX: number;
+  FOLLOWUP_SENDS_PER_MEETING_PER_DAY: number;
+  FOLLOWUP_STAGES: readonly string[];
+  FOLLOWUP_STYLES: readonly string[];
+  FOLLOWUP_SUBJECT_MAX: number;
+  followupAddress: (value: string) => string | null;
   hasDisallowedTranscriptWordChars: (word: string) => boolean;
   HIGHLIGHT_SECOND_MAX: number;
   HIGHLIGHTS_PER_MEMBER_MAX: number;
@@ -227,6 +273,18 @@ interface ContractExports {
   zDigestFacts: ContractSchema;
   zDigestStatus: ContractSchema;
   zDraftReview: ContractSchema;
+  zFollowupDraft: ContractSchema;
+  zFollowupDraftAsk: ContractSchema;
+  zFollowupNoteAnswer: ContractSchema;
+  zFollowupNoteAsk: ContractSchema;
+  zFollowupNoteStatus: ContractSchema;
+  zFollowupReplies: ContractSchema;
+  zFollowupReplyCheckAnswer: ContractSchema;
+  zFollowupReplyStatus: ContractSchema;
+  zFollowupSendCall: ContractSchema;
+  zFollowupSent: ContractSchema;
+  zFollowupWording: ContractSchema;
+  zFollowupWordingAsk: ContractSchema;
   zHighlightAdd: ContractSchema;
   zHighlightRemove: ContractSchema;
   zHighlights: ContractSchema;
@@ -1639,5 +1697,294 @@ describe('mobile meetings.create request body matches contract schema', () => {
     const chatRecapBlock = contractSource.slice(chatRecapStart, chatRecapStart + 260);
     expect(chatRecapBlock).toContain('status: oc.input(zMeetingRef).output(zChatRecapStatus)');
     expect(chatRecapBlock).toContain('write: oc.input(zChatRecapInput).output(zChatRecapAnswer)');
+  });
+
+  it('keeps Slice 3t meetings.followup.* constants, inputs, outputs, and all 8 RPC bindings aligned with @ludy/kernel-contract (#9741)', async () => {
+    const contract = await loadContract();
+
+    expect(FOLLOWUP_RECIPIENTS_MAX).toBe(contract.FOLLOWUP_RECIPIENTS_MAX);
+    expect(FOLLOWUP_SENDS_PER_MEETING_PER_DAY).toBe(contract.FOLLOWUP_SENDS_PER_MEETING_PER_DAY);
+    expect(FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY).toBe(contract.FOLLOWUP_ADDRESSES_PER_MEMBER_PER_DAY);
+    expect(FOLLOWUP_SUBJECT_MAX).toBe(contract.FOLLOWUP_SUBJECT_MAX);
+    expect(FOLLOWUP_GREETING_MAX).toBe(contract.FOLLOWUP_GREETING_MAX);
+    expect(FOLLOWUP_LEAD_MAX).toBe(contract.FOLLOWUP_LEAD_MAX);
+    expect(FOLLOWUP_CLOSING_MAX).toBe(contract.FOLLOWUP_CLOSING_MAX);
+    expect(FOLLOWUP_HINT_MAX).toBe(contract.FOLLOWUP_HINT_MAX);
+    expect(FOLLOWUP_NOTE_MAX).toBe(contract.FOLLOWUP_NOTE_MAX);
+    expect(FOLLOWUP_STYLES).toEqual(contract.FOLLOWUP_STYLES);
+    expect(FOLLOWUP_STAGES).toEqual(contract.FOLLOWUP_STAGES);
+    expect(FOLLOWUP_REPLIES_MAX).toBe(contract.FOLLOWUP_REPLIES_MAX);
+    expect(FOLLOWUP_REPLY_ITEMS_MAX).toBe(contract.FOLLOWUP_REPLY_ITEMS_MAX);
+    expect(FOLLOWUP_REPLY_MESSAGES_MAX).toBe(contract.FOLLOWUP_REPLY_MESSAGES_MAX);
+    expect(FOLLOWUP_REPLY_MESSAGE_CHARS_MAX).toBe(contract.FOLLOWUP_REPLY_MESSAGE_CHARS_MAX);
+    expect(FOLLOWUP_REPLY_QUOTE_CHARS_MAX).toBe(contract.FOLLOWUP_REPLY_QUOTE_CHARS_MAX);
+
+    for (const sample of [
+      'Minh.An+sales@Example.COM',
+      '  a@b.example.test  ',
+      'a@x.test,b@y.test',
+      'not-an-email',
+      'user@localhost',
+      'bad@-domain.test',
+      '',
+    ]) {
+      expect(normalizeFollowupEmail(sample)).toBe(contract.followupAddress(sample));
+    }
+
+    const USER_ID = '00000000-0000-4000-8000-000000000011';
+    const IDEMPOTENCY_KEY = '00000000-0000-4000-8000-000000000022';
+    const BATCH_ID = '00000000-0000-4000-8000-000000000033';
+    const ITEM_ID = '00000000-0000-4000-8000-000000000044';
+    const CONV_ID = '00000000-0000-4000-8000-000000000055';
+
+    // 1. meetings.followup.draft input & output
+    for (const draftCase of [
+      { meetingId: MEETING_ID },
+      { meetingId: MEETING_ID, stage: 'published' as const, versionLanguage: 'en' as const },
+      { meetingId: MEETING_ID, stage: 'published' as const, bilingual: true },
+      { meetingId: MEETING_ID, stage: 'draft' as const },
+    ]) {
+      const built = buildFollowupDraftInput(draftCase);
+      expect(built.ok).toBe(true);
+      if (built.ok) {
+        expect(contract.zFollowupDraftAsk.safeParse(built.payload).success).toBe(true);
+      }
+    }
+
+    const sanitizedDraft = sanitizeFollowupDraft(
+      {
+        meetingId: MEETING_ID,
+        lang: 'vi',
+        org: 'Cong ty Minh An',
+        stage: 'published',
+        hasPublished: true,
+        hasDraft: false,
+        availableVersions: ['en'],
+        bilingual: true,
+        secondary: {
+          lang: 'en',
+          facts: {
+            summary: 'Agreed Q4 timeline.',
+            decisions: ['Ship in December'],
+            items: [{ title: 'Send contract', who: 'Minh An', when: '2026-12-25' }],
+          },
+        },
+        factsKey: 'facts-key-1',
+        facts: {
+          summary: 'Thống nhất tiến độ quý 4.',
+          decisions: ['Giao hàng trong tháng 12'],
+          items: [{ title: 'Gửi hợp đồng', who: 'Minh An', when: '25/12/2026' }],
+        },
+        words: {
+          subject: 'Tóm tắt cuộc họp 18/12/2026',
+          greeting: 'Xin chào,',
+          lead: 'Cảm ơn bạn đã dành thời gian cho cuộc họp.',
+          closing: 'Nếu có điều gì chưa đúng, bạn hãy báo lại.',
+        },
+        recipients: [
+          {
+            kind: 'party',
+            id: USER_ID,
+            name: 'Anh Nam',
+            email: 'nam@example.com',
+            alreadySent: false,
+          },
+        ],
+        sendsLeft: 3,
+      },
+      MEETING_ID,
+    );
+    expect(contract.zFollowupDraft.safeParse(sanitizedDraft).success).toBe(true);
+
+    // 2. meetings.followup.wording input & output
+    const wordingInput = buildFollowupWordingInput({
+      meetingId: MEETING_ID,
+      stage: 'published',
+      versionLanguage: 'en',
+      hint: 'Concise and warm',
+    });
+    expect(wordingInput.ok).toBe(true);
+    if (wordingInput.ok) {
+      expect(contract.zFollowupWordingAsk.safeParse(wordingInput.payload).success).toBe(true);
+    }
+    expect(
+      contract.zFollowupWording.safeParse(
+        sanitizeFollowupWording({
+          ai: 'used',
+          words: {
+            lead: 'Cảm ơn anh chị đã tham gia buổi trao đổi hôm nay.',
+            closing: 'Rất mong nhận phản hồi từ anh chị.',
+          },
+        }),
+      ).success,
+    ).toBe(true);
+
+    // 3. meetings.followup.noteStatus input & output
+    expect(contract.zMeetingRef.safeParse({ meetingId: MEETING_ID }).success).toBe(true);
+    expect(
+      contract.zFollowupNoteStatus.safeParse(
+        sanitizeFollowupNoteStatus(
+          { meetingId: MEETING_ID, enabled: true, reason: null },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+
+    // 4. meetings.followup.note input & output
+    const noteInput = buildFollowupNoteInput({
+      meetingId: MEETING_ID,
+      stage: 'published',
+      hint: 'Ngắn gọn',
+    });
+    expect(noteInput.ok).toBe(true);
+    if (noteInput.ok) {
+      expect(contract.zFollowupNoteAsk.safeParse(noteInput.payload).success).toBe(true);
+    }
+    expect(
+      contract.zFollowupNoteAnswer.safeParse(
+        sanitizeFollowupNoteAnswer({
+          ai: 'used',
+          errorCode: null,
+          note: 'Xin chào anh Nam, cảm ơn anh đã họp hôm nay.',
+          dropped: 0,
+        }),
+      ).success,
+    ).toBe(true);
+
+    // 5. meetings.followup.send input (structured & personal_note) & output
+    const structuredSend = buildFollowupSendPayload({
+      meetingId: MEETING_ID,
+      style: 'structured',
+      stage: 'published',
+      bilingual: true,
+      factsKey: sanitizedDraft.factsKey,
+      subject: sanitizedDraft.words.subject,
+      greeting: sanitizedDraft.words.greeting,
+      lead: sanitizedDraft.words.lead,
+      closing: sanitizedDraft.words.closing,
+      fromVy: false,
+      reviewed: false,
+      confirmUnpublished: false,
+      suggestedRecipients: sanitizedDraft.recipients,
+      recipients: ['nam@example.com', 'ngoai@example.org'],
+      confirmedOutsiders: ['ngoai@example.org'],
+      confirmRepeat: false,
+      sendsLeft: 3,
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+    expect(structuredSend.ok).toBe(true);
+    if (structuredSend.ok) {
+      expect(contract.zFollowupSendCall.safeParse(structuredSend.payload).success).toBe(true);
+    }
+
+    const personalSend = buildFollowupSendPayload({
+      meetingId: MEETING_ID,
+      style: 'personal_note',
+      stage: 'draft',
+      factsKey: sanitizedDraft.factsKey,
+      subject: 'Cảm ơn cuộc họp hôm nay',
+      body: 'Xin chào anh Nam, mình gửi lại các nội dung đã trao đổi.',
+      fromVy: true,
+      reviewed: true,
+      confirmUnpublished: true,
+      suggestedRecipients: sanitizedDraft.recipients,
+      recipients: ['nam@example.com'],
+      confirmedOutsiders: [],
+      confirmRepeat: false,
+      sendsLeft: 2,
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
+    expect(personalSend.ok).toBe(true);
+    if (personalSend.ok) {
+      expect(contract.zFollowupSendCall.safeParse(personalSend.payload).success).toBe(true);
+    }
+
+    expect(
+      contract.zFollowupSent.safeParse(
+        sanitizeFollowupSent(
+          { meetingId: MEETING_ID, batchId: BATCH_ID, queued: 2, suppressed: 0 },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+
+    // 6. meetings.followup.replies output
+    expect(
+      contract.zFollowupReplies.safeParse(
+        sanitizeFollowupReplies(
+          {
+            meetingId: MEETING_ID,
+            inboxAccess: true,
+            unverified: 1,
+            recipients: [
+              {
+                address: 'nam@example.com',
+                repliedAt: '2026-12-18T08:00:00.000Z',
+                conversationId: CONV_ID,
+              },
+              {
+                address: 'lan@example.com',
+                repliedAt: null,
+                conversationId: null,
+              },
+            ],
+          },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+
+    // 7. meetings.followup.replyStatus output
+    expect(
+      contract.zFollowupReplyStatus.safeParse(
+        sanitizeFollowupReplyStatus(
+          { meetingId: MEETING_ID, enabled: true, reason: null },
+          MEETING_ID,
+        ),
+      ).success,
+    ).toBe(true);
+
+    // 8. meetings.followup.replyCheck output
+    expect(
+      contract.zFollowupReplyCheckAnswer.safeParse(
+        sanitizeFollowupReplyCheckAnswer({
+          state: 'checked',
+          errorCode: null,
+          dropped: 1,
+          itemsCut: 3,
+          repliesCut: 2,
+          mailsCut: 4,
+          repliesClipped: 1,
+          items: [
+            {
+              itemId: ITEM_ID,
+              title: 'Gửi hợp đồng',
+              status: 'confirmed',
+              quote: 'Bên mình đồng ý với tiến độ gửi hợp đồng trước thứ Sáu.',
+              address: 'nam@example.com',
+              conversationId: CONV_ID,
+              repliedAt: '2026-12-18T08:00:00.000Z',
+            },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
+
+    // Lock contract source to confirm all 8 meetings.followup.* RPC bindings
+    const contractSource = readFileSync(
+      join(REPO_ROOT, 'packages/kernel-contract/src/contract-meetings-notes.ts'),
+      'utf8',
+    );
+    const followupStart = contractSource.indexOf('followup: {');
+    expect(followupStart).toBeGreaterThan(-1);
+    const followupBlock = contractSource.slice(followupStart, followupStart + 900);
+    expect(followupBlock).toContain('draft: oc.input(zFollowupDraftAsk).output(zFollowupDraft)');
+    expect(followupBlock).toContain('replies: oc.input(zMeetingRef).output(zFollowupReplies)');
+    expect(followupBlock).toContain('replyStatus: oc.input(zMeetingRef).output(zFollowupReplyStatus)');
+    expect(followupBlock).toContain('replyCheck: oc.input(zMeetingRef).output(zFollowupReplyCheckAnswer)');
+    expect(followupBlock).toContain('wording: oc.input(zFollowupWordingAsk).output(zFollowupWording)');
+    expect(followupBlock).toContain('noteStatus: oc.input(zMeetingRef).output(zFollowupNoteStatus)');
+    expect(followupBlock).toContain('note: oc.input(zFollowupNoteAsk).output(zFollowupNoteAnswer)');
+    expect(followupBlock).toContain('send: oc.input(zFollowupSendCall).output(zFollowupSent)');
   });
 });
