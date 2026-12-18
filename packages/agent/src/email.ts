@@ -1691,8 +1691,8 @@ export class EmailWriter {
     const plain = oneLine(request.plainExplanation, 320);
     if (!plain) return { kind: 'none', code: 'EMPTY' };
 
-    const safeHour = Math.max(0, Math.min(23, Math.trunc(request.hour)));
-    const safeWeekday = Math.max(1, Math.min(7, Math.trunc(request.weekday)));
+    const safeHour = Number.isFinite(request.hour) ? Math.max(0, Math.min(23, Math.trunc(request.hour))) : 9;
+    const safeWeekday = Number.isFinite(request.weekday) ? Math.max(1, Math.min(7, Math.trunc(request.weekday))) : 2;
     const timeLabel = `${String(safeHour).padStart(2, '0')}:00`;
     const slotClicks = NON_NEGATIVE_COUNT(request.slotClicks);
     const slotReplies = NON_NEGATIVE_COUNT(request.slotReplies);

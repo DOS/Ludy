@@ -2398,7 +2398,16 @@ export function EmailCampaignsPanel({
                                 const weekdayLabel = t(`sendTimeWeekdays.${weekdayKey}`);
                                 const hourLabel = formatSlotHour(slot.hour);
                                 const slotInputValue = toDatetimeLocalValue(slot.suggestedSendAt);
-                                const isApplied = Boolean(trimmedScheduleAt && slotInputValue && trimmedScheduleAt === slotInputValue);
+                                const parsedScheduleMs = trimmedScheduleAt ? Date.parse(trimmedScheduleAt) : Number.NaN;
+                                const parsedSlotMs = slotInputValue ? Date.parse(slotInputValue) : Number.NaN;
+                                const isApplied = Boolean(
+                                  trimmedScheduleAt &&
+                                    slotInputValue &&
+                                    (trimmedScheduleAt === slotInputValue ||
+                                      (Number.isFinite(parsedScheduleMs) &&
+                                        Number.isFinite(parsedSlotMs) &&
+                                        parsedScheduleMs === parsedSlotMs)),
+                                );
                                 return (
                                   <div
                                     key={`${slot.weekday}-${slot.hour}`}

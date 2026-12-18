@@ -165,18 +165,38 @@ vi.mock('@ludy/ui/components/sheet', async () => {
   };
 });
 
-vi.mock('@ludy/ui/components/dialog', () => ({
-  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <div data-mock-dialog="">{children}</div> : null),
-  DialogContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel?: string } & Record<string, unknown>) => (
-    <div role="dialog" data-close-label={closeLabel} {...rest}>
-      {children}
-    </div>
-  ),
-  DialogHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  DialogTitle: ({ children, className }: { children?: ReactNode; className?: string }) => <h2 className={className}>{children}</h2>,
-  DialogDescription: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
-  DialogFooter: ({ children, className }: { children?: ReactNode; className?: string }) => <div className={className}>{children}</div>,
-}));
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { cloneElement, isValidElement } = await import('react');
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+      open === false ? null : <div data-mock-dialog="">{children}</div>,
+    DialogTrigger: ({
+      render,
+      children,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) =>
+      isValidElement(render)
+        ? cloneElement(render as ReactElement<Record<string, unknown>>, rest, children)
+        : <button type="button" {...rest}>{children}</button>,
+    DialogClose: ({
+      render,
+      children,
+      ...rest
+    }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) =>
+      isValidElement(render)
+        ? cloneElement(render as ReactElement<Record<string, unknown>>, rest, children)
+        : <button type="button" {...rest}>{children}</button>,
+    DialogContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel?: string } & Record<string, unknown>) => (
+      <div role="dialog" data-close-label={closeLabel} {...rest}>
+        {children}
+      </div>
+    ),
+    DialogHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+    DialogTitle: ({ children, className }: { children?: ReactNode; className?: string }) => <h2 className={className}>{children}</h2>,
+    DialogDescription: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
+    DialogFooter: ({ children, className }: { children?: ReactNode; className?: string }) => <div className={className}>{children}</div>,
+  };
+});
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();

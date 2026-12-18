@@ -80,8 +80,8 @@ export function formatSendTimeWeekday(weekday: number, language: EmailTemplateLo
  * ISO weekday (1=Mon..7=Sun) and hour (0..23) in Asia/Ho_Chi_Minh, at least 15 minutes after `now`.
  */
 export function nextVietnamSlotIso(weekday: number, hour: number, now: Date = new Date()): string {
-  const safeWeekday = Math.max(1, Math.min(7, Math.trunc(weekday)));
-  const safeHour = Math.max(0, Math.min(23, Math.trunc(hour)));
+  const safeWeekday = Number.isFinite(weekday) ? Math.max(1, Math.min(7, Math.trunc(weekday))) : 2;
+  const safeHour = Number.isFinite(hour) ? Math.max(0, Math.min(23, Math.trunc(hour))) : 9;
 
   const vnNow = new Date(now.getTime() + VIETNAM_OFFSET_MS);
   const vnYear = vnNow.getUTCFullYear();
@@ -191,6 +191,7 @@ export function computeBestSendTimeSuggestion(params: {
   // Merge duplicate (weekday, hour) entries defensively and drop invalid coordinates.
   const merged = new Map<string, SendTimeBucket>();
   for (const raw of params.buckets) {
+    if (!Number.isFinite(raw.weekday) || !Number.isFinite(raw.hour)) continue;
     const weekday = Math.trunc(raw.weekday);
     const hour = Math.trunc(raw.hour);
     if (weekday < 1 || weekday > 7 || hour < 0 || hour > 23) continue;

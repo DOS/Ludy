@@ -36,6 +36,7 @@ function addBucketCount(
   count: number,
 ): void {
   if (!Number.isFinite(count) || count <= 0) return;
+  if (!Number.isFinite(weekday) || !Number.isFinite(hour)) return;
   const w = Math.trunc(weekday);
   const h = Math.trunc(hour);
   if (w < 1 || w > 7 || h < 0 || h > 23) return;

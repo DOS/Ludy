@@ -244,11 +244,17 @@ SUITE('email campaign send-time suggestion (#9835)', () => {
       await admin(
         `INSERT INTO ludy_kernel.mail_message
            (org_id, id, stream, source, source_id, template_key, template_version, to_address, to_hash,
-            subject, payload, message_id_header, status, attempts, sent_at, created_at, updated_at)
+            subject, payload, message_id_header, status, attempts, created_at, updated_at)
          VALUES
            ($1, $2, 'marketing', 'email.campaign', $3, 'email.campaign', 1, $4, $5,
-            '[QC] Past campaign', '{}'::jsonb, $6, 'delivered', 1, $7, $7, $7)`,
+            '[QC] Past campaign', '{}'::jsonb, $6, 'queued', 0, $7, $7)`,
         [params.orgId, msgId, campaignId, emailAddr, addrHash, `<${msgId}@ludy-test.example>`, params.deliveredAt],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'delivered', attempts = 1, sent_at = $3, updated_at = $3
+          WHERE org_id = $1 AND id = $2`,
+        [params.orgId, msgId, params.deliveredAt],
       );
       await admin(
         `INSERT INTO ludy_kernel.mail_event
