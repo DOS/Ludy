@@ -20,6 +20,7 @@ import {
   appendNoteLineToBody,
   buildActionItemCreatePayload,
   buildActionItemEditPayload,
+  buildAgendaSetReadEventsPayload,
   buildChaptersSavePayload,
   buildChatRecapWriteInput,
   buildDecisionRegisterInput,
@@ -32,6 +33,7 @@ import {
   buildMeetingLinkAddPayload,
   buildMeetingLinkRemovePayload,
   buildMeetingListInput,
+  buildMorningSetPayload,
   buildNextMeetingConfirmPayload,
   buildNotesSavePayload,
   buildOpenActionsInput,
@@ -52,12 +54,14 @@ import {
   buildTranscriptWordLookalikesInput,
   buildTranscriptWordMatchesInput,
   buildUpcomingPrepCards,
+  buildWeeklySetPayload,
   canBulkReplaceDraftTranscript,
   canCorrectDraftTranscriptSegment,
   canEditActionItem,
   canManageMeetingMinutesLinks,
   canManageMeetingSeries,
   canManageMeetingTrackers,
+  canUsePersonalMeetingSettings,
   canViewMeetingLoad,
   canViewMeetingSeries,
   cleanMeetingLabelText,
@@ -89,6 +93,8 @@ import {
   resolveMeetingVisibilityMode,
   sanitizeAgendaNext,
   sanitizeAgendaPrep,
+  sanitizeAgendaReadEventsSet,
+  sanitizeCalendarConnections,
   sanitizeChatRecapAnswer,
   sanitizeChatRecapStatus,
   sanitizeFollowupDraft,
@@ -103,11 +109,13 @@ import {
   sanitizeMeetingBriefFacts,
   sanitizeMeetingBriefStatus,
   sanitizeMeetingLoadWeek,
+  sanitizeMeetingsTodayFacts,
   sanitizeMeetingTrackerAlertState,
   sanitizeMeetingTrackerDone,
   sanitizeMeetingTrackerHits,
   sanitizeMeetingTrackerTerms,
   sanitizeMeetingTrackerWeek,
+  sanitizeMorningNoticeState,
   sanitizeNextMeetingConfirmed,
   sanitizeNextMeetingStatus,
   sanitizeRedactedResult,
@@ -117,6 +125,7 @@ import {
   sanitizeTranscriptWordLookalikesStatus,
   sanitizeTranscriptWordMatches,
   sanitizeUpcomingAgendaList,
+  sanitizeWeeklyNoticeState,
   selectCleanActionItems,
   SERIES_PICKER_LIST_LIMIT,
   validateMeetingAskQuestion,
@@ -128,6 +137,8 @@ import {
   type ActionItemEditBaseline,
   type ActionItemEditDraft,
   type ActionItemEdited,
+  type CalendarConnectionItem,
+  type CalendarReadEventsSetResult,
   type ChapterDraftRow,
   type ChartPosition,
   type DecisionRegister,
@@ -182,6 +193,7 @@ import {
   type MeetingLinkTargets,
   type MeetingListItem,
   type MeetingLoadWeek,
+  type MeetingsTodayFacts,
   type MeetingNotes,
   type MeetingNotesEnhanced,
   type MeetingNotesPreview,
@@ -226,6 +238,8 @@ import {
   type MinutesTemplateCopy,
   type MinutesTemplateView,
   type MobileTranscriptExportFormat,
+  type MorningContentMode,
+  type MorningNoticeState,
   type NextMeetingConfirmed,
   type NextMeetingStatus,
   type OpenActionItemDismissed,
@@ -237,6 +251,7 @@ import {
   type ResolvedMeetingLink,
   type UpcomingAgendaEvent,
   type UpcomingPrepCard,
+  type WeeklyNoticeState,
 } from './model.ts';
 
 export type MeetingActionFailureReason = MeetingFailureReasonKey;
@@ -689,6 +704,18 @@ function mapMeetingError<T>(
   }
   if (code === 'TRACKER_TERM_NOT_FOUND') {
     return { ok: false, reason: 'tracker-term-not-found', code };
+  }
+  if (code === 'TIME_ZONE_NOT_SERVED') {
+    return { ok: false, reason: 'time-zone-not-served', code };
+  }
+  if (code === 'CALENDAR_NOT_FOUND') {
+    return { ok: false, reason: 'calendar-not-found', code };
+  }
+  if (code === 'CALENDAR_NOT_ACTIVE') {
+    return { ok: false, reason: 'calendar-not-active', code };
+  }
+  if (code === 'CALENDAR_READ_SCOPE_MISSING') {
+    return { ok: false, reason: 'calendar-read-scope-missing', code };
   }
   if (isMeetingNotFoundError(error)) {
     return { ok: false, reason: 'not-found', code };
@@ -4807,6 +4834,219 @@ export async function loadMeetingLoadWeek(
       ok: true,
       value: sanitizeMeetingLoadWeek(raw, built.weeksBack),
     };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+// --- Slice 3w: Today Hub, Personal Morning/Weekly Digest Schedules & Calendar Read-Events Toggle (#9769) ---
+
+/**
+ * Loads today's scheduled calendar meetings and their deterministic pre-meeting brief facts
+ * (`meetings.today.facts`, zero AI, row-secured per member). Strictly skipped for viewer role.
+ */
+export async function loadMeetingsTodayFacts(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MeetingsTodayFacts>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (!canUsePersonalMeetingSettings({ role: input.role })) return { ok: false, reason: 'viewer' };
+
+  try {
+    const raw = await deps.client.meetings.today.facts({});
+    const parsed = sanitizeMeetingsTodayFacts(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the calling member's personal Morning Briefing schedule (`meetings.morning.get`, zero AI).
+ */
+export async function loadMorningNotice(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MorningNoticeState>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (!canUsePersonalMeetingSettings({ role: input.role })) return { ok: false, reason: 'viewer' };
+
+  try {
+    const raw = await deps.client.meetings.morning.get({});
+    return {
+      ok: true,
+      value: sanitizeMorningNoticeState(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Saves the calling member's personal Morning Briefing schedule (`meetings.morning.set`).
+ * Enforces `vyLines: false` whenever disabled or count-only mode is selected.
+ */
+export async function setMorningNotice(
+  deps: MeetingActionDeps,
+  input: {
+    enabled: boolean;
+    minute?: number;
+    timeZone?: string;
+    language: Locale;
+    content?: MorningContentMode;
+    vyLines?: boolean;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<MorningNoticeState>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (!canUsePersonalMeetingSettings({ role: input.role })) return { ok: false, reason: 'viewer' };
+
+  const payload = buildMorningSetPayload({
+    enabled: input.enabled,
+    ...(input.minute !== undefined ? { minute: input.minute } : {}),
+    ...(input.timeZone !== undefined ? { timeZone: input.timeZone } : {}),
+    language: input.language,
+    ...(input.content !== undefined ? { content: input.content } : {}),
+    ...(input.vyLines !== undefined ? { vyLines: input.vyLines } : {}),
+  });
+
+  try {
+    const raw = await deps.client.meetings.morning.set(payload);
+    return {
+      ok: true,
+      value: sanitizeMorningNoticeState(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the calling member's personal Monday Weekly Digest schedule (`meetings.weekly.get`, zero AI).
+ */
+export async function loadWeeklyNotice(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<WeeklyNoticeState>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (!canUsePersonalMeetingSettings({ role: input.role })) return { ok: false, reason: 'viewer' };
+
+  try {
+    const raw = await deps.client.meetings.weekly.get({});
+    return {
+      ok: true,
+      value: sanitizeWeeklyNoticeState(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Saves the calling member's personal Monday Weekly Digest schedule (`meetings.weekly.set`, zero AI).
+ */
+export async function setWeeklyNotice(
+  deps: MeetingActionDeps,
+  input: {
+    enabled: boolean;
+    minute?: number;
+    timeZone?: string;
+    language: Locale;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<WeeklyNoticeState>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (!canUsePersonalMeetingSettings({ role: input.role })) return { ok: false, reason: 'viewer' };
+
+  const payload = buildWeeklySetPayload({
+    enabled: input.enabled,
+    ...(input.minute !== undefined ? { minute: input.minute } : {}),
+    ...(input.timeZone !== undefined ? { timeZone: input.timeZone } : {}),
+    language: input.language,
+  });
+
+  try {
+    const raw = await deps.client.meetings.weekly.set(payload);
+    return {
+      ok: true,
+      value: sanitizeWeeklyNoticeState(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Loads the calling member's connected external calendars (`calendar.connections`).
+ * Strictly skipped for viewer role to keep personal settings read-only without unnecessary calls.
+ */
+export async function loadCalendarConnections(
+  deps: MeetingActionDeps,
+  input: {
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<CalendarConnectionItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (!canUsePersonalMeetingSettings({ role: input.role })) return { ok: false, reason: 'viewer' };
+
+  try {
+    const raw = await deps.client.calendar.connections();
+    return {
+      ok: true,
+      value: sanitizeCalendarConnections(raw),
+    };
+  } catch (error) {
+    return mapMeetingError(error, deps.onKernelError);
+  }
+}
+
+/**
+ * Toggles calendar event-reading on an active Google/Microsoft connection (`meetings.agenda.setReadEvents`).
+ * Turning off immediately clears the caller's cached calendar events on the server.
+ */
+export async function setCalendarReadEvents(
+  deps: MeetingActionDeps,
+  input: {
+    connectionId: string;
+    enabled: boolean;
+    role: OrgRole;
+    accessRevoked?: boolean;
+  },
+): Promise<MeetingActionOutcome<CalendarReadEventsSetResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  if (input.accessRevoked) return { ok: false, reason: 'auth' };
+  if (!canUsePersonalMeetingSettings({ role: input.role })) return { ok: false, reason: 'viewer' };
+
+  const built = buildAgendaSetReadEventsPayload({
+    connectionId: input.connectionId,
+    enabled: input.enabled,
+  });
+  if (!built.ok) return { ok: false, reason: built.reason };
+
+  try {
+    const raw = await deps.client.meetings.agenda.setReadEvents(built.payload);
+    const parsed = sanitizeAgendaReadEventsSet(raw);
+    if (!parsed) return { ok: false, reason: 'refused' };
+    return { ok: true, value: parsed };
   } catch (error) {
     return mapMeetingError(error, deps.onKernelError);
   }
