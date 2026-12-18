@@ -431,7 +431,7 @@ export function BalanceConfirmView({
                           {inv.currency && inv.currency !== data.currency && (
                             <Badge
                               variant="outline"
-                              className="ml-1.5 px-1.5 py-0 font-sans text-[10px] font-normal"
+                              className="ml-1.5 px-1.5 py-0 font-sans text-xs font-normal"
                               data-testid="balance-confirm-invoice-currency-badge"
                             >
                               {inv.currency}

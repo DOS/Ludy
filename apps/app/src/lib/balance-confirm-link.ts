@@ -12,7 +12,7 @@ import {
 import { apiUrl } from './api-base.ts';
 import { apiErrorFromResponse } from './errors.ts';
 
-export { addNoindexMeta, copyText } from './minutes-link.ts';
+export { addNoindexMeta } from './minutes-link.ts';
 export { subscribeToHash } from './quote-hash.ts';
 
 export const BALANCE_CONFIRM_PATH = '/-/balance-confirm';
