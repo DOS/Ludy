@@ -82,24 +82,22 @@ export const salesOrderSettlementQuery = defineQuery({
     for (const id of input.orderIds) if (!asked.has(id.toLowerCase())) asked.set(id.toLowerCase(), id);
     const orderIds = [...asked.keys()];
 
-    // The drafted lines of the orders, with the draft's state and buyer.
+    // The drafted lines of the orders, with the draft's state.
     const draftLines = await ctx.trx
       .selectFrom('ludy_finance.einvoice_draft_line as l')
       .innerJoin('ludy_finance.einvoice_draft as d', (join) => join.onRef('d.org_id', '=', 'l.org_id').onRef('d.legal_entity_id', '=', 'l.legal_entity_id').onRef('d.id', '=', 'l.draft_id'))
-      .select(['l.source_id', 'd.state', 'd.buyer_party_id'])
+      .select(['l.source_id', 'd.state'])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.source_kind', '=', ORDER_SOURCE_KIND)
       .where('l.source_id', 'in', orderIds)
       .execute();
     const statesByOrder = new Map<string, string[]>();
-    const buyers = new Set<string>();
     for (const r of draftLines) {
       if (r.source_id === null) continue;
       const key = r.source_id.toLowerCase();
       const states = statesByOrder.get(key) ?? [];
       states.push(r.state);
       statesByOrder.set(key, states);
-      if (r.buyer_party_id !== null) buyers.add(r.buyer_party_id);
     }
 
     // The buyers' sale documents in the books whose lines carry one of the orders; a party and the parties marked as its duplicates are one customer.
