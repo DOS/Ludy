@@ -677,13 +677,11 @@ describe('mounted DOM & accessibility workbench tests (#9807)', () => {
       clickNode(container.querySelector('[data-testid="minutes-version-filter-reset"]'));
     });
     expect(container.querySelector('[data-testid="minutes-version-progress"]')?.textContent).toContain('Filled 3/3 segments');
-    const summaryTextarea = container.querySelector('[data-testid="minutes-version-segment-summary"]')?.querySelector('textarea');
-    expect(summaryTextarea?.value || summaryTextarea?.textContent).toBe('Agreed 1,250,000 VND.');
     await act(async () => {
       clickNode(container.querySelector('[data-testid="minutes-version-copy-orig-summary"]'));
       await flushMicrotasks();
     });
-    expect(summaryTextarea?.value || summaryTextarea?.textContent).toBe('Agreed 1,250,000 VND.');
+    expect(container.querySelector('[data-testid="minutes-version-segment-summary"]')?.querySelector('textarea')?.value).toBe('Agreed 1,250,000 VND.');
     expect(state.copiedTexts.at(-1)).toContain('1.250.000 VND');
     expect(container.querySelector('[data-testid="minutes-version-orig-copy-status"]')?.textContent).toContain('clipboard');
 
@@ -706,6 +704,7 @@ describe('mounted DOM & accessibility workbench tests (#9807)', () => {
     });
     expect(state.publishCalls).toHaveLength(1);
     expect(state.publishCalls[0]?.segments).toHaveLength(3);
+    expect(state.publishCalls[0]?.segments.find((s) => s.key === 'summary')?.text).toBe('Agreed 1,250,000 VND.');
   });
 
   it('MinutesVersionSwitch copies sanitized published second-language version with live feedback', async () => {
