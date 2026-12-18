@@ -107,6 +107,13 @@ function mapApiKeySqlError(error: unknown): never {
   if (message.includes('SIGN_API_KEY_INVALID_EXPIRY')) {
     throw new DomainError('SIGN_INVALID_EXPIRY', 422, 'API key expiry must be in the future');
   }
+  if (message.includes('SIGN_API_DIRECT_SEND_DISABLED')) {
+    throw new DomainError(
+      'SIGN_API_DIRECT_SEND_DISABLED',
+      403,
+      'Direct send via API is disabled for this organization; enable it in eSign Settings first',
+    );
+  }
   if (message.includes('SIGN_FORBIDDEN')) {
     throw new DomainError('SIGN_FORBIDDEN', 403, 'Only workspace owners and admins can manage API keys');
   }
@@ -136,7 +143,7 @@ const zApiKeyCreateCommandInput = z.strictObject({
   name: z.string().trim().min(1).max(120),
   keyPrefix: z.string().regex(/^ludy_sk_[A-Za-z0-9_-]{8,16}$/),
   keySha256: z.string().regex(/^[0-9a-f]{64}$/),
-  scopes: z.array(zSignApiKeyScope).min(1).max(2),
+  scopes: z.array(zSignApiKeyScope).min(1).max(3),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 

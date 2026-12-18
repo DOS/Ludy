@@ -12,6 +12,8 @@ import {
   SIGN_BRAND_GREETING_MAX,
   SIGN_BRAND_LOGO_MAX_BYTES,
   SIGN_BRAND_MIN_CONTRAST_ON_WHITE,
+  SIGN_EMBED_ORIGINS_MAX,
+  normalizeSignEmbedOrigin,
   tableWrite,
   zSignBrandingResetInput,
   zSignBrandingSaveInput,
@@ -20,7 +22,14 @@ import {
   type SignBrandingSaveResult,
   type SignBrandingSettings,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  hasFreshMfa,
+  type CommandContext,
+  type QueryContext,
+} from '@ludy/kernel-runtime';
 import { signManifest } from './manifest.ts';
 import type { SignCommandList, SignQueryList } from './shared.ts';
 
@@ -49,6 +58,9 @@ const SIGN_BRAND_SETTINGS_WRITE = tableWrite(signManifest.tables, 'ludy_sign', '
   'footer_text',
   'default_email_greeting',
   'hide_ludy_badge',
+  'embed_enabled',
+  'embed_allowed_origins',
+  'api_direct_send_enabled',
   'version',
   'updated_by',
   'created_at',
@@ -169,6 +181,9 @@ function toBrandingSettings(row: {
   footer_text: string | null;
   default_email_greeting: string | null;
   hide_ludy_badge: boolean;
+  embed_enabled: boolean;
+  embed_allowed_origins: string[];
+  api_direct_send_enabled: boolean;
   version: number;
   updated_at: Date | string;
 }): SignBrandingSettings {
@@ -179,9 +194,49 @@ function toBrandingSettings(row: {
     footerText: row.footer_text,
     defaultEmailGreeting: row.default_email_greeting,
     hideLudyBadge: row.hide_ludy_badge,
+    embedEnabled: row.embed_enabled,
+    embedAllowedOrigins: Array.isArray(row.embed_allowed_origins) ? row.embed_allowed_origins : [],
+    apiDirectSendEnabled: row.api_direct_send_enabled,
     version: row.version,
     updatedAt: (row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at)).toISOString(),
   };
+}
+
+function assertSensitiveSignSettingsStepUp(ctx: CommandContext, what: string): void {
+  if (ctx.actor.type === 'user' && ctx.actor.aal === 'aal2' && !hasFreshMfa(ctx.actor)) {
+    throw new DomainError(
+      'STEP_UP_REQUIRED',
+      403,
+      `Fresh two-factor authentication (MFA within 5 minutes) is required to ${what}`,
+    );
+  }
+}
+
+function normalizeSignEmbedOriginsList(raw: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const normalized = normalizeSignEmbedOrigin(item);
+    if (!normalized) {
+      throw new DomainError(
+        'SIGN_INVALID_EMBED_ORIGIN',
+        422,
+        'Embed origin must be a valid https:// origin without wildcards, paths, or query strings',
+      );
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  if (out.length > SIGN_EMBED_ORIGINS_MAX) {
+    throw new DomainError(
+      'SIGN_TOO_MANY_EMBED_ORIGINS',
+      422,
+      `At most ${SIGN_EMBED_ORIGINS_MAX} embed origins are allowed`,
+    );
+  }
+  return out.sort();
 }
 
 /**
@@ -220,6 +275,9 @@ const signBrandingGet = defineQuery({
         'footer_text',
         'default_email_greeting',
         'hide_ludy_badge',
+        'embed_enabled',
+        'embed_allowed_origins',
+        'api_direct_send_enabled',
         'version',
         'updated_at',
       ])
@@ -280,10 +338,27 @@ const signBrandingSave = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_sign.brand_settings')
-      .select(['id', 'version'])
+      .select(['id', 'version', 'embed_enabled', 'embed_allowed_origins', 'api_direct_send_enabled'])
       .where('org_id', '=', ctx.orgId)
       .forUpdate()
       .executeTakeFirst();
+
+    const prevEmbedEnabled = existing?.embed_enabled ?? false;
+    const prevEmbedOrigins = Array.isArray(existing?.embed_allowed_origins) ? existing.embed_allowed_origins : [];
+    const prevDirectSendEnabled = existing?.api_direct_send_enabled ?? false;
+
+    const nextEmbedEnabled = input.embedEnabled ?? prevEmbedEnabled;
+    const nextEmbedOrigins =
+      input.embedAllowedOrigins !== undefined
+        ? normalizeSignEmbedOriginsList(input.embedAllowedOrigins)
+        : prevEmbedOrigins;
+    const nextDirectSendEnabled = input.apiDirectSendEnabled ?? prevDirectSendEnabled;
+
+    const prevOriginSet = new Set(prevEmbedOrigins);
+    const addedOrigin = nextEmbedOrigins.some((origin) => !prevOriginSet.has(origin));
+    if ((!prevDirectSendEnabled && nextDirectSendEnabled) || (!prevEmbedEnabled && nextEmbedEnabled) || addedOrigin) {
+      assertSensitiveSignSettingsStepUp(ctx, 'enable direct send API or allow iframe embed origins');
+    }
 
     const nextVersion = existing ? existing.version + 1 : 1;
     const saved = existing
@@ -296,6 +371,9 @@ const signBrandingSave = defineCommand({
             footer_text: footerText,
             default_email_greeting: defaultEmailGreeting,
             hide_ludy_badge: input.hideLudyBadge,
+            embed_enabled: nextEmbedEnabled,
+            embed_allowed_origins: nextEmbedOrigins,
+            api_direct_send_enabled: nextDirectSendEnabled,
             version: nextVersion,
             updated_by: userId,
             updated_at: ctx.now,
@@ -309,6 +387,9 @@ const signBrandingSave = defineCommand({
             'footer_text',
             'default_email_greeting',
             'hide_ludy_badge',
+            'embed_enabled',
+            'embed_allowed_origins',
+            'api_direct_send_enabled',
             'version',
             'updated_at',
           ])
@@ -323,6 +404,9 @@ const signBrandingSave = defineCommand({
             footer_text: footerText,
             default_email_greeting: defaultEmailGreeting,
             hide_ludy_badge: input.hideLudyBadge,
+            embed_enabled: nextEmbedEnabled,
+            embed_allowed_origins: nextEmbedOrigins,
+            api_direct_send_enabled: nextDirectSendEnabled,
             version: 1,
             updated_by: userId,
             created_at: ctx.now,
@@ -335,6 +419,9 @@ const signBrandingSave = defineCommand({
             'footer_text',
             'default_email_greeting',
             'hide_ludy_badge',
+            'embed_enabled',
+            'embed_allowed_origins',
+            'api_direct_send_enabled',
             'version',
             'updated_at',
           ])
@@ -350,6 +437,9 @@ const signBrandingSave = defineCommand({
       hasFooterText,
       hasDefaultEmailGreeting,
       hideLudyBadge: input.hideLudyBadge,
+      embedEnabled: nextEmbedEnabled,
+      embedOriginCount: nextEmbedOrigins.length,
+      apiDirectSendEnabled: nextDirectSendEnabled,
       logoBytes,
       version: saved.version,
     });

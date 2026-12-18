@@ -8673,6 +8673,9 @@ export interface SignBrandSettingsTable {
   footer_text: string | null;
   default_email_greeting: string | null;
   hide_ludy_badge: Generated<boolean>;
+  embed_enabled: Generated<boolean>;
+  embed_allowed_origins: Generated<string[]>;
+  api_direct_send_enabled: Generated<boolean>;
   version: Generated<number>;
   updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;

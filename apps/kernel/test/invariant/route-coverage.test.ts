@@ -189,15 +189,14 @@ const PUBLIC: Record<string, string> = {
     'public Finance online balance confirmation link view (#9888, Wave 5B-1): POST JSON body with 43-char 256-bit capability token (never in URL), stored only as SHA-256 link_token_hash, enforces publicPageAllowed (org_app_on + active non-viewer issuer with legal_entity le_scope + billing entitlement) -> uniform opaque 404, per-IP and per-token-hash rate limits, 2 KiB body cap, no-store/no-referrer/nosniff/noindex headers, and frozen snapshot projection without internal IDs',
   '/api/finance/balance-confirm/respond':
     'public Finance online balance confirmation link response (#9888, Wave 5B-1): POST JSON body with mandatory x-balance-confirm-token header before body parsing, enforces publicPageAllowed (org_app_on + active non-viewer issuer with legal_entity le_scope + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits and ConcurrencyLimiter({ total: 4, perKey: 2 }), 8 KiB JSON cap, single-response already_responded 409 lock, and writes exclusively via ludy_finance.balance_confirmation_public_respond',
+  '/api/v1/sign/envelopes/:id/send':
+    'external eSign REST opt-in envelope send (#9930 Wave 34B): Bearer org API key hashed via SHA-256, enforces sign:send scope and org api_direct_send_enabled = true opt-in, org_app_on + entitlement opaque 404, tight per-key rate limit (10/min), and strict exclusion of hr_contract and meeting_minutes envelopes',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
-const PENDING: Record<string, string> = {
-  '/api/v1/sign/envelopes/:id/send':
-    'external eSign REST opt-in envelope send (#9929 Step 0 / #9930 Wave 34B): Bearer org API key hashed via SHA-256, enforces sign:send scope and org api_direct_send_enabled = true opt-in, org_app_on + entitlement opaque 404, tight per-key rate limit (10/min), and strict exclusion of hr_contract and meeting_minutes envelopes',
-};
+const PENDING: Record<string, string> = {};
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
 const WEB_DIST = mkdtempSync(join(tmpdir(), 'ludy-route-coverage-'));

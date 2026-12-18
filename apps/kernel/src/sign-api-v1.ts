@@ -33,6 +33,7 @@ import {
 export const SIGN_API_V1_IP_PER_MINUTE = 120;
 export const SIGN_API_V1_KEY_READ_PER_MINUTE = 60;
 export const SIGN_API_V1_KEY_DRAFT_PER_MINUTE = 20;
+export const SIGN_API_V1_KEY_SEND_PER_MINUTE = 10;
 
 const API_KEY_BEARER_RE = /^Bearer\s+(ludy_sk_[A-Za-z0-9_-]{32,64})$/i;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -61,6 +62,23 @@ interface RawSqlActionResult {
   sha256?: string;
   id?: string;
   orgSlug?: string;
+  envelopeStatus?: string;
+  signers?: unknown[];
+}
+
+export interface SignApiV1SendSigner {
+  signerId: string;
+  name: string;
+  roleLabel: string;
+  deliveryMode: string;
+  signingUrl: string | null;
+  embedUrl: string | null;
+}
+
+export interface SignApiV1SendResult {
+  envelopeId: string;
+  status: 'sent';
+  signers: SignApiV1SendSigner[];
 }
 
 export interface SignApiV1FileSource {
@@ -75,7 +93,7 @@ export interface SignApiV1FileSource {
 export type SignApiV1Outcome<T> =
   | { status: 'unauthorized' }
   | { status: 'not_found' }
-  | { status: 'forbidden'; requiredScope: SignApiKeyScope }
+  | { status: 'forbidden'; requiredScope: SignApiKeyScope; code?: string | undefined; message?: string | undefined }
   | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'ok'; data: T };
 
@@ -124,6 +142,20 @@ function throwActionError(row: RawSqlActionResult): never {
       throw new DomainError('SIGN_EMAIL_REQUIRED', status, message);
     case 'SIGN_ENVELOPE_NOT_SEALED':
       throw new DomainError('SIGN_ENVELOPE_NOT_SEALED', status, message);
+    case 'SIGN_ENVELOPE_NOT_DRAFT':
+      throw new DomainError('SIGN_ENVELOPE_NOT_DRAFT', status, message);
+    case 'SIGN_ENVELOPE_EXPIRED':
+      throw new DomainError('SIGN_ENVELOPE_EXPIRED', status, message);
+    case 'SIGN_APPROVAL_NOT_APPROVED':
+      throw new DomainError('SIGN_APPROVAL_NOT_APPROVED', status, message);
+    case 'SIGN_NO_SIGNERS':
+      throw new DomainError('SIGN_NO_SIGNERS', status, message);
+    case 'SIGN_SIGNATURE_FIELD_REQUIRED':
+      throw new DomainError('SIGN_SIGNATURE_FIELD_REQUIRED', status, message);
+    case 'SIGN_FIELD_OUT_OF_BOUNDS':
+      throw new DomainError('SIGN_FIELD_OUT_OF_BOUNDS', status, message);
+    case 'SIGN_API_DIRECT_SEND_DISABLED':
+      throw new DomainError('SIGN_API_DIRECT_SEND_DISABLED', status, message);
     default:
       throw new DomainError('VALIDATION', status, message);
   }
@@ -412,6 +444,74 @@ export async function runSignApiV1FromTemplate(
       id: res.id,
       status: 'draft',
       reviewUrl,
+    },
+  };
+}
+
+export async function runSignApiV1EnvelopeSend(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  envelopeId: string,
+  baseAppUrl: string,
+  meta: SignRequestMeta,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<SignApiV1Outcome<SignApiV1SendResult>> {
+  const auth = await authenticateApiKey(runtime, billing, authHeader, 'sign:send', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+  if (!UUID_RE.test(envelopeId)) return { status: 'not_found' };
+
+  const ipHash = signIpHash(meta.ip);
+  const userAgent = sanitizeSignUserAgent(meta.userAgent);
+  const cleanBase = baseAppUrl.replace(/\/+$/, '');
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ out: RawSqlActionResult }>`
+      SELECT ludy_sign.api_key_send_envelope(
+        ${auth.keySha256}::text,
+        ${envelopeId}::uuid,
+        ${cleanBase}::text,
+        ${ipHash}::text,
+        ${userAgent}::text
+      ) AS out
+    `.execute(db);
+    return rows[0]?.out;
+  });
+
+  if (!res || res.status === 'unauthorized') return { status: 'unauthorized' };
+  if (res.status === 'not_found' || res.status === 'envelope_not_found') {
+    return { status: 'not_found' };
+  }
+  if (res.status === 'forbidden') {
+    return {
+      status: 'forbidden',
+      requiredScope: 'sign:send',
+      ...(res.code ? { code: res.code } : {}),
+      ...(res.message ? { message: res.message } : {}),
+    };
+  }
+  if (res.status === 'error') throwActionError(res);
+  if (!res.envelopeId) return { status: 'not_found' };
+
+  const rawSigners = Array.isArray(res.signers) ? res.signers : [];
+  const signers: SignApiV1SendSigner[] = rawSigners
+    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .map((item) => ({
+      signerId: String(item.signerId ?? ''),
+      name: String(item.name ?? ''),
+      roleLabel: String(item.roleLabel ?? ''),
+      deliveryMode: String(item.deliveryMode ?? ''),
+      signingUrl: typeof item.signingUrl === 'string' ? item.signingUrl : null,
+      embedUrl: typeof item.embedUrl === 'string' ? item.embedUrl : null,
+    }));
+
+  return {
+    status: 'ok',
+    data: {
+      envelopeId: res.envelopeId,
+      status: 'sent',
+      signers,
     },
   };
 }

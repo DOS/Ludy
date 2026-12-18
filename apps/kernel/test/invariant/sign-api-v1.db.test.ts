@@ -392,6 +392,7 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
         ip: new RateLimiter({ perMinute: 100 }),
         keyRead: tightKeyReadLimit,
         keyDraft: new RateLimiter({ perMinute: 1 }),
+        keySend: new RateLimiter({ perMinute: 1 }),
         pdfReads: tightPdfReads,
       },
     });
@@ -2111,5 +2112,269 @@ suite('eSign Slice 5c `/api/v1/sign/*` and scoped API key invariants (#4441)', (
       ),
     );
     expect(remaining).toBe(0);
+  });
+
+  it('enforces Wave 34B opt-in sign:send REST API and /-/sign?embed=1 CSP invariants (#9930)', async () => {
+    const freshMfa = { aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) };
+    const staleMfa = { aal: 'aal2' as const, mfaAt: Math.floor(Date.now() / 1000) - 600 };
+
+    // 1. By default, api_direct_send_enabled = false: creating a sign:send key is refused (403 SIGN_API_DIRECT_SEND_DISABLED).
+    const refusedKey = await rpc<{ code?: string }>(
+      'sign/api_keys/create',
+      owner,
+      { name: 'Send Key While Disabled', scopes: ['sign:send'] },
+      orgA.slug,
+      freshMfa,
+    );
+    expect(refusedKey.status).toBe(403);
+    expect(refusedKey.body.code).toBe('SIGN_API_DIRECT_SEND_DISABLED');
+
+    // 2. Enabling direct send or embed origins requires fresh MFA when aal2 is stale.
+    const staleSave = await rpc<{ code?: string }>(
+      'sign/branding/save',
+      owner,
+      {
+        hideLudyBadge: false,
+        embedEnabled: true,
+        embedAllowedOrigins: ['https://portal.example.com'],
+        apiDirectSendEnabled: true,
+      },
+      orgA.slug,
+      staleMfa,
+    );
+    expect(staleSave.status).toBe(403);
+    expect(staleSave.body.code).toBe('STEP_UP_REQUIRED');
+
+    // Invalid (non-HTTPS / wildcard / path) embed origins are rejected with 422.
+    for (const badOrigin of ['http://portal.example.com', 'https://*.example.com', 'https://portal.example.com/path']) {
+      const badRes = await rpc<{ code?: string }>(
+        'sign/branding/save',
+        owner,
+        {
+          hideLudyBadge: false,
+          embedEnabled: true,
+          embedAllowedOrigins: [badOrigin],
+          apiDirectSendEnabled: false,
+        },
+        orgA.slug,
+        freshMfa,
+      );
+      expect(badRes.status).toBe(422);
+      expect(badRes.body.code).toBe('SIGN_INVALID_EMBED_ORIGIN');
+    }
+
+    // 3. Default hosted /-/sign ALWAYS keeps frame-ancestors 'none' and X-Frame-Options.
+    const defaultSignPage = await app.request('/-/sign');
+    expect(defaultSignPage.status).toBe(200);
+    expect(defaultSignPage.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(defaultSignPage.headers.get('x-frame-options')).toBeTruthy();
+
+    // Before embed is enabled, /-/sign?embed=1&org=<slug> also keeps frame-ancestors 'none'.
+    const disabledEmbedPage = await app.request(`/-/sign?embed=1&org=${encodeURIComponent(orgA.slug)}`);
+    expect(disabledEmbedPage.status).toBe(200);
+    expect(disabledEmbedPage.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+
+    // Enable both embed (strict HTTPS origin) and apiDirectSendEnabled with fresh MFA.
+    const enabledSave = await rpc<{
+      configured: boolean;
+      branding: { embedEnabled: boolean; embedAllowedOrigins: string[]; apiDirectSendEnabled: boolean };
+    }>(
+      'sign/branding/save',
+      owner,
+      {
+        hideLudyBadge: false,
+        embedEnabled: true,
+        embedAllowedOrigins: ['https://portal.example.com', 'https://erp.example.vn:8443'],
+        apiDirectSendEnabled: true,
+      },
+      orgA.slug,
+      freshMfa,
+    );
+    expect(enabledSave.status).toBe(200);
+    expect(enabledSave.body.branding.embedEnabled).toBe(true);
+    expect(enabledSave.body.branding.apiDirectSendEnabled).toBe(true);
+    expect(enabledSave.body.branding.embedAllowedOrigins).toEqual([
+      'https://erp.example.vn:8443',
+      'https://portal.example.com',
+    ]);
+
+    // Default hosted /-/sign STILL keeps frame-ancestors 'none' even after embed_enabled = true.
+    const stillDefaultPage = await app.request('/-/sign');
+    expect(stillDefaultPage.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(stillDefaultPage.headers.get('x-frame-options')).toBeTruthy();
+
+    // /-/sign?embed=1&org=<orgA.slug> emits exact validated HTTPS frame-ancestors and strips X-Frame-Options.
+    const embedPage = await app.request(`/-/sign?embed=1&org=${encodeURIComponent(orgA.slug)}`);
+    expect(embedPage.status).toBe(200);
+    expect(embedPage.headers.get('content-security-policy')).toContain(
+      'frame-ancestors https://erp.example.vn:8443 https://portal.example.com',
+    );
+    expect(embedPage.headers.get('x-frame-options')).toBeNull();
+
+    // Unentitled org reverts to frame-ancestors 'none'.
+    const unentitledEmbedPage = await appUnentitled.request(`/-/sign?embed=1&org=${encodeURIComponent(orgA.slug)}`);
+    expect(unentitledEmbedPage.status).toBe(200);
+    expect(unentitledEmbedPage.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+
+    // 4. Create a sign:send + sign:draft key and a sign:draft-only key.
+    const sendKeyRes = await rpc<{ apiKey: { id: string; scopes: string[] }; secret: string }>(
+      'sign/api_keys/create',
+      owner,
+      { name: 'Wave34B Direct Send Key', scopes: ['sign:draft', 'sign:send'] },
+      orgA.slug,
+      freshMfa,
+    );
+    expect(sendKeyRes.status).toBe(200);
+    expect(sendKeyRes.body.apiKey.scopes).toEqual(['sign:draft', 'sign:send']);
+    const sendSecret = sendKeyRes.body.secret;
+
+    const draftOnlyRes = await rpc<{ secret: string }>(
+      'sign/api_keys/create',
+      owner,
+      { name: 'Wave34B Draft Only Key', scopes: ['sign:draft'] },
+      orgA.slug,
+      freshMfa,
+    );
+    expect(draftOnlyRes.status).toBe(200);
+    const draftOnlySecret = draftOnlyRes.body.secret;
+
+    // 5. from-template STILL creates draft-only envelopes.
+    const draftCreateRes = await apiPost(
+      '/api/v1/sign/envelopes/from-template',
+      `Bearer ${sendSecret}`,
+      {
+        templateId: ids.activeTpl,
+        title: 'Wave 34B API Send Envelope',
+        recipients: [
+          { roleKey: 'client', name: 'Nguyen Van A', email: 'party-a@example.com' },
+          { roleKey: 'legal_cc', name: 'Phap Che', email: 'legal@example.com' },
+        ],
+      },
+      app,
+      '198.51.100.201',
+    );
+    expect(draftCreateRes.status).toBe(201);
+    const drafted = (await draftCreateRes.json()) as { id: string; status: string };
+    expect(drafted.status).toBe('draft');
+
+    // Draft-only key is refused on /send (403 FORBIDDEN).
+    const noScopeSend = await apiPost(
+      `/api/v1/sign/envelopes/${drafted.id}/send`,
+      `Bearer ${draftOnlySecret}`,
+      {},
+      app,
+      '198.51.100.202',
+    );
+    expect(noScopeSend.status).toBe(403);
+
+    // Confidential envelopes (hr_contract & meeting_minutes) and foreign-org envelopes return opaque 404.
+    for (const excludedId of [ids.hrEnv, ids.mtgEnv, ids.orgBEnv]) {
+      const excludedRes = await apiPost(
+        `/api/v1/sign/envelopes/${excludedId}/send`,
+        `Bearer ${sendSecret}`,
+        {},
+        app,
+        '198.51.100.203',
+      );
+      expect(excludedRes.status).toBe(404);
+      assertNoStoreHeaders(excludedRes);
+    }
+
+    // 6. Valid sign:send transitions draft -> sent, returns signingUrl + embedUrl, queues email, and hashes token.
+    const sendRes = await apiPost(
+      `/api/v1/sign/envelopes/${drafted.id}/send`,
+      `Bearer ${sendSecret}`,
+      {},
+      app,
+      '198.51.100.204',
+    );
+    expect(sendRes.status).toBe(200);
+    assertNoStoreHeaders(sendRes);
+    const sendBody = (await sendRes.json()) as {
+      envelopeId: string;
+      status: string;
+      signers: Array<{
+        signerId: string;
+        name: string;
+        roleLabel: string;
+        deliveryMode: string;
+        signingUrl: string | null;
+        embedUrl: string | null;
+      }>;
+    };
+    expect(sendBody.envelopeId).toBe(drafted.id);
+    expect(sendBody.status).toBe('sent');
+    expect(sendBody.signers).toHaveLength(1);
+    const firstSigner = sendBody.signers[0]!;
+    expect(firstSigner.signingUrl).toMatch(/\/-\/sign#[A-Za-z0-9_-]{32,}$/);
+    expect(firstSigner.embedUrl).toContain(`/-/sign?embed=1&org=${orgA.slug}#`);
+    const rawToken = firstSigner.signingUrl!.split('#')[1]!;
+
+    // Verify DB stores SHA-256 hash only (never raw token), queued mail_message, and hash-chained envelope_sent event.
+    const dbCheck = await admin(async (c) => {
+      const tok = await c.query<{ token_sha256: string }>(
+        'SELECT token_sha256 FROM ludy_sign.signing_token WHERE org_id = $1 AND envelope_id = $2',
+        [orgA.orgId, drafted.id],
+      );
+      const mail = await c.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM ludy_kernel.mail_message WHERE org_id = $1 AND source_id = $2 AND template_key = 'sign.invite'",
+        [orgA.orgId, firstSigner.signerId],
+      );
+      const ev = await c.query<{ event_type: string; payload_json: { via?: string } }>(
+        "SELECT event_type, payload_json FROM ludy_sign.signing_event WHERE org_id = $1 AND envelope_id = $2 AND event_type = 'envelope_sent'",
+        [orgA.orgId, drafted.id],
+      );
+      return { tok: tok.rows, mailCount: Number(mail.rows[0]?.count ?? '0'), ev: ev.rows };
+    });
+    expect(dbCheck.tok).toHaveLength(1);
+    expect(dbCheck.tok[0]!.token_sha256).toBe(sha256Hex(rawToken));
+    expect(dbCheck.mailCount).toBe(1);
+    expect(dbCheck.ev).toHaveLength(1);
+    expect(dbCheck.ev[0]!.payload_json.via).toBe('api_v1_send');
+
+    // 7. Tight per-key send rate limit returns 429 RATE_LIMITED + Retry-After.
+    const rate1 = await apiPost(
+      `/api/v1/sign/envelopes/${drafted.id}/send`,
+      `Bearer ${sendSecret}`,
+      {},
+      appTightRate,
+      '198.51.100.205',
+    );
+    expect(rate1.status).toBe(409); // Already sent, consumes the 1/min slot.
+    const rate2 = await apiPost(
+      `/api/v1/sign/envelopes/${drafted.id}/send`,
+      `Bearer ${sendSecret}`,
+      {},
+      appTightRate,
+      '198.51.100.205',
+    );
+    expect(rate2.status).toBe(429);
+    expect(rate2.headers.get('retry-after')).toBeTruthy();
+
+    // 8. Turning api_direct_send_enabled back off immediately blocks existing sign:send keys (403 SIGN_API_DIRECT_SEND_DISABLED).
+    const disableSave = await rpc(
+      'sign/branding/save',
+      owner,
+      {
+        hideLudyBadge: false,
+        embedEnabled: false,
+        embedAllowedOrigins: [],
+        apiDirectSendEnabled: false,
+      },
+      orgA.slug,
+      freshMfa,
+    );
+    expect(disableSave.status).toBe(200);
+
+    const afterDisable = await apiPost(
+      `/api/v1/sign/envelopes/${drafted.id}/send`,
+      `Bearer ${sendSecret}`,
+      {},
+      app,
+      '198.51.100.206',
+    );
+    expect(afterDisable.status).toBe(403);
+    const afterDisableBody = (await afterDisable.json()) as { code?: string };
+    expect(afterDisableBody.code).toBe('SIGN_API_DIRECT_SEND_DISABLED');
   });
 });

@@ -23,6 +23,7 @@ import {
   SIGN_NUMERIC_VALUE_PATTERN,
   SIGN_SIGNATURE_PNG_MAX_BYTES,
   evaluateSignFieldLogic,
+  normalizeSignEmbedOrigin,
   parseSignPricingTableComputed,
   sanitizePublicPaymentCollection,
   serializeSignPricingTableComputed,
@@ -2681,4 +2682,43 @@ export async function runSignComment(
     status: 'ok',
     result: { comment: res.comment },
   };
+}
+
+const SIGN_EMBED_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Resolves validated HTTPS CSP frame-ancestors for /-/sign?embed=1&org=<orgSlug> (#9930).
+ * Returns null (keeping frame-ancestors 'none') unless sign is installed, org_app_on('sign'),
+ * billing is entitled to sign, embed_enabled = true, and >= 1 strict HTTPS origin is configured.
+ */
+export async function resolveSignEmbedFrameAncestors(
+  runtime: Runtime,
+  billing: SignBilling,
+  rawOrgSlug: string | undefined,
+): Promise<string[] | null> {
+  if (!runtime.installed('sign') || !rawOrgSlug) return null;
+  const slug = rawOrgSlug.trim().toLowerCase();
+  if (!SIGN_EMBED_ORG_SLUG_RE.test(slug)) return null;
+
+  type SqlEmbedRow = { orgId?: string; origins?: unknown };
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ resolved: SqlEmbedRow | null }>`
+      SELECT ludy_sign.public_embed_frame_ancestors(${slug}::text) AS resolved
+    `.execute(db);
+    return rows[0]?.resolved ?? null;
+  });
+
+  if (!row?.orgId || !Array.isArray(row.origins)) return null;
+  const entitlements = await billing.entitlements(row.orgId);
+  if (!entitledTo(entitlements, 'sign')) return null;
+
+  const origins = [
+    ...new Set(
+      row.origins
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => normalizeSignEmbedOrigin(item))
+        .filter((item): item is string => item !== null),
+    ),
+  ];
+  return origins.length > 0 ? origins : null;
 }
