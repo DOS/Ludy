@@ -203,7 +203,7 @@ export function deriveCollectionTrackingSummary(
     };
   }
 
-  const sorted = [...intents].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const sorted = intents.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   let paidSum = money('0');
   for (const intent of sorted) {

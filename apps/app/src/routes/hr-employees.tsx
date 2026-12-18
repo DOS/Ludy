@@ -1979,7 +1979,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                           peek.onRowClick(r.id, event);
                         }}
                         onKeyDown={(event) => {
-                          if (event.key === 'Enter' && event.target === event.currentTarget) {
+                          if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 && event.target === event.currentTarget) {
                             event.preventDefault();
                             openEmployeeDetail(r.id, { trigger: event.currentTarget });
                           }

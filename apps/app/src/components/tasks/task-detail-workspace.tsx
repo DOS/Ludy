@@ -1001,7 +1001,7 @@ export function TaskDetailWorkspace({
                   }}
                   onBlur={() => commitTitle('blur')}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
                       if (isImeComposing(e)) return;
                       e.preventDefault();
                       commitTitle('enter');
@@ -1068,7 +1068,7 @@ export function TaskDetailWorkspace({
                     if (e.key === 'Escape') {
                       e.preventDefault();
                       cancelDescEdit();
-                    } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                    } else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && (e.metaKey || e.ctrlKey)) {
                       e.preventDefault();
                       commitDesc();
                     }

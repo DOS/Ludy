@@ -9,6 +9,8 @@ let current: ThemeSetting = themeSetting(readStored());
 // Held for the page's life: some browsers drop an unreferenced MediaQueryList, and its change listener with it.
 let query: MediaQueryList | null = null;
 let applying = false;
+    document.head.removeChild(css);
+
 let printing = false;
 let stopCurrentSync: (() => void) | null = null;
 let activeObserver: MutationObserver | null = null;
@@ -50,13 +52,21 @@ function apply(): void {
     return;
   }
   applying = true;
+  const css = document.createElement("style");
+  css.textContent = "*,*::before,*::after{transition:none!important;}";
+  document.head.appendChild(css);
+
   try {
     root.classList?.toggle?.('dark', dark);
     if (root.style) root.style.colorScheme = nextScheme;
     if (meta) meta.content = nextMetaContent;
     activeObserver?.takeRecords?.();
+    void window.getComputedStyle(root).opacity;
+
   } finally {
     applying = false;
+    document.head.removeChild(css);
+
   }
 }
 

@@ -384,7 +384,7 @@ function OptionsEditor({
           value={newLabel}
           onChange={(e) => setNewLabel(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
               if (isImeComposing(e)) return;
               e.preventDefault();
               addOption();

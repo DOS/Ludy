@@ -60,7 +60,7 @@ export function CommandPalettePanel({
       onActiveChange(next);
       // Only keyboard moves scroll the list; a pointer hovering an option must not make it jump.
       document.getElementById(`${listId}-${next}`)?.scrollIntoView({ block: 'nearest' });
-    } else if (event.key === 'Enter') {
+    } else if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       onRun(results[active]);
     }

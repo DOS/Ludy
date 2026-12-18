@@ -1003,7 +1003,7 @@ function ListEditDialog({
                 value={newSection}
                 onChange={(e) => setNewSection(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
                     if (isImeComposing(e)) return;
                     e.preventDefault();
                     addSection();
@@ -1805,9 +1805,8 @@ export function MyWorkPage() {
 
       if (handle && v.what === 'complete') {
         const completeMeta = callMetaByVarRef.current.get(v);
-        const completeOutcome = new Promise<TodoCompleteResult | null>((resolve) => {
-          resolveComplete = resolve;
-        });
+        const { promise: completeOutcome, resolve } = Promise.withResolvers<TodoCompleteResult | null>();
+        resolveComplete = resolve;
         const nextDue = v.recurrence
           ? nextTodoOccurrenceDate(v.recurrence, v.dueOn ?? zonedDate(v.timeZone, Date.now()))
           : null;

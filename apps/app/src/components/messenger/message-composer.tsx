@@ -71,7 +71,7 @@ export function MessengerComposer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 && !event.shiftKey) {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       submit();

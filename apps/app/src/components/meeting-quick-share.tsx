@@ -351,7 +351,7 @@ export function MeetingQuickShareSheet({
                     value={plainText}
                     onKeyDown={(e) => {
                       if (isImeComposing(e)) return;
-                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && plainText.trim() !== '') {
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && plainText.trim() !== '') {
                         e.preventDefault();
                         handleCopyText();
                       }

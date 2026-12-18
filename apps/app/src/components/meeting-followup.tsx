@@ -65,7 +65,7 @@ export function handleExtraAddressKeyDown(
   onSubmit: () => void,
 ): void {
   if (e.nativeEvent.isComposing || e.keyCode === 229 || e.nativeEvent.keyCode === 229) return;
-  if (e.key === 'Enter') {
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     onSubmit();
   }

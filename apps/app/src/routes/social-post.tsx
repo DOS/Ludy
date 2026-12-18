@@ -289,7 +289,7 @@ function PlaylistsField({ ids, onChange, disabled, connectionId }: { ids: readon
             setWrong(false);
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
               if (isImeComposing(e)) return;
               e.preventDefault();
               add();
@@ -2900,7 +2900,7 @@ export function SocialComposePage() {
   const toTick = (id: string) => (checklist.data?.items ?? []).some((c) => c.connectionId === null || c.connectionId === id);
   const oneStep = canDecide && !aiUsed && policies.isSuccess && checklist.isSuccess && !selected.some((c) => fourEyes.has(c.id) || toTick(c.id));
   const onKey = (e: KeyboardEvent) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && chosen.length > 0 && !blocking && !create.isPending) {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && chosen.length > 0 && !blocking && !create.isPending) {
       e.preventDefault();
       create.mutate('submit');
     }

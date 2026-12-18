@@ -453,7 +453,7 @@ export function NotificationsPage() {
             aria-current={isSelected ? 'true' : undefined}
             onClick={() => activateRow(row)}
             onKeyDown={(e: ReactKeyboardEvent<HTMLButtonElement>) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 activateRow(row, { focusDetail: true });
               }
@@ -496,7 +496,7 @@ export function NotificationsPage() {
           aria-current={isSelected ? 'true' : undefined}
           onClick={() => activateRow(row)}
           onKeyDown={(e: ReactKeyboardEvent<HTMLButtonElement>) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
               e.preventDefault();
               activateRow(row, { focusDetail: true });
             }

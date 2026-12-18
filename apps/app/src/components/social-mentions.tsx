@@ -96,7 +96,7 @@ export function MentionBox({
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
             setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
-          } else if (e.key === 'Enter' || e.key === 'Tab') {
+          } else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 || e.key === 'Tab') {
             e.preventDefault();
             pick(matches[active] ?? (matches[0] as { userId: string; label: string }));
           } else if (e.key === 'Escape') {

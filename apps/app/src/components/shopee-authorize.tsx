@@ -86,7 +86,7 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
           value={partnerKey}
           onChange={(event) => setPartnerKey(event.target.value)}
           onKeyDown={(event: KeyboardEvent) => {
-            if (event.key === 'Enter') {
+            if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
               if (isImeComposing(event)) return;
               event.preventDefault();
               void go();
