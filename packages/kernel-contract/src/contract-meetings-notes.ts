@@ -109,6 +109,8 @@ import {
   zNoteSummarizeResult,
   zTodoPlanInput,
   zTodoPlanResult,
+  zWeeklyFocusPlanInput,
+  zWeeklyFocusPlanResult,
   zNoteSummary,
   zNoteInstallSopPack,
   zNoteInstallSopPackResult,
@@ -594,6 +596,8 @@ export const notesContract = {
   auditWiki: oc.input(zNoteWikiAuditInput).output(zNoteWikiAuditResult),
   // Wave 17C Slice 3 (#8351, ADR-0037, ADR-0049): member-scoped End-of-Day Shutdown Ritual & Vy daily review.
   dailyReview: oc.input(zDailyReviewInput).output(zDailyReviewResult),
+  // Wave 29A Slice 3 (#9784, Epic #9780, ADR-0037, ADR-0049): metered @Vy weekly focus planner with deterministic AI-off fallback.
+  weeklyFocusPlan: oc.input(zWeeklyFocusPlanInput).output(zWeeklyFocusPlanResult),
   vyResults: oc.input(zNoteRef).output(zNoteVyResults),
   acceptSummary: oc.input(zNoteAcceptSummary).output(zNoteWritten),
   // The caller's own to-dos (#1673), which nobody else reads: not another member, an owner or an admin.
