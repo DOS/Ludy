@@ -144,7 +144,10 @@ export function TaxCalendarPage() {
     [horizon, year, fctCadence, entity.legalEntityId],
   );
 
-  const hubQuery = useQuery(orpc.financeTax.taxCalendarHub.queryOptions({ input: hubInput }));
+  const hubQuery = useQuery({
+    ...orpc.financeTax.taxCalendarHub.queryOptions({ input: hubInput }),
+    enabled: entity.ready,
+  });
 
   const briefInput = useMemo(
     () => ({
@@ -156,7 +159,7 @@ export function TaxCalendarPage() {
 
   const briefQuery = useQuery({
     ...orpc.financeTax.taxCalendarBrief.queryOptions({ input: briefInput }),
-    enabled: hubQuery.isSuccess,
+    enabled: entity.ready && hubQuery.isSuccess,
     staleTime: 60_000,
     retry: false,
   });
@@ -660,12 +663,13 @@ export function TaxCalendarPage() {
                           </Button>
                         )}
 
-                        {canMarkNow && isMarkableTaxObligation(item.obligation) && (
+                        {canMarkNow && (
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
                             className="min-h-11"
+                            disabled={markDoneMutation.isPending}
                             loading={markingItemId === item.id && markDoneMutation.isPending}
                             onClick={() =>
                               markDoneMutation.mutate({
