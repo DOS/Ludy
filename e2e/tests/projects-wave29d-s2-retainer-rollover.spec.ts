@@ -134,8 +134,11 @@ test('Wave 29D Slice 2 E2E: manual retainer rollover preview, Wave 28A drawer ha
   await page.keyboard.press('Escape');
   await expect(billingDrawer).toBeHidden({ timeout: 15_000 });
 
-  // 5) Navigate back to board view, verify subtle retainer period badge, and Axe-audit the milestone strip
+  // 5) Navigate back to board view, open the milestones strip via more-tabs menu, verify period badge, and Axe-audit
   await page.goto(projectPath);
+  await page.getByTestId('project-tabs-more-trigger').click();
+  await expect(page.getByTestId('project-milestones-strip-toggle')).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('project-milestones-strip-toggle').click();
   await expect(page.getByTestId('project-milestones-strip')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('project-milestones-strip')).toContainText(periodKey);
   const stripAxe = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();

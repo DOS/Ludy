@@ -15,7 +15,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  v_limit integer := pg_catalog.greatest(1, pg_catalog.least(COALESCE(p_limit, 100), 100));
+  v_limit integer := GREATEST(1, LEAST(COALESCE(p_limit, 100), 100));
   v_today_vn date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
