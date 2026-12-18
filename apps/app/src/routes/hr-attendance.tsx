@@ -597,6 +597,17 @@ export function HrAttendancePage() {
     retry: false,
     staleTime: 15_000,
   });
+  const workLocationsQ = useQuery({
+    ...orpc.hr.workLocations.list.queryOptions({
+      input: {
+        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
+        includeArchived: false,
+      },
+    }),
+    enabled: canManage,
+    retry: false,
+    staleTime: 30_000,
+  });
   const scopedEmployees: readonly HrEmployeeSummary[] = (employeesQ.data ?? []).filter(
     (e) => (e.status === 'active' || e.id === adjEmpId) && (!activeEntityId || e.legalEntityId === activeEntityId),
   );
@@ -1106,6 +1117,7 @@ export function HrAttendancePage() {
         key={activeEntityId || 'default'}
         legalEntityId={activeEntityId}
         geofences={data?.geofences ?? []}
+        workLocations={workLocationsQ.data?.locations ?? []}
         onChanged={refreshAttendance}
       />
 

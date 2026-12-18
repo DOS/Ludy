@@ -4,7 +4,11 @@
 import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { HrGeofenceEnforcementMode, HrWorkplaceGeofenceView } from '@ludy/kernel-contract';
+import type {
+  HrGeofenceEnforcementMode,
+  HrWorkLocationView,
+  HrWorkplaceGeofenceView,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -25,10 +29,12 @@ const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 export function HrGeofencePanel({
   legalEntityId,
   geofences,
+  workLocations = [],
   onChanged,
 }: {
   legalEntityId: string;
   geofences: readonly HrWorkplaceGeofenceView[];
+  workLocations?: readonly HrWorkLocationView[];
   onChanged: () => Promise<void>;
 }) {
   const t = useTranslations('hrAttendance.geofence');
@@ -36,6 +42,7 @@ export function HrGeofencePanel({
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
+  const [workLocationId, setWorkLocationId] = useState('');
   const [latitude, setLatitude] = useState('');
   const [longitude, setLongitude] = useState('');
   const [radiusMeters, setRadiusMeters] = useState('100');
@@ -51,6 +58,7 @@ export function HrGeofencePanel({
     setFormOpen(false);
     setEditingId(null);
     setName('');
+    setWorkLocationId('');
     setLatitude('');
     setLongitude('');
     setRadiusMeters('100');
@@ -74,6 +82,7 @@ export function HrGeofencePanel({
   const openEdit = (g: HrWorkplaceGeofenceView) => {
     setEditingId(g.id);
     setName(g.name);
+    setWorkLocationId(g.workLocationId ?? '');
     setLatitude(g.latitude ?? '');
     setLongitude(g.longitude ?? '');
     setRadiusMeters(String(g.radiusMeters));
@@ -156,6 +165,7 @@ export function HrGeofencePanel({
       updateMut.mutate({
         geofenceId: editingId,
         name: cleanName,
+        ...(workLocations.length > 0 || workLocationId ? { workLocationId: workLocationId || null } : {}),
         latitude: lat,
         longitude: lon,
         radiusMeters: parsedRadius,
@@ -169,6 +179,7 @@ export function HrGeofencePanel({
       createMut.mutate({
         ...(legalEntityId ? { legalEntityId } : {}),
         name: cleanName,
+        ...(workLocationId ? { workLocationId } : {}),
         latitude: lat,
         longitude: lon,
         radiusMeters: parsedRadius,
@@ -286,6 +297,27 @@ export function HrGeofencePanel({
                 <NativeSelectOption value="strict">{t('modeStrict')}</NativeSelectOption>
               </NativeSelect>
             </div>
+            {workLocations.length > 0 && (
+              <div className="sm:col-span-2">
+                <Label htmlFor="geofence-branch" className="text-xs text-muted-foreground">
+                  {t('branchLabel')}
+                </Label>
+                <NativeSelect
+                  id="geofence-branch"
+                  value={workLocationId}
+                  onChange={(e) => setWorkLocationId(e.target.value)}
+                  className={`mt-1 w-full ${PHONE_SELECT_TARGET}`}
+                  data-testid="hr-attendance-geofence-branch"
+                >
+                  <NativeSelectOption value="">{t('branchNoneOption')}</NativeSelectOption>
+                  {workLocations.map((loc) => (
+                    <NativeSelectOption key={loc.id} value={loc.id}>
+                      {loc.code} - {loc.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
             <div>
               <Label htmlFor="geofence-lat" className="text-xs text-muted-foreground">
                 {t('latitudeLabel')}
@@ -391,6 +423,9 @@ export function HrGeofencePanel({
         <div className="divide-y divide-border rounded-lg bg-muted/30" data-testid="hr-attendance-geofence-list">
           {geofences.map((g) => {
             const wifiDesc = [g.wifiSsid, g.wifiBssid].filter(Boolean).join(' · ');
+            const linkedBranch = g.workLocationId
+              ? workLocations.find((loc) => loc.id === g.workLocationId)
+              : undefined;
             return (
               <div
                 key={g.id}
@@ -400,6 +435,11 @@ export function HrGeofencePanel({
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-medium">{g.name}</span>
+                    {linkedBranch && (
+                      <Badge variant="outline" data-testid={`hr-attendance-geofence-branch-badge-${g.id}`}>
+                        {linkedBranch.code} - {linkedBranch.name}
+                      </Badge>
+                    )}
                     <Badge variant={g.enabled ? 'brand' : 'secondary'}>
                       {g.enabled ? t('statusEnabled') : t('statusDisabled')}
                     </Badge>

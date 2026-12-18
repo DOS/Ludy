@@ -16,8 +16,11 @@ import {
 import { useTranslations } from 'use-intl';
 import {
   vietnamToday,
+  type HrOtCapWarning,
   type HrShiftAssignmentView,
   type HrShiftConflictKind,
+  type HrShiftCoverageBranchFloaterCandidate,
+  type HrShiftCoverageBranchGap,
   type HrShiftCoverageBrief,
   type HrShiftOpenSlotStatus,
   type HrShiftPublishStatus,
@@ -25,6 +28,7 @@ import {
   type HrShiftRosterPublishResult,
   type HrShiftSwapStatus,
   type HrShiftTemplateView,
+  type HrWorkLocationView,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -36,7 +40,10 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Empty, ErrorText } from './ui.tsx';
+import { HrBranchSummaryCard } from './hr-branch-summary-card.tsx';
+import { HrOtCapWarningsBanner } from './hr-ot-cap-warnings-banner.tsx';
 import { HrShiftScheduleAiPanel } from './hr-shift-schedule-ai-panel.tsx';
+import { HrWorkLocationsDrawer } from './hr-work-locations-drawer.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
@@ -160,6 +167,27 @@ function HrShiftsRosterSkeleton() {
           ))}
         </div>
       </Card>
+      {hasBranches && (
+        <HrBranchSummaryCard
+          legalEntityId={legalEntityId}
+          weekStart={weekStart}
+          selectedWorkLocationId={workLocationId || undefined}
+          isOwnerOrAdmin={canManageOrgRoster}
+        />
+      )}
+
+      {branchDrawerOpen && (
+        <HrWorkLocationsDrawer
+          open={branchDrawerOpen}
+          onOpenChange={setBranchDrawerOpen}
+          legalEntityId={legalEntityId}
+          templates={templates}
+          departments={deptOptions}
+          canManageOrgRoster={isOrgRosterManager}
+          initialTab={branchDrawerTab}
+          onChanged={refreshShifts}
+        />
+      )}
     </div>
   );
 }
@@ -188,6 +216,9 @@ export function HrShiftsPanel({
 
   const [weekStart, setWeekStart] = useState(() => mondayOfWeekLocal(vietnamToday(new Date())));
   const [departmentId, setDepartmentId] = useState('');
+  const [workLocationId, setWorkLocationId] = useState('');
+  const [branchDrawerOpen, setBranchDrawerOpen] = useState(false);
+  const [branchDrawerTab, setBranchDrawerTab] = useState<'branches' | 'targets'>('branches');
   const [editingCell, setEditingCell] = useState<{
     employeeId: string;
     employeeName: string;
@@ -195,8 +226,17 @@ export function HrShiftsPanel({
     existing: HrShiftAssignmentView | null;
   } | null>(null);
   const [cellTemplateId, setCellTemplateId] = useState('');
+  const [cellWorkLocationId, setCellWorkLocationId] = useState('');
   const [cellNote, setCellNote] = useState('');
   const [cellPublishStatus, setCellPublishStatus] = useState<HrShiftPublishStatus>('published');
+  const [actionOtWarnings, setActionOtWarnings] = useState<{
+    context: 'assign' | 'open_claim' | 'swap';
+    warnings: readonly HrOtCapWarning[];
+  } | null>(null);
+  const [pendingFloaterAssign, setPendingFloaterAssign] = useState<{
+    gap: HrShiftCoverageBranchGap;
+    candidate: HrShiftCoverageBranchFloaterCandidate;
+  } | null>(null);
 
   const [copyOpen, setCopyOpen] = useState(false);
   const [copySourceWeek, setCopySourceWeek] = useState(() =>
@@ -219,6 +259,9 @@ export function HrShiftsPanel({
   const [openSlotTemplateId, setOpenSlotTemplateId] = useState('');
   const [openSlotWorkDate, setOpenSlotWorkDate] = useState(() => vietnamToday(new Date()));
   const [openSlotDeptId, setOpenSlotDeptId] = useState('');
+  const [openSlotWorkLocationId, setOpenSlotWorkLocationId] = useState('');
+  const [openSlotCrossBranch, setOpenSlotCrossBranch] = useState(false);
+  const [openSlotBroadcastFloaters, setOpenSlotBroadcastFloaters] = useState(true);
   const [openSlotCount, setOpenSlotCount] = useState('1');
   const [openSlotNote, setOpenSlotNote] = useState('');
   const [openClaimNotes, setOpenClaimNotes] = useState<Record<string, string>>({});
@@ -239,10 +282,41 @@ export function HrShiftsPanel({
     ...(legalEntityId ? { legalEntityId } : {}),
     weekStart,
     ...(departmentId ? { departmentId } : {}),
+    ...(workLocationId ? { workLocationId } : {}),
   };
+
+  const workLocationsQ = useQuery({
+    ...orpc.hr.workLocations.list.queryOptions({
+      input: {
+        ...(legalEntityId ? { legalEntityId } : {}),
+        includeArchived: false,
+      },
+    }),
+    staleTime: 30_000,
+  });
+
+  const workLocations: readonly HrWorkLocationView[] = workLocationsQ.data?.locations ?? [];
+  const hasBranches = workLocations.length > 0;
+  const selectedLocation = workLocationId
+    ? workLocations.find((loc) => loc.id === workLocationId)
+    : undefined;
 
   const rosterQ = useQuery({
     ...orpc.hr.shifts.roster.get.queryOptions({ input: rosterInput }),
+    staleTime: 15_000,
+  });
+
+  const branchGapsQ = useQuery({
+    ...orpc.hr.shifts.coverage.branchGaps.queryOptions({
+      input: {
+        ...(legalEntityId ? { legalEntityId } : {}),
+        weekStart,
+        ...(departmentId ? { departmentId } : {}),
+        ...(workLocationId ? { workLocationId } : {}),
+        includeCandidates: true,
+      },
+    }),
+    enabled: hasBranches,
     staleTime: 15_000,
   });
 
@@ -262,6 +336,7 @@ export function HrShiftsPanel({
         ...(legalEntityId ? { legalEntityId } : {}),
         weekStart,
         ...(departmentId ? { departmentId } : {}),
+        ...(workLocationId ? { workLocationId } : {}),
       },
     }),
     staleTime: 15_000,
@@ -273,6 +348,7 @@ export function HrShiftsPanel({
         ...(legalEntityId ? { legalEntityId } : {}),
         weekStart,
         ...(departmentId ? { departmentId } : {}),
+        ...(workLocationId ? { workLocationId } : {}),
       },
     }),
     staleTime: 15_000,
@@ -290,6 +366,7 @@ export function HrShiftsPanel({
     await queryClient.invalidateQueries({ queryKey: orpc.hr.shifts.key() });
     await queryClient.invalidateQueries({ queryKey: orpc.hr.self.shifts.key() });
     await queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() });
+    await queryClient.invalidateQueries({ queryKey: orpc.hr.workLocations.key() });
   };
 
   const seedDefaultsMut = useMutation({
@@ -360,10 +437,14 @@ export function HrShiftsPanel({
     mutationFn: (vars: Parameters<typeof client.hr.shifts.assignments.upsert>[0]) =>
       client.hr.shifts.assignments.upsert(vars),
     onMutate: () => ({ startedOrg: getCurrentOrg() }),
-    onSuccess: async (_res, _vars, context) => {
+    onSuccess: async (res, _vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
       setEditingCell(null);
       setCellNote('');
+      setPendingFloaterAssign(null);
+      if (res?.otCapWarnings && res.otCapWarnings.length > 0) {
+        setActionOtWarnings({ context: 'assign', warnings: res.otCapWarnings });
+      }
       toast(t('toastCellSaved'), 'success');
       await refreshShifts();
     },
@@ -394,8 +475,11 @@ export function HrShiftsPanel({
     mutationFn: (vars: Parameters<typeof client.hr.shifts.swaps.approve>[0]) =>
       client.hr.shifts.swaps.approve(vars),
     onMutate: () => ({ startedOrg: getCurrentOrg() }),
-    onSuccess: async (_res, _vars, context) => {
+    onSuccess: async (res, _vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
+      if (res?.otCapWarnings && res.otCapWarnings.length > 0) {
+        setActionOtWarnings({ context: 'swap', warnings: res.otCapWarnings });
+      }
       toast(t('toastSwapApproved'), 'success');
       await refreshShifts();
     },
@@ -520,8 +604,11 @@ export function HrShiftsPanel({
     mutationFn: (vars: Parameters<typeof client.hr.shifts.openClaims.approve>[0]) =>
       client.hr.shifts.openClaims.approve(vars),
     onMutate: () => ({ startedOrg: getCurrentOrg() }),
-    onSuccess: async (_res, _vars, context) => {
+    onSuccess: async (res, _vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
+      if (res?.otCapWarnings && res.otCapWarnings.length > 0) {
+        setActionOtWarnings({ context: 'open_claim', warnings: res.otCapWarnings });
+      }
       toast(t('toastOpenClaimApproved'), 'success');
       await refreshShifts();
     },
@@ -584,6 +671,7 @@ export function HrShiftsPanel({
     const existing = assignmentByCell.get(`${empId}:${workDate}`) ?? null;
     setEditingCell({ employeeId: empId, employeeName: empName, workDate, existing });
     setCellTemplateId(existing?.shiftTemplateId ?? templates[0]?.id ?? '');
+    setCellWorkLocationId(existing?.workLocationId ?? workLocationId ?? '');
     setCellNote(existing?.note ?? '');
     setCellPublishStatus(existing?.publishStatus ?? 'published');
   };
@@ -596,6 +684,7 @@ export function HrShiftsPanel({
       employeeId: editingCell.employeeId,
       shiftTemplateId: cellTemplateId,
       workDate: editingCell.workDate,
+      ...(hasBranches ? { workLocationId: cellWorkLocationId || null } : {}),
       note: cellNote.trim() ? cellNote.trim() : null,
       publishStatus: cellPublishStatus,
     });
@@ -610,6 +699,7 @@ export function HrShiftsPanel({
       targetWeekStart: copyTargetWeek,
       repeatWeeks: Math.min(4, Math.max(1, Number(copyRepeatWeeks) || 1)),
       ...(copyDepartmentId ? { departmentId: copyDepartmentId } : {}),
+      ...(workLocationId ? { workLocationId } : {}),
       publishStatus: copyStatus,
     });
   };
@@ -620,6 +710,7 @@ export function HrShiftsPanel({
       ...(legalEntityId ? { legalEntityId } : {}),
       weekStart,
       ...(departmentId ? { departmentId } : {}),
+      ...(workLocationId ? { workLocationId } : {}),
       notifyChat: publishNotifyChat,
     });
   };
@@ -628,9 +719,43 @@ export function HrShiftsPanel({
     setOpenSlotTemplateId(templates[0]?.id ?? '');
     setOpenSlotWorkDate(weekStart);
     setOpenSlotDeptId(departmentId || (!isOrgRosterManager ? (deptOptions[0]?.id ?? '') : ''));
+    setOpenSlotWorkLocationId(workLocationId || '');
+    setOpenSlotCrossBranch(false);
+    setOpenSlotBroadcastFloaters(true);
     setOpenSlotCount('1');
     setOpenSlotNote('');
     setOpenSlotOpen(true);
+  };
+
+  const openCrossBranchGapSlot = (gap: HrShiftCoverageBranchGap) => {
+    setOpenSlotTemplateId(gap.shiftTemplateId);
+    setOpenSlotWorkDate(gap.workDate);
+    setOpenSlotDeptId(gap.departmentId ?? '');
+    setOpenSlotWorkLocationId(gap.workLocationId ?? '');
+    setOpenSlotCount(String(Math.max(1, gap.shortfallMin || gap.shortfallTarget)));
+    setOpenSlotCrossBranch(true);
+    setOpenSlotBroadcastFloaters(true);
+    setOpenSlotNote(
+      t('branchGaps.prefillNote', {
+        branch: gap.workLocationName ?? gap.workLocationCode ?? t('branches.allBranches'),
+      }),
+    );
+    setOpenSlotOpen(true);
+  };
+
+  const confirmFloaterAssignment = () => {
+    if (!pendingFloaterAssign) return;
+    const { gap, candidate } = pendingFloaterAssign;
+    upsertAssignMut.mutate({
+      ...(legalEntityId ? { legalEntityId } : {}),
+      employeeId: candidate.employeeId,
+      shiftTemplateId: gap.shiftTemplateId,
+      workDate: gap.workDate,
+      ...(gap.workLocationId ? { workLocationId: gap.workLocationId } : {}),
+      note: t('branchGaps.floaterAssignNote', {
+        branch: gap.workLocationName ?? gap.workLocationCode ?? t('branches.allBranches'),
+      }),
+    });
   };
 
   const handleCreateOpenSlot = (e: FormEvent) => {
@@ -642,6 +767,13 @@ export function HrShiftsPanel({
       shiftTemplateId: openSlotTemplateId,
       workDate: openSlotWorkDate,
       ...(openSlotDeptId ? { departmentId: openSlotDeptId } : {}),
+      ...(openSlotWorkLocationId ? { workLocationId: openSlotWorkLocationId } : {}),
+      ...(hasBranches || openSlotCrossBranch
+        ? {
+            crossBranchAllowed: openSlotCrossBranch,
+            broadcastToFloaters: openSlotCrossBranch ? openSlotBroadcastFloaters : false,
+          }
+        : {}),
       slotsNeeded: count,
       note: openSlotNote.trim() ? openSlotNote.trim() : null,
     });
@@ -820,6 +952,21 @@ export function HrShiftsPanel({
                 {t('seedDefaultsBtn')}
               </Button>
             )}
+            {!hasBranches && isOrgRosterManager && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => {
+                  setBranchDrawerTab('branches');
+                  setBranchDrawerOpen(true);
+                }}
+                data-testid="hr-shifts-add-branch-btn"
+              >
+                {t('branches.addBranchBtn')}
+              </Button>
+            )}
             {(() => {
               const orgSlug = getCurrentOrg();
               const rosterObjectId = roster?.legalEntityId || legalEntityId;
@@ -866,6 +1013,72 @@ export function HrShiftsPanel({
             </Button>
           </div>
         </div>
+
+        {hasBranches && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
+            data-testid="hr-shifts-branch-filter-bar"
+          >
+            <div
+              role="group"
+              aria-label={t('branches.filterAria')}
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant={workLocationId === '' ? 'default' : 'outline'}
+                aria-pressed={workLocationId === ''}
+                className={PHONE_TARGET}
+                onClick={() => {
+                  startTransition(() => setWorkLocationId(''));
+                  setCoverageBrief(null);
+                }}
+                data-testid="hr-shifts-branch-pill-all"
+              >
+                {t('branches.allBranches')}
+              </Button>
+              {workLocations.map((loc) => (
+                <Button
+                  key={loc.id}
+                  type="button"
+                  size="sm"
+                  variant={workLocationId === loc.id ? 'default' : 'outline'}
+                  aria-pressed={workLocationId === loc.id}
+                  className={PHONE_TARGET}
+                  onClick={() => {
+                    startTransition(() => setWorkLocationId(loc.id));
+                    setCoverageBrief(null);
+                  }}
+                  data-testid={`hr-shifts-branch-pill-${loc.id}`}
+                >
+                  {loc.code} · {loc.name}
+                </Button>
+              ))}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={() => {
+                setBranchDrawerTab('branches');
+                setBranchDrawerOpen(true);
+              }}
+              data-testid="hr-shifts-manage-branches-btn"
+            >
+              {t('branches.manageBranchesBtn')}
+            </Button>
+          </div>
+        )}
+
+        {actionOtWarnings?.context === 'assign' && (
+          <HrOtCapWarningsBanner
+            warnings={actionOtWarnings.warnings}
+            compact
+            testId="hr-shifts-assign-ot-warnings"
+          />
+        )}
 
         {copyOpen && (
           <form
@@ -1028,14 +1241,20 @@ export function HrShiftsPanel({
         )}
 
         {copyResult && (
-          <div
-            className="rounded-md bg-muted/30 px-3 py-2 text-sm text-foreground"
-            data-testid="hr-shifts-copy-result"
-          >
-            {t('copyResultNotice', {
-              created: String(copyResult.createdCount),
-              skipped: String(copyResult.skippedCount),
-            })}
+          <div className="space-y-2" data-testid="hr-shifts-copy-result">
+            <div className="rounded-md bg-muted/30 px-3 py-2 text-sm text-foreground">
+              {t('copyResultNotice', {
+                created: String(copyResult.createdCount),
+                skipped: String(copyResult.skippedCount),
+              })}
+            </div>
+            {copyResult.otCapWarnings && copyResult.otCapWarnings.length > 0 && (
+              <HrOtCapWarningsBanner
+                warnings={copyResult.otCapWarnings}
+                compact
+                testId="hr-shifts-copy-ot-warnings"
+              />
+            )}
           </div>
         )}
 
@@ -1124,6 +1343,28 @@ export function HrShiftsPanel({
                                 >
                                   {t(`publishStatuses.${assign.publishStatus}`)}
                                 </Badge>
+                                {assign.workLocationCode && (
+                                  <Badge
+                                    variant="outline"
+                                    className="mt-1 text-xs"
+                                    data-testid={`hr-shift-branch-${assign.id}`}
+                                  >
+                                    {assign.workLocationCode}
+                                  </Badge>
+                                )}
+                                {assign.otCapWarnings && assign.otCapWarnings.length > 0 && (
+                                  <Badge
+                                    variant={
+                                      assign.otCapWarnings.some((w) => w.severity === 'critical')
+                                        ? 'destructive'
+                                        : 'warning'
+                                    }
+                                    className="mt-1 text-xs"
+                                    data-testid={`hr-shift-ot-badge-${assign.id}`}
+                                  >
+                                    {t('otCapWarnings.cellBadge')}
+                                  </Badge>
+                                )}
                               </>
                             ) : (
                               <span className="text-xs text-muted-foreground">{t('assignCellEmpty')}</span>
@@ -1202,7 +1443,34 @@ export function HrShiftsPanel({
                   </NativeSelect>
                 </div>
               </div>
+              {hasBranches && (
+                <div className="space-y-1">
+                  <Label htmlFor="hr-shift-cell-branch">{t('branches.branchFieldLabel')}</Label>
+                  <div className={PHONE_SELECT}>
+                    <NativeSelect
+                      id="hr-shift-cell-branch"
+                      value={cellWorkLocationId}
+                      onChange={(e) => setCellWorkLocationId(e.target.value)}
+                      data-testid="hr-shifts-cell-branch"
+                    >
+                      <NativeSelectOption value="">{t('branches.noBranchOption')}</NativeSelectOption>
+                      {workLocations.map((loc) => (
+                        <NativeSelectOption key={loc.id} value={loc.id}>
+                          {loc.code} - {loc.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                </div>
+              )}
             </div>
+            {editingCell.existing?.otCapWarnings && editingCell.existing.otCapWarnings.length > 0 && (
+              <HrOtCapWarningsBanner
+                warnings={editingCell.existing.otCapWarnings}
+                compact
+                testId="hr-shifts-cell-ot-warnings"
+              />
+            )}
             {(upsertAssignMut.error || deleteAssignMut.error) && (
               <ErrorText>{errorMessage(upsertAssignMut.error ?? deleteAssignMut.error)}</ErrorText>
             )}
@@ -1240,11 +1508,178 @@ export function HrShiftsPanel({
         )}
       </Card>
 
+      {hasBranches && branchGapsQ.data && branchGapsQ.data.totalGaps > 0 && (
+        <Card className="block space-y-4 p-4" data-testid="hr-shifts-branch-gaps-card">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-base font-medium text-foreground">{t('branchGaps.title')}</h3>
+              <p className="text-sm text-muted-foreground">{t('branchGaps.subtitle')}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {branchGapsQ.data.criticalCount > 0 && (
+                <Badge variant="destructive" data-testid="hr-branch-gaps-critical-count">
+                  {t('branchGaps.criticalBadge', { count: String(branchGapsQ.data.criticalCount) })}
+                </Badge>
+              )}
+              {branchGapsQ.data.warnCount > 0 && (
+                <Badge variant="warning" data-testid="hr-branch-gaps-warn-count">
+                  {t('branchGaps.warnBadge', { count: String(branchGapsQ.data.warnCount) })}
+                </Badge>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={() => {
+                  setBranchDrawerTab('targets');
+                  setBranchDrawerOpen(true);
+                }}
+                data-testid="hr-branch-gaps-targets-btn"
+              >
+                {t('branchGaps.configureTargetsBtn')}
+              </Button>
+            </div>
+          </div>
+
+          {pendingFloaterAssign && (
+            <div
+              className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm"
+              data-testid="hr-branch-gap-floater-confirm"
+            >
+              <div className="font-medium text-foreground">
+                {t('branchGaps.confirmFloaterTitle', {
+                  name: pendingFloaterAssign.candidate.displayName,
+                  shift: pendingFloaterAssign.gap.shiftCode,
+                  date: pendingFloaterAssign.gap.workDate,
+                  branch:
+                    pendingFloaterAssign.gap.workLocationName ??
+                    pendingFloaterAssign.gap.workLocationCode ??
+                    t('branches.allBranches'),
+                })}
+              </div>
+              {pendingFloaterAssign.candidate.otCapWarnings.length > 0 && (
+                <HrOtCapWarningsBanner
+                  warnings={pendingFloaterAssign.candidate.otCapWarnings}
+                  compact
+                  testId="hr-branch-gap-floater-confirm-ot-warnings"
+                />
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  loading={upsertAssignMut.isPending}
+                  onClick={confirmFloaterAssignment}
+                  data-testid="hr-branch-gap-floater-confirm-btn"
+                >
+                  {t('branchGaps.confirmFloaterBtn')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  onClick={() => setPendingFloaterAssign(null)}
+                >
+                  {t('cancelBtn')}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <div className="divide-y divide-border rounded-lg bg-muted/30" data-testid="hr-branch-gaps-list">
+            {branchGapsQ.data.gaps.map((gap) => (
+              <div
+                key={`${gap.targetId}:${gap.workDate}`}
+                className="space-y-2.5 p-3 text-sm"
+                data-testid={`hr-branch-gap-row-${gap.targetId}-${gap.workDate}`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                      <Badge variant={gap.severity === 'critical' ? 'destructive' : 'warning'}>
+                        {gap.severity === 'critical'
+                          ? t('branchGaps.severityCritical')
+                          : t('branchGaps.severityWarn')}
+                      </Badge>
+                      <span>
+                        {gap.workDate} · {gap.shiftCode} ({gap.shiftName})
+                      </span>
+                      {(gap.workLocationCode || gap.workLocationName) && (
+                        <Badge variant="outline">
+                          {gap.workLocationCode
+                            ? gap.workLocationName
+                              ? `${gap.workLocationCode} - ${gap.workLocationName}`
+                              : gap.workLocationCode
+                            : gap.workLocationName}
+                        </Badge>
+                      )}
+                      {gap.departmentName && <Badge variant="secondary">{gap.departmentName}</Badge>}
+                    </div>
+                    <div className="text-xs text-muted-foreground tabular-nums">
+                      {t('branchGaps.headcountStatus', {
+                        assigned: String(gap.assignedCount),
+                        min: String(gap.minHeadcount),
+                        target: String(gap.targetHeadcount),
+                      })}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={PHONE_TARGET}
+                    onClick={() => openCrossBranchGapSlot(gap)}
+                    data-testid={`hr-branch-gap-open-slot-${gap.targetId}-${gap.workDate}`}
+                  >
+                    {t('branchGaps.openCrossBranchSlotBtn')}
+                  </Button>
+                </div>
+
+                {gap.candidates.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      {t('branchGaps.floaterCandidatesHeading')}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {gap.candidates.slice(0, 5).map((cand) => (
+                        <Button
+                          key={cand.employeeId}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className={PHONE_TARGET}
+                          onClick={() => setPendingFloaterAssign({ gap, candidate: cand })}
+                          data-testid={`hr-branch-gap-floater-${gap.targetId}-${gap.workDate}-${cand.employeeId}`}
+                        >
+                          {cand.displayName}
+                          {cand.homeLocationCode ? ` (${cand.homeLocationCode})` : ''} ·{' '}
+                          {t('branchGaps.candidateMeta', {
+                            shifts: String(cand.weeklyShiftCount),
+                            otLeft: cand.monthlyOtRemainingHours,
+                          })}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {isOrgRosterManager && (
         <HrShiftScheduleAiPanel
           legalEntityId={legalEntityId}
           weekStart={weekStart}
           departmentId={departmentId}
+          workLocationId={workLocationId || undefined}
+          workLocationName={
+            selectedLocation ? `${selectedLocation.code} - ${selectedLocation.name}` : undefined
+          }
         />
       )}
 
@@ -1473,6 +1908,26 @@ export function HrShiftsPanel({
                   </div>
                 </div>
               )}
+              {hasBranches && (
+                <div className="space-y-1">
+                  <Label htmlFor="hr-open-slot-branch">{t('branches.branchFieldLabel')}</Label>
+                  <div className={PHONE_SELECT}>
+                    <NativeSelect
+                      id="hr-open-slot-branch"
+                      value={openSlotWorkLocationId}
+                      onChange={(e) => setOpenSlotWorkLocationId(e.target.value)}
+                      data-testid="hr-shifts-open-slot-branch"
+                    >
+                      <NativeSelectOption value="">{t('branches.allBranches')}</NativeSelectOption>
+                      {workLocations.map((loc) => (
+                        <NativeSelectOption key={loc.id} value={loc.id}>
+                          {loc.code} - {loc.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                </div>
+              )}
               <div className="space-y-1 sm:col-span-2">
                 <Label htmlFor="hr-open-slot-note">{t('noteFieldLabel')}</Label>
                 <Input
@@ -1485,6 +1940,28 @@ export function HrShiftsPanel({
                 />
               </div>
             </div>
+            {hasBranches && (
+              <div className="flex flex-wrap gap-4">
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={openSlotCrossBranch}
+                    onCheckedChange={(checked) => setOpenSlotCrossBranch(Boolean(checked))}
+                    data-testid="hr-shifts-open-slot-cross-branch"
+                  />
+                  <span>{t('branches.crossBranchAllowedLabel')}</span>
+                </label>
+                {openSlotCrossBranch && (
+                  <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={openSlotBroadcastFloaters}
+                      onCheckedChange={(checked) => setOpenSlotBroadcastFloaters(Boolean(checked))}
+                      data-testid="hr-shifts-open-slot-broadcast-floaters"
+                    />
+                    <span>{t('branches.broadcastFloatersLabel')}</span>
+                  </label>
+                )}
+              </div>
+            )}
             {createOpenSlotMut.error && <ErrorText>{errorMessage(createOpenSlotMut.error)}</ErrorText>}
             <Button
               type="submit"
@@ -1511,6 +1988,14 @@ export function HrShiftsPanel({
           </ErrorText>
         )}
 
+        {actionOtWarnings?.context === 'open_claim' && (
+          <HrOtCapWarningsBanner
+            warnings={actionOtWarnings.warnings}
+            compact
+            testId="hr-shifts-open-claim-ot-warnings"
+          />
+        )}
+
         {openSlots.length === 0 ? (
           <Empty title={t('noOpenSlotsTitle')} hint={t('noOpenSlotsBody')} />
         ) : (
@@ -1522,8 +2007,16 @@ export function HrShiftsPanel({
                 data-testid={`hr-open-slot-row-${slot.id}`}
               >
                 <div>
-                  <div className="font-medium text-foreground">
-                    {slot.workDate} · {slot.shiftCode} ({slot.shiftName})
+                  <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                    <span>
+                      {slot.workDate} · {slot.shiftCode} ({slot.shiftName})
+                    </span>
+                    {slot.workLocationCode && (
+                      <Badge variant="outline">{slot.workLocationCode}</Badge>
+                    )}
+                    {slot.crossBranchAllowed && (
+                      <Badge variant="brand">{t('branches.crossBranchTag')}</Badge>
+                    )}
                   </div>
                   <div className="text-xs text-muted-foreground tabular-nums">
                     {formatMinuteClock(slot.startMinute)} - {formatMinuteClock(slot.endMinute)} ·{' '}
@@ -1584,10 +2077,18 @@ export function HrShiftsPanel({
                   data-testid={`hr-open-claim-row-${claim.id}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-medium text-foreground">
-                      {claim.employeeName}
-                      {claim.employeeDepartmentName ? ` (${claim.employeeDepartmentName})` : ''} · {claim.workDate} ·{' '}
-                      {claim.shiftCode}
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                      <span>
+                        {claim.employeeName}
+                        {claim.employeeDepartmentName ? ` (${claim.employeeDepartmentName})` : ''} · {claim.workDate} ·{' '}
+                        {claim.shiftCode}
+                      </span>
+                      {claim.workLocationCode && (
+                        <Badge variant="outline">{claim.workLocationCode}</Badge>
+                      )}
+                      {claim.crossBranchAllowed && (
+                        <Badge variant="brand">{t('branches.crossBranchTag')}</Badge>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {claim.status === 'pending' && claim.hasRestConflict && (
@@ -1688,6 +2189,14 @@ export function HrShiftsPanel({
           <ErrorText>{errorMessage(approveSwapMut.error ?? rejectSwapMut.error)}</ErrorText>
         )}
 
+        {actionOtWarnings?.context === 'swap' && (
+          <HrOtCapWarningsBanner
+            warnings={actionOtWarnings.warnings}
+            compact
+            testId="hr-shifts-swap-ot-warnings"
+          />
+        )}
+
         {swaps.length === 0 ? (
           <Empty title={t('noSwapsTitle')} hint={t('noSwapsBody')} />
         ) : (
@@ -1710,6 +2219,13 @@ export function HrShiftsPanel({
                   <p className="text-xs text-muted-foreground">
                     {t('decisionNotePrefix')}: {s.decisionNote}
                   </p>
+                )}
+                {s.otCapWarnings && s.otCapWarnings.length > 0 && (
+                  <HrOtCapWarningsBanner
+                    warnings={s.otCapWarnings}
+                    compact
+                    testId={`hr-shift-swap-ot-warnings-${s.id}`}
+                  />
                 )}
                 {s.status === 'pending' && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1949,6 +2465,27 @@ export function HrShiftsPanel({
             </div>
           )}
         </Card>
+      )}
+      {hasBranches && (
+        <HrBranchSummaryCard
+          legalEntityId={legalEntityId}
+          weekStart={weekStart}
+          selectedWorkLocationId={workLocationId || undefined}
+          isOwnerOrAdmin={canManageOrgRoster}
+        />
+      )}
+
+      {branchDrawerOpen && (
+        <HrWorkLocationsDrawer
+          open={branchDrawerOpen}
+          onOpenChange={setBranchDrawerOpen}
+          legalEntityId={legalEntityId}
+          templates={templates}
+          departments={deptOptions}
+          canManageOrgRoster={isOrgRosterManager}
+          initialTab={branchDrawerTab}
+          onChanged={refreshShifts}
+        />
       )}
     </div>
   );

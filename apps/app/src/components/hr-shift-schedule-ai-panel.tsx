@@ -28,16 +28,20 @@ export function HrShiftScheduleAiPanel({
   legalEntityId,
   weekStart,
   departmentId,
+  workLocationId,
+  workLocationName,
   initialResultOverride,
 }: {
   legalEntityId?: string | undefined;
   weekStart: string;
   departmentId?: string | undefined;
+  workLocationId?: string | undefined;
+  workLocationName?: string | undefined;
   initialResultOverride?: HrShiftScheduleAiResult | null | undefined;
 }) {
   const t = useTranslations('hrAttendance.shifts.scheduleAi');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
-  const scopeKey = `${legalEntityId ?? ''}:${weekStart}:${departmentId ?? ''}`;
+  const scopeKey = `${legalEntityId ?? ''}:${weekStart}:${departmentId ?? ''}:${workLocationId ?? ''}`;
   const [resultState, setResultState] = useState<{
     scopeKey: string;
     data: HrShiftScheduleAiResult;
@@ -49,6 +53,7 @@ export function HrShiftScheduleAiPanel({
         ...(legalEntityId ? { legalEntityId } : {}),
         weekStart,
         ...(departmentId ? { departmentId } : {}),
+        ...(workLocationId ? { workLocationId } : {}),
         language: lang,
       }),
     onSuccess: (res) => setResultState({ scopeKey, data: res }),
@@ -60,7 +65,14 @@ export function HrShiftScheduleAiPanel({
     <Card className="block space-y-3 p-4" data-testid="hr-shift-schedule-ai-panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
+            {workLocationName && (
+              <Badge variant="outline" data-testid="hr-shift-schedule-ai-branch-badge">
+                {workLocationName}
+              </Badge>
+            )}
+          </div>
           <p className="mt-1 text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
         <Button
@@ -111,6 +123,22 @@ export function HrShiftScheduleAiPanel({
               <dt className="text-muted-foreground">{t('counts.nearOtCap')}</dt>
               <dd className="font-medium tabular-nums text-foreground">{result.counts.nearOtCapCount}</dd>
             </div>
+            {result.counts.understaffedGapsCount !== undefined && (
+              <div>
+                <dt className="text-muted-foreground">{t('counts.understaffedGaps')}</dt>
+                <dd className="font-medium tabular-nums text-foreground">
+                  {result.counts.understaffedGapsCount}
+                </dd>
+              </div>
+            )}
+            {result.counts.crossBranchFloaterCount !== undefined && (
+              <div>
+                <dt className="text-muted-foreground">{t('counts.crossBranchFloaters')}</dt>
+                <dd className="font-medium tabular-nums text-foreground">
+                  {result.counts.crossBranchFloaterCount}
+                </dd>
+              </div>
+            )}
           </dl>
 
           <p className="text-sm text-foreground" data-testid="hr-shift-schedule-ai-summary">
@@ -146,10 +174,11 @@ export function HrShiftScheduleAiPanel({
                 {result.employees.slice(0, 20).map((item) => (
                   <Badge
                     key={item.employeeId}
-                    variant="outline"
+                    variant={item.isCrossBranchFloater ? 'secondary' : 'outline'}
                     className="max-w-full whitespace-normal text-left text-xs font-normal"
                   >
                     {item.alias}: {item.displayName?.trim() || t('unnamedEmployee')}
+                    {item.isCrossBranchFloater ? ` (${t('floaterTag')})` : ''}
                   </Badge>
                 ))}
                 {result.employees.length > 20 && (
