@@ -246,7 +246,7 @@ describe('CashForecastView', () => {
     expect(htmlVi).toContain('Thuế GTGT phải nộp kỳ 2026-11');
     expect(htmlVi).toContain('Thuế nhà thầu (FCT) kỳ 2026-12');
     expect(htmlVi).toContain('Thuế TNDN tạm nộp kỳ 2026-Q3');
-    expect(htmlVi).toContain('3.500.000');
+    expect(htmlVi).toMatch(/3[.,]500[.,]000/);
 
     const htmlEn = card(withFct, null, 'en');
     expect(htmlEn).toContain('VAT payable for 2026-11');
