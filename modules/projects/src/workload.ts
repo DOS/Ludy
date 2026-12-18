@@ -284,7 +284,7 @@ export function computeMemberWeekAvailability(params: {
   };
 }
 
-export async function fetchHrWorkloadAvailability(
+async function fetchHrWorkloadAvailability(
   ctx: QueryContext,
   startOn: string,
   endOn: string,
@@ -293,7 +293,8 @@ export async function fetchHrWorkloadAvailability(
   if (ctx.appEnabled && !(await ctx.appEnabled('hr'))) return null;
   try {
     const res = await ctx.query<HrWorkloadAvailabilityResult>('hr.workload.availability', { startOn, endOn });
-    return res;
+    if (res.status !== 'ok') return null;
+    return res.value;
   } catch (error) {
     if (
       error instanceof DomainError &&

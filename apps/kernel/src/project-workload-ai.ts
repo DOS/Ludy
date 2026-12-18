@@ -15,104 +15,11 @@ import {
   type ProjectWorkloadAiState,
   type ProjectWorkloadRebalanceAssistResult,
   type ProjectWorkloadRebalanceProposal,
-  type ProjectWorkloadRebalanceProposalImpact,
 } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
 import type { ProjectWorkloadRebalanceAssistSource } from '@ludy/mod-projects';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const HUNDRED_DEC = new Decimal(100);
-
-function computeUtilizationPctDec(estimatedMinutes: number, effectiveWeeklyMinutes: number): number {
-  const est = Math.max(0, estimatedMinutes);
-  if (est <= 0) return 0;
-  if (effectiveWeeklyMinutes <= 0) return 100;
-  return new Decimal(est)
-    .mul(HUNDRED_DEC)
-    .div(new Decimal(effectiveWeeklyMinutes))
-    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
-    .toNumber();
-}
-
-/**
- * Deterministically computes server-side Before -> After utilization impact percentages using `Decimal`
- * (`ROUND_HALF_UP`), never trusting LLM prose. Evaluated against the live workload snapshot.
- */
-export function computeWorkloadProposalImpact(
-  membersByUserId: ReadonlyMap<string, ProjectWorkloadRebalanceAssistSourceMember>,
-  task: ProjectWorkloadRebalanceAssistSourceTask,
-  targetUserId: string | null,
-  proposedDue: string | null,
-): ProjectWorkloadRebalanceProposalImpact {
-  const est = Math.max(0, task.estimatedMinutes ?? 0);
-  const fromUserId = task.assigneeUserId;
-  const toUserId = targetUserId ?? task.assigneeUserId;
-  const fromDue = task.dueDate;
-  const toDue = proposedDue ?? task.dueDate;
-
-  const fromMember = fromUserId ? membersByUserId.get(fromUserId) : undefined;
-  const fromWeek =
-    fromMember && fromDue
-      ? fromMember.weeks.find((w) => fromDue >= w.weekStart && fromDue <= w.weekEnd)
-      : undefined;
-
-  const toMember = toUserId ? membersByUserId.get(toUserId) : undefined;
-  const toWeek =
-    toMember && toDue
-      ? toMember.weeks.find((w) => toDue >= w.weekStart && toDue <= w.weekEnd)
-      : undefined;
-
-  const sameMemberSameWeek =
-    fromMember !== undefined &&
-    toMember !== undefined &&
-    fromMember.userId === toMember.userId &&
-    fromWeek !== undefined &&
-    toWeek !== undefined &&
-    fromWeek.weekStart === toWeek.weekStart;
-
-  if (sameMemberSameWeek) {
-    const cap = fromWeek.effectiveWeeklyMinutes ?? fromMember.weeklyMinutes;
-    const pct = computeUtilizationPctDec(fromWeek.estimatedMinutes, cap);
-    return {
-      fromMemberLabel: fromMember.label,
-      toMemberLabel: null,
-      fromWeekStart: fromWeek.weekStart,
-      toWeekStart: null,
-      fromPctBefore: pct,
-      fromPctAfter: pct,
-      toPctBefore: null,
-      toPctAfter: null,
-    };
-  }
-
-  let fromPctBefore: number | null = null;
-  let fromPctAfter: number | null = null;
-  if (fromMember && fromWeek) {
-    const fromCap = fromWeek.effectiveWeeklyMinutes ?? fromMember.weeklyMinutes;
-    fromPctBefore = computeUtilizationPctDec(fromWeek.estimatedMinutes, fromCap);
-    fromPctAfter = computeUtilizationPctDec(Math.max(0, fromWeek.estimatedMinutes - est), fromCap);
-  }
-
-  let toPctBefore: number | null = null;
-  let toPctAfter: number | null = null;
-  if (toMember && toWeek) {
-    const toCap = toWeek.effectiveWeeklyMinutes ?? toMember.weeklyMinutes;
-    toPctBefore = computeUtilizationPctDec(toWeek.estimatedMinutes, toCap);
-    toPctAfter = computeUtilizationPctDec(toWeek.estimatedMinutes + est, toCap);
-  }
-
-  return {
-    fromMemberLabel: fromMember && fromWeek ? fromMember.label : null,
-    toMemberLabel: toMember && toWeek ? toMember.label : null,
-    fromWeekStart: fromMember && fromWeek ? fromWeek.weekStart : null,
-    toWeekStart: toMember && toWeek ? toWeek.weekStart : null,
-    fromPctBefore,
-    fromPctAfter,
-    toPctBefore,
-    toPctAfter,
-  };
-}
 
 export type ProjectWorkloadRebalanceAssistSourceMemberWeek =
   ProjectWorkloadRebalanceAssistSource['members'][number]['weeks'][number] & {
@@ -258,7 +165,6 @@ export async function prepareProjectWorkloadRebalanceAssist(
 
   const taskById = new Map(source.tasks.map((t) => [t.taskId, t]));
   const seatById = new Map(source.seats.map((s) => [s.positionId, s]));
-  const memberByUserId = new Map(source.members.map((m) => [m.userId, m]));
 
   const buildProposals = (
     moves: readonly ProjectWorkloadRebalanceAssistValidatedMove[],
@@ -280,12 +186,6 @@ export async function prepareProjectWorkloadRebalanceAssist(
             task.assigneeUserId !== null &&
             memberLeaveMap.get(task.assigneeUserId)?.has(task.dueDate)),
       );
-      const impact = computeWorkloadProposalImpact(
-        memberByUserId,
-        task,
-        targetSeat ? targetSeat.userId : null,
-        move.proposedDue,
-      );
 
       proposals.push({
         proposalId: task.taskId,
@@ -306,7 +206,6 @@ export async function prepareProjectWorkloadRebalanceAssist(
         reason: move.reason,
         tainted: true,
         source: proposalSource,
-        impact,
         ...(resolvesLeaveConflict ? { resolvesLeaveConflict: true } : {}),
         ...(resolvesHolidayConflict ? { resolvesHolidayConflict: true } : {}),
       });

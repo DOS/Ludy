@@ -629,7 +629,7 @@ suite('projects.today on PostgreSQL (#2596)', () => {
     });
 
     const itemsBeforeGate = zTodayItems.parse(await todayAt(org.orgId, owner.userId));
-    expect(itemsBeforeGate.map((i) => i.id)).toEqual(['workload-overloaded-members', `waiting:${stuckWaitingId}`]);
+    expect(itemsBeforeGate.map((i) => i.id)).toEqual([`waiting:${stuckWaitingId}`]);
 
     // Turning projects off refuses direct projects.today with MODULE_OFF and omits projects from kernel.today.
     await exec(org.orgId, owner.userId, 'kernel.org.set_app', { module: 'projects', enabled: false });
@@ -644,7 +644,7 @@ suite('projects.today on PostgreSQL (#2596)', () => {
 
     await exec(org.orgId, owner.userId, 'kernel.org.set_app', { module: 'projects', enabled: true });
     const itemsAfterReEnable = zTodayItems.parse(await todayAt(org.orgId, owner.userId));
-    expect(itemsAfterReEnable.map((i) => i.id)).toEqual(['workload-overloaded-members', `waiting:${stuckWaitingId}`]);
+    expect(itemsAfterReEnable.map((i) => i.id)).toEqual([`waiting:${stuckWaitingId}`]);
 
     // Turn the 505 non-overdue coworker tasks overdue (506 actionable tasks total > LIMIT 500)
     // and verify projects.more counts all 506 tasks rather than truncating to 500 - 199.
@@ -784,8 +784,6 @@ suite('projects.today on PostgreSQL (#2596)', () => {
     expect(privOwnerItems.at(-1)).toMatchObject({ id: 'more', count: 512 - (TODAY_ITEMS_MAX - 1) });
 
     const ownerItems = zTodayItems.parse(await todayAt(org.orgId, owner.userId));
-    expect(ownerItems.map((i) => i.id).sort()).toEqual(
-      [`overdue:${privUnassignedId}`, `overdue:${outOverdueId}`, 'workload-overloaded-members'].sort(),
-    );
+    expect(ownerItems.map((i) => i.id).sort()).toEqual([`overdue:${privUnassignedId}`, `overdue:${outOverdueId}`].sort());
   });
 });
