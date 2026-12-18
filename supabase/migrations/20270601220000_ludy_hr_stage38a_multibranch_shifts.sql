@@ -33,9 +33,8 @@ CREATE TABLE IF NOT EXISTS ludy_hr.work_location (
 CREATE INDEX IF NOT EXISTS work_location_entity_org_idx
   ON ludy_hr.work_location (legal_entity_id, org_id);
 
-CREATE INDEX IF NOT EXISTS work_location_org_manager_active_idx
-  ON ludy_hr.work_location (org_id, manager_user_id)
-  WHERE manager_user_id IS NOT NULL AND archived_at IS NULL;
+CREATE INDEX IF NOT EXISTS work_location_org_manager_idx
+  ON ludy_hr.work_location (org_id, manager_user_id);
 
 CREATE INDEX IF NOT EXISTS work_location_org_entity_active_idx
   ON ludy_hr.work_location (org_id, legal_entity_id)
@@ -205,12 +204,13 @@ CREATE INDEX IF NOT EXISTS shift_staffing_target_entity_org_idx
   ON ludy_hr.shift_staffing_target (legal_entity_id, org_id);
 
 CREATE INDEX IF NOT EXISTS shift_staffing_target_org_location_idx
-  ON ludy_hr.shift_staffing_target (org_id, work_location_id)
-  WHERE work_location_id IS NOT NULL AND archived_at IS NULL;
+  ON ludy_hr.shift_staffing_target (org_id, legal_entity_id, work_location_id);
+
+CREATE INDEX IF NOT EXISTS shift_staffing_target_org_department_idx
+  ON ludy_hr.shift_staffing_target (org_id, department_id);
 
 CREATE INDEX IF NOT EXISTS shift_staffing_target_org_template_idx
-  ON ludy_hr.shift_staffing_target (org_id, legal_entity_id, shift_template_id)
-  WHERE archived_at IS NULL;
+  ON ludy_hr.shift_staffing_target (org_id, legal_entity_id, shift_template_id);
 
 DROP TRIGGER IF EXISTS b_legal_entity ON ludy_hr.shift_staffing_target;
 CREATE TRIGGER b_legal_entity
@@ -226,6 +226,9 @@ DECLARE
   v_dept_entity uuid;
 BEGIN
   IF ludy_kernel.ctx_actor_type() IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' AND ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' THEN
     RETURN NEW;
   END IF;
   IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
@@ -423,24 +426,19 @@ BEGIN
 END $$;
 
 CREATE INDEX IF NOT EXISTS shift_assignment_org_location_date_idx
-  ON ludy_hr.shift_assignment (org_id, work_location_id, work_date)
-  WHERE work_location_id IS NOT NULL;
+  ON ludy_hr.shift_assignment (org_id, legal_entity_id, work_location_id, work_date);
 
 CREATE INDEX IF NOT EXISTS shift_open_slot_org_location_date_idx
-  ON ludy_hr.shift_open_slot (org_id, work_location_id, work_date)
-  WHERE work_location_id IS NOT NULL;
+  ON ludy_hr.shift_open_slot (org_id, legal_entity_id, work_location_id, work_date);
 
 CREATE INDEX IF NOT EXISTS workplace_geofence_org_location_idx
-  ON ludy_hr.workplace_geofence (org_id, work_location_id)
-  WHERE work_location_id IS NOT NULL;
+  ON ludy_hr.workplace_geofence (org_id, legal_entity_id, work_location_id);
 
 CREATE INDEX IF NOT EXISTS attendance_log_org_location_date_idx
-  ON ludy_hr.attendance_log (org_id, work_location_id, work_date)
-  WHERE work_location_id IS NOT NULL;
+  ON ludy_hr.attendance_log (org_id, legal_entity_id, work_location_id, work_date);
 
 CREATE INDEX IF NOT EXISTS payroll_employee_org_home_location_idx
-  ON ludy_hr.payroll_employee (org_id, home_location_id)
-  WHERE home_location_id IS NOT NULL;
+  ON ludy_hr.payroll_employee (org_id, legal_entity_id, home_location_id);
 
 GRANT UPDATE (work_location_id) ON TABLE ludy_hr.shift_assignment TO ludy_tenant;
 GRANT UPDATE (work_location_id, cross_branch_allowed) ON TABLE ludy_hr.shift_open_slot TO ludy_tenant;
@@ -464,6 +462,9 @@ DECLARE
   v_loc_archived timestamptz;
 BEGIN
   IF ludy_kernel.ctx_actor_type() IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' AND ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user' THEN
     RETURN NEW;
   END IF;
   IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
@@ -679,6 +680,7 @@ DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_actor text := ludy_kernel.ctx_actor_type();
   v_user uuid := ludy_kernel.ctx_user_id();
+  v_is_admin boolean := false;
   v_loc_entity uuid;
   v_loc_archived timestamptz;
 BEGIN
@@ -709,11 +711,26 @@ BEGIN
     END IF;
   END IF;
 
-  IF v_actor IS DISTINCT FROM 'user' OR v_org IS NULL OR v_user IS NULL OR NEW.org_id IS DISTINCT FROM v_org THEN
-    RAISE EXCEPTION 'HR_GEOFENCE_USER_ONLY' USING ERRCODE = '42501';
+  IF v_actor = 'user' AND v_org IS NOT NULL AND v_user IS NOT NULL AND NEW.org_id = v_org THEN
+    SELECT EXISTS (
+      SELECT 1
+        FROM ludy_kernel.tenant_member m
+       WHERE m.org_id = NEW.org_id
+         AND m.user_id = v_user
+         AND m.role IN ('owner', 'admin')
+    ) INTO v_is_admin;
   END IF;
 
-  IF TG_OP = 'UPDATE' THEN
+  -- On INSERT, let workplace_geofence_insert RLS WITH CHECK deny unauthorized actors/roles with 42501 RLS violation.
+  IF TG_OP = 'INSERT' THEN
+    IF v_actor IS DISTINCT FROM 'user' OR v_org IS NULL OR v_user IS NULL OR NEW.org_id IS DISTINCT FROM v_org OR NOT v_is_admin THEN
+      RETURN NEW;
+    END IF;
+  ELSE
+    IF v_actor IS DISTINCT FROM 'user' OR v_org IS NULL OR v_user IS NULL OR NEW.org_id IS DISTINCT FROM v_org THEN
+      RAISE EXCEPTION 'HR_GEOFENCE_USER_ONLY' USING ERRCODE = '42501';
+    END IF;
+
     IF NEW.org_id IS DISTINCT FROM OLD.org_id
        OR NEW.id IS DISTINCT FROM OLD.id
        OR NEW.legal_entity_id IS DISTINCT FROM OLD.legal_entity_id
@@ -721,16 +738,10 @@ BEGIN
        OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
       RAISE EXCEPTION 'HR_GEOFENCE_IMMUTABLE_COLUMN' USING ERRCODE = '23514';
     END IF;
-  END IF;
 
-  IF NOT EXISTS (
-    SELECT 1
-      FROM ludy_kernel.tenant_member m
-     WHERE m.org_id = NEW.org_id
-       AND m.user_id = v_user
-       AND m.role IN ('owner', 'admin')
-  ) THEN
-    RAISE EXCEPTION 'HR_GEOFENCE_ADMIN_ONLY' USING ERRCODE = '42501';
+    IF NOT v_is_admin THEN
+      RAISE EXCEPTION 'HR_GEOFENCE_ADMIN_ONLY' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   IF NEW.work_location_id IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.work_location_id IS DISTINCT FROM OLD.work_location_id) THEN
@@ -899,7 +910,7 @@ BEGIN
   END IF;
 
   IF NEW.work_location_id IS NOT NULL THEN
-    IF v_geo.geofence_id IS NULL OR NOT EXISTS (
+    IF v_geo.status IS DISTINCT FROM 'verified' OR v_geo.geofence_id IS NULL OR NOT EXISTS (
       SELECT 1
         FROM ludy_hr.workplace_geofence g
         JOIN ludy_hr.work_location wl
@@ -944,6 +955,8 @@ DECLARE
   v_expected_out_dist integer;
   v_expected_out_wifi boolean;
   v_expected_exc text;
+  v_loc_entity uuid;
+  v_loc_archived timestamptz;
 BEGIN
   -- Allow PostgreSQL FK ON DELETE SET NULL(work_location_id) when a work_location row is deleted.
   IF OLD.work_location_id IS NOT NULL
@@ -1042,6 +1055,14 @@ BEGIN
   END IF;
 
   IF v_admin THEN
+    IF NEW.work_location_id IS NOT NULL AND NEW.work_location_id IS DISTINCT FROM OLD.work_location_id THEN
+      SELECT wl.legal_entity_id, wl.archived_at INTO v_loc_entity, v_loc_archived
+        FROM ludy_hr.work_location wl
+       WHERE wl.org_id = NEW.org_id AND wl.id = NEW.work_location_id;
+      IF NOT FOUND OR v_loc_entity IS DISTINCT FROM NEW.legal_entity_id OR v_loc_archived IS NOT NULL THEN
+        RAISE EXCEPTION 'attendance log work location must be active and belong to the same legal entity' USING ERRCODE = '23514';
+      END IF;
+    END IF;
     RETURN NEW;
   END IF;
 

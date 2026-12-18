@@ -454,7 +454,6 @@ export const shiftRosterPublish = defineCommand({
         legalEntityId,
         weekStart: parsed.weekStart,
         departmentId: parsed.departmentId ?? null,
-        workLocationId: parsed.workLocationId ?? null,
       });
     }
     let queuedChatCount = 0;

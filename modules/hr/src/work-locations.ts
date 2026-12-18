@@ -316,7 +316,6 @@ export const workLocationCreate = defineCommand({
       locationId: inserted.id,
       legalEntityId,
       code: inserted.code,
-      hasAddress: inserted.address !== null,
       managerUserId: inserted.manager_user_id,
     });
     const [view] = await toWorkLocationViews(ctx.trx, [inserted]);
@@ -479,31 +478,39 @@ export const shiftStaffingTargetList = defineQuery({
       : undefined;
     if (parsed.legalEntityId) {
       legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
-    } else if (!isAdmin && requestedManagedLoc) {
+      if (parsed.workLocationId) {
+        if (!isAdmin) {
+          if (!requestedManagedLoc) throw forbiddenLocationManage();
+          if (requestedManagedLoc.legal_entity_id !== legalEntityId) {
+            throw new DomainError('HR_WORK_LOCATION_WRONG_ENTITY', 422, 'Chi nhánh không thuộc pháp nhân đã chọn');
+          }
+        } else {
+          const exists = await ctx.trx
+            .selectFrom('ludy_hr.work_location')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('id', '=', parsed.workLocationId)
+            .executeTakeFirst();
+          if (!exists) throw locationNotFound();
+        }
+      }
+    } else if (isAdmin && parsed.workLocationId) {
+      const locRow = await ctx.trx
+        .selectFrom('ludy_hr.work_location')
+        .select(['id', 'legal_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', parsed.workLocationId)
+        .executeTakeFirst();
+      if (!locRow) throw locationNotFound();
+      legalEntityId = locRow.legal_entity_id;
+    } else if (!isAdmin && parsed.workLocationId) {
+      if (!requestedManagedLoc) throw forbiddenLocationManage();
       legalEntityId = requestedManagedLoc.legal_entity_id;
     } else if (!isAdmin && managedLocs.length > 0) {
       legalEntityId = managedLocs[0]!.legal_entity_id;
     } else {
       legalEntityId = await resolveEntity(ctx, undefined);
-    }
-
-    if (parsed.workLocationId) {
-      if (!isAdmin) {
-        if (!requestedManagedLoc) throw forbiddenLocationManage();
-        if (requestedManagedLoc.legal_entity_id !== legalEntityId) {
-          throw new DomainError('HR_WORK_LOCATION_WRONG_ENTITY', 422, 'Chi nhánh không thuộc pháp nhân đã chọn');
-        }
-      }
-      if (isAdmin) {
-        const exists = await ctx.trx
-          .selectFrom('ludy_hr.work_location')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', legalEntityId)
-          .where('id', '=', parsed.workLocationId)
-          .executeTakeFirst();
-        if (!exists) throw locationNotFound();
-      }
     }
 
     let q = ctx.trx

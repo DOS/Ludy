@@ -538,6 +538,17 @@ suite('HR Stage 38A S38A-1 work locations, staffing targets & branch manager RLS
       }),
     ).rejects.toMatchObject({ code: 'HR_SHIFT_ASSIGNMENT_CONFLICT', status: 409 });
 
+    // Branch manager Q7 (linked active employee) assigning empA (homeLocationId=Q1, allowCrossBranchShifts=false) to Q7 gets 403 HR_SHIFT_CROSS_BRANCH_DISALLOWED
+    await addEmp('Quan Ly Chi Nhanh Q7', o.mgrQ7, '15000000');
+    await expect(
+      o.exec(o.mgrQ7, 'hr.shift.assignment.upsert', {
+        employeeId: empA,
+        shiftTemplateId: afternoonTpl!.id,
+        workDate: '2027-05-18',
+        workLocationId: locQ7.id,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_SHIFT_CROSS_BRANCH_DISALLOWED', status: 403 });
+
     // Branch-scoped roster.get, copy_week, publish, and delete
     const mgrQ1Roster = await o.query<HrShiftRosterResult>(o.mgrQ1, 'hr.shift.roster.get', {
       weekStart: '2027-05-17',
@@ -582,7 +593,49 @@ suite('HR Stage 38A S38A-1 work locations, staffing targets & branch manager RLS
     });
     expect(delRes.deleted).toBe(true);
 
-    // 6. Direct SQL RLS isolation, zero salary/wage exposure, pg_proc hardening & org_purge
+    // 6. Direct SQL RLS isolation, out-of-zone geofence guard, zero salary/wage exposure, pg_proc hardening & org_purge
+    // Out-of-zone advisory self check-in MUST NOT stamp work_location_id even when geofence_id is populated
+    await withTenantUser(o.orgId, o.staffA, 'member', async (client) => {
+      const verdict = (
+        await client.query<{
+          status: string;
+          geofence_id: string | null;
+          distance_meters: number | null;
+          wifi_verified: boolean | null;
+        }>(
+          `SELECT status, geofence_id, distance_meters, wifi_verified
+             FROM ludy_hr.verify_attendance_geofence($1::uuid, $2::uuid, 'checkin', $3::double precision, $4::double precision, NULL, NULL)`,
+          [o.orgId, locQ1.legalEntityId, 10.788, 106.7009],
+        )
+      ).rows[0]!;
+      expect(verdict.status).toBe('out_of_zone');
+      expect(verdict.geofence_id).toBe(geoQ1.id);
+      await expect(
+        client.query(
+          `INSERT INTO ludy_hr.attendance_log (
+             org_id, legal_entity_id, employee_id, work_date, checked_in_at, check_in_method,
+             status, geofence_id, geofence_status, geofence_distance_meters, wifi_verified,
+             exception_status, work_location_id, created_by
+           )
+           VALUES (
+             $1::uuid, $2::uuid, $3::uuid, (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+             pg_catalog.now(), 'web', 'missing_checkout', $4::uuid, $5, $6, $7, 'pending', $8::uuid, $9::uuid
+           )`,
+          [
+            o.orgId,
+            locQ1.legalEntityId,
+            empA,
+            verdict.geofence_id,
+            verdict.status,
+            verdict.distance_meters,
+            verdict.wifi_verified,
+            locQ7.id,
+            o.staffA,
+          ],
+        ),
+      ).rejects.toThrow(/self check-in work_location_id must match verified geofence or be null/);
+    });
+
     // Create branch-tagged attendance logs for Q1 and Q7
     const logA = await o.exec<HrAttendanceLogView>(o.staffA, 'hr.self.attendance.check_in', {
       method: 'web',

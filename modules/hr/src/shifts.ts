@@ -286,6 +286,12 @@ function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
 
+function isCrossBranchDisallowed(error: unknown): boolean {
+  if (!isPgCode(error, '42501')) return false;
+  const msg = typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message : '';
+  return msg.includes('HR_SHIFT_CROSS_BRANCH_DISALLOWED');
+}
+
 export function forbiddenRosterError(): DomainError {
   return new DomainError('FORBIDDEN', 403, 'Chỉ quản lý phòng ban hoặc quản trị viên nhân sự mới được thao tác lịch phân ca');
 }
@@ -1315,7 +1321,7 @@ export const shiftRosterGet = defineQuery({
           q = q.where(sql<boolean>`EXISTS (
             SELECT 1 FROM ludy_hr.shift_assignment sa
              WHERE sa.org_id = shift_swap_request.org_id
-               AND sa.id = shift_swap_request.requester_assignment_id
+               AND sa.id IN (shift_swap_request.requester_assignment_id, shift_swap_request.target_assignment_id)
                AND sa.work_location_id = ${parsed.workLocationId}::uuid
           )`);
         } else if (!isAdmin && !parsed.departmentId && locList.length === 0) {
@@ -1442,21 +1448,32 @@ export const shiftAssignmentUpsert = defineCommand({
         parsed.publishStatus ?? (existing.publish_status === 'draft' ? 'draft' : 'published');
       const nextPublishedAt =
         nextPublishStatus === 'published' ? (existing.published_at ?? ctx.now) : null;
-      saved = await ctx.trx
-        .updateTable('ludy_hr.shift_assignment')
-        .set({
-          shift_template_id: tpl.id,
-          department_id: emp.department_id,
-          work_location_id: nextWorkLocationId,
-          note: parsed.note !== undefined ? (parsed.note ?? null) : existing.note,
-          publish_status: nextPublishStatus,
-          published_at: nextPublishedAt,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .returningAll()
-        .executeTakeFirstOrThrow();
+      try {
+        saved = await ctx.trx
+          .updateTable('ludy_hr.shift_assignment')
+          .set({
+            shift_template_id: tpl.id,
+            department_id: emp.department_id,
+            work_location_id: nextWorkLocationId,
+            note: parsed.note !== undefined ? (parsed.note ?? null) : existing.note,
+            publish_status: nextPublishStatus,
+            published_at: nextPublishedAt,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      } catch (error) {
+        if (isCrossBranchDisallowed(error)) {
+          throw new DomainError(
+            'HR_SHIFT_CROSS_BRANCH_DISALLOWED',
+            403,
+            'Nhân viên không được phép phân ca sang chi nhánh khác',
+          );
+        }
+        throw error;
+      }
     } else {
       const nextPublishStatus: HrShiftPublishStatus = parsed.publishStatus ?? 'published';
       try {
@@ -1485,6 +1502,13 @@ export const shiftAssignmentUpsert = defineCommand({
             'HR_SHIFT_ASSIGNMENT_CONFLICT',
             409,
             'Nhân viên đã có lịch ca trong ngày này ở đơn vị hoặc chi nhánh khác',
+          );
+        }
+        if (isCrossBranchDisallowed(error)) {
+          throw new DomainError(
+            'HR_SHIFT_CROSS_BRANCH_DISALLOWED',
+            403,
+            'Nhân viên không được phép phân ca sang chi nhánh khác',
           );
         }
         throw error;
