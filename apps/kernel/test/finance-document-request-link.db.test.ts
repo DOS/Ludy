@@ -838,14 +838,14 @@ suite('finance document request public upload link (#9725)', () => {
     expect(viewAfterEntityConflict.uploadCount).toBe(2);
     expect(viewAfterEntityConflict.items[0]).toMatchObject({ id: r7ItemId, status: 'received', receivedCount: 2 });
 
-    // Verify neither conflicting file was attached and both skip reasons were audited
+    // Verify neither conflicting file was attached, internal status stays uncorrupted, and both skip reasons were audited
     const conflictAudit = await admin(async (c) => {
-      const req = await c.query<{ general_file_ids: string[]; upload_count: number }>(
-        `SELECT general_file_ids, upload_count FROM ludy_finance.document_request WHERE org_id = $1 AND id = $2`,
+      const req = await c.query<{ status: string; general_file_ids: string[]; upload_count: number }>(
+        `SELECT status, general_file_ids, upload_count FROM ludy_finance.document_request WHERE org_id = $1 AND id = $2`,
         [orgId, created.id],
       );
-      const item = await c.query<{ received_file_ids: string[]; public_upload_count: number }>(
-        `SELECT received_file_ids, public_upload_count FROM ludy_finance.document_request_item WHERE org_id = $1 AND id = $2`,
+      const item = await c.query<{ status: string; received_file_ids: string[]; public_upload_count: number }>(
+        `SELECT status, received_file_ids, public_upload_count FROM ludy_finance.document_request_item WHERE org_id = $1 AND id = $2`,
         [orgId, r7ItemId],
       );
       const audits = await c.query<{ skip_reason: string | null }>(
@@ -860,9 +860,31 @@ suite('finance document request public upload link (#9725)', () => {
     expect(conflictAudit.req.upload_count).toBe(2);
     expect(conflictAudit.req.general_file_ids).not.toContain(signFileId);
     expect(conflictAudit.req.general_file_ids).not.toContain(otherLeFileId);
+    expect(conflictAudit.item.status).toBe('pending');
     expect(conflictAudit.item.received_file_ids).toEqual([]);
     expect(conflictAudit.item.public_upload_count).toBe(2);
     expect(conflictAudit.skipReasons).toEqual(['conflict_source_skipped', 'conflict_entity_skipped']);
+
+    // 4b. Pre-existing item with received_file_ids and zero public_upload_count still yields uniform /view on conflict upload
+    const legacyFileId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.document_request_item
+         SET received_file_ids = ARRAY[$3::uuid], public_upload_count = 0
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, r7ItemId, legacyFileId],
+      );
+    });
+    const legacyConflictRes = await postUpload({
+      token,
+      itemId: r7ItemId,
+      fileBytes: signPdfBytes,
+      filename: 'probe-legacy.pdf',
+      mimeType: 'application/pdf',
+    });
+    expect(legacyConflictRes.status).toBe(201);
+    const viewAfterLegacyConflict = await (await postView({ token })).json();
+    expect(viewAfterLegacyConflict.items[0]).toMatchObject({ id: r7ItemId, status: 'received', receivedCount: 2 });
 
     // 5. Resurrection of original_deleted_at IS NOT NULL updates S3 generation & clears original_deleted_at
     const deletedPdfBytes = new Uint8Array([...PDF_BYTES, 0x0a, 0x25, 0x72, 0x65, 0x73, 0x75, 0x72, 0x72, 0x65, 0x63, 0x74]);
@@ -887,7 +909,7 @@ suite('finance document request public upload link (#9725)', () => {
     expect(await resurrectRes.json()).toEqual({
       uploaded: true,
       itemId: null,
-      uploadCount: 3,
+      uploadCount: 4,
       maxUploads: 10,
     });
 

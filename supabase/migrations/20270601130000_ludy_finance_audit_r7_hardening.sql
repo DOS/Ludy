@@ -9,6 +9,10 @@ SET LOCAL lock_timeout = '2s';
 ALTER TABLE ludy_finance.document_request_item
   ADD COLUMN IF NOT EXISTS public_upload_count integer NOT NULL DEFAULT 0 CHECK (public_upload_count >= 0);
 
+UPDATE ludy_finance.document_request_item
+SET public_upload_count = pg_catalog.cardinality(received_file_ids)
+WHERE public_upload_count < pg_catalog.cardinality(received_file_ids);
+
 -- migration-lint: cross-module allow SECURITY DEFINER resurrection of original_deleted_at to refresh generation on re-upload (#9824)
 CREATE OR REPLACE FUNCTION ludy_kernel.file_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
@@ -23,7 +27,8 @@ BEGIN
      AND NOT (OLD.original_deleted_at IS NOT NULL
               AND NEW.original_deleted_at IS NULL
               AND NEW.generation IS NOT NULL
-              AND SESSION_USER <> CURRENT_USER) THEN
+              AND SESSION_USER <> CURRENT_USER
+              AND pg_catalog.current_setting('ludy.file_generation_refresh', true) = '1') THEN
     RAISE EXCEPTION 'FILE_IMMUTABLE' USING ERRCODE = '42501', DETAIL = 'a file reference (key, generation, sha256) never changes';
   END IF;
   -- pg_trigger_depth() > 1: the update is the foreign key's own action (ON DELETE SET NULL), not a statement of a role.
@@ -181,7 +186,7 @@ BEGIN
         'bankDate', pg_catalog.to_char(bl.value_date, 'YYYY-MM-DD'),
         'amount', bl.amount::text,
         'description', bl.description,
-        'status', i.status,
+        'status', CASE WHEN i.status = 'pending' AND i.public_upload_count > 0 THEN 'received' ELSE i.status END,
         'receivedCount', pg_catalog.greatest(pg_catalog.cardinality(i.received_file_ids), i.public_upload_count)
       )
       ORDER BY bl.value_date ASC, bl.position ASC, i.id ASC
@@ -201,7 +206,7 @@ BEGIN
     'orgName', v_req.org_name,
     'dueDate', pg_catalog.to_char(v_req.due_date, 'YYYY-MM-DD'),
     'note', v_req.note,
-    'status', v_req.status,
+    'status', CASE WHEN v_req.status IN ('draft', 'sent') AND v_req.upload_count > 0 THEN 'partially_received' ELSE v_req.status END,
     'uploadCount', v_req.upload_count,
     'maxUploads', v_req.max_uploads,
     'items', v_items
@@ -495,12 +500,13 @@ BEGIN
     ELSE
       v_file_id := v_existing_file.id;
       IF v_existing_file.original_deleted_at IS NOT NULL THEN
+        PERFORM pg_catalog.set_config('ludy.file_generation_refresh', '1', true);
         UPDATE ludy_kernel.file
         SET generation = p_generation,
-            storage_key = p_storage_key,
             original_deleted_at = NULL
         WHERE org_id = v_req.org_id
           AND id = v_file_id;
+        PERFORM pg_catalog.set_config('ludy.file_generation_refresh', '', true);
       END IF;
 
       IF v_existing_file.source = 'social'
@@ -525,20 +531,17 @@ BEGIN
   v_next_status := CASE WHEN v_req.status IN ('draft', 'sent') THEN 'partially_received' ELSE v_req.status END;
 
   IF v_skip_reason IS NOT NULL THEN
-    -- Keep public /view counters and statuses indistinguishable from a normal accepted upload
-    -- without attaching the conflicting file.id to received_file_ids or general_file_ids (#9824).
+    -- Keep public /view counters and projected statuses indistinguishable from a normal accepted upload
+    -- without mutating internal item/request status or attaching the conflicting file.id (#9824).
     IF p_item_id IS NOT NULL THEN
       UPDATE ludy_finance.document_request_item
-      SET public_upload_count = public_upload_count + 1,
-          received_at = v_now,
-          status = CASE WHEN status = 'pending' THEN 'received' ELSE status END
+      SET public_upload_count = pg_catalog.greatest(public_upload_count, pg_catalog.cardinality(received_file_ids)) + 1
       WHERE org_id = v_req.org_id
         AND id = v_item.id;
     END IF;
 
     UPDATE ludy_finance.document_request
     SET upload_count = upload_count + 1,
-        status = v_next_status,
         updated_at = v_now
     WHERE org_id = v_req.org_id
       AND id = v_req.id
@@ -607,7 +610,7 @@ BEGIN
           WHEN v_already_attached THEN received_file_ids
           ELSE pg_catalog.array_append(received_file_ids, v_file_id)
         END,
-        public_upload_count = public_upload_count + 1,
+        public_upload_count = pg_catalog.greatest(public_upload_count, pg_catalog.cardinality(received_file_ids)) + 1,
         received_at = v_now,
         status = CASE WHEN status = 'pending' THEN 'received' ELSE status END
     WHERE org_id = v_req.org_id
