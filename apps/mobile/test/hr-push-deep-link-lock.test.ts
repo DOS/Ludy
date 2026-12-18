@@ -88,7 +88,7 @@ describe('HR Stage 37 S37-4 mobile push deep-link and biometric payslip lock (#9
       }),
     };
 
-    const authenticate = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const authenticate = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
     const level = vi.fn().mockResolvedValue('biometric' as const);
     const gate = createPayslipGate({
       authenticate,
@@ -138,7 +138,7 @@ describe('HR Stage 37 S37-4 mobile push deep-link and biometric payslip lock (#9
     expect(await loadHrSelfPayslipsList(deps)).toEqual({ ok: true, value: [] });
     expect(spies.list).toHaveBeenCalledTimes(1);
 
-    // Backgrounding or org-switch immediately re-locks and purges memory queries.
+    // Backgrounding immediately re-locks and purges memory queries.
     gate.syncContext({
       scopeKey: SCOPE_KEY,
       isActiveTab: true,
@@ -149,6 +149,22 @@ describe('HR Stage 37 S37-4 mobile push deep-link and biometric payslip lock (#9
     expect(gate.snapshot().status).toBe('locked');
     expect(removedQueries.length).toBeGreaterThanOrEqual(2);
     expect(cancelledQueries.length).toBeGreaterThanOrEqual(2);
+    expect(await loadHrSelfPayslipsList(deps)).toEqual({ ok: false, reason: 'biometric-locked' });
+    expect(spies.list).toHaveBeenCalledTimes(1);
+
+    // Org-switch immediately re-locks and purges memory queries too.
+    expect(await gate.unlock(SCOPE_KEY, 'Unlock payslips')).toEqual({ ok: true });
+    expect(gate.snapshot().status).toBe('unlocked');
+    const removedBeforeOrgSwitch = removedQueries.length;
+    gate.syncContext({
+      scopeKey: 'https://app.ludy.vn:cong-ty-b:user-1',
+      isActiveTab: true,
+      isAppActive: true,
+      isBackgrounded: false,
+      isSessionActive: true,
+    });
+    expect(gate.snapshot().status).toBe('locked');
+    expect(removedQueries.length).toBeGreaterThan(removedBeforeOrgSwitch);
     expect(await loadHrSelfPayslipsList(deps)).toEqual({ ok: false, reason: 'biometric-locked' });
     expect(spies.list).toHaveBeenCalledTimes(1);
   });
@@ -315,6 +331,24 @@ describe('HR Stage 37 S37-4 mobile push deep-link and biometric payslip lock (#9
           canOpenTeam: false,
         }),
         `${c.kind} viewer/no capabilities`,
+      ).toBeNull();
+    }
+
+    // Cross-org path vs metadata mismatch fails closed when resolved against active orgSlug.
+    const crossOrgPathRoute = parseNativePushRoute({
+      kind: 'hr.payslip_published',
+      orgSlug: 'acme-co',
+      subjectId: RUN_ID,
+      path: `/other-org/hr/my?tab=payslips&runId=${RUN_ID}`,
+    });
+    if (crossOrgPathRoute !== null) {
+      expect(
+        resolveHrDeepLinkTarget({
+          route: crossOrgPathRoute as HrDeepLinkRoute,
+          activeOrgSlug: 'acme-co',
+          canOpenAttendance: true,
+          canOpenTeam: true,
+        }),
       ).toBeNull();
     }
 

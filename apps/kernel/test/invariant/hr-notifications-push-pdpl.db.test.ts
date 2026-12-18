@@ -128,7 +128,7 @@ suite('HR Stage 37 S37-4 quiet-hours, dedupe, PDPL content-free, and isolation i
     aal: 'aal1' as const,
   });
 
-  async function inWorkerSystem<T>(orgId: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+  async function inWorkerSystem<T>(orgId: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
     const c = await workerPool.connect();
     try {
       await c.query('BEGIN');
@@ -415,7 +415,7 @@ suite('HR Stage 37 S37-4 quiet-hours, dedupe, PDPL content-free, and isolation i
         { actor: SYSTEM, orgId: orgA },
       );
       expect(replayChat.attendanceQueued).toBe(0);
-      expect(replayChat.deduplicated).toBeGreaterThanOrEqual(1);
+      expect(replayChat.deduplicated).toBe(1);
     } finally {
       await adminClient.query('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgA]);
     }
@@ -1145,7 +1145,7 @@ suite('HR Stage 37 S37-4 quiet-hours, dedupe, PDPL content-free, and isolation i
         },
         { actor: asUser('ownerA'), orgId: orgA },
       ),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
 
     await expect(
       adminClient.query(

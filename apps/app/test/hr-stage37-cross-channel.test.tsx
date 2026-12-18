@@ -39,7 +39,6 @@ const state = vi.hoisted(() => ({
   desktop: true,
   canUseVy: true,
   navigated: [] as Array<{ to?: string; href?: string; params?: Record<string, string>; search?: unknown }>,
-  muteCalls: [] as Array<{ kind: string; muted: boolean }>,
   hrActionFeed: { items: [] as HrActionFeedItem[] } as { items: HrActionFeedItem[] } | null,
   tasksList: [] as Array<{ id: string; title: string; status: string; createdAt?: string }>,
 }));
@@ -174,10 +173,7 @@ vi.mock('../src/lib/api.ts', async () => {
     client: {
       notifications: {
         read: vi.fn(async () => ({ read: 1 })),
-        mute: vi.fn(async (input: { kind: string; muted: boolean }) => {
-          state.muteCalls.push(input);
-          return { muted: input.muted };
-        }),
+        mute: vi.fn(async (input: { kind: string; muted: boolean }) => ({ muted: input.muted })),
       },
       hr: {
         self: {
@@ -302,7 +298,6 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
     state.desktop = true;
     state.canUseVy = true;
     state.navigated = [];
-    state.muteCalls = [];
     state.hrActionFeed = { items: [] };
     state.tasksList = [];
     setActiveLocale('vi');
@@ -347,14 +342,16 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
       'hr.payslip_published': `/hoa-mai/hr/my?tab=payslips&amp;runId=${RUN_ID}`,
     };
 
+    const escHtml = (text: string) => text.replaceAll('&', '&amp;').replaceAll("'", '&#x27;');
+
     for (const item of hrItems) {
       const hrKind = item.kind as (typeof HR_KINDS)[number];
       state.search = { app: 'hr', selected: item.id };
       const viHtml = renderStatic(<NotificationsPage />, { items: mixed }, 'vi');
       const enHtml = renderStatic(<NotificationsPage />, { items: mixed }, 'en');
 
-      expect(viHtml).toContain(viMessages.notifications.text[kindKey(hrKind)]);
-      expect(enHtml).toContain(enMessages.notifications.text[kindKey(hrKind)]);
+      expect(viHtml).toContain(escHtml(viMessages.notifications.text[kindKey(hrKind)]));
+      expect(enHtml).toContain(escHtml(enMessages.notifications.text[kindKey(hrKind)]));
       expect(viHtml).toContain(`href="${expectedHrefs[hrKind]}"`);
       expect(viHtml).not.toContain('1121'); // finance notice excluded under app=hr filter
       expect(notificationTarget(item)).not.toBeNull();
@@ -387,6 +384,8 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
 
   it('keeps /hr/my strictly Vy-only with zero "Hoi Ly" or "Cong su nhan su Ly" chatbot framing', () => {
     for (const locale of ['vi', 'en'] as const) {
+      const messages = locale === 'vi' ? viMessages : enMessages;
+      const expectedVyTitle = messages.hrMy.coworker.title.replaceAll('{gm}', 'Vy');
       const linkedHtml = renderStatic(
         <HrSelfCoworkerCard linked onApplyLeave={() => undefined} onApplyOvertime={() => undefined} />,
         {},
@@ -399,7 +398,7 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
       );
       for (const html of [linkedHtml, unlinkedHtml]) {
         expect(html).toContain('data-testid="hr-my-ly-card"');
-        expect(html).toContain('Vy');
+        expect(html).toContain(expectedVyTitle);
         expect(html).not.toMatch(/Hỏi Ly|Ask Ly|Cộng sự nhân sự Ly|HR coworker Ly|chatbot|trợ lý Ly/i);
       }
     }
@@ -436,17 +435,17 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
           severity: 'info',
         },
         {
-          id: 'certificates-unsafe',
+          id: 'certificates-overdue',
           category: 'certificates',
           bucket: 'overdue',
           count: 2,
           dueDate: '2026-12-01',
           daysRemaining: -10,
           href: '//evil.example/hr/steal',
-          severity: 'danger',
+          severity: 'critical',
         },
         {
-          id: 'probation-traversal',
+          id: 'probation-upcoming',
           category: 'probation',
           bucket: 'within_7d',
           count: 1,
