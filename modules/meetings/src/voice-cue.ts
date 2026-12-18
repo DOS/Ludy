@@ -65,7 +65,7 @@ function fold(text: string): string {
 const FILLER = '(?:lam on |giup(?: anh| chi| em| minh)? |please )?';
 const VERB = '(ghi lai|ghi chu|ghi nho|luu lai|nhac nho|nhac viec|nhac|note|remind(?: me| us)?)';
 // "Vy" addressed: followed by "ơi", or by a comma, a semicolon, a colon, an exclamation mark or a dash; and not the tail of a longer word.
-const CUE = new RegExp(`(?:^|[^a-z0-9])vy(?:\\s+oi(?![a-z0-9])[\\s,;:!.\\-]*|\\s*[,;:!\\-]+\\s*)${FILLER}${VERB}(?![a-z0-9])`, 'u');
+const CUE = new RegExp(`(?:^|[^a-z0-9])(?:hey(?![a-z0-9])[\\s,]+)?vy(?:\\s+oi(?![a-z0-9])[\\s,;:!.\\-]*|\\s*[,;:!\\-]+\\s*)${FILLER}${VERB}(?![a-z0-9])`, 'u');
 const PRONOUN = /^\s*(?:viec nay|cai nay|dieu nay|noi dung nay|viec do|cai do|this|that|it)(?![a-z0-9])/u;
 const LEAD_IN = /^[\s,;:-]*(?:(?:rang|la|that|to|nhe|nha)(?![a-z0-9])[\s,;:-]*)*/u;
 const DUE = /(?:^|[\s,;])(han chot|han|deadline|due|truoc|before|by)\s+([^,;]*)/dgu;
@@ -76,12 +76,31 @@ const OWNER_WORDS: ReadonlySet<string> = new Set(['giao cho', 'cho', 'for']);
 // A phrase after a due keyword that reads like a time even when code cannot name the day ("tuần sau", "cuối tháng", "next week", a number); "by phone" and "trước cho chị Lan" are not.
 const DATELIKE = /(?:^|\s)(?:tuan|thang|ngay|thu|cuoi|som|asap|week|month|day|next|end|today|tonight|tomorrow|morning|afternoon|sang|chieu|toi|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?![a-z0-9])|\d/u;
 const SENTENCE_END = /[.!?](?=\s|$)/u;
+const HONORIFIC_ABBR = /(?:^|[^\p{L}\p{N}])(?:mr|ms|mrs|dr)$/iu;
 const WORDS_MAX = 4;
-const HONORIFIC = /^(?:anh|chi|em|bac|co|chu|ong|ba|ban|mr|ms|mrs)$/u;
+const HONORIFIC = /^(?:anh|chi|em|bac|co|chu|ong|ba|ban|(?:mr|ms|mrs|dr)\.?)$/u;
+
+interface KeywordMatch {
+  kwStart: number;
+  kwEnd: number;
+  phraseStart: number;
+  phraseEnd: number;
+}
 
 const squash = (s: string) => cleanTemplateText(s).replace(/^[\s,;:-]+|[\s,;:-]+$/gu, '').trim();
 const cut = (s: string, max: number) => Array.from(s).slice(0, max).join('').trim();
 const isCue = (text: string) => CUE.test(fold(text));
+
+// The first sentence-ending punctuation in a cue, skipping periods that close English honorific abbreviations ("Mr.", "Ms.", "Mrs.", "Dr.").
+function findSentenceEnd(text: string, foldedText: string): number {
+  const re = new RegExp(SENTENCE_END.source, 'gu');
+  for (let m = re.exec(foldedText); m !== null; m = re.exec(foldedText)) {
+    // Only the last 5 UTF-16 units matter: up to 3 ASCII chars ("mrs") plus 1 preceding code point (up to 2 units).
+    if (m[0] === '.' && HONORIFIC_ABBR.test(text.slice(Math.max(0, m.index - 5), m.index))) continue;
+    return m.index;
+  }
+  return -1;
+}
 
 // The words of a phrase (as said) with where each starts, so a prefix of them can be taken out of the text.
 function wordSpans(phrase: string): Array<{ word: string; from: number; to: number }> {
@@ -110,105 +129,162 @@ export function findVoiceCues(lines: readonly CueLine[], people: readonly Person
     // The text in its composed form, so a mark typed apart from its letter is not a character of its own.
     const line = { seconds: (lines[i] as CueLine).seconds, text: (lines[i] as CueLine).text.normalize('NFC') };
     const folded = fold(line.text);
-    const hit = CUE.exec(folded);
-    if (!hit) continue;
-    const verb = hit[1] as string;
-    const remind = verb.startsWith('nhac') || verb.startsWith('remind');
-    // What follows the verb, to the end of its sentence, as said and folded (the same length).
-    let at = hit.index + hit[0].length;
-    let restFolded = folded.slice(at);
-    const stop = SENTENCE_END.exec(restFolded);
-    if (stop) restFolded = restFolded.slice(0, stop.index);
-    let rest = line.text.slice(at, at + restFolded.length);
-    // A range taken out of the text is blanked with spaces of the same length in both copies, so every position found before stays valid.
-    const take = (from: number, to: number) => {
-      const blank = ' '.repeat(to - from);
-      rest = `${rest.slice(0, from)}${blank}${rest.slice(to)}`;
-      restFolded = `${restFolded.slice(0, from)}${blank}${restFolded.slice(to)}`;
-    };
-    // The first match of a keyword whose spelling, as said, is one the cue means.
-    const keywordMatch = (pattern: RegExp, spellings: ReadonlySet<string>) => {
-      // A match runs to the end of its phrase, so the search restarts one character after each start: a keyword inside an earlier match ("chó cho anh Nam") is found as well.
-      const re = new RegExp(pattern.source, pattern.flags);
-      for (let m = re.exec(restFolded); m !== null; m = re.exec(restFolded)) {
-        const at = m.indices?.[1];
-        if (at && spellings.has(rest.slice(at[0], at[1]).toLowerCase())) return m;
-        re.lastIndex = m.index + 1;
-      }
-      return null;
-    };
-    const due = keywordMatch(DUE, DUE_WORDS);
-    const dueKeyword = due?.indices?.[1];
-    const duePhrase = due?.indices?.[2];
-    const owner = keywordMatch(OWNER, OWNER_WORDS);
-    const ownerKeyword = owner?.indices?.[1];
-    const ownerPhrase = owner?.indices?.[2];
-    // Each clause stops where the other starts: "hạn thứ Sáu cho anh Nam" is a date and then an owner, and "cho anh Nam hạn thứ Sáu" an owner and then a date.
-    let dueEnd = duePhrase?.[1] ?? 0;
-    let ownerEnd = ownerPhrase?.[1] ?? 0;
-    if (dueKeyword && ownerKeyword) {
-      if (ownerKeyword[0] > dueKeyword[0] && ownerKeyword[0] < dueEnd) dueEnd = ownerKeyword[0];
-      if (dueKeyword[0] > ownerKeyword[0] && dueKeyword[0] < ownerEnd) ownerEnd = dueKeyword[0];
+    const cueRe = new RegExp(CUE.source, 'gu');
+    const hits: Array<{ index: number; end: number; verb: string }> = [];
+    const remaining = VOICE_CUES_MAX - (cues.length + empty);
+    for (let m = cueRe.exec(folded); m !== null; m = cueRe.exec(folded)) {
+      hits.push({ index: m.index, end: m.index + m[0].length, verb: m[1] as string });
+      // Keep one extra hit past the cap so the last kept cue still gets its upper boundary before the next cue.
+      if (hits.length > remaining) break;
+      if (m[0].length === 0) cueRe.lastIndex += 1;
     }
-    // The due clause: a keyword and a short phrase, read against the meeting's own day.
-    let when = '';
-    let whenDate: string | null = null;
-    if (dueKeyword && duePhrase) {
-      const phrase = rest.slice(duePhrase[0], dueEnd).trim();
-      const day = parseWhen(phrase, meetingDay);
-      if (phrase !== '' && (day !== null || (phrase.split(/\s+/u).length <= WORDS_MAX && DATELIKE.test(fold(phrase))))) {
-        when = cut(phrase, ITEM_TEXT_MAX);
-        whenDate = day;
-        take(dueKeyword[0], dueEnd);
+    if (hits.length === 0) continue;
+    for (let k = 0; k < hits.length && cues.length + empty < VOICE_CUES_MAX; k++) {
+      const hit = hits[k] as { index: number; end: number; verb: string };
+      const remind = hit.verb.startsWith('nhac') || hit.verb.startsWith('remind');
+      // What follows the verb, up to the next cue or the end of its sentence, as said and folded (the same length).
+      const at = hit.end;
+      const limit = hits[k + 1]?.index ?? folded.length;
+      let restFolded = folded.slice(at, limit);
+      let rest = line.text.slice(at, at + restFolded.length);
+      const stop = findSentenceEnd(rest, restFolded);
+      if (stop !== -1) {
+        restFolded = restFolded.slice(0, stop);
+        rest = rest.slice(0, stop);
       }
-    }
-    if (whenDate === null) whenDate = parseWhen(rest, meetingDay);
-    // The owner: after "cho", "giao cho" or "for"; or, for a reminder, right after the verb.
-    let who = '';
-    let whoUserId: string | null = null;
-    if (ownerKeyword && ownerPhrase) {
-      const phrase = rest.slice(ownerPhrase[0], ownerEnd);
-      const matched = ownerPrefix(phrase, people);
-      const spans = wordSpans(phrase);
-      if (matched) {
-        who = matched.said;
-        whoUserId = matched.userId;
-        take(ownerKeyword[0], ownerPhrase[0] + matched.to);
-      } else if (spans.length > 1 && spans.length <= WORDS_MAX - 1 && HONORIFIC.test(restFolded.slice(ownerPhrase[0], ownerPhrase[0] + (spans[0]?.word.length ?? 0)))) {
-        // An honorific and a name nobody answers to ("anh Tuấn") is the said name, kept as text for a person to read; "cho khách" is no name and stays in the title.
-        who = cut(phrase.trim(), ITEM_TEXT_MAX);
-        take(ownerKeyword[0], ownerEnd);
+      // A range taken out of the text is blanked with spaces of the same length in both copies, so every position found before stays valid.
+      const take = (from: number, to: number) => {
+        const blank = ' '.repeat(to - from);
+        rest = `${rest.slice(0, from)}${blank}${rest.slice(to)}`;
+        restFolded = `${restFolded.slice(0, from)}${blank}${restFolded.slice(to)}`;
+      };
+      // Every match of a keyword whose spelling, as said, is one the cue means.
+      const keywordMatches = (pattern: RegExp, spellings: ReadonlySet<string>): KeywordMatch[] => {
+        // A match runs to the end of its phrase, so the search restarts one character after each start: a keyword inside an earlier match ("chó cho anh Nam") is found as well.
+        const found: KeywordMatch[] = [];
+        const re = new RegExp(pattern.source, pattern.flags);
+        for (let m = re.exec(restFolded); m !== null; m = re.exec(restFolded)) {
+          const kw = m.indices?.[1];
+          const phrase = m.indices?.[2];
+          if (kw && phrase && spellings.has(rest.slice(kw[0], kw[1]).toLowerCase())) {
+            const prev = found[found.length - 1];
+            // Skip a sub-keyword that begins inside an already matched multi-word keyword (e.g. "cho" inside "giao cho").
+            if (!prev || kw[0] >= prev.kwEnd) {
+              found.push({ kwStart: kw[0], kwEnd: kw[1], phraseStart: phrase[0], phraseEnd: phrase[1] });
+            }
+          }
+          re.lastIndex = m.index + 1;
+        }
+        return found;
+      };
+      const dueMatches = keywordMatches(DUE, DUE_WORDS);
+      const ownerMatches = keywordMatches(OWNER, OWNER_WORDS);
+      // The due clause: prefer the first match that parses to a calendar day, falling back to the first short date-like phrase, stopping at any later owner clause or separate due clause.
+      let when = '';
+      let whenDate: string | null = null;
+      let selectedDue: { kwStart: number; end: number; when: string; whenDate: string | null } | null = null;
+      let fallbackDue: { kwStart: number; end: number; when: string; whenDate: null } | null = null;
+      for (let di = 0; di < dueMatches.length; di++) {
+        const d = dueMatches[di] as KeywordMatch;
+        let end = d.phraseEnd;
+        for (const o of ownerMatches) {
+          if (o.kwStart > d.kwStart && o.kwStart < end) {
+            end = o.kwStart;
+            break;
+          }
+        }
+        for (let dj = di + 1; dj < dueMatches.length; dj++) {
+          const d2 = dueMatches[dj] as KeywordMatch;
+          if (d2.kwStart < end && rest.slice(d.phraseStart, d2.kwStart).trim() !== '') {
+            end = d2.kwStart;
+            break;
+          }
+        }
+        if (end <= d.phraseStart) continue;
+        const phrase = rest.slice(d.phraseStart, end).trim();
+        if (phrase === '') continue;
+        const day = parseWhen(phrase, meetingDay);
+        if (day !== null) {
+          selectedDue = { kwStart: d.kwStart, end, when: cut(phrase, ITEM_TEXT_MAX), whenDate: day };
+          break;
+        }
+        if (!fallbackDue && phrase.split(/\s+/u).length <= WORDS_MAX && DATELIKE.test(fold(phrase))) {
+          fallbackDue = { kwStart: d.kwStart, end, when: cut(phrase, ITEM_TEXT_MAX), whenDate: null };
+        }
       }
-    } else if (remind) {
-      const start = restFolded.length - restFolded.trimStart().length;
-      const words = wordSpans(rest.slice(start));
-      if (words.length > 1 && HONORIFIC.test(restFolded.slice(start, start + (words[0]?.word.length ?? 0)))) {
-        const matched = ownerPrefix(rest.slice(start), people);
+      selectedDue = selectedDue ?? fallbackDue;
+      if (selectedDue) {
+        when = selectedDue.when;
+        whenDate = selectedDue.whenDate;
+        take(selectedDue.kwStart, selectedDue.end);
+      } else {
+        whenDate = parseWhen(rest, meetingDay);
+      }
+      // The owner: prefer an attendee match after "cho", "giao cho" or "for" (or right after a reminder verb), falling back to the first short honorific + name nobody answers to.
+      let who = '';
+      let whoUserId: string | null = null;
+      let selectedOwner = false;
+      let fallbackOwner: { kwStart: number; end: number; who: string } | null = null;
+      for (let oi = 0; oi < ownerMatches.length; oi++) {
+        const o = ownerMatches[oi] as KeywordMatch;
+        let end = o.phraseEnd;
+        if (selectedDue && selectedDue.kwStart > o.kwStart && selectedDue.kwStart < end) end = selectedDue.kwStart;
+        const nextOwner = ownerMatches[oi + 1];
+        if (nextOwner && nextOwner.kwStart < end) end = nextOwner.kwStart;
+        if (end <= o.phraseStart) continue;
+        const phrase = rest.slice(o.phraseStart, end);
+        const matched = ownerPrefix(phrase, people);
+        const spans = wordSpans(phrase);
         if (matched) {
           who = matched.said;
           whoUserId = matched.userId;
-          take(start, start + matched.to);
+          take(o.kwStart, o.phraseStart + matched.to);
+          selectedOwner = true;
+          break;
+        }
+        const firstWord = spans[0];
+        if (!fallbackOwner && spans.length > 1 && spans.length <= WORDS_MAX - 1 && firstWord && HONORIFIC.test(restFolded.slice(o.phraseStart + firstWord.from, o.phraseStart + firstWord.to))) {
+          // An honorific and a name nobody answers to ("anh Tuấn") is kept as fallback if no later clause or reminder names a matched attendee; "cho khách" is no name and stays in the title.
+          fallbackOwner = { kwStart: o.kwStart, end, who: cut(phrase.trim(), ITEM_TEXT_MAX) };
         }
       }
+      if (!selectedOwner && remind) {
+        const start = restFolded.length - restFolded.trimStart().length;
+        const words = wordSpans(rest.slice(start));
+        const firstWord = words[0];
+        if (words.length > 1 && firstWord && HONORIFIC.test(restFolded.slice(start + firstWord.from, start + firstWord.to))) {
+          const matched = ownerPrefix(rest.slice(start), people);
+          if (matched) {
+            who = matched.said;
+            whoUserId = matched.userId;
+            take(start, start + matched.to);
+            selectedOwner = true;
+          }
+        }
+      }
+      if (!selectedOwner && fallbackOwner) {
+        who = fallbackOwner.who;
+        take(fallbackOwner.kwStart, fallbackOwner.end);
+      }
+      // The title: what is left, without a lead-in ("rằng", "là", "nhé") and without a bare "việc này" that points at the line before.
+      let tail = LEAD_IN.exec(restFolded)?.[0].length ?? 0;
+      const pronoun = PRONOUN.exec(restFolded.slice(tail));
+      if (pronoun) {
+        tail += pronoun[0].length;
+        tail += LEAD_IN.exec(restFolded.slice(tail))?.[0].length ?? 0;
+      }
+      let title = squash(rest.slice(tail));
+      if (title === '' && k === 0) {
+        const before = lines[i - 1];
+        title = before && !isCue(before.text) ? squash(before.text) : '';
+      }
+      title = cut(title, ITEM_TITLE_MAX);
+      if (title === '') {
+        empty += 1;
+        continue;
+      }
+      cues.push({ seconds: Math.max(0, Math.floor(line.seconds)), title, who, whoUserId, when, whenDate });
     }
-    // The title: what is left, without a lead-in ("rằng", "là", "nhé") and without a bare "việc này" that points at the line before.
-    let tail = LEAD_IN.exec(restFolded)?.[0].length ?? 0;
-    const pronoun = PRONOUN.exec(restFolded.slice(tail));
-    if (pronoun) {
-      tail += pronoun[0].length;
-      tail += LEAD_IN.exec(restFolded.slice(tail))?.[0].length ?? 0;
-    }
-    let title = squash(rest.slice(tail));
-    if (title === '') {
-      const before = lines[i - 1];
-      title = before && !isCue(before.text) ? squash(before.text) : '';
-    }
-    title = cut(title, ITEM_TITLE_MAX);
-    if (title === '') {
-      empty += 1;
-      continue;
-    }
-    cues.push({ seconds: Math.max(0, Math.floor(line.seconds)), title, who, whoUserId, when, whenDate });
   }
   return { cues, empty };
 }
