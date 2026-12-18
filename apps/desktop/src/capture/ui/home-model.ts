@@ -228,6 +228,104 @@ export function formatPrepSummaryCounts(prep: Pick<HomeAgendaPrep, 'openActions'
   return parts.join(' · ');
 }
 
+function formatVietnamDisplayDate(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const ymd = ISO_DATE_ONLY_RE.exec(trimmed);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    const probe = new Date(Date.UTC(year, month - 1, day));
+    if (
+      probe.getUTCFullYear() === year &&
+      probe.getUTCMonth() === month - 1 &&
+      probe.getUTCDate() === day
+    ) {
+      return `${ymd[3]}/${ymd[2]}/${ymd[1]}`;
+    }
+    return '';
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) return '';
+  const vnKey = vietnamDateKey(parsedMs);
+  if (!vnKey) return '';
+  const [y, m, d] = vnKey.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+/**
+ * Formats a Pre-Meeting Prep card into clean Vietnamese plain text for 1-click clipboard copy (#9855).
+ * Marks overdue open actions using Vietnam time (UTC+7).
+ */
+export function formatHomePrepForCopy(
+  prep: HomeAgendaPrep,
+  nowMs: number | undefined = undefined,
+): string {
+  const title = prep.previousMeetingTitle.trim() || DEFAULT_RECENT_TITLE;
+  const prevDate = formatVietnamDisplayDate(prep.previousMeetingDate);
+  const sections: string[] = [prevDate ? `Chuẩn bị họp: ${title} (${prevDate})` : `Chuẩn bị họp: ${title}`];
+
+  const actionLines: string[] = [];
+  for (const action of prep.openActions.slice(0, MAX_PREP_ACTIONS)) {
+    const actionTitle = action.title.trim();
+    if (!actionTitle) continue;
+    const dueLabel = action.dueDate ? formatVietnamDisplayDate(action.dueDate) : '';
+    const overdue =
+      action.overdue === true ||
+      (action.overdue !== false && isPrepActionOverdue(action.dueDate, nowMs));
+    const metaParts: string[] = [];
+    if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
+    if (overdue) metaParts.push('Quá hạn');
+    actionLines.push(metaParts.length > 0 ? `- ${actionTitle} (${metaParts.join(', ')})` : `- ${actionTitle}`);
+  }
+  if (actionLines.length > 0) {
+    sections.push(`Việc còn dở:\n${actionLines.join('\n')}`);
+  }
+
+  const decisionLines = prep.decisions
+    .slice(0, MAX_PREP_DECISIONS)
+    .map((d) => d.trim())
+    .filter((d) => d !== '')
+    .map((d) => `- ${d}`);
+  if (decisionLines.length > 0) {
+    sections.push(`Quyết định buổi trước:\n${decisionLines.join('\n')}`);
+  }
+
+  return sections.join('\n\n');
+}
+
+/** Maps a keyboard digit key ('1'..'4') to the matching Home recent-meeting filter pill (#9855). */
+export function resolveHomeRecentFilterKey(key: string): HomeRecentFilterId | null {
+  if (key === '1') return 'all';
+  if (key === '2') return 'ready';
+  if (key === '3') return 'processing';
+  if (key === '4') return 'error';
+  return null;
+}
+
+/** Re-evaluates countdown and imminent flags for upcoming events at a given timestamp without IPC (#9855). */
+export function recomputeUpcomingEventCountdowns(
+  events: readonly HomeUpcomingEvent[],
+  nowMs: number,
+): HomeUpcomingEvent[] {
+  return events.map((event) => {
+    const imminent = isImminent(event.startsAt, nowMs);
+    const countdown = formatUpcomingCountdown(event.startsAt, event.endsAt, nowMs);
+    const next: HomeUpcomingEvent = {
+      id: event.id,
+      title: event.title,
+      startsAt: event.startsAt,
+      endsAt: event.endsAt,
+      joinHost: event.joinHost,
+      ...(imminent ? { imminent: true } : {}),
+      ...(countdown ? { countdown } : {}),
+      ...(event.prep ? { prep: event.prep } : {}),
+    };
+    return next;
+  });
+}
+
 function isImminent(startsAt: string, nowMs: number | undefined): boolean {
   if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return false;
   const startsAtMs = Date.parse(startsAt);

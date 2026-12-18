@@ -34,7 +34,7 @@
         <div class="home-card-header">
           <h2 class="home-card-title">Cuộc họp sắp tới (30 phút)</h2>
           <div class="home-card-actions">
-            <button id="home-upcoming-refresh" type="button" class="home-inline-btn">Làm mới</button>
+            <button id="home-upcoming-refresh" type="button" class="home-inline-btn" aria-keyshortcuts="Control+R Meta+R F5">Làm mới</button>
             <button id="home-upcoming-toggle" type="button" class="home-inline-btn" aria-expanded="true" aria-controls="home-upcoming-body" aria-label="Thu gọn Cuộc họp sắp tới">Thu gọn</button>
           </div>
         </div>
@@ -50,7 +50,7 @@
         <div class="home-card-header">
           <h2 class="home-card-title">Cuộc họp vừa ghi gần đây</h2>
           <div class="home-card-actions">
-            <button id="home-recent-refresh" type="button" class="home-inline-btn" aria-label="Làm mới trạng thái cuộc họp vừa ghi">Làm mới</button>
+            <button id="home-recent-refresh" type="button" class="home-inline-btn" aria-label="Làm mới trạng thái cuộc họp vừa ghi" aria-keyshortcuts="Control+R Meta+R F5">Làm mới</button>
             <button id="home-recent-toggle" type="button" class="home-inline-btn" aria-expanded="true" aria-controls="home-recent-body" aria-label="Thu gọn Cuộc họp vừa ghi gần đây">Thu gọn</button>
           </div>
         </div>
@@ -80,6 +80,7 @@
 
       <section id="home-secondary-actions" class="home-secondary" aria-label="Thao tác khác"></section>
 
+      <p class="hint home-footer">Phím tắt: Cmd/Ctrl+R hoặc F5 để làm mới · Phím 1-4 lọc cuộc họp gần đây.</p>
       <p class="hint home-footer">Đóng cửa sổ chỉ ẩn xuống thanh menu để Ludy tiếp tục chạy nền.</p>
     </main>
     <script type="module" src="./home-ui.js"></script>
