@@ -32,11 +32,13 @@ import type { Locale } from '../i18n/locale.ts';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
+import { copyText } from '../lib/document-request-link.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { canInsertQuoteLink } from '../lib/quote-reply.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
+import { toast } from '../lib/toast.ts';
 
 const DAY_MS = 86_400_000;
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -782,6 +784,7 @@ export function ContactOrderSettlementSection({
   paused = false,
 }: ContactOrderSettlementSectionProps) {
   const t = useTranslations('quotes.orders.settlement');
+  const tCommon = useTranslations('common');
   const locale = useLocale() as Locale;
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const financeOn = financeModuleEnabled();
@@ -1188,11 +1191,14 @@ export function ContactOrderSettlementSection({
 
   const copyDraft = async () => {
     if (!draftState || isDraftStale || draftState.text.trim() === '') return;
-    try {
-      await navigator.clipboard.writeText(draftState.text);
+    const ok = await copyText(draftState.text, {
+      clipboard: typeof navigator !== 'undefined' ? navigator.clipboard : undefined,
+    });
+    if (ok) {
       setCopied(true);
-    } catch {
+    } else {
       setCopied(false);
+      toast(tCommon('copy_failed'), 'error');
     }
   };
 
