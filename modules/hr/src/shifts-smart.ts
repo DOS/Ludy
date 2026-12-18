@@ -387,6 +387,13 @@ export const shiftRosterPublish = defineCommand({
     }
 
     const publishedCount = updatedRows.length;
+    if (publishedCount > 0 || (parsed.notifyChat && alreadyPublishedCount > 0)) {
+      await ctx.emit('hr.shift.published', {
+        legalEntityId,
+        weekStart: parsed.weekStart,
+        departmentId: parsed.departmentId ?? null,
+      });
+    }
     let queuedChatCount = 0;
     let deduplicatedChatCount = 0;
     let skippedNoOptInCount = 0;

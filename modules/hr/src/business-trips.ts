@@ -153,6 +153,12 @@ export const selfBusinessTripSubmit = defineCommand({
       .returning(['id', 'status'])
       .executeTakeFirstOrThrow();
 
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'business_trip',
+      requestId: inserted.id,
+      legalEntityId: record.legal_entity_id,
+    });
+
     ctx.audit({
       requestId: inserted.id,
       employeeId: emp.id,

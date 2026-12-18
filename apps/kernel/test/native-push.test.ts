@@ -101,6 +101,62 @@ describe('buildNativePushPayload', () => {
       path: '/cong-ty-a/inbox',
     });
 
+    expect(buildNativePushPayload('hr.approval_waiting', 'cong-ty-a', SUBJECT_ID)).toEqual({
+      kind: 'hr.approval_waiting',
+      title: 'Có đơn nhân sự chờ bạn duyệt',
+      orgSlug: 'cong-ty-a',
+      subjectId: SUBJECT_ID,
+      path: '/cong-ty-a/hr/attendance?tab=approvals',
+    });
+
+    expect(buildNativePushPayload('hr.attendance_reminder', 'cong-ty-a', null)).toEqual({
+      kind: 'hr.attendance_reminder',
+      title: 'Nhắc chấm công hôm nay',
+      orgSlug: 'cong-ty-a',
+      subjectId: null,
+      path: '/cong-ty-a/hr/my?tab=checkin',
+    });
+
+    expect(buildNativePushPayload('hr.timesheet_published', 'cong-ty-a', SUBJECT_ID)).toEqual({
+      kind: 'hr.timesheet_published',
+      title: 'Bảng công đã sẵn sàng để xác nhận',
+      orgSlug: 'cong-ty-a',
+      subjectId: SUBJECT_ID,
+      path: `/cong-ty-a/hr/my?tab=timesheet&timesheetPeriodId=${SUBJECT_ID}`,
+    });
+
+    expect(buildNativePushPayload('hr.timesheet_published', 'cong-ty-a', null)).toEqual({
+      kind: 'hr.timesheet_published',
+      title: 'Bảng công đã sẵn sàng để xác nhận',
+      orgSlug: 'cong-ty-a',
+      subjectId: null,
+      path: '/cong-ty-a/hr/my?tab=timesheet',
+    });
+
+    expect(buildNativePushPayload('hr.shift_published', 'cong-ty-a', null)).toEqual({
+      kind: 'hr.shift_published',
+      title: 'Lịch ca làm việc đã được phát hành',
+      orgSlug: 'cong-ty-a',
+      subjectId: null,
+      path: '/cong-ty-a/hr/my?tab=shifts',
+    });
+
+    expect(buildNativePushPayload('hr.payslip_published', 'cong-ty-a', SUBJECT_ID)).toEqual({
+      kind: 'hr.payslip_published',
+      title: 'Phiếu lương mới đã sẵn sàng',
+      orgSlug: 'cong-ty-a',
+      subjectId: SUBJECT_ID,
+      path: `/cong-ty-a/hr/my?tab=payslips&runId=${SUBJECT_ID}`,
+    });
+
+    expect(buildNativePushPayload('hr.payslip_published', 'cong-ty-a', null)).toEqual({
+      kind: 'hr.payslip_published',
+      title: 'Phiếu lương mới đã sẵn sàng',
+      orgSlug: 'cong-ty-a',
+      subjectId: null,
+      path: '/cong-ty-a/hr/my?tab=payslips',
+    });
+
     expect(NATIVE_PUSH_SWEEP_MS).toBe(10_000);
     expect(NATIVE_PUSH_BATCH_LIMIT).toBe(100);
   });

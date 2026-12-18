@@ -435,6 +435,12 @@ export const selfAttendanceCorrectionSubmit = defineCommand({
       .returning(['id', 'attendance_log_id'])
       .executeTakeFirstOrThrow();
 
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'correction',
+      requestId: inserted.id,
+      legalEntityId: lockedEmp.legal_entity_id,
+    });
+
     ctx.audit({
       requestId: inserted.id,
       employeeId: emp.id,
