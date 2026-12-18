@@ -532,6 +532,28 @@ export const projectMilestoneUpdate = defineCommand({
       }
     }
 
+    const currencyChanged = nextBillingCurrency !== current.billing_currency;
+    const archivingNow = nextStatus === 'archived' && current.status !== 'archived';
+    if (billableChanged || currencyChanged || archivingNow) {
+      const activeInvoiceProposal = await ctx.trx
+        .selectFrom('ludy_projects.project_automation_proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('milestone_id', '=', current.id)
+        .where('action_type', '=', 'create_milestone_invoice_draft')
+        .where('status', 'in', ['pending', 'approved'])
+        .limit(1)
+        .executeTakeFirst();
+      if (activeInvoiceProposal) {
+        throw new DomainError(
+          'MILESTONE_BILLING_LOCKED',
+          409,
+          'Không thể thay đổi giá trị thanh toán, tiền tệ hoặc lưu trữ cột mốc đang có đề xuất tạo hóa đơn nháp chờ duyệt hoặc đã duyệt',
+        );
+      }
+    }
+
     if (
       normalizedBillable !== null &&
       current.status !== 'completed' &&

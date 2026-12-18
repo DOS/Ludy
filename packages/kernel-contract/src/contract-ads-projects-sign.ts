@@ -240,7 +240,7 @@ import {
   zProjectMilestoneDeleteInput,
   zProjectMilestoneDeleteResult,
   zProjectMilestoneMutateResult,
-  zProjectMilestoneUpdateBillingFields,
+  zProjectMilestoneUpdateBillingInput,
   zProjectMilestoneUpdateFields,
   zProjectMilestonesListInput,
   zProjectMilestonesListResult,
@@ -1243,7 +1243,7 @@ export const projectsContract = {
       )
       .output(zProjectMilestoneMutateResult),
     updateBilling: oc
-      .input(zProjectMilestoneUpdateBillingFields.extend({ idempotencyKey: zId }))
+      .input(zProjectMilestoneUpdateBillingInput.extend({ idempotencyKey: zId }))
       .output(zProjectMilestoneMutateResult),
     delete: oc
       .input(zProjectMilestoneDeleteInput.extend({ idempotencyKey: zId }))

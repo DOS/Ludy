@@ -444,15 +444,16 @@ suite('Wave 28A Slice 1: milestone billing schema, redaction, transitions & idem
       { projectId },
     );
     expect(memberProposals.proposals.some((p) => p.actionType === 'create_milestone_invoice_draft')).toBe(false);
-    const ownerProposals = await query<{ proposals: Array<{ actionType: string }> }>(
+    const ownerProposals = await query<{ proposals: Array<{ actionType: string; milestoneId?: string | null }> }>(
       org.orgId,
       owner.userId,
       'projects.automation.proposal.list',
       { projectId },
     );
-    expect(ownerProposals.proposals.some((p) => p.actionType === 'create_milestone_invoice_draft')).toBe(true);
+    const vndProposal = ownerProposals.proposals.find((p) => p.actionType === 'create_milestone_invoice_draft');
+    expect(vndProposal?.milestoneId).toBe(createdVnd.milestone.id);
 
-    // Deleting a milestone with a pending create_milestone_invoice_draft proposal is blocked
+    // Pending create_milestone_invoice_draft proposal blocks mutating billableAmount/currency, archiving, and deleting
     await exec(org.orgId, owner.userId, 'projects.automation.proposal.create', {
       projectId,
       milestoneId: createdUsd.milestone.id,
@@ -460,6 +461,27 @@ suite('Wave 28A Slice 1: milestone billing schema, redaction, transitions & idem
       title: 'Draft invoice for Phase 2',
       payload: { amount: '1500.5' },
     });
+    await expect(
+      exec(org.orgId, owner.userId, 'projects.milestone.update', {
+        projectId,
+        milestoneId: createdUsd.milestone.id,
+        billableAmount: '2000',
+      }),
+    ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_LOCKED', status: 409 });
+    await expect(
+      exec(org.orgId, owner.userId, 'projects.milestone.update', {
+        projectId,
+        milestoneId: createdUsd.milestone.id,
+        billingCurrency: 'EUR',
+      }),
+    ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_LOCKED', status: 409 });
+    await expect(
+      exec(org.orgId, owner.userId, 'projects.milestone.update', {
+        projectId,
+        milestoneId: createdUsd.milestone.id,
+        status: 'archived',
+      }),
+    ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_LOCKED', status: 409 });
     await expect(
       exec(org.orgId, owner.userId, 'projects.milestone.delete', {
         projectId,

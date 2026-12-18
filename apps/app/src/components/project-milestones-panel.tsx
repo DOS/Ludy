@@ -40,6 +40,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { captureCurrentOrg, isSameOrgContext } from '../lib/project-optimistic.ts';
 import { MILESTONE_BILLING_STATUS_VARIANT, MILESTONE_STATUS_VARIANT } from '../lib/projects.ts';
 import { formatDecimalMoney } from '../lib/projects-time.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -221,17 +222,18 @@ export function MilestoneBillingUpdateDialog({
   const updateBilling = useMutation(
     orpc.projects.milestones.updateBilling.mutationOptions({
       onMutate: () => ({
+        originOrg: captureCurrentOrg(),
         originContext: contextRef.current,
         originEpoch: getCacheEpoch(queryClient),
       }),
       onSuccess: async (_res, _vars, context) => {
-        if (
-          context?.originContext !== contextRef.current ||
-          context?.originEpoch !== getCacheEpoch(queryClient)
-        ) {
-          return;
-        }
+        const isCurrentContext = () =>
+          isSameOrgContext(context?.originOrg) &&
+          context?.originContext === contextRef.current &&
+          context?.originEpoch === getCacheEpoch(queryClient);
+        if (!isCurrentContext()) return;
         await onSaved();
+        if (!isCurrentContext()) return;
         onClose();
       },
     }),
@@ -508,11 +510,13 @@ export function ProjectMilestonesDialog({
   const createMs = useMutation(
     orpc.projects.milestones.create.mutationOptions({
       onMutate: () => ({
+        originOrg: captureCurrentOrg(),
         originContext: contextRef.current,
         originEpoch: getCacheEpoch(queryClient),
       }),
       onSuccess: async (_res, _vars, context) => {
         if (
+          !isSameOrgContext(context?.originOrg) ||
           context?.originContext !== contextRef.current ||
           context?.originEpoch !== getCacheEpoch(queryClient)
         ) {
@@ -532,11 +536,13 @@ export function ProjectMilestonesDialog({
   const updateMs = useMutation(
     orpc.projects.milestones.update.mutationOptions({
       onMutate: () => ({
+        originOrg: captureCurrentOrg(),
         originContext: contextRef.current,
         originEpoch: getCacheEpoch(queryClient),
       }),
       onSuccess: async (_res, _vars, context) => {
         if (
+          !isSameOrgContext(context?.originOrg) ||
           context?.originContext !== contextRef.current ||
           context?.originEpoch !== getCacheEpoch(queryClient)
         ) {
@@ -552,11 +558,13 @@ export function ProjectMilestonesDialog({
   const deleteMs = useMutation(
     orpc.projects.milestones.delete.mutationOptions({
       onMutate: () => ({
+        originOrg: captureCurrentOrg(),
         originContext: contextRef.current,
         originEpoch: getCacheEpoch(queryClient),
       }),
       onSuccess: async (_res, vars, context) => {
         if (
+          !isSameOrgContext(context?.originOrg) ||
           context?.originContext !== contextRef.current ||
           context?.originEpoch !== getCacheEpoch(queryClient)
         ) {

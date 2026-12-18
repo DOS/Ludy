@@ -302,18 +302,18 @@ function ProjectMilestoneCashLoopBlock({
         <div className="flex flex-wrap items-center gap-1.5">
           {withBorder && <h4 className="text-xs font-semibold text-foreground">{t('milestoneCashLoopTitle')}</h4>}
           <span className="text-xs text-muted-foreground tabular-nums">
-            {t('milestoneCashLoopCount', { count: billingSummary.totalBillableMilestones })}
+            {t('milestoneCashLoopCount', { count: String(billingSummary.totalBillableMilestones) })}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {billingSummary.readyForAcceptanceCount > 0 && (
             <Badge variant="brand" className="text-xs tabular-nums" data-testid="project-cash-loop-ready-badge">
-              {t('milestoneCashLoopReadyBadge', { count: billingSummary.readyForAcceptanceCount })}
+              {t('milestoneCashLoopReadyBadge', { count: String(billingSummary.readyForAcceptanceCount) })}
             </Badge>
           )}
           {billingSummary.overdueCount > 0 && (
             <Badge variant="destructive" className="text-xs tabular-nums" data-testid="project-cash-loop-overdue-badge">
-              {t('milestoneCashLoopOverdueBadge', { count: billingSummary.overdueCount })}
+              {t('milestoneCashLoopOverdueBadge', { count: String(billingSummary.overdueCount) })}
             </Badge>
           )}
         </div>

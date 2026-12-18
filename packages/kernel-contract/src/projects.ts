@@ -2869,7 +2869,7 @@ export const zProjectMilestoneUpdateInput = zProjectMilestoneUpdateFields.refine
 );
 export type ProjectMilestoneUpdateInput = z.infer<typeof zProjectMilestoneUpdateInput>;
 
-export const zProjectMilestoneUpdateBillingFields = z.strictObject({
+export const zProjectMilestoneUpdateBillingInput = z.strictObject({
   projectId: zId,
   milestoneId: zId,
   billingStatus: zProjectMilestoneStandaloneBillingStatus,
@@ -2878,7 +2878,6 @@ export const zProjectMilestoneUpdateBillingFields = z.strictObject({
   collectedAmount: zProjectMilestoneMoneyAmount.nullable().optional(),
   billingDueOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
 });
-export const zProjectMilestoneUpdateBillingInput = zProjectMilestoneUpdateBillingFields;
 export type ProjectMilestoneUpdateBillingInput = z.infer<typeof zProjectMilestoneUpdateBillingInput>;
 
 export const zProjectMilestoneMutateResult = z.object({
