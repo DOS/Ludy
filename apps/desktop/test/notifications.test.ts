@@ -304,14 +304,14 @@ describe('createNotificationPoller', () => {
     };
     let unauthorized = 0;
     let holdNext = false;
-    let nextResolver: ((res: Response) => void) | null = null;
+    const pollGate: { resolve: ((res: Response) => void) | null } = { resolve: null };
 
     const poller = createNotificationPoller({
       fetch: async () => {
         if (holdNext) {
           holdNext = false;
           return new Promise<Response>((resolve) => {
-            nextResolver = resolve;
+            pollGate.resolve = resolve;
           });
         }
         return json(200, { json: { items: [] } });
@@ -330,7 +330,7 @@ describe('createNotificationPoller', () => {
     // Case 1: token rotates mid-flight (even before refreshConfig) -> stale 401 ignored.
     holdNext = true;
     const poll1 = poller.pollNow();
-    const resolvePoll1 = nextResolver!;
+    const resolvePoll1 = pollGate.resolve!;
     session = { ludyUrl: LUDY, token: 'crx_tok_2', orgSlug: 'acme', notificationsEnabled: true };
     resolvePoll1(json(401, { code: 'UNAUTHORIZED' }));
     await poll1;
@@ -339,7 +339,7 @@ describe('createNotificationPoller', () => {
     // Case 2: account switches mid-flight with refreshConfig -> stale 401 ignored.
     holdNext = true;
     const poll2 = poller.pollNow();
-    const resolvePoll2 = nextResolver!;
+    const resolvePoll2 = pollGate.resolve!;
     session = { ludyUrl: LUDY, token: 'crx_tok_3', orgSlug: 'beta', notificationsEnabled: true };
     poller.refreshConfig();
     resolvePoll2(json(401, { code: 'UNAUTHORIZED' }));
@@ -350,7 +350,7 @@ describe('createNotificationPoller', () => {
     // Case 3: suspend -> resume starts a newer pollSeq for the same session -> pre-suspend 401 ignored.
     holdNext = true;
     const poll3 = poller.pollNow();
-    const resolvePoll3 = nextResolver!;
+    const resolvePoll3 = pollGate.resolve!;
     poller.suspend();
     poller.resume();
     await poller.pollNow();

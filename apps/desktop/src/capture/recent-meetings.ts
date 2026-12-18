@@ -193,33 +193,31 @@ export function createRecentMeetingsStore(options: {
       return;
     }
     loadedFromDisk = true;
+    const hadInMemoryEntries = memory.size > 0;
     try {
       const blob = await io.read(file);
-      if (blob === null || blob.byteLength === 0) {
-        pruneAll(nowMs);
-        return;
-      }
-      const parsed = JSON.parse(box.decrypt(blob)) as unknown;
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        pruneAll(nowMs);
-        return;
-      }
-      const env = parsed as Partial<PersistedEnvelope>;
-      if (env.v !== VERSION || env.accounts === null || typeof env.accounts !== 'object' || Array.isArray(env.accounts)) {
-        pruneAll(nowMs);
-        return;
-      }
-      for (const [key, value] of Object.entries(env.accounts)) {
-        if (typeof key !== 'string' || key.length === 0 || FORBIDDEN_KEYS.has(key)) continue;
-        const diskItems = normalizeAccountList(value, nowMs);
-        const existingItems = memory.get(key) ?? [];
-        const merged = normalizeAccountList([...diskItems, ...existingItems], nowMs);
-        if (merged.length > 0) memory.set(key, merged);
+      if (blob !== null && blob.byteLength > 0) {
+        const parsed = JSON.parse(box.decrypt(blob)) as unknown;
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const env = parsed as Partial<PersistedEnvelope>;
+          if (env.v === VERSION && env.accounts !== null && typeof env.accounts === 'object' && !Array.isArray(env.accounts)) {
+            for (const [key, value] of Object.entries(env.accounts)) {
+              if (typeof key !== 'string' || key.length === 0 || FORBIDDEN_KEYS.has(key)) continue;
+              const diskItems = normalizeAccountList(value, nowMs);
+              const existingItems = memory.get(key) ?? [];
+              const merged = normalizeAccountList([...diskItems, ...existingItems], nowMs);
+              if (merged.length > 0) memory.set(key, merged);
+            }
+          }
+        }
       }
       pruneAll(nowMs);
     } catch {
       // Corrupt, rotated-key, or unreadable history file: preserve any in-memory entries without crashing.
       pruneAll(nowMs);
+    }
+    if (hadInMemoryEntries && memory.size > 0) {
+      await persist().catch(() => undefined);
     }
   };
 
@@ -651,8 +649,20 @@ export function createRecentMeetingsRefresher(deps: RecentMeetingsRefresherDeps)
           } else {
             syncTimer(latest, curFinal);
           }
+        } else if (seq === refreshSeq) {
+          const wasRefreshing = refreshing;
+          refreshing = false;
+          const visibleKey = suspended ? null : (deps.getSession()?.key ?? null);
+          if (
+            visibleKey === key &&
+            (opts.forceAll || opts.syncUiOnSkip || wasRefreshing || pendingUiRefreshClearKey === key)
+          ) {
+            if (pendingUiRefreshClearKey === key) pendingUiRefreshClearKey = null;
+            deps.onUpdate(key, latest, false);
+          }
         }
-        if (sawUnauthorized && sameToken) {
+        const curAuth = sessionForPolling();
+        if (sawUnauthorized && seq === refreshSeq && curAuth !== null && curAuth.key === key && curAuth.tokenId === sess.tokenId) {
           deps.onUnauthorized?.();
         }
       }

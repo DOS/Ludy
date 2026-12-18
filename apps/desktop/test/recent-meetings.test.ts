@@ -179,11 +179,16 @@ describe('recentMeetingsStore (#8536)', () => {
     });
     expect(mem.writes).toBe(writesAfterSeed);
 
-    // Keychain unlocks later: first access must load disk history and merge in-memory entries without wiping disk.
+    // Keychain unlocks later: first access must load disk history, merge in-memory entries, and flush to disk without wiping prior history.
     available = true;
     const mergedA = await store.list(keyA);
     expect(mergedA.map((m) => m.meetingId)).toEqual([UUIDS[2], UUIDS[0]]);
     expect((await store.list(keyB)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+
+    // Even before any new record(), the late-unlocked flush persisted the merged in-memory + disk history.
+    const reloadedAfterUnlock = createRecentMeetingsStore({ file: FILE, box: toggleBox, io: mem.io, now: () => NOW });
+    expect((await reloadedAfterUnlock.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[2], UUIDS[0]]);
+    expect((await reloadedAfterUnlock.list(keyB)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
 
     // Recording another item persists the merged set (not just the new item).
     await store.record(keyA, {
@@ -237,11 +242,11 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
       meetingsEnabled: true,
     };
     let unauthorizedCalls = 0;
-    let resolveFetch: ((res: DesktopMeetingStatusResult) => void) | null = null;
-    let onFetchStarted: (() => void) | null = null;
+    const fetchGate: { resolve: ((res: DesktopMeetingStatusResult) => void) | null } = { resolve: null };
+    const startGate: { notify: (() => void) | null } = { notify: null };
     const waitForFetch = (): Promise<void> =>
       new Promise<void>((resolve) => {
-        onFetchStarted = resolve;
+        startGate.notify = resolve;
       });
 
     const refresher = createRecentMeetingsRefresher({
@@ -250,9 +255,9 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
       isHomeVisible: () => true,
       fetchStatus: async () =>
         new Promise<DesktopMeetingStatusResult>((resolve) => {
-          resolveFetch = resolve;
-          onFetchStarted?.();
-          onFetchStarted = null;
+          fetchGate.resolve = resolve;
+          startGate.notify?.();
+          startGate.notify = null;
         }),
       onUpdate: () => undefined,
       onUnauthorized: () => {
@@ -267,7 +272,7 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
     const run1 = refresher.refreshNow(true);
     await started1;
     sess = { key: keyA, apiUrl: BASE_URL, token: TOKEN_2, tokenId: 'tok-2', meetingsEnabled: true };
-    resolveFetch!({ state: 'unauthorized' });
+    fetchGate.resolve?.({ state: 'unauthorized' });
     await run1;
     expect(unauthorizedCalls).toBe(0);
     expect(refresher.isRefreshing()).toBe(false);
@@ -278,7 +283,7 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
     await started2;
     sess = { key: keyB, apiUrl: BASE_URL, token: TOKEN_2, tokenId: 'tok-b', meetingsEnabled: true };
     refresher.syncSession();
-    resolveFetch!({ state: 'unauthorized' });
+    fetchGate.resolve?.({ state: 'unauthorized' });
     await run2;
     expect(unauthorizedCalls).toBe(0);
 
@@ -287,7 +292,7 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
     const started3 = waitForFetch();
     const run3 = refresher.refreshNow(true);
     await started3;
-    resolveFetch!({ state: 'unauthorized' });
+    fetchGate.resolve?.({ state: 'unauthorized' });
     await run3;
     expect(unauthorizedCalls).toBe(1);
 
@@ -316,11 +321,11 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
       tokenId: 'tok-1',
     });
 
-    let pollTick: (() => void) | null = null;
+    const timerRef: { tick: (() => void) | null } = { tick: null };
     const fetchedIds: string[] = [];
     const updates: Array<{ items: RecentMeetingItem[]; refreshing: boolean }> = [];
     let holdFirstPoll = true;
-    let releaseFirstPoll: (() => void) | null = null;
+    const firstPollGate: { release: (() => void) | null } = { release: null };
     let firstPollAborted = false;
     let resolveFirstPollStarted!: () => void;
     const firstPollStarted = new Promise<void>((resolve) => {
@@ -337,7 +342,7 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
           holdFirstPoll = false;
           resolveFirstPollStarted();
           await new Promise<void>((resolve) => {
-            releaseFirstPoll = resolve;
+            firstPollGate.release = resolve;
             signal.addEventListener(
               'abort',
               () => {
@@ -363,24 +368,24 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
       },
       onUpdate: (_k, items, refreshing) => updates.push({ items, refreshing }),
       setInterval: (cb) => {
-        pollTick = cb;
+        timerRef.tick = cb;
         return 1;
       },
       clearInterval: () => {
-        pollTick = null;
+        timerRef.tick = null;
       },
     });
 
     // Arm background timer via onMeetingRecorded and fire an auto-poll (includeTerminal: false, syncUiOnSkip: false).
     refresher.onMeetingRecorded(key, UUIDS[0]!);
-    expect(pollTick).not.toBeNull();
-    pollTick!();
+    expect(timerRef.tick).not.toBeNull();
+    timerRef.tick?.();
     await firstPollStarted;
     expect(fetchedIds).toEqual([UUIDS[0]]);
 
     // While auto-poll is in flight, onHomeOpened() must abort it rather than coalescing, check terminal UUIDS[1], and update UI.
     const openedItems = await refresher.onHomeOpened();
-    releaseFirstPoll?.();
+    firstPollGate.release?.();
     expect(firstPollAborted).toBe(true);
     expect(fetchedIds).toContain(UUIDS[1]);
     expect(openedItems.map((m) => ({ id: m.meetingId, status: m.status }))).toEqual([
@@ -415,11 +420,11 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
       meetingsEnabled: true,
     };
     const updates: Array<{ key: string; refreshing: boolean }> = [];
-    let releaseFetch: (() => void) | null = null;
-    let onFetchStarted: (() => void) | null = null;
+    const fetchGate: { release: (() => void) | null } = { release: null };
+    const startGate: { notify: (() => void) | null } = { notify: null };
     const waitForFetch = (): Promise<void> =>
       new Promise<void>((resolve) => {
-        onFetchStarted = resolve;
+        startGate.notify = resolve;
       });
 
     const refresher = createRecentMeetingsRefresher({
@@ -427,10 +432,10 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
       getSession: () => sess,
       isHomeVisible: () => true,
       fetchStatus: async (_apiUrl, _token, _meetingId, signal) => {
-        onFetchStarted?.();
-        onFetchStarted = null;
+        startGate.notify?.();
+        startGate.notify = null;
         await new Promise<void>((resolve) => {
-          releaseFetch = resolve;
+          fetchGate.release = resolve;
           signal.addEventListener('abort', () => resolve(), { once: true });
         });
         return { state: 'unknown' };
@@ -449,7 +454,7 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
 
     sess = { key: keyA, apiUrl: BASE_URL, token: TOKEN_1, tokenId: 'tok-1', meetingsEnabled: false };
     refresher.syncSession();
-    releaseFetch?.();
+    fetchGate.release?.();
     await run1;
     await store.list(keyA);
     expect(refresher.isRefreshing()).toBe(false);
@@ -464,7 +469,7 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
 
     sess = { key: keyA, apiUrl: BASE_URL, token: TOKEN_2, tokenId: 'tok-2', meetingsEnabled: true };
     refresher.syncSession();
-    releaseFetch?.();
+    fetchGate.release?.();
     await run2;
     await store.list(keyA);
     expect(refresher.isRefreshing()).toBe(false);
@@ -478,7 +483,7 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
     const countBeforeSwitch = updates.length;
     sess = { key: keyB, apiUrl: BASE_URL, token: TOKEN_2, tokenId: 'tok-b', meetingsEnabled: true };
     refresher.syncSession();
-    releaseFetch?.();
+    fetchGate.release?.();
     await run3;
     await store.list(keyA);
     expect(updates.slice(countBeforeSwitch)).toEqual([]);

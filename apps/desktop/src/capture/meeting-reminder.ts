@@ -2,8 +2,9 @@
 // Pre-meeting 5-minute reminder poller for Ludy Desktop (#8536):
 //   - Polls upcoming meetings every 60 s only when running interactively, signed in with meetings + agenda enabled,
 //     idle (never interrupting an active recording/consent/upload), and not suspended.
-//   - Deduplicates by `${event.id}|${event.startsAt}` per session key (cleared on sign-out / account switch)
-//     so each imminent meeting triggers at most one content-free OS reminder (rescheduled times remind again).
+//   - Deduplicates by canonical `reminderEventKey` (`${event.id}|<epochMs>` with raw fallback) per configured session key
+//     (cleared on sign-out / account switch, preserved across sleep) so each imminent meeting triggers at most one
+//     content-free OS reminder (rescheduled times remind again).
 //   - Uses monotonic sequence + session-key guards to discard stale in-flight responses.
 import type { AgendaEvent } from '../server-api.ts';
 
