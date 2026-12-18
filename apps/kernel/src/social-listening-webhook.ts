@@ -69,8 +69,13 @@ export type ListeningWebhookHeaderCheck =
     }
   | {
       readonly ok: false;
-      readonly status: 400 | 401;
-      readonly code: 'WEBHOOK_UNAUTHORIZED' | 'WEBHOOK_TIMESTAMP_EXPIRED' | 'WEBHOOK_MALFORMED';
+      readonly status: 400;
+      readonly code: 'WEBHOOK_MALFORMED';
+    }
+  | {
+      readonly ok: false;
+      readonly status: 401;
+      readonly code: 'WEBHOOK_UNAUTHORIZED' | 'WEBHOOK_TIMESTAMP_EXPIRED';
     };
 
 export function verifyListeningWebhookHeaders(
@@ -200,7 +205,7 @@ export async function acceptSocialListeningWebhook(
     },
     nowMs,
   );
-  if (!hdr.ok) return { status: hdr.status, code: hdr.code };
+  if (!hdr.ok) return hdr.status === 400 ? { status: 400, code: hdr.code } : { status: 401, code: hdr.code };
 
   if (request.bodyBytes <= 0 || request.bodyBytes > MAX_SOCIAL_LISTENING_WEBHOOK_BYTES) {
     return { status: 400, code: 'WEBHOOK_MALFORMED' };
