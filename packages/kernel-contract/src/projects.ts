@@ -205,6 +205,11 @@ export const zProjectMilestone = z.object({
   billedAt: z.string().nullable().optional(),
   collectedAmount: z.string().nullable().optional(),
   collectedAt: z.string().nullable().optional(),
+  retainerPeriodKey: z.string().nullable().optional(),
+  retainerPeriodStartOn: zLocalDate.nullable().optional(),
+  retainerPeriodEndOn: zLocalDate.nullable().optional(),
+  retainerHoursCapSnapshot: z.string().nullable().optional(),
+  retainerCarryInHours: z.string().nullable().optional(),
 });
 export type ProjectMilestone = z.infer<typeof zProjectMilestone>;
 
@@ -4217,3 +4222,131 @@ export const zProjectExpenseDeleteResult = z.object({
   marginSummary: zProjectMarginSummary,
 });
 export type ProjectExpenseDeleteResult = z.infer<typeof zProjectExpenseDeleteResult>;
+
+// Wave 29D Slice 1 (#9791, Refs #9790): Retainer configuration, cycle burn & history contracts.
+export const PROJECT_RETAINER_CADENCES = ['monthly', 'quarterly'] as const;
+export type ProjectRetainerCadence = (typeof PROJECT_RETAINER_CADENCES)[number];
+const zProjectRetainerCadence = z.enum(PROJECT_RETAINER_CADENCES);
+
+export const PROJECT_RETAINER_ROLLOVER_MODES = ['none', 'carry_unused'] as const;
+export type ProjectRetainerRolloverMode = (typeof PROJECT_RETAINER_ROLLOVER_MODES)[number];
+const zProjectRetainerRolloverMode = z.enum(PROJECT_RETAINER_ROLLOVER_MODES);
+
+const PROJECT_RETAINER_BURN_STATUSES = ['none', 'healthy', 'warning_80', 'over_100'] as const;
+export type ProjectRetainerBurnStatus = (typeof PROJECT_RETAINER_BURN_STATUSES)[number];
+const zProjectRetainerBurnStatus = z.enum(PROJECT_RETAINER_BURN_STATUSES);
+
+const PROJECT_RETAINER_RENEWAL_STATUSES = ['none', 'upcoming_30', 'urgent_7', 'expired'] as const;
+export type ProjectRetainerRenewalStatus = (typeof PROJECT_RETAINER_RENEWAL_STATUSES)[number];
+const zProjectRetainerRenewalStatus = z.enum(PROJECT_RETAINER_RENEWAL_STATUSES);
+
+export const PROJECT_RETAINER_TEMPLATE_IDS_MAX = 20;
+
+const zProjectRetainerHoursCap = z
+  .string()
+  .trim()
+  .regex(/^\d{1,8}(\.\d{1,2})?$/, 'positive decimal hours string (NUMERIC(10,2))')
+  .refine((v) => /[1-9]/.test(v), 'hours cap must be greater than zero');
+
+const zProjectRetainerRolloverCapHours = z
+  .string()
+  .trim()
+  .regex(/^\d{1,8}(\.\d{1,2})?$/, 'non-negative decimal hours string (NUMERIC(10,2))');
+
+const zProjectRetainerFeeAmount = z
+  .string()
+  .trim()
+  .regex(/^\d{1,14}(\.\d{1,4})?$/, 'positive decimal fee amount string (NUMERIC(18,4))')
+  .refine((v) => /[1-9]/.test(v), 'fee amount must be greater than zero');
+
+const zRetainerLocalDate = zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date');
+
+const zProjectRetainerConfig = z.object({
+  cadence: zProjectRetainerCadence.nullable(),
+  hoursCap: z.string().nullable(),
+  feeAmount: z.string().nullable(),
+  feeCurrency: zProjectBudgetCurrency.nullable(),
+  rolloverMode: zProjectRetainerRolloverMode,
+  rolloverCapHours: z.string().nullable(),
+  autoRollover: z.boolean(),
+  nextCycleOn: zLocalDate.nullable(),
+  renewalOn: zLocalDate.nullable(),
+  templateIds: z.array(zId),
+});
+export type ProjectRetainerConfig = z.infer<typeof zProjectRetainerConfig>;
+
+export const zProjectRetainerUpdateConfigInput = z.strictObject({
+  projectId: zId,
+  cadence: zProjectRetainerCadence.nullable().optional(),
+  hoursCap: zProjectRetainerHoursCap.nullable().optional(),
+  feeAmount: zProjectRetainerFeeAmount.nullable().optional(),
+  feeCurrency: zProjectBudgetCurrency.optional(),
+  rolloverMode: zProjectRetainerRolloverMode.optional(),
+  rolloverCapHours: zProjectRetainerRolloverCapHours.nullable().optional(),
+  autoRollover: z.boolean().optional(),
+  nextCycleOn: zRetainerLocalDate.nullable().optional(),
+  renewalOn: zRetainerLocalDate.nullable().optional(),
+  templateIds: z.array(zId).max(PROJECT_RETAINER_TEMPLATE_IDS_MAX).nullable().optional(),
+});
+export type ProjectRetainerUpdateConfigInput = z.input<typeof zProjectRetainerUpdateConfigInput>;
+
+const zProjectRetainerCurrentCycle = z.object({
+  periodKey: z.string(),
+  startOn: zLocalDate,
+  endOn: zLocalDate,
+  nextCycleOn: zLocalDate,
+  milestoneId: zId.nullable(),
+  hoursCap: z.string().nullable(),
+  carryInHours: z.string(),
+  effectiveCapHours: z.string().nullable(),
+  billableMinutes: z.number().int().nonnegative(),
+  nonBillableMinutes: z.number().int().nonnegative(),
+  usedBillableHours: z.string(),
+  usedNonBillableHours: z.string(),
+  remainingHours: z.string().nullable(),
+  overageHours: z.string(),
+  burnPct: z.string().nullable(),
+  burnStatus: zProjectRetainerBurnStatus,
+  daysUntilRenewal: z.number().int().nullable(),
+  renewalStatus: zProjectRetainerRenewalStatus,
+});
+export type ProjectRetainerCurrentCycle = z.infer<typeof zProjectRetainerCurrentCycle>;
+
+const zProjectRetainerCycleHistoryItem = z.object({
+  milestoneId: zId,
+  name: z.string(),
+  periodKey: z.string(),
+  startOn: zLocalDate.nullable(),
+  endOn: zLocalDate.nullable(),
+  status: zProjectMilestoneStatus,
+  hoursCapSnapshot: z.string().nullable(),
+  carryInHours: z.string().nullable(),
+  usedBillableHours: z.string(),
+  taskCount: z.number().int().nonnegative(),
+  doneTaskCount: z.number().int().nonnegative(),
+  billableAmount: z.string().nullable(),
+  billingCurrency: zProjectBudgetCurrency.nullable(),
+  billingStatus: zProjectMilestoneBillingStatus.nullable(),
+  billingDueOn: zLocalDate.nullable(),
+  billedAmount: z.string().nullable(),
+  collectedAmount: z.string().nullable(),
+  invoiceRef: z.string().nullable(),
+});
+export type ProjectRetainerCycleHistoryItem = z.infer<typeof zProjectRetainerCycleHistoryItem>;
+
+export const zProjectRetainerStatusInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectRetainerStatusInput = z.input<typeof zProjectRetainerStatusInput>;
+
+export const zProjectRetainerStatusResult = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  billingMode: zProjectBillingMode.nullable(),
+  canManage: z.boolean(),
+  configured: z.boolean(),
+  config: zProjectRetainerConfig,
+  currentCycle: zProjectRetainerCurrentCycle.nullable(),
+  cycles: z.array(zProjectRetainerCycleHistoryItem),
+});
+export type ProjectRetainerStatusResult = z.infer<typeof zProjectRetainerStatusResult>;

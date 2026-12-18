@@ -32,6 +32,7 @@ import {
   isValidCostRateInput,
 } from '../../lib/projects-time.ts';
 import { ProjectBudgetHealthBriefDialog } from './project-budget-health-brief-dialog.tsx';
+import { ProjectRetainerPanel } from './project-retainer-panel.tsx';
 import { ProjectRetainerRolloverCard } from './project-retainer-rollover-card.tsx';
 
 const BUDGET_AMOUNT_PATTERN = /^\d{1,16}(\.\d{1,2})?$/;
@@ -952,7 +953,10 @@ export function ProjectBudgetSection({
           onOpenVyBrief={summary.hasBudget ? () => setBriefOpen(true) : undefined}
         />
         {summary.hasBudget && summary.billingMode === 'retainer' && (
-          <ProjectRetainerRolloverCard projectId={projectId} timeZone={timeZone} />
+          <>
+            <ProjectRetainerPanel projectId={projectId} canManage={canManage} />
+            <ProjectRetainerRolloverCard projectId={projectId} timeZone={timeZone} />
+          </>
         )}
         {briefOpen && (
           <ProjectBudgetHealthBriefDialog
