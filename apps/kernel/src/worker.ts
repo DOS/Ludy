@@ -2035,6 +2035,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work<WhatsAppTemplateSendJob>(QUEUES.crmWhatsAppTemplateSend, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
       const { orgId, sendId } = job.data;
+      if (!(await deps.runtime.appOn(orgId, 'crm'))) return;
       const actor = { type: 'system' as const, component: 'crm.whatsapp.template' };
       const payload = await deps.runtime.query<{
         sendId: string;

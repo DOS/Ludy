@@ -171,7 +171,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_whatsapp_template_send',
     title: 'Propose sending a WhatsApp Business outbound template notice',
     description:
-      'Proposes sending ONE pre-approved WhatsApp Business outbound template notice (noticeType: booking_confirmation or booking_reminder with bookingId; order_confirmation or payment_receipt with orderId; optional idempotencyKey) using the organization\'s fixed server-owned template (never AI text). Check ludy_whatsapp_template_status first. Only propose when WhatsApp templates and that noticeType are enabled within the monthly VND spend cap and the customer has explicit proven PDPL opt-in consent (not revoked, not erased). Monthly VND spend cap and PDPL consent are checked at proposal creation, at human approval, and again right before delivery.' +
+      'Proposes sending ONE pre-approved WhatsApp Business outbound template notice (noticeType: booking_confirmation or booking_reminder with bookingId; order_confirmation or payment_receipt with orderId; optional idempotencyKey) using the organization\'s fixed server-owned template (never AI text). Check ludy_whatsapp_template_status first. Only propose when WhatsApp templates and that noticeType are enabled within the monthly VND spend cap and the customer has explicit proven PDPL opt-in consent (not revoked, not erased). Monthly VND spend cap and notice enablement are checked at proposal creation, at human approval, and right before delivery; PDPL consent and erasure are verified at human approval and right before delivery.' +
       HOW,
     module: 'crm',
   },
@@ -359,7 +359,7 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
             });
           }
         }
-        if (spec.command === 'crm.whatsapp.template_send_approved') {
+        if (spec.command === 'crm.whatsapp.template_send_approved' && typeof runtime.query === 'function') {
           const noticeType = args.noticeType as WhatsAppTemplateNoticeType;
           const waStatus = await runtime.query<McpWhatsAppTemplateStatus>('crm.mcp.whatsapp_template_status', {}, { actor, orgId });
           if (!waStatus.configured || !waStatus.enabled) {

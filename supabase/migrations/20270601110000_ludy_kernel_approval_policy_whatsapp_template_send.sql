@@ -128,10 +128,11 @@ BEGIN
                 THEN NOT EXISTS (
                   SELECT 1
                   FROM ludy_crm.booking b
-                  LEFT JOIN ludy_kernel.party pt ON pt.org_id = b.org_id AND pt.id = b.party_id
+                  INNER JOIN ludy_kernel.party pt0 ON pt0.org_id = b.org_id AND pt0.id = b.party_id
+                  INNER JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
                   WHERE b.org_id = v_org
                     AND b.id = (pg_catalog.lower(p.payload ->> 'bookingId'))::uuid
-                    AND (b.party_id IS NULL OR pt.erased_at IS NULL)
+                    AND pt.erased_at IS NULL
                 )
                 ELSE false END
         OR CASE WHEN p.command = 'crm.whatsapp.template_send_approved'
@@ -139,10 +140,11 @@ BEGIN
                 THEN NOT EXISTS (
                   SELECT 1
                   FROM ludy_crm.sales_order o
-                  LEFT JOIN ludy_kernel.party pt ON pt.org_id = o.org_id AND pt.id = o.party_id
+                  INNER JOIN ludy_kernel.party pt0 ON pt0.org_id = o.org_id AND pt0.id = o.party_id
+                  INNER JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
                   WHERE o.org_id = v_org
                     AND o.id = (pg_catalog.lower(p.payload ->> 'orderId'))::uuid
-                    AND (o.party_id IS NULL OR pt.erased_at IS NULL)
+                    AND pt.erased_at IS NULL
                 )
                 ELSE false END)
     FOR UPDATE OF p

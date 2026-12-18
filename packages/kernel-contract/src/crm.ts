@@ -774,8 +774,9 @@ export type WhatsAppTemplateParamSource = (typeof WHATSAPP_TEMPLATE_PARAM_SOURCE
 export function normalizeWhatsAppPhone(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed || !/^[+\d\s().-]+$/.test(trimmed)) return null;
   const hasPlus = trimmed.startsWith('+');
+  if (trimmed.indexOf('+', 1) !== -1) return null;
   const digits = trimmed.replace(/[^\d]/g, '');
   if (!digits) return null;
   if (!hasPlus && /^0[35789]\d{8}$/.test(digits)) {

@@ -172,18 +172,24 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
         [orgId, dealId, partyId, stageId, owner],
       ),
     );
+    const entityRow = await admin((c) =>
+      c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY created_at LIMIT 1', [orgId]),
+    );
+    const entityId = entityRow.rows[0]?.id;
+    if (!entityId) throw new Error('expected default legal_entity for test org');
+
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, number, status, currency, subtotal, vat_amount, total, valid_until, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, 'accepted', 'VND', '500000.00', '0.00', '500000.00', '2027-12-31', $6, $6)`,
-        [orgId, quoteId, dealId, partyId, `BG-${randomUUID().slice(0, 6)}`, owner],
+        `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, issuer_entity_id, number, status, subtotal, vat_amount, total, valid_until, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'accepted', '500000.00', '0.00', '500000.00', '2027-12-31', $7, $7)`,
+        [orgId, quoteId, dealId, partyId, entityId, `BG-${randomUUID().slice(0, 6)}`, owner],
       ),
     );
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_crm.sales_order (org_id, id, quote_id, deal_id, party_id, number, status, currency, subtotal, vat_amount, total, order_date, buyer_name, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, 'confirmed', 'VND', '500000.00', '0.00', '500000.00', '2026-12-18', $7, $8, $8)`,
-        [orgId, orderId, quoteId, dealId, partyId, `SO-${randomUUID().slice(0, 6)}`, `Khach ${label}`, owner],
+        `INSERT INTO ludy_crm.sales_order (org_id, id, quote_id, deal_id, party_id, issuer_entity_id, number, status, subtotal, vat_amount, total, order_date, buyer_name, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'confirmed', '500000.00', '0.00', '500000.00', '2026-12-18', $8, $9, $9)`,
+        [orgId, orderId, quoteId, dealId, partyId, entityId, `SO-${randomUUID().slice(0, 6)}`, `Khach ${label}`, owner],
       ),
     );
 
@@ -321,6 +327,76 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     expect(cfgB.configured).toBe(false);
     expect(cfgB.recentSends).toEqual([]);
     expect(cfgB.spentVnd).toBe('0.00');
+
+    await app.execute(
+      'crm.whatsapp.config_set',
+      { enabled: true, channelConnectionId: null, monthlyCapVnd: '5000.00', defaultUnitCostVnd: '400.00' },
+      { actor: asUser(b.owner, true), orgId: b.orgId },
+    );
+    await app.execute(
+      'crm.whatsapp.template_set',
+      {
+        noticeType: 'order_confirmation',
+        enabled: true,
+        templateName: 'ludy_order_confirm_v1',
+        languageCode: 'vi',
+        displayName: 'Xac nhan don hang B',
+        templatePreview: 'Xin chao {{1}}, don {{2}}',
+        paramMap: { '1': 'customer_name', '2': 'order_number' },
+        unitCostVnd: '400.00',
+      },
+      { actor: asUser(b.owner, true), orgId: b.orgId },
+    );
+    await expect(
+      app.execute('crm.whatsapp.template_send', { noticeType: 'order_confirmation', orderId: a.orderId }, { actor: asUser(b.owner), orgId: b.orgId }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+
+    // Worker re-check returns null if consent is revoked after queueing; stale claimed rows settle as unknown while unclaimed stay queued.
+    await app.execute('crm.party.confirm_whatsapp_consent', { partyId: b.partyId }, { actor: asUser(b.owner), orgId: b.orgId });
+    const postRevoke = await app.execute<{ sendId: string }>(
+      'crm.whatsapp.template_send',
+      { noticeType: 'order_confirmation', orderId: b.orderId, idempotencyKey: 'post-revoke-1' },
+      { actor: asUser(b.owner), orgId: b.orgId },
+    );
+    await app.execute('crm.party.revoke_whatsapp_consent', { partyId: b.partyId }, { actor: asUser(b.owner), orgId: b.orgId });
+    expect(
+      await worker.query('crm.whatsapp.template_send_read', { sendId: postRevoke.sendId }, { actor: SYSTEM, orgId: b.orgId }),
+    ).toBeNull();
+    await worker.execute('crm.whatsapp.template_send_settle', { sendId: postRevoke.sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND', onlyUnclaimed: true }, { actor: SYSTEM, orgId: b.orgId });
+
+    await app.execute('crm.party.confirm_whatsapp_consent', { partyId: b.partyId }, { actor: asUser(b.owner), orgId: b.orgId });
+    const staleSend = await app.execute<{ sendId: string }>(
+      'crm.whatsapp.template_send',
+      { noticeType: 'order_confirmation', orderId: b.orderId, idempotencyKey: 'stale-send-1' },
+      { actor: asUser(b.owner), orgId: b.orgId },
+    );
+    const unclaimedSend = await app.execute<{ sendId: string }>(
+      'crm.whatsapp.template_send',
+      { noticeType: 'order_confirmation', orderId: b.orderId, idempotencyKey: 'unclaimed-send-1' },
+      { actor: asUser(b.owner), orgId: b.orgId },
+    );
+    await worker.execute('crm.whatsapp.template_send_claim', { sendId: staleSend.sendId }, { actor: SYSTEM, orgId: b.orgId });
+    await admin((c) =>
+      c.query(`UPDATE ludy_crm.whatsapp_template_send SET claimed_at = now() - interval '45 minutes' WHERE org_id = $1 AND id = $2`, [b.orgId, staleSend.sendId]),
+    );
+    // Definer is ludy_worker-only (ludy_app gets 42501).
+    await expect(
+      appPool.query(`SELECT org_id FROM ludy_crm.whatsapp_template_stale_queued_orgs(now() - interval '30 minutes', NULL, 50)`),
+    ).rejects.toMatchObject({ code: '42501' });
+    const staleOrgs = await workerPool.query<{ org_id: string }>(
+      `SELECT org_id FROM ludy_crm.whatsapp_template_stale_queued_orgs(now() - interval '30 minutes', NULL, 50)`,
+    );
+    expect(staleOrgs.rows.map((r) => r.org_id)).toContain(b.orgId);
+    const settledStale = await worker.execute<{ settled: number }>('crm.whatsapp.template_stale_settle', {}, { actor: SYSTEM, orgId: b.orgId });
+    expect(settledStale.settled).toBe(1);
+    const staleRows = await admin((c) =>
+      c.query<{ id: string; status: string; error_code: string | null }>(
+        'SELECT id, status, error_code FROM ludy_crm.whatsapp_template_send WHERE org_id = $1 AND id = ANY($2::uuid[])',
+        [b.orgId, [staleSend.sendId, unclaimedSend.sendId]],
+      ),
+    );
+    expect(staleRows.rows.find((r) => r.id === staleSend.sendId)).toMatchObject({ status: 'unknown', error_code: 'STALE_QUEUED' });
+    expect(staleRows.rows.find((r) => r.id === unclaimedSend.sendId)).toMatchObject({ status: 'queued', error_code: null });
   });
 
   it('enforces Dy MCP proposal approval workflow, MCP read scoping, and per-phone monthly ceiling', async () => {
@@ -394,7 +470,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     // Human admin approves proposal -> queues send with live transport!
     const approved = await app.execute<{ sendId: string; status: string; costVnd: string; transportMode: string }>(
       'kernel.proposal.approve',
-      { proposalId: proposed.proposalId },
+      { id: proposed.proposalId, revision: 1 },
       { actor: asUser(a.adminUser, true), orgId: a.orgId },
     );
     expect(approved).toMatchObject({ status: 'queued', costVnd: '350.00', transportMode: 'live' });

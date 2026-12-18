@@ -398,6 +398,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_pre_meeting_brief_and_quiet_days.sql',
       // #2474 (Org Uy ad-draft preference memory): org_purge restates the full table list adding ludy_ads.ad_style_profile ahead of ludy_ads.ad_flag_setting, preserving the meetings translation policy intact.
       'ludy_ads_style_profile.sql',
+      // #9795 (WhatsApp Business outbound templates): org_purge restates the full table list adding ludy_crm.party_whatsapp_consent, whatsapp_template_send, whatsapp_template, and whatsapp_template_config ahead of ludy_crm.booking, preserving the meetings translation policy intact.
+      'ludy_crm_whatsapp_outbound_templates.sql',
     ]);
   });
 });

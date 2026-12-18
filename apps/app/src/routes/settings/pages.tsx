@@ -185,7 +185,7 @@ export function SettingsAppsPage() {
 // Bán hàng (lean nav F9, #4799): the pages Bán hàng, Báo giá and Lịch hẹn in one, as three collapsible sections. The first the person can open starts open; a link to a card (#fragment) opens the section that holds it. The sales
 // process and the quotes are owners' and admins', with the crm module (the wake rules also with social); the member's own working hours and the booking pages' event types (crm) are everyone's.
 const SALES_SECTION_CARDS = {
-  sales: [SETTINGS_CARD.salesProcess],
+  sales: [SETTINGS_CARD.salesProcess, 'whatsapp-templates'],
   quotes: [SETTINGS_CARD.quoteSettings],
   bookings: [SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes],
 } as const;

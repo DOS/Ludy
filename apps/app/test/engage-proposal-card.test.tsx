@@ -437,6 +437,34 @@ describe('the Email campaign send card (#6441)', () => {
     expect(enZns).toContain('350.00 VND');
   });
 
+  it('renders server-owned order, notice type, PDPL consent state, template preview, and VND cost for crm.whatsapp_template_send (#9795)', () => {
+    const waAsk: EngageProposalView = {
+      command: 'crm.whatsapp.template_send_approved',
+      about: [
+        { label: 'order', value: 'SO-2026-0042' },
+        { label: 'party', value: 'Khach WA' },
+        { label: 'whatsappNoticeType', value: 'payment_receipt' },
+        { label: 'whatsappTemplate', value: 'Biên nhận thanh toán' },
+        { label: 'whatsappTemplatePreview', value: 'Đã nhận {{3}} cho đơn {{4}}' },
+        { label: 'whatsappConsent', value: 'proven:...543' },
+        { label: 'whatsappCost', value: '350.00 VND' },
+      ],
+      fields: [
+        { key: 'orderId', value: '00000000-0000-4000-8000-000000000042', long: false },
+        { key: 'noticeType', value: 'payment_receipt', long: false },
+      ],
+    };
+    const viWa = render('vi', 'pending', waAsk, 'crm.whatsapp_template_send');
+    expect(viWa).toContain('Gửi một thông báo WhatsApp Business theo mẫu cố định trong hạn mức tháng');
+    expect(viWa).toContain('SO-2026-0042');
+    expect(viWa).toContain('Biên nhận thanh toán');
+    expect(viWa).toContain('Đã có đồng ý PDPL trên hệ thống (...543)');
+    const enWa = render('en', 'pending', waAsk, 'crm.whatsapp_template_send');
+    expect(enWa).toContain('Send a fixed WhatsApp Business outbound template notice within the monthly VND cap');
+    expect(enWa).toContain('Payment receipt');
+    expect(enWa).toContain('Proven PDPL consent on file (...543)');
+  });
+
   it('renders kernel.party_fill_contact details and AI-filled unverified email/phone warnings on send cards (#8311)', () => {
     const fillAsk: EngageProposalView = {
       command: 'kernel.party.fill_contact_approved',

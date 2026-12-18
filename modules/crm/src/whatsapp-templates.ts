@@ -460,6 +460,7 @@ export const whatsappTemplateSet = defineCommand({
 
     await lockOrgWhatsAppCap(ctx);
     const unitStr = formatMoney2(unit);
+    const paramMapJson = JSON.stringify(input.paramMap);
     const existing = await ctx.trx
       .selectFrom('ludy_crm.whatsapp_template')
       .select('id')
@@ -477,7 +478,7 @@ export const whatsappTemplateSet = defineCommand({
           language_code: input.languageCode,
           display_name: input.displayName,
           template_preview: input.templatePreview,
-          param_map: input.paramMap,
+          param_map: paramMapJson,
           unit_cost_vnd: unitStr,
           approved_by: userId,
           approved_at: ctx.now,
@@ -499,7 +500,7 @@ export const whatsappTemplateSet = defineCommand({
           language_code: input.languageCode,
           display_name: input.displayName,
           template_preview: input.templatePreview,
-          param_map: input.paramMap,
+          param_map: paramMapJson,
           unit_cost_vnd: unitStr,
           approved_by: userId,
           approved_at: ctx.now,
@@ -562,17 +563,22 @@ export const partyConfirmWhatsAppConsent = defineCommand({
     const source = input.consentSource ?? 'manual';
     const userId = ctx.actor.userId;
 
-    const existing = await ctx.trx
-      .selectFrom('ludy_crm.party_whatsapp_consent')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('party_id', '=', party.id)
-      .executeTakeFirst();
-
-    if (existing) {
-      await ctx.trx
-        .updateTable('ludy_crm.party_whatsapp_consent')
-        .set({
+    await ctx.trx
+      .insertInto('ludy_crm.party_whatsapp_consent')
+      .values({
+        org_id: ctx.orgId,
+        party_id: party.id,
+        phone_hash: phoneHash,
+        consent_version: WHATSAPP_TEMPLATE_CONSENT_VERSION,
+        consent_source: source,
+        consented_at: ctx.now,
+        confirmed_by: userId,
+        confirmed_at: ctx.now,
+        revoked_at: null,
+        revoked_by: null,
+      })
+      .onConflict((oc) =>
+        oc.columns(['org_id', 'party_id']).doUpdateSet({
           phone_hash: phoneHash,
           consent_version: WHATSAPP_TEMPLATE_CONSENT_VERSION,
           consent_source: source,
@@ -581,27 +587,9 @@ export const partyConfirmWhatsAppConsent = defineCommand({
           confirmed_at: ctx.now,
           revoked_at: null,
           revoked_by: null,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .execute();
-    } else {
-      await ctx.trx
-        .insertInto('ludy_crm.party_whatsapp_consent')
-        .values({
-          org_id: ctx.orgId,
-          party_id: party.id,
-          phone_hash: phoneHash,
-          consent_version: WHATSAPP_TEMPLATE_CONSENT_VERSION,
-          consent_source: source,
-          consented_at: ctx.now,
-          confirmed_by: userId,
-          confirmed_at: ctx.now,
-          revoked_at: null,
-          revoked_by: null,
-        })
-        .execute();
-    }
+        }),
+      )
+      .execute();
 
     ctx.audit({ partyId: party.id, consentSource: source, consentVersion: WHATSAPP_TEMPLATE_CONSENT_VERSION });
     return { partyId: party.id, consentProven: true, consentSource: source };
@@ -620,45 +608,33 @@ export const partyRevokeWhatsAppConsent = defineCommand({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thu hồi được đồng ý của khách');
     const party = await resolveCanonicalParty(ctx, input.partyId.toLowerCase());
     if (!party) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy khách hàng');
+    if (party.erased_at !== null) throw new DomainError('PARTY_ERASED', 409, 'Dữ liệu cá nhân của khách hàng này đã được xóa theo PDPL');
     const userId = ctx.actor.userId;
 
-    const existing = await ctx.trx
-      .selectFrom('ludy_crm.party_whatsapp_consent')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('party_id', '=', party.id)
-      .executeTakeFirst();
-
-    if (existing) {
-      await ctx.trx
-        .updateTable('ludy_crm.party_whatsapp_consent')
-        .set({
+    const normalized = normalizeWhatsAppPhone(party.phone);
+    const hashInput = normalized ? whatsappPhoneHashInput(ctx.orgId, normalized) : `wa_tpl:revoked:${ctx.orgId}:${party.id}`;
+    const phoneHash = await mailAddressHash(ctx, hashInput);
+    await ctx.trx
+      .insertInto('ludy_crm.party_whatsapp_consent')
+      .values({
+        org_id: ctx.orgId,
+        party_id: party.id,
+        phone_hash: phoneHash,
+        consent_version: WHATSAPP_TEMPLATE_CONSENT_VERSION,
+        consent_source: 'manual',
+        consented_at: ctx.now,
+        confirmed_by: userId,
+        confirmed_at: ctx.now,
+        revoked_at: ctx.now,
+        revoked_by: userId,
+      })
+      .onConflict((oc) =>
+        oc.columns(['org_id', 'party_id']).doUpdateSet({
           revoked_at: ctx.now,
           revoked_by: userId,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .execute();
-    } else {
-      const normalized = normalizeWhatsAppPhone(party.phone);
-      const hashInput = normalized ? whatsappPhoneHashInput(ctx.orgId, normalized) : `wa_tpl:revoked:${ctx.orgId}:${party.id}`;
-      const phoneHash = await mailAddressHash(ctx, hashInput);
-      await ctx.trx
-        .insertInto('ludy_crm.party_whatsapp_consent')
-        .values({
-          org_id: ctx.orgId,
-          party_id: party.id,
-          phone_hash: phoneHash,
-          consent_version: WHATSAPP_TEMPLATE_CONSENT_VERSION,
-          consent_source: 'manual',
-          consented_at: ctx.now,
-          confirmed_by: userId,
-          confirmed_at: ctx.now,
-          revoked_at: ctx.now,
-          revoked_by: userId,
-        })
-        .execute();
-    }
+        }),
+      )
+      .execute();
 
     ctx.audit({ partyId: party.id, revoked: true });
     return { partyId: party.id, revoked: true };
@@ -917,6 +893,7 @@ export const whatsappTemplateSendRead = defineQuery({
         's.template_name',
         's.language_code',
         'cfg.enabled as config_enabled',
+        'cfg.channel_connection_id as config_channel_connection_id',
         'cfg.monthly_cap_vnd',
         'tmpl.enabled as template_enabled',
         'tmpl.template_name as current_template_name',
@@ -944,6 +921,7 @@ export const whatsappTemplateSendRead = defineQuery({
 
     if (!row || row.send_status !== 'queued' || row.send_claimed_at !== null) return null;
     if (!row.config_enabled || !row.template_enabled) return null;
+    if (row.config_channel_connection_id !== row.channel_connection_id) return null;
     if (row.current_template_name !== row.template_name || row.current_language_code !== row.language_code) return null;
     if (new Date(row.template_updated_at).getTime() > new Date(row.send_created_at).getTime()) return null;
 

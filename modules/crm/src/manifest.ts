@@ -33,6 +33,7 @@ export const crmManifest = defineModule({
       party_attention_seen: columns(['org_id', 'id', 'user_id', 'party_id', 'kind', 'target_id', 'seen_event_at', 'seen_at']),
       // Target Accounts & Contact Lifecycle Stage (#9551 Slice 2): free-text target_notes is pii; stage/tier/owner are internal.
       party_profile: columns(['org_id', 'id', 'party_id', 'lifecycle_stage', 'target_tier', 'target_owner_user_id', 'updated_by', 'created_at', 'updated_at'], { target_notes: 'pii' }),
+      party_whatsapp_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       party_zns_consent: columns(['org_id', 'id', 'party_id', 'phone_hash', 'consent_version', 'consent_source', 'consented_at', 'confirmed_by', 'confirmed_at', 'revoked_at', 'revoked_by']),
       pipeline_stage: columns(['org_id', 'id', 'name', 'kind', 'position', 'win_probability', 'created_at', 'updated_at']),
       // Wake-driven Dy pre-meeting brief drafts for upcoming confirmed customer bookings and org-visible CRM-linked meetings (#9751):
@@ -58,6 +59,9 @@ export const crmManifest = defineModule({
       // Monthly/quarterly org and member Sales Revenue Targets in VND (#9551 Slice 2): dates, scope, ids and NUMERIC target_amount only; no free text.
       sales_target: columns(['org_id', 'id', 'period_kind', 'period_start', 'period_end', 'scope_kind', 'user_id', 'target_amount', 'currency', 'created_by_user_id', 'updated_by_user_id', 'created_at', 'updated_at']),
       shipping_carrier_config: columns(['org_id', 'id', 'carrier', 'channel_connection_id', 'shop_id', 'enabled', 'from_district_id', 'from_ward_code', 'default_service_type_id', 'updated_by', 'updated_at'], { from_name: 'pii', from_phone: 'contact', from_address: 'contact' }),
+      whatsapp_template: columns(['org_id', 'id', 'notice_type', 'enabled', 'template_name', 'language_code', 'display_name', 'template_preview', 'param_map', 'unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
+      whatsapp_template_config: columns(['org_id', 'id', 'enabled', 'channel_connection_id', 'monthly_cap_vnd', 'default_unit_cost_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
+      whatsapp_template_send: columns(['org_id', 'id', 'notice_type', 'party_id', 'booking_id', 'order_id', 'channel_connection_id', 'template_name', 'language_code', 'month_key', 'idempotency_key', 'cost_vnd', 'status', 'transport_mode', 'provider_msg_id', 'error_code', 'proposal_id', 'requested_by', 'phone_hash', 'created_at', 'claimed_at', 'settled_at']),
     },
   },
   // It owns no permission: no command of the module declares one and no role grants one.

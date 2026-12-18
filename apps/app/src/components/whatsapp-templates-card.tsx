@@ -230,7 +230,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
       {canManage ? (
         <form className="space-y-3 border-t border-border pt-4" onSubmit={onSaveConfig}>
           <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('capSectionTitle')}</h4>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 max-md:min-h-11">
             <Checkbox
               id="wa-tpl-enabled"
               checked={enabled}
@@ -290,6 +290,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
         <div className="space-y-3 border-t border-border pt-4">
           <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('templatesSectionTitle')}</h4>
           <p className="text-xs text-muted-foreground">{t('templatesSectionHint')}</p>
+          {disableTemplate.isError ? <ErrorText message={errorMessage(disableTemplate.error)} /> : null}
           <ul className="space-y-2">
             {d.templates.map((tmpl) => (
               <li key={tmpl.noticeType} className="rounded-lg border border-border p-3">
@@ -349,7 +350,7 @@ export function WhatsAppTemplatesCard({ canManage }: { canManage: boolean }) {
               <p className="text-sm font-medium text-foreground">
                 {t('editingTitle', { notice: t(`noticeTypes.${editingNotice}`) })}
               </p>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 max-md:min-h-11">
                 <Checkbox
                   id="wa-tmpl-edit-enabled"
                   checked={draft.enabled}
