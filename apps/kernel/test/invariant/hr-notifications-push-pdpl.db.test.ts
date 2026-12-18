@@ -50,6 +50,7 @@ import {
   type NativePushPayload,
   type NativePushSender,
 } from '../../src/native-push.ts';
+import { createSessionStatusSource } from '../../src/sessions.ts';
 import {
   createDbClient,
   createDbPool,
@@ -185,7 +186,10 @@ suite('HR Stage 37 S37-4 quiet-hours, dedupe, PDPL content-free, and isolation i
       commands: [...kernelCommands, ...hrCommands, ...messengerCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries, ...messengerQueries],
     };
-    runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
+    runtime = new Runtime(appDb, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+    }).register(defs);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
 
     for (const key of ['ownerA', 'managerA', 'staffA', 'viewerA', 'otherLeA', 'revokeUserA', 'ownerB']) {
@@ -802,11 +806,29 @@ suite('HR Stage 37 S37-4 quiet-hours, dedupe, PDPL content-free, and isolation i
     await claimNativePushesForOrg(orgA);
 
     // 5. Revoked mobile session blocks native_push_claim and native_push_targets.
+    // Confirm revokeUserA has real active session rows created through the session_check path before revoking.
+    const { rows: preRevokeAuth } = await adminClient.query<{ status: string }>(
+      `SELECT status FROM ludy_kernel.auth_session WHERE user_id = $1 AND session_id = $2`,
+      [users.revokeUserA, sessions.revokeUserA],
+    );
+    expect(preRevokeAuth).toEqual([{ status: 'active' }]);
+    const { rows: preRevokeOrg } = await adminClient.query<{ status: string }>(
+      `SELECT status FROM ludy_kernel.auth_session_org WHERE org_id = $1 AND user_id = $2 AND session_id = $3`,
+      [orgA, users.revokeUserA, sessions.revokeUserA],
+    );
+    expect(preRevokeOrg).toEqual([{ status: 'active' }]);
+
     await runtime.execute(
       'kernel.session.revoke',
       { userId: users.revokeUserA!, sessionId: sessions.revokeUserA! },
       { actor: asUser('ownerA'), orgId: orgA },
     );
+    const { rows: postRevokeOrg } = await adminClient.query<{ status: string }>(
+      `SELECT status FROM ludy_kernel.auth_session_org WHERE org_id = $1 AND user_id = $2 AND session_id = $3`,
+      [orgA, users.revokeUserA, sessions.revokeUserA],
+    );
+    expect(postRevokeOrg).toEqual([{ status: 'revoked' }]);
+
     const revokedNotif = await insertUnreadHrNotif({
       orgId: orgA,
       userId: users.revokeUserA!,
@@ -821,14 +843,14 @@ suite('HR Stage 37 S37-4 quiet-hours, dedupe, PDPL content-free, and isolation i
         { actor: SYSTEM, orgId: orgA },
       ),
     ).toBeNull();
-    // Re-registering on the revoked session must fail closed (401).
+    // Re-registering on the revoked session must fail closed (401 SESSION_REVOKED_IN_ORG).
     await expect(
       runtime.execute(
         'kernel.native_push.register',
         { platform: 'apns', token: `apns-revoked-retry-${randomUUID()}` },
         { actor: asUser('revokeUserA'), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ status: 401 });
+    ).rejects.toMatchObject({ status: 401, code: 'SESSION_REVOKED_IN_ORG' });
 
     // 6. apps_off = ['hr'] blocks native_push_claim, native_push_targets, kernel.native_push.targets, kernel.push.targets, and hr.notification.reminders_sweep.
     const appsOffNotif = await insertUnreadHrNotif({

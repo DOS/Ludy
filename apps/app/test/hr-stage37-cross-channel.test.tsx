@@ -368,8 +368,21 @@ describe('HR Stage 37 S37-4 cross-channel Web verification (#9730)', () => {
       expect(prefsHtmlVi).toContain(viMessages.notifications.kinds[kindKey(kind)]);
       expect(prefsHtmlEn).toContain(enMessages.notifications.kinds[kindKey(kind)]);
     }
-    // 2 muted HR kinds + 1 daily brief off by default = 3 unchecked checkboxes.
-    expect(prefsHtmlVi.match(/aria-checked="false"/g)?.length).toBe(3);
+    const prefsCardStart = prefsHtmlVi.indexOf('data-testid="notification-preferences"');
+    expect(prefsCardStart).toBeGreaterThan(-1);
+    const prefsFieldsetMatch = prefsHtmlVi.slice(prefsCardStart).match(/<fieldset[\s\S]*?<\/fieldset>/);
+    expect(prefsFieldsetMatch).not.toBeNull();
+    const prefsFieldsetHtml = prefsFieldsetMatch![0];
+    // Scoped to data-testid="notification-preferences": exactly the 2 muted HR kinds are unchecked.
+    expect(prefsFieldsetHtml.match(/aria-checked="false"/g)?.length).toBe(mutedKinds.length);
+    const labelRows = [...prefsFieldsetHtml.matchAll(/<label\b[\s\S]*?<\/label>/g)].map((m) => m[0]);
+    expect(labelRows).toHaveLength(notificationKinds(state.modules).length);
+    for (const kind of HR_KINDS) {
+      const labelText = viMessages.notifications.kinds[kindKey(kind)];
+      const row = labelRows.find((html) => html.includes(labelText));
+      expect(row, `missing preference row for ${kind}`).toBeDefined();
+      expect(row, `${kind} mute state`).toContain(`aria-checked="${mutedKinds.includes(kind) ? 'false' : 'true'}"`);
+    }
   });
 
   it('keeps /hr/my strictly Vy-only with zero "Hoi Ly" or "Cong su nhan su Ly" chatbot framing', () => {
