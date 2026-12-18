@@ -78,6 +78,22 @@ export function DocumentRequestUploadView({
   const [dragging, setDragging] = useState(false);
   const generalInputRef = useRef<HTMLInputElement | null>(null);
   const itemInputRefs = useRef<Map<string, HTMLInputElement | null>>(new Map());
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
+  const successBannerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (uploadError && errorBannerRef.current) {
+      errorBannerRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      errorBannerRef.current.focus?.({ preventScroll: true });
+    }
+  }, [uploadError]);
+
+  useEffect(() => {
+    if (uploadSuccess && successBannerRef.current) {
+      successBannerRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      successBannerRef.current.focus?.({ preventScroll: true });
+    }
+  }, [uploadSuccess]);
 
   const data = state.kind === 'ok' ? state.view : null;
   const quotaReached = data ? data.uploadCount >= data.maxUploads : false;
@@ -175,6 +191,8 @@ export function DocumentRequestUploadView({
 
           {uploadError && (
             <div
+              ref={errorBannerRef}
+              tabIndex={-1}
               className="rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
               role="alert"
               data-testid="doc-upload-feedback-error"
@@ -185,6 +203,8 @@ export function DocumentRequestUploadView({
 
           {uploadSuccess && (
             <div
+              ref={successBannerRef}
+              tabIndex={-1}
               className="rounded-md border border-border bg-muted/50 p-4 text-sm font-medium text-foreground"
               role="status"
               data-testid="doc-upload-feedback-success"
@@ -246,7 +266,7 @@ export function DocumentRequestUploadView({
                               accept={DOCUMENT_REQUEST_ACCEPT_ATTR}
                               className="sr-only"
                               tabIndex={-1}
-                              aria-label={t('uploadForItemAria', { description: item.description })}
+                              aria-hidden="true"
                               disabled={isUploading}
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
@@ -258,6 +278,7 @@ export function DocumentRequestUploadView({
                               type="button"
                               variant={item.status === 'pending' ? 'default' : 'outline'}
                               className="min-h-11 w-full sm:w-auto"
+                              aria-label={t('uploadForItemAria', { description: item.description })}
                               disabled={isUploading}
                               onClick={() => itemInputRefs.current.get(item.id)?.click()}
                             >
@@ -283,7 +304,10 @@ export function DocumentRequestUploadView({
                 e.preventDefault();
                 if (!quotaReached && !isUploading) setDragging(true);
               }}
-              onDragLeave={() => setDragging(false)}
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                setDragging(false);
+              }}
               onDrop={handleDrop}
               className={`flex flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed p-6 text-center transition-colors ${
                 dragging ? 'border-primary bg-muted/60' : 'border-border bg-muted/20'
@@ -297,7 +321,7 @@ export function DocumentRequestUploadView({
                 accept={DOCUMENT_REQUEST_ACCEPT_ATTR}
                 className="sr-only"
                 tabIndex={-1}
-                aria-label={t('chooseFile')}
+                aria-hidden="true"
                 disabled={quotaReached || isUploading}
                 onChange={(e) => {
                   const file = e.target.files?.[0];

@@ -806,6 +806,9 @@ export function BankPage() {
   const [copiedRotatedLink, setCopiedRotatedLink] = useState(false);
   const [confirmRotateRequest, setConfirmRotateRequest] = useState<DocumentRequestByBankLineRow | null>(null);
   const [confirmRevokeRequest, setConfirmRevokeRequest] = useState<DocumentRequestByBankLineRow | null>(null);
+  const rotatedLinkBannerRef = useRef<HTMLDivElement>(null);
+  const rotateTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const revokeTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const rotateLinkMutation = useMutation({
     mutationFn: async (req: DocumentRequestByBankLineRow) => {
@@ -861,7 +864,17 @@ export function BankPage() {
   };
   useEffect(() => {
     setSelectedLineIds(new Set());
+    setRotatedLink(null);
+    setCopiedRotatedLink(false);
+    setConfirmRotateRequest(null);
+    setConfirmRevokeRequest(null);
+    setDocumentRequestDrawerOpen(false);
   }, [account, month, entity.legalEntityId]);
+  useEffect(() => {
+    if (rotatedLink) {
+      rotatedLinkBannerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [rotatedLink]);
   const openBankLineIdSet = useMemo(() => new Set(openBankLines.map((l) => l.id)), [openBankLines]);
   const activeSelectedCount = useMemo(
     () => [...selectedLineIds].filter((id) => openBankLineIdSet.has(id)).length,
@@ -1086,13 +1099,13 @@ export function BankPage() {
               <div className="[&>div]:rounded-none [&>div]:border-0">
                 {rotatedLink && (
                   <div
+                    ref={rotatedLinkBannerRef}
                     className="space-y-2 border-b border-border bg-muted/40 p-4"
-                    role="status"
                     data-testid="bank-rotated-link-banner"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="space-y-0.5">
-                        <p className="text-sm font-semibold text-foreground">
+                        <p className="text-sm font-semibold text-foreground" role="status">
                           {t('doc_req_rotated_link_title', { recipient: rotatedLink.recipientName })}
                         </p>
                         <p className="text-xs text-muted-foreground">{t('upload_link_once_notice')}</p>
@@ -1195,7 +1208,10 @@ export function BankPage() {
                               }
                               setSelectedLineIds(next);
                             }}
-                            aria-label={t('selectRow')}
+                            aria-label={t('selectRowFor', {
+                              date: f.date(line.date),
+                              amount: f.money(line.amount.replace(/^-/, '')),
+                            })}
                           />
                         </label>
                       )}
@@ -1244,8 +1260,12 @@ export function BankPage() {
                                     variant="outline"
                                     size="sm"
                                     className="min-h-11"
+                                    aria-label={t('doc_req_rotate_link_for', { recipient: req.recipient_name })}
                                     disabled={rotateLinkMutation.isPending || revokeLinkMutation.isPending}
-                                    onClick={() => setConfirmRotateRequest(req)}
+                                    onClick={(e) => {
+                                      rotateTriggerRef.current = e.currentTarget;
+                                      setConfirmRotateRequest(req);
+                                    }}
                                   >
                                     {t('doc_req_rotate_link')}
                                   </Button>
@@ -1254,8 +1274,12 @@ export function BankPage() {
                                     variant="outline"
                                     size="sm"
                                     className="min-h-11 text-destructive"
+                                    aria-label={t('doc_req_revoke_link_for', { recipient: req.recipient_name })}
                                     disabled={rotateLinkMutation.isPending || revokeLinkMutation.isPending}
-                                    onClick={() => setConfirmRevokeRequest(req)}
+                                    onClick={(e) => {
+                                      revokeTriggerRef.current = e.currentTarget;
+                                      setConfirmRevokeRequest(req);
+                                    }}
                                   >
                                     {t('doc_req_revoke_link')}
                                   </Button>
@@ -1266,8 +1290,12 @@ export function BankPage() {
                                   variant="outline"
                                   size="sm"
                                   className="min-h-11"
+                                  aria-label={t('doc_req_generate_link_for', { recipient: req.recipient_name })}
                                   disabled={rotateLinkMutation.isPending || revokeLinkMutation.isPending}
-                                  onClick={() => setConfirmRotateRequest(req)}
+                                  onClick={(e) => {
+                                    rotateTriggerRef.current = e.currentTarget;
+                                    setConfirmRotateRequest(req);
+                                  }}
                                 >
                                   {t('doc_req_generate_link')}
                                 </Button>
@@ -1445,6 +1473,7 @@ export function BankPage() {
         onOpenChange={(next) => {
           if (!next) setConfirmRotateRequest(null);
         }}
+        finalFocus={() => (rotateTriggerRef.current?.isConnected ? rotateTriggerRef.current : true)}
         title={confirmRotateRequest?.hasActiveLink ? t('doc_req_rotate_confirm_title') : t('doc_req_generate_confirm_title')}
         description={
           confirmRotateRequest?.hasActiveLink
@@ -1462,6 +1491,7 @@ export function BankPage() {
         onOpenChange={(next) => {
           if (!next) setConfirmRevokeRequest(null);
         }}
+        finalFocus={() => (revokeTriggerRef.current?.isConnected ? revokeTriggerRef.current : true)}
         destructive
         title={t('doc_req_revoke_confirm_title')}
         description={t('doc_req_revoke_confirm_desc', { recipient: confirmRevokeRequest?.recipient_name ?? '' })}

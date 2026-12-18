@@ -15,6 +15,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -150,9 +151,10 @@ export async function submitMultiMatchLines(deps: MultiMatchSubmitDeps): Promise
   }
 }
 
-function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMultiMatch; onDone: () => void }) {
+export function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMultiMatch; onDone: () => void }) {
   const t = useTranslations('bank.multiMatch');
   const f = useFormat();
+  const idBase = useId();
   const initial = useMemo(() => Object.fromEntries(match.allocations.map((a) => [keyOf(a.bankLineId, a.invoiceId), a.amount])), [match]);
   const [amounts, setAmounts] = useState<Record<string, string>>(initial);
   const manyToOne = match.mode === 'many_to_one';
@@ -206,16 +208,16 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
   };
   const amountInput = (bankLineId: string, invoiceId: string, label: string) => {
     const k = keyOf(bankLineId, invoiceId);
-    const inputId = `mm-${k}`;
+    const inputId = `${idBase}-mm-${k}`;
     return (
-      <li key={k} className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
-        <label htmlFor={inputId} className="min-w-0 flex-1 text-foreground">
+      <li key={k} className="flex flex-col gap-2 rounded-md border border-border p-2 sm:flex-row sm:items-center">
+        <label htmlFor={inputId} className="min-w-0 flex-1 break-words text-foreground">
           {label}
         </label>
         <Input
           id={inputId}
           inputMode="numeric"
-          className="min-h-11 w-40 text-right tabular-nums"
+          className="min-h-11 w-full text-right tabular-nums sm:w-40"
           value={amounts[k] ?? ''}
           disabled={editingLocked || asked.some((a) => a.bankLineId === bankLineId)}
           data-testid="bank-multi-match-amount"
@@ -279,9 +281,10 @@ function AllocationEditor({ slug, match, onDone }: { slug: string; match: BankMu
       <ul className="space-y-1" aria-live="polite">
         {match.lines.map((l) => {
           const rest = preview.rest.get(l.id.toLowerCase()) ?? '0';
+          const over = rest.startsWith('-');
           return (
-            <li key={l.id} className="text-foreground" data-testid="bank-multi-match-rest">
-              {rest.startsWith('-')
+            <li key={l.id} className={over ? 'text-destructive' : 'text-foreground'} data-testid="bank-multi-match-rest">
+              {over
                 ? t('lineOver', { date: f.date(l.date), amount: f.money(l.amount), over: f.money(rest.slice(1)) })
                 : t('lineRest', { date: f.date(l.date), amount: f.money(l.amount), rest: f.money(rest) })}
             </li>
@@ -335,6 +338,7 @@ function MultiMatchBody({ slug, line, otherLines, onClose }: { slug: string; lin
   const t = useTranslations('bank.multiMatch');
   const f = useFormat();
   const idBase = useId();
+  const partyInputId = `${idBase}-party`;
   const [partyId, setPartyId] = useState('');
   const [extra, setExtra] = useState<string[]>([]);
   const inflow = !line.amount.startsWith('-');
@@ -351,10 +355,18 @@ function MultiMatchBody({ slug, line, otherLines, onClose }: { slug: string; lin
     <section className="mt-2 rounded-md border border-border p-3 text-xs" aria-label={t('title')} data-testid="bank-multi-match-panel">
       <p className="font-medium text-foreground">{t('title')}</p>
       <p className="mt-1 text-muted-foreground">{t('hint')}</p>
-      <label className="mt-2 block">
-        <span className="text-subtle-foreground">{t('party')}</span>
-        <PartyCombobox value={partyId} noneLabel={t('noParty')} testId="bank-multi-match-party" onChange={setPartyId} />
-      </label>
+      <div className="mt-2">
+        <Label htmlFor={partyInputId} className="text-xs font-normal text-subtle-foreground">
+          {t('party')}
+        </Label>
+        <PartyCombobox
+          value={partyId}
+          noneLabel={t('noParty')}
+          inputProps={{ id: partyInputId }}
+          testId="bank-multi-match-party"
+          onChange={setPartyId}
+        />
+      </div>
       {sameSide.length > 0 && (
         <fieldset className="mt-2">
           <legend className="text-subtle-foreground">{t('addLines', { max: EXTRA_LINES_MAX })}</legend>
@@ -370,7 +382,7 @@ function MultiMatchBody({ slug, line, otherLines, onClose }: { slug: string; lin
                     disabled={!checked && extra.length >= EXTRA_LINES_MAX}
                     onCheckedChange={(next) => setExtra((prev) => (next ? [...prev, l.id] : prev.filter((x) => x !== l.id)))}
                   />
-                  <label htmlFor={id} className="text-foreground">
+                  <label htmlFor={id} className="min-w-0 break-words text-foreground">
                     {t('lineOption', { date: f.date(l.date), amount: f.money(l.amount.replace(/^-/, '')), description: l.description.slice(0, 80) })}
                   </label>
                 </li>
