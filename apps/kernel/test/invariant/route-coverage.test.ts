@@ -190,6 +190,8 @@ const PENDING: Record<string, string> = {
     'pending PR #9739 (#9725, Wave 4B Step 2-1): public Finance document-request upload link view (POST JSON body with 43-char 256-bit capability token, publicPageAllowed -> uniform opaque 404)',
   '/api/finance/document-request/upload':
     'pending PR #9739 (#9725, Wave 4B Step 2-1): public Finance document-request upload link file upload (POST multipart/form-data with 43-char 256-bit capability token, publicPageAllowed -> uniform opaque 404)',
+  '/api/quote/accept':
+    'pending Step 1 (#9750): public CRM quote self-accept with optional line selection (POST JSON body with 43-char 256-bit fragment token, per-IP and per-token rate limits, publicPageAllowed -> opaque 404, server-side decimal.js recalculation in Runtime.execute)',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
