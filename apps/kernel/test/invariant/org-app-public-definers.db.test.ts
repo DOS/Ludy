@@ -105,6 +105,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_kernel core PDPL erasure definer (kernel is always effective per ADR-0053; requires sealed ctx_org_id, owner role, and user actor; deletes conversation attachments linked to erased parties or matching personal-data probes so conversation_attachment_doom schedules blob deletion)',
     { reason: '#9833 (PDPL erasure definer for conversation_attachment, Slice 1 PR pending)', expires: '2027-06-30' },
   ],
+  [
+    'ludy_hr.is_active_location_manager(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
+    { reason: '#9861 (Stage 38A S38A-1 branch-manager RLS helper definer, Step 1 PR pending)', expires: '2027-03-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
