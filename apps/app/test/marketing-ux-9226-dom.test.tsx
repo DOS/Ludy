@@ -479,15 +479,22 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
     );
 
     const radios = container.querySelectorAll('[role="radio"]');
-    expect(radios).toHaveLength(2);
-    expect(radios.find((r) => r.textContent.includes('Tháng'))?.getAttribute('aria-checked')).toBe('true');
+    expect(radios).toHaveLength(3);
+    expect(radios.find((r) => r.textContent.trim() === 'Tháng')?.getAttribute('aria-checked')).toBe('true');
 
-    const weekRadio = radios.find((r) => r.textContent.includes('Tuần'))!;
+    const weekRadio = radios.find((r) => r.textContent.trim() === 'Tuần')!;
     await act(async () => {
       clickNode(weekRadio);
       await Promise.resolve();
     });
     expect(onPeriod).toHaveBeenCalledWith({ view: 'week', date: undefined });
+
+    const condensedRadio = radios.find((r) => r.textContent.trim() === 'Tuần gọn')!;
+    await act(async () => {
+      clickNode(condensedRadio);
+      await Promise.resolve();
+    });
+    expect(onPeriod).toHaveBeenCalledWith({ view: 'week-condensed', date: undefined });
 
     const infoTrigger = container.querySelector('[data-slot="info-popover-trigger"]')!;
     expect(infoTrigger).not.toBeNull();
