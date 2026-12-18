@@ -189,6 +189,12 @@ export async function documentRequestPublicUpload(
     if (error instanceof DomainError && error.code === 'DOCUMENT_REQUEST_LINK_INVALID') {
       return { status: 'not_found' };
     }
+    if (
+      error instanceof DomainError &&
+      (error.code === 'FILE_IS_IMPORT' || error.code === 'FILE_SOURCE_CONFLICT' || error.code === 'FILE_IS_DOCUMENT')
+    ) {
+      throw new DomainError('VALIDATION', 422, 'Không thể tiếp nhận tệp này, vui lòng thử tệp khác');
+    }
     throw error;
   }
 }

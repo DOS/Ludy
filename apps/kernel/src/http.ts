@@ -2973,12 +2973,12 @@ export function createHttpApp(deps: HttpDeps) {
       await next();
     };
 
-    const docReqBodyLimit = (maxSize: number) =>
+    const docReqBodyLimit = (maxSize: number, message: string) =>
       bodyLimit({
         maxSize,
         onError: (c) => {
           setDocReqSecurityHeaders(c);
-          return c.json({ code: 'TOO_LARGE', message: 'Tệp chứng từ vượt quá giới hạn 10 MB' }, 413);
+          return c.json({ code: 'TOO_LARGE', message }, 413);
         },
       });
 
@@ -3005,7 +3005,7 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/api/finance/document-request/view',
       docReqEdgeGuard(docReqViewLimit),
-      docReqBodyLimit(2048),
+      docReqBodyLimit(2048, 'Yêu cầu vượt quá dung lượng cho phép'),
       async (c) => {
         try {
           const rawBody = await c.req.json().catch(() => null);
@@ -3023,7 +3023,7 @@ export function createHttpApp(deps: HttpDeps) {
       '/api/finance/document-request/upload',
       docReqEdgeGuard(docReqUploadLimit, docReqTokenUploadLimit),
       docReqUploadConcurrencyGuard,
-      docReqBodyLimit(DOCUMENT_REQUEST_UPLOAD_MAX_BYTES + 256 * 1024),
+      docReqBodyLimit(DOCUMENT_REQUEST_UPLOAD_MAX_BYTES + 256 * 1024, 'Tệp chứng từ vượt quá giới hạn 10 MB'),
       async (c) => {
         try {
           const ct = (c.req.header('content-type') ?? '').toLowerCase();

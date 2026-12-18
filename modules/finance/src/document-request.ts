@@ -305,7 +305,7 @@ export const documentRequestLinkRotate = defineCommand({
   async handler(ctx, payload): Promise<DocumentRequestLinkRotateResult> {
     const existing = await ctx.trx
       .selectFrom('ludy_finance.document_request')
-      .select(['id', 'legal_entity_id', 'due_date'])
+      .select(['id', 'legal_entity_id', 'due_date', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', payload.requestId)
       .where('status', 'in', ['draft', 'sent', 'partially_received'])
@@ -327,6 +327,7 @@ export const documentRequestLinkRotate = defineCommand({
         link_token_hash: linkTokenHash,
         link_revoked_at: null,
         link_expires_at: linkExpiresAt,
+        created_by: ctx.actor.type === 'user' ? ctx.actor.userId : existing.created_by,
         updated_at: now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -429,6 +430,7 @@ export const documentRequestRecordPublicUpload = defineCommand({
       .select('tm.user_id')
       .where('tm.org_id', '=', ctx.orgId)
       .where('tm.user_id', '=', req.created_by)
+      .where('tm.role', 'in', ['owner', 'admin', 'member'])
       .where('u.disabled_at', 'is', null)
       .executeTakeFirst();
 

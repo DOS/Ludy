@@ -56,6 +56,7 @@ BEGIN
          AND u.disabled_at IS NULL
         WHERE tm.org_id = r.org_id
           AND tm.user_id = r.created_by
+          AND tm.role IN ('owner', 'admin', 'member')
       );
     RETURN v_org;
   ELSE
@@ -107,6 +108,7 @@ BEGIN
        AND u.disabled_at IS NULL
       WHERE tm.org_id = r.org_id
         AND tm.user_id = r.created_by
+        AND tm.role IN ('owner', 'admin', 'member')
     );
 
   IF NOT FOUND THEN
@@ -188,6 +190,7 @@ BEGIN
        AND u.disabled_at IS NULL
       WHERE tm.org_id = r.org_id
         AND tm.user_id = r.created_by
+        AND tm.role IN ('owner', 'admin', 'member')
     );
 
   IF NOT FOUND THEN

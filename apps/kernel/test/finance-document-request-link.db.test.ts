@@ -350,9 +350,16 @@ suite('finance document request public upload link (#9725)', () => {
     });
     expect((await postView({ token: rotated2.uploadToken })).status).toBe(404);
 
-    // Re-enable creator, then cancel -> opaque 404
+    // Re-enable creator, then demote creator to viewer -> opaque 404
     await admin(async (c) => {
       await c.query(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [ownerId]);
+      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [orgId, ownerId]);
+    });
+    expect((await postView({ token: rotated2.uploadToken })).status).toBe(404);
+
+    // Restore owner role, then cancel -> opaque 404
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'owner' WHERE org_id = $1 AND user_id = $2`, [orgId, ownerId]);
     });
     expect((await postView({ token: rotated2.uploadToken })).status).toBe(200);
 
@@ -476,9 +483,15 @@ suite('finance document request public upload link (#9725)', () => {
     expect((await upload3.json()).code).toBe('DOCUMENT_REQUEST_UPLOAD_LIMIT');
 
     // 6. Auto-close handoff: received -> matched, request -> completed, public link now returns opaque 404
-    await rt.inTenant(orgId, asUser(ownerId), async (trx) => {
-      await autoCloseDocumentRequestsForBankLines(trx, orgId, bankLineIds);
-    });
+    const adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    const adminDb = createDb(adminPool);
+    try {
+      await adminDb.transaction().execute(async (trx) => {
+        await autoCloseDocumentRequestsForBankLines(trx, orgId, bankLineIds);
+      });
+    } finally {
+      await adminPool.end();
+    }
 
     const finalReq = await admin(async (c) => {
       const r = await c.query<{ status: string }>(
@@ -506,10 +519,10 @@ suite('finance document request public upload link (#9725)', () => {
     // Create a second legal entity in orgA and a member scoped ONLY to legalEntity2
     const le2Id = await admin(async (c) => {
       const r = await c.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default)
-         VALUES ($1, 'Entity Two', false)
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Entity Two', 'branch', $2)
          RETURNING id`,
-        [orgA.orgId],
+        [orgA.orgId, orgA.ownerId],
       );
       return r.rows[0]!.id;
     });
@@ -521,9 +534,14 @@ suite('finance document request public upload link (#9725)', () => {
     });
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role, legal_entity_ids)
-         VALUES ($1, $2, 'member', ARRAY[$3]::uuid[])`,
-        [orgA.orgId, scopedMemberId, le2Id],
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member')`,
+        [orgA.orgId, scopedMemberId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [orgA.orgId, scopedMemberId, le2Id, orgA.ownerId],
       );
     });
 
