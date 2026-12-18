@@ -96,6 +96,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
   } | null>(null);
 
   const mountedRef = useRef(true);
+  const scopeRef = useRef(currentScope);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
@@ -118,6 +119,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
   }, [onMeetingNotFound]);
 
   useEffect(() => {
+    scopeRef.current = currentScope;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
     seenSigRef.current = null;
@@ -148,7 +150,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
   // Sensitive read (`sensitive: true`): fetch once per mount/invalidation, never refetch on window focus.
   const styleQuery = useQuery<SpeakingStyle, QueryReasonError>({
     queryKey: styleQueryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
       const outcome = await loadMeetingSpeakingStyle(
         {
@@ -163,17 +165,18 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
           accessRevoked,
         },
       );
+      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        if (isSameOnlineTenantEpoch(startEpoch)) {
-          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            revokedErrRef.current = err;
-            onScopeRevokedRef.current();
-          } else if (outcome.reason === 'not-found') {
-            notFoundErrRef.current = err;
-            onMeetingNotFoundRef.current();
-          }
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          revokedErrRef.current = err;
+          onScopeRevokedRef.current();
+        } else if (outcome.reason === 'not-found') {
+          notFoundErrRef.current = err;
+          onMeetingNotFoundRef.current();
         }
         throw err;
       }
@@ -187,7 +190,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
 
   useEffect(() => {
     const err = styleQuery.error;
-    if (!err) return;
+    if (!err || !err.reason || isReadOnly || accessRevoked) return;
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
@@ -199,7 +202,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
         onMeetingNotFoundRef.current();
       }
     }
-  }, [styleQuery.error]);
+  }, [styleQuery.error, isReadOnly, accessRevoked]);
 
   useEffect(() => {
     if (!eligible || isReadOnly || !hasLiveDetail) return;
@@ -220,10 +223,11 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
       sortBy,
     });
     if (!text) return;
+    const activeScope = currentScope;
     setShareFeedback(null);
     if (mode === 'copy') {
       const copied = await sharePort.copyText(text);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || scopeRef.current !== activeScope) return;
       setShareFeedback(
         copied
           ? { tone: 'info', text: t('meetings.detail.speakingStyle.copied') }
@@ -235,7 +239,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
       title: t('meetings.detail.speakingStyle.title'),
       message: text,
     });
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || scopeRef.current !== activeScope) return;
     if (result === 'shared') {
       setShareFeedback({ tone: 'info', text: t('meetings.detail.speakingStyle.shared') });
     } else if (result === 'unavailable') {
@@ -247,7 +251,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
   }
 
   if (!eligible) return null;
-  if (isReadOnly && !styleQuery.data) return null;
+  if ((!hasLiveDetail || isReadOnly) && !styleQuery.data) return null;
   if (!styleQuery.isPending && !styleQuery.isError && (!styleQuery.data || styleQuery.data.speakers.length === 0)) {
     return null;
   }
@@ -286,7 +290,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
       </View>
       <Body tone="muted">{t('meetings.detail.speakingStyle.subtitle')}</Body>
 
-      {styleQuery.isPending && !isReadOnly ? (
+      {styleQuery.isPending && hasLiveDetail && !isReadOnly ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <ActivityIndicator accessibilityLabel={t('meetings.detail.speakingStyle.loading')} />
           <Body tone="muted">{t('meetings.detail.speakingStyle.loading')}</Body>
@@ -301,6 +305,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
           <View style={{ alignSelf: 'flex-start' }}>
             <SecondaryButton
               label={t('meetings.prep.retry')}
+              disabled={isReadOnly}
               onPress={() => void styleQuery.refetch()}
             />
           </View>
@@ -360,6 +365,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
 
                   <View
                     accessibilityRole="progressbar"
+                    accessibilityLabel={`${displayName}: ${pctText}`}
                     accessibilityValue={{ min: 0, max: 100, now: Math.round(talkShare * 100) }}
                     style={{
                       height: 8,

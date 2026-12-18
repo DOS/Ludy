@@ -1196,6 +1196,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'context-history', serverUrl, orgSlug] }),
+        qc.invalidateQueries({
+          queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+          exact: true,
+        }),
       ]);
     } finally {
       if (acceptingItemRef.current === item.id) {
@@ -2820,6 +2824,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       queryKey: ['meetings', 'minutes-versions', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
+    qc.removeQueries({
+      queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    qc.removeQueries({
+      queryKey: ['meetings', 'speaking-style', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
     setEditingSegment(null);
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
@@ -2885,6 +2897,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     });
     void qc.invalidateQueries({
       queryKey: ['meetings', 'minutes-versions', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+      exact: true,
+    });
+    void qc.invalidateQueries({
+      queryKey: ['meetings', 'speaking-style', serverUrl, orgSlug, userId ?? '', meetingId],
       exact: true,
     });
     void qc.invalidateQueries({
@@ -3557,6 +3577,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'context-history', serverUrl, orgSlug] }),
+        qc.invalidateQueries({
+          queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+          exact: true,
+        }),
       ]);
     }
 
@@ -3656,6 +3680,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
         qc.invalidateQueries({ queryKey: ['meetings', 'context-history', serverUrl, orgSlug] }),
+        qc.invalidateQueries({
+          queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+          exact: true,
+        }),
       ]);
     } finally {
       if (deletingItemRef.current === item.id) {
@@ -3928,6 +3956,10 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
           qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
           qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
           qc.invalidateQueries({ queryKey: ['meetings', 'context-history', serverUrl, orgSlug] }),
+          qc.invalidateQueries({
+            queryKey: ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId],
+            exact: true,
+          }),
         ]);
       }
     } finally {

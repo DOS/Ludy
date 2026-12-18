@@ -321,7 +321,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
     refetchOnWindowFocus: false,
   });
 
-  // Sensitive read (`orgList` is `sensitive: true`): never refetch on window focus.
+  // Sensitive read (`orgList` is `sensitive: true`): only fetch when External Links tab is active, never refetch on window focus.
   const orgLinksQuery = useQuery<OrgMinutesLinksGovernanceState, QueryReasonError>({
     queryKey: orgLinksQueryKey,
     queryFn: async ({ signal }) => {
@@ -346,7 +346,7 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
       }
       return outcome.value;
     },
-    enabled: queriesEnabled,
+    enabled: queriesEnabled && activeTab === 'links',
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
@@ -413,6 +413,9 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
       }
       if (!outcome.ok) {
         if (handleAdminOutcomeFailure(outcome)) return;
+        if (outcome.reason === 'glossary-term-taken' || outcome.reason === 'glossary-max') {
+          void qc.invalidateQueries({ queryKey: glossaryQueryKey, exact: true });
+        }
         setGlossaryFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
         return;
       }
@@ -466,6 +469,12 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
       }
       if (!outcome.ok) {
         if (handleAdminOutcomeFailure(outcome)) return;
+        if (
+          outcome.reason === 'glossary-term-taken' ||
+          outcome.reason === 'glossary-term-not-found'
+        ) {
+          void qc.invalidateQueries({ queryKey: glossaryQueryKey, exact: true });
+        }
         setGlossaryFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
         return;
       }
@@ -508,6 +517,10 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
       }
       if (!outcome.ok) {
         if (handleAdminOutcomeFailure(outcome)) return;
+        if (outcome.reason === 'glossary-term-not-found') {
+          setConfirmRemoveTermId(null);
+          void qc.invalidateQueries({ queryKey: glossaryQueryKey, exact: true });
+        }
         setGlossaryFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
         return;
       }
@@ -568,7 +581,9 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
           : t('meetings.admin.links.switchSavedOff'),
       });
       void qc.invalidateQueries({ queryKey: orgLinksQueryKey, exact: true });
-      void qc.invalidateQueries({ queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug] });
+      void qc.invalidateQueries({
+        queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? ''],
+      });
     } finally {
       if (scopeRef.current === activeScope && switchSetSeqRef.current === seq && mountedRef.current) {
         setSavingSwitch(false);
@@ -604,13 +619,19 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
       }
       if (!outcome.ok) {
         if (handleAdminOutcomeFailure(outcome)) return;
+        if (outcome.reason === 'minutes-link-not-found') {
+          setConfirmRevokeLinkId(null);
+          void qc.invalidateQueries({ queryKey: orgLinksQueryKey, exact: true });
+        }
         setLinksFeedback({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
         return;
       }
       setConfirmRevokeLinkId(null);
       setLinksFeedback({ tone: 'info', text: t('meetings.admin.links.revoked') });
       void qc.invalidateQueries({ queryKey: orgLinksQueryKey, exact: true });
-      void qc.invalidateQueries({ queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug] });
+      void qc.invalidateQueries({
+        queryKey: ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? ''],
+      });
     } finally {
       if (
         scopeRef.current === activeScope &&
@@ -663,18 +684,26 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
               <View style={styles.actionsRow} accessibilityRole="tablist">
                 <ChoiceChip
                   accessibilityRole="tab"
-                  label={t('meetings.admin.tabGlossary', {
-                    count: String(terms.length),
-                    max: String(GLOSSARY_TERMS_MAX),
-                  })}
+                  label={
+                    glossaryQuery.data
+                      ? t('meetings.admin.tabGlossary', {
+                          count: String(terms.length),
+                          max: String(GLOSSARY_TERMS_MAX),
+                        })
+                      : t('meetings.admin.tabGlossaryPlain')
+                  }
                   selected={activeTab === 'glossary'}
                   onPress={() => setActiveTab('glossary')}
                 />
                 <ChoiceChip
                   accessibilityRole="tab"
-                  label={t('meetings.admin.tabLinks', {
-                    count: String(orgLinks.length),
-                  })}
+                  label={
+                    linksData
+                      ? t('meetings.admin.tabLinks', {
+                          count: String(orgLinks.length),
+                        })
+                      : t('meetings.admin.tabLinksPlain')
+                  }
                   selected={activeTab === 'links'}
                   onPress={() => setActiveTab('links')}
                 />
@@ -694,37 +723,43 @@ export function MeetingsOrgAdminModal(props: MeetingsOrgAdminModalProps) {
                     <Body tone="warning">{t('meetings.admin.glossary.privacyNotice')}</Body>
                   </Banner>
 
-                  <View style={{ gap: 4 }}>
-                    <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
-                      {t('meetings.admin.glossary.capacity', {
-                        count: String(terms.length),
-                        max: String(GLOSSARY_TERMS_MAX),
-                      })}
-                    </Text>
-                    <View
-                      accessibilityRole="progressbar"
-                      accessibilityValue={{
-                        min: 0,
-                        max: GLOSSARY_TERMS_MAX,
-                        now: terms.length,
-                      }}
-                      style={{
-                        height: 8,
-                        borderRadius: 4,
-                        backgroundColor: palette.border,
-                        overflow: 'hidden',
-                      }}
-                    >
+                  {glossaryQuery.data ? (
+                    <View style={{ gap: 4 }}>
+                      <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+                        {t('meetings.admin.glossary.capacity', {
+                          count: String(terms.length),
+                          max: String(GLOSSARY_TERMS_MAX),
+                        })}
+                      </Text>
                       <View
+                        accessibilityRole="progressbar"
+                        accessibilityLabel={t('meetings.admin.glossary.capacity', {
+                          count: String(terms.length),
+                          max: String(GLOSSARY_TERMS_MAX),
+                        })}
+                        accessibilityValue={{
+                          min: 0,
+                          max: GLOSSARY_TERMS_MAX,
+                          now: terms.length,
+                        }}
                         style={{
                           height: 8,
-                          width: capacityWidthPct,
                           borderRadius: 4,
-                          backgroundColor: capacityToneColor,
+                          backgroundColor: palette.border,
+                          overflow: 'hidden',
                         }}
-                      />
+                      >
+                        <View
+                          style={{
+                            height: 8,
+                            width: capacityWidthPct,
+                            borderRadius: 4,
+                            backgroundColor: capacityToneColor,
+                          }}
+                        />
+                      </View>
                     </View>
-                  </View>
+                  ) : null}
 
                   {terms.length >= GLOSSARY_TERMS_MAX ? (
                     <Banner tone="warn">

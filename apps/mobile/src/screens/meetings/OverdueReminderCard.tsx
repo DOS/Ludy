@@ -210,7 +210,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   // Sensitive read (`sensitive: true`): fetch once per mount/invalidation, never refetch on window focus.
   const overdueQuery = useQuery<ReminderOverdueItems, QueryReasonError>({
     queryKey: overdueQueryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
       const outcome = await loadMeetingOverdueItems(
         {
@@ -226,17 +226,18 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
           accessRevoked,
         },
       );
+      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        if (isSameOnlineTenantEpoch(startEpoch)) {
-          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            revokedErrRef.current = err;
-            onScopeRevokedRef.current();
-          } else if (outcome.reason === 'not-found') {
-            notFoundErrRef.current = err;
-            onMeetingNotFoundRef.current();
-          }
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          revokedErrRef.current = err;
+          onScopeRevokedRef.current();
+        } else if (outcome.reason === 'not-found') {
+          notFoundErrRef.current = err;
+          onMeetingNotFoundRef.current();
         }
         throw err;
       }
@@ -250,7 +251,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
 
   useEffect(() => {
     const err = overdueQuery.error;
-    if (!err) return;
+    if (!err || !err.reason || isReadOnly || accessRevoked) return;
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
@@ -262,7 +263,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
         onMeetingNotFoundRef.current();
       }
     }
-  }, [overdueQuery.error]);
+  }, [overdueQuery.error, isReadOnly, accessRevoked]);
 
   const items = overdueQuery.data?.items ?? [];
   const selectedItem = useMemo(
@@ -405,10 +406,11 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   async function handleCopyOrShare(mode: 'copy' | 'share') {
     const cleanText = sanitizeReminderShareText(draftText);
     if (cleanText.length === 0 || cleanText.length > REMINDER_MAX_CHARS) return;
+    const activeScope = currentScope;
     setShareFeedback(null);
     if (mode === 'copy') {
       const copied = await sharePort.copyText(cleanText);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || scopeRef.current !== activeScope) return;
       setShareFeedback(
         copied
           ? { tone: 'info', text: t('meetings.detail.reminder.copied') }
@@ -420,7 +422,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
       title: t('meetings.detail.reminder.title'),
       message: cleanText,
     });
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || scopeRef.current !== activeScope) return;
     if (result === 'shared') {
       setShareFeedback({ tone: 'info', text: t('meetings.detail.reminder.shared') });
     } else if (result === 'unavailable') {
@@ -429,7 +431,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   }
 
   if (!eligible) return null;
-  if (isReadOnly && items.length === 0) return null;
+  if ((!hasLiveDetail || isReadOnly) && items.length === 0) return null;
   if (!overdueQuery.isPending && !overdueQuery.isError && items.length === 0) return null;
 
   const cleanDraft = sanitizeReminderShareText(draftText);
@@ -461,7 +463,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
         </Banner>
       ) : null}
 
-      {overdueQuery.isPending && !isReadOnly ? (
+      {overdueQuery.isPending && hasLiveDetail && !isReadOnly ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <ActivityIndicator accessibilityLabel={t('meetings.detail.reminder.loading')} />
           <Body tone="muted">{t('meetings.detail.reminder.loading')}</Body>
@@ -476,6 +478,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
           <View style={{ alignSelf: 'flex-start' }}>
             <SecondaryButton
               label={t('meetings.prep.retry')}
+              disabled={isReadOnly}
               onPress={() => void overdueQuery.refetch()}
             />
           </View>

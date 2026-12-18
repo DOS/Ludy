@@ -5885,12 +5885,15 @@ export async function loadOrgMinutesLinksGovernance(
       deps.client.meetings.minutesLink.switch.get({}),
       deps.client.meetings.minutesLink.orgList({}),
     ]);
+    if (!switchState || typeof switchState.enabled !== 'boolean') {
+      return { ok: false, reason: 'refused' };
+    }
     const parsed = sanitizeOrgMinutesLinks(orgListRaw);
     if (!parsed) return { ok: false, reason: 'refused' };
     return {
       ok: true,
       value: {
-        enabled: switchState?.enabled === true,
+        enabled: switchState.enabled,
         items: parsed.items,
       },
     };
