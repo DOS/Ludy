@@ -316,6 +316,7 @@ export async function acceptSocialListeningWebhook(
       });
       if (!result) {
         if (accepted > 0 || deduplicated > 0) {
+          replays.mark(replayKey, nowMs);
           return { status: 202, accepted, deduplicated, urgentAlerts, replayed: false };
         }
         return { status: 404 };
@@ -326,6 +327,7 @@ export async function acceptSocialListeningWebhook(
     } catch (error) {
       if (error instanceof Error && error.message.includes('LISTENING_SOURCE_INACTIVE')) {
         if (accepted > 0 || deduplicated > 0) {
+          replays.mark(replayKey, nowMs);
           return { status: 202, accepted, deduplicated, urgentAlerts, replayed: false };
         }
         return { status: 404 };

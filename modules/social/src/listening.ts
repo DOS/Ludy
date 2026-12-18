@@ -22,7 +22,16 @@ import {
   type SocialListeningSource,
   type SocialMcpListeningIngestOutput,
 } from '@ludy/kernel-contract';
-import type { MemberRole, SocialListeningItemTable, SocialListeningSourceTable } from '@ludy/db';
+import type {
+  MemberRole,
+  SocialListeningActorOrigin,
+  SocialListeningIngestChannel,
+  SocialListeningItemKind,
+  SocialListeningItemStatus,
+  SocialListeningSentiment,
+  SocialListeningSourceKind,
+  SocialListeningTriageSource,
+} from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, requireMcpGrant, type CommandContext } from '@ludy/kernel-runtime';
 import { classifyListeningItem, isListeningSpike, sanitizeListeningUrl } from './domain/listening.ts';
 
@@ -67,7 +76,7 @@ function escapeLike(value: string): string {
 
 function mapSource(row: {
   id: string;
-  kind: SocialListeningSourceTable['kind'];
+  kind: SocialListeningSourceKind;
   name: string;
   secret_hint: string | null;
   feed_url: string | null;
@@ -108,11 +117,11 @@ function mapSource(row: {
 function mapItem(row: {
   id: string;
   source_id: string | null;
-  ingest_channel: SocialListeningItemTable['ingest_channel'];
+  ingest_channel: SocialListeningIngestChannel;
   source_label: string;
   external_id: string;
   platform: string;
-  item_kind: SocialListeningItemTable['item_kind'];
+  item_kind: SocialListeningItemKind;
   author_name: string | null;
   author_handle: string | null;
   title: string | null;
@@ -120,14 +129,14 @@ function mapItem(row: {
   external_url: string | null;
   rating: number | null;
   published_at: Date;
-  sentiment: SocialListeningItemTable['sentiment'];
-  triage_source: SocialListeningItemTable['triage_source'];
+  sentiment: SocialListeningSentiment;
+  triage_source: SocialListeningTriageSource;
   matched_keywords: string[];
   ai_reason: string | null;
   ai_reply_draft: string | null;
   ai_suggest_crm_followup: boolean;
   ai_triaged_at: Date | null;
-  status: SocialListeningItemTable['status'];
+  status: SocialListeningItemStatus;
   triage_note: string | null;
   decided_by: string | null;
   decided_at: Date | null;
@@ -135,7 +144,7 @@ function mapItem(row: {
   party_id: string | null;
   task_id: string | null;
   tainted: boolean;
-  actor_origin: SocialListeningItemTable['actor_origin'];
+  actor_origin: SocialListeningActorOrigin;
   created_at: Date;
   updated_at: Date;
 }): SocialListeningItem {
@@ -668,8 +677,8 @@ export const listeningItemsSummary = defineQuery({
       SELECT
         count(*) FILTER (WHERE status = 'open')::int AS open_count,
         count(*) FILTER (WHERE status = 'open' AND sentiment = 'urgent_complaint')::int AS urgent_count,
-        count(*) FILTER (WHERE sentiment IN ('negative', 'urgent_complaint') AND created_at >= ${ctx.now}::timestamptz - interval '24 hours')::int AS negative_24h,
-        count(*) FILTER (WHERE created_at >= ${ctx.now}::timestamptz - interval '7 days')::int AS total_7d,
+        count(*) FILTER (WHERE sentiment IN ('negative', 'urgent_complaint') AND created_at >= pg_catalog.now() - interval '24 hours')::int AS negative_24h,
+        count(*) FILTER (WHERE created_at >= pg_catalog.now() - interval '7 days')::int AS total_7d,
         count(*) FILTER (WHERE sentiment = 'unclassified')::int AS unclassified_count,
         count(*) FILTER (WHERE sentiment = 'positive')::int AS positive_count,
         count(*) FILTER (WHERE sentiment = 'neutral')::int AS neutral_count,
