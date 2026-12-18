@@ -266,7 +266,8 @@ describe('Slice 3z: Org Admin tabs hardening regressions (#10016)', () => {
     expect(settingsTabSrc).toContain('hasLocalEdits');
     expect(settingsTabSrc).toContain('hasLocalEditsRef');
     expect(settingsTabSrc).toContain('lastServerRef');
-    expect(settingsTabSrc).not.toContain('!settingsDirty)');
+    expect(settingsTabSrc).not.toContain('|| !settingsDirty)');
+    expect(settingsTabSrc).toContain('if (prevServer === null || !hasLocalEditsRef.current)');
 
     // Disables retention controls and save button while any settings mutation is active, with sync ref guard.
     expect(settingsTabSrc).toContain('const anySaving = savingSettings || savingConsent || savingEsign;');
