@@ -740,6 +740,7 @@ describe('Consent readiness blocker, 1-click window-title fill, agenda countdown
 
     expect(cleanOfferedWindowTitle({ appName: 'Zoom', title: '  Họp giao ban tuần - Zoom Workplace ' })).toBe('Họp giao ban tuần');
     expect(cleanOfferedWindowTitle({ appName: 'Microsoft Teams', title: 'Sprint Review | Microsoft Teams' })).toBe('Sprint Review');
+    expect(cleanOfferedWindowTitle({ appName: 'Microsoft Teams', title: 'Sprint Review \u2013 Microsoft Teams' })).toBe('Sprint Review');
     expect(cleanOfferedWindowTitle({ appName: 'Zalo PC', title: 'Zalo - Chốt đơn tuần 48' })).toBe('Chốt đơn tuần 48');
     expect(cleanOfferedWindowTitle({ appName: 'Slack', title: 'Standup' })).toBe('Standup');
     expect(cleanOfferedWindowTitle({ appName: 'Slack', title: 'A'.repeat(250) })).toHaveLength(200);

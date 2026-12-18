@@ -125,8 +125,8 @@ export function cleanOfferedWindowTitle(
     let changed = false;
     for (const label of sortedLabels) {
       const escaped = escapeRegExp(label);
-      const suffixRe = new RegExp(`\\s*(?:-|\\||:)\\s*${escaped}$`, 'i');
-      const prefixRe = new RegExp(`^${escaped}\\s*(?:-|\\||:)\\s*`, 'i');
+      const suffixRe = new RegExp(`\\s*(?:-|\\u2013|\\||:)\\s*${escaped}$`, 'i');
+      const prefixRe = new RegExp(`^${escaped}\\s*(?:-|\\u2013|\\||:)\\s*`, 'i');
       const withoutSuffix = cleaned.replace(suffixRe, '').trim();
       if (withoutSuffix !== cleaned) {
         cleaned = withoutSuffix;
@@ -455,12 +455,16 @@ export function bootConsentUi(): void {
     submitBtn.textContent = busy ? 'Đang chuẩn bị...' : 'Bắt đầu ghi âm';
     if (!startReadinessHint) return;
     if (!busy && blocker) {
-      startReadinessHint.textContent = blocker.message;
+      if (startReadinessHint.textContent !== blocker.message) {
+        startReadinessHint.textContent = blocker.message;
+      }
       startReadinessHint.dataset.blocker = blocker.kind;
       startReadinessHint.classList.remove('hidden');
       submitBtn.setAttribute?.('aria-describedby', 'start-readiness-hint');
     } else {
-      startReadinessHint.textContent = '';
+      if (startReadinessHint.textContent !== '') {
+        startReadinessHint.textContent = '';
+      }
       delete startReadinessHint.dataset.blocker;
       startReadinessHint.classList.add('hidden');
       submitBtn.removeAttribute?.('aria-describedby');
@@ -517,7 +521,7 @@ export function bootConsentUi(): void {
     windowSelect.appendChild(micOpt);
     if (prevWin && Array.from(windowSelect.options).some((o) => o.value === prevWin)) {
       windowSelect.value = prevWin;
-    } else if (windowSelect.options.length > 0 && windowSelect.value === '') {
+    } else if (windowSelect.options.length > 0) {
       windowSelect.value = windowSelect.options[0]!.value;
     }
     if (lastAudioSource !== '' && windowSelect.value !== lastAudioSource) {

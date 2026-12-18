@@ -182,7 +182,7 @@ export function vietnamDateKey(nowMs: number): string | null {
   if (!Number.isFinite(nowMs)) return null;
   const vn = new Date(nowMs + VIETNAM_UTC_OFFSET_MS);
   if (Number.isNaN(vn.getTime())) return null;
-  const y = vn.getUTCFullYear();
+  const y = String(vn.getUTCFullYear()).padStart(4, '0');
   const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
   const d = String(vn.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;

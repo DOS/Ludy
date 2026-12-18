@@ -987,10 +987,13 @@ input[type='text'].pill-note-input {
 .window-title-fill-btn {
   flex-shrink: 0;
   min-height: 30px;
+  min-width: 30px;
   padding: 0 10px;
+  border-radius: 6px;
   border-color: var(--focus-ring);
   background: var(--accent-soft);
   color: var(--accent);
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -1565,7 +1568,7 @@ input[type='text'].pill-note-input {
   flex-shrink: 0;
 }
 
-.home-prep-overdue-badge {
+.home-perm-badge.home-prep-overdue-badge {
   padding: 1px 6px;
   font-size: 10.5px;
   line-height: 1.35;
