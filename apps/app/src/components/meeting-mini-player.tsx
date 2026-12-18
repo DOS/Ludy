@@ -794,6 +794,9 @@ export function MeetingMiniPlayer({
 
     const handlePlay = (el: HTMLMediaElement) => {
       activeElementRef.current = el;
+      // Pause any playing sibling before finalizing state for `el`: the sibling's synchronous
+      // `pause` event runs `handlePauseOrEnded` while `el` is already active, and the calls below
+      // settle final duration/playing/time for `el`.
       for (const sibling of elements) {
         if (sibling !== el && isActivelyPlaying(sibling)) {
           sibling.pause();

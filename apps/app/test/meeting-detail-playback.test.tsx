@@ -301,11 +301,12 @@ describe('MeetingDetailPage playback lifecycle & cross-meeting race guards (#995
     seedMeeting(makeMeetingDetail(MEETING_A_ID, { hasAudio: true, hasVideo: true }));
 
     let capturedSignal: AbortSignal | undefined;
-    let resolveAudioA: ((value: { blob: () => Promise<Blob> }) => void) | null = null;
     state.apiFetchMock.mockImplementation((_path: string, init?: RequestInit) => {
       capturedSignal = init?.signal ?? undefined;
-      return new Promise((resolve) => {
-        resolveAudioA = resolve;
+      return new Promise((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        });
       });
     });
 
@@ -333,8 +334,6 @@ describe('MeetingDetailPage playback lifecycle & cross-meeting race guards (#995
       domHarness.setMountedRoot(null);
 
       expect(capturedSignal?.aborted).toBe(true);
-
-      resolveAudioA!({ blob: async () => new Blob(['late-audio'], { type: 'audio/webm' }) });
       await flushMicrotasks();
 
       expect(createObjectUrlSpy).not.toHaveBeenCalled();

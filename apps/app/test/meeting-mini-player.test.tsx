@@ -817,6 +817,7 @@ describe('MeetingMiniPlayer dual-media sync, ended handling, and live rapid skip
   });
 
   it('pauses both audio and video on Pause, pauses sibling on Play, and lets ended media restart cleanly', async () => {
+    vi.useFakeTimers();
     const body = domHarness.installScopedDom();
     const timeChanges: number[] = [];
     const playingChanges: boolean[] = [];
@@ -925,7 +926,9 @@ describe('MeetingMiniPlayer dual-media sync, ended handling, and live rapid skip
     video.paused = false;
     video.ended = false;
     video.currentTime = 77;
+    await vi.advanceTimersByTimeAsync(300);
     await act(async () => {
+      audio.dispatchEvent({ type: 'timeupdate', bubbles: false });
       video.dispatchEvent({ type: 'timeupdate', bubbles: false });
     });
     expect(timeChanges.at(-1)).toBe(77);

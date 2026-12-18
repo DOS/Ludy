@@ -93,9 +93,12 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
         if (el) {
           const at = el.currentTime;
           const wasPlaying = !el.paused && !el.ended;
+          let handled = false;
           const onLoadedMetadata = () => {
             if (pendingSwapCleanup === cleanup) pendingSwapCleanup = null;
-            if (stopped || seq !== swapSeq) return;
+            if (handled || stopped || seq !== swapSeq) return;
+            handled = true;
+            cleanup();
             el.currentTime = at;
             if (wasPlaying) void Promise.resolve(el.play()).catch(() => undefined);
           };
@@ -107,6 +110,7 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
           try {
             el.src = deps.urlFor(next.ticket);
           } catch (srcError) {
+            swapSeq += 1;
             clearPendingSwap();
             throw srcError;
           }
