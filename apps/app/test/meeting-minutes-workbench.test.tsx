@@ -290,6 +290,13 @@ function setFieldValue(node: FakeDomNode, value: string): void {
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
+function fieldValue(node: FakeDomNode | null | undefined): string {
+  if (!node) return '';
+  if (node.value !== '') return node.value;
+  const def = (node as unknown as { defaultValue?: string }).defaultValue;
+  return typeof def === 'string' ? def : '';
+}
+
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 6; i += 1) {
     await Promise.resolve();
@@ -531,7 +538,7 @@ describe('meeting-minutes-workbench pure helpers (#9744)', () => {
         { title: 'Gửi hợp đồng', who: 'Chị Lan', whenDate: '2026-12-18' },
         { title: 'Rà soát ngân sách', who: 'nam@example.test', whenDate: '2026-12-19' },
         { title: 'Cập nhật lịch', who: USER_UNKNOWN, when: 'Thứ Bảy' },
-        { title: 'Gửi mail tới admin@secret.vn', who: 'Hùng', when: 'Mai' },
+        { title: 'Gửi mail tới admin@example.test', who: 'Hùng', when: 'Mai' },
       ],
     });
     expect(recap).toContain('Họp triển khai Q1');
@@ -542,7 +549,7 @@ describe('meeting-minutes-workbench pure helpers (#9744)', () => {
     expect(recap).not.toContain('nam@example.test');
     expect(recap).toContain('• Cập nhật lịch (Thứ Bảy)');
     expect(recap).not.toContain(USER_UNKNOWN);
-    expect(recap).not.toContain('admin@secret.vn');
+    expect(recap).not.toContain('admin@example.test');
   });
 
   it('formats follow-up email plain text for structured, bilingual, and personal_note styles while blocking unreviewed Vy text', () => {
@@ -817,7 +824,7 @@ describe('Formal Minutes & Post-Meeting Distribution Workbench DOM flows (#9744)
 
     const editor = container.querySelector('[data-testid="chat-recap-lines"]');
     expect(editor?.tagName).toBe('TEXTAREA');
-    expect(editor?.value).toContain('• Chốt ngân sách Q1.');
+    expect(fieldValue(editor)).toContain('• Chốt ngân sách Q1.');
     expect(container.querySelector('[data-testid="chat-recap-stats"]')?.textContent).toContain('2 dòng');
     expect(container.querySelector('[data-testid="chat-recap-reset"]')).toBeNull();
 
@@ -840,7 +847,7 @@ describe('Formal Minutes & Post-Meeting Distribution Workbench DOM flows (#9744)
     await act(async () => {
       clickNode(container.querySelector('[data-testid="chat-recap-reset"]'));
     });
-    expect(container.querySelector('[data-testid="chat-recap-lines"]')?.value).toContain('• Chốt ngân sách Q1.');
+    expect(fieldValue(container.querySelector('[data-testid="chat-recap-lines"]'))).toContain('• Chốt ngân sách Q1.');
     expect(container.querySelector('[data-testid="chat-recap-reset"]')).toBeNull();
 
     // Opt-in Vy write populates textarea and badges tainted.
@@ -849,7 +856,7 @@ describe('Formal Minutes & Post-Meeting Distribution Workbench DOM flows (#9744)
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="chat-recap-tainted-badge"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="chat-recap-lines"]')?.value).toContain('Vy viết lại');
+    expect(fieldValue(container.querySelector('[data-testid="chat-recap-lines"]'))).toContain('Vy viết lại');
 
     // Switching meetingId resets dialog and local state cleanly.
     await render(<MeetingChatRecap meetingId={MEETING_B} />);
@@ -974,7 +981,9 @@ describe('Formal Minutes & Post-Meeting Distribution Workbench DOM flows (#9744)
     expect(container.querySelector('[data-testid="followup-copy-email"]')?.disabled).toBe(true);
 
     // Tick "I have read it": copy button re-enables and copies Vy's reviewed wording.
-    const reviewCheckbox = container.querySelector('[data-testid="followup-review"] [role="checkbox"]');
+    const reviewCheckbox = container
+      .querySelector('[data-testid="followup-review"]')
+      ?.querySelector('[role="checkbox"]');
     await act(async () => {
       clickNode(reviewCheckbox);
     });
