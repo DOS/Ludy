@@ -684,7 +684,7 @@ describe('HR Stage 38A S38A-3 Multi-Branch Shift Operations Web UI (#9863)', () 
     expect(managerOmittedHtml).not.toContain('Est. labor cost');
     expect(managerOmittedHtml).not.toContain('VND');
 
-    // L1 department manager with no managed branches must not render HrBranchSummaryCard or drawer controls.
+    // L1 department manager with no managed branches must not render branch pills, HrBranchSummaryCard, or drawer controls.
     testState.queryClient.setQueryData(
       ['hr', 'workLocations', 'list', { legalEntityId: LE_ID, includeArchived: false }],
       { legalEntityId: LE_ID, locations: [...SAMPLE_LOCATIONS] },
@@ -694,12 +694,87 @@ describe('HR Stage 38A S38A-3 Multi-Branch Shift Operations Web UI (#9863)', () 
       {
         ...buildRoster(false),
         canManageOrgRoster: false,
+        manageableDepartmentIds: ['00000000-0000-7000-8000-000000000099'],
         manageableLocationIds: [],
       },
     );
     const l1DeptOnlyHtml = wrap(<HrShiftsPanel legalEntityId={LE_ID} canManageOrgRoster={false} />, 'vi');
+    expect(l1DeptOnlyHtml).not.toContain('data-testid="hr-shifts-branch-filter-bar"');
+    expect(l1DeptOnlyHtml).not.toContain(`data-testid="hr-shifts-branch-pill-${LOC_Q1_ID}"`);
     expect(l1DeptOnlyHtml).not.toContain('data-testid="hr-branch-summary-card"');
     expect(l1DeptOnlyHtml).not.toContain('data-testid="hr-shifts-manage-branches-btn"');
+  });
+
+  it('scopes branch pills and cell/open-slot branch selects to manageableLocationIds for branch-only managers', async () => {
+    testState.queryClient.setQueryData(
+      ['hr', 'workLocations', 'list', { legalEntityId: LE_ID, includeArchived: false }],
+      { legalEntityId: LE_ID, locations: [...SAMPLE_LOCATIONS] },
+    );
+    testState.queryClient.setQueryData(
+      ['hr', 'shifts', 'roster', 'get', { legalEntityId: LE_ID, weekStart: WEEK_START }],
+      {
+        ...buildRoster(true),
+        canManageOrgRoster: false,
+        manageableDepartmentIds: [],
+        manageableLocationIds: [LOC_Q1_ID],
+      },
+    );
+    testState.queryClient.setQueryData(
+      ['hr', 'workLocations', 'summary', { legalEntityId: LE_ID, dateFrom: WEEK_START, dateTo: WEEK_END }],
+      buildBranchSummary(false),
+    );
+
+    const branchMgrHtml = wrap(<HrShiftsPanel legalEntityId={LE_ID} canManageOrgRoster={false} />, 'vi');
+    expect(branchMgrHtml).toContain('data-testid="hr-shifts-branch-filter-bar"');
+    expect(branchMgrHtml).toContain(`data-testid="hr-shifts-branch-pill-${LOC_Q1_ID}"`);
+    expect(branchMgrHtml).not.toContain(`data-testid="hr-shifts-branch-pill-${LOC_Q7_ID}"`);
+    expect(branchMgrHtml).toContain('data-testid="hr-branch-summary-card"');
+    expect(branchMgrHtml).not.toContain('Chi phí nhân công ước tính');
+
+    // Interactive check: branch-only manager cell editor and new open-slot form default to LOC_Q1_ID with no empty option.
+    const dom = createScopedDomHarness();
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
+    try {
+      setActiveLocale('vi');
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrShiftsPanel legalEntityId={LE_ID} canManageOrgRoster={false} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      // Open cell editor on an empty day cell
+      const emptyDayDate = addDaysLocal(WEEK_START, 1);
+      const cellBtn = container.querySelector(`[data-testid="hr-shift-cell-${EMP_1_ID}-${emptyDayDate}"]`);
+      expect(cellBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(cellBtn!);
+      });
+      const cellBranch = container.querySelector('[data-testid="hr-shifts-cell-branch"]');
+      expect(cellBranch).not.toBeNull();
+      expect(cellBranch?.value).toBe(LOC_Q1_ID);
+      expect(cellBranch?.options.map((o) => o.value)).toEqual([LOC_Q1_ID]);
+
+      // Open new open-slot form
+      const newOpenSlotBtn = container.querySelector('[data-testid="hr-shifts-open-slot-new"]');
+      expect(newOpenSlotBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(newOpenSlotBtn!);
+      });
+      const openSlotBranch = container.querySelector('[data-testid="hr-shifts-open-slot-branch"]');
+      expect(openSlotBranch).not.toBeNull();
+      expect(openSlotBranch?.value).toBe(LOC_Q1_ID);
+      expect(openSlotBranch?.options.map((o) => o.value)).toEqual([LOC_Q1_ID]);
+    } finally {
+      await dom.teardownScopedDom();
+    }
   });
 
   it('links geofences to branches when branches exist and stays uncluttered with 0 branches', () => {

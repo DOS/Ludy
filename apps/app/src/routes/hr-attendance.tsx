@@ -964,7 +964,11 @@ export function HrAttendancePage() {
         </TabsContent>
 
         <TabsContent id="hr-attendance-tabpanel-shifts" value="shifts">
-          <HrShiftsPanel legalEntityId={activeEntityId} canManageOrgRoster={true} />
+          <HrShiftsPanel
+            key={activeEntityId || 'default'}
+            legalEntityId={activeEntityId}
+            canManageOrgRoster={true}
+          />
         </TabsContent>
 
         <TabsContent id="hr-attendance-tabpanel-timesheet" value="timesheet">

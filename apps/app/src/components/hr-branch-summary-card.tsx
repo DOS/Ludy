@@ -72,8 +72,8 @@ export function HrBranchSummaryCard({
 
   // Hard UI security gate: branch managers NEVER see VND estimated labor cost columns or notes.
   const showLaborCost =
-    isOwnerOrAdmin &&
-    Boolean(summary?.includesLaborCost) &&
+    isOwnerOrAdmin === true &&
+    summary?.includesLaborCost === true &&
     (Boolean(totals?.laborCost) || branches.some((b) => Boolean(b.laborCost)));
 
   const head: string[] = [

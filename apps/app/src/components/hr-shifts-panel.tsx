@@ -257,13 +257,6 @@ export function HrShiftsPanel({
   const [tplGraceEarly, setTplGraceEarly] = useState('15');
   const [tplCrossesMidnight, setTplCrossesMidnight] = useState(false);
 
-  const rosterInput = {
-    ...(legalEntityId ? { legalEntityId } : {}),
-    weekStart,
-    ...(departmentId ? { departmentId } : {}),
-    ...(workLocationId ? { workLocationId } : {}),
-  };
-
   const workLocationsQ = useQuery({
     ...orpc.hr.workLocations.list.queryOptions({
       input: {
@@ -274,16 +267,42 @@ export function HrShiftsPanel({
     staleTime: 30_000,
   });
 
-  const workLocations: readonly HrWorkLocationView[] = workLocationsQ.data?.locations ?? [];
-  const hasBranches = workLocations.length > 0;
-  const selectedLocation = workLocationId
-    ? workLocations.find((loc) => loc.id === workLocationId)
-    : undefined;
+  const rosterInput = {
+    ...(legalEntityId ? { legalEntityId } : {}),
+    weekStart,
+    ...(departmentId ? { departmentId } : {}),
+    ...(workLocationId ? { workLocationId } : {}),
+  };
 
   const rosterQ = useQuery({
     ...orpc.hr.shifts.roster.get.queryOptions({ input: rosterInput }),
     staleTime: 15_000,
   });
+
+  const roster = rosterQ.data;
+  const workLocations: readonly HrWorkLocationView[] = workLocationsQ.data?.locations ?? [];
+  const hasBranches = workLocations.length > 0;
+  const isOrgRosterManager = canManageOrgRoster || Boolean(roster?.canManageOrgRoster);
+  const manageableLocationIds = roster?.manageableLocationIds ?? [];
+  const canManageAnyBranch = isOrgRosterManager || manageableLocationIds.length > 0;
+  const scopedWorkLocations: readonly HrWorkLocationView[] = isOrgRosterManager
+    ? workLocations
+    : workLocations.filter((loc) => manageableLocationIds.includes(loc.id));
+  const hasScopedBranches = scopedWorkLocations.length > 0;
+  const isBranchOnlyManager =
+    !isOrgRosterManager && (roster?.manageableDepartmentIds.length ?? 0) === 0 && hasScopedBranches;
+  const isWorkLocationInScope =
+    !workLocationId || scopedWorkLocations.some((loc) => loc.id === workLocationId);
+  const effectiveWorkLocationId = workLocationId && isWorkLocationInScope ? workLocationId : '';
+  const selectedLocation = effectiveWorkLocationId
+    ? scopedWorkLocations.find((loc) => loc.id === effectiveWorkLocationId)
+    : undefined;
+
+  useEffect(() => {
+    if (workLocationId && roster && !isWorkLocationInScope) {
+      setWorkLocationId('');
+    }
+  }, [workLocationId, roster, isWorkLocationInScope]);
 
   const branchGapsQ = useQuery({
     ...orpc.hr.shifts.coverage.branchGaps.queryOptions({
@@ -291,11 +310,11 @@ export function HrShiftsPanel({
         ...(legalEntityId ? { legalEntityId } : {}),
         weekStart,
         ...(departmentId ? { departmentId } : {}),
-        ...(workLocationId ? { workLocationId } : {}),
+        ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
         includeCandidates: true,
       },
     }),
-    enabled: hasBranches,
+    enabled: hasScopedBranches,
     staleTime: 15_000,
   });
 
@@ -315,7 +334,7 @@ export function HrShiftsPanel({
         ...(legalEntityId ? { legalEntityId } : {}),
         weekStart,
         ...(departmentId ? { departmentId } : {}),
-        ...(workLocationId ? { workLocationId } : {}),
+        ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
       },
     }),
     staleTime: 15_000,
@@ -327,7 +346,7 @@ export function HrShiftsPanel({
         ...(legalEntityId ? { legalEntityId } : {}),
         weekStart,
         ...(departmentId ? { departmentId } : {}),
-        ...(workLocationId ? { workLocationId } : {}),
+        ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
       },
     }),
     staleTime: 15_000,
@@ -618,16 +637,12 @@ export function HrShiftsPanel({
     },
   });
 
-  const roster = rosterQ.data;
   const templates = roster?.templates ?? [];
   const employees = roster?.employees ?? [];
   const assignments = roster?.assignments ?? [];
   const swaps = swapsQ.data?.swaps ?? [];
   const openSlots = openSlotsQ.data?.slots ?? [];
   const openClaims = openClaimsQ.data?.claims ?? [];
-  const isOrgRosterManager = canManageOrgRoster || Boolean(roster?.canManageOrgRoster);
-  const manageableLocationIds = roster?.manageableLocationIds ?? [];
-  const canManageAnyBranch = isOrgRosterManager || manageableLocationIds.length > 0;
 
   const weekDates = Array.from({ length: 7 }, (_, i) => addDaysLocal(weekStart, i));
   const assignmentByCell = new Map(assignments.map((a) => [`${a.employeeId}:${a.workDate}`, a]));
@@ -658,7 +673,17 @@ export function HrShiftsPanel({
     const existing = assignmentByCell.get(`${empId}:${workDate}`) ?? null;
     setEditingCell({ employeeId: empId, employeeName: empName, workDate, existing });
     setCellTemplateId(existing?.shiftTemplateId ?? templates[0]?.id ?? '');
-    setCellWorkLocationId(existing ? (existing.workLocationId ?? '') : workLocationId);
+    if (isBranchOnlyManager) {
+      const existingAllowed =
+        existing?.workLocationId && scopedWorkLocations.some((loc) => loc.id === existing.workLocationId)
+          ? existing.workLocationId
+          : '';
+      setCellWorkLocationId(
+        existingAllowed || effectiveWorkLocationId || (scopedWorkLocations[0]?.id ?? ''),
+      );
+    } else {
+      setCellWorkLocationId(existing ? (existing.workLocationId ?? '') : effectiveWorkLocationId);
+    }
     setCellNote(existing?.note ?? '');
     setCellPublishStatus(existing?.publishStatus ?? 'published');
   };
@@ -666,12 +691,15 @@ export function HrShiftsPanel({
   const handleSaveCell = (e: FormEvent) => {
     e.preventDefault();
     if (!editingCell || !cellTemplateId) return;
+    const resolvedCellLocationId = isBranchOnlyManager
+      ? cellWorkLocationId || (scopedWorkLocations[0]?.id ?? '')
+      : cellWorkLocationId;
     upsertAssignMut.mutate({
       ...(legalEntityId ? { legalEntityId } : {}),
       employeeId: editingCell.employeeId,
       shiftTemplateId: cellTemplateId,
       workDate: editingCell.workDate,
-      ...(hasBranches ? { workLocationId: cellWorkLocationId || null } : {}),
+      ...(hasScopedBranches ? { workLocationId: resolvedCellLocationId || null } : {}),
       note: cellNote.trim() ? cellNote.trim() : null,
       publishStatus: cellPublishStatus,
     });
@@ -686,7 +714,7 @@ export function HrShiftsPanel({
       targetWeekStart: copyTargetWeek,
       repeatWeeks: Math.min(4, Math.max(1, Number(copyRepeatWeeks) || 1)),
       ...(copyDepartmentId ? { departmentId: copyDepartmentId } : {}),
-      ...(workLocationId ? { workLocationId } : {}),
+      ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
       publishStatus: copyStatus,
     });
   };
@@ -697,7 +725,7 @@ export function HrShiftsPanel({
       ...(legalEntityId ? { legalEntityId } : {}),
       weekStart,
       ...(departmentId ? { departmentId } : {}),
-      ...(workLocationId ? { workLocationId } : {}),
+      ...(effectiveWorkLocationId ? { workLocationId: effectiveWorkLocationId } : {}),
       notifyChat: publishNotifyChat,
     });
   };
@@ -706,7 +734,9 @@ export function HrShiftsPanel({
     setOpenSlotTemplateId(templates[0]?.id ?? '');
     setOpenSlotWorkDate(weekStart);
     setOpenSlotDeptId(departmentId || (!isOrgRosterManager ? (deptOptions[0]?.id ?? '') : ''));
-    setOpenSlotWorkLocationId(workLocationId || '');
+    setOpenSlotWorkLocationId(
+      effectiveWorkLocationId || (isBranchOnlyManager ? (scopedWorkLocations[0]?.id ?? '') : ''),
+    );
     setOpenSlotCrossBranch(false);
     setOpenSlotBroadcastFloaters(true);
     setOpenSlotCount('1');
@@ -749,13 +779,16 @@ export function HrShiftsPanel({
     e.preventDefault();
     if (!openSlotTemplateId || !openSlotWorkDate) return;
     const count = Math.min(50, Math.max(1, Math.floor(Number(openSlotCount)) || 1));
+    const resolvedOpenSlotLocationId = isBranchOnlyManager
+      ? openSlotWorkLocationId || (scopedWorkLocations[0]?.id ?? '')
+      : openSlotWorkLocationId;
     createOpenSlotMut.mutate({
       ...(legalEntityId ? { legalEntityId } : {}),
       shiftTemplateId: openSlotTemplateId,
       workDate: openSlotWorkDate,
       ...(openSlotDeptId ? { departmentId: openSlotDeptId } : {}),
-      ...(openSlotWorkLocationId ? { workLocationId: openSlotWorkLocationId } : {}),
-      ...(hasBranches || openSlotCrossBranch
+      ...(resolvedOpenSlotLocationId ? { workLocationId: resolvedOpenSlotLocationId } : {}),
+      ...(hasScopedBranches || openSlotCrossBranch
         ? {
             crossBranchAllowed: openSlotCrossBranch,
             broadcastToFloaters: openSlotCrossBranch ? openSlotBroadcastFloaters : false,
@@ -1009,7 +1042,7 @@ export function HrShiftsPanel({
           </div>
         </div>
 
-        {hasBranches && (
+        {hasScopedBranches && (
           <div
             className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
             data-testid="hr-shifts-branch-filter-bar"
@@ -1022,8 +1055,8 @@ export function HrShiftsPanel({
               <Button
                 type="button"
                 size="sm"
-                variant={workLocationId === '' ? 'default' : 'outline'}
-                aria-pressed={workLocationId === ''}
+                variant={effectiveWorkLocationId === '' ? 'default' : 'outline'}
+                aria-pressed={effectiveWorkLocationId === ''}
                 className={PHONE_TARGET}
                 onClick={() => {
                   startTransition(() => setWorkLocationId(''));
@@ -1035,13 +1068,13 @@ export function HrShiftsPanel({
               >
                 {t('branches.allBranches')}
               </Button>
-              {workLocations.map((loc) => (
+              {scopedWorkLocations.map((loc) => (
                 <Button
                   key={loc.id}
                   type="button"
                   size="sm"
-                  variant={workLocationId === loc.id ? 'default' : 'outline'}
-                  aria-pressed={workLocationId === loc.id}
+                  variant={effectiveWorkLocationId === loc.id ? 'default' : 'outline'}
+                  aria-pressed={effectiveWorkLocationId === loc.id}
                   className={PHONE_TARGET}
                   onClick={() => {
                     startTransition(() => setWorkLocationId(loc.id));
@@ -1444,7 +1477,7 @@ export function HrShiftsPanel({
                   </NativeSelect>
                 </div>
               </div>
-              {hasBranches && (
+              {hasScopedBranches && (
                 <div className="space-y-1">
                   <Label htmlFor="hr-shift-cell-branch">{t('branches.branchFieldLabel')}</Label>
                   <div className={PHONE_SELECT}>
@@ -1454,8 +1487,10 @@ export function HrShiftsPanel({
                       onChange={(e) => setCellWorkLocationId(e.target.value)}
                       data-testid="hr-shifts-cell-branch"
                     >
-                      <NativeSelectOption value="">{t('branches.noBranchOption')}</NativeSelectOption>
-                      {workLocations.map((loc) => (
+                      {!isBranchOnlyManager && (
+                        <NativeSelectOption value="">{t('branches.noBranchOption')}</NativeSelectOption>
+                      )}
+                      {scopedWorkLocations.map((loc) => (
                         <NativeSelectOption key={loc.id} value={loc.id}>
                           {loc.code} - {loc.name}
                         </NativeSelectOption>
@@ -1509,7 +1544,7 @@ export function HrShiftsPanel({
         )}
       </Card>
 
-      {hasBranches && branchGapsQ.data && branchGapsQ.data.totalGaps > 0 && (
+      {hasScopedBranches && branchGapsQ.data && branchGapsQ.data.totalGaps > 0 && (
         <Card className="block space-y-4 p-4" data-testid="hr-shifts-branch-gaps-card">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -1679,7 +1714,7 @@ export function HrShiftsPanel({
           legalEntityId={legalEntityId}
           weekStart={weekStart}
           departmentId={departmentId}
-          workLocationId={workLocationId || undefined}
+          workLocationId={effectiveWorkLocationId || undefined}
           workLocationName={
             selectedLocation ? `${selectedLocation.code} - ${selectedLocation.name}` : undefined
           }
@@ -1911,7 +1946,7 @@ export function HrShiftsPanel({
                   </div>
                 </div>
               )}
-              {hasBranches && (
+              {hasScopedBranches && (
                 <div className="space-y-1">
                   <Label htmlFor="hr-open-slot-branch">{t('branches.branchFieldLabel')}</Label>
                   <div className={PHONE_SELECT}>
@@ -1921,8 +1956,10 @@ export function HrShiftsPanel({
                       onChange={(e) => setOpenSlotWorkLocationId(e.target.value)}
                       data-testid="hr-shifts-open-slot-branch"
                     >
-                      <NativeSelectOption value="">{t('branches.allBranches')}</NativeSelectOption>
-                      {workLocations.map((loc) => (
+                      {!isBranchOnlyManager && (
+                        <NativeSelectOption value="">{t('branches.allBranches')}</NativeSelectOption>
+                      )}
+                      {scopedWorkLocations.map((loc) => (
                         <NativeSelectOption key={loc.id} value={loc.id}>
                           {loc.code} - {loc.name}
                         </NativeSelectOption>
@@ -1943,7 +1980,7 @@ export function HrShiftsPanel({
                 />
               </div>
             </div>
-            {hasBranches && (
+            {hasScopedBranches && (
               <div className="flex flex-wrap gap-4">
                 <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
                   <Checkbox
@@ -2469,11 +2506,11 @@ export function HrShiftsPanel({
           )}
         </Card>
       )}
-      {hasBranches && canManageAnyBranch && (
+      {hasScopedBranches && canManageAnyBranch && (
         <HrBranchSummaryCard
           legalEntityId={legalEntityId}
           weekStart={weekStart}
-          selectedWorkLocationId={workLocationId || undefined}
+          selectedWorkLocationId={effectiveWorkLocationId || undefined}
           isOwnerOrAdmin={canManageOrgRoster}
         />
       )}
