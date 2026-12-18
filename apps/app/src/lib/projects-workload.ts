@@ -7,9 +7,16 @@ import {
   PROJECT_WORKLOAD_MAX_WEEKLY_MINUTES,
   PROJECT_WORKLOAD_MIN_ACTIVE_TASKS,
   PROJECT_WORKLOAD_MIN_WEEKLY_MINUTES,
+  isCalendarDate,
+  type ProjectSeat,
+  type ProjectWorkloadCell,
+  type ProjectWorkloadHeatBand,
   type ProjectWorkloadHoliday,
   type ProjectWorkloadHorizon,
+  type ProjectWorkloadMemberRow,
   type ProjectWorkloadRebalanceProposal,
+  type ProjectWorkloadTaskItem,
+  type ProjectWorkloadWeekBucket,
 } from '@ludy/kernel-contract';
 import { addLocalDateDays } from './project-timeline.ts';
 
@@ -132,4 +139,271 @@ export function summarizeWeekHolidays(
         ? formatShortDayMonth(g.dates[0]!)
         : `${formatShortDayMonth(g.dates[0]!)}-${formatShortDayMonth(g.dates[g.dates.length - 1]!)}`,
   }));
+}
+
+export type ProjectWorkloadViewMode = 'heatmap' | 'detail';
+export type ProjectWorkloadQuickFilter = 'all' | 'overloaded' | 'leave_conflict';
+
+export interface ProjectWorkloadUrlParams {
+  view: ProjectWorkloadViewMode | null;
+  filter: ProjectWorkloadQuickFilter | null;
+}
+
+/** Reads `?view=heatmap|detail` and `?filter=overloaded|leave_conflict` from URL search params without mutating routes. */
+export function readWorkloadUrlParams(search?: string | null): ProjectWorkloadUrlParams {
+  const raw =
+    search !== undefined
+      ? (search ?? '')
+      : typeof window !== 'undefined' && typeof window.location?.search === 'string'
+        ? window.location.search
+        : '';
+  if (!raw) return { view: null, filter: null };
+  const params = new URLSearchParams(raw.startsWith('?') ? raw.slice(1) : raw);
+  const rawView = params.get('view');
+  const rawFilter = params.get('filter');
+  const view: ProjectWorkloadViewMode | null =
+    rawView === 'heatmap' || rawView === 'detail' ? rawView : null;
+  const filter: ProjectWorkloadQuickFilter | null =
+    rawFilter === 'overloaded' || rawFilter === 'leave_conflict' ? rawFilter : null;
+  return { view, filter };
+}
+
+export interface HeatmapCellTone {
+  surfaceClass: string;
+  borderClass: string;
+  badgeVariant: 'outline' | 'success' | 'warning' | 'destructive' | 'secondary';
+}
+
+/** Maps a server-computed `heatBand` to semantic `@ludy/ui` tokens (WCAG 2.2 AA safe with `text-foreground`). */
+export function heatmapCellTone(heatBand: ProjectWorkloadHeatBand): HeatmapCellTone {
+  switch (heatBand) {
+    case 'idle':
+      return {
+        surfaceClass: 'bg-muted/30',
+        borderClass: 'border-border/70',
+        badgeVariant: 'outline',
+      };
+    case 'healthy':
+      return {
+        surfaceClass: 'bg-success/15',
+        borderClass: 'border-success/40',
+        badgeVariant: 'success',
+      };
+    case 'near_limit':
+      return {
+        surfaceClass: 'bg-warning/20',
+        borderClass: 'border-warning/50',
+        badgeVariant: 'warning',
+      };
+    case 'overloaded':
+      return {
+        surfaceClass: 'bg-destructive/20',
+        borderClass: 'border-destructive/50',
+        badgeVariant: 'destructive',
+      };
+    case 'unavailable':
+      return {
+        surfaceClass: 'bg-muted/50',
+        borderClass: 'border-warning/40',
+        badgeVariant: 'secondary',
+      };
+  }
+}
+
+function foldVietnameseSearchText(input: string): string {
+  return input
+    .toLocaleLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+}
+
+export interface FilterWorkloadMembersOptions {
+  search?: string | undefined;
+  quickFilter?: ProjectWorkloadQuickFilter | undefined;
+}
+
+/** Filters workload member rows by search text (name/email/seat title) and quick filter mode. */
+export function filterWorkloadMembers(
+  members: readonly ProjectWorkloadMemberRow[],
+  options: FilterWorkloadMembersOptions = {},
+): ProjectWorkloadMemberRow[] {
+  const rawQuery = options.search?.trim() ?? '';
+  const foldedQuery = rawQuery ? foldVietnameseSearchText(rawQuery) : '';
+  const quickFilter = options.quickFilter ?? 'all';
+
+  return members.filter((member) => {
+    if (quickFilter === 'overloaded') {
+      const hasOverload = member.weeks.some((cell) => cell.overloaded || cell.heatBand === 'overloaded');
+      if (!hasOverload) return false;
+    } else if (quickFilter === 'leave_conflict') {
+      const hasConflict = member.weeks.some(
+        (cell) =>
+          cell.hasLeaveConflict ||
+          cell.hasHolidayConflict ||
+          cell.tasks.some((task) => task.onLeaveConflict || task.onHolidayConflict),
+      );
+      if (!hasConflict) return false;
+    }
+
+    if (!foldedQuery) return true;
+    const fields = [member.displayName ?? '', member.email ?? '', ...member.positionTitles];
+    return fields.some((field) => foldVietnameseSearchText(field).includes(foldedQuery));
+  });
+}
+
+function utcDayOfWeek(dateStr: string): number {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
+}
+
+/**
+ * Picks the first safe non-holiday, non-leave weekday (Mon-Fri) inside `[week.weekStart, week.weekEnd]`,
+ * preferring dates on or after `minDate` (e.g. `today`) so drops into the current week never create overdue tasks.
+ * Falls back to the first non-leave weekday, then `week.weekStart` when every weekday is blocked.
+ */
+export function pickDropTargetDueDate(
+  week: Pick<ProjectWorkloadWeekBucket, 'weekStart' | 'weekEnd'>,
+  holidayDates: readonly string[],
+  leaveDates: readonly string[],
+  minDate?: string | undefined,
+): string {
+  if (!isCalendarDate(week.weekStart) || !isCalendarDate(week.weekEnd)) {
+    return week.weekStart;
+  }
+  const holidaySet = new Set(holidayDates);
+  const leaveSet = new Set(leaveDates);
+  const weekdays: string[] = [];
+
+  for (let offset = 0; offset < 7; offset += 1) {
+    const candidate = addLocalDateDays(week.weekStart, offset);
+    if (candidate > week.weekEnd) break;
+    const dow = utcDayOfWeek(candidate);
+    if (dow >= 1 && dow <= 5) {
+      weekdays.push(candidate);
+    }
+  }
+
+  const floor = minDate && isCalendarDate(minDate) ? minDate : null;
+  const upcomingWeekdays = floor ? weekdays.filter((day) => day >= floor) : weekdays;
+
+  const cleanUpcoming = upcomingWeekdays.find((day) => !holidaySet.has(day) && !leaveSet.has(day));
+  if (cleanUpcoming) return cleanUpcoming;
+
+  const nonLeaveUpcoming = upcomingWeekdays.find((day) => !leaveSet.has(day));
+  if (nonLeaveUpcoming) return nonLeaveUpcoming;
+
+  const cleanWeekday = weekdays.find((day) => !holidaySet.has(day) && !leaveSet.has(day));
+  if (cleanWeekday) return cleanWeekday;
+
+  const nonLeaveWeekday = weekdays.find((day) => !leaveSet.has(day));
+  if (nonLeaveWeekday) return nonLeaveWeekday;
+
+  return upcomingWeekdays[0] ?? weekdays[0] ?? week.weekStart;
+}
+
+export type WorkloadDropConfirmReason =
+  | 'multi_seat'
+  | 'unavailable'
+  | 'leave_conflict'
+  | 'holiday_conflict'
+  | 'overloaded';
+
+export interface WorkloadDropDecision {
+  kind: 'noop' | 'reject_no_seat' | 'confirm_dialog' | 'direct_move';
+  reason?: WorkloadDropConfirmReason | undefined;
+  targetSeatId: string | null;
+  targetDueDate: string;
+}
+
+/** Evaluates whether dropping `task` onto `(member, cell, week)` executes directly, confirms via dialog, or rejects. */
+export function evaluateWorkloadDrop(input: {
+  task: ProjectWorkloadTaskItem;
+  member: ProjectWorkloadMemberRow;
+  cell: ProjectWorkloadCell;
+  week: Pick<ProjectWorkloadWeekBucket, 'weekStart' | 'weekEnd'>;
+  seats: readonly ProjectSeat[];
+  today?: string | undefined;
+}): WorkloadDropDecision {
+  const { task, member, cell, week, seats, today } = input;
+  const dueAlreadyInWeek =
+    task.dueDate !== null && task.dueDate >= week.weekStart && task.dueDate <= week.weekEnd;
+  const targetDueDate = dueAlreadyInWeek
+    ? task.dueDate!
+    : pickDropTargetDueDate(week, cell.holidayDates, cell.leaveDates, today);
+  const activeSeatIds = member.positionIds.filter((pid) => {
+    const seat = seats.find((item) => item.id === pid);
+    return !seat || seat.status !== 'archived';
+  });
+
+  if (activeSeatIds.length === 0) {
+    return { kind: 'reject_no_seat', targetSeatId: null, targetDueDate };
+  }
+
+  const alreadyOnMemberSeat =
+    task.assigneePositionId !== null && activeSeatIds.includes(task.assigneePositionId);
+  const preferredSeatId = alreadyOnMemberSeat ? task.assigneePositionId! : activeSeatIds[0]!;
+  if (alreadyOnMemberSeat && dueAlreadyInWeek) {
+    return { kind: 'noop', targetSeatId: preferredSeatId, targetDueDate };
+  }
+
+  if (activeSeatIds.length > 1) {
+    return {
+      kind: 'confirm_dialog',
+      reason: 'multi_seat',
+      targetSeatId: preferredSeatId,
+      targetDueDate,
+    };
+  }
+
+  if (cell.heatBand === 'unavailable' || cell.effectiveWeeklyMinutes <= 0) {
+    return {
+      kind: 'confirm_dialog',
+      reason: 'unavailable',
+      targetSeatId: preferredSeatId,
+      targetDueDate,
+    };
+  }
+
+  if (cell.leaveDays > 0 || cell.hasLeaveConflict || cell.leaveDates.includes(targetDueDate)) {
+    return {
+      kind: 'confirm_dialog',
+      reason: 'leave_conflict',
+      targetSeatId: preferredSeatId,
+      targetDueDate,
+    };
+  }
+
+  if (cell.holidayDays > 0 || cell.hasHolidayConflict || cell.holidayDates.includes(targetDueDate)) {
+    return {
+      kind: 'confirm_dialog',
+      reason: 'holiday_conflict',
+      targetSeatId: preferredSeatId,
+      targetDueDate,
+    };
+  }
+
+  const alreadyInCell = cell.tasks.some((item) => item.id === task.id);
+  const projectedMinutes = alreadyInCell
+    ? cell.estimatedMinutes
+    : cell.estimatedMinutes + (task.estimatedMinutes ?? 0);
+  const projectedTasks = alreadyInCell ? cell.openTasks : cell.openTasks + 1;
+  const exceedsMinutes = cell.effectiveWeeklyMinutes > 0 && projectedMinutes > cell.effectiveWeeklyMinutes;
+  const exceedsTasks =
+    member.capacity.maxActiveTasks !== null && projectedTasks > member.capacity.maxActiveTasks;
+
+  if (cell.overloaded || cell.heatBand === 'overloaded' || exceedsMinutes || exceedsTasks) {
+    return {
+      kind: 'confirm_dialog',
+      reason: 'overloaded',
+      targetSeatId: preferredSeatId,
+      targetDueDate,
+    };
+  }
+
+  return {
+    kind: 'direct_move',
+    targetSeatId: preferredSeatId,
+    targetDueDate,
+  };
 }
