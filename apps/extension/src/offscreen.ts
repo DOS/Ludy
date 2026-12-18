@@ -23,9 +23,10 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   const message = raw as Partial<OffscreenMessage> & { type?: string };
   if (message.target !== 'offscreen') return undefined;
   if (message.type === 'capture-status') {
+    const activeRunning = current ?? failedStop;
     respond({
-      active: current !== null || starting || stopping !== null,
-      ...(current ? { meetingId: current.meetingId, paused: current.isPaused?.() === true } : {}),
+      active: activeRunning !== null || starting || stopping !== null,
+      ...(activeRunning ? { meetingId: activeRunning.meetingId, paused: activeRunning.isPaused?.() === true } : {}),
     });
     return undefined;
   }
@@ -107,8 +108,9 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   }
   if (message.type === 'capture-pause') {
     void (async (): Promise<PauseReply> => {
+      if (stopping) return { ok: false, reason: 'idle' };
       const running = current;
-      if (!running || stopping) return { ok: false, reason: 'idle' };
+      if (!running) return { ok: false, reason: failedStop ? 'error' : 'idle' };
       try {
         const res = running.pause ? await running.pause() : { paused: true, elapsedMs: running.elapsedMs() };
         if (current !== running || stopping) return { ok: false, reason: 'idle' };
@@ -121,8 +123,9 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   }
   if (message.type === 'capture-resume') {
     void (async (): Promise<PauseReply> => {
+      if (stopping) return { ok: false, reason: 'idle' };
       const running = current;
-      if (!running || stopping) return { ok: false, reason: 'idle' };
+      if (!running) return { ok: false, reason: failedStop ? 'error' : 'idle' };
       try {
         const res = running.resume ? await running.resume() : { paused: false, elapsedMs: running.elapsedMs(), resumedAt: Date.now() };
         if (current !== running || stopping) return { ok: false, reason: 'idle' };
@@ -140,6 +143,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       if (!running) return { ok: false, reason: 'idle' };
       current = null;
       failedStop = null;
+      // Keep ticker cleared even if running.stop() rejects so intervals never leak while awaiting a retry.
       clearTicker();
       let task: Promise<StopReply> | null = null;
       let settled = false;

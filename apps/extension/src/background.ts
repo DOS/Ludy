@@ -240,8 +240,9 @@ async function markLost(lost: LostState): Promise<void> {
       : { ...lost, ...(address ? { address } : {}) };
   const ownsRecording = !existing || existing.meetingId === lost.meetingId;
   // Persist LOST_KEY before deleting RECORDING_KEY so storage.onChanged never sees both absent.
-  await chrome.storage.local.set({ [LOST_KEY]: scopedLost });
+  // Skip overwriting LOST_KEY if a newer, different recording already owns RECORDING_KEY.
   if (ownsRecording) {
+    await chrome.storage.local.set({ [LOST_KEY]: scopedLost });
     await chrome.storage.local.remove(RECORDING_KEY);
     await clearSessionLiveNotes(chrome.storage.session);
   }

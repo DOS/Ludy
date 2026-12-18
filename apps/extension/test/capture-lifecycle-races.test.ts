@@ -263,6 +263,16 @@ describe('offscreen capture lifecycle races (#9954)', () => {
     expect(await sendOffscreen({ target: 'offscreen', type: 'capture-stop' })).toEqual({ ok: false, reason: 'error' });
     expect(firstStopCalls).toBe(1);
 
+    // While retained in failedStop awaiting a retry, capture-status stays active and pause/resume report error (not idle)
+    // so the background worker never destroys un-uploaded audio via closeOffscreen().
+    let statusAfterFail: unknown;
+    listeners[0]!({ target: 'offscreen', type: 'capture-status' }, { id: 'ext-offscreen' }, (r) => {
+      statusAfterFail = r;
+    });
+    expect(statusAfterFail).toEqual({ active: true, meetingId: MEETING_ID, paused: false });
+    expect(await sendOffscreen({ target: 'offscreen', type: 'capture-pause' })).toEqual({ ok: false, reason: 'error' });
+    expect(await sendOffscreen({ target: 'offscreen', type: 'capture-resume' })).toEqual({ ok: false, reason: 'error' });
+
     // Ticker must not leak after a rejected stop().
     await vi.advanceTimersByTimeAsync(3_100);
     expect(sentMessages).toEqual([]);
@@ -821,8 +831,8 @@ describe('background worker lifecycle races (#9954)', () => {
     expect(bg.badgeState.text).toBe('!');
   });
 
-  it('does not close offscreen or clear RECORDING_KEY when pause replies idle during an active onLost upload', async () => {
-    const bg = await bootBackground({
+  it('does not close offscreen or clear RECORDING_KEY when pause replies error/idle while capture-status is still active (failed stop or onLost upload)', async () => {
+    const bgIdleActive = await bootBackground({
       storage: { [RECORDING_KEY]: baseRecordingState() },
       sendMessage: async (msg) => {
         if (msg.type === 'capture-pause') return { ok: false, reason: 'idle' };
@@ -831,10 +841,25 @@ describe('background worker lifecycle races (#9954)', () => {
       },
     });
 
-    const pauseReply = await bg.sendAsync({ type: 'pause' });
-    expect(pauseReply).toEqual({ ok: false, reason: 'idle' });
-    expect(bg.getCloseDocumentCalls()).toBe(0);
-    expect(bg.storageData[RECORDING_KEY]).toMatchObject({ meetingId: MEETING_ID });
+    const idlePauseReply = await bgIdleActive.sendAsync({ type: 'pause' });
+    expect(idlePauseReply).toEqual({ ok: false, reason: 'idle' });
+    expect(bgIdleActive.getCloseDocumentCalls()).toBe(0);
+    expect(bgIdleActive.storageData[RECORDING_KEY]).toMatchObject({ meetingId: MEETING_ID });
+
+    const bgErrorActive = await bootBackground({
+      storage: { [RECORDING_KEY]: baseRecordingState() },
+      sendMessage: async (msg) => {
+        if (msg.type === 'capture-stop') return { ok: false, reason: 'error' };
+        if (msg.type === 'capture-pause') return { ok: false, reason: 'error' };
+        if (msg.type === 'capture-status') return { active: true, meetingId: MEETING_ID, paused: false };
+        return { ok: false, reason: 'idle' };
+      },
+    });
+
+    expect(await bgErrorActive.sendAsync({ type: 'stop' })).toEqual({ ok: false, reason: 'error' });
+    expect(await bgErrorActive.sendAsync({ type: 'pause' })).toEqual({ ok: false, reason: 'error' });
+    expect(bgErrorActive.getCloseDocumentCalls()).toBe(0);
+    expect(bgErrorActive.storageData[RECORDING_KEY]).toMatchObject({ meetingId: MEETING_ID });
   });
 
   it('does not wipe LOST_KEY or resurrect RECORDING_KEY if markLost arrives before start() finishes persisting storage', async () => {
