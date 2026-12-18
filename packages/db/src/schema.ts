@@ -1766,6 +1766,31 @@ export type CrmPartyZnsConsentTable = Refine<
     consent_source: (typeof PARTY_ZNS_CONSENT_SOURCES)[number];
   }
 >;
+export const WHATSAPP_TEMPLATE_NOTICE_TYPES = ['booking_confirmation', 'booking_reminder', 'order_confirmation', 'payment_receipt'] as const;
+export const PARTY_WHATSAPP_CONSENT_SOURCES = ['manual', 'whatsapp_opt_in'] as const;
+export const WHATSAPP_TEMPLATE_SEND_STATUSES = ['queued', 'sent', 'simulated', 'failed', 'unknown'] as const;
+export const WHATSAPP_TEMPLATE_TRANSPORT_MODES = ['live', 'stub'] as const;
+export type CrmWhatsappTemplateConfigTable = G.CrmWhatsappTemplateConfigTable;
+export type CrmWhatsappTemplateTable = Refine<
+  G.CrmWhatsappTemplateTable,
+  {
+    notice_type: (typeof WHATSAPP_TEMPLATE_NOTICE_TYPES)[number];
+  }
+>;
+export type CrmPartyWhatsappConsentTable = Refine<
+  G.CrmPartyWhatsappConsentTable,
+  {
+    consent_source: (typeof PARTY_WHATSAPP_CONSENT_SOURCES)[number];
+  }
+>;
+export type CrmWhatsappTemplateSendTable = Refine<
+  G.CrmWhatsappTemplateSendTable,
+  {
+    notice_type: (typeof WHATSAPP_TEMPLATE_NOTICE_TYPES)[number];
+    status: (typeof WHATSAPP_TEMPLATE_SEND_STATUSES)[number];
+    transport_mode: (typeof WHATSAPP_TEMPLATE_TRANSPORT_MODES)[number];
+  }
+>;
 export const SHIPPING_CARRIERS = ['ghn'] as const;
 export const SALES_ORDER_SHIPMENT_STATUSES = [
   'quoting',
@@ -4021,6 +4046,7 @@ type Refined = Tables<{
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
   'ludy_crm.party_profile': CrmPartyProfileTable;
+  'ludy_crm.party_whatsapp_consent': CrmPartyWhatsappConsentTable;
   'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.pre_meeting_brief': CrmPreMeetingBriefTable;
@@ -4033,6 +4059,9 @@ type Refined = Tables<{
   'ludy_crm.sales_order_shipment': CrmSalesOrderShipmentTable;
   'ludy_crm.sales_target': CrmSalesTargetTable;
   'ludy_crm.shipping_carrier_config': CrmShippingCarrierConfigTable;
+  'ludy_crm.whatsapp_template': CrmWhatsappTemplateTable;
+  'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
+  'ludy_crm.whatsapp_template_send': CrmWhatsappTemplateSendTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;

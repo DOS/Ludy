@@ -254,7 +254,11 @@ export const EXPORT_TABLES = {
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
+  'crm.party_whatsapp_consent': { from: 'ludy_crm.party_whatsapp_consent', omit: [] },
   'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },
+  'crm.whatsapp_template': { from: 'ludy_crm.whatsapp_template', omit: [] },
+  'crm.whatsapp_template_config': { from: 'ludy_crm.whatsapp_template_config', omit: [] },
+  'crm.whatsapp_template_send': { from: 'ludy_crm.whatsapp_template_send', omit: [] },
   'crm.rep_style_profile': { from: 'ludy_crm.rep_style_profile', omit: [] },
   'crm.sales_target': { from: 'ludy_crm.sales_target', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and

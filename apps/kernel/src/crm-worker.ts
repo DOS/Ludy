@@ -17,7 +17,7 @@ import {
   PRE_MEETING_BRIEF_MIN_MINUTES,
 } from '@ludy/kernel-contract';
 import { DomainError, moduleOffOf, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { buildFallbackPreMeetingBrief, ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget, type PreMeetingBriefDueTarget, type PreMeetingBriefSource } from '@ludy/mod-crm';
+import { buildFallbackPreMeetingBrief, ENRICHMENT_BATCH_RESULTS_RETENTION_DAYS, ENRICHMENT_BATCH_STALE_QUEUED_MINUTES, ENRICHMENT_BATCH_STALE_RUNNING_MINUTES, ENRICHMENT_BATCH_SWEEP_ORGS_BATCH, SHIPMENT_QUOTE_RETENTION_HOURS, SHIPMENT_STALE_ORGS_BATCH, SHIPMENT_STALE_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES, WHATSAPP_TEMPLATE_STALE_ORGS_BATCH, ZNS_QUEUED_TIMEOUT_MINUTES, ZNS_STALE_ORGS_BATCH, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget, type PreMeetingBriefDueTarget, type PreMeetingBriefSource } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -127,6 +127,36 @@ export async function sweepStaleZnsQueued(deps: { runtime: Runtime; workerDb: Db
     }
     const last = rows.at(-1);
     if (rows.length < ZNS_STALE_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, settled };
+}
+
+// WhatsApp Business outbound template sends that stayed queued after claim (#9795): every 30 minutes,
+// claimed sends past WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES settle as 'unknown' (still counting toward the monthly VND cap).
+export const CRM_WHATSAPP_TEMPLATE_STALE_CRON = '*/30 * * * *';
+const WHATSAPP_TEMPLATE_STALE_MAX_BATCHES = 20;
+const WHATSAPP_TEMPLATE_STALE_ACTOR = { type: 'system' as const, component: 'crm.whatsapp.template' };
+
+export async function sweepStaleWhatsAppTemplateQueued(deps: { runtime: Runtime; workerDb: Db }, now = new Date()): Promise<{ orgs: number; settled: number }> {
+  const before = new Date(now.getTime() - WHATSAPP_TEMPLATE_QUEUED_TIMEOUT_MINUTES * 60_000);
+  let after: string | null = null;
+  let orgs = 0;
+  let settled = 0;
+  for (let batch = 0; batch < WHATSAPP_TEMPLATE_STALE_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.whatsapp_template_stale_queued_orgs(${before}::timestamptz, ${after}::uuid, ${WHATSAPP_TEMPLATE_STALE_ORGS_BATCH}::int) ORDER BY org_id`.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ settled: number }>('crm.whatsapp.template_stale_settle', {}, { actor: WHATSAPP_TEMPLATE_STALE_ACTOR, orgId: row.org_id });
+        settled += done.settled;
+        orgs += 1;
+      } catch (error) {
+        console.warn(`[crm-whatsapp-template-stale] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < WHATSAPP_TEMPLATE_STALE_ORGS_BATCH || !last) break;
     after = last.org_id;
   }
   return { orgs, settled };

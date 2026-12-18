@@ -10,6 +10,7 @@ import { sql } from 'kysely';
 import { bookingCancel, bookingCreate, bookingMove, bookingRebookInvite } from './bookings.ts';
 import { bookingZnsRemind } from './booking-zns.ts';
 import { orderZnsNotify } from './order-zns.ts';
+import { whatsappTemplateSend } from './whatsapp-templates.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
 import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
@@ -285,6 +286,29 @@ export const salesOrderCancelApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for sending one fixed approved WhatsApp Business outbound template notice (#9795):
+// Dy proposes via `ludy_whatsapp_template_send`; a person approves before `crm.whatsapp.template_send` reserves
+// the monthly VND cap atomically and queues delivery under proven PDPL consent.
+export const whatsappTemplateSendApproved = defineCommand({
+  name: 'crm.whatsapp.template_send_approved',
+  input: zApprovedCall(whatsappTemplateSend.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.whatsapp_template_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) =>
+    input.payload.bookingId
+      ? { type: 'crm.booking', id: input.payload.bookingId }
+      : { type: 'crm.sales_order', id: input.payload.orderId as string },
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const queued = await ctx.run<Record<string, unknown>>('crm.whatsapp.template_send', input.payload);
+    ctx.audit({ approved_command: 'crm.whatsapp.template_send' });
+    return queued;
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
@@ -295,6 +319,7 @@ export const crmEngageProposalCommands = [
   bookingRebookInviteApproved,
   bookingZnsRemindApproved,
   orderZnsNotifyApproved,
+  whatsappTemplateSendApproved,
   orderShipmentCreateApproved,
   salesOrderDeliverApproved,
   salesOrderCancelApproved,

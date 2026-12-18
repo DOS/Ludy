@@ -4,6 +4,7 @@
 // and answers a reply with accepted, rejected (typed) or unknown. No platform send call has an idempotency key, so a reply
 // is never retried by the caller after an unknown answer.
 import { randomBytes } from 'node:crypto';
+import type { WhatsAppTemplateSendInput, WhatsAppTemplateSendResult } from './whatsapp-conversation.ts';
 
 export type ConversationKindId = 'comment_thread' | 'direct' | 'email' | 'lead';
 
@@ -309,6 +310,8 @@ export interface ConversationAdapter {
   businessConnection?(input: ConversationBusinessLookupInput): Promise<ConversationBusinessLookupResult>;
   // Fetches full Meta Lead Ads submission details (`GET /{leadgen_id}`) with the Page's sealed token (#8175).
   fetchLead?(input: ConversationLeadInput): Promise<ConversationLeadResult>;
+  // Sends one pre-approved WhatsApp Business outbound template message (#9795).
+  sendTemplate?(input: WhatsAppTemplateSendInput): Promise<WhatsAppTemplateSendResult>;
 }
 
 const MAX_NOTICE_BYTES = 262_144;

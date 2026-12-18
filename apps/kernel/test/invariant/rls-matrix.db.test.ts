@@ -167,11 +167,7 @@ const PENDING_TABLES = new Set<string>([
   // #9551 Step 0 (#9607) -> Step 1 (Slice 2): ludy_crm.party_profile and ludy_crm.sales_target graduated to active RLS checks.
   // #9314 Step 0 (#9697) -> Step 1: ludy_crm.rep_style_profile graduated to active RLS checks.
   // #9751 Step 0 (#9754) -> Step 1: ludy_crm.pre_meeting_brief graduated to active RLS checks.
-  // #9795 (WhatsApp Business outbound templates, step 0): proven PDPL consent, fixed server-owned templates, monthly VND cap config, and spend/delivery ledger.
-  'ludy_crm.party_whatsapp_consent',
-  'ludy_crm.whatsapp_template',
-  'ludy_crm.whatsapp_template_config',
-  'ludy_crm.whatsapp_template_send',
+  // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',

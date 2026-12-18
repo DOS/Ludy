@@ -103,6 +103,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm'],
     why: 'shared proven-consent resolver (#8178, #8197) used by kernel.mcp.parties, engage-view.ts, and CRM order ZNS commands reads ludy_crm.party_zns_consent under caller RLS; migrations always create the table and zero rows fail closed (unproven) when CRM is off',
   },
+  'packages/kernel/src/whatsapp-consent.ts': {
+    modules: ['crm'],
+    why: 'shared proven-consent resolver (#9795) used by engage-view.ts and CRM WhatsApp outbound template commands reads ludy_crm.party_whatsapp_consent under caller RLS; migrations always create the table and zero rows fail closed (unproven) when CRM is off',
+  },
   'packages/kernel/src/referral-counts.ts': {
     modules: ['crm'],
     why: 'shared batched referral counter (#8184) used by kernel.mcp.parties, kernel.mcp.party_timeline, and CRM contacts reads ludy_crm.deal and ludy_crm.pipeline_stage under caller RLS; migrations always create the tables and zero rows yield { customers: 0, won: 0 } when CRM is off',

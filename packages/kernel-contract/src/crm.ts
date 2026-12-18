@@ -243,7 +243,7 @@ export function normalizeVietnamZnsPhone(raw: string | null | undefined): string
 const zVndDecimal = z
   .string()
   .trim()
-  .regex(/^\d{1,14}(\.\d{1,2})?$/, 'invalid VND amount');
+  .regex(/^\d{1,13}(\.\d{1,2})?$/, 'invalid VND amount');
 
 export const zBookingZnsConfigSet = z.strictObject({
   enabled: z.boolean(),
@@ -740,3 +740,203 @@ export const zMcpZnsStatus = z.strictObject({
   }),
 });
 export type McpZnsStatus = z.infer<typeof zMcpZnsStatus>;
+
+// WhatsApp Business outbound templates under a strict monthly VND cap with proven PDPL consent (#9795):
+// - Four fixed notice types (booking_confirmation, booking_reminder, order_confirmation, payment_receipt), each default OFF.
+// - Parameter map binds ordered template placeholders ({{1}}, {{2}}, ...) strictly to server-owned fields (never AI text).
+// - Enforces atomic monthly VND spend cap reservation (NUMERIC in SQL, decimal.js in TS) and per-phone monthly ceiling.
+export const WHATSAPP_TEMPLATE_NOTICE_TYPES = [
+  'booking_confirmation',
+  'booking_reminder',
+  'order_confirmation',
+  'payment_receipt',
+] as const;
+export type WhatsAppTemplateNoticeType = (typeof WHATSAPP_TEMPLATE_NOTICE_TYPES)[number];
+export const WHATSAPP_TEMPLATE_CONSENT_VERSION = '2026-12-whatsapp-template-v1';
+export const WHATSAPP_TEMPLATE_PER_PHONE_MONTHLY_MAX = 6;
+
+export const WHATSAPP_TEMPLATE_PARAM_SOURCES = [
+  'customer_name',
+  'business_name',
+  'booking_time',
+  'booking_title',
+  'order_number',
+  'order_total',
+  'order_date',
+  'payment_amount',
+  'payment_date',
+  'receipt_reference',
+] as const;
+export type WhatsAppTemplateParamSource = (typeof WHATSAPP_TEMPLATE_PARAM_SOURCES)[number];
+
+// Normalizes a phone string into E.164 digits without '+' (e.g. '0912345678' -> '84912345678', '+84 912-345-678' -> '84912345678').
+// Accepts Vietnamese mobile numbers (84[35789]\d{8}) or valid international E.164 mobile digits (8..15 digits, non-zero start).
+export function normalizeWhatsAppPhone(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !/^[+\d\s().-]+$/.test(trimmed)) return null;
+  const hasPlus = trimmed.startsWith('+');
+  if (trimmed.indexOf('+', 1) !== -1) return null;
+  const digits = trimmed.replace(/[^\d]/g, '');
+  if (!digits) return null;
+  if (!hasPlus && /^0[35789]\d{8}$/.test(digits)) {
+    return `84${digits.slice(1)}`;
+  }
+  if (/^84[35789]\d{8}$/.test(digits)) {
+    return digits;
+  }
+  if (digits.startsWith('84')) {
+    return null;
+  }
+  if (hasPlus && /^[1-9]\d{7,14}$/.test(digits)) {
+    return digits;
+  }
+  if (!hasPlus && /^[1-9]\d{9,14}$/.test(digits)) {
+    return digits;
+  }
+  return null;
+}
+
+export const zWhatsAppTemplateParamMap = z
+  .record(z.string().trim().regex(/^[1-9]\d?$/), z.enum(WHATSAPP_TEMPLATE_PARAM_SOURCES))
+  .refine((m) => Object.keys(m).length >= 1 && Object.keys(m).length <= 12, 'between 1 and 12 template parameters');
+export type WhatsAppTemplateParamMap = z.infer<typeof zWhatsAppTemplateParamMap>;
+
+export const zWhatsAppNoticeConsent = z.strictObject({
+  proven: z.boolean(),
+  revoked: z.boolean(),
+  validPhone: z.boolean(),
+  phoneLast3: z.string().regex(/^\d{3}$/).nullable(),
+});
+export type WhatsAppNoticeConsent = z.infer<typeof zWhatsAppNoticeConsent>;
+
+const zVndNonNegativeDecimal = z
+  .string()
+  .trim()
+  .regex(/^\d{1,13}(\.\d{1,2})?$/, 'VND amount must be a non-negative decimal string');
+
+export const zWhatsAppTemplateConfigSet = z.strictObject({
+  enabled: z.boolean(),
+  channelConnectionId: zId.nullable().optional(),
+  monthlyCapVnd: zVndNonNegativeDecimal,
+  defaultUnitCostVnd: zVndDecimal,
+});
+
+export const zWhatsAppTemplateSet = z.strictObject({
+  noticeType: z.enum(WHATSAPP_TEMPLATE_NOTICE_TYPES),
+  enabled: z.boolean(),
+  templateName: z.string().trim().regex(/^[a-z0-9_]{1,128}$/),
+  languageCode: z.string().trim().regex(/^[a-z]{2}(_[A-Z]{2})?$/).default('vi'),
+  displayName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
+  templatePreview: z.string().trim().min(1).max(500).refine(noNul, 'no NUL character'),
+  paramMap: zWhatsAppTemplateParamMap,
+  unitCostVnd: zVndDecimal,
+});
+
+export const zWhatsAppTemplateDisable = z.strictObject({
+  noticeType: z.enum(WHATSAPP_TEMPLATE_NOTICE_TYPES),
+});
+
+export const zWhatsAppTemplateView = z.strictObject({
+  noticeType: z.enum(WHATSAPP_TEMPLATE_NOTICE_TYPES),
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  templateName: z.string(),
+  languageCode: z.string(),
+  displayName: z.string(),
+  templatePreview: z.string(),
+  paramMap: zWhatsAppTemplateParamMap,
+  unitCostVnd: z.string(),
+  approvedAt: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+});
+export type WhatsAppTemplateView = z.infer<typeof zWhatsAppTemplateView>;
+
+export const zWhatsAppTemplateSendView = z.strictObject({
+  id: z.string(),
+  noticeType: z.enum(WHATSAPP_TEMPLATE_NOTICE_TYPES),
+  partyId: z.string(),
+  bookingId: z.string().nullable(),
+  orderId: z.string().nullable(),
+  templateName: z.string(),
+  languageCode: z.string(),
+  costVnd: z.string(),
+  monthKey: z.string(),
+  status: z.enum(['queued', 'sent', 'simulated', 'failed', 'unknown']),
+  transportMode: z.enum(['live', 'stub']),
+  providerMsgId: z.string().nullable(),
+  errorCode: z.string().nullable(),
+  createdAt: z.string(),
+  settledAt: z.string().nullable(),
+});
+export type WhatsAppTemplateSendView = z.infer<typeof zWhatsAppTemplateSendView>;
+
+export const zWhatsAppTemplateConfigView = z.strictObject({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  channelConnectionId: z.string().nullable(),
+  channelName: z.string().nullable(),
+  channelActive: z.boolean(),
+  transportMode: z.enum(['live', 'stub']),
+  monthKey: z.string(),
+  monthlyCapVnd: z.string(),
+  defaultUnitCostVnd: z.string(),
+  spentVnd: z.string(),
+  remainingVnd: z.string(),
+  sentCount: z.number().int(),
+  queuedCount: z.number().int(),
+  failedCount: z.number().int(),
+  unknownCount: z.number().int(),
+  perPhoneMonthlyMax: z.number().int(),
+  approvedAt: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+  templates: z.array(zWhatsAppTemplateView),
+  recentSends: z.array(zWhatsAppTemplateSendView),
+});
+export type WhatsAppTemplateConfigView = z.infer<typeof zWhatsAppTemplateConfigView>;
+
+export const zWhatsAppTemplateSend = z
+  .strictObject({
+    noticeType: z.enum(WHATSAPP_TEMPLATE_NOTICE_TYPES),
+    bookingId: zId.optional(),
+    orderId: zId.optional(),
+    idempotencyKey: z.string().trim().min(1).max(80).refine(noNul, 'no NUL character').optional(),
+  })
+  .superRefine((val, ctx) => {
+    const isBooking = val.noticeType === 'booking_confirmation' || val.noticeType === 'booking_reminder';
+    if (isBooking && (!val.bookingId || val.orderId)) {
+      ctx.addIssue({ code: 'custom', message: 'bookingId is required (and orderId forbidden) for booking notices', path: ['bookingId'] });
+    }
+    if (!isBooking && (!val.orderId || val.bookingId)) {
+      ctx.addIssue({ code: 'custom', message: 'orderId is required (and bookingId forbidden) for order/payment notices', path: ['orderId'] });
+    }
+  });
+export type WhatsAppTemplateSendInputContract = z.infer<typeof zWhatsAppTemplateSend>;
+
+export const zPartyWhatsAppConsentAction = z.strictObject({
+  partyId: zId,
+});
+
+export const zMcpWhatsAppTemplateStatus = z.strictObject({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  channelActive: z.boolean(),
+  transportMode: z.enum(['live', 'stub']),
+  monthKey: z.string(),
+  monthlyCapVnd: z.string(),
+  spentVnd: z.string(),
+  remainingVnd: z.string(),
+  sentCount: z.number().int(),
+  queuedCount: z.number().int(),
+  failedCount: z.number().int(),
+  unknownCount: z.number().int(),
+  perPhoneMonthlyMax: z.number().int(),
+  enabledNoticeTypes: z.array(z.enum(WHATSAPP_TEMPLATE_NOTICE_TYPES)),
+  noticeCostsVnd: z.strictObject({
+    booking_confirmation: z.string().nullable(),
+    booking_reminder: z.string().nullable(),
+    order_confirmation: z.string().nullable(),
+    payment_receipt: z.string().nullable(),
+  }),
+});
+export type McpWhatsAppTemplateStatus = z.infer<typeof zMcpWhatsAppTemplateStatus>;
