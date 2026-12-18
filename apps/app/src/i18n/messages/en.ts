@@ -8662,7 +8662,7 @@ export const en = {
     },
     coworker: {
       title: 'Ask {gm} about HR requests and policy',
-      subtitle: 'Type a short message and {gm} pre-fills a leave or OT draft for your review, or ask {gm} company HR policy questions with citations from shared Notes. When your company has hired {finance}, {gm} coordinates with {finance} (the HR operations coworker) on the follow-up.',
+      subtitle: 'Ask {gm} to draft requests or answer HR policy from shared Notes; when {finance} is hired, {gm} coordinates with {finance}.',
       draft: {
         heading: 'Natural-language request draft',
         inputLabel: 'Describe your request',

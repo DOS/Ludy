@@ -8683,7 +8683,7 @@ export const vi = {
     },
     coworker: {
       title: 'Nhờ {gm} về đơn từ và quy định nhân sự',
-      subtitle: 'Nhắn ngắn gọn để {gm} tách nháp đơn nghỉ phép hoặc OT điền sẵn vào biểu mẫu, hoặc hỏi {gm} quy định công ty có trích dẫn từ Ghi chú dùng chung. Khi công ty đã thuê {finance}, {gm} phối hợp với {finance} (cộng sự vận hành nhân sự) để xử lý tiếp.',
+      subtitle: 'Nhờ {gm} tách nháp đơn từ hoặc hỏi quy định từ Ghi chú; khi công ty đã thuê {finance}, {gm} phối hợp với {finance} xử lý tiếp.',
       draft: {
         heading: 'Soạn nháp đơn từ bằng ngôn ngữ tự nhiên',
         inputLabel: 'Mô tả đơn cần tạo',
