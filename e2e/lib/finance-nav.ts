@@ -65,6 +65,15 @@ export async function openTab(page: Page, name: string): Promise<void> {
   await nav.getByRole('link', { name, exact: true }).click();
 }
 
+// Hóa đơn Cổng thuế (the portal list reconciliation, under Thuế), waiting until its own screen is shown (#9350). The
+// sidebar link changes the URL at once, but the screen behind it is a lazy route: until it renders, the Thuế GTGT screen
+// stays on show with the same "Tháng" and "Năm" pickers, and choosing a period there navigates back to /vat, cancelling
+// the pending move to the portal list.
+export async function openPortalList(page: Page): Promise<void> {
+  await openTab(page, 'Hóa đơn Cổng thuế');
+  await expect(page.getByRole('heading', { level: 1, name: 'Đối chiếu hóa đơn mua vào với cổng thuế' })).toBeVisible({ timeout: 30_000 });
+}
+
 // Khách hàng: submenu item under Bán hàng.
 export async function openCustomers(page: Page): Promise<void> {
   await openMenu(page, 'Bán hàng');
