@@ -55,10 +55,9 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { computeAnnualLeaveBalance } from './leave.ts';
 import { vietnamDay, workPermitAlertsFor } from './employees.ts';
-import { hrManifest } from './manifest.ts';
+import { BRANCH_ALLOCATION_WRITE_COLUMNS, hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
 import {
-  BRANCH_ALLOCATION_WRITE_COLUMNS,
   freezeBranchAllocations,
   materializeDraftBranchAllocations,
 } from './branch-payroll-cost.ts';
@@ -2078,13 +2077,19 @@ export const runSyncLeave = defineCommand({
       legacyCandidates,
     );
     const pendingChanges: Array<{
-      line: StoredLine;
+      line: {
+        id: string;
+        employee_id: string;
+        employment_id: string | null;
+        kind: 'pay' | 'adjustment';
+        inputs: unknown;
+      };
       person: Person;
       existing: HrPayrollInputs;
       nextUnpaidDays: string;
       nextFromLedger: boolean | null;
-      nextSickness: { days: string; fromLedger: boolean };
-      nextMaternity: { days: string; fromLedger: boolean };
+      nextSickness: { days: string; fromLedger: boolean | null };
+      nextMaternity: { days: string; fromLedger: boolean | null };
       needsPerDayRefresh: boolean;
     }> = [];
     const perDayRefreshWorkedDays = new Map<string, string>();

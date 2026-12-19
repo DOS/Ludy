@@ -179,11 +179,11 @@ describe('HR Stage 39A Slice 2 Ly attendance pay coworker (#10360)', () => {
       {
         orgId: '00000000-0000-4000-8000-000000000001',
         meter: {
-          allow: async (feature) => {
-            recorded.push(`allow:${feature}`);
+          admit: async (call) => {
+            recorded.push(`admit:${call.feature}`);
           },
-          record: async (entry) => {
-            recorded.push(`record:${entry.feature}`);
+          record: async (call) => {
+            recorded.push(`record:${call.feature}`);
           },
         },
       },
@@ -212,13 +212,13 @@ describe('HR Stage 39A Slice 2 Ly attendance pay coworker (#10360)', () => {
     expect(okRes.tainted).toBe(true);
     expect(okRes.humanApprovalRequired).toBe(true);
     expect(recorded).toEqual([
-      'allow:hr.attendance_pay_brief',
+      'admit:hr.attendance_pay_brief',
       'record:hr.attendance_pay_brief',
     ]);
 
     const overBudgetRes = await askAttendancePayBrief(SAMPLE_INPUT, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('hr', 'hr.attendance_pay_brief');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(overBudgetRes.status).toBe('over_budget');

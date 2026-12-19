@@ -32,7 +32,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -60,7 +60,7 @@ import {
   SubjectVault,
   parseVaultKey,
 } from '@ludy/kernel-runtime';
-import { money, toMoney } from '@ludy/l10n-vn';
+import { PAYROLL_POSTING_MAPS, PAYROLL_RULES, money, toMoney } from '@ludy/l10n-vn';
 import {
   hrCommands,
   hrQueries,
@@ -72,6 +72,26 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+
+vi.mock('@ludy/l10n-vn', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@ludy/l10n-vn')>();
+  return {
+    ...real,
+    PAYROLL_RULES: real.PAYROLL_RULES.map((row) => ({ ...row })),
+    PAYROLL_POSTING_MAPS: Object.fromEntries(
+      Object.entries(real.PAYROLL_POSTING_MAPS).map(([regime, map]) => [regime, { ...map }]),
+    ) as typeof real.PAYROLL_POSTING_MAPS,
+  };
+});
+
+const setPayrollConfirmed = (confirmed: boolean) => {
+  const status = confirmed ? 'confirmed' : 'commentary';
+  for (const row of PAYROLL_RULES) (row as { status: string }).status = status;
+  for (const map of Object.values(PAYROLL_POSTING_MAPS)) {
+    (map as { status: string }).status = status;
+    (map.adjustments as { status: string }).status = status;
+  }
+};
 
 suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-branch cost & watches (#10360)', () => {
   const dbName = `ludy_test_hr39a2_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -204,6 +224,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
   }
 
   beforeAll(async () => {
+    setPayrollConfirmed(true);
     const rootPool = new pg.Client({ connectionString: ADMIN as string });
     await rootPool.connect();
     await rootPool.query(`CREATE DATABASE ${dbName}`);
@@ -236,6 +257,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
   }, 420_000);
 
   afterAll(async () => {
+    setPayrollConfirmed(false);
     await appPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;

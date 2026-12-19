@@ -51,13 +51,10 @@ import {
   computeMonthlyTimesheetSnapshots,
   type MonthlyEmployeeSnapshotMetrics,
 } from './attendance.ts';
-import {
-  BRANCH_ALLOCATION_WRITE_COLUMNS,
-  materializeDraftBranchAllocations,
-} from './branch-payroll-cost.ts';
+import { materializeDraftBranchAllocations } from './branch-payroll-cost.ts';
 import { loadHolidayOverrides } from './holidays.ts';
 import { MANAGERS, userOf } from './employees.ts';
-import { hrManifest } from './manifest.ts';
+import { BRANCH_ALLOCATION_WRITE_COLUMNS, hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
 import {
   LINE_COLUMNS,
@@ -949,7 +946,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
     // Zero raw VND amounts in WORM audit_event.
     ctx.audit({
       month: payRun.month,
-      lines: updates.length,
+      updatedLineCount: updates.length,
       syncedAttendanceBonusLines,
       syncedPerDayAllowanceLines,
       skippedManualOverrideLines,

@@ -430,7 +430,26 @@ function formatAmountVariants(raw: string): string[] {
   const absPlain = abs.toFixed();
   const vi = amountText(absPlain, 'vi');
   const en = amountText(absPlain, 'en');
-  return [plain, absPlain, vi, en, `-${vi}`, `+${vi}`, `-${en}`, `+${en}`];
+  return [
+    plain,
+    absPlain,
+    vi,
+    en,
+    `-${vi}`,
+    `+${vi}`,
+    `-${en}`,
+    `+${en}`,
+    `${vi} đồng`,
+    `${vi} VND`,
+    `${vi} VNĐ`,
+    `${vi} đ`,
+    `${vi}đ`,
+    `${en} đồng`,
+    `${en} VND`,
+    `${en} VNĐ`,
+    `${absPlain} đồng`,
+    `${absPlain} VND`,
+  ];
 }
 
 function formatPercentVariants(raw: string | null): string[] {

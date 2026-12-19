@@ -40,40 +40,16 @@ import {
 import { amountCell } from './declaration-xlsx.ts';
 import { MANAGERS, userOf } from './employees.ts';
 import { neutralizeFormulaText, resolveScopedEntity } from './executive-dashboard.ts';
+import { BRANCH_ALLOCATION_WRITE_COLUMNS } from './manifest.ts';
 import { monthEnd, monthStart } from './payroll-dates.ts';
+
+export { BRANCH_ALLOCATION_WRITE_COLUMNS };
 
 const UNASSIGNED_KEY = '__unassigned__';
 const UNASSIGNED_NAME_VI = 'Trụ sở chính / Chưa gán chi nhánh';
 const UNASSIGNED_NAME_EN = 'HQ / Unassigned';
 const EXCEL_TEXT_FMT = '@';
 const SPIKE_THRESHOLD_PCT = money('20');
-
-export const BRANCH_ALLOCATION_WRITE_COLUMNS = [
-  'id',
-  'legal_entity_id',
-  'run_id',
-  'month',
-  'work_location_id',
-  'employee_count',
-  'gross_vnd',
-  'employer_bhxh_vnd',
-  'employer_bhyt_vnd',
-  'employer_bhtn_vnd',
-  'employer_union_vnd',
-  'overtime_vnd',
-  'attendance_bonus_vnd',
-  'per_day_allowance_vnd',
-  'net_vnd',
-  'employer_cost_vnd',
-  'floater_hours_lent',
-  'floater_hours_borrowed',
-  'floater_cost_lent_vnd',
-  'floater_cost_borrowed_vnd',
-  'allocation_method',
-  'computed_at',
-  'frozen_at',
-  'updated_at',
-] as const;
 
 export interface WeightedBucketInput {
   key: string;
