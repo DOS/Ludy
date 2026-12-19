@@ -890,7 +890,7 @@ export function HrKioskPanel({
                     setEditKioskCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24))
                   }
                   placeholder={t('pins.codePlaceholder')}
-                  className={`mt-1 font-mono uppercase ${PHONE_INPUT_TARGET}`}
+                  className={`mt-1 font-mono ${PHONE_INPUT_TARGET}`}
                   data-testid="hr-kiosk-admin-code-input"
                 />
               </div>

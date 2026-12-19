@@ -1095,7 +1095,7 @@ export function HrKioskPage({
                   setKioskCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24));
                 }}
                 placeholder={t('keypad.codePlaceholder')}
-                className="min-h-12 font-mono text-base uppercase tracking-wider"
+                className="min-h-12 font-mono text-base tracking-wider"
                 data-testid="hr-kiosk-code-input"
               />
             </div>
