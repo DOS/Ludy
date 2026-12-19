@@ -96,6 +96,7 @@ export const AI_FEATURES = {
   'finance.budget_alert': 'finance',
   // Ly's PII-free upcoming recurring sales billing & overdue draft brief (#10100, Wave 5C-A1; Refs #10099): aggregate counts/VND totals only, deterministic AI-off fallback.
   'finance.recurring_sales_brief': 'finance',
+  'finance.document_request_assist': 'finance',
   // The accounting coworker's words on an original (XML) that arrived after its invoice was posted and differs from it or is not verified (#2376): code compared them and the card shows every figure; the model is told closed codes only (which totals differ and which way, whether the lines line up, the signature state), never an amount or a word of the original, and its text is refused as a whole when it holds a digit, a link, a promise, a claim that something was done, advice or a verdict.
   'finance.original_difference_note': 'finance',
   // The accounting coworker's reading of a question about the books on the Kế toán screen (#5181): it chooses one entry of a closed catalogue of existing reads and a period kind (never a date or a figure), and may add one short sentence that holds no

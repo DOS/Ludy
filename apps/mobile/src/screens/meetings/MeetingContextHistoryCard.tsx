@@ -64,12 +64,93 @@ export interface MeetingContextHistoryCardProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  staleSession?: true;
+  epoch?: number;
+  scope?: string;
 };
 
 type ItemAppendFeedback = {
   tone: 'info' | 'danger';
   text: string;
 };
+
+/**
+ * Identifies the internal `stale-session` sentinel thrown on tenant/epoch mismatch
+ * so UI error banners never flash fake red load errors during sign-out or switching.
+ */
+export function isStaleSessionQueryError(
+  error:
+    | {
+        message?: string;
+        reason?: MeetingActionFailureReason;
+        staleSession?: true;
+      }
+    | null
+    | undefined,
+): boolean {
+  return Boolean(
+    error &&
+      (error.staleSession === true ||
+        (error.message === 'stale-session' && error.reason === undefined)),
+  );
+}
+
+/**
+ * Identifies query failure reasons that require failing closed (hiding the card).
+ */
+export function isFailClosedContextHistoryReason(
+  reason: MeetingActionFailureReason | null | undefined,
+): boolean {
+  return reason === 'module-disabled' || reason === 'auth' || reason === 'not-found';
+}
+
+/**
+ * Enforces strict user binding when `expectedUserId !== null` instead of fail-open null matching.
+ */
+export function isMatchingBoundUser(
+  bound: string | null,
+  expectedUserId: string | null,
+): boolean {
+  return expectedUserId === null ? bound === null : bound === expectedUserId;
+}
+
+/**
+ * Builds deterministic content-derived decision keys within a meeting so refetches or
+ * reordering keep `addedKeys` and `itemFeedback` aligned. Each normalized decision carries
+ * a 1-based occurrence suffix (`#1`, `#2`, ...) so duplicate texts remain unique without colliding.
+ */
+export function buildContextHistoryDecisionKeys(
+  meetingId: string,
+  decisions: readonly string[],
+): string[] {
+  const seenCounts = new Map<string, number>();
+  return decisions.map((decision) => {
+    const normalized = decision.trim().replace(/\s+/g, ' ');
+    const count = (seenCounts.get(normalized) ?? 0) + 1;
+    seenCounts.set(normalized, count);
+    return `dec:${meetingId}:${normalized}#${count}`;
+  });
+}
+
+function formatContextHistoryError(outcome: {
+  reason: MeetingActionFailureReason;
+  retryAfterSeconds?: number | null;
+}): string {
+  if (
+    outcome.reason === 'rate-limited' &&
+    typeof outcome.retryAfterSeconds === 'number' &&
+    Number.isFinite(outcome.retryAfterSeconds) &&
+    outcome.retryAfterSeconds > 0
+  ) {
+    return t('meetings.detail.error.rateLimitedWait', {
+      seconds: String(Math.ceil(outcome.retryAfterSeconds)),
+    });
+  }
+  if (outcome.reason === 'stale' || outcome.reason === 'notes-stale') {
+    return t('meetings.detail.notes.error.stale');
+  }
+  return t(safeMeetingErrorKey(outcome.reason));
+}
 
 function scopeKindLabel(kind: ContextHistoryScopeKind): string {
   switch (kind) {
@@ -104,48 +185,60 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
 
   const [selectedScope, setSelectedScope] = useState<string | null>(null);
   const [appendingKey, setAppendingKey] = useState<string | null>(null);
+  const [retryingHistory, setRetryingHistory] = useState(false);
   const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>({});
   const [itemFeedback, setItemFeedback] = useState<Record<string, ItemAppendFeedback>>({});
-
-  const mountedRef = useRef(true);
-  const actingRef = useRef(false);
-  const revokedErrRef = useRef<Error | null>(null);
-  const notFoundErrRef = useRef<Error | null>(null);
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-  const scopeRef = useRef(currentScope);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    scopeRef.current = currentScope;
-    actingRef.current = false;
-    revokedErrRef.current = null;
-    notFoundErrRef.current = null;
-    setSelectedScope(null);
-    setAppendingKey(null);
-    setAddedKeys({});
-    setItemFeedback({});
-  }, [currentScope]);
 
   const canView = canViewContextHistory({ role });
   const canAppend = canAppendContextHistoryToNotes({ isRecorder, role, isReadOnly });
 
-  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+  const mountedRef = useRef(true);
+  const actingRef = useRef(false);
+  const actionSeqRef = useRef(0);
+  const activeActionIdRef = useRef<number | null>(null);
+  const revokedErrRef = useRef<Error | null>(null);
+  const notFoundErrRef = useRef<Error | null>(null);
+  const staleQueryErrorRef = useRef<QueryReasonError | null>(null);
+  const staleAutoRetriedErrRef = useRef<Error | null>(null);
+  const isFetchingRef = useRef(false);
+  const refetchRef = useRef<() => Promise<unknown>>(async () => undefined);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
+  const canViewRef = useRef(canView);
+  const isReadOnlyRef = useRef(isReadOnly);
+  const hasLiveDetailRef = useRef(hasLiveDetail);
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const scopeRef = useRef(currentScope);
+
+  function resetTransientState() {
+    actionSeqRef.current += 1;
+    activeActionIdRef.current = null;
+    actingRef.current = false;
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    staleAutoRetriedErrRef.current = null;
+    if (!mountedRef.current) return;
+    setSelectedScope(null);
+    setAppendingKey(null);
+    setRetryingHistory(false);
+    setAddedKeys((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setItemFeedback((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }
+
+  function isCurrentTenantSessionActive(): boolean {
     const cur = session.state();
     const bound = session.boundUserId();
     return (
-      meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isMatchingBoundUser(bound, userId)
     );
+  }
+
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+    return meetingsCache.epoch() === startEpoch && isCurrentTenantSessionActive();
   }
 
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
@@ -155,6 +248,108 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       isSameTenantSessionEpoch(startEpoch)
     );
   }
+
+  function tryBeginAction(): number | null {
+    if (!mountedRef.current || activeActionIdRef.current !== null || actingRef.current) {
+      return null;
+    }
+    const nextId = actionSeqRef.current + 1;
+    actionSeqRef.current = nextId;
+    activeActionIdRef.current = nextId;
+    actingRef.current = true;
+    return nextId;
+  }
+
+  function isActionCurrent(actionId: number, activeScope: string, startEpoch: number): boolean {
+    return (
+      activeActionIdRef.current === actionId &&
+      actionSeqRef.current === actionId &&
+      isSameTenantEpoch(activeScope, startEpoch)
+    );
+  }
+
+  function releaseAction(actionId: number, clearBusy: () => void): void {
+    if (activeActionIdRef.current === actionId && actionSeqRef.current === actionId) {
+      activeActionIdRef.current = null;
+      actingRef.current = false;
+      if (mountedRef.current) {
+        clearBusy();
+      }
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionSeqRef.current += 1;
+      activeActionIdRef.current = null;
+      actingRef.current = false;
+      revokedErrRef.current = null;
+      notFoundErrRef.current = null;
+      staleAutoRetriedErrRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    onScopeRevokedRef.current = onScopeRevoked;
+  }, [onScopeRevoked]);
+
+  useEffect(() => {
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+  }, [onMeetingNotFound]);
+
+  useEffect(() => {
+    canViewRef.current = canView;
+    isReadOnlyRef.current = isReadOnly;
+    hasLiveDetailRef.current = hasLiveDetail;
+  }, [canView, isReadOnly, hasLiveDetail]);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    resetTransientState();
+  }, [currentScope]);
+
+  useEffect(() => {
+    if (isReadOnly || !canView || !hasLiveDetail) {
+      resetTransientState();
+    }
+  }, [isReadOnly, canView, hasLiveDetail]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const stillValid =
+        !epochChanged &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        isMatchingBoundUser(bound, userId);
+      if (!stillValid) {
+        resetTransientState();
+      }
+      const staleErr = staleQueryErrorRef.current;
+      if (
+        mountedRef.current &&
+        staleErr !== null &&
+        staleAutoRetriedErrRef.current !== staleErr &&
+        !isFetchingRef.current &&
+        canViewRef.current &&
+        !isReadOnlyRef.current &&
+        hasLiveDetailRef.current &&
+        isCurrentTenantSessionActive()
+      ) {
+        staleAutoRetriedErrRef.current = staleErr;
+        void refetchRef.current().catch(() => {});
+      }
+    });
+  }, [serverUrl, orgSlug, userId, meetingId]);
 
   const historyQueryKey = useMemo(
     () => ['meetings', 'context-history', serverUrl, orgSlug, userId ?? '', meetingId] as const,
@@ -171,23 +366,56 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
     queryKey: historyQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const startScope = currentScope;
+      if (
+        signal?.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== startScope ||
+        !isSameTenantSessionEpoch(startEpoch)
+      ) {
+        throw Object.assign(new Error('stale-session'), {
+          staleSession: true as const,
+          epoch: startEpoch,
+          scope: startScope,
+        });
+      }
       const outcome = await loadMeetingContextHistory(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal?.aborted &&
+              mountedRef.current &&
+              scopeRef.current === startScope &&
+              isSameTenantSessionEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { meetingId, role },
       );
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      if (
+        signal?.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== startScope ||
+        !isSameTenantSessionEpoch(startEpoch)
+      ) {
+        throw Object.assign(new Error('stale-session'), {
+          staleSession: true as const,
+          epoch: startEpoch,
+          scope: startScope,
+        });
       }
 
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: startScope,
         });
       }
 
@@ -200,29 +428,165 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
   });
 
   useEffect(() => {
-    const err = historyQuery.error;
-    if (!err) {
+    const err = historyQuery.isError ? historyQuery.error : null;
+    const staleErr = isStaleSessionQueryError(err) ? err : null;
+    staleQueryErrorRef.current = staleErr;
+    if (!staleErr) {
+      staleAutoRetriedErrRef.current = null;
+    }
+    isFetchingRef.current = historyQuery.isFetching;
+    refetchRef.current = () => historyQuery.refetch();
+
+    if (
+      mountedRef.current &&
+      staleErr !== null &&
+      staleAutoRetriedErrRef.current !== staleErr &&
+      !historyQuery.isFetching &&
+      canView &&
+      !isReadOnly &&
+      hasLiveDetail &&
+      isCurrentTenantSessionActive()
+    ) {
+      staleAutoRetriedErrRef.current = staleErr;
+      void historyQuery.refetch().catch(() => {});
+    }
+  }, [
+    historyQuery.isError,
+    historyQuery.error,
+    historyQuery.isFetching,
+    historyQuery.refetch,
+    canView,
+    isReadOnly,
+    hasLiveDetail,
+    currentScope,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
+
+  useEffect(() => {
+    const err = historyQuery.isError ? historyQuery.error : null;
+    if (!err || isStaleSessionQueryError(err)) {
       revokedErrRef.current = null;
       notFoundErrRef.current = null;
+      return;
+    }
+    if (err.reason !== 'module-disabled' && err.reason !== 'auth') {
+      revokedErrRef.current = null;
+    }
+    if (err.reason !== 'not-found') {
+      notFoundErrRef.current = null;
+    }
+    if (
+      !mountedRef.current ||
+      !canView ||
+      isReadOnly ||
+      !hasLiveDetail ||
+      scopeRef.current !== currentScope
+    ) {
+      return;
+    }
+    if (err.scope && err.scope !== scopeRef.current) {
+      return;
+    }
+    const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
+    if (!isSameTenantSessionEpoch(errEpoch)) {
       return;
     }
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
-        onScopeRevoked();
+        onScopeRevokedRef.current();
       }
       return;
     }
     if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
-        onMeetingNotFound();
+        onMeetingNotFoundRef.current();
       }
     }
-  }, [historyQuery.error, onScopeRevoked, onMeetingNotFound]);
+  }, [
+    historyQuery.isError,
+    historyQuery.error,
+    canView,
+    isReadOnly,
+    hasLiveDetail,
+    currentScope,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
+
+  if (!canView || isReadOnly || !hasLiveDetail) {
+    return null;
+  }
+
+  const anyBusy = appendingKey !== null || retryingHistory;
+  const historyError = historyQuery.isError ? historyQuery.error : null;
+  const historyErrorReason = historyError?.reason ?? null;
+  const historyIsStaleSession = isStaleSessionQueryError(historyError);
+
+  if (isFailClosedContextHistoryReason(historyErrorReason)) {
+    return null;
+  }
+
+  async function handleRetryHistory() {
+    if (anyBusy || !canView || isReadOnly || !hasLiveDetail) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const actionId = tryBeginAction();
+    if (actionId === null) return;
+    setRetryingHistory(true);
+
+    try {
+      await historyQuery.refetch();
+    } catch {
+      // Query error state remains surfaced by historyQuery.
+    } finally {
+      releaseAction(actionId, () => setRetryingHistory(false));
+    }
+  }
+
+  const showHistoryError =
+    historyQuery.isError &&
+    !historyIsStaleSession &&
+    !isFailClosedContextHistoryReason(historyErrorReason);
+
+  if (showHistoryError) {
+    const historyErrorText = historyErrorReason
+      ? formatContextHistoryError({
+          reason: historyErrorReason,
+          retryAfterSeconds: historyError?.retryAfterSeconds,
+        })
+      : t(safeMeetingErrorKey('refused'));
+    return (
+      <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
+        <SectionHeading>{t('meetings.detail.contextHistory.heading')}</SectionHeading>
+        <View accessibilityLiveRegion="polite">
+          <Banner tone="danger">
+            <Body tone="danger">{historyErrorText}</Body>
+          </Banner>
+        </View>
+        <View style={{ alignSelf: 'flex-start' }}>
+          <SecondaryButton
+            label={t('meetings.detail.series.retry')}
+            busy={retryingHistory}
+            disabled={anyBusy || isReadOnly || !hasLiveDetail}
+            onPress={() => void handleRetryHistory()}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  if (historyIsStaleSession) {
+    return null;
+  }
 
   const data = historyQuery.data ?? null;
-  if (!canView || isReadOnly || !hasLiveDetail || !data || data.meetings.length === 0) {
+  if (!data || data.meetings.length === 0) {
     return null;
   }
 
@@ -234,27 +598,14 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
   const visibleMeetings = filterContextHistoryMeetings(data.meetings, effectiveScope);
   const counts = summarizeContextHistoryMeetings(visibleMeetings);
 
-  function formatAppendError(outcome: {
-    reason: MeetingActionFailureReason;
-    retryAfterSeconds?: number | null;
-  }): string {
-    if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
-      return t('meetings.detail.error.rateLimitedWait', {
-        seconds: String(outcome.retryAfterSeconds),
-      });
-    }
-    if (outcome.reason === 'stale' || outcome.reason === 'notes-stale') {
-      return t('meetings.detail.notes.error.stale');
-    }
-    return t(safeMeetingErrorKey(outcome.reason));
-  }
-
   async function handleAppendLine(itemKey: string, line: string) {
-    if (actingRef.current || appendingKey !== null || !canAppend || !line) return;
+    if (anyBusy || !canAppend || !line) return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const actionId = tryBeginAction();
+    if (actionId === null) return;
 
-    actingRef.current = true;
     setAppendingKey(itemKey);
     setItemFeedback((prev) => {
       if (!prev[itemKey]) return prev;
@@ -268,7 +619,11 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isActionCurrent(actionId, activeScope, startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -279,32 +634,36 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       );
 
       if (!outcome.ok) {
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+        if (!isActionCurrent(actionId, activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         setItemFeedback((prev) => ({
           ...prev,
-          [itemKey]: { tone: 'danger', text: formatAppendError(outcome) },
+          [itemKey]: { tone: 'danger', text: formatContextHistoryError(outcome) },
         }));
         return;
       }
 
-      // Refresh MeetingNotesCard's shared query cache cleanly without touching any unsaved local draft.
-      if (isSameTenantSessionEpoch(startEpoch)) {
-        qc.setQueryData<MeetingNotes>(notesQueryKey, {
-          meetingId,
-          body: outcome.value.body,
-          updatedAt: outcome.value.updatedAt,
-        });
+      if (!isActionCurrent(actionId, activeScope, startEpoch)) {
+        if (isSameTenantSessionEpoch(startEpoch)) {
+          void qc.invalidateQueries({ queryKey: notesQueryKey, exact: true });
+        }
+        return;
       }
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      // Refresh MeetingNotesCard's shared query cache cleanly without touching any unsaved local draft.
+      qc.setQueryData<MeetingNotes>(notesQueryKey, {
+        meetingId,
+        body: outcome.value.body,
+        updatedAt: outcome.value.updatedAt,
+      });
+
       setAddedKeys((prev) => ({ ...prev, [itemKey]: true }));
       setItemFeedback((prev) => ({
         ...prev,
@@ -315,13 +674,15 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
             : t('meetings.detail.contextHistory.addedToNotes'),
         },
       }));
-    } finally {
-      if (scopeRef.current === activeScope) {
-        actingRef.current = false;
-        if (mountedRef.current) {
-          setAppendingKey(null);
-        }
+    } catch {
+      if (isActionCurrent(actionId, activeScope, startEpoch)) {
+        setItemFeedback((prev) => ({
+          ...prev,
+          [itemKey]: { tone: 'danger', text: t(safeMeetingErrorKey('refused')) },
+        }));
       }
+    } finally {
+      releaseAction(actionId, () => setAppendingKey(null));
     }
   }
 
@@ -371,6 +732,7 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
       <View style={{ gap: 12 }}>
         {visibleMeetings.map((entry) => {
           const heldDate = formatDateShort(entry.startedAt, locale);
+          const decisionKeys = buildContextHistoryDecisionKeys(entry.meetingId, entry.decisions);
           return (
             <View
               key={entry.meetingId}
@@ -390,13 +752,19 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                     accessibilityLabel={t('meetings.detail.contextHistory.openMeetingA11y', {
                       title: entry.title,
                     })}
-                    onPress={() => onOpenMeeting(entry.meetingId)}
+                    accessibilityState={{ disabled: appendingKey !== null }}
+                    disabled={appendingKey !== null}
+                    onPress={() => {
+                      if (appendingKey !== null || actingRef.current) return;
+                      onOpenMeeting(entry.meetingId);
+                    }}
                     style={{
                       minHeight: 48,
                       minWidth: 48,
                       justifyContent: 'center',
                       alignSelf: 'flex-start',
                       paddingVertical: 4,
+                      opacity: appendingKey !== null ? 0.55 : 1,
                     }}
                   >
                     <Text style={[styles.cardTitle, { color: palette.primary }]}>
@@ -428,7 +796,9 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                     {t('meetings.detail.contextHistory.decisionsHeading')}
                   </Text>
                   {entry.decisions.map((decision, idx) => {
-                    const itemKey = `dec:${entry.meetingId}:${idx}`;
+                    const itemKey =
+                      decisionKeys[idx] ??
+                      `dec:${entry.meetingId}:${decision.trim().replace(/\s+/g, ' ')}#${idx + 1}`;
                     const line = formatContextHistoryNoteLine(decision);
                     const isAdded = addedKeys[itemKey] === true;
                     const isBusy = appendingKey === itemKey;
@@ -452,17 +822,19 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                                 { text: decision },
                               )}
                               busy={isBusy}
-                              disabled={appendingKey !== null}
+                              disabled={anyBusy}
                               onPress={() => void handleAppendLine(itemKey, line)}
                             />
                           </View>
                         ) : null}
                         {fb ? (
-                          <Banner tone={fb.tone === 'danger' ? 'danger' : 'info'}>
-                            <Body tone={fb.tone === 'danger' ? 'danger' : 'normal'}>
-                              {fb.text}
-                            </Body>
-                          </Banner>
+                          <View accessibilityLiveRegion="polite">
+                            <Banner tone={fb.tone === 'danger' ? 'danger' : 'info'}>
+                              <Body tone={fb.tone === 'danger' ? 'danger' : 'normal'}>
+                                {fb.text}
+                              </Body>
+                            </Banner>
+                          </View>
                         ) : null}
                       </View>
                     );
@@ -537,17 +909,19 @@ export function MeetingContextHistoryCard(props: MeetingContextHistoryCardProps)
                                 { title: item.title },
                               )}
                               busy={isBusy}
-                              disabled={appendingKey !== null}
+                              disabled={anyBusy}
                               onPress={() => void handleAppendLine(itemKey, line)}
                             />
                           </View>
                         ) : null}
                         {fb ? (
-                          <Banner tone={fb.tone === 'danger' ? 'danger' : 'info'}>
-                            <Body tone={fb.tone === 'danger' ? 'danger' : 'normal'}>
-                              {fb.text}
-                            </Body>
-                          </Banner>
+                          <View accessibilityLiveRegion="polite">
+                            <Banner tone={fb.tone === 'danger' ? 'danger' : 'info'}>
+                              <Body tone={fb.tone === 'danger' ? 'danger' : 'normal'}>
+                                {fb.text}
+                              </Body>
+                            </Banner>
+                          </View>
                         ) : null}
                       </View>
                     );

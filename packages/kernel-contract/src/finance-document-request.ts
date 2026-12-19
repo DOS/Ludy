@@ -45,6 +45,12 @@ export const zDocumentRequestRemindInput = z.object({
 });
 export type DocumentRequestRemindInput = z.infer<typeof zDocumentRequestRemindInput>;
 
+export const zDocumentRequestRemindResult = z.object({
+  success: z.boolean(),
+  nextRemindAt: z.string().nullable().optional(),
+});
+export type DocumentRequestRemindResult = z.infer<typeof zDocumentRequestRemindResult>;
+
 export const zDocumentRequestLinkRotateInput = z.object({
   requestId: zId,
 });
@@ -96,6 +102,12 @@ export const zDocumentRequestRow = z.object({
   linkRevokedAt: z.string().nullable(),
   uploadCount: z.number().int().nonnegative(),
   maxUploads: z.number().int().min(1).max(50),
+  openItemCount: z.number().int().nonnegative(),
+  receivedPendingReview: z.number().int().nonnegative(),
+  generalFileCount: z.number().int().nonnegative(),
+  overdue: z.boolean(),
+  overdueCount: z.number().int().nonnegative(),
+  reminderDraft: z.string().nullable(),
 });
 export type DocumentRequestRow = z.infer<typeof zDocumentRequestRow>;
 
@@ -152,3 +164,101 @@ export const zDocumentRequestPublicUploadResult = z.strictObject({
   maxUploads: z.number().int().min(1).max(50),
 });
 export type DocumentRequestPublicUploadResult = z.infer<typeof zDocumentRequestPublicUploadResult>;
+
+export const zDocumentRequestMatchCandidatesInput = z.object({
+  requestId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type DocumentRequestMatchCandidatesInput = z.infer<typeof zDocumentRequestMatchCandidatesInput>;
+
+export const zDocumentRequestMatchCandidate = z.object({
+  documentId: zId,
+  partyId: zId,
+  partyName: z.string(),
+  partyTaxCode: z.string().nullable(),
+  invoiceSeries: z.string(),
+  invoiceNumber: z.string(),
+  invoiceDate: zLocalDate,
+  total: z.string(),
+  currency: z.string(),
+  sourceFileId: zId.nullable(),
+  fileSource: z.enum(['item_upload', 'general_upload', 'extracted_books']),
+  score: z.number().int().min(0).max(100),
+  confidence: z.enum(['high', 'medium', 'low']),
+  amountMatch: z.enum(['exact', 'near', 'none']),
+  amountVariance: z.string(),
+  daysDiff: z.number().int(),
+  dateMatch: z.boolean(),
+  taxCodeMatch: z.boolean(),
+  invoiceNumberMatch: z.boolean(),
+  reason: z.string(),
+});
+export type DocumentRequestMatchCandidate = z.infer<typeof zDocumentRequestMatchCandidate>;
+
+export const zDocumentRequestPendingFile = z.object({
+  fileId: zId,
+  filename: z.string(),
+  contentType: z.string(),
+  source: z.enum(['item_upload', 'general_upload']),
+  extractedDocumentId: zId.nullable(),
+});
+export type DocumentRequestPendingFile = z.infer<typeof zDocumentRequestPendingFile>;
+
+export const zDocumentRequestItemMatchCandidates = z.object({
+  itemId: zId,
+  bankLineId: zId,
+  bankDate: zLocalDate,
+  bankAmount: z.string(),
+  bankDescription: z.string(),
+  itemStatus: zDocumentRequestItemStatus,
+  receivedCount: z.number().int().nonnegative(),
+  candidates: z.array(zDocumentRequestMatchCandidate),
+  pendingFiles: z.array(zDocumentRequestPendingFile),
+});
+export type DocumentRequestItemMatchCandidates = z.infer<typeof zDocumentRequestItemMatchCandidates>;
+
+export const zDocumentRequestAssistExplanation = z.object({
+  ai: z.enum(['used', 'off', 'quiet', 'budget', 'busy', 'failed']),
+  text: z.string().nullable(),
+  fallbackText: z.string().nullable(),
+});
+export type DocumentRequestAssistExplanation = z.infer<typeof zDocumentRequestAssistExplanation>;
+
+export const zDocumentRequestMatchCandidatesResult = z.object({
+  requestId: zId,
+  legalEntityId: zId,
+  status: zDocumentRequestStatus,
+  dueDate: zLocalDate,
+  overdue: z.boolean(),
+  reminderDraft: z.string(),
+  items: z.array(zDocumentRequestItemMatchCandidates),
+  generalFiles: z.array(zDocumentRequestPendingFile),
+  lyAssist: zDocumentRequestAssistExplanation.optional(),
+});
+export type DocumentRequestMatchCandidatesResult = z.infer<typeof zDocumentRequestMatchCandidatesResult>;
+
+export const zDocumentRequestApproveMatchInput = z
+  .object({
+    requestId: zId,
+    itemId: zId,
+    documentId: zId.optional(),
+    voucherId: zId.optional(),
+    counterAccount: z.string().trim().min(1).max(20).optional(),
+  })
+  .refine((v) => v.documentId !== undefined || v.voucherId !== undefined, {
+    message: 'Either documentId or voucherId is required',
+  });
+export type DocumentRequestApproveMatchInput = z.infer<typeof zDocumentRequestApproveMatchInput>;
+
+export const zDocumentRequestApproveMatchResult = z.object({
+  requestId: zId,
+  itemId: zId,
+  bankLineId: zId,
+  outcome: z.enum(['matched', 'proposal_created']),
+  matchedDocumentId: zId.nullable(),
+  voucherId: zId.nullable(),
+  linkId: zId.nullable(),
+  proposalId: zId.nullable(),
+  requestCompleted: z.boolean(),
+});
+export type DocumentRequestApproveMatchResult = z.infer<typeof zDocumentRequestApproveMatchResult>;

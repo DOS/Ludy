@@ -168,6 +168,7 @@ import {
   type CashForecastFacts,
   type BudgetAlertFacts,
   type RecurringSalesBriefFacts,
+  type DocumentRequestAssistFacts,
   type WriterChannel,
 } from '../src/index.ts';
 import {
@@ -919,6 +920,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         recurringSalesBrief: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
       });
       const res = await reader.recurringSalesBrief({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.document_request_assist: refuses every injection payload via InboxReader.documentRequestAssist', async () => {
+    cover('finance.document_request_assist');
+    const facts: DocumentRequestAssistFacts = {
+      language: 'vi',
+      openItemCount: 2,
+      receivedPendingReviewCount: 1,
+      generalUploadCount: 1,
+      exactMatchCount: 1,
+      nearVarianceMatchCount: 1,
+      ambiguousItemCount: 1,
+      overdue: true,
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        documentRequestAssist: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      const res = await reader.documentRequestAssist({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });

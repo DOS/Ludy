@@ -914,6 +914,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
   'hr.org_holiday_override': { from: 'ludy_hr.org_holiday_override', omit: [] },
   'hr.recurring_allowance': { from: 'ludy_hr.recurring_allowance', omit: [] },
+  'hr.attendance_bonus_policy': { from: 'ludy_hr.attendance_bonus_policy', omit: [] },
+  'hr.payroll_branch_allocation': { from: 'ludy_hr.payroll_branch_allocation', omit: [] },
   'hr.kpi_commission_entry': { from: 'ludy_hr.kpi_commission_entry', omit: [] },
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
