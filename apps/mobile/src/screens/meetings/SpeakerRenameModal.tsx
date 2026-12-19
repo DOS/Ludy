@@ -48,6 +48,11 @@ export interface SpeakerRenameModalProps {
   onMeetingNotFound: () => void;
 }
 
+/** Fail closed: a missing user or an unbound session never matches. */
+function isBoundTo(bound: string | null, userId: string | null): boolean {
+  return userId !== null && bound !== null && bound === userId;
+}
+
 function SuggestionChip(props: {
   option: SpeakerSuggestionOption;
   selected: boolean;
@@ -139,9 +144,22 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
   const actingRef = useRef(false);
   const requestSeqRef = useRef(0);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
-  scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const onRenamedRef = useRef(onRenamed);
+  const onLabelGoneRef = useRef(onLabelGone);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}:${targetLabel ?? ''}`;
+  const scopeRef = useRef(currentScope);
+
+  // Keep the latest callbacks and scope in refs without writing refs during render.
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    onRenamedRef.current = onRenamed;
+    onLabelGoneRef.current = onLabelGone;
+    onScopeRevokedRef.current = onScopeRevoked;
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+    scopeRef.current = currentScope;
+  }, [onClose, onRenamed, onLabelGone, onScopeRevoked, onMeetingNotFound, currentScope]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -162,9 +180,11 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
 
   useEffect(() => {
     resetModalState();
-  }, [visible, targetLabel, serverUrl, orgSlug, userId, meetingId, isReadOnly]);
+  }, [visible, targetLabel, serverUrl, orgSlug, userId, meetingId, isReadOnly, isRecorder, role]);
 
   useEffect(() => {
+    if (!visible) return undefined;
+    const subscribedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
@@ -173,13 +193,14 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
+        isBoundTo(bound, userId) &&
+        meetingsCache.epoch() === subscribedEpoch;
       if (!stillValid && mountedRef.current) {
         resetModalState();
         onCloseRef.current();
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [visible, serverUrl, orgSlug, userId]);
 
   const isOpen = visible && targetLabel !== null && role !== 'viewer' && isRecorder && !isReadOnly;
 
@@ -202,11 +223,12 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
     queryFn: async ({ signal }) => {
       if (!summaryRunId) return [];
       const startEpoch = meetingsCache.epoch();
+      const activeScope = scopeRef.current;
       const outcome = await loadMeetingSpeakerSuggestions(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: fencedKernelError(activeScope, startEpoch),
         },
         {
           meetingId,
@@ -216,16 +238,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
         },
       );
 
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const stillActive =
-        !signal.aborted &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId) &&
-        meetingsCache.epoch() === startEpoch;
+      const stillActive = !signal.aborted && isSameTenantEpoch(activeScope, startEpoch);
 
       if (!stillActive) {
         throw new Error('stale-session');
@@ -234,10 +247,10 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           onCloseRef.current();
-          onScopeRevoked();
+          onScopeRevokedRef.current();
         } else if (outcome.reason === 'not-found') {
           onCloseRef.current();
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
         }
         throw Object.assign(new Error(outcome.reason), { reason: outcome.reason });
       }
@@ -259,11 +272,12 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
     queryKey: quickPicksQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = scopeRef.current;
       const picks = await loadDeterministicSpeakerQuickPicks(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: fencedKernelError(activeScope, startEpoch),
         },
         {
           meetingId,
@@ -274,16 +288,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
         },
       );
 
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const stillActive =
-        !signal.aborted &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId) &&
-        meetingsCache.epoch() === startEpoch;
+      const stillActive = !signal.aborted && isSameTenantEpoch(activeScope, startEpoch);
 
       if (!stillActive) {
         throw new Error('stale-session');
@@ -335,12 +340,20 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isBoundTo(bound, userId)
     );
   }
 
+  /** Late kernel errors from a superseded tenant, user or epoch must never log out the active session. */
+  function fencedKernelError(activeScope: string, startEpoch: number) {
+    return (err: unknown): void => {
+      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      void session.reportKernelError(err);
+    };
+  }
+
   function handleRequestClose() {
-    if (submitting) return;
+    if (actingRef.current || submitting) return;
     resetModalState();
     onClose();
   }
@@ -377,7 +390,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
     }
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
     const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setSubmitting(true);
@@ -389,7 +402,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: fencedKernelError(activeScope, startEpoch),
         },
         {
           meetingId,
@@ -407,13 +420,13 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onClose();
-          onScopeRevoked();
+          onCloseRef.current();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onClose();
-          onMeetingNotFound();
+          onCloseRef.current();
+          onMeetingNotFoundRef.current();
           return;
         }
         if (outcome.reason === 'speaker-name-taken' && !confirmMerge) {
@@ -423,7 +436,11 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
         if (outcome.reason === 'speaker-label-gone') {
           setPendingMerge(null);
           setSubmitError(t(safeMeetingErrorKey(outcome.reason)));
-          void onLabelGone();
+          try {
+            await onLabelGoneRef.current();
+          } catch {
+            // The parent refresh failed; the label-gone message above already tells the user what happened.
+          }
           return;
         }
         setSubmitError(
@@ -434,14 +451,22 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
         return;
       }
 
-      await onRenamed({
-        oldLabel: targetLabel,
-        newName: outcome.value.name,
-        lines: outcome.value.lines,
-      });
+      try {
+        await onRenamedRef.current({
+          oldLabel: targetLabel,
+          newName: outcome.value.name,
+          lines: outcome.value.lines,
+        });
+      } catch {
+        if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
+          setPendingMerge(null);
+          setSubmitError(t('meetings.detail.error.refused'));
+        }
+        return;
+      }
       if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
         resetModalState();
-        onClose();
+        onCloseRef.current();
       }
     } finally {
       if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
@@ -497,7 +522,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
                     key={`vy:${option.name}`}
                     option={option}
                     selected={normalizedTyped === option.name}
-                    disabled={submitting}
+                    disabled={submitting || isReadOnly}
                     onPress={() => {
                       setCustomName(option.name);
                       setValidationError(null);
@@ -521,7 +546,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
                     key={`${option.source}:${option.name}`}
                     option={option}
                     selected={normalizedTyped === option.name}
-                    disabled={submitting}
+                    disabled={submitting || isReadOnly}
                     onPress={() => {
                       setCustomName(option.name);
                       setValidationError(null);
@@ -545,7 +570,7 @@ export function SpeakerRenameModal(props: SpeakerRenameModalProps) {
                     key={`existing:${option.name}`}
                     option={option}
                     selected={normalizedTyped === option.name}
-                    disabled={submitting}
+                    disabled={submitting || isReadOnly}
                     onPress={() => {
                       setCustomName(option.name);
                       setValidationError(null);
