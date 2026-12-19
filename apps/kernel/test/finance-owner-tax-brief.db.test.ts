@@ -309,45 +309,58 @@ suite('owner tax confirmation brief and period carry-forward product flows (#873
     const purchaseDocId = randomUUID();
     const saleDocId = randomUUID();
     await admin(async (a) => {
-      await a.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
-         VALUES ($1, $2, 'organization', 'NCC Tiền Mặt', '0101234567')`,
-        [orgId, partyId],
-      );
-      await a.query(
-        `INSERT INTO ludy_finance.purchase_document (
-          org_id, id, legal_entity_id, party_id, direction, invoice_series, invoice_number, invoice_date,
-          currency, subtotal, vat_amount, total, payment_method, created_by
-        ) VALUES
-          ($1, $2, $3, $4, 'purchase', '1C26TAA', '0005001', '2026-05-10', 'VND', '9000000', '900000', '9900000', 'TM', $5),
-          ($1, $6, $3, $4, 'sale', '1C26TBB', '0005002', '2026-05-11', 'VND', '20000000', '2000000', '22000000', 'CK', $5)`,
-        [orgId, purchaseDocId, entityA, partyId, owner, saleDocId],
-      );
+      await a.query('BEGIN');
+      try {
+        await a.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
+           VALUES ($1, $2, 'organization', 'NCC Tiền Mặt', '0101234567')`,
+          [orgId, partyId],
+        );
+        await a.query(
+          `INSERT INTO ludy_finance.purchase_document (
+            org_id, id, legal_entity_id, party_id, direction, invoice_series, invoice_number, invoice_date,
+            currency, subtotal, vat_amount, total, payment_method, created_by
+          ) VALUES
+            ($1, $2, $3, $4, 'purchase', '1C26TAA', '0005001', '2026-05-10', 'VND', '9000000', '900000', '9900000', 'TM', $5),
+            ($1, $6, $3, $4, 'sale', '1C26TBB', '0005002', '2026-05-11', 'VND', '20000000', '2000000', '22000000', 'CK', $5)`,
+          [orgId, purchaseDocId, entityA, partyId, owner, saleDocId],
+        );
+        const purchaseEntryId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, '2026-05-10', 'Cash purchase above threshold', 'finance.purchase_document', $2, $3) RETURNING id`,
+            [orgId, purchaseDocId, entityA],
+          )
+        ).rows[0]?.id as string;
+        await a.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES
+             ($1, $2, 1, '6421', '9000000', '0'),
+             ($1, $2, 2, '1331', '900000', '0'),
+             ($1, $2, 3, '1111', '0', '9900000')`,
+          [orgId, purchaseEntryId],
+        );
+        const saleEntryId = (
+          await a.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, '2026-05-11', 'Output VAT sale', 'finance.purchase_document', $2, $3) RETURNING id`,
+            [orgId, saleDocId, entityA],
+          )
+        ).rows[0]?.id as string;
+        await a.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES
+             ($1, $2, 1, '1121', '22000000', '0'),
+             ($1, $2, 2, '5111', '0', '20000000'),
+             ($1, $2, 3, '33311', '0', '2000000')`,
+          [orgId, saleEntryId],
+        );
+        await a.query('COMMIT');
+      } catch (err) {
+        await a.query('ROLLBACK');
+        throw err;
+      }
     });
-    await postEntry(
-      entityA,
-      '2026-05-10',
-      'Cash purchase above threshold',
-      [
-        ['6421', '9000000', '0'],
-        ['1331', '900000', '0'],
-        ['1111', '0', '9900000'],
-      ],
-      'finance.purchase_document',
-      purchaseDocId,
-    );
-    await postEntry(
-      entityA,
-      '2026-05-11',
-      'Output VAT sale',
-      [
-        ['1121', '22000000', '0'],
-        ['5111', '0', '20000000'],
-        ['33311', '0', '2000000'],
-      ],
-      'finance.purchase_document',
-      saleDocId,
-    );
 
     const mayBefore = await rt.query<OwnerTaxBriefPeriodResult>(
       'finance.tax_brief.period',
