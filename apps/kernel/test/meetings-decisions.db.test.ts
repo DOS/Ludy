@@ -671,8 +671,8 @@ suite('the decision register (#6257)', () => {
     expect(texts(await list('lan', { q: '_' }))).toHaveLength(4);
   });
 
-  // #10077: meetings whose decisions array has only blank strings or non-strings must not appear in series, rowSeries, or linkedTargets.
-  it('excludes blank-only and non-string decision arrays from series, rowSeries, deals, and projects (#10077)', async () => {
+  // #10077: meetings whose decisions array has only blank/empty strings (meeting_result_decisions_strings already enforces string elements in Postgres) must not appear in series, rowSeries, or linkedTargets.
+  it('excludes blank-only decision arrays from series, rowSeries, deals, and projects (#10077)', async () => {
     const phantomSeries = randomUUID();
     const mixedSeries = randomUUID();
     const phantomDeal = randomUUID();
@@ -681,25 +681,25 @@ suite('the decision register (#6257)', () => {
     const realProject = randomUUID();
 
     const mBlankOnly = await meeting({ daysAgo: 1, title: 'Họp chỉ có dòng trống', seriesId: phantomSeries, decisions: ['   ', '\t\n'] });
-    const mNonString = await meeting({ daysAgo: 2, title: 'Họp chỉ có số', seriesId: mixedSeries, decisions: [123, null, true] });
+    const mEmptyStr = await meeting({ daysAgo: 2, title: 'Họp chỉ có chuỗi rỗng', seriesId: mixedSeries, decisions: ['', '  '] });
     const mReal = await meeting({ daysAgo: 5, title: 'Họp có quyết định thật', seriesId: mixedSeries, decisions: ['Quyết định thật duy nhất'] });
     await link(mBlankOnly, 'deal_id', phantomDeal);
-    await link(mNonString, 'project_id', phantomProject);
+    await link(mEmptyStr, 'project_id', phantomProject);
     await link(mReal, 'deal_id', realDeal);
     await link(mReal, 'project_id', realProject);
 
     const r = await list('lan');
     expect(texts(r)).toEqual(['Quyết định thật duy nhất']);
-    // phantomSeries is omitted; mixedSeries counts only mReal and takes mReal's title (not the newer blank/non-string mNonString).
+    // phantomSeries is omitted; mixedSeries counts only mReal and takes mReal's title (not the newer blank-only mEmptyStr).
     expect(r.series).toEqual([{ seriesId: mixedSeries, title: 'Họp có quyết định thật', meetings: 1 }]);
     expect(r.deals).toEqual([realDeal]);
     expect(r.projects).toEqual([realProject]);
 
-    // Also verify rowSeries past the newest 30 series excludes blank/non-string meetings from count and title.
+    // Also verify rowSeries past the newest 30 series excludes blank-only meetings from count and title.
     // mixedSeries + 29 new series fill DECISIONS_SERIES_MAX (30), pushing olderSeries into rowSeries.
     const olderSeries = randomUUID();
     await meeting({ daysAgo: 90, title: 'Chuỗi cũ thật', seriesId: olderSeries, decisions: ['Quyết định chuỗi cũ'] });
-    await meeting({ daysAgo: 85, title: 'Chuỗi cũ rỗng', seriesId: olderSeries, decisions: ['   ', 456] });
+    await meeting({ daysAgo: 85, title: 'Chuỗi cũ rỗng', seriesId: olderSeries, decisions: ['   ', '\t'] });
     for (let i = 0; i < 29; i += 1) {
       await meeting({ daysAgo: 60 - i, title: `Chuỗi mới ${i}`, seriesId: randomUUID(), decisions: [`Quyết định mới ${i}`] });
     }

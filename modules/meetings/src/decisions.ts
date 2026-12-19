@@ -114,7 +114,9 @@ async function canReadFilterTargets(
       const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', {
         dealIds: [dealId],
       });
-      if (resolved.status === 'ok' && !resolved.value.some((d) => d.id.toLowerCase() === dealId)) {
+      if (resolved.status === 'ok') {
+        if (!resolved.value.some((d) => d.id.toLowerCase() === dealId)) return false;
+      } else if (resolved.status !== 'not_installed') {
         return false;
       }
     } catch (error: unknown) {
@@ -128,7 +130,9 @@ async function canReadFilterTargets(
       const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', {
         projectIds: [projectId],
       });
-      if (resolved.status === 'ok' && !resolved.value.some((p) => p.id.toLowerCase() === projectId)) {
+      if (resolved.status === 'ok') {
+        if (!resolved.value.some((p) => p.id.toLowerCase() === projectId)) return false;
+      } else if (resolved.status !== 'not_installed') {
         return false;
       }
     } catch (error: unknown) {
