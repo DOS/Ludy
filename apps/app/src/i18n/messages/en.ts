@@ -27922,6 +27922,7 @@ export const en = {
       finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
       finance_tax_calendar_brief: 'Unified tax calendar priority brief and top 3 urgent deadlines from {finance}',
       finance_recurring_sales_brief: 'Upcoming recurring sales invoice billing and unissued draft brief from {finance}',
+      finance_document_request_assist: 'Document request upload review and minor variance explanation from {finance}',
       finance_year_end_explain: 'A short note ordering the open items of the year-end checklist',
       finance_household_qtt_explain: 'Plain-words explanation of the 02/CNKD-TNCN-QTT household worksheet',
       finance_ask_books: 'Read a question about the books and choose a report',

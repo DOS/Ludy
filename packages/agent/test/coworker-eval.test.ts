@@ -326,6 +326,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    documentRequestAssist: async () => ({
+      output: {
+        sentence:
+          'Có dấu hiệu chứng từ lệch nhẹ và đang chờ xác nhận đúng dòng cho tệp tải lên chung.',
+      },
+      usage: zeroUsage,
+    }),
     vatLate: async () => ({ output: { sentence: 'Hóa đơn HD001 lập muộn cho kỳ 2026-08.' }, usage: zeroUsage }),
     stockMatch: async () => ({ output: { answers: [{ line: 1, item: 1, reason: 'Trung ten Ca phe Arabica' }] }, usage: zeroUsage }),
     reorder: async () => ({ output: { text: 'De nghi dat them 10 kg Ca phe tu Nha cung cap X.' }, usage: zeroUsage }),
