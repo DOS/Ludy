@@ -1112,22 +1112,23 @@ export async function convertSignDocx(file: File, orgSlug?: string | null): Prom
   throw new ClientError('sign.docxTimedOut', (t) => t('sign.docxTimedOut'));
 }
 
-export type { SignDriveImportCompletedResult, SignDriveImportResult };
+export type { SignDriveImportCompletedResult };
 
 const DRIVE_IMPORT_POLL_INTERVAL_MS = 1_000;
 const DRIVE_IMPORT_TIMEOUT_MS = 90_000;
 
 export async function importSignFromGoogleDrive(fileId: string): Promise<SignDriveImportCompletedResult> {
-  let payload: SignDriveImportResult = await client.sign.driveImport.start({ fileId });
-  if (payload.status === 'completed') return payload;
+  const started: SignDriveImportResult = await client.sign.driveImport.start({ fileId });
+  if (started.status === 'completed') return started;
 
+  const jobId = started.jobId;
   const deadline = Date.now() + DRIVE_IMPORT_TIMEOUT_MS;
   let lastTransientError: unknown = null;
   while (Date.now() < deadline) {
     const remaining = deadline - Date.now();
     await new Promise<void>((resolve) => setTimeout(resolve, Math.min(DRIVE_IMPORT_POLL_INTERVAL_MS, Math.max(1, remaining))));
     try {
-      payload = await client.sign.driveImport.status({ jobId: payload.jobId });
+      const payload = await client.sign.driveImport.status({ jobId });
       lastTransientError = null;
       if (payload.status === 'completed') return payload;
     } catch (error) {

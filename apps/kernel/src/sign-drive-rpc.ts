@@ -38,9 +38,9 @@ const SIGN_DRIVE_META_MAX_BYTES = 4_096;
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d] as const;
 
-const ERROR_MESSAGES: Readonly<Record<string, { status: 400 | 404 | 412 | 413 | 415 | 422 | 503; message: string }>> = {
+const ERROR_MESSAGES: Readonly<Record<string, { status: 400 | 404 | 409 | 413 | 415 | 422 | 503; message: string }>> = {
   SIGN_GOOGLE_NOT_CONNECTED: {
-    status: 412,
+    status: 409,
     message: 'Bạn chưa kết nối Google Drive trong phần Cài đặt (Cuộc họp) hoặc kết nối đã hết hạn. Vui lòng kết nối lại Google rồi thử lại.',
   },
   SIGN_DRIVE_INVALID_FILE_ID: {

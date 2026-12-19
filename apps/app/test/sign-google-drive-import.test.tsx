@@ -2,7 +2,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { messages } from '../src/i18n/messages/index.ts';
+import { en as enMessages } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import {
   GOOGLE_PICKER_MIME_TYPES,
   GOOGLE_PICKER_SIGN_DOCUMENT_MIME_TYPES,
@@ -23,7 +24,7 @@ import { GoogleDriveImportButton } from '../src/components/sign/google-drive-imp
 
 function renderButton(locale: 'vi' | 'en' = 'vi') {
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={messages[locale]}>
+    <IntlProvider locale={locale} messages={locale === 'vi' ? viMessages : enMessages}>
       <GoogleDriveImportButton onImported={() => undefined} onError={() => undefined} />
     </IntlProvider>,
   );

@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { getConfig } from '../../lib/auth.ts';
-import { errorMessage } from '../../lib/errors.ts';
+import { errorMessage } from '../../lib/api.ts';
 import {
   GOOGLE_PICKER_SIGN_DOCUMENT_MIME_TYPES,
   pickDriveFile,

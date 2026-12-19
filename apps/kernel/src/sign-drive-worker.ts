@@ -169,7 +169,7 @@ export async function runSignDriveImportJob(
   try {
     const adapter = deps.adapters.google_meet;
     if (!adapter) {
-      throw new DomainError('SIGN_GOOGLE_NOT_CONNECTED', 412, 'Chưa cấu hình kết nối Google Drive trên máy chủ');
+      throw new DomainError('SIGN_GOOGLE_NOT_CONNECTED', 409, 'Chưa cấu hình kết nối Google Drive trên máy chủ');
     }
 
     const credential = await freshCredential(

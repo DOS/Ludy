@@ -232,7 +232,7 @@ describe('runSignDriveImportJob (worker)', () => {
 });
 
 describe('handleSignDriveImportStart / Status (RPC)', () => {
-  it('returns SIGN_GOOGLE_NOT_CONNECTED (412) when caller has no active google_meet connection', async () => {
+  it('returns SIGN_GOOGLE_NOT_CONNECTED (409) when caller has no active google_meet connection', async () => {
     const store = makeStore();
     await expect(
       handleSignDriveImportStart({
@@ -249,7 +249,7 @@ describe('handleSignDriveImportStart / Status (RPC)', () => {
     ).rejects.toMatchObject({
       name: 'DomainError',
       code: 'SIGN_GOOGLE_NOT_CONNECTED',
-      status: 412,
+      status: 409,
     });
   });
 

@@ -120,7 +120,7 @@ const signDriveImportRequest = defineCommand({
     if (!conn) {
       throw new DomainError(
         'SIGN_GOOGLE_NOT_CONNECTED',
-        412,
+        409,
         'Bạn chưa kết nối Google Drive trong phần Cài đặt (Cuộc họp) hoặc kết nối đã hết hạn. Vui lòng kết nối lại Google rồi thử lại.',
       );
     }
