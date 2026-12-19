@@ -108,6 +108,8 @@ export interface WipeLocalDataDeps {
   clearMeetingsCache: () => Promise<void>;
   clearMeetingRecordingQueue?: () => Promise<void>;
   clearCaptureQueue: () => Promise<void>;
+  clearTeamworkCache?: () => Promise<void>;
+  clearTeamworkCaptureQueue?: () => Promise<void>;
   clearDeploymentAi: () => void;
 }
 
@@ -125,6 +127,8 @@ export async function wipeLocalMobileData(deps: WipeLocalDataDeps): Promise<void
     deps.clearMeetingsCache(),
     ...(deps.clearMeetingRecordingQueue ? [deps.clearMeetingRecordingQueue()] : []),
     deps.clearCaptureQueue(),
+    ...(deps.clearTeamworkCache ? [deps.clearTeamworkCache()] : []),
+    ...(deps.clearTeamworkCaptureQueue ? [deps.clearTeamworkCaptureQueue()] : []),
   ]);
 }
 

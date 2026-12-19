@@ -17,11 +17,22 @@ export interface HrDeepLinkRoute {
   employeeId?: string;
 }
 
+export type TeamworkDeepLinkSection = 'my-work' | 'projects' | 'notes';
+
+export interface TeamworkDeepLinkRoute {
+  kind: 'teamwork';
+  orgSlug: string;
+  section: TeamworkDeepLinkSection;
+  projectId?: string;
+  noteId?: string;
+}
+
 export type NativePushRoute =
   | { kind: 'approval'; orgSlug: string; proposalId: string }
   | { kind: 'conversation'; orgSlug: string; conversationId: string }
   | { kind: 'meeting'; orgSlug: string; meetingId: string }
   | HrDeepLinkRoute
+  | TeamworkDeepLinkRoute
   | { kind: 'inbox'; orgSlug: string };
 
 function validUuid(value: unknown): string | null {
@@ -165,6 +176,60 @@ function routeHrPath(orgSlug: string, rest: readonly string[], searchParams: URL
   return null;
 }
 
+function routeTeamworkPath(
+  orgSlug: string,
+  rest: readonly string[],
+  searchParams: URLSearchParams,
+): TeamworkDeepLinkRoute | null {
+  const section = rest[0];
+  if (section === 'my-work') {
+    if (rest.length !== 1) return null;
+    const projectParam = readSingleUuidParam(searchParams, 'projectId');
+    if (projectParam.present && !projectParam.value) return null;
+    return {
+      kind: 'teamwork',
+      orgSlug,
+      section: 'my-work',
+      ...(projectParam.value ? { projectId: projectParam.value } : {}),
+    };
+  }
+  if (section === 'projects') {
+    if (rest.length === 1) {
+      const projectParam = readSingleUuidParam(searchParams, 'projectId');
+      if (projectParam.present && !projectParam.value) return null;
+      return {
+        kind: 'teamwork',
+        orgSlug,
+        section: 'projects',
+        ...(projectParam.value ? { projectId: projectParam.value } : {}),
+      };
+    }
+    if (rest.length === 2) {
+      const projectId = validUuid(rest[1]);
+      return projectId ? { kind: 'teamwork', orgSlug, section: 'projects', projectId } : null;
+    }
+    return null;
+  }
+  if (section === 'notes') {
+    if (rest.length === 1) {
+      const noteParam = readSingleUuidParam(searchParams, 'note');
+      if (noteParam.present && !noteParam.value) return null;
+      return {
+        kind: 'teamwork',
+        orgSlug,
+        section: 'notes',
+        ...(noteParam.value ? { noteId: noteParam.value } : {}),
+      };
+    }
+    if (rest.length === 2) {
+      const noteId = validUuid(rest[1]);
+      return noteId ? { kind: 'teamwork', orgSlug, section: 'notes', noteId } : null;
+    }
+    return null;
+  }
+  return null;
+}
+
 function routeFromPath(rawPath: unknown): NativePushRoute | null {
   if (typeof rawPath !== 'string' || hasControlChar(rawPath)) return null;
   const trimmed = rawPath.trim();
@@ -213,6 +278,9 @@ function routeFromPath(rawPath: unknown): NativePushRoute | null {
   if (rest[0] === 'hr') {
     return routeHrPath(orgSlug, rest, parsed.searchParams);
   }
+  if (rest[0] === 'my-work' || rest[0] === 'projects' || rest[0] === 'notes') {
+    return routeTeamworkPath(orgSlug, rest, parsed.searchParams);
+  }
   return null;
 }
 
@@ -256,6 +324,9 @@ export function parseNativePushRoute(data: unknown): NativePushRoute | null {
           tab: 'payslips',
           ...(subjectId ? { runId: subjectId } : {}),
         };
+      case 'notes.todo_reminder':
+      case 'teamwork.my_work':
+        return { kind: 'teamwork', orgSlug, section: 'my-work' };
       default:
         break;
     }
