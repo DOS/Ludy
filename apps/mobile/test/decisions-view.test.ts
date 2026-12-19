@@ -585,7 +585,7 @@ describe('DecisionsView stale sessions, epoch wipe and revocation', () => {
 
   it('shows the fatal error banner for a live failure', () => {
     setQueryState({ data: undefined });
-    setQueryError(makeError('server', { epoch: 1, scope: SCOPE_A }));
+    setQueryError(makeError('refused', { epoch: 1, scope: SCOPE_A }));
     const tree = driver.render(makeProps());
     expect(findByType(tree, stubs.Banner).some((b) => b.props['tone'] === 'danger')).toBe(true);
     expect(bodyTexts(tree)).toContain(t('meetings.decisions.error'));
@@ -694,7 +694,7 @@ describe('DecisionsView in-flight locks', () => {
     const pending = createDeferred<void>();
     const refetch = vi.fn(() => pending.promise);
     setQueryState({ refetch });
-    setQueryError(makeError('server', { epoch: 1, scope: SCOPE_A }));
+    setQueryError(makeError('refused', { epoch: 1, scope: SCOPE_A }));
     const tree = driver.render(makeProps());
     const retry = findButton(tree, t('meetings.decisions.retry'));
     press(retry);
@@ -710,7 +710,7 @@ describe('DecisionsView in-flight locks', () => {
   it('skips Retry while a fetch is already running', () => {
     const refetch = vi.fn(async () => undefined);
     setQueryState({ refetch, isFetching: true });
-    setQueryError(makeError('server', { epoch: 1, scope: SCOPE_A }));
+    setQueryError(makeError('refused', { epoch: 1, scope: SCOPE_A }));
     const tree = driver.render(makeProps());
     press(findButton(tree, t('meetings.decisions.retry')));
     expect(refetch).not.toHaveBeenCalled();
