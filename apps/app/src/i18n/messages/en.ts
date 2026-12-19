@@ -32675,7 +32675,7 @@ export const en = {
       fieldMilestone: 'Milestone: {value}',
       fieldCycle: 'Cycle: {value}',
       fieldAddLabels: 'Add labels: {value}',
-      checkedOutWarning: '{count} selected task(s) are currently checked out by an AI agent; applying immediately may be rejected until the lock clears.',
+      checkedOutWarning: '{count} selected task(s) are currently checked out by an AI coworker; applying immediately may be rejected until the lock clears.',
       noFieldsHint: 'No single common triage field stood out for this batch. Adjust fields manually on the action bar.',
       reviewHint: 'Proposal only; nothing has been modified yet. Review, then stage into the bar or apply now.',
       stageBtn: 'Stage into bar',

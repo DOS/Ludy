@@ -32698,7 +32698,7 @@ export const vi = {
       fieldMilestone: 'Cột mốc: {value}',
       fieldCycle: 'Chu kỳ: {value}',
       fieldAddLabels: 'Thêm nhãn: {value}',
-      checkedOutWarning: 'Có {count} công việc đang được tác tử AI nhận xử lý; khi áp dụng ngay hệ thống có thể từ chối cho tới khi hết khóa.',
+      checkedOutWarning: 'Có {count} công việc đang được đồng nghiệp AI nhận xử lý; khi áp dụng ngay hệ thống có thể từ chối cho tới khi hết khóa.',
       noFieldsHint: 'Chưa có trường chung nổi bật cho nhóm công việc này. Bạn có thể chọn trực tiếp trên thanh thao tác.',
       reviewHint: 'Đây chỉ là đề xuất, chưa tự thay đổi dữ liệu. Bạn hãy rà soát rồi điền vào thanh chọn hoặc áp dụng ngay.',
       stageBtn: 'Điền vào thanh chọn',

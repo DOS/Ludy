@@ -242,7 +242,7 @@ suite('Projects Wave 32D Slice 3: Metered @Vy Bulk Triage Helper (#10296)', () =
       title: 'Archived task',
       assigneePositionId: null,
     });
-    await exec(owner, 'projects.project.update', { projectId: archivedProjectId, status: 'archived' });
+    await exec(owner, 'projects.project.archive', { projectId: archivedProjectId });
 
     const { projectId: noCyclesProjectId } = await exec<{ projectId: string }>(owner, 'projects.project.create', {
       name: 'No Cycles Project',
@@ -328,12 +328,12 @@ suite('Projects Wave 32D Slice 3: Metered @Vy Bulk Triage Helper (#10296)', () =
     const { label: bugLabel } = await exec<ProjectLabelMutateResult>(owner, 'projects.label.create', {
       projectId,
       name: 'loi',
-      colorToken: 'danger',
+      colorToken: 'destructive',
     });
     const { label: mobileLabel } = await exec<ProjectLabelMutateResult>(owner, 'projects.label.create', {
       projectId,
       name: 'mobile',
-      colorToken: 'info',
+      colorToken: 'label-blue',
     });
     await exec(owner, 'projects.task.set_metadata', {
       projectId,
@@ -433,8 +433,8 @@ suite('Projects Wave 32D Slice 3: Metered @Vy Bulk Triage Helper (#10296)', () =
           metered('projects.bulk_triage_suggest', async () => ({
             output: {
               columnId: todoColId,
-              priority: 'high',
-              issueType: 'bug',
+              priority: 'high' as const,
+              issueType: 'bug' as const,
               assigneePositionId: seatAllId,
               milestoneId: milestone.id,
               cycleId: activeCycle.id,

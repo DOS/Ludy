@@ -27,7 +27,6 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ProjectBoard,
-  ProjectBulkTriageAiState,
   ProjectBulkTriageSuggestResult,
   ProjectColumn,
   ProjectCycle,
@@ -224,8 +223,9 @@ const COL_TODO: ProjectColumn = {
   taskStatus: 'todo',
   sortKey: 'a',
   wipLimit: null,
-  colorToken: 'neutral',
-  isDefault: true,
+  color: 'neutral',
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
 };
 const COL_DOING: ProjectColumn = {
   id: '00000000-0000-4000-8000-000000000202',
@@ -234,8 +234,9 @@ const COL_DOING: ProjectColumn = {
   taskStatus: 'in_progress',
   sortKey: 'b',
   wipLimit: null,
-  colorToken: 'info',
-  isDefault: false,
+  color: 'primary',
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
 };
 const SEAT_MINH: ProjectSeat = {
   id: '00000000-0000-4000-8000-000000000301',
@@ -252,7 +253,10 @@ const MILESTONE_V1: ProjectMilestone = {
   status: 'open',
   targetOn: '2026-12-30',
   sortKey: 'a',
-  taskCounts: { total: 2, done: 0 },
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+  taskCount: 2,
+  doneTaskCount: 0,
 };
 const CYCLE_1: ProjectCycle = {
   id: '00000000-0000-4000-8000-000000000501',
@@ -263,22 +267,32 @@ const CYCLE_1: ProjectCycle = {
   status: 'active',
   startsOn: '2026-12-01',
   endsOn: '2026-12-14',
-  taskCounts: { total: 2, done: 0, open: 2 },
-  points: { total: 4, done: 0 },
+  startedAt: '2026-12-01T00:00:00Z',
+  completedAt: null,
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+  totalTasks: 2,
+  openTasks: 2,
+  doneTasks: 0,
+  cancelledTasks: 0,
+  totalPoints: 4,
+  donePoints: 0,
 };
 const LABEL_BUG: ProjectLabel = {
   id: '00000000-0000-4000-8000-000000000601',
   projectId: PROJECT_ID,
   name: 'Lỗi',
-  colorToken: 'danger',
+  colorToken: 'destructive',
   description: null,
+  createdAt: '2026-12-01T00:00:00Z',
 };
 const LABEL_MOBILE: ProjectLabel = {
   id: '00000000-0000-4000-8000-000000000602',
   projectId: PROJECT_ID,
   name: 'Di động',
-  colorToken: 'info',
+  colorToken: 'label-blue',
   description: null,
+  createdAt: '2026-12-01T00:00:00Z',
 };
 
 function makeTask(id: string, overrides: Partial<ProjectTaskCard> = {}): ProjectTaskCard {
@@ -289,28 +303,27 @@ function makeTask(id: string, overrides: Partial<ProjectTaskCard> = {}): Project
     description: null,
     status: 'todo',
     columnId: COL_TODO.id,
-    sortKey: 'a',
     priority: 'low',
     issueType: 'task',
     storyPoints: null,
     startOn: null,
     due: null,
     assigneePositionId: null,
-    assigneeTitle: null,
-    assigneeName: null,
-    assigneeIsAgent: false,
     milestoneId: null,
     milestoneName: null,
     cycleId: null,
     labels: [],
-    customFieldValues: [],
+    customFields: [],
     parentTaskId: null,
-    subIssueCounts: { total: 0, done: 0 },
+    subIssueCount: 0,
+    subIssueDoneCount: 0,
     revision: 1,
     tainted: false,
     checkedOut: false,
     commentCount: 0,
     attachmentCount: 0,
+    createdAt: '2026-12-01T00:00:00Z',
+    addedAt: '2026-12-01T00:00:00Z',
     checklist: [],
     ...overrides,
   };
@@ -604,19 +617,20 @@ describe('Wave 32D Slice 3: Metered @Vy Bulk Triage Helper UI (#10296)', () => {
   });
 
   it('shows deterministic fallback badges and notices for off/paused/budget/busy/refused and disables actions when empty', async () => {
-    const states: ProjectBulkTriageAiState[] = ['off', 'paused', 'budget', 'busy', 'refused'];
+    const states = [
+      { aiState: 'off', fallbackReason: 'ai_off' },
+      { aiState: 'paused', fallbackReason: 'paused' },
+      { aiState: 'budget', fallbackReason: 'budget_exceeded' },
+      { aiState: 'busy', fallbackReason: 'busy' },
+      { aiState: 'refused', fallbackReason: 'refused' },
+    ] as const;
 
-    for (const aiState of states) {
+    for (const { aiState, fallbackReason } of states) {
       state.suggestQueue.push(async () =>
         makeSuggestResult({
           source: 'deterministic',
           aiState,
-          fallbackReason:
-            aiState === 'off'
-              ? 'ai_off'
-              : aiState === 'budget'
-                ? 'budget_exceeded'
-                : aiState,
+          fallbackReason,
           checkedOutCount: 0,
           proposal: {
             columnId: null,
