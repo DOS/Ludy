@@ -289,13 +289,25 @@ const VI = {
   },
 } as const;
 
+// Build a deeply frozen, null-prototype copy of a string catalog so dynamic key lookups
+// never resolve inherited Object.prototype members and runtime code cannot mutate shared strings.
+type CatalogMap = { readonly [key: string]: string | CatalogMap };
+
+function freezeCatalog<V extends CatalogMap>(source: V): V {
+  const out = Object.create(null) as Record<string, string | CatalogMap>;
+  for (const [key, value] of Object.entries(source)) {
+    out[key] = typeof value === 'string' ? value : freezeCatalog(value);
+  }
+  return Object.freeze(out) as V;
+}
+
 // The same keys with any text: English may not repeat Vietnamese's literals, but must have every key (a missing one fails the type check and strings.test.ts).
 type Widen<V> = { readonly [K in keyof V]: V[K] extends string ? string : Widen<V[K]> };
 export type Strings = Widen<typeof VI>;
 
-export const VIETNAMESE: Strings = VI;
+export const VIETNAMESE: Strings = freezeCatalog<Strings>(VI);
 
-export const ENGLISH: Strings = {
+const EN: Strings = {
   title: 'Ludy',
   signInSubtitle: 'Record meetings and capture quick notes to Ludy Cloud.',
   signIn: 'Sign in to Ludy',
@@ -582,18 +594,114 @@ export const ENGLISH: Strings = {
   },
 };
 
-// English for an English browser (en, en-US, en-GB...); Vietnamese for anything else, including no language at all.
-export function chooseStrings(language: string | undefined | null): Strings {
-  return typeof language === 'string' && /^en(-|_|$)/i.test(language.trim()) ? ENGLISH : VIETNAMESE;
+export const ENGLISH: Strings = freezeCatalog<Strings>(EN);
+
+const STRICT_EN_BCP47_RE = /^en(?:[-_][a-z0-9]{1,8})*$/i;
+const MAX_LANGUAGE_TAG_LENGTH = 128;
+const MAX_NAVIGATOR_LANGUAGES = 64;
+
+function hasControlOrBidi(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x061c ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
-// The browser's own language (the language of its interface), or the page's when there is no extension API (a unit test under Node).
-function browserLanguage(): string | undefined {
-  try {
-    return chrome.i18n.getUILanguage();
-  } catch {
-    return typeof navigator === 'undefined' ? undefined : navigator.language;
+// English for a strict BCP-47 English tag (en, en-US, en-GB, EN_us...); Vietnamese for anything else,
+// including blank, malformed, overlong, or control/bidi-bearing inputs.
+export function chooseStrings(language: string | undefined | null): Strings {
+  if (typeof language !== 'string' || language.length === 0 || language.length > MAX_LANGUAGE_TAG_LENGTH) {
+    return VIETNAMESE;
   }
+  if (hasControlOrBidi(language)) return VIETNAMESE;
+  const trimmed = language.replace(/^ +| +$/g, '');
+  return STRICT_EN_BCP47_RE.test(trimmed) ? ENGLISH : VIETNAMESE;
+}
+
+export interface BrowserLanguageEnv {
+  readonly chrome?: unknown;
+  readonly navigator?: unknown;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
+function readChromeGlobal(): unknown {
+  return typeof chrome === 'undefined' ? undefined : chrome;
+}
+
+function readNavigatorGlobal(): unknown {
+  return typeof navigator === 'undefined' ? undefined : navigator;
+}
+
+// The browser's own language (the language of its interface), falling back to navigator.language and
+// navigator.languages when there is no extension API (or when it is blank, non-string, or restricted).
+export function browserLanguage(env?: BrowserLanguageEnv): string | undefined {
+  const useEnv = env !== undefined;
+
+  try {
+    const chromeObj: unknown = useEnv ? env.chrome : readChromeGlobal();
+    if (typeof chromeObj === 'object' && chromeObj !== null) {
+      const i18n: unknown = (chromeObj as { i18n?: unknown }).i18n;
+      if (typeof i18n === 'object' && i18n !== null) {
+        const getUILanguage: unknown = (i18n as { getUILanguage?: unknown }).getUILanguage;
+        if (typeof getUILanguage === 'function') {
+          const candidate = nonEmptyString((getUILanguage as () => unknown).call(i18n));
+          if (candidate !== undefined) return candidate;
+        }
+      }
+    }
+  } catch {
+    // Fall through to navigator when chrome.i18n is absent, restricted, or throws.
+  }
+
+  let navObj: unknown;
+  try {
+    navObj = useEnv ? env.navigator : readNavigatorGlobal();
+  } catch {
+    return undefined;
+  }
+
+  if (typeof navObj === 'object' && navObj !== null) {
+    try {
+      const candidate = nonEmptyString((navObj as { language?: unknown }).language);
+      if (candidate !== undefined) return candidate;
+    } catch {
+      // Fall through to navigator.languages when navigator.language is restricted or throws.
+    }
+
+    try {
+      const langs: unknown = (navObj as { languages?: unknown }).languages;
+      if (Array.isArray(langs)) {
+        const limit = Math.min(langs.length, MAX_NAVIGATOR_LANGUAGES);
+        for (let i = 0; i < limit; i += 1) {
+          try {
+            if (!Object.hasOwn(langs, i)) continue;
+            const candidate = nonEmptyString(langs[i]);
+            if (candidate !== undefined) return candidate;
+          } catch {
+            // Skip throwing element getters and continue scanning remaining preferences.
+          }
+        }
+      }
+    } catch {
+      // Fall back to default catalog when navigator.languages is restricted or throws.
+    }
+  }
+
+  return undefined;
 }
 
 export const T: Strings = chooseStrings(browserLanguage());
