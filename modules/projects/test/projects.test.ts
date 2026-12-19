@@ -586,6 +586,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.tasks_from_source.seats',
       'projects.tasks_from_source.status',
       'projects.template.list',
+      'projects.time.billing_audit_source',
       'projects.time.export_csv',
       'projects.time.invoice_handoff',
       'projects.time.summary',

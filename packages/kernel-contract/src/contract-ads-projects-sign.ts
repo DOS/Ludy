@@ -251,6 +251,8 @@ import {
   zProjectTimeUnmarkHrPayoutResult,
   zProjectTimeWeeklyGridInput,
   zProjectTimeWeeklyGridResult,
+  zProjectTimeBillingAuditInput,
+  zProjectTimeBillingAuditResult,
   zProjectExpenseCostAuditInput,
   zProjectExpenseCostAuditResult,
   zProjectExpenseCreateInput,
@@ -1629,6 +1631,9 @@ export const projectsContract = {
     unmarkHrPayout: oc
       .input(zProjectTimeUnmarkHrPayoutInput.extend({ idempotencyKey: zId }))
       .output(zProjectTimeUnmarkHrPayoutResult),
+    vyBillingAudit: oc
+      .input(zProjectTimeBillingAuditInput)
+      .output(zProjectTimeBillingAuditResult),
   },
   handoverPack: {
     generateDraft: oc

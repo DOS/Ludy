@@ -116,6 +116,16 @@ export {
   type ProjectExpenseCostAuditSource,
 };
 import {
+  projectTimeBillingAuditQueries,
+  projectTimeBillingAuditSource,
+  type ProjectTimeBillingAuditSource,
+} from './time-billing-audit.ts';
+export {
+  projectTimeBillingAuditQueries,
+  projectTimeBillingAuditSource,
+  type ProjectTimeBillingAuditSource,
+};
+import {
   projectRetainerAdvisorInputs,
   projectRetainerCommands,
   projectRetainerQueries,
@@ -1108,6 +1118,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
   ...projectTimesheetBridgeQueries,
+  ...projectTimeBillingAuditQueries,
   projectBudgetRetainerRollover,
   projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
