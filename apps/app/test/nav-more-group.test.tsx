@@ -2,6 +2,7 @@
 // The "Thêm" group at the foot of an app menu (lean navigation F1, #4790). The real manifests flag Hàng hóa and Sổ sách in Tài chính (F2, #4792), Lịch hẹn, Quảng cáo and Báo cáo in Engage (F5, #4795), Tuyển dụng in
 // Nhân sự (F6, #4796) and Xác minh tệp in eSign (F7, #4797). Everything here is the real shell code and the real manifests: the menus, the current-item marker, the palette's list, the role filter.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
@@ -44,6 +45,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { ALL_NAV, APPS, NAV_KEYWORDS, TAB_GROUPS, appOfPath, currentMenuItem, installedApps, isShellItemHidden, paletteName, tabGroupOfPath, visibleApps } = await import('../src/lib/apps.ts');
 const { ShellNav } = await import('../src/components/app-nav.tsx');
+const { AppRail } = await import('../src/components/app-rail.tsx');
 const { filterPalette } = await import('../src/lib/palette.ts');
 
 const ALL_MODULES = ['kernel', 'finance', 'hr', 'social', 'crm', 'ads', 'notes', 'meetings', 'projects', 'sign'];
@@ -413,10 +415,32 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
     expect(appOfPath('/acme/social/notifications')).toBe('marketing');
   });
 
-  it('keeps the dot on Marketing in the app list for unread post updates (#7972, #8777)', () => {
-    const dot = (html: string) => html.split('size-2 shrink-0 rounded-full bg-primary').length - 1;
-    expect(dot(shell('/acme/overview'))).toBe(0);
-    expect(dot(shell('/acme/overview', 'vi', 'sidebar', apps, {}, { marketing: true }))).toBe(1);
+  it('keeps the dot on Marketing in the AppRail for unread post updates (#7972, #8777, #10087)', () => {
+    const rail = (appDots: Record<string, boolean> = {}) => {
+      state.pathname = '/acme/overview';
+      setActiveLocale('vi');
+      return renderToStaticMarkup(
+        <I18nProvider>
+          <TooltipProvider>
+            <AppRail
+              slug="acme"
+              apps={apps}
+              currentAppId={null}
+              badges={{}}
+              appDots={appDots}
+              vyOpen={false}
+              onOpenVy={() => undefined}
+              canUseVy
+              gmName="Vy"
+            />
+          </TooltipProvider>
+        </I18nProvider>,
+      );
+    };
+    const dot = (html: string) => html.split('rounded-full bg-primary').length - 1;
+    expect(dot(rail())).toBe(0);
+    expect(dot(rail({ marketing: true }))).toBe(1);
+    expect(rail({ marketing: true })).toContain('aria-label="Marketing (Chưa đọc)"');
   });
 
   it('finds every moved screen in Ctrl K by its old name', () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Meeting window recognition for Ludy Desktop (#4516): classifies visible native client windows (Zoom, Microsoft Teams, Zalo PC,
 // Slack) from executable basename without ever scraping window titles into a meetingKey. Also checks pasted join addresses cleanly.
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,12 +33,25 @@ const KNOWN_EXECUTABLES = new Map<string, { client: MeetingClientKind; appName: 
 ]);
 
 const IGNORED_TITLES = new Set(['msctfime ui', 'default ime', 'program manager']);
+const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085]+/g;
+const CONTROL_AND_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
+const MAX_WINDOW_TITLE_CODE_POINTS = 120;
+
+function sanitizeWindowTitle(rawTitle: string): string {
+  const collapsed = rawTitle
+    .replace(CONTROL_WHITESPACE_RE, ' ')
+    .replace(CONTROL_AND_BIDI_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!collapsed) return '';
+  return Array.from(collapsed.toWellFormed()).slice(0, MAX_WINDOW_TITLE_CODE_POINTS).join('').trim();
+}
 
 export function classifyMeetingWindow(win: NativeWindowInfo): OfferedWindow | null {
   const exeKey = win.exe.trim().toLowerCase();
   const match = KNOWN_EXECUTABLES.get(exeKey);
   if (!match || !Number.isInteger(win.pid) || win.pid <= 0) return null;
-  const cleanTitle = win.title.replace(/\s+/g, ' ').trim().slice(0, 120);
+  const cleanTitle = sanitizeWindowTitle(win.title);
   if (!cleanTitle || IGNORED_TITLES.has(cleanTitle.toLowerCase())) return null;
   return {
     hwnd: win.hwnd,
@@ -115,6 +128,14 @@ export type ExecHelper = (exePath: string, args: readonly string[]) => Promise<{
 export const DEFAULT_EXEC_HELPER_TIMEOUT_MS = 4000;
 export const DEFAULT_EXEC_HELPER_MAX_STDOUT_BYTES = 1024 * 1024;
 export const DEFAULT_EXEC_HELPER_MAX_STDERR_BYTES = 64 * 1024;
+const MAX_EXEC_HELPER_TIMEOUT_MS = 2_147_483_647;
+
+function normalizePositiveBound(value: number | undefined, fallback: number, max?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return fallback;
+  const floored = Math.floor(value);
+  if (floored <= 0) return fallback;
+  return max !== undefined ? Math.min(floored, max) : floored;
+}
 
 export function createExecHelper(
   options: {
@@ -125,18 +146,43 @@ export function createExecHelper(
   } = {},
 ): ExecHelper {
   const spawnImpl = options.spawnImpl ?? spawn;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_EXEC_HELPER_TIMEOUT_MS;
-  const maxStdoutBytes = options.maxStdoutBytes ?? DEFAULT_EXEC_HELPER_MAX_STDOUT_BYTES;
-  const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_EXEC_HELPER_MAX_STDERR_BYTES;
+  const timeoutMs = normalizePositiveBound(
+    options.timeoutMs,
+    DEFAULT_EXEC_HELPER_TIMEOUT_MS,
+    MAX_EXEC_HELPER_TIMEOUT_MS,
+  );
+  const maxStdoutBytes = normalizePositiveBound(options.maxStdoutBytes, DEFAULT_EXEC_HELPER_MAX_STDOUT_BYTES);
+  const maxStderrBytes = normalizePositiveBound(options.maxStderrBytes, DEFAULT_EXEC_HELPER_MAX_STDERR_BYTES);
 
   return (exePath, args) =>
     new Promise((resolve) => {
-      const child = spawnImpl(exePath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let child: ChildProcess;
+      try {
+        child = spawnImpl(exePath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch {
+        resolve({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' });
+        return;
+      }
+
       const out: Buffer[] = [];
       const err: Buffer[] = [];
       let outBytes = 0;
       let errBytes = 0;
       let settled = false;
+
+      const destroyStream = (stream: ChildProcess['stdout'], listener: (chunk: Buffer | string) => void) => {
+        if (!stream) return;
+        try {
+          stream.removeListener('data', listener);
+        } catch {
+          // ignore listener cleanup error
+        }
+        try {
+          stream.destroy();
+        } catch {
+          // ignore stream destroy error
+        }
+      };
 
       const finish = (res: { code: number | null; stdout: string; stderr: string }) => {
         if (settled) return;
@@ -145,43 +191,68 @@ export function createExecHelper(
         resolve(res);
       };
 
-      const timer = setTimeout(() => {
+      const abortChild = (res: { code: number | null; stdout: string; stderr: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        out.length = 0;
+        err.length = 0;
+        outBytes = 0;
+        errBytes = 0;
         try {
           child.kill();
         } catch {
           // ignore kill error
         }
-        finish({ code: null, stdout: '', stderr: 'TIMEOUT' });
-      }, timeoutMs);
+        destroyStream(child.stdout, onStdoutData);
+        destroyStream(child.stderr, onStderrData);
+        resolve(res);
+      };
 
-      child.stdout?.on('data', (chunk: Buffer) => {
+      const onStdoutData = (chunk: Buffer | string) => {
         if (settled) return;
-        outBytes += chunk.byteLength;
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+        outBytes += buf.byteLength;
         if (outBytes > maxStdoutBytes) {
-          try {
-            child.kill();
-          } catch {
-            // ignore kill error
-          }
-          finish({ code: 1, stdout: '', stderr: 'STDOUT_LIMIT' });
+          abortChild({ code: 1, stdout: '', stderr: 'STDOUT_LIMIT' });
           return;
         }
-        out.push(chunk);
-      });
+        out.push(buf);
+      };
 
-      child.stderr?.on('data', (chunk: Buffer) => {
+      const onStderrData = (chunk: Buffer | string) => {
         if (settled) return;
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
         const remaining = maxStderrBytes - errBytes;
         if (remaining <= 0) return;
-        const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
+        const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
         errBytes += slice.byteLength;
         err.push(slice);
-      });
+      };
 
-      child.once('error', () => finish({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' }));
-      child.once('close', (code) =>
-        finish({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }),
-      );
+      const timer = setTimeout(() => {
+        abortChild({ code: null, stdout: '', stderr: 'TIMEOUT' });
+      }, timeoutMs);
+
+      child.stdout?.on('data', onStdoutData);
+      child.stderr?.on('data', onStderrData);
+
+      child.once('error', () => {
+        if (settled) return;
+        out.length = 0;
+        err.length = 0;
+        destroyStream(child.stdout, onStdoutData);
+        destroyStream(child.stderr, onStderrData);
+        finish({ code: 1, stdout: '', stderr: 'SPAWN_FAILED' });
+      });
+      child.once('close', (code) => {
+        if (settled) return;
+        const stdout = Buffer.concat(out).toString('utf8');
+        const stderr = Buffer.concat(err).toString('utf8');
+        out.length = 0;
+        err.length = 0;
+        finish({ code, stdout, stderr });
+      });
     });
 }
 
@@ -196,12 +267,22 @@ export async function listMeetingWindows(
   } = {},
 ): Promise<OfferedWindow[]> {
   if ((options.platform ?? process.platform) === 'darwin') {
-    return (options.listMacApps ?? listMacMeetingApps)();
+    try {
+      const apps = await (options.listMacApps ?? listMacMeetingApps)();
+      return Array.isArray(apps) ? apps : [];
+    } catch {
+      return [];
+    }
   }
   const exePath = options.exePath === undefined ? resolveHelperExePath() : options.exePath;
   if (!exePath) return [];
-  const res = await (options.exec ?? defaultExecHelper)(exePath, ['--list-windows']);
-  if (res.code !== 0 || !res.stdout.trim()) return [];
+  let res: Awaited<ReturnType<ExecHelper>>;
+  try {
+    res = await (options.exec ?? defaultExecHelper)(exePath, ['--list-windows']);
+  } catch {
+    return [];
+  }
+  if (!res || res.code !== 0 || typeof res.stdout !== 'string' || !res.stdout.trim()) return [];
   try {
     const parsed = JSON.parse(res.stdout) as unknown;
     if (!Array.isArray(parsed)) return [];

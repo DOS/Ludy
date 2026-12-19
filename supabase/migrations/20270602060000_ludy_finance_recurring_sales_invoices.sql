@@ -191,7 +191,7 @@ GRANT EXECUTE ON FUNCTION ludy_finance.recurring_sales_invoices_due(integer, dat
 SELECT ludy_jobs.create_queue('finance-recurring-sales', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
 
 -- ============================================================================
--- migration-lint: cross-module #10100 org_purge restates the full cross-module table list from 20270602050000_ludy_social_listening.sql to include ludy_finance.recurring_sales_invoice_run and ludy_finance.recurring_sales_invoice
+-- migration-lint: cross-module #10100 org_purge restates the full cross-module table list from 20270602060000_ludy_finance_employee_advances_and_claims.sql to include ludy_finance.recurring_sales_invoice_run and ludy_finance.recurring_sales_invoice
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -491,6 +491,10 @@ BEGIN
       UNION
       SELECT j.proposal_id FROM ludy_finance.journal_voucher j WHERE j.org_id = v_org AND j.proposal_id IS NOT NULL
       UNION
+      SELECT a.proposal_id FROM ludy_finance.employee_advance a WHERE a.org_id = v_org AND a.proposal_id IS NOT NULL
+      UNION
+      SELECT ec.proposal_id FROM ludy_finance.expense_claim ec WHERE ec.org_id = v_org AND ec.proposal_id IS NOT NULL
+      UNION
       SELECT e.source_id FROM ludy_finance.journal_entry e
       WHERE e.org_id = v_org AND e.source_type = 'kernel.proposal' AND e.source_id IS NOT NULL
       UNION
@@ -563,6 +567,16 @@ BEGIN
     UNION
     SELECT e.attachment_file_id FROM ludy_finance.tax_risk_explanation e WHERE e.org_id = v_org AND e.attachment_file_id IS NOT NULL);
   v_keep_file := v_keep_file || v_keep_signed_file;
+
+  DELETE FROM ludy_finance.expense_claim_line WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_claim_line', v_n);
+  DELETE FROM ludy_finance.expense_claim WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_claim', v_n);
+  DELETE FROM ludy_finance.employee_advance WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.employee_advance', v_n);
 
   DELETE FROM ludy_finance.recurring_expense_generation WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -736,3 +750,130 @@ BEGIN
 END $$;
 -- migration-lint: cross-module #10100 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
+
+-- ---------------------------------------------------------------------------
+-- 6. Effect proposal guard on ludy_finance.cash_voucher & ledger_effect_recorded (#10102)
+-- ---------------------------------------------------------------------------
+DROP TRIGGER IF EXISTS a_effect_proposal ON ludy_finance.cash_voucher;
+CREATE TRIGGER a_effect_proposal BEFORE INSERT ON ludy_finance.cash_voucher
+  FOR EACH ROW EXECUTE FUNCTION ludy_finance.effect_proposal_check(
+    'finance.voucher.record',
+    'finance.payroll_payment.record',
+    'finance.supplier_payment.settle.record',
+    'finance.advance_request.approve',
+    'finance.expense_claim.approve'
+  );
+
+-- Restated from 20270413070000_ludy_finance_reversal_ledger_effect.sql with branches for
+-- finance.advance_request.approve and finance.expense_claim.approve.
+CREATE OR REPLACE FUNCTION ludy_finance.ledger_effect_recorded(p_org uuid, p_proposal uuid, p_command text) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_xact xid8;
+BEGIN
+  IF p_org IS NULL OR p_org IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN false;
+  END IF;
+  IF NOT coalesce((ludy_kernel.approval_command_policy(p_command)).ledger, false) THEN
+    RETURN true;
+  END IF;
+  v_xact := pg_catalog.pg_current_xact_id_if_assigned();
+  IF v_xact IS NULL THEN
+    RETURN false;
+  END IF;
+  RETURN CASE
+    WHEN p_command = 'finance.journal.reverse' THEN (
+      EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry e
+        WHERE e.org_id = p_org AND e.source_type = 'kernel.proposal' AND e.source_id = p_proposal AND e.reverses_entry_id IS NOT NULL
+          AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+      OR EXISTS (
+        SELECT 1 FROM ludy_kernel.proposal p
+        JOIN ludy_finance.journal_entry e
+          ON e.org_id = p.org_id
+         AND e.source_type = 'reversal'
+         AND e.reverses_entry_id IS NOT NULL
+         AND e.source_id = e.reverses_entry_id
+         AND e.source_id::text = pg_catalog.lower(p.payload ->> 'entryId')
+         AND pg_catalog.to_char(e.entry_date, 'YYYY-MM-DD') = (p.payload ->> 'entryDate')
+         AND (p.legal_entity_id IS NULL OR e.legal_entity_id = p.legal_entity_id)
+        WHERE p.org_id = p_org AND p.id = p_proposal AND p.command = 'finance.journal.reverse')
+    )
+    WHEN p_command = 'finance.purchase.record' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.purchase_document d
+      JOIN ludy_finance.journal_entry e ON e.org_id = d.org_id AND e.source_type = 'finance.purchase_document' AND e.source_id = d.id
+      WHERE d.org_id = p_org AND d.proposal_id = p_proposal AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    WHEN p_command = 'finance.voucher.record' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.cash_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.cash_voucher' AND e.source_id = v.id
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND v.payroll_run_id IS NULL AND v.supplier_payment_id IS NULL AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    WHEN p_command = 'finance.stock.close_period' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.journal_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.journal_voucher' AND e.source_id = v.id
+      JOIN ludy_finance.stock_period p ON p.org_id = v.org_id AND p.voucher_id = v.id
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND v.stock_closing_month IS NOT NULL AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    WHEN p_command = 'finance.stock.count_confirm' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.journal_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.journal_voucher' AND e.source_id = v.id
+      JOIN ludy_finance.stock_count c ON c.org_id = v.org_id AND c.voucher_id = v.id AND c.status = 'confirmed'
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND v.stock_count_id IS NOT NULL AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    WHEN p_command = 'finance.payroll_posting.record' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.journal_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.journal_voucher' AND e.source_id = v.id
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND v.payroll_run_id IS NOT NULL AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    WHEN p_command = 'finance.payroll_payment.record' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.cash_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.cash_voucher' AND e.source_id = v.id
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND v.payroll_run_id IS NOT NULL AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    WHEN p_command = 'finance.marketplace_settlement.record' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.journal_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.journal_voucher' AND e.source_id = v.id
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND v.settlement_id IS NOT NULL AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    WHEN p_command = 'finance.marketplace_payout.record' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.journal_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.journal_voucher' AND e.source_id = v.id
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND v.payout_settlement_id IS NOT NULL AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    WHEN p_command = 'finance.marketplace_fee_clearing.record' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.journal_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.journal_voucher' AND e.source_id = v.id
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND v.fee_document_id IS NOT NULL AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    WHEN p_command = 'finance.supplier_payment.settle.record' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.cash_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.cash_voucher' AND e.source_id = v.id
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND v.supplier_payment_id IS NOT NULL AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now()
+        AND EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = v.org_id AND sp.id = v.supplier_payment_id AND sp.status = 'paid' AND sp.paid_at = pg_catalog.now()))
+    -- Standalone TK 141 employee advance disbursement (#10102): cash voucher + journal entry + advance moved to disbursed in this transaction.
+    WHEN p_command = 'finance.advance_request.approve' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.employee_advance a
+      JOIN ludy_finance.cash_voucher v ON v.org_id = a.org_id AND v.id = a.payout_voucher_id
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.cash_voucher' AND e.source_id = v.id
+      WHERE a.org_id = p_org AND a.proposal_id = p_proposal AND a.status = 'disbursed'
+        AND v.proposal_id = p_proposal AND v.payroll_run_id IS NULL AND v.supplier_payment_id IS NULL
+        AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    -- Standalone TK 141 expense claim / settlement / direct reimbursement (#10102): claim moved to approved with its settlement entry and/or delta voucher in this transaction.
+    WHEN p_command = 'finance.expense_claim.approve' THEN EXISTS (
+      SELECT 1 FROM ludy_finance.expense_claim c
+      WHERE c.org_id = p_org AND c.proposal_id = p_proposal AND c.status = 'approved'
+        AND (
+          (c.settlement_journal_entry_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM ludy_finance.journal_entry e
+            WHERE e.org_id = c.org_id AND e.id = c.settlement_journal_entry_id
+              AND e.source_type = 'finance.expense_claim' AND e.source_id = c.id
+              AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now()))
+          OR
+          (c.delta_voucher_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM ludy_finance.cash_voucher v
+            JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.cash_voucher' AND e.source_id = v.id
+            WHERE v.org_id = c.org_id AND v.id = c.delta_voucher_id AND v.proposal_id = p_proposal
+              AND v.payroll_run_id IS NULL AND v.supplier_payment_id IS NULL
+              AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now()))
+        ))
+    WHEN p_command IN ('finance.journal_voucher.record', 'finance.closing.record', 'finance.depreciation.record') THEN EXISTS (
+      SELECT 1 FROM ludy_finance.journal_voucher v
+      JOIN ludy_finance.journal_entry e ON e.org_id = v.org_id AND e.source_type = 'finance.journal_voucher' AND e.source_id = v.id
+      WHERE v.org_id = p_org AND v.proposal_id = p_proposal AND e.created_xact_id = v_xact AND e.created_xact_start = pg_catalog.now())
+    ELSE false
+  END;
+END $$;
+REVOKE ALL ON FUNCTION ludy_finance.ledger_effect_recorded(uuid, uuid, text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_finance.ledger_effect_recorded(uuid, uuid, text) TO ludy_tenant;

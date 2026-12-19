@@ -13,7 +13,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { ErrorText } from './ui.tsx';
@@ -67,7 +67,7 @@ export function TaskChecklistBadge({
   );
 }
 
-function ChecklistRows({
+const ChecklistRows = memo(function ChecklistRows({
   steps,
   idPrefix,
   disabled,
@@ -186,25 +186,39 @@ function ChecklistRows({
       })}
     </ul>
   );
-}
+});
 
-function ChecklistAddRow({
-  draft,
+const ChecklistAddRow = memo(function ChecklistAddRow({
   atLimit,
   disabled,
   onDraftChange,
   onAdd,
 }: {
-  draft: string;
   atLimit: boolean;
   disabled: boolean;
-  onDraftChange: (text: string) => void;
-  onAdd: () => void;
+  onDraftChange?: ((text: string) => void) | undefined;
+  onAdd: (trimmedText: string) => void;
 }) {
   const t = useTranslations('tasks');
+  const [draft, setDraft] = useState('');
+
   if (atLimit) {
     return <p className="text-xs text-muted-foreground">{t('checklistLimit', { max: String(TASK_CHECKLIST_STEPS_MAX) })}</p>;
   }
+
+  const updateDraft = (text: string) => {
+    setDraft(text);
+    onDraftChange?.(text);
+  };
+
+  const submit = () => {
+    const trimmed = draft.trim();
+    if (!trimmed || atLimit || disabled) return;
+    setDraft('');
+    onDraftChange?.('');
+    onAdd(trimmed);
+  };
+
   return (
     <div className="flex items-center gap-1.5">
       <Input
@@ -214,22 +228,22 @@ function ChecklistAddRow({
         placeholder={t('checklistNewStep')}
         aria-label={t('checklistNewStep')}
         className="h-8 flex-1 text-sm"
-        onChange={(e) => onDraftChange(e.target.value)}
+        onChange={(e) => updateDraft(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
             if (isImeComposing(e)) return;
             e.preventDefault();
-            onAdd();
+            submit();
           }
         }}
       />
-      <Button type="button" size="sm" variant="outline" disabled={disabled || !draft.trim()} onClick={onAdd}>
+      <Button type="button" size="sm" variant="outline" disabled={disabled || !draft.trim()} onClick={submit}>
         <ProjectIcon name="plus" className="size-3.5" />
         <span>{t('checklistAdd')}</span>
       </Button>
     </div>
   );
-}
+});
 
 export function TaskChecklistEditor({
   value,
@@ -250,20 +264,29 @@ export function TaskChecklistEditor({
   idPrefix: string;
 }) {
   const t = useTranslations('tasks');
-  const [draft, setDraft] = useState('');
   const { done, total } = countTaskChecklistSteps(value);
   const atLimit = value.length >= TASK_CHECKLIST_STEPS_MAX;
 
-  const changeDraft = (text: string) => {
-    setDraft(text);
-    onDraftChange?.(text);
-  };
-  const addStep = () => {
-    const trimmed = draft.trim();
-    if (!trimmed || atLimit || disabled) return;
-    onChange([...value, { text: trimmed.slice(0, TASK_CHECKLIST_STEP_MAX), done: false }]);
-    changeDraft('');
-  };
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const handleToggle = useCallback((index: number, doneValue: boolean) => {
+    onChangeRef.current(valueRef.current.map((item, idx) => (idx === index ? { ...item, done: doneValue } : item)));
+  }, []);
+  const handleChangeText = useCallback((index: number, text: string) => {
+    onChangeRef.current(valueRef.current.map((item, idx) => (idx === index ? { ...item, text } : item)));
+  }, []);
+  const handleMove = useCallback((from: number, to: number) => {
+    onChangeRef.current(moveStep(valueRef.current, from, to));
+  }, []);
+  const handleRemove = useCallback((index: number) => {
+    onChangeRef.current(valueRef.current.filter((_, idx) => idx !== index));
+  }, []);
+  const handleAdd = useCallback((trimmed: string) => {
+    onChangeRef.current([...valueRef.current, { text: trimmed.slice(0, TASK_CHECKLIST_STEP_MAX), done: false }]);
+  }, []);
 
   return (
     <div className="space-y-2" data-testid={`${idPrefix}-checklist-editor`}>
@@ -277,13 +300,13 @@ export function TaskChecklistEditor({
           idPrefix={idPrefix}
           disabled={disabled}
           stepError={stepError}
-          onToggle={(index, doneValue) => onChange(value.map((item, idx) => (idx === index ? { ...item, done: doneValue } : item)))}
-          onChangeText={(index, text) => onChange(value.map((item, idx) => (idx === index ? { ...item, text } : item)))}
-          onMove={(from, to) => onChange(moveStep(value, from, to))}
-          onRemove={(index) => onChange(value.filter((_, idx) => idx !== index))}
+          onToggle={handleToggle}
+          onChangeText={handleChangeText}
+          onMove={handleMove}
+          onRemove={handleRemove}
         />
       )}
-      <ChecklistAddRow draft={draft} atLimit={atLimit} disabled={disabled} onDraftChange={changeDraft} onAdd={addStep} />
+      <ChecklistAddRow atLimit={atLimit} disabled={disabled} onDraftChange={onDraftChange} onAdd={handleAdd} />
       {stepError && <p className="text-xs text-destructive">{t('checklistStepRequired')}</p>}
     </div>
   );
@@ -298,7 +321,7 @@ export function taskRevisionPrecondition(revision: number | undefined): { expect
   return typeof revision === 'number' ? { expectedRevision: revision } : {};
 }
 
-export function TaskChecklistSection({
+export const TaskChecklistSection = memo(function TaskChecklistSection({
   taskId,
   checklist,
   revision,
@@ -313,7 +336,6 @@ export function TaskChecklistSection({
 }) {
   const t = useTranslations('tasks');
   const [steps, setSteps] = useState<TaskChecklistStep[]>(() => checklist.map((step) => ({ ...step })));
-  const [draft, setDraft] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const taskIdRef = useRef(taskId);
   const stepsRef = useRef<TaskChecklistStep[]>(steps);
@@ -444,7 +466,6 @@ export function TaskChecklistSection({
       revisionRef.current = revision;
       prevPropRevisionRef.current = revision;
       setStepsSynced(synced);
-      setDraft('');
       setIsSaving(false);
       resetMutation();
       return;
@@ -491,30 +512,48 @@ export function TaskChecklistSection({
   const { done, total } = countTaskChecklistSteps(steps);
   const atLimit = steps.length >= TASK_CHECKLIST_STEPS_MAX;
 
-  const addStep = () => {
-    const trimmed = draft.trim();
-    if (!trimmed || atLimit || disabled) return;
-    setDraft('');
-    commit([...stepsRef.current, { text: trimmed.slice(0, TASK_CHECKLIST_STEP_MAX), done: false }]);
-  };
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  const setStepsSyncedRef = useRef(setStepsSynced);
+  setStepsSyncedRef.current = setStepsSynced;
 
-  const commitTextAt = (index: number) => {
+  const handleToggle = useCallback((index: number, doneValue: boolean) => {
+    commitRef.current(stepsRef.current.map((item, idx) => (idx === index ? { ...item, done: doneValue } : item)));
+  }, []);
+
+  const handleChangeText = useCallback((index: number, text: string) => {
+    setStepsSyncedRef.current(stepsRef.current.map((item, idx) => (idx === index ? { ...item, text } : item)));
+  }, []);
+
+  const handleCommitText = useCallback((index: number) => {
     const current = stepsRef.current[index];
     const saved = savedStepsRef.current[index];
     if (!current) return;
     const trimmed = current.text.trim();
     if (!trimmed) {
-      setStepsSynced(savedStepsRef.current.map((step) => ({ ...step })));
+      setStepsSyncedRef.current(savedStepsRef.current.map((step) => ({ ...step })));
       return;
     }
     if (saved && saved.text === trimmed && saved.done === current.done) {
       if (current.text !== trimmed) {
-        setStepsSynced(stepsRef.current.map((item, idx) => (idx === index ? { ...item, text: trimmed } : item)));
+        setStepsSyncedRef.current(stepsRef.current.map((item, idx) => (idx === index ? { ...item, text: trimmed } : item)));
       }
       return;
     }
-    commit(stepsRef.current.map((item, idx) => (idx === index ? { ...item, text: trimmed } : item)));
-  };
+    commitRef.current(stepsRef.current.map((item, idx) => (idx === index ? { ...item, text: trimmed } : item)));
+  }, []);
+
+  const handleMove = useCallback((from: number, to: number) => {
+    commitRef.current(moveStep(stepsRef.current, from, to));
+  }, []);
+
+  const handleRemove = useCallback((index: number) => {
+    commitRef.current(stepsRef.current.filter((_, idx) => idx !== index));
+  }, []);
+
+  const handleAddStep = useCallback((trimmed: string) => {
+    commitRef.current([...stepsRef.current, { text: trimmed.slice(0, TASK_CHECKLIST_STEP_MAX), done: false }]);
+  }, []);
 
   return (
     <div className="space-y-3" data-testid="task-checklist-section">
@@ -535,15 +574,15 @@ export function TaskChecklistSection({
           steps={steps}
           idPrefix="detail"
           disabled={disabled}
-          onToggle={(index, doneValue) => commit(stepsRef.current.map((item, idx) => (idx === index ? { ...item, done: doneValue } : item)))}
-          onChangeText={(index, text) => setStepsSynced(stepsRef.current.map((item, idx) => (idx === index ? { ...item, text } : item)))}
-          onCommitText={commitTextAt}
-          onMove={(from, to) => commit(moveStep(stepsRef.current, from, to))}
-          onRemove={(index) => commit(stepsRef.current.filter((_, idx) => idx !== index))}
+          onToggle={handleToggle}
+          onChangeText={handleChangeText}
+          onCommitText={handleCommitText}
+          onMove={handleMove}
+          onRemove={handleRemove}
         />
       )}
 
-      {!readOnly && <ChecklistAddRow draft={draft} atLimit={atLimit} disabled={disabled} onDraftChange={setDraft} onAdd={addStep} />}
+      {!readOnly && <ChecklistAddRow key={taskId} atLimit={atLimit} disabled={disabled} onAdd={handleAddStep} />}
     </div>
   );
-}
+});

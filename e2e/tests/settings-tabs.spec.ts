@@ -12,7 +12,7 @@ test('every sub-page of Settings sits in the left sidebar, has its own address, 
   await page.setViewportSize({ width: 1440, height: 900 });
   await signUp(page, newEmail('settings-tabs'));
   const slug = await createOrg(page, 'Công ty chia thẻ');
-  const railSettings = page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link');
+  const railSettings = page.getByTestId('rail-settings-link');
   await expect(page.getByRole('banner').getByTestId('topbar-settings-link')).toHaveCount(0);
   await railSettings.click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/settings$`));

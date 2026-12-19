@@ -1,5 +1,19 @@
-import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
+import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
+import {
+  zAdvanceRequestCancelInput,
+  zAdvanceRequestCreateInput,
+  zAdvanceRequestGetInput,
+  zAdvanceRequestListInput,
+  zAdvanceRequestListResult,
+  zEmployeeAdvanceView,
+  zExpenseClaimCancelInput,
+  zExpenseClaimCreateInput,
+  zExpenseClaimDetailView,
+  zExpenseClaimGetInput,
+  zExpenseClaimListInput,
+  zExpenseClaimListResult,
+} from './finance-employee-advances.ts';
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
@@ -1770,5 +1784,21 @@ export const financeContractParts = {
   // Reversed & Voided Voucher Recovery Hub (Wave 70c, #8127): read-only, scoped by org and legal entity.
   financeRecovery: {
     voidedList: oc.input(zFinanceRecoveryVoidedListInput.optional()).output(zFinanceRecoveryVoidedListResult),
+  },
+  // Standalone TK 141 Employee Advances (#10102, Wave 5C-B1; Refs #10099): zero ludy_hr dependency.
+  // Approval runs through inbox.request (command finance.advance_request.approve) -> R3 ledger posting.
+  advanceRequests: {
+    create: oc.input(zAdvanceRequestCreateInput).output(zEmployeeAdvanceView),
+    cancel: oc.input(zAdvanceRequestCancelInput).output(zEmployeeAdvanceView),
+    list: oc.input(zAdvanceRequestListInput.optional()).output(zAdvanceRequestListResult),
+    get: oc.input(zAdvanceRequestGetInput).output(zEmployeeAdvanceView.nullable()),
+  },
+  // Standalone Multi-line Expense Claims / Advance Settlements & Direct Reimbursements (#10102, Wave 5C-B1; Refs #10099).
+  // Approval runs through inbox.request (command finance.expense_claim.approve) -> R3 ledger posting + 5M VND non-cash VAT gate.
+  expenseClaims: {
+    create: oc.input(zExpenseClaimCreateInput).output(zExpenseClaimDetailView),
+    cancel: oc.input(zExpenseClaimCancelInput).output(zExpenseClaimDetailView),
+    list: oc.input(zExpenseClaimListInput.optional()).output(zExpenseClaimListResult),
+    get: oc.input(zExpenseClaimGetInput).output(zExpenseClaimDetailView.nullable()),
   },
 };

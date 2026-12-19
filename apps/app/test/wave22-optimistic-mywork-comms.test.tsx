@@ -422,6 +422,10 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { MyWorkPage } = await import('../src/routes/my-work.tsx');
+// Pre-warm lazy MyWorkPage sub-chunks so React.lazy resolves deterministically during mounted DOM tests (#10089).
+await import('../src/components/my-work-calendar-sync-bar.tsx');
+await import('../src/components/my-work/my-work-timebox-calendar.tsx');
+await import('../src/components/todo-detail-modal.tsx');
 const { TodoQuickAddBar } = await import('../src/components/todo-quick-add.tsx');
 const { ProjectCommsWorkspace, ProjectCommsInboxPanel } = await import(
   '../src/components/projects/project-comms-workspace.tsx'
@@ -466,6 +470,15 @@ async function flushMicrotasks(turns = 8): Promise<void> {
   await act(async () => {
     for (let i = 0; i < turns; i += 1) await Promise.resolve();
   });
+}
+
+async function flushLazy(turns = 4): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+  }
+  await flushMicrotasks();
 }
 
 function clearAllToasts(): void {
@@ -1661,7 +1674,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     await act(async () => {
       calTab!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
-    await flushMicrotasks();
+    await flushLazy();
     const optQuickPreset = container4.querySelector('[data-testid="calendar-quick-preset-optimistic-todo-mid-30"]');
     const optSlotOpen = container4.querySelector('[data-testid="calendar-open-timeblock-optimistic-todo-mid"]');
     const realQuickPreset = container4.querySelector('[data-testid="calendar-quick-preset-todo-1-30"]');
@@ -1959,7 +1972,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
         cancelable: true,
       });
     });
-    await flushMicrotasks();
+    await flushLazy();
 
     expect(container.querySelector('[data-testid="calendar-quick-preset-todo-cal-unsched-30"]')?.disabled).toBe(false);
     expect(container.querySelector('[data-testid="calendar-open-timeblock-todo-cal-unsched"]')?.disabled).toBe(false);
@@ -2544,7 +2557,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
         cancelable: true,
       });
     });
-    await flushMicrotasks();
+    await flushLazy();
 
     const editor = container.querySelector('[data-testid="todo-editor"]');
     expect(editor).not.toBeNull();
@@ -2681,7 +2694,7 @@ describe('Wave 22 Slice 2 (#9215): My Work 0ms optimistic UI, rollback & keepPre
     await act(async () => {
       createDefer.resolve({ todoId: 'todo-reconciled-open', revision: 1 });
     });
-    await flushMicrotasks();
+    await flushLazy();
     await flushMicrotasks();
     expect(requestedGetIds).toEqual(['todo-reconciled-open']);
     const openedEditor = container.querySelector('[data-testid="todo-editor"]');

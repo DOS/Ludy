@@ -35,7 +35,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, MyWork, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -153,7 +153,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -411,6 +411,11 @@ import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from '
 import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr-risk-brief-ai.ts';
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
 import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
+import {
+  buildTeamworkMobileDailyBriefSource,
+  prepareTeamworkMobileDailyBrief,
+  teamworkMobileDailyBriefAi,
+} from './teamwork-mobile-brief-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
@@ -1973,6 +1978,15 @@ export function createRpcHandler(
       ? {
           projectRetainerAdvisor:
             conversationReader.projectRetainerAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const teamworkMobileDailyBriefCoworker = teamworkMobileDailyBriefAi(
+    conversationReader?.teamworkMobileDailyBrief
+      ? {
+          teamworkMobileDailyBrief:
+            conversationReader.teamworkMobileDailyBrief.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -6452,6 +6466,7 @@ export function createRpcHandler(
           ),
           remove: os.social.listening.sources.remove.handler(socialCommand('social.listening.source.remove')),
           testEvent: os.social.listening.sources.testEvent.handler(socialCommand('social.listening.source.test_event')),
+          scanNow: os.social.listening.sources.scanNow.handler(socialCommand('social.listening.source.request_scan')),
         },
         items: {
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
@@ -8113,6 +8128,34 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) =>
           runtime.query<FinanceRecoveryVoidedListResult>('finance.recovery.voided_list', input ?? {}, { actor, orgId }),
         ),
+      ),
+    },
+    advanceRequests: {
+      create: os.advanceRequests.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.advance_request.create', input, { actor, orgId })),
+      ),
+      cancel: os.advanceRequests.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.advance_request.cancel', input, { actor, orgId })),
+      ),
+      list: os.advanceRequests.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.advance_request.list', input ?? {}, { actor, orgId })),
+      ),
+      get: os.advanceRequests.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.advance_request.get', input, { actor, orgId })),
+      ),
+    },
+    expenseClaims: {
+      create: os.expenseClaims.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.expense_claim.create', input, { actor, orgId })),
+      ),
+      cancel: os.expenseClaims.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.expense_claim.cancel', input, { actor, orgId })),
+      ),
+      list: os.expenseClaims.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.expense_claim.list', input ?? {}, { actor, orgId })),
+      ),
+      get: os.expenseClaims.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.expense_claim.get', input, { actor, orgId })),
       ),
     },
     financeMonthClose: {
@@ -12200,6 +12243,57 @@ export function createRpcHandler(
               actor.userId,
               source,
               input.language ?? 'vi',
+            );
+          }),
+        ),
+      },
+      mobile: {
+        daily_brief: os.projects.mobile.daily_brief.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+            const language = input.language ?? 'vi';
+            const asOfDate = zonedDate(timeZone, Date.now());
+            const [status, todayItems] = await Promise.all([
+              runtime.query<ProjectsMobileDailyBriefStatus>(
+                'projects.mobile.daily_brief_status',
+                {},
+                { actor, orgId },
+              ),
+              runtime.query<TodayItem[]>('projects.today', {}, { actor, orgId }),
+            ]);
+            let myWork: MyWork | null = null;
+            let notesAvailable = false;
+            if (status.aiAllowed) {
+              try {
+                myWork = await runtime.query<MyWork>(
+                  'notes.my_work',
+                  { timeZone, sort: 'manual' },
+                  { actor, orgId },
+                );
+                notesAvailable = true;
+              } catch (err) {
+                if (!(err instanceof DomainError && (err.status === 403 || err.status === 404))) {
+                  throw err;
+                }
+              }
+            }
+            const source = buildTeamworkMobileDailyBriefSource({
+              asOfDate,
+              timeZone,
+              role: status.role,
+              aiAllowed: status.aiAllowed,
+              aiStopped: status.aiStopped,
+              aiBudgetSpent: status.aiBudgetSpent,
+              myWork,
+              todayItems,
+              notesAvailable,
+            });
+            return prepareTeamworkMobileDailyBrief(
+              teamworkMobileDailyBriefCoworker,
+              orgId,
+              actor.userId,
+              source,
+              language,
             );
           }),
         ),

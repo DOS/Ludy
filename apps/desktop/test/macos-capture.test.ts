@@ -22,6 +22,9 @@ import { testBox } from './support/recording-box.ts';
 import { createDiskRecordingStore } from '../src/capture/live-sender.ts';
 import {
   classifyMacMeetingProcess,
+  createExecPs,
+  DEFAULT_MAC_PS_MAX_BUFFER_BYTES,
+  DEFAULT_MAC_PS_TIMEOUT_MS,
   isMacOsCoreAudioSupported,
   listMacMeetingApps,
   MAC_AUDIO_CAPTURE_SETTINGS_URL,
@@ -173,6 +176,93 @@ describe('macOS ps meeting app detection', () => {
       }),
     });
     expect(winList).toEqual([{ hwnd: '0x1', pid: 50, client: 'slack', appName: 'Slack', title: 'Huddle' }]);
+  });
+
+  it('resolves /bin/ps on darwin with bounded maxBuffer and deduplicates same-client processes', async () => {
+    const calls: Array<{
+      file: string;
+      args: readonly string[];
+      options: { encoding: 'utf8'; timeout: number; maxBuffer: number };
+    }> = [];
+    const darwinPs = createExecPs({
+      platform: 'darwin',
+      execFileImpl: async (file, args, options) => {
+        calls.push({ file, args, options });
+        return { stdout: '' };
+      },
+    });
+    await darwinPs('ps', ['-axo', 'pid=,comm=']);
+    await darwinPs('/custom/ps', ['-axo', 'pid=,comm=']);
+
+    expect(calls[0]).toEqual({
+      file: '/bin/ps',
+      args: ['-axo', 'pid=,comm='],
+      options: {
+        encoding: 'utf8',
+        timeout: DEFAULT_MAC_PS_TIMEOUT_MS,
+        maxBuffer: DEFAULT_MAC_PS_MAX_BUFFER_BYTES,
+      },
+    });
+    expect(DEFAULT_MAC_PS_MAX_BUFFER_BYTES).toBe(4 * 1024 * 1024);
+    expect(calls[1]?.file).toBe('/custom/ps');
+
+    const linuxCalls: Array<{ file: string; options: { encoding: 'utf8'; timeout: number; maxBuffer: number } }> = [];
+    const linuxPs = createExecPs({
+      platform: 'linux',
+      timeoutMs: -5,
+      maxBufferBytes: Number.NaN,
+      execFileImpl: async (file, _args, options) => {
+        linuxCalls.push({ file, options });
+        return { stdout: '' };
+      },
+    });
+    await linuxPs('ps', ['-axo', 'pid=,comm=']);
+    expect(linuxCalls[0]).toEqual({
+      file: 'ps',
+      options: {
+        encoding: 'utf8',
+        timeout: DEFAULT_MAC_PS_TIMEOUT_MS,
+        maxBuffer: DEFAULT_MAC_PS_MAX_BUFFER_BYTES,
+      },
+    });
+
+    // Duplicate same-client worker PIDs emit only the first valid main PID per client.
+    const dupPs = [
+      '  100 /Applications/zoom.us.app/Contents/Frameworks/zoom.us.app/Contents/MacOS/zoom.us',
+      '  101 /Applications/zoom.us.app/Contents/MacOS/zoom.us',
+      '  109 /Applications/zoom.us.app/Contents/MacOS/zoom.us',
+      '  201 /Applications/Microsoft Teams.app/Contents/MacOS/MSTeams',
+      '  205 /Applications/Microsoft Teams classic.app/Contents/MacOS/Teams',
+      '  301 /Applications/Zalo.app/Contents/MacOS/Zalo',
+      '  305 /Applications/Zalo.app/Contents/MacOS/Zalo',
+      '    0 /Applications/Slack.app/Contents/MacOS/Slack',
+      '  401 /Applications/Slack.app/Contents/MacOS/Slack',
+      '  409 /Applications/Slack.app/Contents/MacOS/Slack',
+    ].join('\n');
+    expect(selectMacMeetingApps(dupPs)).toEqual([
+      { hwnd: 'mac:101', pid: 101, client: 'zoom', appName: 'Zoom', title: 'Zoom' },
+      { hwnd: 'mac:201', pid: 201, client: 'teams', appName: 'Microsoft Teams', title: 'Microsoft Teams' },
+      { hwnd: 'mac:301', pid: 301, client: 'zalo', appName: 'Zalo', title: 'Zalo' },
+      { hwnd: 'mac:401', pid: 401, client: 'slack', appName: 'Slack', title: 'Slack' },
+    ]);
+
+    // Guards against non-string stdout from execPs or selectMacMeetingApps callers.
+    expect(selectMacMeetingApps(null as unknown as string)).toEqual([]);
+    expect(
+      await listMacMeetingApps({
+        execPs: async () => ({ stdout: null as unknown as string }),
+      }),
+    ).toEqual([]);
+    expect(
+      await listMacMeetingApps({
+        execPs: async () => ({ stdout: Buffer.from('101 /Applications/Slack.app/Contents/MacOS/Slack') as unknown as string }),
+      }),
+    ).toEqual([]);
+    expect(
+      await listMacMeetingApps({
+        execPs: async () => undefined as unknown as { stdout: string },
+      }),
+    ).toEqual([]);
   });
 });
 

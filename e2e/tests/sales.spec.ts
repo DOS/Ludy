@@ -26,7 +26,7 @@ test('set the tax code, upload a sales e-invoice, approve it, then find it in th
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('set the org tax code in Settings', async () => {
-    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByTestId('rail-settings-link').click();
     await expect(page.getByText('Chưa nhập', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Nhập', exact: true }).click();
     const form = page.getByRole('form', { name: 'Mã số thuế' });

@@ -5,7 +5,7 @@
 // The workbench (#9743): "Quá hạn" on an item whose day has passed in Vietnam, "Tất cả / Của tôi / Quá hạn" pills, a copy of the visible checklist, the recorder's "carry all" in one save,
 // and a search of the earlier-meetings picker. No extra read on load: the pills and the copy work on the items already read.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { SERIES_ITEMS_MAX, vietnamToday, vnDateOf, type SeriesOpenItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -26,6 +26,7 @@ import {
   type SeriesTriageFilter,
 } from '../lib/meeting-series-workbench.ts';
 import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { memberLabel } from './meeting-results.tsx';
 import { useMe } from './conversation-inbox.tsx';
@@ -33,10 +34,32 @@ import { ErrorText } from './ui.tsx';
 
 // Reading the items is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
-const refresh = () => {
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.series.key() });
-};
 const PHONE_BUTTON = 'max-md:min-h-11';
+
+const refreshSeries = (meetingId: string) => {
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.series.openItems.queryKey({ input: { meetingId } }) });
+};
+
+const refreshNotes = (meetingId: string) => {
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }) });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.queryKey({ input: { meetingId } }) });
+};
+
+const refreshNotesOnly = (meetingId: string) => {
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }) });
+};
+
+function isNotesStaleError(error: unknown): boolean {
+  const e = error as { code?: unknown; data?: { code?: unknown } | null } | null;
+  if (e?.code === 'NOTES_STALE' || e?.data?.code === 'NOTES_STALE') return true;
+  return error instanceof Error && error.message === 'NOTES_STALE';
+}
+
+function parseEpochMs(iso: string | null): number | null {
+  if (iso === null) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
 
 export function MeetingSeries({ meetingId, isRecorder, startedAt, today }: { meetingId: string; isRecorder: boolean; startedAt: string | null; today?: string }) {
   const open = useQuery({ ...orpc.meetings.series.openItems.queryOptions({ input: { meetingId } }), ...READ_ONCE });
@@ -86,6 +109,25 @@ function OpenItemsCard({
 }) {
   const t = useTranslations('meetings.series');
   const [filter, setFilter] = useState<SeriesTriageFilter>('all');
+  const [notesBusy, setNotesBusy] = useState(false);
+  const notesBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const beginNoteCarry = (): boolean => {
+    if (notesBusyRef.current) return false;
+    notesBusyRef.current = true;
+    if (mountedRef.current) setNotesBusy(true);
+    return true;
+  };
+  const endNoteCarry = () => {
+    notesBusyRef.current = false;
+    if (mountedRef.current) setNotesBusy(false);
+  };
   const copy = useCopyFeedback();
   const counts = seriesTriageCounts(items, userId, today);
   const visible = items.filter((item) => matchesSeriesTriage(item, filter, userId, today));
@@ -119,7 +161,17 @@ function OpenItemsCard({
               {t('copyOpen')}
             </Button>
             {/* Keyed by the filter: its result speaks of the items it carried, not of another filter's. */}
-            {isRecorder && <CarryAll key={filter} meetingId={meetingId} items={visible} whoOf={whoOf} />}
+            {isRecorder && (
+              <CarryAll
+                key={filter}
+                meetingId={meetingId}
+                items={visible}
+                whoOf={whoOf}
+                notesBusy={notesBusy}
+                beginNoteCarry={beginNoteCarry}
+                endNoteCarry={endNoteCarry}
+              />
+            )}
             <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="series-copy-status">
               {copy.state === 'copied' ? t('copied') : copy.state === 'failed' ? t('copyFailed') : null}
             </span>
@@ -136,7 +188,17 @@ function OpenItemsCard({
         {visible.length > 0 && (
           <ul className="space-y-2">
             {visible.map((item) => (
-              <OpenItem key={item.id} item={item} meetingId={meetingId} isRecorder={isRecorder} overdue={isSeriesItemOverdue(item, today)} who={whoOf(item)} />
+              <OpenItem
+                key={item.id}
+                item={item}
+                meetingId={meetingId}
+                isRecorder={isRecorder}
+                overdue={isSeriesItemOverdue(item, today)}
+                who={whoOf(item)}
+                notesBusy={notesBusy}
+                beginNoteCarry={beginNoteCarry}
+                endNoteCarry={endNoteCarry}
+              />
             ))}
           </ul>
         )}
@@ -151,7 +213,21 @@ function OpenItemsCard({
 }
 
 // The recorder carries every visible item into their own notes at once: one read of the notes, one save stamped with that read, so an edit in between is refused as stale and not lost (#5881).
-function CarryAll({ meetingId, items, whoOf }: { meetingId: string; items: SeriesOpenItem[]; whoOf: (item: SeriesOpenItem) => string }) {
+function CarryAll({
+  meetingId,
+  items,
+  whoOf,
+  notesBusy,
+  beginNoteCarry,
+  endNoteCarry,
+}: {
+  meetingId: string;
+  items: SeriesOpenItem[];
+  whoOf: (item: SeriesOpenItem) => string;
+  notesBusy: boolean;
+  beginNoteCarry: () => boolean;
+  endNoteCarry: () => void;
+}) {
   const t = useTranslations('meetings.series');
   const lines = seriesChecklistLines(items, whoOf);
   const carry = useMutation({
@@ -164,13 +240,34 @@ function CarryAll({ meetingId, items, whoOf }: { meetingId: string; items: Serie
       return { kind: 'done', added: next.added };
     },
     onSuccess: (result) => {
-      if (result.kind === 'done' && result.added > 0) void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+      if (result.kind === 'done' && result.added > 0) refreshNotes(meetingId);
+    },
+    onError: (error) => {
+      if (isNotesStaleError(error)) refreshNotesOnly(meetingId);
+    },
+    onSettled: () => {
+      endNoteCarry();
     },
   });
+  const handleCarryAll = () => {
+    if (lines.length === 0 || notesBusy || carry.isPending) return;
+    if (!beginNoteCarry()) return;
+    carry.reset();
+    carry.mutate(lines);
+  };
   const result = carry.data;
   return (
     <>
-      <Button type="button" size="sm" variant="outline" className={PHONE_BUTTON} disabled={lines.length === 0} loading={carry.isPending} onClick={() => carry.mutate(lines)} data-testid="series-carry-all">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className={PHONE_BUTTON}
+        disabled={lines.length === 0 || notesBusy}
+        loading={carry.isPending}
+        onClick={handleCarryAll}
+        data-testid="series-carry-all"
+      >
         {t('carryAll')}
       </Button>
       <span role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="series-carry-all-status">
@@ -182,29 +279,75 @@ function CarryAll({ meetingId, items, whoOf }: { meetingId: string; items: Serie
   );
 }
 
-function OpenItem({ item, meetingId, isRecorder, overdue, who }: { item: SeriesOpenItem; meetingId: string; isRecorder: boolean; overdue: boolean; who: string }) {
+function OpenItem({
+  item,
+  meetingId,
+  isRecorder,
+  overdue,
+  who,
+  notesBusy,
+  beginNoteCarry,
+  endNoteCarry,
+}: {
+  item: SeriesOpenItem;
+  meetingId: string;
+  isRecorder: boolean;
+  overdue: boolean;
+  who: string;
+  notesBusy: boolean;
+  beginNoteCarry: () => boolean;
+  endNoteCarry: () => void;
+}) {
   const t = useTranslations('meetings.series');
-  const [full, setFull] = useState(false);
+  const mountedRef = useRef(true);
+  const rafRef = useRef<number | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
   const carry = useMutation({
     // The recorder's own notes are read and saved by the existing commands: the line goes at the end of what they have, once, and nothing is cut.
-    mutationFn: async () => {
+    mutationFn: async (): Promise<{ kind: 'full' } | { kind: 'done' }> => {
       const notes = await orpc.meetings.results.notesGet.call({ meetingId });
       const next = appendNoteLine(notes.body, noteLineFor(item.title, who));
-      if (next === null) {
-        setFull(true);
-        return null;
-      }
-      setFull(false);
+      if (next === null) return { kind: 'full' };
       // The stamp of the notes it just read: a put into them (or an editor save) between this read and the save is refused as stale, and the click is made again on the new notes, not lost (#5881).
-      return orpc.meetings.results.notesSave.call({ meetingId, body: next, basedOn: notes.updatedAt });
+      await orpc.meetings.results.notesSave.call({ meetingId, body: next, basedOn: notes.updatedAt });
+      return { kind: 'done' };
     },
-    onSuccess: (done) => {
-      if (!done) return;
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+    onSuccess: (result) => {
+      if (result.kind !== 'done') return;
+      refreshNotes(meetingId);
+      if (!mountedRef.current) return;
       // The button that held the focus is gone: the focus goes to its result.
-      requestAnimationFrame(() => document.getElementById(`series-carried-${item.id}`)?.focus());
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        if (!mountedRef.current) return;
+        document.getElementById(`series-carried-${item.id}`)?.focus();
+      });
+    },
+    onError: (error) => {
+      if (isNotesStaleError(error)) refreshNotesOnly(meetingId);
+    },
+    onSettled: () => {
+      endNoteCarry();
     },
   });
+  const carried = carry.data?.kind === 'done';
+  const full = carry.data?.kind === 'full';
+  const handleCarry = () => {
+    if (carried || notesBusy || carry.isPending) return;
+    if (!beginNoteCarry()) return;
+    carry.reset();
+    carry.mutate();
+  };
   return (
     <li className="flex flex-wrap items-center gap-2 text-sm" data-testid="series-item" data-assigned={item.assigned}>
       <span id={`series-item-${item.id}`} className="font-medium">{item.title}</span>
@@ -225,13 +368,22 @@ function OpenItem({ item, meetingId, isRecorder, overdue, who }: { item: SeriesO
       {/* The button is replaced by its result, so the result is a live region that was already there (the button's name gets the item's title as its description). */}
       {isRecorder && (
         <>
-          {!(carry.isSuccess && carry.data) && (
-            <Button size="sm" variant="outline" aria-describedby={`series-item-${item.id}`} loading={carry.isPending} onClick={() => carry.mutate()}>
+          {!carried && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={PHONE_BUTTON}
+              aria-describedby={`series-item-${item.id}`}
+              disabled={notesBusy}
+              loading={carry.isPending}
+              onClick={handleCarry}
+            >
               {t('carry')}
             </Button>
           )}
           <span id={`series-carried-${item.id}`} tabIndex={-1} role="status" className="text-xs text-muted-foreground">
-            {carry.isSuccess && carry.data ? t('carried') : null}
+            {carried ? t('carried') : null}
           </span>
         </>
       )}
@@ -247,19 +399,55 @@ function Follow({ meetingId, inSeries, startedAt, userId }: { meetingId: string;
   const list = useQuery({ ...orpc.meetings.list.queryOptions({ input: { limit: 100 } }), enabled: !inSeries, ...READ_ONCE });
   const [pick, setPick] = useState('');
   const [query, setQuery] = useState('');
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const composingRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const set = useMutation({
     mutationFn: (previousMeetingId: string | null) => orpc.meetings.series.set.call({ meetingId, previousMeetingId }),
     onSuccess: () => {
-      setPick('');
-      refresh();
+      if (mountedRef.current) {
+        setPick('');
+        setQuery('');
+      }
+      refreshSeries(meetingId);
+    },
+    onSettled: () => {
+      inFlightRef.current = false;
     },
   });
-  const earlier = (list.data ?? []).filter((m) => m.id !== meetingId && m.recorderUserId === userId && m.startedAt !== null && (startedAt === null || m.startedAt < startedAt));
+  const submitSeries = (previousMeetingId: string | null) => {
+    if (inFlightRef.current || set.isPending) return;
+    inFlightRef.current = true;
+    set.reset();
+    set.mutate(previousMeetingId);
+  };
+  const currentStartedAtMs = parseEpochMs(startedAt);
+  const earlier = (list.data ?? []).filter((m) => {
+    if (m.id === meetingId || m.recorderUserId !== userId || m.startedAt === null) return false;
+    const candidateMs = parseEpochMs(m.startedAt);
+    if (candidateMs === null) return false;
+    if (startedAt === null) return true;
+    return currentStartedAtMs !== null && candidateMs < currentStartedAtMs;
+  });
   if (inSeries) {
     return (
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="series-leave">
         <span>{t('inSeries')}</span>
-        <Button size="sm" variant="outline" loading={set.isPending} onClick={() => set.mutate(null)}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={PHONE_BUTTON}
+          disabled={set.isPending}
+          loading={set.isPending}
+          onClick={() => submitSeries(null)}
+        >
           {t('leave')}
         </Button>
         {set.error && <ErrorText>{errorMessage(set.error)}</ErrorText>}
@@ -283,18 +471,44 @@ function Follow({ meetingId, inSeries, startedAt, userId }: { meetingId: string;
             placeholder={t('followSearch')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
+            onBlur={() => {
+              composingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              const isComposing = composingRef.current || isImeComposing(e);
+              if (e.key === 'Escape' && !isComposing && query !== '') {
+                e.preventDefault();
+                setQuery('');
+              }
+            }}
             data-testid="series-follow-search"
           />
         )}
-        <NativeSelect aria-label={t('follow')} value={pick} onChange={(e) => setPick(e.target.value)}>
+        <NativeSelect aria-label={t('follow')} value={pick} disabled={set.isPending} onChange={(e) => setPick(e.target.value)}>
           <NativeSelectOption value="">{t('followPlaceholder')}</NativeSelectOption>
           {shown.map((m) => (
             <NativeSelectOption key={m.id} value={m.id}>
-              {`${m.title} (${(m.startedAt ?? '').slice(0, 10)})`}
+              {`${m.title} (${m.startedAt !== null ? vnDateOf(m.startedAt) : ''})`}
             </NativeSelectOption>
           ))}
         </NativeSelect>
-        <Button size="sm" className={PHONE_BUTTON} disabled={pick === ''} loading={set.isPending} onClick={() => set.mutate(pick)}>
+        <Button
+          type="button"
+          size="sm"
+          className={PHONE_BUTTON}
+          disabled={pick === '' || set.isPending}
+          loading={set.isPending}
+          onClick={() => {
+            if (pick === '') return;
+            submitSeries(pick);
+          }}
+        >
           {t('followApply')}
         </Button>
       </div>

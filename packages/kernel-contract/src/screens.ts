@@ -147,6 +147,7 @@ const SOCIAL_SCREENS = {
     { path: 'social/labels' },
     { path: 'social/ideas' },
     { path: 'social/feeds' },
+    { path: 'social/listening', app: 'marketing' },
     { path: 'social/bio' },
     // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
     { path: 'social/notifications', app: 'marketing', find: 'socialNotifications' },
@@ -314,7 +315,7 @@ const ANALYTICS_SCREENS = {
 // Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
 const MESSENGER_SCREENS = {
   routes: [{ path: 'messenger' }],
-  nav: [{ app: 'teamwork', group: 'work', path: 'messenger', label: 'messenger' }],
+  nav: [{ app: 'messenger', group: 'messenger', path: 'messenger', label: 'messenger' }],
 } as const satisfies ModuleScreens;
 
 export const MODULE_SCREENS = {

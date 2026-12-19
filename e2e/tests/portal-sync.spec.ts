@@ -37,7 +37,7 @@ test('fetch the period purchase list and invoice XML from the tax portal', async
   });
   await createOrg(page, 'Công ty Lấy hóa đơn E2E');
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
-  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByTestId('rail-settings-link').click();
   await page.getByRole('button', { name: 'Nhập', exact: true }).click();
   const form = page.getByRole('form', { name: 'Mã số thuế' });
   await form.getByLabel('Mã số thuế').fill(BUYER_TAX_CODE);

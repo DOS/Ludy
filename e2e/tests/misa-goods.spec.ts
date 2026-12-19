@@ -30,7 +30,7 @@ test('set the MISA codes of a stock account, book a stock line, and export it in
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
 
   await test.step('the stock accounts show the default codes in Settings; set the codes of 156', async () => {
-    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'accounting');
     const card = page.getByLabel('Mã hàng và mã kho cho MISA');
     await expect(card.getByText('Hóa đơn mua nguyên vật liệu, công cụ dụng cụ và hàng hóa', { exact: false })).toBeVisible();

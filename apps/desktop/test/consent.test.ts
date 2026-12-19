@@ -1428,10 +1428,12 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
     consentRefreshWindows?: () => Promise<ConsentViewState['windows']>;
     consentRefreshAgenda?: () => Promise<{ events: ConsentViewState['agendaEvents']; suggestedId: string | null }>;
     consentRefreshLinkTargets?: () => Promise<NonNullable<ConsentViewState['linkTargets']>>;
+    consentCopyNotice?: (language: 'vi' | 'en') => Promise<void>;
     consentStart?: (
       draft: Record<string, unknown>,
     ) => Promise<{ ok: boolean; error?: string; systemFallbackRequired?: boolean; macAudioSettingsAvailable?: boolean }>;
     consentCancel?: () => Promise<void>;
+    openMacAudioSettings?: () => Promise<void>;
   }) {
     const makeEl = () => {
       const listeners = new Map<string, HardeningListener[]>();
@@ -1523,6 +1525,7 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
       'suggest-no',
       'agenda-hint',
       'title-input',
+      'quick-title',
       'window-title-fill-wrap',
       'window-title-fill',
       'window-title-preview',
@@ -1550,6 +1553,7 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
       'fallback-text',
       'fallback-confirm',
       'error-box',
+      'mac-settings-btn',
       'start-readiness-hint',
       'refresh-btn',
       'cancel-btn',
@@ -1608,9 +1612,10 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
           options?.consentRefreshAgenda ??
           (async () => ({ events: [...defaultState.agendaEvents], suggestedId: defaultState.suggestedEventId ?? null })),
         ...(options?.consentRefreshLinkTargets ? { consentRefreshLinkTargets: options.consentRefreshLinkTargets } : {}),
-        consentCopyNotice: async () => undefined,
+        consentCopyNotice: options?.consentCopyNotice ?? (async () => undefined),
         consentStart: options?.consentStart ?? (async () => ({ ok: true })),
         consentCancel: options?.consentCancel ?? (async () => undefined),
+        ...(options?.openMacAudioSettings ? { openMacAudioSettings: options.openMacAudioSettings } : {}),
         onConsentState: (cb: (s: ConsentViewState) => void) => {
           pushState = cb;
           return () => undefined;
@@ -2006,6 +2011,437 @@ describe('Consent hardening: submit races, IME Escape, refresh isolation, and st
     } finally {
       process.off('unhandledRejection', onUnhandled);
       harnessB.cleanup();
+    }
+  });
+
+  it('guards openMacAudioSettings and consentCopyNotice against rejections, sync throws, in-flight duplicates, and stale copy callbacks (#10164)', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    let macSettingsCalls = 0;
+    let macMode: 'pending-reject' | 'sync-throw' | 'resolve' = 'pending-reject';
+    let rejectMacSettings: ((err: Error) => void) | null = null;
+
+    let copyCalls = 0;
+    let copyMode: 'pending' | 'sync-throw' | 'resolve' = 'pending';
+    const pendingCopies: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+
+    const harness = makeHardeningHarness({
+      openMacAudioSettings: () => {
+        macSettingsCalls += 1;
+        if (macMode === 'sync-throw') {
+          throw new Error('sync open settings failure');
+        }
+        if (macMode === 'resolve') {
+          return Promise.resolve();
+        }
+        return new Promise<void>((_resolve, reject) => {
+          rejectMacSettings = reject;
+        });
+      },
+      consentCopyNotice: () => {
+        copyCalls += 1;
+        if (copyMode === 'sync-throw') {
+          throw new Error('sync clipboard failure');
+        }
+        if (copyMode === 'resolve') {
+          return Promise.resolve();
+        }
+        return new Promise<void>((resolve, reject) => {
+          pendingCopies.push({ resolve, reject });
+        });
+      },
+    });
+
+    try {
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const { byId, defaultState, pushState } = harness;
+      const macBtn = byId.get('mac-settings-btn')!;
+      const errorBox = byId.get('error-box')!;
+      const copyBtn = byId.get('copy-notice')!;
+      const copyStatus = byId.get('copy-status')!;
+      const langToggle = byId.get('lang-toggle')!;
+      const cancelBtn = byId.get('cancel-btn')!;
+
+      pushState({ ...defaultState, macAudioSettingsAvailable: true });
+      expect(macBtn.classList.contains('hidden')).toBe(false);
+
+      // 1. In-flight guard deduplicates rapid clicks on macSettingsBtn; async rejection shows inline error without unhandledRejection.
+      macBtn.dispatch('click');
+      macBtn.dispatch('click');
+      expect(macSettingsCalls).toBe(1);
+      expect(macBtn.disabled).toBe(true);
+      expect(macBtn.getAttribute('aria-busy')).toBe('true');
+
+      rejectMacSettings!(new Error('os settings unavailable'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toHaveLength(0);
+      expect(macBtn.disabled).toBe(false);
+      expect(macBtn.getAttribute('aria-busy')).toBeNull();
+      expect(errorBox.classList.contains('hidden')).toBe(false);
+      expect(errorBox.textContent).toContain('Không thể mở Cài đặt âm thanh macOS');
+
+      // Sync throw in openMacAudioSettings is caught by callBridgePromise and releases the lock cleanly.
+      macMode = 'sync-throw';
+      expect(() => macBtn.dispatch('click')).not.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(macSettingsCalls).toBe(2);
+      expect(unhandled).toHaveLength(0);
+      expect(macBtn.disabled).toBe(false);
+
+      // Successful retry clears the macSettings error.
+      macMode = 'resolve';
+      macBtn.dispatch('click');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(macSettingsCalls).toBe(3);
+      expect(errorBox.classList.contains('hidden')).toBe(true);
+      expect(errorBox.textContent).toBe('');
+
+      // Stale openMacAudioSettings rejection after resetPickers (cancel) must NOT write into cleared errorBox.
+      macMode = 'pending-reject';
+      macBtn.dispatch('click');
+      expect(macSettingsCalls).toBe(4);
+      cancelBtn.dispatch('click');
+      rejectMacSettings!(new Error('late mac settings error'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toHaveLength(0);
+      expect(errorBox.classList.contains('hidden')).toBe(true);
+      expect(macBtn.disabled).toBe(false);
+
+      // 2. Sync throw in consentCopyNotice does not escape click handler and shows error feedback.
+      copyMode = 'sync-throw';
+      expect(() => copyBtn.dispatch('click')).not.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(copyCalls).toBe(1);
+      expect(unhandled).toHaveLength(0);
+      expect(copyStatus.classList.contains('is-error')).toBe(true);
+      expect(copyStatus.textContent).toContain('Không sao chép được thông báo');
+
+      // 3. Stale copy resolution after langToggle is dropped by monotonic copySeq.
+      copyMode = 'pending';
+      copyBtn.dispatch('click');
+      expect(pendingCopies).toHaveLength(1);
+      langToggle.dispatch('click');
+      expect(copyStatus.textContent).toBe('');
+      expect(copyStatus.classList.contains('is-error')).toBe(false);
+      pendingCopies[0]!.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(copyStatus.textContent).toBe('');
+
+      // 4. Stale copy rejection after resetPickers (cancel) is dropped by monotonic copySeq.
+      copyBtn.dispatch('click');
+      expect(pendingCopies).toHaveLength(2);
+      cancelBtn.dispatch('click');
+      pendingCopies[1]!.reject(new Error('late clipboard failure'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toHaveLength(0);
+      expect(copyStatus.textContent).toBe('');
+      expect(copyStatus.classList.contains('is-error')).toBe(false);
+
+      // 5. Overlapping copy calls: faster second call wins; stale first rejection cannot overwrite it.
+      copyBtn.dispatch('click'); // pendingCopies[2] (slow)
+      copyMode = 'resolve';
+      copyBtn.dispatch('click'); // fast resolve
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(copyStatus.classList.contains('is-error')).toBe(false);
+      expect(copyStatus.textContent).toContain('Đã sao chép thông báo');
+      pendingCopies[2]!.reject(new Error('stale first copy'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(copyStatus.classList.contains('is-error')).toBe(false);
+      expect(copyStatus.textContent).toContain('Đã sao chép thông báo');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      harness.cleanup();
+    }
+  });
+
+  it('locks refreshBtn and mutation buttons while submitting or current.busy, including across onConsentState pushes (#10164)', async () => {
+    let resolveStart: ((res: { ok: boolean; error?: string }) => void) | null = null;
+    let resolveRefresh: ((wins: ConsentViewState['windows']) => void) | null = null;
+    let refreshCalls = 0;
+
+    const harness = makeHardeningHarness({
+      consentStart: () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+      consentRefreshWindows: () => {
+        refreshCalls += 1;
+        return new Promise((resolve) => {
+          resolveRefresh = resolve;
+        });
+      },
+    });
+
+    try {
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const { byId, defaultState, pushState } = harness;
+      const form = byId.get('consent-form')!;
+      const titleInput = byId.get('title-input')!;
+      const agendaSelect = byId.get('agenda-select')!;
+      const suggestBox = byId.get('suggest-box')!;
+      const refreshBtn = byId.get('refresh-btn')!;
+      const quickTitleBtn = byId.get('quick-title')!;
+      const windowTitleFillBtn = byId.get('window-title-fill')!;
+      const suggestYes = byId.get('suggest-yes')!;
+      const suggestNo = byId.get('suggest-no')!;
+      const cancelBtn = byId.get('cancel-btn')!;
+      const submitBtn = byId.get('submit-btn')!;
+
+      // Initial idle state: controls are enabled.
+      expect(refreshBtn.disabled).toBe(false);
+      expect(quickTitleBtn.disabled).toBe(false);
+      expect(windowTitleFillBtn.disabled).toBe(false);
+      expect(suggestYes.disabled).toBe(false);
+      expect(suggestNo.disabled).toBe(false);
+      expect(suggestBox.classList.contains('hidden')).toBe(false);
+
+      // 1. Typing title while refresh is in-flight must NOT re-enable refreshBtn prematurely.
+      refreshBtn.dispatch('click');
+      expect(refreshCalls).toBe(1);
+      expect(refreshBtn.disabled).toBe(true);
+      titleInput.value = 'Cuộc họp đang nhập';
+      titleInput.dispatch('input');
+      expect(refreshBtn.disabled).toBe(true);
+      resolveRefresh!([...defaultState.windows]);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(refreshBtn.disabled).toBe(false);
+
+      // 2. While current.busy === true: all mutation controls and refreshBtn are disabled and clicks are ignored.
+      pushState({ ...defaultState, busy: true });
+      expect(refreshBtn.disabled).toBe(true);
+      expect(quickTitleBtn.disabled).toBe(true);
+      expect(windowTitleFillBtn.disabled).toBe(true);
+      expect(suggestYes.disabled).toBe(true);
+      expect(suggestNo.disabled).toBe(true);
+      expect(cancelBtn.disabled).toBe(true);
+      expect(submitBtn.disabled).toBe(true);
+
+      refreshBtn.dispatch('click');
+      quickTitleBtn.dispatch('click');
+      windowTitleFillBtn.dispatch('click');
+      suggestYes.dispatch('click');
+      suggestNo.dispatch('click');
+      expect(refreshCalls).toBe(1);
+      expect(titleInput.value).toBe('Cuộc họp đang nhập');
+      expect(agendaSelect.value).toBe('');
+      expect(suggestBox.classList.contains('hidden')).toBe(false);
+
+      // Leaving busy unlocks controls.
+      pushState({ ...defaultState, busy: false });
+      expect(refreshBtn.disabled).toBe(false);
+      expect(quickTitleBtn.disabled).toBe(false);
+      expect(windowTitleFillBtn.disabled).toBe(false);
+      expect(suggestYes.disabled).toBe(false);
+      expect(suggestNo.disabled).toBe(false);
+
+      // 3. While submitting === true: refreshBtn and all mutation controls stay disabled even if onConsentState(busy: false) arrives.
+      form.dispatch('submit');
+      expect(refreshBtn.disabled).toBe(true);
+      expect(quickTitleBtn.disabled).toBe(true);
+      expect(windowTitleFillBtn.disabled).toBe(true);
+      expect(suggestYes.disabled).toBe(true);
+      expect(suggestNo.disabled).toBe(true);
+
+      pushState({ ...defaultState, busy: false });
+      expect(refreshBtn.disabled).toBe(true);
+      expect(quickTitleBtn.disabled).toBe(true);
+      expect(windowTitleFillBtn.disabled).toBe(true);
+      expect(suggestYes.disabled).toBe(true);
+      expect(suggestNo.disabled).toBe(true);
+
+      refreshBtn.dispatch('click');
+      quickTitleBtn.dispatch('click');
+      windowTitleFillBtn.dispatch('click');
+      suggestYes.dispatch('click');
+      suggestNo.dispatch('click');
+      expect(refreshCalls).toBe(1);
+      expect(titleInput.value).toBe('Cuộc họp đang nhập');
+      expect(agendaSelect.value).toBe('');
+      expect(suggestBox.classList.contains('hidden')).toBe(false);
+
+      // Settling consentStart unlocks controls in finally.
+      resolveStart!({ ok: false, error: 'Tạm thời gián đoạn' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(refreshBtn.disabled).toBe(false);
+      expect(quickTitleBtn.disabled).toBe(false);
+      expect(windowTitleFillBtn.disabled).toBe(false);
+      expect(suggestYes.disabled).toBe(false);
+      expect(suggestNo.disabled).toBe(false);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('guards malformed timestamps in clockOf without rendering Invalid Date in agenda options or suggestion details (#10164)', async () => {
+    const harness = makeHardeningHarness();
+
+    try {
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const { byId, defaultState, pushState } = harness;
+      const agendaSelect = byId.get('agenda-select')!;
+      const suggestDetail = byId.get('suggest-detail')!;
+
+      // Both startsAt and endsAt invalid, with joinHost present -> omits time prefix cleanly.
+      pushState({
+        ...defaultState,
+        agendaEvents: [
+          {
+            id: 'ev-bad-both',
+            title: 'Họp lịch lỗi thời gian',
+            startsAt: 'not-a-date',
+            endsAt: 'also-invalid',
+            joinHost: 'meet.google.com',
+          },
+          {
+            id: 'ev-empty-start',
+            title: 'Họp trống giờ bắt đầu',
+            startsAt: '',
+            endsAt: '2026-12-18T11:00:00.000Z',
+            joinHost: null,
+          },
+        ],
+        suggestedEventId: 'ev-bad-both',
+      });
+
+      expect(agendaSelect.options[1]?.textContent).toBe('Họp lịch lỗi thời gian');
+      expect(agendaSelect.options[1]?.textContent).not.toContain('Invalid Date');
+      expect(agendaSelect.options[2]?.textContent).toBe('Họp trống giờ bắt đầu');
+      expect(agendaSelect.options[2]?.textContent).not.toContain('Invalid Date');
+      expect(suggestDetail.textContent).toBe('meet.google.com');
+      expect(suggestDetail.textContent).not.toContain('Invalid Date');
+      expect(suggestDetail.textContent).not.toContain('đến');
+
+      // Both invalid and joinHost null -> empty detail, zero Invalid Date.
+      pushState({
+        ...defaultState,
+        agendaEvents: [
+          {
+            id: 'ev-bad-no-host',
+            title: 'Họp không có liên kết',
+            startsAt: 'bad-iso',
+            endsAt: '',
+            joinHost: null,
+          },
+        ],
+        suggestedEventId: 'ev-bad-no-host',
+      });
+      expect(suggestDetail.textContent).toBe('');
+      expect(suggestDetail.textContent).not.toContain('Invalid Date');
+
+      // Valid startsAt + malformed endsAt -> renders start clock + joinHost without dangling "đến" or Invalid Date.
+      pushState({
+        ...defaultState,
+        agendaEvents: [
+          {
+            id: 'ev-bad-end',
+            title: 'Họp thiếu giờ kết thúc',
+            startsAt: '2026-12-18T10:00:00.000Z',
+            endsAt: 'invalid-end',
+            joinHost: 'zoom.us',
+          },
+        ],
+        suggestedEventId: 'ev-bad-end',
+      });
+      expect(suggestDetail.textContent).not.toContain('Invalid Date');
+      expect(suggestDetail.textContent).not.toContain('đến');
+      expect(suggestDetail.textContent).toContain('zoom.us');
+      expect(agendaSelect.options[1]?.textContent).toContain(' - Họp thiếu giờ kết thúc');
+
+      // Malformed startsAt + valid endsAt -> renders "đến <clock>" without Invalid Date.
+      pushState({
+        ...defaultState,
+        agendaEvents: [
+          {
+            id: 'ev-bad-start-valid-end',
+            title: 'Họp chỉ có giờ kết thúc',
+            startsAt: 'invalid-start',
+            endsAt: '2026-12-18T11:00:00.000Z',
+            joinHost: null,
+          },
+        ],
+        suggestedEventId: 'ev-bad-start-valid-end',
+      });
+      expect(suggestDetail.textContent).toMatch(/^đến /);
+      expect(suggestDetail.textContent).not.toContain('Invalid Date');
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('truncates cleanOfferedWindowTitle by Unicode code points without splitting surrogates and clears pendingWindowTitle/lastAudioSource in resetPickers (#10164)', async () => {
+    // 1. Astral emoji at code-point index 199 (UTF-16 indices 199..200) must NOT split into a lone high surrogate.
+    const emojiAtBoundary = `${'A'.repeat(199)}🚀 thêm nội dung`;
+    const cleanedBoundary = cleanOfferedWindowTitle({ appName: 'Zoom', title: `${emojiAtBoundary} - Zoom Workplace` });
+    expect(cleanedBoundary).not.toBeNull();
+    expect(cleanedBoundary!.isWellFormed()).toBe(true);
+    expect(Array.from(cleanedBoundary!)).toHaveLength(200);
+    expect(cleanedBoundary!.endsWith('🚀')).toBe(true);
+
+    // All-emoji title longer than 200 code points truncates cleanly to 200 emoji code points.
+    const manyEmojis = cleanOfferedWindowTitle({ appName: 'Slack', title: '🎯'.repeat(205) });
+    expect(manyEmojis).not.toBeNull();
+    expect(manyEmojis!.isWellFormed()).toBe(true);
+    expect(Array.from(manyEmojis!)).toHaveLength(200);
+
+    // Pre-existing lone surrogate from malformed OS title is sanitized to well-formed UTF-16.
+    const malformedTitle = cleanOfferedWindowTitle({ appName: 'Slack', title: 'Họp \uD83D tuần 48' });
+    expect(malformedTitle).not.toBeNull();
+    expect(malformedTitle!.isWellFormed()).toBe(true);
+
+    // 2. resetPickers clears pendingWindowTitle (hiding chip & blocking stale fill click) and resets lastAudioSource.
+    const harness = makeHardeningHarness();
+    try {
+      bootConsentUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const { byId, defaultState, pushState } = harness;
+      const titleInput = byId.get('title-input')!;
+      const fillWrap = byId.get('window-title-fill-wrap')!;
+      const fillBtn = byId.get('window-title-fill')!;
+      const fillPreview = byId.get('window-title-preview')!;
+      const fallbackConfirm = byId.get('fallback-confirm')!;
+      const cancelBtn = byId.get('cancel-btn')!;
+
+      // Before cancel, window-title-fill chip is visible for pid:101 ("Họp sản phẩm").
+      expect(fillWrap.classList.contains('hidden')).toBe(false);
+      expect(fillPreview.textContent).toBe('Họp sản phẩm');
+
+      // Cancel triggers resetPickers -> pendingWindowTitle cleared, chip hidden, clicking fillBtn is a no-op.
+      fallbackConfirm.checked = true;
+      cancelBtn.dispatch('click');
+      expect(fillWrap.classList.contains('hidden')).toBe(true);
+      expect(fillPreview.textContent).toBe('');
+      expect(fillBtn.getAttribute('aria-label')).toBeNull();
+      expect(fallbackConfirm.checked).toBe(false);
+      fillBtn.dispatch('click');
+      expect(titleInput.value).toBe('');
+
+      // lastAudioSource was cleared to '' in resetPickers, so a change event on the same pid still resets fallbackConfirm.
+      fallbackConfirm.checked = true;
+      byId.get('window-select')!.dispatch('change');
+      expect(fallbackConfirm.checked).toBe(false);
+
+      // Next session push restores fresh window title fill cleanly, and switching window resets fallbackConfirm.
+      pushState({
+        ...defaultState,
+        windows: [{ hwnd: '2', pid: 202, client: 'teams', appName: 'Teams', title: 'Họp phiên mới - Teams' }],
+      });
+      expect(fillWrap.classList.contains('hidden')).toBe(false);
+      expect(fillPreview.textContent).toBe('Họp phiên mới');
+      fillBtn.dispatch('click');
+      expect(titleInput.value).toBe('Họp phiên mới');
+    } finally {
+      harness.cleanup();
     }
   });
 });

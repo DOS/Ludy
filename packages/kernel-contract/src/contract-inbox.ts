@@ -2,6 +2,7 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import { zPartyBalanceConfirmation, zPartyBalanceConfirmationInput } from './party-balance-confirmation.ts';
+import { zAdvanceRequestPrepareInput, zExpenseClaimPrepareInput } from './finance-employee-advances.ts';
 import {
   zPartyTaxLookupInput,
   zPartyTaxLookupResult,
@@ -325,6 +326,10 @@ export const inboxContractParts = {
           // The clearing of the fees on 1388 by the platform's fee invoice (#2516): one journal voucher Dr 331 / Cr 1388 built from a posted purchase document; an owner or an admin approves. Refused until the
           // accountant has confirmed the account map. MARKETPLACE_FEE_DOCUMENT (422), MARKETPLACE_FEE_NOTHING_TO_CLEAR (409), PERIOD_LOCKED (409).
           z.object({ command: z.literal('finance.marketplace_fee_clearing.record'), input: zMarketplaceFeeClearingRequest, idempotencyKey: zId }),
+          // Standalone TK 141 employee advance disbursement (#10102, Wave 5C-B1): posts Nợ 141 / Có 111* or 112* cash/bank voucher under lockBooks.
+          z.object({ command: z.literal('finance.advance_request.approve'), input: zAdvanceRequestPrepareInput, idempotencyKey: zId }),
+          // Standalone expense claim / advance settlement or direct reimbursement (#10102, Wave 5C-B1): posts expense/VAT/141/331 ledger + optional delta cash/bank voucher with 5M VND non-cash VAT gate.
+          z.object({ command: z.literal('finance.expense_claim.approve'), input: zExpenseClaimPrepareInput, idempotencyKey: zId }),
         ]),
       )
       .output(z.object({ proposalId: zId })),

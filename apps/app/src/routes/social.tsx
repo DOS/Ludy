@@ -795,6 +795,7 @@ export function SocialPage() {
                   <DropdownMenuLinkItem render={<Link to="/$slug/social/import" params={{ slug }} />}>{t('import.open')}</DropdownMenuLinkItem>
                 )}
                 <DropdownMenuLinkItem render={<Link to="/$slug/social" params={{ slug }} search={(prev) => clean({ ...parseSocialSearch(prev as Record<string, unknown>), tab: 'library' })} />}>{t('tabs.library')}</DropdownMenuLinkItem>
+                <DropdownMenuLinkItem render={<Link to="/$slug/social/listening" params={{ slug }} />}>{t('listening.navLabel')}</DropdownMenuLinkItem>
                 {canWrite && (
                   <>
                     <DropdownMenuSeparator />

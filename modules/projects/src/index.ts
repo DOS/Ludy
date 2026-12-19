@@ -11,7 +11,12 @@ import {
   projectTitles,
   projectUnassignedTasks,
 } from './projects.ts';
-import { projectsToday } from './today.ts';
+import {
+  projectsMobileDailyBriefStatus,
+  projectsToday,
+  type ProjectsMobileDailyBriefStatus,
+} from './today.ts';
+export { projectsMobileDailyBriefStatus, type ProjectsMobileDailyBriefStatus };
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
   projectsCashGapBriefInputs,
@@ -833,6 +838,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTaskProjects,
   ...projectEmbedQueries,
   projectsToday,
+  projectsMobileDailyBriefStatus,
   projectsOkrLinkedProjects,
   projectsOkrRiskBriefInputs,
   projectsCashGapBriefInputs,

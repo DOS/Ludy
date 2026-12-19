@@ -19,9 +19,10 @@ import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-resea
 import type { ExtractClient } from '@ludy/extract-contract';
 import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
-import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
+import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, LISTENING_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { runChannelAvatarSyncJob } from './channel-avatar-sync.ts';
 import { sweepFeeds } from './feeds.ts';
+import { sweepSocialListening } from './social-listening-worker.ts';
 import { SECURITY_SWEEP_MS, sweepSecuritySignals, type SecurityThresholds } from './security-signals.ts';
 import { BACK_PRESSURE_CHECK_MS, DEFAULT_OUTBOX_LAG_PAUSE_SECONDS, PausableWork, checkBackPressure, outboxLagSeconds } from './back-pressure.ts';
 import { DEAD_LETTER_WORK, pruneInboxItems, takeDeadLetter } from './dead-letter.ts';
@@ -4490,6 +4491,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const feedTimer = deps.runtime.installed('social') ? setInterval(() => void feedSweep(), FEED_SWEEP_MS) : null;
   if (feedTimer) void feedSweep();
 
+  // Social listening monitors (#9894 Slice 2): poll every 5 minutes (each source's 15-minute cooldown is enforced
+  // in SQL by listening_sources_due; admin scanNow resets last_checked_at to NULL for immediate pickup).
+  let sweepingListening = false;
+  const listeningSweep = async () => {
+    if (sweepingListening) return;
+    sweepingListening = true;
+    try {
+      const done = await sweepSocialListening({ runtime: deps.runtime, workerDb: deps.workerDb, extract: deps.extract });
+      if (done.rssInserted + done.ownedInserted > 0) {
+        console.log(`[social-listening] rss=${done.rssInserted} owned=${done.ownedInserted} urgent=${done.urgent}`);
+      }
+    } catch (error) {
+      console.error('[social-listening] sweep', error);
+    } finally {
+      sweepingListening = false;
+    }
+  };
+  const listeningTimer = deps.runtime.installed('social') ? setInterval(() => void listeningSweep(), LISTENING_SWEEP_MS) : null;
+  if (listeningTimer) void listeningSweep();
+
   // After a credential key rotation (#776), envelopes still sealed with the previous key are sealed again with the
   // current one, a batch at a time, until none is left; the log says how many remain.
   // The subject keys of people (#2643) go through the same sweep: only their wrapped data keys are wrapped again, in this worker's memory.
@@ -6799,6 +6820,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (closingTimer) clearInterval(closingTimer);
     if (reportTimer) clearInterval(reportTimer);
     if (feedTimer) clearInterval(feedTimer);
+    if (listeningTimer) clearInterval(listeningTimer);
     if (refreshTimer) clearInterval(refreshTimer);
     if (hubRevokeTimer) clearInterval(hubRevokeTimer);
     if (calendarTimer) clearInterval(calendarTimer);

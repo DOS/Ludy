@@ -7,7 +7,7 @@ const oneLine = (text: string) => text.replace(/[\r\n\t]+/g, ' ').trim();
 // An app path the notification names: the org's post or channels page, a new post for a channel (a queue running
 // low, #1079), or the posts assigned to the reader (a bulk assignment, #1359), nothing else.
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const PATH = new RegExp(`^(?:/o)?/[a-z0-9][a-z0-9-]{0,62}/social(/(channels|${UUID}|new\\?channel=${UUID})|\\?assignee=me|\\?tab=attention)$`);
+const PATH = new RegExp(`^(?:/o)?/[a-z0-9][a-z0-9-]{0,62}/social(/(channels|${UUID}|new\\?channel=${UUID}|listening(?:\\?sentiment=urgent_complaint)?)|\\?assignee=me|\\?tab=attention)$`);
 
 const LEAD: Record<string, string> = {
   review_requested: 'Có một bài đang chờ bạn duyệt.',
@@ -50,7 +50,10 @@ export async function renderNotificationMail(input: MailTemplateInput): Promise<
   // The posts assigned to the reader are a bulk assignment's link only (#1359).
   const mine = path.endsWith('/social?assignee=me');
   if (mine && kind !== 'assigned') return null;
-  // The attention tab is a combined failed notice's link (#3462) or an urgent listening alert's link (#9894, until Slice 2 ships /social/listening).
+  // The listening feed is an urgent listening alert's link only (#9894).
+  const listening = path.includes('/social/listening');
+  if (listening && kind !== 'listening_urgent') return null;
+  // The attention tab is a combined failed notice's link (#3462), or a legacy urgent listening alert link from Slice 1.
   const attention = path.endsWith('/social?tab=attention');
   if (attention && kind !== 'failed' && kind !== 'listening_urgent') return null;
   const lateMany = kind === 'failed' && typeof count === 'string' && LATE_COUNT.test(count) && Number(count) >= 2;

@@ -4,8 +4,8 @@
 // - Feature Group: a sidebar section inside an App (defined in screens.ts / apps.ts).
 // - Module (ModuleId): an independently deployed (LUDY_MODULES) and org-toggleable (ADR-0053) unit.
 
-// The eight Apps in switcher order (#3225, #8777, #9060): Teamwork, Finance, CRM, Marketing, HR, eSign, Analytics, Ludy AI.
-export const APP_IDS = ['teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign', 'analytics', 'ai'] as const;
+// The nine Apps in switcher order (#3225, #8777, #9060, #10087): Messenger, Teamwork, Finance, CRM, Marketing, HR, eSign, Analytics, Ludy AI.
+export const APP_IDS = ['messenger', 'teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign', 'analytics', 'ai'] as const;
 export type AppId = (typeof APP_IDS)[number];
 
 // Every Module the build ships (plan Decision 12, ADR-0031). `kernel` is always on; the rest can be left out per deployment or toggled per org.
@@ -26,7 +26,7 @@ export const MODULE_CATALOG: Readonly<Record<ModuleId, ModuleCatalogEntry>> = {
   notes: { app: 'teamwork', switchable: true },
   projects: { app: 'teamwork', switchable: true },
   meetings: { app: 'teamwork', switchable: true },
-  messenger: { app: 'teamwork', switchable: true },
+  messenger: { app: 'messenger', switchable: true },
   finance: { app: 'finance', switchable: true },
   social: { app: 'marketing', switchable: true },
   crm: { app: 'crm', switchable: true },
@@ -38,7 +38,7 @@ export const MODULE_CATALOG: Readonly<Record<ModuleId, ModuleCatalogEntry>> = {
 };
 
 // Switchable modules ordered by App (APP_IDS) and menu placement within each App.
-export const SWITCHABLE_MODULE_IDS = ['notes', 'projects', 'meetings', 'messenger', 'finance', 'crm', 'social', 'ads', 'email', 'hr', 'sign', 'analytics'] as const satisfies readonly SwitchableModuleId[];
+export const SWITCHABLE_MODULE_IDS = ['messenger', 'notes', 'projects', 'meetings', 'finance', 'crm', 'social', 'ads', 'email', 'hr', 'sign', 'analytics'] as const satisfies readonly SwitchableModuleId[];
 
 // Guard against catalog flags and SWITCHABLE_MODULE_IDS drifting out of lockstep at runtime.
 if (new Set(SWITCHABLE_MODULE_IDS).size !== SWITCHABLE_MODULE_IDS.length) {

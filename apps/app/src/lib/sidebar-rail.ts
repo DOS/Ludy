@@ -3,6 +3,7 @@
 // SSR-safe, storage-error-safe, synced across tabs, and guarded for the `[` focus shortcut.
 import { useSyncExternalStore } from 'react';
 import { isSettingsPath, type AppId, type InstalledApp } from './apps.ts';
+import { parseOrgPathname } from './org-path.ts';
 import { isEditableTarget } from './quick-add.ts';
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'ludy-sidebar-collapsed';
@@ -95,8 +96,13 @@ export function useSidebarCollapsed(): readonly [boolean, (next: boolean | ((pre
   return [collapsed, setSidebarCollapsed] as const;
 }
 
-/** Whether the current route owns a secondary sidebar menu (an installed App or Settings). */
+const RAIL_ONLY_SCREENS = new Set(['messenger', 'vy']);
+
+/** Whether the current route owns a secondary sidebar menu (an installed App with sub-navigation, or Settings). */
 export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string): boolean {
+  if (app === 'messenger') return false;
+  const firstSegment = parseOrgPathname(pathname)?.segments[0]?.toLowerCase();
+  if (firstSegment && RAIL_ONLY_SCREENS.has(firstSegment)) return false;
   return (app !== null && apps.some((a) => a.id === app)) || isSettingsPath(pathname);
 }
 

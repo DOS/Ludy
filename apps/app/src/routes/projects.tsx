@@ -27,7 +27,7 @@ import {
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -69,22 +69,15 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/too
 import { VisibilityIcon } from '@ludy/ui/components/visibility-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { ProjectBoardView, type BoardColumnStatus } from '../components/project-board.tsx';
-import { ProjectSpreadsheetView } from '../components/projects/project-spreadsheet-view.tsx';
 import { ProjectActiveFilterChips, type ActiveProjectFilterChip } from '../components/project-active-filters.tsx';
 import { ProjectDisplayPopover } from '../components/project-display-popover.tsx';
-import { ProjectShortcutsDialog } from '../components/project-shortcuts-dialog.tsx';
 import {
   ProjectWorkToolbar,
   resolveSavedViewDeselectState,
   type ProjectWorkViewMode,
   type WorkViewFilterSnapshot,
 } from '../components/project-work-toolbar.tsx';
-import { ProjectTimelineView } from '../components/project-timeline.tsx';
-import { ProjectCalendarView } from '../components/projects/project-calendar-view.tsx';
 import { ProjectAcceptanceSignHandoff, useSignAppEnabled } from '../components/project-acceptance-sign-handoff.tsx';
-import { ProjectNavCustomizeDialog } from '../components/project-nav-customize-dialog.tsx';
-import { ProjectColumnsDialog } from '../components/project-columns-dialog.tsx';
-import { ProjectMetaFieldsDialog } from '../components/projects/project-meta-fields-dialog.tsx';
 import {
   ProjectCustomFieldTypedControl,
   ProjectCustomFieldsDialog,
@@ -99,45 +92,21 @@ import {
   downloadProjectTasksCsv,
   projectCsvFilename,
 } from '../lib/project-csv-export.ts';
-import { ProjectAutomationStudio } from '../components/project-automation-studio.tsx';
-import { ProjectAutomationsDialog } from '../components/project-automations-dialog.tsx';
 import { ProjectCyclesPanel } from '../components/project-cycles.tsx';
-import { ProjectDeliveryAnalyticsPanel } from '../components/project-delivery-analytics-panel.tsx';
-import { ProjectGithubSettingsDialog } from '../components/project-github-settings.tsx';
 import {
   ProjectGoalsPanel,
   ProjectHeaderGoalAlignment,
   ProjectsGoalsToggleControl,
 } from '../components/project-goals-panel.tsx';
-import {
-  CreateProjectTaskWithTemplateDialog,
-  ProjectIssueTemplatesDialog,
-} from '../components/project-issue-templates-dialog.tsx';
-import { ProjectLabelsDialog } from '../components/project-labels-dialog.tsx';
 import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
 import { ProjectMilestonesDialog, ProjectMilestonesStrip } from '../components/project-milestones-panel.tsx';
-import { ProjectPortalPanel } from '../components/project-portal-panel.tsx';
-import { ProjectRoadmapPanel } from '../components/project-roadmap-panel.tsx';
-import { ProjectTriagePanel } from '../components/project-triage-panel.tsx';
-import { ProjectTasksFromSourceDialog } from '../components/project-tasks-from-source-dialog.tsx';
-import { ProjectTemplateDialog } from '../components/project-template-dialog.tsx';
-import { ProjectTimeTab } from '../components/project-time-panel.tsx';
 import { ProjectBudgetPill } from '../components/projects/project-budget-card.tsx';
 import {
   ProjectHrOkrBadge,
   useHrOkrAlignmentOptions,
 } from '../components/projects/project-hr-okr-field.tsx';
-import {
-  ProjectPortfolioView,
-  type PortfolioHealthFilter,
-} from '../components/projects/project-portfolio-view.tsx';
-import { ProjectPortfolioGantt } from '../components/projects/project-portfolio-gantt.tsx';
+import type { PortfolioHealthFilter } from '../components/projects/project-portfolio-view.tsx';
 import { ProjectWeeklyStatus } from '../components/project-weekly-status.tsx';
-import { ProjectWorkloadPanel } from '../components/project-workload-panel.tsx';
-import {
-  ProjectCommsInboxPanel,
-  ProjectCommsWorkspace,
-} from '../components/projects/project-comms-workspace.tsx';
 import {
   AttachTaskDialog,
   CreateProjectDialog,
@@ -157,6 +126,132 @@ import {
 import { TaskFilterBar } from '../components/task-filter-bar.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader, PageSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
+
+const LazyProjectSpreadsheetView = lazy(() =>
+  import('../components/projects/project-spreadsheet-view.tsx').then((m) => ({
+    default: m.ProjectSpreadsheetView,
+  })),
+);
+const LazyProjectShortcutsDialog = lazy(() =>
+  import('../components/project-shortcuts-dialog.tsx').then((m) => ({
+    default: m.ProjectShortcutsDialog,
+  })),
+);
+const LazyProjectTimelineView = lazy(() =>
+  import('../components/project-timeline.tsx').then((m) => ({
+    default: m.ProjectTimelineView,
+  })),
+);
+const LazyProjectCalendarView = lazy(() =>
+  import('../components/projects/project-calendar-view.tsx').then((m) => ({
+    default: m.ProjectCalendarView,
+  })),
+);
+const LazyProjectNavCustomizeDialog = lazy(() =>
+  import('../components/project-nav-customize-dialog.tsx').then((m) => ({
+    default: m.ProjectNavCustomizeDialog,
+  })),
+);
+const LazyProjectColumnsDialog = lazy(() =>
+  import('../components/project-columns-dialog.tsx').then((m) => ({
+    default: m.ProjectColumnsDialog,
+  })),
+);
+const LazyProjectMetaFieldsDialog = lazy(() =>
+  import('../components/projects/project-meta-fields-dialog.tsx').then((m) => ({
+    default: m.ProjectMetaFieldsDialog,
+  })),
+);
+const LazyProjectAutomationStudio = lazy(() =>
+  import('../components/project-automation-studio.tsx').then((m) => ({
+    default: m.ProjectAutomationStudio,
+  })),
+);
+const LazyProjectAutomationsDialog = lazy(() =>
+  import('../components/project-automations-dialog.tsx').then((m) => ({
+    default: m.ProjectAutomationsDialog,
+  })),
+);
+const LazyProjectDeliveryAnalyticsPanel = lazy(() =>
+  import('../components/project-delivery-analytics-panel.tsx').then((m) => ({
+    default: m.ProjectDeliveryAnalyticsPanel,
+  })),
+);
+const LazyProjectGithubSettingsDialog = lazy(() =>
+  import('../components/project-github-settings.tsx').then((m) => ({
+    default: m.ProjectGithubSettingsDialog,
+  })),
+);
+const LazyCreateProjectTaskWithTemplateDialog = lazy(() =>
+  import('../components/project-issue-templates-dialog.tsx').then((m) => ({
+    default: m.CreateProjectTaskWithTemplateDialog,
+  })),
+);
+const LazyProjectIssueTemplatesDialog = lazy(() =>
+  import('../components/project-issue-templates-dialog.tsx').then((m) => ({
+    default: m.ProjectIssueTemplatesDialog,
+  })),
+);
+const LazyProjectLabelsDialog = lazy(() =>
+  import('../components/project-labels-dialog.tsx').then((m) => ({
+    default: m.ProjectLabelsDialog,
+  })),
+);
+const LazyProjectPortalPanel = lazy(() =>
+  import('../components/project-portal-panel.tsx').then((m) => ({
+    default: m.ProjectPortalPanel,
+  })),
+);
+const LazyProjectRoadmapPanel = lazy(() =>
+  import('../components/project-roadmap-panel.tsx').then((m) => ({
+    default: m.ProjectRoadmapPanel,
+  })),
+);
+const LazyProjectTriagePanel = lazy(() =>
+  import('../components/project-triage-panel.tsx').then((m) => ({
+    default: m.ProjectTriagePanel,
+  })),
+);
+const LazyProjectTasksFromSourceDialog = lazy(() =>
+  import('../components/project-tasks-from-source-dialog.tsx').then((m) => ({
+    default: m.ProjectTasksFromSourceDialog,
+  })),
+);
+const LazyProjectTemplateDialog = lazy(() =>
+  import('../components/project-template-dialog.tsx').then((m) => ({
+    default: m.ProjectTemplateDialog,
+  })),
+);
+const LazyProjectTimeTab = lazy(() =>
+  import('../components/project-time-panel.tsx').then((m) => ({
+    default: m.ProjectTimeTab,
+  })),
+);
+const LazyProjectPortfolioView = lazy(() =>
+  import('../components/projects/project-portfolio-view.tsx').then((m) => ({
+    default: m.ProjectPortfolioView,
+  })),
+);
+const LazyProjectPortfolioGantt = lazy(() =>
+  import('../components/projects/project-portfolio-gantt.tsx').then((m) => ({
+    default: m.ProjectPortfolioGantt,
+  })),
+);
+const LazyProjectWorkloadPanel = lazy(() =>
+  import('../components/project-workload-panel.tsx').then((m) => ({
+    default: m.ProjectWorkloadPanel,
+  })),
+);
+const LazyProjectCommsInboxPanel = lazy(() =>
+  import('../components/projects/project-comms-workspace.tsx').then((m) => ({
+    default: m.ProjectCommsInboxPanel,
+  })),
+);
+const LazyProjectCommsWorkspace = lazy(() =>
+  import('../components/projects/project-comms-workspace.tsx').then((m) => ({
+    default: m.ProjectCommsWorkspace,
+  })),
+);
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
 import {
@@ -688,23 +783,35 @@ export function ProjectsPage() {
       </Tabs>
 
       {workspaceTab === 'inbox' ? (
-        <ProjectCommsInboxPanel orgSlug={slug} />
+        <Suspense fallback={<ListSkeleton />}>
+          <LazyProjectCommsInboxPanel orgSlug={slug} />
+        </Suspense>
       ) : workspaceTab === 'goals' ? (
         <ProjectGoalsPanel orgSlug={slug} />
       ) : workspaceTab === 'workload' ? (
-        <ProjectWorkloadPanel orgSlug={slug} />
+        <Suspense fallback={<ListSkeleton />}>
+          <LazyProjectWorkloadPanel orgSlug={slug} />
+        </Suspense>
       ) : workspaceTab === 'triage' ? (
-        <ProjectTriagePanel orgSlug={slug} />
+        <Suspense fallback={<ListSkeleton />}>
+          <LazyProjectTriagePanel orgSlug={slug} />
+        </Suspense>
       ) : workspaceTab === 'roadmap' ? (
-        <ProjectRoadmapPanel orgSlug={slug} />
+        <Suspense fallback={<ListSkeleton />}>
+          <LazyProjectRoadmapPanel orgSlug={slug} />
+        </Suspense>
       ) : (
         <>
-          <ProjectMetaFieldsDialog
-            open={metaFieldsOpen}
-            onOpenChange={setMetaFieldsOpen}
-            orgSlug={slug}
-            canManage={isOrgAdmin}
-          />
+          {metaFieldsOpen && (
+            <Suspense fallback={null}>
+              <LazyProjectMetaFieldsDialog
+                open={metaFieldsOpen}
+                onOpenChange={setMetaFieldsOpen}
+                orgSlug={slug}
+                canManage={isOrgAdmin}
+              />
+            </Suspense>
+          )}
 
           <CreateProjectDialog
             open={createOpen}
@@ -715,27 +822,31 @@ export function ProjectsPage() {
             }}
           />
 
-          <ProjectTemplateDialog
-            mode="create"
-            open={templateOpen}
-            onOpenChange={setTemplateOpen}
-            onCreated={(projectId, result) => {
-              const nav = navigate({ to: '/$slug/projects/$id', params: { slug, id: projectId } });
-              const createdSops = result?.createdSopNotes ?? [];
-              if (createdSops.length > 0) {
-                const firstSop = createdSops[0]!;
-                toast(t('templates.createdWithSopsToast', { count: createdSops.length }), 'success', {
-                  holdUntil: nav,
-                  action: {
-                    label: t('templates.openSopAction'),
-                    run: () => {
-                      void navigate({ to: '/$slug/notes', params: { slug }, search: { note: firstSop.id } });
-                    },
-                  },
-                });
-              }
-            }}
-          />
+          {templateOpen && (
+            <Suspense fallback={null}>
+              <LazyProjectTemplateDialog
+                mode="create"
+                open={templateOpen}
+                onOpenChange={setTemplateOpen}
+                onCreated={(projectId, result) => {
+                  const nav = navigate({ to: '/$slug/projects/$id', params: { slug, id: projectId } });
+                  const createdSops = result?.createdSopNotes ?? [];
+                  if (createdSops.length > 0) {
+                    const firstSop = createdSops[0]!;
+                    toast(t('templates.createdWithSopsToast', { count: createdSops.length }), 'success', {
+                      holdUntil: nav,
+                      action: {
+                        label: t('templates.openSopAction'),
+                        run: () => {
+                          void navigate({ to: '/$slug/notes', params: { slug }, search: { note: firstSop.id } });
+                        },
+                      },
+                    });
+                  }
+                }}
+              />
+            </Suspense>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
@@ -847,46 +958,50 @@ export function ProjectsPage() {
 
           <div ref={projectsViewContainerRef} tabIndex={-1} className="outline-none">
             {projectsViewMode === 'portfolio' ? (
-            <ProjectPortfolioView
-              slug={slug}
-              data={portfolioQuery.data}
-              isPending={portfolioQuery.isPending}
-              error={portfolioQuery.error}
-              isFetching={portfolioQuery.isFetching}
-              refetch={() => {
-                void portfolioQuery.refetch();
-              }}
-              healthFilter={portfolioHealth}
-              ownerFilter={portfolioOwner}
-              hrOkrFilter={hrOkrFilter}
-              hrOkrOptions={hrOkrOptionsQuery.objectives}
-              search={search}
-              includeArchived={portfolioIncludeArchived}
-              onHealthFilterChange={setPortfolioHealth}
-              onOwnerFilterChange={setPortfolioOwner}
-              onHrOkrFilterChange={setHrOkrFilter}
-              onSearchChange={setSearch}
-              onIncludeArchivedChange={setPortfolioIncludeArchived}
-            />
+            <Suspense fallback={<ListSkeleton />}>
+              <LazyProjectPortfolioView
+                slug={slug}
+                data={portfolioQuery.data}
+                isPending={portfolioQuery.isPending}
+                error={portfolioQuery.error}
+                isFetching={portfolioQuery.isFetching}
+                refetch={() => {
+                  void portfolioQuery.refetch();
+                }}
+                healthFilter={portfolioHealth}
+                ownerFilter={portfolioOwner}
+                hrOkrFilter={hrOkrFilter}
+                hrOkrOptions={hrOkrOptionsQuery.objectives}
+                search={search}
+                includeArchived={portfolioIncludeArchived}
+                onHealthFilterChange={setPortfolioHealth}
+                onOwnerFilterChange={setPortfolioOwner}
+                onHrOkrFilterChange={setHrOkrFilter}
+                onSearchChange={setSearch}
+                onIncludeArchivedChange={setPortfolioIncludeArchived}
+              />
+            </Suspense>
           ) : projectsViewMode === 'gantt' ? (
-            <ProjectPortfolioGantt
-              slug={slug}
-              data={portfolioQuery.data}
-              isPending={portfolioQuery.isPending}
-              error={portfolioQuery.error}
-              isFetching={portfolioQuery.isFetching}
-              refetch={() => {
-                void portfolioQuery.refetch();
-              }}
-              healthFilter={portfolioHealth}
-              ownerFilter={portfolioOwner}
-              search={search}
-              includeArchived={portfolioIncludeArchived}
-              onHealthFilterChange={setPortfolioHealth}
-              onOwnerFilterChange={setPortfolioOwner}
-              onSearchChange={setSearch}
-              onIncludeArchivedChange={setPortfolioIncludeArchived}
-            />
+            <Suspense fallback={<ListSkeleton />}>
+              <LazyProjectPortfolioGantt
+                slug={slug}
+                data={portfolioQuery.data}
+                isPending={portfolioQuery.isPending}
+                error={portfolioQuery.error}
+                isFetching={portfolioQuery.isFetching}
+                refetch={() => {
+                  void portfolioQuery.refetch();
+                }}
+                healthFilter={portfolioHealth}
+                ownerFilter={portfolioOwner}
+                search={search}
+                includeArchived={portfolioIncludeArchived}
+                onHealthFilterChange={setPortfolioHealth}
+                onOwnerFilterChange={setPortfolioOwner}
+                onSearchChange={setSearch}
+                onIncludeArchivedChange={setPortfolioIncludeArchived}
+              />
+            </Suspense>
           ) : query.isPending ? (
             <ListSkeleton />
           ) : query.error ? (
@@ -4000,7 +4115,8 @@ export function ProjectDetailView({
 
       <div ref={workViewContainerRef} tabIndex={-1} className="space-y-3 outline-none">
       {view === 'comms' ? (
-        <ProjectCommsWorkspace
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectCommsWorkspace
           key={project.id}
           slug={slug}
           projectId={project.id}
@@ -4069,6 +4185,7 @@ export function ProjectDetailView({
             }
           }}
         />
+        </Suspense>
       ) : view === 'notes' && showNotesTab ? (
         <RecordNotesPanel
           slug={slug}
@@ -4078,7 +4195,8 @@ export function ProjectDetailView({
           empty={tn('panel.emptyRecord')}
         />
       ) : view === 'portal' ? (
-        <ProjectPortalPanel
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectPortalPanel
           key={project.id}
           projectId={project.id}
           projectStatus={project.status}
@@ -4108,63 +4226,73 @@ export function ProjectDetailView({
             }
           }}
         />
+        </Suspense>
       ) : view === 'automations' ? (
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">
-          <ProjectAutomationStudio
-            key={project.id}
-            orgSlug={slug}
-            projectId={project.id}
-            canManage={project.canManage && project.status !== 'archived'}
-            canWrite={project.canWrite && project.status !== 'archived'}
-            columns={board.columns ?? []}
-            labels={board.labels ?? []}
-            members={members}
-            cycles={cyclesQuery.data?.cycles ?? []}
-            customFields={board.customFields ?? []}
-            milestones={board.milestones ?? []}
-            enabled
-            showSummaryHeader
-          />
+          <Suspense fallback={<ListSkeleton rows={4} />}>
+            <LazyProjectAutomationStudio
+              key={project.id}
+              orgSlug={slug}
+              projectId={project.id}
+              canManage={project.canManage && project.status !== 'archived'}
+              canWrite={project.canWrite && project.status !== 'archived'}
+              columns={board.columns ?? []}
+              labels={board.labels ?? []}
+              members={members}
+              cycles={cyclesQuery.data?.cycles ?? []}
+              customFields={board.customFields ?? []}
+              milestones={board.milestones ?? []}
+              enabled
+              showSummaryHeader
+            />
+          </Suspense>
         </div>
       ) : view === 'triage' ? (
-        <ProjectTriagePanel key={project.id} orgSlug={slug} projectId={project.id} />
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectTriagePanel key={project.id} orgSlug={slug} projectId={project.id} />
+        </Suspense>
       ) : view === 'analytics' ? (
-        <ProjectDeliveryAnalyticsPanel
-          key={project.id}
-          slug={slug}
-          projectId={project.id}
-          projectStatus={project.status}
-          projectVisibility={project.visibility}
-          canWrite={project.canWrite}
-          cycles={cyclesQuery.data?.cycles ?? []}
-          selectedCycleId={validMetricsCycleId}
-          onSelectCycleId={setSelectedMetricsCycleId}
-        />
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectDeliveryAnalyticsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectStatus={project.status}
+            projectVisibility={project.visibility}
+            canWrite={project.canWrite}
+            cycles={cyclesQuery.data?.cycles ?? []}
+            selectedCycleId={validMetricsCycleId}
+            onSelectCycleId={setSelectedMetricsCycleId}
+          />
+        </Suspense>
       ) : view === 'time' ? (
-        <ProjectTimeTab
-          slug={slug}
-          projectId={project.id}
-          project={{
-            id: project.id,
-            name: project.name,
-            status: project.status,
-            visibility: project.visibility,
-            clientPartyId: project.clientPartyId ?? null,
-          }}
-          canWrite={project.canWrite}
-          tasks={resolveTimeTabTasks({
-            boardFiltered,
-            boardTasks: board.tasks,
-            unfilteredTasks: timeTasksQuery.data?.tasks,
-          })}
-          tasksError={boardFiltered && timeTasksQuery.error ? timeTasksQuery.error : undefined}
-          onRetryTasks={() => void timeTasksQuery.refetch()}
-          members={members}
-          filters={timeFilters}
-          onFiltersChange={setTimeFilters}
-        />
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectTimeTab
+            slug={slug}
+            projectId={project.id}
+            project={{
+              id: project.id,
+              name: project.name,
+              status: project.status,
+              visibility: project.visibility,
+              clientPartyId: project.clientPartyId ?? null,
+            }}
+            canWrite={project.canWrite}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            tasksError={boardFiltered && timeTasksQuery.error ? timeTasksQuery.error : undefined}
+            onRetryTasks={() => void timeTasksQuery.refetch()}
+            members={members}
+            filters={timeFilters}
+            onFiltersChange={setTimeFilters}
+          />
+        </Suspense>
       ) : view === 'calendar' ? (
-        <ProjectCalendarView
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectCalendarView
           projectId={project.id}
           projectName={project.name}
           orgSlug={slug}
@@ -4278,11 +4406,13 @@ export function ProjectDetailView({
             );
           }}
         />
+        </Suspense>
       ) : view === 'timeline' ? (
         <>
           {timelineQuery.error && <ErrorText>{errorMessage(timelineQuery.error)}</ErrorText>}
           {timelineQuery.data ? (
-            <ProjectTimelineView
+            <Suspense fallback={<ListSkeleton rows={4} />}>
+              <LazyProjectTimelineView
               slug={slug}
               timeline={timelineQuery.data}
               canWrite={timelineQuery.data.project.canWrite}
@@ -4319,6 +4449,7 @@ export function ProjectDetailView({
                 );
               }}
             />
+            </Suspense>
           ) : timelineQuery.error ? null : (
             <ListSkeleton rows={4} />
           )}
@@ -4337,7 +4468,8 @@ export function ProjectDetailView({
           {setTaskCycle.error && <ErrorText>{errorMessage(setTaskCycle.error)}</ErrorText>}
 
           {view === 'table' ? (
-            <ProjectSpreadsheetView
+            <Suspense fallback={<ListSkeleton rows={4} />}>
+              <LazyProjectSpreadsheetView
               slug={slug}
               projectId={project.id}
               tasks={tasks}
@@ -4418,6 +4550,7 @@ export function ProjectDetailView({
                 setEditingTask(task);
               }}
             />
+            </Suspense>
           ) : (
           <ProjectBoardView
             slug={slug}
@@ -4781,7 +4914,11 @@ export function ProjectDetailView({
         </SheetContent>
       </Sheet>
 
-      <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
+      {customizeNavOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
+        </Suspense>
+      )}
 
       <Dialog
         open={quickAddOpen}
@@ -4940,14 +5077,18 @@ export function ProjectDetailView({
         projectId={project.id}
         disabled={!project.canWrite}
       />
-      <ProjectTasksFromSourceDialog
-        open={proposeSourceOpen}
-        onOpenChange={setProposeSourceOpen}
-        slug={slug}
-        projectId={project.id}
-        projectName={project.name}
-        disabled={!project.canWrite}
-      />
+      {proposeSourceOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectTasksFromSourceDialog
+            open={proposeSourceOpen}
+            onOpenChange={setProposeSourceOpen}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            disabled={!project.canWrite}
+          />
+        </Suspense>
+      )}
       <EditProjectTaskDialog
         slug={slug}
         projectId={project.id}
@@ -4973,15 +5114,23 @@ export function ProjectDetailView({
           }
         }}
       />
-      <ProjectShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-      <ProjectTemplateDialog
-        mode="save"
-        open={saveTemplateOpen}
-        onOpenChange={setSaveTemplateOpen}
-        projectId={project.id}
-        initialName={project.name}
-        initialDescription={project.description}
-      />
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        </Suspense>
+      )}
+      {saveTemplateOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectTemplateDialog
+            mode="save"
+            open={saveTemplateOpen}
+            onOpenChange={setSaveTemplateOpen}
+            projectId={project.id}
+            initialName={project.name}
+            initialDescription={project.description}
+          />
+        </Suspense>
+      )}
       <ProjectSettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
@@ -5008,41 +5157,57 @@ export function ProjectDetailView({
         projectId={project.id}
         canManage={project.canManage && project.status !== 'archived'}
       />
-      <ProjectAutomationsDialog
-        open={automationsOpen}
-        onOpenChange={setAutomationsOpen}
-        orgSlug={slug}
-        projectId={project.id}
-        canManage={project.canManage && project.status !== 'archived'}
-        canWrite={project.canWrite && project.status !== 'archived'}
-        columns={board.columns ?? []}
-        labels={board.labels ?? []}
-        members={members.map((m) => ({ ...m, hasPosition: seats.some((seat) => seat.holder?.type === 'user' && seat.holder.userId === m.userId) }))}
-        cycles={cyclesQuery.data?.cycles ?? []}
-        customFields={board.customFields ?? []}
-        milestones={board.milestones ?? []}
-      />
-      <ProjectGithubSettingsDialog
-        open={githubOpen}
-        onOpenChange={setGithubOpen}
-        orgSlug={slug}
-        project={project}
-        columns={board.columns ?? []}
-      />
-      <ProjectColumnsDialog
-        open={columnsOpen}
-        onOpenChange={setColumnsOpen}
-        projectId={project.id}
-        columns={board.columns ?? []}
-        canManage={project.canManage && project.status !== 'archived'}
-      />
-      <ProjectLabelsDialog
-        open={labelsOpen}
-        onOpenChange={setLabelsOpen}
-        projectId={project.id}
-        labels={board.labels ?? []}
-        canWrite={project.canWrite && project.status !== 'archived'}
-      />
+      {automationsOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectAutomationsDialog
+            open={automationsOpen}
+            onOpenChange={setAutomationsOpen}
+            orgSlug={slug}
+            projectId={project.id}
+            canManage={project.canManage && project.status !== 'archived'}
+            canWrite={project.canWrite && project.status !== 'archived'}
+            columns={board.columns ?? []}
+            labels={board.labels ?? []}
+            members={members.map((m) => ({ ...m, hasPosition: seats.some((seat) => seat.holder?.type === 'user' && seat.holder.userId === m.userId) }))}
+            cycles={cyclesQuery.data?.cycles ?? []}
+            customFields={board.customFields ?? []}
+            milestones={board.milestones ?? []}
+          />
+        </Suspense>
+      )}
+      {githubOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectGithubSettingsDialog
+            open={githubOpen}
+            onOpenChange={setGithubOpen}
+            orgSlug={slug}
+            project={project}
+            columns={board.columns ?? []}
+          />
+        </Suspense>
+      )}
+      {columnsOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectColumnsDialog
+            open={columnsOpen}
+            onOpenChange={setColumnsOpen}
+            projectId={project.id}
+            columns={board.columns ?? []}
+            canManage={project.canManage && project.status !== 'archived'}
+          />
+        </Suspense>
+      )}
+      {labelsOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectLabelsDialog
+            open={labelsOpen}
+            onOpenChange={setLabelsOpen}
+            projectId={project.id}
+            labels={board.labels ?? []}
+            canWrite={project.canWrite && project.status !== 'archived'}
+          />
+        </Suspense>
+      )}
       <ProjectMilestonesDialog
         open={milestonesOpen}
         onOpenChange={setMilestonesOpen}
@@ -5064,28 +5229,36 @@ export function ProjectDetailView({
           if (nextMilestoneId) setMilestonesOpen(false);
         }}
       />
-      <ProjectIssueTemplatesDialog
-        open={issueTemplatesOpen}
-        onOpenChange={setIssueTemplatesOpen}
-        projectId={project.id}
-        templates={board.issueTemplates ?? []}
-        labels={board.labels ?? []}
-        canManage={project.canManage && project.status !== 'archived'}
-      />
-      <CreateProjectTaskWithTemplateDialog
-        slug={slug}
-        projectId={project.id}
-        open={createFromTemplateOpen}
-        onOpenChange={setCreateFromTemplateOpen}
-        templates={board.issueTemplates ?? []}
-        seats={seats}
-        labels={board.labels ?? []}
-        milestones={board.milestones ?? []}
-        customFields={board.customFields ?? []}
-        creating={createTask.isPending}
-        error={createTask.error}
-        onCreate={handleBoardCreateTask}
-      />
+      {issueTemplatesOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectIssueTemplatesDialog
+            open={issueTemplatesOpen}
+            onOpenChange={setIssueTemplatesOpen}
+            projectId={project.id}
+            templates={board.issueTemplates ?? []}
+            labels={board.labels ?? []}
+            canManage={project.canManage && project.status !== 'archived'}
+          />
+        </Suspense>
+      )}
+      {createFromTemplateOpen && (
+        <Suspense fallback={null}>
+          <LazyCreateProjectTaskWithTemplateDialog
+            slug={slug}
+            projectId={project.id}
+            open={createFromTemplateOpen}
+            onOpenChange={setCreateFromTemplateOpen}
+            templates={board.issueTemplates ?? []}
+            seats={seats}
+            labels={board.labels ?? []}
+            milestones={board.milestones ?? []}
+            customFields={board.customFields ?? []}
+            creating={createTask.isPending}
+            error={createTask.error}
+            onCreate={handleBoardCreateTask}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

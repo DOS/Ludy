@@ -1214,3 +1214,51 @@ export const projectsToday = defineQuery({
     });
   },
 });
+
+export interface ProjectsMobileDailyBriefStatus {
+  role: MemberRole | null;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+/**
+ * Read-only AI status gate for Wave 31A Slice 3 (@Vy Mobile Daily Brief, #10137).
+ * Checks caller role (viewers cannot spend AI budget), org/module/global AI kill switch, and projects AI budget.
+ * Emits zero PII and performs zero DB writes.
+ */
+export const projectsMobileDailyBriefStatus = defineQuery({
+  name: 'projects.mobile.daily_brief_status',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (ctx): Promise<ProjectsMobileDailyBriefStatus> => {
+    const aiAllowed = ctx.role !== null && ctx.role !== 'viewer';
+    if (!aiAllowed) {
+      return {
+        role: ctx.role,
+        aiAllowed: false,
+        aiStopped: false,
+        aiBudgetSpent: false,
+      };
+    }
+
+    const aiGateRes = await sql<{ ai_stopped: boolean; budget_spent: boolean }>`
+      SELECT
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'projects'))
+          )
+        ) AS ai_stopped,
+        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'projects', NULL::uuid) AS budget_spent`.execute(ctx.trx);
+    const gate = aiGateRes.rows[0];
+    return {
+      role: ctx.role,
+      aiAllowed: true,
+      aiStopped: gate?.ai_stopped === true,
+      aiBudgetSpent: gate?.budget_spent === true,
+    };
+  },
+});
