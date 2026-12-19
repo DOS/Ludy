@@ -202,8 +202,12 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       )
     ).rows[0]!.id;
 
-    const exec = <O>(userId: string, name: string, input: unknown, actor = asUser(userId)) =>
-      rt.execute<O>(name, input, { actor, orgId });
+    const exec = <O>(
+      userId: string,
+      name: string,
+      input: unknown,
+      actor: ReturnType<typeof asUser> | ReturnType<typeof asMfa> = asUser(userId),
+    ) => rt.execute<O>(name, input, { actor, orgId });
     const query = <O>(userId: string, name: string, input: unknown = {}) =>
       rt.query<O>(name, input, { actor: asUser(userId), orgId });
 

@@ -233,6 +233,7 @@ describe('HR Stage 39A S39A-2 branch payroll cost pure calculations (#10360)', (
       hasBranches: true,
       frozen: true,
       frozenAt: '2026-09-01T00:00:00.000Z',
+      legacySnapshotMissing: false,
       computedAt: '2026-09-01T00:00:00.000Z',
       llmCost: 0,
       branches: [

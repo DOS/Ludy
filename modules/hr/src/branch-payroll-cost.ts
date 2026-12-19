@@ -1291,10 +1291,10 @@ async function computeBranchPayrollCostReport(
   const runLineAgg = await ctx.trx
     .selectFrom('ludy_hr.payroll_line')
     .select([
-      sql<number>`pg_catalog.count(*)::int`.as('cnt'),
-      sql<string>`pg_catalog.coalesce(pg_catalog.sum(gross::numeric), 0)::text`.as('sum_gross'),
-      sql<string>`pg_catalog.coalesce(pg_catalog.sum(net::numeric), 0)::text`.as('sum_net'),
-      sql<string>`pg_catalog.coalesce(pg_catalog.sum(employer_cost::numeric), 0)::text`.as('sum_employer_cost'),
+      sql<number>`COUNT(*)::int`.as('cnt'),
+      sql<string>`COALESCE(SUM(gross::numeric), 0)::text`.as('sum_gross'),
+      sql<string>`COALESCE(SUM(net::numeric), 0)::text`.as('sum_net'),
+      sql<string>`COALESCE(SUM(employer_cost::numeric), 0)::text`.as('sum_employer_cost'),
     ])
     .where('org_id', '=', ctx.orgId)
     .where('run_id', '=', run.id)
