@@ -22,13 +22,14 @@ import {
   type ProjectTaskFromMessengerMessageResult,
   type ProjectTaskIssueType,
   type ProjectTaskPriority,
-  type TaskStatus,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { allocateProjectTaskNumber } from './github.ts';
 import { syncTaskLabels, validateProjectLabelIds } from './labels.ts';
 import { READERS, WRITERS, assertNotArchived, loadProject, userOf } from './shared.ts';
+
+type TaskStatus = ProjectMessengerTaskCard['status'];
 
 async function isMessengerActive(ctx: Pick<CommandContext, 'installed' | 'appEnabled'>): Promise<boolean> {
   if (!ctx.installed('messenger')) return false;
