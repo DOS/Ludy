@@ -1266,9 +1266,25 @@ describe('settings-ui DOM behavior and HTML copy', () => {
       expect(hLock.byId.get('recording-hotkeys-toggle')!.checked).toBe(true);
       expect(hLock.byId.get('recording-hotkeys-error')!.textContent).toContain('phím tắt ghi âm');
 
-      // Failed save returning recordingHotkeysEnabled=false + recordingHotkeyError rolls back checkbox even while dirty.
+      // Failed save with an unrelated validation error does NOT clobber unsaved recordingHotkeysToggle=true.
       hLock.byId.get('settings-form')!.dispatch('submit');
       saveDefs[2]!.resolve({
+        ok: false,
+        error: 'Phím tắt Ghi chú nhanh không được trùng với phím tắt Đánh dấu.',
+        state: makeState({
+          notificationsAvailable: true,
+          notesAvailable: true,
+          notificationsEnabled: false,
+          recordingHotkeysEnabled: false,
+          recordingHotkeyError: 'Không đăng ký được phím tắt ghi âm.',
+        }),
+      });
+      await flush();
+      expect(hLock.byId.get('recording-hotkeys-toggle')!.checked).toBe(true);
+
+      // Failed save returning recordingHotkeysEnabled=false + matching recordingHotkeyError rolls back checkbox even while dirty.
+      hLock.byId.get('settings-form')!.dispatch('submit');
+      saveDefs[3]!.resolve({
         ok: false,
         error: 'Không đăng ký được phím tắt ghi âm.',
         state: makeState({

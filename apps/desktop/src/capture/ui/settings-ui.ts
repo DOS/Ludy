@@ -552,7 +552,7 @@ export function bootSettingsUi(): void {
       });
   };
 
-  const renderState = (state: SettingsViewState, options: { preserveEdits?: boolean; fromSave?: boolean } = {}) => {
+  const renderState = (state: SettingsViewState, options: { preserveEdits?: boolean; saveError?: string } = {}) => {
     const nextScopeKey = scopeKeyFor(state);
     const scopeChanged = activeScopeKey !== nextScopeKey;
     const isSignedIn = Boolean(state.orgSlug);
@@ -604,7 +604,7 @@ export function bootSettingsUi(): void {
         recordingHotkeysToggle &&
         state.recordingHotkeyError &&
         state.recordingHotkeysEnabled === false &&
-        (options.fromSave === true || prevServerRecordingHotkeysEnabled)
+        (prevServerRecordingHotkeysEnabled || (options.saveError !== undefined && options.saveError === state.recordingHotkeyError))
       ) {
         recordingHotkeysToggle.checked = false;
       }
@@ -766,7 +766,7 @@ export function bootSettingsUi(): void {
       if (!res.ok) {
         if (validResState) {
           const resScope = scopeKeyFor(validResState);
-          renderState(validResState, { preserveEdits: dirty, fromSave: true });
+          renderState(validResState, { preserveEdits: dirty, saveError: res.error });
           if (resScope !== reqScope || !validResState.orgSlug) {
             return;
           }
