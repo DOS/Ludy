@@ -961,7 +961,7 @@ describe('Mobile AskVyMeetingCard hardening (#10321)', () => {
       isPending: false,
       isFetching: false,
       isError: true,
-      error: makeQueryError('network'),
+      error: makeQueryError('refused'),
       refetch: vi.fn(() => deferredRefetch.promise),
     };
 
