@@ -1140,7 +1140,11 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
                         if (actingRef.current || confirmAlertOpenRef.current || anyBusy || isReadOnly) {
                           return;
                         }
-                        void Promise.resolve(orgTemplatesQuery.refetch()).catch(() => undefined);
+                        try {
+                          void Promise.resolve(orgTemplatesQuery.refetch()).catch(() => undefined);
+                        } catch {
+                          // Ignore unexpected synchronous refetch failures.
+                        }
                       }}
                     />
                   </View>

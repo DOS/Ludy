@@ -1555,12 +1555,16 @@ function makeFakeSettingsClient(overrides: Partial<{
           summaryTemplate: String(input['summaryTemplate']),
         })),
       readers: {
-        add: overrides.addReader ?? (async (input) => input),
-        remove: overrides.removeReader ?? (async (input) => input),
+        add:
+          overrides.addReader ??
+          (async (input: { meetingId: string; userId: string }) => input),
+        remove:
+          overrides.removeReader ??
+          (async (input: { meetingId: string; userId: string }) => input),
       },
       delete:
         overrides.deleteMeeting ??
-        (async (input) => ({ meetingId: input.meetingId, shredded: true })),
+        (async (input: { meetingId: string }) => ({ meetingId: input.meetingId, shredded: true })),
     },
   } as unknown as LudyClient;
 }
@@ -1813,7 +1817,7 @@ describe('MeetingSettingsCard hardening regressions (#10163)', () => {
 
     // Session revocation invalidates the open alert and releases confirmAlertOpenRef.
     const staleAlertCall = alertHarness.calls[2];
-    runtimeHarness.sessionState = { status: 'locked', serverUrl: SERVER, orgSlug: ORG_A };
+    runtimeHarness.sessionState = { status: 'locked', serverUrl: SERVER };
     runtimeHarness.emitSessionChange();
     driver.flushDirty();
 
@@ -1839,6 +1843,14 @@ describe('MeetingSettingsCard hardening regressions (#10163)', () => {
     alertHarness.calls[3]?.buttons[1]?.onPress?.();
     await driver.settle();
     expect(deleteCalls).toEqual([{ meetingId: MEETING_1 }]);
+
+    // Stale Alert confirm is also ignored if permissions drop (e.g. visibility -> org) while the alert is open.
+    (getRemoveBtn()!.props['onPress'] as () => void)();
+    expect(alertHarness.calls).toHaveLength(5);
+    driver.render(makeSettingsCardProps({ visibility: 'org' }));
+    alertHarness.calls[4]?.buttons[1]?.onPress?.();
+    await driver.settle();
+    expect(removeCalls).toEqual([]);
   });
 
   it('resets busy locks and pickers on session revocation and isolates superseded request finally cleanup via requestSeqRef', async () => {
