@@ -27,7 +27,6 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { accountLabel, type ChartAccount } from '../lib/accounts.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { useFormat } from '../i18n/provider.tsx';
 
@@ -106,7 +105,6 @@ export function BankFeeSettlementBanner({
 }) {
   const t = useTranslations('bank.feeSettlement');
   const f = useFormat();
-  const coworkers = useCoworkerNames();
 
   if (candidates.length === 0) return null;
 
@@ -130,7 +128,7 @@ export function BankFeeSettlementBanner({
               </Badge>
               {aiEnabled && (
                 <Badge variant="proposal" data-testid="bank-fee-settlement-ly-badge">
-                  {t('lyBadge', { finance: coworkers.finance })}
+                  {t('lyBadge')}
                 </Badge>
               )}
             </div>
