@@ -64,6 +64,13 @@ import { installedModules } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { normalizeAmount } from '../lib/vouchers.ts';
 
+const NEXT_STEP_REASON_KEY = {
+  no_activity: 'nextSteps.noActivity',
+  past_close: 'nextSteps.pastClose',
+  quote_unanswered: 'nextSteps.quoteUnanswered',
+  quote_expiring: 'nextSteps.quoteExpiring',
+} as const;
+
 const LazyQuoteProjectKickoffDialog = lazy(() =>
   import('../components/projects/quote-project-kickoff-dialog.tsx').then((m) => ({
     default: m.QuoteProjectKickoffDialog,
@@ -643,7 +650,7 @@ export function DealDetailPage() {
                     <div className="space-y-0.5">
                       <h2 className="text-sm font-semibold text-foreground">{t('detail.followUpTitle')}</h2>
                       <p className="text-sm text-foreground">
-                        {t(`nextSteps.${deal.followUp.reason}`, { date: formatDate(deal.followUp.sinceOn, locale) })}
+                        {t(NEXT_STEP_REASON_KEY[deal.followUp.reason], { date: formatDate(deal.followUp.sinceOn, locale) })}
                       </p>
                     </div>
                     <Link

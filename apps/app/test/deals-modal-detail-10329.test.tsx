@@ -152,8 +152,9 @@ vi.mock('@ludy/ui/components/tabs', async () => {
         children,
       );
     },
-    TabsContent: ({ value, children, keepMounted: _km, ...rest }: { value: string; children?: ReactNode; keepMounted?: boolean; [k: string]: unknown }) => {
+    TabsContent: ({ value, children, keepMounted, ...rest }: { value: string; children?: ReactNode; keepMounted?: boolean; [k: string]: unknown }) => {
       const ctx = useContext(TabsCtx);
+      if (!keepMounted && ctx.value !== value) return null;
       return h('div', { role: 'tabpanel', hidden: ctx.value !== value, ...rest }, children);
     },
   };
@@ -600,7 +601,7 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(html).toContain('data-testid="deal-tab-quotes"');
     expect(html).toContain('data-testid="deal-tab-meetings"');
     expect(html).toMatch(/aria-selected="true"[^>]*data-testid="deal-tab-quotes"|data-testid="deal-tab-quotes"[^>]*aria-selected="true"/);
-    expect(html).toContain('data-testid="deal-quotes"');
+    expect(html).toContain('data-testid="stub-deal-quotes"');
     expect(html).not.toContain('Hỏi Dy');
   });
 

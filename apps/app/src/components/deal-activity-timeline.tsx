@@ -1040,7 +1040,23 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
         ) : dealTimelineQuery.error ? (
           <LoadError error={dealTimelineQuery.error} refetch={dealTimelineQuery.refetch} isFetching={dealTimelineQuery.isFetching} />
         ) : visibleItems.length === 0 ? (
-          <Empty compact title={t('empty')} />
+          <div className="space-y-2">
+            <Empty compact title={t('empty')} />
+            {loadMoreDealError && <ErrorText>{loadMoreDealError}</ErrorText>}
+            {props.maxItems === undefined && nextCursor !== null && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={PHONE_TARGET}
+                disabled={loadingMoreDeal}
+                onClick={() => void loadMoreDealTimeline()}
+                data-testid="deal-timeline-load-more"
+              >
+                {t('loadMore')}
+              </Button>
+            )}
+          </div>
         ) : (
           <div className="space-y-2" data-testid="timeline-items">
             {visibleItems.map((item) =>
