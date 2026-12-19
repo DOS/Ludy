@@ -74,6 +74,10 @@ import {
   PROJECT_MILESTONE_NAME_MAX,
   PROJECT_NAME_MAX,
   PROJECT_PORTAL_BRAND_NAME_MAX,
+  PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX,
+  PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX,
+  PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX,
+  PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX,
   PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX,
   PROJECT_PORTAL_FEEDBACK_BODY_MAX,
   PROJECT_PORTAL_FEEDBACK_RESOLUTION_NOTE_MAX,
@@ -1566,6 +1570,36 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Optional client-facing deliverable summary on a portal task; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_document_request.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client portal document request title, which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_document_request.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional client portal document request instructions, which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_document_request.reupload_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional internal reupload request note on a client portal document request, which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_document_request.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Uploaded filename on a client portal document request, which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_document_request.uploader_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional external uploader display name on a client portal document request; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_document_request.uploader_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on client portal document request upload without storing an address',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -4886,6 +4920,11 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_intake_form.custom_questions',
   'ludy_projects.portal_task.client_title',
   'ludy_projects.portal_task.client_summary',
+  'ludy_projects.portal_document_request.title',
+  'ludy_projects.portal_document_request.description',
+  'ludy_projects.portal_document_request.reupload_note',
+  'ludy_projects.portal_document_request.filename',
+  'ludy_projects.portal_document_request.uploader_name',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -7022,7 +7061,79 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.roadmap_board.title', roadmapBoards.filter((r) => r.title).length);
       add('ludy_projects.roadmap_board.description', roadmapBoards.filter((r) => r.description).length);
 
-      // Client portal feedback, updates, tasks, and links (#5893, #5894, ADR-0062) BEFORE projects: preserves child-before-parent lock order.
+      // Client portal document requests, feedback, updates, tasks, and links (#5893, #5894, #10250, ADR-0062) BEFORE projects: preserves child-before-parent lock order.
+      const portalDocReqTitleMatch = freeTextMatch(probe, sql.ref('pdr.title'));
+      const portalDocReqDescMatch = freeTextMatch(probe, sql.ref('pdr.description'));
+      const portalDocReqReuploadNoteMatch = freeTextMatch(probe, sql.ref('pdr.reupload_note'));
+      const portalDocReqFilenameMatch = freeTextMatch(probe, sql.ref('pdr.filename'));
+      const portalDocReqUploaderNameMatch = freeTextMatch(probe, sql.ref('pdr.uploader_name'));
+      const { rows: portalDocReqRows } = await sql<{
+        title: boolean;
+        description: boolean;
+        reupload_note: boolean;
+        filename: boolean;
+        uploader_name: boolean;
+      }>`
+        UPDATE ludy_projects.portal_document_request pdr
+           SET title = CASE
+                         WHEN ${portalDocReqTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdr.title'), REDACTED_MARK)}, ${PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE pdr.title
+                       END,
+               description = CASE
+                               WHEN pdr.description IS NOT NULL AND ${portalDocReqDescMatch}
+                                 THEN COALESCE(
+                                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdr.description'), REDACTED_MARK)}, ${PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX}::int)), ''),
+                                   ${REDACTED_MARK}
+                                 )
+                               ELSE pdr.description
+                             END,
+               reupload_note = CASE
+                                 WHEN pdr.reupload_note IS NOT NULL AND ${portalDocReqReuploadNoteMatch}
+                                   THEN COALESCE(
+                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdr.reupload_note'), REDACTED_MARK)}, ${PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX}::int)), ''),
+                                     ${REDACTED_MARK}
+                                   )
+                                 ELSE pdr.reupload_note
+                               END,
+               filename = CASE
+                            WHEN pdr.filename IS NOT NULL AND ${portalDocReqFilenameMatch}
+                              THEN COALESCE(
+                                NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdr.filename'), REDACTED_MARK)}, 255::int)), ''),
+                                ${REDACTED_MARK}
+                              )
+                            ELSE pdr.filename
+                          END,
+               uploader_name = CASE
+                                 WHEN pdr.uploader_name IS NOT NULL AND ${portalDocReqUploaderNameMatch}
+                                   THEN COALESCE(
+                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pdr.uploader_name'), REDACTED_MARK)}, ${PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX}::int)), ''),
+                                     ${REDACTED_MARK}
+                                   )
+                                 ELSE pdr.uploader_name
+                               END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_document_request o
+         WHERE o.org_id = pdr.org_id AND o.id = pdr.id AND pdr.org_id = ${ctx.orgId}::uuid
+           AND (${portalDocReqTitleMatch}
+             OR (pdr.description IS NOT NULL AND coalesce(${portalDocReqDescMatch}, false))
+             OR (pdr.reupload_note IS NOT NULL AND coalesce(${portalDocReqReuploadNoteMatch}, false))
+             OR (pdr.filename IS NOT NULL AND coalesce(${portalDocReqFilenameMatch}, false))
+             OR (pdr.uploader_name IS NOT NULL AND coalesce(${portalDocReqUploaderNameMatch}, false)))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.description IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.description'))}, false)) AS description,
+                   (o.reupload_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.reupload_note'))}, false)) AS reupload_note,
+                   (o.filename IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.filename'))}, false)) AS filename,
+                   (o.uploader_name IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.uploader_name'))}, false)) AS uploader_name`.execute(ctx.trx);
+      add('ludy_projects.portal_document_request.title', portalDocReqRows.filter((r) => r.title).length);
+      add('ludy_projects.portal_document_request.description', portalDocReqRows.filter((r) => r.description).length);
+      add('ludy_projects.portal_document_request.reupload_note', portalDocReqRows.filter((r) => r.reupload_note).length);
+      add('ludy_projects.portal_document_request.filename', portalDocReqRows.filter((r) => r.filename).length);
+      add('ludy_projects.portal_document_request.uploader_name', portalDocReqRows.filter((r) => r.uploader_name).length);
+
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));
       const portalFbReplyMatch = freeTextMatch(probe, sql.ref('pf.reply_body'));

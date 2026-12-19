@@ -38313,6 +38313,11 @@ export const en = {
       PORTAL_FEEDBACK_DISABLED: 'Client feedback submission is disabled for this portal link.',
       PORTAL_FEEDBACK_LIMIT: 'This client portal link has reached the maximum number of client feedback items.',
       PORTAL_FEEDBACK_NOT_FOUND: 'This client feedback item was not found.',
+      DOC_REQUEST_NOT_REVIEWABLE: 'Only uploaded document requests can be reviewed.',
+      DOC_REQUEST_NO_UPLOAD: 'No client file has been uploaded for this document request yet.',
+      PORTAL_DOC_REQUESTS_MAX: 'This client portal link has reached the maximum number of document requests.',
+      PORTAL_DOC_REQUEST_NOT_FOUND: 'This client portal document request was not found.',
+      REUPLOAD_NOTE_REQUIRED: 'Please provide a note explaining why the client needs to reupload the file.',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'This status update has already been published.',
       PORTAL_UPDATE_SOURCE_GONE: 'The meeting this draft was made from was deleted, edited or can no longer be read by you, so the draft cannot be published yet. If its text was cleared, write it again and save it. Otherwise ask the meeting\'s recorder to publish it, or delete the draft and start a new one from the meeting.',
       TIME_ZONE_NOT_SERVED: "The notice cannot be sent in your device's time zone yet, so it was not turned on; set the device to a common time zone near you and try again",
@@ -43908,6 +43913,13 @@ export const en = {
         daily_brief_status: 'Check AI availability and budget status for the mobile daily brief',
       },
       portal: {
+        doc_request: {
+          create: 'Create a client document request on a client portal link',
+          delete: 'Delete a client document request from a client portal link',
+          download_meta: 'Read download metadata for a client-uploaded document',
+          list: 'List client document requests on a client portal link',
+          review: 'Accept or request reupload for a client-uploaded document',
+        },
         feedback: {
           convert_to_task: 'Convert client portal feedback into a project revision task',
           digest_source: 'Read bounded client portal feedback for {gm} revision digest',

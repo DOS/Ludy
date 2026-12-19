@@ -444,6 +444,7 @@ export const EXPORT_TABLES = {
   'projects.portal_link': { from: 'ludy_projects.portal_link', omit: ['token_hash'] },
   'projects.project_intake_form': { from: 'ludy_projects.project_intake_form', omit: ['token_hash'] },
   'projects.portal_task': { from: 'ludy_projects.portal_task', omit: [] },
+  'projects.portal_document_request': { from: 'ludy_projects.portal_document_request', omit: ['uploader_email_hash'] },
   'projects.portal_feedback': { from: 'ludy_projects.portal_feedback', omit: ['submitter_email_hash'] },
   'projects.portal_update': { from: 'ludy_projects.portal_update', omit: [] },
   'projects.project': { from: 'ludy_projects.project', omit: [] },

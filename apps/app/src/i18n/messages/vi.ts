@@ -38337,6 +38337,11 @@ export const vi = {
       PORTAL_FEEDBACK_DISABLED: 'Liên kết cổng khách hàng này đang tắt chức năng nhận phản hồi',
       PORTAL_FEEDBACK_LIMIT: 'Liên kết cổng khách hàng này đã đạt giới hạn phản hồi tối đa',
       PORTAL_FEEDBACK_NOT_FOUND: 'Không tìm thấy phản hồi khách hàng này',
+      DOC_REQUEST_NOT_REVIEWABLE: 'Chỉ có thể duyệt yêu cầu tài liệu đang ở trạng thái đã tải lên',
+      DOC_REQUEST_NO_UPLOAD: 'Khách hàng chưa tải tài liệu lên cho yêu cầu này',
+      PORTAL_DOC_REQUESTS_MAX: 'Liên kết cổng khách hàng này đã đạt số lượng yêu cầu tài liệu tối đa',
+      PORTAL_DOC_REQUEST_NOT_FOUND: 'Không tìm thấy yêu cầu tài liệu này trên cổng khách hàng',
+      REUPLOAD_NOTE_REQUIRED: 'Vui lòng nhập lý do yêu cầu khách hàng tải lại tài liệu',
       PORTAL_UPDATE_ALREADY_PUBLISHED: 'Bản cập nhật này đã được xuất bản rồi',
       PORTAL_UPDATE_SOURCE_GONE: 'Cuộc họp dùng để soạn bản nháp này đã bị xóa, đã chỉnh sửa hoặc bạn không đọc được nữa, nên bản nháp chưa thể xuất bản. Nếu nội dung đã bị xóa, hãy viết lại rồi lưu. Nếu không, hãy nhờ người ghi cuộc họp xuất bản, hoặc xóa bản nháp này rồi soạn bản nháp mới từ cuộc họp.',
       TIME_ZONE_NOT_SERVED: 'Hệ thống chưa gửi được thông báo theo múi giờ của thiết bị bạn nên chưa bật thông báo; hãy đặt múi giờ thiết bị về múi giờ thông dụng gần bạn rồi thử lại',
@@ -43932,6 +43937,13 @@ export const vi = {
         daily_brief_status: 'Kiểm tra trạng thái AI và hạn mức cho bản tin ngày trên di động',
       },
       portal: {
+        doc_request: {
+          create: 'Tạo yêu cầu tài liệu cho khách hàng trên cổng khách hàng',
+          delete: 'Xóa yêu cầu tài liệu khỏi cổng khách hàng',
+          download_meta: 'Đọc thông tin tải xuống tài liệu khách hàng đã gửi',
+          list: 'Xem danh sách yêu cầu tài liệu trên cổng khách hàng',
+          review: 'Duyệt hoặc yêu cầu tải lại tài liệu khách hàng đã gửi',
+        },
         feedback: {
           convert_to_task: 'Chuyển phản hồi từ cổng khách hàng thành công việc chỉnh sửa',
           digest_source: 'Đọc danh sách phản hồi cổng khách hàng để {gm} tổng hợp yêu cầu chỉnh sửa',

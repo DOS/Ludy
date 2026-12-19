@@ -65,6 +65,10 @@ import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { ensureDefaultChannel, upsertReadCursor } from './comms.ts';
 import { allocateProjectTaskNumber } from './github.ts';
 import { projectsManifest } from './manifest.ts';
+import {
+  projectPortalDocRequestCommands,
+  projectPortalDocRequestQueries,
+} from './portal-doc-requests.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
 import { sealEphemeralOtpCode } from './roadmap-mail.ts';
 
@@ -3012,6 +3016,7 @@ export const projectPortalCommands = [
   projectPortalUpdatePublish,
   projectPortalUpdateDelete,
   portalOtpMailData,
+  ...projectPortalDocRequestCommands,
 ] as const;
 
 export const projectPortalFeedbackDigestSource = defineQuery({
@@ -3395,4 +3400,5 @@ export const projectPortalQueries = [
   projectPortalStatusDraftSource,
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackReplyDraftSource,
+  ...projectPortalDocRequestQueries,
 ] as const;
