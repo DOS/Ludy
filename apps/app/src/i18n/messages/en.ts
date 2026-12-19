@@ -42547,6 +42547,7 @@ export const en = {
           create: 'Create a draft contractor payout with TT111/2013 PIT calculation',
           list: 'List contractor payouts and withheld PIT amounts',
           mark_paid: 'Mark an approved contractor payout as paid',
+          statuses: 'Look up status of contractor payouts without exposing personal data',
           void: 'Void a draft or approved contractor payout',
         },
         posting: {
@@ -44920,8 +44921,12 @@ export const en = {
         list: 'List project templates',
       },
       time: {
+        batch_approve: 'Batch approve or return project time entries to draft',
+        batch_submit: 'Batch submit project time entries for approval',
+        create_finance_invoice_draft: 'Create a Finance draft invoice directly from approved project time',
         delete: 'Delete a project time entry',
         export_csv: 'Export project time entries as CSV',
+        handoff_hr_contractor_payout: 'Hand off approved project time to an HR contractor payout draft',
         invoice_handoff: 'Summarize unbilled project time for draft sales invoice handoff',
         log: 'Log manual project time entry',
         mark_billed: 'Mark project time entries as billed on a draft invoice',
@@ -44929,7 +44934,10 @@ export const en = {
         stop: 'Stop a running project time tracker',
         summary: 'View project time and billable hours summary',
         unmark_billed: 'Clear billed invoice mark on project time entries',
+        unmark_finance_draft: 'Clear deleted Finance draft invoice link from project time entries',
+        unmark_hr_payout: 'Clear voided HR contractor payout link from project time entries',
         update: 'Update a project time entry',
+        weekly_grid: 'View weekly project timesheet grid',
       },
       timeline: 'Read the project Gantt chart and timeline',
       portfolio: {

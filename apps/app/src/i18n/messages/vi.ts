@@ -42571,6 +42571,7 @@ export const vi = {
           create: 'Tạo khoản chi trả nháp cho cộng tác viên và tính khấu trừ thuế TNCN',
           list: 'Xem danh sách khoản chi trả cộng tác viên và số thuế TNCN khấu trừ',
           mark_paid: 'Đánh dấu khoản chi trả cộng tác viên đã thanh toán',
+          statuses: 'Tra cứu trạng thái các khoản chi trả cộng tác viên (không lộ dữ liệu cá nhân)',
           void: 'Hủy khoản chi trả cộng tác viên ở trạng thái nháp hoặc đã duyệt',
         },
         posting: {
@@ -44944,8 +44945,12 @@ export const vi = {
         list: 'Xem danh sách mẫu dự án',
       },
       time: {
+        batch_approve: 'Duyệt hoặc trả về bản nháp hàng loạt lượt ghi giờ dự án',
+        batch_submit: 'Gửi duyệt hàng loạt lượt ghi giờ dự án',
+        create_finance_invoice_draft: 'Tạo hóa đơn nháp Tài chính trực tiếp từ giờ công dự án đã duyệt',
         delete: 'Xóa lượt ghi giờ dự án',
         export_csv: 'Xuất CSV giờ làm và giờ tính phí của dự án',
+        handoff_hr_contractor_payout: 'Bàn giao giờ công dự án đã duyệt sang phiếu chi cộng tác viên Nhân sự',
         invoice_handoff: 'Tổng hợp giờ công chưa lập hóa đơn để chuyển sang hóa đơn nháp',
         log: 'Ghi nhận giờ làm thủ công cho dự án',
         mark_billed: 'Đánh dấu giờ công dự án đã lập hóa đơn nháp',
@@ -44953,7 +44958,10 @@ export const vi = {
         stop: 'Dừng bấm giờ công việc dự án',
         summary: 'Xem tổng hợp giờ làm và giờ tính phí của dự án',
         unmark_billed: 'Gỡ đánh dấu đã lập hóa đơn của giờ công dự án',
+        unmark_finance_draft: 'Gỡ liên kết hóa đơn nháp Tài chính đã xóa khỏi giờ công dự án',
+        unmark_hr_payout: 'Gỡ liên kết phiếu chi cộng tác viên đã hủy khỏi giờ công dự án',
         update: 'Cập nhật lượt ghi giờ dự án',
+        weekly_grid: 'Xem bảng chấm công dự án theo tuần',
       },
       timeline: 'Xem biểu đồ Gantt và dòng thời gian của dự án',
       portfolio: {

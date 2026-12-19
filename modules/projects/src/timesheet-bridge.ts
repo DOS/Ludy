@@ -687,7 +687,7 @@ export const projectTimeWeeklyGrid = defineQuery({
           for (const item of lookup.value) {
             found.set(canonicalUuid(item.payoutId), item.status);
           }
-          // `ludy_hr.contractor_payout` is append-only (DELETE USING false); a missing ID means
+          // HR contractor payout records are append-only (DELETE USING false); a missing ID means
           // RLS/scope hid the row, never deletion, so always map missing IDs to `'unknown'`.
           for (const payoutId of lookupPayoutIds) {
             const status = found.get(payoutId);
@@ -1407,10 +1407,6 @@ export const projectTimeBatchApprove = defineCommand({
 
     const projectIds = [...new Set(rows.map((r) => r.project_id))];
     const eventName = input.decision === 'approve' ? 'projects.time.approved' : 'projects.time.rejected';
-    const activityText =
-      input.decision === 'approve'
-        ? 'Duyệt lượt ghi giờ công'
-        : 'Trả lượt ghi giờ công về bản nháp';
 
     await ctx.emit(eventName, {
       decision: input.decision,
@@ -1419,7 +1415,12 @@ export const projectTimeBatchApprove = defineCommand({
       projectIds,
     });
     for (const pid of projectIds) {
-      await ctx.activity('projects.project', pid, eventName, activityText);
+      await ctx.activity(
+        'projects.project',
+        pid,
+        eventName,
+        input.decision === 'approve' ? 'Duyệt lượt ghi giờ công' : 'Trả lượt ghi giờ công về bản nháp',
+      );
     }
     ctx.audit({
       decision: input.decision,
@@ -2116,6 +2117,7 @@ export const projectTimeHandoffHrContractorPayout = defineCommand({
       'projects.time.hr_payout_handed_off',
       'Bàn giao giờ công đã duyệt sang phiếu chi CTV (HR)',
     );
+    // Classified HR compensation figures (gross/PIT/net) are audited by hr.contractor.payout.create.
     ctx.audit({
       projectId: project.id,
       contractorId: payout.contractorId,
@@ -2126,10 +2128,6 @@ export const projectTimeHandoffHrContractorPayout = defineCommand({
       currency: project.budget_currency,
       rateSource: input.rateSource,
       totalNativeAmount: nativeAmount,
-      grossAmount: grossVnd,
-      pitRate: payout.pitRate,
-      pitAmount: payout.pitAmount,
-      netAmount: payout.netAmount,
       ...(appliedExchangeRate !== null ? { appliedExchangeRate } : {}),
     });
 
@@ -2253,7 +2251,7 @@ export const projectTimeUnmarkHrPayout = defineCommand({
         }
       }
 
-      // Fail closed: `ludy_hr.contractor_payout` is append-only (DELETE USING false) and also gated
+      // Fail closed: HR contractor payout records are append-only (DELETE USING false) and gated
       // by restrictive RLS policies (`le_scope`, `owner_admin`, `mcp_sealed_closed`). A missing row
       // in the status lookup NEVER proves deletion; only an explicit `'void'` status allows unlinking.
       for (const payoutId of linkedPayoutIds) {
