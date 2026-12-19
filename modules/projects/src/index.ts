@@ -66,6 +66,32 @@ import {
   projectExpenseUpdate,
 } from './expenses.ts';
 import {
+  buildPassthroughLineDescription,
+  buildVoucherDescription,
+  convertExpenseToInvoiceUnitPriceVnd,
+  convertExpenseToWholeVnd,
+  projectExpenseCreatePassthroughInvoiceDraft,
+  projectExpenseFinanceHandoffCommands,
+  projectExpenseFinanceHandoffQueries,
+  projectExpenseLiveFinanceStatus,
+  projectExpensePassthroughHandoff,
+  projectExpenseProposeFinanceVoucher,
+  projectExpenseResetRejectedProposal,
+} from './expense-finance-handoff.ts';
+import {
+  EXPENSE_AUDIT_OVERDUE_DAYS,
+  daysBetweenIsoDates,
+  projectExpenseCostAuditQueries,
+  projectExpenseCostAuditSource,
+  type ProjectExpenseCostAuditSource,
+} from './expense-cost-audit.ts';
+export {
+  EXPENSE_AUDIT_OVERDUE_DAYS,
+  daysBetweenIsoDates,
+  projectExpenseCostAuditSource,
+  type ProjectExpenseCostAuditSource,
+};
+import {
   projectRetainerAdvisorInputs,
   projectRetainerCommands,
   projectRetainerQueries,
@@ -125,6 +151,12 @@ import {
   projectTemplateCreate,
   projectTemplateList,
 } from './templates.ts';
+import {
+  projectByCrmSource,
+  projectCreateFromCrmQuote,
+  projectCrmKickoffCommands,
+  projectCrmKickoffQueries,
+} from './crm-kickoff.ts';
 import { projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 import { projectTaskSetDates, projectTimeline } from './timeline.ts';
 import { projectCycleCommands, projectCycleQueries } from './cycles.ts';
@@ -182,7 +214,14 @@ import {
   projectSavedViewSave,
   projectSavedViewSetShared,
 } from './saved-views.ts';
-import { projectBulkCommands, projectTaskBulkUpdate } from './bulk.ts';
+import {
+  projectBulkCommands,
+  projectBulkQueries,
+  projectTaskBulkTriageSource,
+  projectTaskBulkUpdate,
+  type ProjectTaskBulkTriageSource,
+  type ProjectTaskBulkTriageSourceTask,
+} from './bulk.ts';
 import {
   interpolateAutomationCommsMessage,
   projectAutomationCommands,
@@ -739,6 +778,9 @@ export {
   projectSavedViewSave,
   projectSavedViewSetShared,
   projectTaskBulkUpdate,
+  projectTaskBulkTriageSource,
+  type ProjectTaskBulkTriageSource,
+  type ProjectTaskBulkTriageSourceTask,
   projectMilestoneCreate,
   projectMilestoneDelete,
   projectMilestoneList,
@@ -785,6 +827,15 @@ export {
   projectExpenseDelete,
   projectExpenseList,
   projectExpenseUpdate,
+  buildPassthroughLineDescription,
+  buildVoucherDescription,
+  convertExpenseToInvoiceUnitPriceVnd,
+  convertExpenseToWholeVnd,
+  projectExpenseCreatePassthroughInvoiceDraft,
+  projectExpenseLiveFinanceStatus,
+  projectExpensePassthroughHandoff,
+  projectExpenseProposeFinanceVoucher,
+  projectExpenseResetRejectedProposal,
   projectHandoverPackApprove,
   projectHandoverPackGenerateDraft,
   projectHandoverPackGet,
@@ -794,6 +845,8 @@ export {
   projectHandoverPackUpdate,
   projectHandoverPackVyClientSummarySource,
   projectHandoverPackVyRetrospectiveSource,
+  projectByCrmSource,
+  projectCreateFromCrmQuote,
   type ProjectHandoverVyClientSummarySource,
   type ProjectHandoverVyRetrospectiveSource,
   type MonthlyTimeBucket,
@@ -875,9 +928,11 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectAutomationCommands,
   ...projectCalendarFeedCommands,
   ...projectExpenseCommands,
+  ...projectExpenseFinanceHandoffCommands,
   ...projectRetainerCommands,
   ...projectSopPlaybookCommands,
   ...projectHandoverPackCommands,
+  ...projectCrmKickoffCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -914,6 +969,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectMetaFieldQueries,
   ...projectCommsQueries,
   ...projectSavedViewQueries,
+  ...projectBulkQueries,
   ...projectGoalQueries,
   ...projectMilestoneQueries,
   ...projectMilestoneBridgeQueries,
@@ -938,7 +994,10 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectAutomationQueries,
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
+  ...projectExpenseFinanceHandoffQueries,
+  ...projectExpenseCostAuditQueries,
   ...projectRetainerQueries,
   ...projectSopPlaybookQueries,
   ...projectHandoverPackQueries,
+  ...projectCrmKickoffQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

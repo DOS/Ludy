@@ -10,8 +10,10 @@
 // 8. dismissLost badge protection when RECORDING_KEY is active and serialized org-switch/sign-out without account resurrection.
 // 9. Popup concurrency & teardown hardening (#10179): per-ID inFlightDiscardIds + discardOpSeq, toggleWebClipper lock/catch/org check,
 //    redetectMeetingTitle starting guard + catch, queued manual refreshRecentMeetings + per-item isolation, signIn/stopRecording live-note teardown.
+// 10. Popup account-scope fencing, linkTargets key hygiene, fillTitle/redetect races, and startRecording error/finally hardening (#10291).
 import { describe, expect, it, vi } from 'vitest';
 import { LIVE_NOTES_SESSION_KEY, LIVE_NOTE_QUICK_TAGS } from '../src/live-notes-session.ts';
+import { LAST_CONSENT_METHOD_KEY, LAST_SUMMARY_TEMPLATE_KEY } from '../src/meeting-prefill.ts';
 import { LOST_KEY, pendingScopeKey, RECORDING_KEY, type LostState, type RecordingState } from '../src/messages.ts';
 import {
   RECENT_MEETINGS_KEY,
@@ -319,7 +321,9 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
     permissionsContains?: (query: { permissions?: string[]; origins?: string[] }) => Promise<boolean>;
     permissionsRequest?: (query: { permissions?: string[]; origins?: string[] }) => Promise<boolean>;
     permissionsRemove?: (query: { permissions?: string[]; origins?: string[] }) => Promise<boolean>;
+    storageGetHook?: (keys: string | string[]) => Promise<void> | void;
     storageSetHook?: (items: Record<string, unknown>) => Promise<void> | void;
+    storageRemoveHook?: (key: string) => Promise<void> | void;
     sessionSetHook?: (items: Record<string, unknown>) => Promise<void> | void;
     sessionRemoveHook?: (key: string) => Promise<void> | void;
     setBadgeTextHook?: (details: { text: string }) => Promise<void> | void;
@@ -328,6 +332,7 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
     scriptingExecute?: () => Promise<Array<{ result?: unknown }>>;
     launchWebAuthFlow?: (details: { url: string; interactive?: boolean }) => Promise<string>;
     getMediaStreamId?: (opts: { targetTabId?: number }) => Promise<string>;
+    agendaNextOverride?: () => Promise<unknown>;
     extensionMeetingStatusOverride?: (
       meetingId: string,
       realFn: (meetingId: string, options?: { signal?: AbortSignal }) => Promise<unknown>,
@@ -436,8 +441,9 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
     } else {
       vi.doUnmock('../src/capture-run.ts');
     }
-    if (opts.extensionMeetingStatusOverride) {
-      const override = opts.extensionMeetingStatusOverride;
+    if (opts.extensionMeetingStatusOverride || opts.agendaNextOverride) {
+      const statusOverride = opts.extensionMeetingStatusOverride;
+      const agendaOverride = opts.agendaNextOverride;
       vi.doMock('../src/api.ts', async () => {
         const actual = await vi.importActual<typeof import('../src/api.ts')>('../src/api.ts');
         return {
@@ -447,8 +453,17 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
             const realStatus = client.extensionMeetingStatus.bind(client);
             return {
               ...client,
-              extensionMeetingStatus: (meetingId: string, options?: { signal?: AbortSignal }) =>
-                override(meetingId, realStatus, options) as ReturnType<typeof client.extensionMeetingStatus>,
+              ...(statusOverride
+                ? {
+                    extensionMeetingStatus: (meetingId: string, options?: { signal?: AbortSignal }) =>
+                      statusOverride(meetingId, realStatus, options) as ReturnType<typeof client.extensionMeetingStatus>,
+                  }
+                : {}),
+              ...(agendaOverride
+                ? {
+                    agendaNext: () => agendaOverride() as ReturnType<typeof client.agendaNext>,
+                  }
+                : {}),
             };
           },
         };
@@ -599,6 +614,7 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
       storage: {
         local: {
           get: async (keys: string | string[]) => {
+            if (opts.storageGetHook) await opts.storageGetHook(keys);
             const list = Array.isArray(keys) ? keys : [keys];
             return Object.fromEntries(list.filter((k) => k in storageData).map((k) => [k, storageData[k]]));
           },
@@ -607,6 +623,7 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
             Object.assign(storageData, items);
           },
           remove: async (key: string) => {
+            if (opts.storageRemoveHook) await opts.storageRemoveHook(key);
             delete storageData[key];
           },
         },
@@ -2391,6 +2408,706 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
       });
     } finally {
       await uiStop.cleanup();
+    }
+  });
+
+  it('keys linkTargetsRead by tokenId (never raw bearer token) and fences cross-org or stale responses from clearing draft links (#10291)', async () => {
+    // Part 1: linkTargetsRead uses me.tokenId (reuses cache when only raw token rotates with same tokenId, refreshes when tokenId changes).
+    let currentTokenId = 'tok-1';
+    let linkTargetsCalls = 0;
+    const uiKey = await mountPopup({
+      meScopes: ['meetings', 'notes'],
+      meFeatures: { meetings: true, agenda: false, notes: true },
+      fetchHandler: (url) => {
+        if (url.endsWith('/api/extension/me')) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              tokenId: currentTokenId,
+              orgId: 'org1',
+              orgSlug: 'cong-ty',
+              orgName: 'Công ty A',
+              scopes: ['meetings', 'notes'],
+              expiresAt: '2027-01-01T00:00:00Z',
+              features: { meetings: true, agenda: false, notes: true },
+            }),
+          );
+        }
+        if (url.endsWith('/api/rpc/meetings/linkTargets')) {
+          linkTargetsCalls += 1;
+          return Promise.resolve(
+            jsonResponse(200, {
+              json: {
+                projects: [{ id: PROJECT_ID, name: 'Dự án A' }],
+                parties: [{ id: PARTY_ID, name: 'Khách hàng A' }],
+              },
+            }),
+          );
+        }
+        return null;
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(uiKey.getById('link-project')).toBeDefined();
+        expect(linkTargetsCalls).toBe(1);
+      });
+
+      // Change raw bearer token string while keeping the same tokenId: cache key must match and NOT refetch.
+      const stateRef = uiKey.storageData['ludy-extension-state'] as {
+        accounts: Record<string, { token: string; tokenId?: string }>;
+      };
+      stateRef.accounts.org1!.token = 'crx_test_1_different_secret';
+      uiKey.getById('mode-todo')!.click();
+      await settle();
+      expect(linkTargetsCalls).toBe(1);
+
+      // Rotate tokenId on /me: cache key must change and refetch linkTargets.
+      currentTokenId = 'tok-1-rotated';
+      stateRef.accounts.org1!.tokenId = 'tok-1-rotated';
+      uiKey.getById('mode-note')!.click();
+      await waitForUi(() => {
+        expect(linkTargetsCalls).toBe(2);
+      });
+    } finally {
+      await uiKey.cleanup();
+    }
+
+    // Part 2: late org1 linkTargets response after switching to org2 cannot clear org2's selected projectId/partyId.
+    const org1LinkDeferred = createDeferred<Response>();
+    let org1LinkCalls = 0;
+    const uiCrossOrg = await mountPopup({
+      multiOrg: true,
+      meScopes: ['meetings', 'notes'],
+      meFeatures: { meetings: true, agenda: false, notes: true },
+      fetchHandler: (url, init) => {
+        if (url.endsWith('/api/rpc/meetings/linkTargets')) {
+          const auth = new Headers(init?.headers).get('authorization');
+          if (auth === 'Bearer crx_test_1') {
+            org1LinkCalls += 1;
+            // Fail first org1 request transiently so initial DOM mounts #org/#mode-todo, then hold the 2nd org1 request.
+            if (org1LinkCalls === 1) return Promise.resolve(jsonResponse(500, {}));
+            return org1LinkDeferred.promise;
+          }
+          return Promise.resolve(
+            jsonResponse(200, {
+              json: {
+                projects: [{ id: PROJECT_ID, name: 'Dự án Org 2' }],
+                parties: [{ id: PARTY_ID, name: 'Khách hàng Org 2' }],
+              },
+            }),
+          );
+        }
+        return null;
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(org1LinkCalls).toBe(1);
+        expect(uiCrossOrg.getById('org')).toBeDefined();
+        expect(uiCrossOrg.getById('mode-todo')).toBeDefined();
+      });
+
+      // Trigger a 2nd org1 render whose linkTargets stays in flight while we switch to org2.
+      uiCrossOrg.getById('mode-todo')!.click();
+      await waitForUi(() => {
+        expect(org1LinkCalls).toBe(2);
+      });
+
+      uiCrossOrg.getById('org')!.selectOption('org2');
+      await waitForUi(() => {
+        expect(uiCrossOrg.getById('link-project')).toBeDefined();
+        expect(uiCrossOrg.getById('link-party')).toBeDefined();
+      });
+
+      uiCrossOrg.getById('link-project')!.selectOption(PROJECT_ID);
+      uiCrossOrg.getById('link-party')!.selectOption(PARTY_ID);
+
+      // Resolve org1's late linkTargets (which lacks org2's IDs): org2's draft links must remain intact.
+      org1LinkDeferred.resolve(
+        jsonResponse(200, {
+          json: {
+            projects: [{ id: '99999999-9999-4999-8999-999999999999', name: 'Dự án Org 1' }],
+            parties: [],
+          },
+        }),
+      );
+      await settle();
+
+      uiCrossOrg.getById('title')!.setValue('Cuộc họp Org 2');
+      uiCrossOrg.getById('start')!.click();
+      await waitForUi(() => {
+        expect(uiCrossOrg.sentMessages).toHaveLength(1);
+      });
+      expect(uiCrossOrg.sentMessages[0]).toMatchObject({
+        type: 'start',
+        projectId: PROJECT_ID,
+        partyId: PARTY_ID,
+      });
+    } finally {
+      await uiCrossOrg.cleanup();
+    }
+
+    // Part 3: external storage switch mid-linkTargets prevents stale org1 targets from rendering into the active render pass.
+    const extSwitchLinkDeferred = createDeferred<Response>();
+    let extSwitchCalled = false;
+    const uiExternalSwitch = await mountPopup({
+      multiOrg: true,
+      fetchHandler: (url) => {
+        if (url.endsWith('/api/rpc/meetings/linkTargets')) {
+          extSwitchCalled = true;
+          return extSwitchLinkDeferred.promise;
+        }
+        return null;
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(extSwitchCalled).toBe(true);
+      });
+
+      const stored = uiExternalSwitch.storageData['ludy-extension-state'] as { activeOrg: string | null };
+      stored.activeOrg = 'org2';
+      extSwitchLinkDeferred.resolve(
+        jsonResponse(200, {
+          json: {
+            projects: [{ id: PROJECT_ID, name: 'Dự án Org 1 không được lộ' }],
+            parties: [{ id: PARTY_ID, name: 'Khách hàng Org 1 không được lộ' }],
+          },
+        }),
+      );
+      await waitForUi(() => {
+        expect(uiExternalSwitch.getById('start')).toBeDefined();
+      });
+      expect(uiExternalSwitch.getById('link-project')).toBeUndefined();
+      expect(uiExternalSwitch.getById('link-party')).toBeUndefined();
+    } finally {
+      await uiExternalSwitch.cleanup();
+    }
+  });
+
+  it('guards turnOn and enableAutoDetect against starting === true and fences turnOn/enableAutoDetect/turnOff across account switches (#10291)', async () => {
+    // Part 1: enableAutoDetect is blocked while startRecording is in flight (starting === true).
+    const startDeferred = createDeferred<unknown>();
+    let autoDetectRequestCalls = 0;
+    const uiStarting = await mountPopup({
+      permissionsContains: async ({ permissions = [] }) => !permissions.includes('scripting'),
+      permissionsRequest: async () => {
+        autoDetectRequestCalls += 1;
+        return true;
+      },
+      sendMessage: async (msg) => {
+        const req = msg as { type?: string };
+        if (req.type === 'start') return startDeferred.promise;
+        return { ok: false, reason: 'idle' };
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(uiStarting.getById('enable-auto-detect')).toBeDefined();
+        expect(uiStarting.getById('start')).toBeDefined();
+      });
+      uiStarting.getById('title')!.setValue('Cuộc họp đang khởi động');
+      uiStarting.getById('start')!.click();
+      expect(uiStarting.getById('enable-auto-detect')?.disabled).toBe(true);
+
+      uiStarting.getById('enable-auto-detect')!.click();
+      await settle();
+      expect(autoDetectRequestCalls).toBe(0);
+
+      startDeferred.resolve({ ok: false, reason: 'device' });
+      await waitForUi(() => {
+        expect(uiStarting.getById('enable-auto-detect')?.disabled).toBe(false);
+      });
+    } finally {
+      await uiStarting.cleanup();
+    }
+
+    // Part 2: turnOn drops saveState, mic.html tab creation, and denied notices when org switches mid-prompt.
+    const turnOnGrantDeferred = createDeferred<boolean>();
+    const turnOnDenyDeferred = createDeferred<boolean>();
+    let turnOnPromptCount = 0;
+    const uiTurnOn = await mountPopup({
+      multiOrg: true,
+      meetingsEnabled: false,
+      micPermissionState: 'prompt',
+      permissionsContains: async () => false,
+      permissionsRequest: async () => {
+        turnOnPromptCount += 1;
+        return turnOnPromptCount === 1 ? turnOnGrantDeferred.promise : turnOnDenyDeferred.promise;
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(uiTurnOn.getById('meetings-on')).toBeDefined();
+        expect(uiTurnOn.getById('org')).toBeDefined();
+      });
+
+      // Grant path: switch org1 -> org2 mid-prompt; storage must stay disabled and mic.html must NOT open.
+      uiTurnOn.getById('meetings-on')!.click();
+      await waitForUi(() => {
+        expect(turnOnPromptCount).toBe(1);
+      });
+      uiTurnOn.getById('org')!.selectOption('org2');
+      await waitForUi(() => {
+        const saved = uiTurnOn.storageData['ludy-extension-state'] as { activeOrg: string | null };
+        expect(saved.activeOrg).toBe('org2');
+      });
+
+      turnOnGrantDeferred.resolve(true);
+      await waitForUi(() => {
+        expect(uiTurnOn.getById('meetings-on')?.disabled).toBe(false);
+      });
+      await settle();
+      const afterGrantState = uiTurnOn.storageData['ludy-extension-state'] as { enabled: { meetings?: boolean } };
+      expect(Boolean(afterGrantState.enabled.meetings)).toBe(false);
+      expect(uiTurnOn.createdTabs).toEqual([]);
+      expect(uiTurnOn.alerts()).toEqual([]);
+
+      // Deny path: switch org2 -> org1 mid-prompt; denied notice must NOT leak to org1.
+      uiTurnOn.getById('meetings-on')!.click();
+      await waitForUi(() => {
+        expect(turnOnPromptCount).toBe(2);
+      });
+      uiTurnOn.getById('org')!.selectOption('org1');
+      await waitForUi(() => {
+        const saved = uiTurnOn.storageData['ludy-extension-state'] as { activeOrg: string | null };
+        expect(saved.activeOrg).toBe('org1');
+      });
+
+      turnOnDenyDeferred.resolve(false);
+      await waitForUi(() => {
+        expect(uiTurnOn.getById('meetings-on')?.disabled).toBe(false);
+      });
+      await settle();
+      expect(uiTurnOn.alerts()).toEqual([]);
+    } finally {
+      await uiTurnOn.cleanup();
+    }
+
+    // Part 3: enableAutoDetect drops stale denial notice when org switches mid-prompt.
+    const autoDetectDeferred = createDeferred<boolean>();
+    let autoDetectPrompted = false;
+    const uiAutoDetect = await mountPopup({
+      multiOrg: true,
+      permissionsContains: async ({ permissions = [] }) => !permissions.includes('scripting'),
+      permissionsRequest: async () => {
+        autoDetectPrompted = true;
+        return autoDetectDeferred.promise;
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(uiAutoDetect.getById('enable-auto-detect')).toBeDefined();
+        expect(uiAutoDetect.getById('org')).toBeDefined();
+      });
+      uiAutoDetect.getById('enable-auto-detect')!.click();
+      await waitForUi(() => {
+        expect(autoDetectPrompted).toBe(true);
+      });
+      uiAutoDetect.getById('org')!.selectOption('org2');
+      await waitForUi(() => {
+        const saved = uiAutoDetect.storageData['ludy-extension-state'] as { activeOrg: string | null };
+        expect(saved.activeOrg).toBe('org2');
+      });
+      autoDetectDeferred.resolve(false);
+      await waitForUi(() => {
+        expect(uiAutoDetect.getById('enable-auto-detect')?.disabled).toBe(false);
+      });
+      await settle();
+      expect(uiAutoDetect.alerts()).toEqual([]);
+    } finally {
+      await uiAutoDetect.cleanup();
+    }
+
+    // Part 4: turnOff drops storage clears and feature disable when org switches mid-permission-remove.
+    const turnOffDeferred = createDeferred<boolean>();
+    let turnOffRemoveCalled = false;
+    const removedStorageKeys: string[] = [];
+    const uiTurnOff = await mountPopup({
+      multiOrg: true,
+      meetingsEnabled: true,
+      permissionsRemove: async () => {
+        turnOffRemoveCalled = true;
+        return turnOffDeferred.promise;
+      },
+      storageRemoveHook: (key) => {
+        removedStorageKeys.push(key);
+      },
+    });
+    try {
+      uiTurnOff.storageData[LAST_CONSENT_METHOD_KEY] = 'in_writing';
+      uiTurnOff.storageData[LAST_SUMMARY_TEMPLATE_KEY] = 'customer';
+      await waitForUi(() => {
+        expect(uiTurnOff.getById('meetings-off')).toBeDefined();
+        expect(uiTurnOff.getById('org')).toBeDefined();
+      });
+
+      uiTurnOff.getById('meetings-off')!.click();
+      await waitForUi(() => {
+        expect(turnOffRemoveCalled).toBe(true);
+      });
+
+      uiTurnOff.getById('org')!.selectOption('org2');
+      await waitForUi(() => {
+        const saved = uiTurnOff.storageData['ludy-extension-state'] as { activeOrg: string | null };
+        expect(saved.activeOrg).toBe('org2');
+      });
+
+      turnOffDeferred.resolve(true);
+      await waitForUi(() => {
+        expect(uiTurnOff.getById('meetings-off')?.disabled).toBe(false);
+      });
+      await settle();
+      const afterTurnOffState = uiTurnOff.storageData['ludy-extension-state'] as { enabled: { meetings?: boolean } };
+      expect(afterTurnOffState.enabled.meetings).toBe(true);
+      expect(uiTurnOff.storageData[LAST_CONSENT_METHOD_KEY]).toBe('in_writing');
+      expect(uiTurnOff.storageData[LAST_SUMMARY_TEMPLATE_KEY]).toBe('customer');
+      expect(removedStorageKeys).not.toContain(LAST_CONSENT_METHOD_KEY);
+      expect(removedStorageKeys).not.toContain(LAST_SUMMARY_TEMPLATE_KEY);
+    } finally {
+      await uiTurnOff.cleanup();
+    }
+  });
+
+  it('guards fillTitle against starting === true, strips control/bidi chars, and clamps by Unicode code points without splitting surrogate pairs (#10291)', async () => {
+    const startDeferred = createDeferred<unknown>();
+    const rawDirtyTitle = `\u0000\u202E${'a'.repeat(199)}\r\n😀\u2066TRAILING_OVERFLOW`;
+    const expectedCleanTitle = `${'a'.repeat(199)}😀`;
+    const startsAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    const endsAt = new Date(Date.now() + 40 * 60_000).toISOString();
+
+    const ui = await mountPopup({
+      meScopes: ['meetings', 'agenda'],
+      meFeatures: { meetings: true, agenda: true, notes: false },
+      agendaNextOverride: async () => ({
+        enabled: true,
+        events: [
+          {
+            id: AGENDA_ID,
+            title: rawDirtyTitle,
+            startsAt,
+            endsAt,
+            joinHost: 'meet.google.com',
+          },
+          {
+            id: PREV_MEETING_ID,
+            title: 'Cuộc họp khác không được ghi đè',
+            startsAt,
+            endsAt,
+            joinHost: 'meet.google.com',
+          },
+        ],
+      }),
+      sendMessage: async (msg) => {
+        const req = msg as { type?: string };
+        if (req.type === 'start') return startDeferred.promise;
+        return { ok: false, reason: 'idle' };
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(ui.findByClass('agenda-record')).toHaveLength(2);
+      });
+
+      const [firstAgendaBtn] = ui.findByClass('agenda-record');
+      firstAgendaBtn!.click();
+      await waitForUi(() => {
+        expect(ui.getById('title')?.value).toBe(expectedCleanTitle);
+      });
+
+      const filled = ui.getById('title')!.value;
+      expect(Array.from(filled)).toHaveLength(200);
+      expect(filled.length).toBe(201);
+      expect(filled.isWellFormed()).toBe(true);
+      expect(filled.endsWith('😀')).toBe(true);
+      expect(filled).not.toMatch(/[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u);
+
+      // Start recording (hold in flight) and click the second agenda fill button: must bail cleanly.
+      ui.getById('start')!.click();
+      expect(ui.getById('start')?.disabled).toBe(true);
+      const [, secondAgendaBtn] = ui.findByClass('agenda-record');
+      secondAgendaBtn!.click();
+      await settle();
+
+      expect(ui.getById('title')?.value).toBe(expectedCleanTitle);
+      expect(ui.getById('start')?.disabled).toBe(true);
+      expect(ui.getById('start')?.textContentValue()).toBe(VIETNAMESE.starting);
+
+      startDeferred.resolve({ ok: false, reason: 'device' });
+      await waitForUi(() => {
+        expect(ui.getById('start')?.disabled).toBe(false);
+      });
+    } finally {
+      await ui.cleanup();
+    }
+  });
+
+  it('cancels in-flight redetectMeetingTitle on manual #title edits, clearing, #quick-title clicks, and cross-org switches (#10291)', async () => {
+    // Part 1: typing, clearing, and clicking #quick-title cancel an in-flight redetect without stranding #live-redetect disabled.
+    const d1 = createDeferred<Array<{ result?: unknown }>>();
+    const d2 = createDeferred<Array<{ result?: unknown }>>();
+    const d3 = createDeferred<Array<{ result?: unknown }>>();
+    let scriptCalls = 0;
+    const ui1 = await mountPopup({
+      tabsQuery: async () => [{ id: 1, url: 'https://meet.google.com/abc-defg-hij', title: 'Meet - Sync' }],
+      scriptingExecute: async () => {
+        scriptCalls += 1;
+        if (scriptCalls === 1) return [{ result: 'Sync' }];
+        if (scriptCalls === 2) return d1.promise;
+        if (scriptCalls === 3) return d2.promise;
+        return d3.promise;
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(ui1.getById('live-redetect')).toBeDefined();
+        expect(ui1.getById('title')?.value).toBe('Sync');
+      });
+
+      // Manual typing cancels in-flight redetect #1 and restores #live-redetect immediately.
+      ui1.getById('live-redetect')!.click();
+      await waitForUi(() => {
+        expect(scriptCalls).toBe(2);
+        expect(ui1.getById('live-redetect')?.disabled).toBe(true);
+      });
+      ui1.getById('title')!.setValue('Tên tự nhập');
+      expect(ui1.getById('live-redetect')?.disabled).toBe(false);
+      expect(ui1.getById('live-redetect')?.textContentValue()).toBe(VIETNAMESE.liveRedetect);
+
+      d1.resolve([{ result: 'Phòng trễ 1' }]);
+      await settle();
+      expect(ui1.getById('title')?.value).toBe('Tên tự nhập');
+      expect(ui1.getById('live-redetect-status')?.hidden).toBe(true);
+
+      // Clearing #title cancels in-flight redetect #2.
+      ui1.getById('live-redetect')!.click();
+      await waitForUi(() => {
+        expect(scriptCalls).toBe(3);
+      });
+      ui1.getById('title')!.setValue('');
+      expect(ui1.getById('live-redetect')?.disabled).toBe(false);
+
+      d2.resolve([{ result: 'Phòng trễ 2' }]);
+      await settle();
+      expect(ui1.getById('title')?.value).toBe('');
+      expect(ui1.getById('live-redetect-status')?.hidden).toBe(true);
+
+      // Clicking #quick-title cancels in-flight redetect #3.
+      ui1.getById('live-redetect')!.click();
+      await waitForUi(() => {
+        expect(scriptCalls).toBe(4);
+      });
+      ui1.getById('quick-title')!.click();
+      const quickValue = ui1.getById('title')!.value;
+      expect(quickValue.startsWith('Cuộc họp ')).toBe(true);
+      expect(ui1.getById('live-redetect')?.disabled).toBe(false);
+
+      d3.resolve([{ result: 'Phòng trễ 3' }]);
+      await settle();
+      expect(ui1.getById('title')?.value).toBe(quickValue);
+      expect(ui1.getById('live-redetect-status')?.hidden).toBe(true);
+    } finally {
+      await ui1.cleanup();
+    }
+
+    // Part 2: external account switch mid-redetect prevents stale org1 room title/status/cache from leaking into org2.
+    const crossOrgDeferred = createDeferred<Array<{ result?: unknown }>>();
+    let crossOrgCalls = 0;
+    const ui2 = await mountPopup({
+      multiOrg: true,
+      tabsQuery: async () => [{ id: 1, url: 'https://meet.google.com/abc-defg-hij', title: 'Meet - Sync' }],
+      scriptingExecute: async () => {
+        crossOrgCalls += 1;
+        if (crossOrgCalls === 1) return [{ result: 'Org 1 Initial' }];
+        if (crossOrgCalls === 2) return crossOrgDeferred.promise;
+        return [{ result: 'Org 2 Fresh Room' }];
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(ui2.getById('live-redetect')).toBeDefined();
+        expect(ui2.getById('title')?.value).toBe('Org 1 Initial');
+      });
+
+      ui2.getById('live-redetect')!.click();
+      await waitForUi(() => {
+        expect(crossOrgCalls).toBe(2);
+      });
+
+      // Simulate external storage switch to org2 without bumping redetectOpSeq first.
+      const stored = ui2.storageData['ludy-extension-state'] as { activeOrg: string | null };
+      stored.activeOrg = 'org2';
+      crossOrgDeferred.resolve([{ result: 'Org 1 Stale Secret' }]);
+
+      await waitForUi(() => {
+        expect(ui2.getById('title')?.value).toBe('Org 2 Fresh Room');
+      });
+      expect(ui2.getById('title')?.value).not.toBe('Org 1 Stale Secret');
+      expect(ui2.getById('live-redetect-status')?.hidden).toBe(true);
+    } finally {
+      await ui2.cleanup();
+    }
+  });
+
+  it('fences startRecording across external account switches, falls back cleanly on unknown held.kind, and catches finally render rejections (#10291)', async () => {
+    // Part 1: external org switch mid-startRecording drops strictOrg flip and consentPolicy notice.
+    const consentPolicyDeferred = createDeferred<unknown>();
+    let consentStartCalled = false;
+    const uiPolicy = await mountPopup({
+      multiOrg: true,
+      sendMessage: async (msg) => {
+        const req = msg as { type?: string };
+        if (req.type === 'start') {
+          consentStartCalled = true;
+          return consentPolicyDeferred.promise;
+        }
+        return { ok: false, reason: 'idle' };
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(uiPolicy.getById('start')).toBeDefined();
+      });
+      uiPolicy.getById('title')!.setValue('Cuộc họp Org 1');
+      uiPolicy.getById('start')!.click();
+      await waitForUi(() => {
+        expect(consentStartCalled).toBe(true);
+      });
+
+      const stored = uiPolicy.storageData['ludy-extension-state'] as { activeOrg: string | null };
+      stored.activeOrg = 'org2';
+      consentPolicyDeferred.resolve({ ok: false, reason: 'consentPolicy' });
+
+      await waitForUi(() => {
+        expect(uiPolicy.getById('start')?.textContentValue()).toBe(VIETNAMESE.start);
+        expect(uiPolicy.getById('start')?.disabled).toBe(false);
+      });
+      expect(uiPolicy.getById('method')).toBeUndefined();
+      expect(uiPolicy.getById('strict-note')).toBeUndefined();
+      expect(uiPolicy.alerts()).toEqual([]);
+    } finally {
+      await uiPolicy.cleanup();
+    }
+
+    // Part 2: external org switch mid-startRecording drops lastConsentMethod/lastSummaryTemplate persistence on reply.ok === true.
+    const okStartDeferred = createDeferred<unknown>();
+    let okStartCalled = false;
+    const uiPersist = await mountPopup({
+      multiOrg: true,
+      sendMessage: async (msg) => {
+        const req = msg as { type?: string };
+        if (req.type === 'start') {
+          okStartCalled = true;
+          return okStartDeferred.promise;
+        }
+        return { ok: false, reason: 'idle' };
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(uiPersist.getById('summary-template')).toBeDefined();
+      });
+      uiPersist.getById('title')!.setValue('Họp khách hàng Org 1');
+      uiPersist.getById('summary-template')!.selectOption('customer');
+      uiPersist.getById('start')!.click();
+      await waitForUi(() => {
+        expect(okStartCalled).toBe(true);
+      });
+
+      const stored = uiPersist.storageData['ludy-extension-state'] as { activeOrg: string | null };
+      stored.activeOrg = 'org2';
+      okStartDeferred.resolve({ ok: true, meetingId: MEETING_B, startedAt: Date.now(), micMissing: false });
+      await settle();
+
+      expect(uiPersist.storageData[LAST_SUMMARY_TEMPLATE_KEY]).toBeUndefined();
+      expect(uiPersist.storageData[LAST_CONSENT_METHOD_KEY]).toBeUndefined();
+    } finally {
+      await uiPersist.cleanup();
+    }
+
+    // Part 3: unknown reply.held.kind (including prototype keys) renders captureRunningUnknown and never "undefined".
+    let heldKindToReturn = 'mobile';
+    let unknownKindCalls = 0;
+    const uiUnknownKind = await mountPopup({
+      sendMessage: async (msg) => {
+        const req = msg as { type?: string };
+        if (req.type === 'start') {
+          unknownKindCalls += 1;
+          return {
+            ok: false,
+            reason: 'captureRunning',
+            held: { kind: heldKindToReturn, since: '2026-12-19T10:30:00Z' },
+          };
+        }
+        return { ok: false, reason: 'idle' };
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(uiUnknownKind.getById('start')).toBeDefined();
+      });
+      uiUnknownKind.getById('title')!.setValue('Họp kiểm tra kind lạ');
+      uiUnknownKind.getById('start')!.click();
+      await waitForUi(() => {
+        expect(unknownKindCalls).toBe(1);
+        expect(uiUnknownKind.getById('start')?.disabled).toBe(false);
+        expect(uiUnknownKind.alerts()).toEqual([VIETNAMESE.blockers.captureRunningUnknown]);
+      });
+      expect(uiUnknownKind.alerts()[0]).not.toContain('undefined');
+
+      heldKindToReturn = 'toString';
+      uiUnknownKind.getById('start')!.click();
+      await waitForUi(() => {
+        expect(unknownKindCalls).toBe(2);
+        expect(uiUnknownKind.getById('start')?.disabled).toBe(false);
+      });
+      expect(uiUnknownKind.alerts()).toEqual([VIETNAMESE.blockers.captureRunningUnknown]);
+      expect(uiUnknownKind.alerts()[0]).not.toContain('function');
+    } finally {
+      await uiUnknownKind.cleanup();
+    }
+
+    // Part 4: rejected render() inside startRecording finally does not trigger an unhandledRejection.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    let failFinallyRender = false;
+    let renderGetThrew = 0;
+    const uiFinally = await mountPopup({
+      storageGetHook: (keys) => {
+        if (failFinallyRender && keys === RECORDING_KEY) {
+          renderGetThrew += 1;
+          throw new Error('simulated finally render storage failure');
+        }
+      },
+      sendMessage: async (msg) => {
+        const req = msg as { type?: string };
+        if (req.type === 'start') {
+          failFinallyRender = true;
+          return { ok: false, reason: 'device' };
+        }
+        return { ok: false, reason: 'idle' };
+      },
+    });
+    try {
+      await waitForUi(() => {
+        expect(uiFinally.getById('start')).toBeDefined();
+      });
+      uiFinally.getById('title')!.setValue('Họp lỗi render finally');
+      uiFinally.getById('start')!.click();
+      await waitForUi(() => {
+        expect(renderGetThrew).toBeGreaterThanOrEqual(1);
+      });
+      await settle();
+      expect(unhandled).toEqual([]);
+      expect(uiFinally.getById('start')?.disabled).toBe(false);
+      expect(uiFinally.getById('start')?.textContentValue()).toBe(VIETNAMESE.start);
+      expect(uiFinally.getById('start')?.attributes['aria-busy']).toBeUndefined();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await uiFinally.cleanup();
     }
   });
 });

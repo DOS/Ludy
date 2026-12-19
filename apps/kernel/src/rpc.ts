@@ -35,7 +35,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, MyWork, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, MyWork, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -60,6 +60,7 @@ import { adLaunchCapable } from './ads-launch-capable.ts';
 import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
+import { handleSignDriveImportStart, handleSignDriveImportStatus } from './sign-drive-rpc.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
   parseGitItemUrl,
@@ -95,7 +96,7 @@ import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
-import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type PeriodSummaryData } from '@ludy/mod-social';
+import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type LabelSuggestContext, type PeriodSummaryData } from '@ludy/mod-social';
 import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
@@ -153,7 +154,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, SopPlaybookAdvisorInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -412,6 +413,7 @@ import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
 import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
 import { prepareProjectSopAdvisor, projectSopAdvisorAi } from './project-sop-advisor-ai.ts';
+import { prepareProjectExpenseCostAudit, projectExpenseCostAuditAi } from './project-expense-cost-audit-ai.ts';
 import {
   buildTeamworkMobileDailyBriefSource,
   prepareTeamworkMobileDailyBrief,
@@ -422,6 +424,10 @@ import {
   prepareHandoverRetrospectiveDraft,
   projectHandoverAi,
 } from './project-handover-ai.ts';
+import {
+  prepareBulkTriageSuggest,
+  projectBulkTriageAi,
+} from './project-bulk-triage-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
@@ -647,7 +653,7 @@ export type BookingReader = Pick<SchedulingReader, 'read'>;
 
 // Drafts Social posts with the deployment's model (SocialWriter in @ludy/agent); unset: AI drafting is off.
 export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
-  Partial<Pick<SocialWriter, 'hashtags' | 'ideas' | 'summary'>> & {
+  Partial<Pick<SocialWriter, 'hashtags' | 'ideas' | 'summary' | 'suggestLabels'>> & {
     // An image's alt text from its stored bytes (#817), when the deployment's model takes images (AI_VISION), within
     // maxChars when the chosen channels take less than the writer's own limit (#1121). The read stops at the size the
     // file row records (#1126).
@@ -1997,6 +2003,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const projectExpenseCostAuditCoworker = projectExpenseCostAuditAi(
+    conversationReader?.projectExpenseCostAudit
+      ? {
+          projectExpenseCostAudit:
+            conversationReader.projectExpenseCostAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const teamworkMobileDailyBriefCoworker = teamworkMobileDailyBriefAi(
     conversationReader?.teamworkMobileDailyBrief
       ? {
@@ -2021,6 +2036,15 @@ export function createRpcHandler(
                   conversationReader.projectHandoverRetroDraft.bind(conversationReader),
               }
             : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectBulkTriageCoworker = projectBulkTriageAi(
+    conversationReader?.projectBulkTriageSuggest
+      ? {
+          projectBulkTriageSuggest:
+            conversationReader.projectBulkTriageSuggest.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -3600,6 +3624,10 @@ export function createRpcHandler(
           set: os.hr.kiosk.pin.set.handler(hrCommand('hr.kiosk.pin.set')),
           clear: os.hr.kiosk.pin.clear.handler(hrCommand('hr.kiosk.pin.clear')),
           unlock: os.hr.kiosk.pin.unlock.handler(hrCommand('hr.kiosk.pin.unlock')),
+        },
+        offlinePunch: {
+          list: os.hr.kiosk.offlinePunch.list.handler(hrQuery('hr.kiosk.offlinePunch.list')),
+          decide: os.hr.kiosk.offlinePunch.decide.handler(hrCommand('hr.kiosk.offlinePunch.decide')),
         },
       },
       onboarding: {
@@ -6288,6 +6316,78 @@ export function createRpcHandler(
             }
           }),
         ),
+        // Metered Uy label suggestions (#10318): suggests up to 3 matching existing org labels for explicit user
+        // acceptance. Enforces role, kill-switch, org/channel isolation, DraftBudget, and server-side ID intersection.
+        suggestLabels: os.social.posts.suggestLabels.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không dùng được gợi ý nhãn AI');
+            }
+            if (!socialWriter?.suggestLabels) {
+              throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+            }
+            const loaded = await runtime.query<LabelSuggestContext>(
+              'social.label.suggest_context',
+              input.postId ? { postId: input.postId } : {},
+              { actor, orgId },
+            );
+            if (loaded.aiStopped) {
+              throw new DomainError('AI_STOPPED', 422, 'Tính năng AI đang tạm dừng bởi quản trị viên');
+            }
+            const excluded = new Set<string>([...(input.excludeIds ?? []), ...(loaded.post?.labelIds ?? [])]);
+            const candidates = loaded.labels
+              .filter((l) => !excluded.has(l.id))
+              .map((l) => ({
+                id: l.id,
+                name: l.name,
+                isCampaign: Boolean(l.startsOn || l.endsOn || l.utmCampaign || l.utmMedium),
+                startsOn: l.startsOn,
+                endsOn: l.endsOn,
+                utmCampaign: l.utmCampaign,
+              }));
+            const resolvedTitle = loaded.post ? (loaded.post.title ?? '').trim() : (input.title ?? '').trim();
+            const resolvedText = loaded.post ? loaded.post.body.trim() : (input.text ?? '').trim();
+            if (candidates.length === 0 || (!resolvedTitle && !resolvedText)) {
+              return { suggestions: [] };
+            }
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              throw new DomainError(
+                'RATE_LIMITED',
+                429,
+                ticket.reason === 'busy'
+                  ? 'Đang chờ AI trả lời, hãy đợi xong rồi thử tiếp'
+                  : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+                { retryAfterSeconds: ticket.retryAfterSeconds },
+              );
+            }
+            const allowedIds = new Set(candidates.map((c) => c.id));
+            try {
+              const result = await socialWriter.suggestLabels({
+                title: resolvedTitle || null,
+                text: resolvedText,
+                candidates,
+                language: input.language ?? 'vi',
+              });
+              const seen = new Set<string>();
+              const suggestions: { labelId: string; reason: string | null }[] = [];
+              for (const item of result.suggestions) {
+                if (!allowedIds.has(item.labelId) || seen.has(item.labelId)) continue;
+                seen.add(item.labelId);
+                suggestions.push({ labelId: item.labelId, reason: item.reason ?? null });
+                if (suggestions.length === 3) break;
+              }
+              return { suggestions };
+            } catch (error: unknown) {
+              refuseBudget(error);
+              console.error('[social-ai] suggestLabels failed', error instanceof Error ? error.name : typeof error);
+              throw new DomainError('AI_LABEL_SUGGEST_FAILED', 503, `${COWORKERS.marketing} chưa gợi ý được nhãn lúc này, hãy thử lại sau`);
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
       },
       variants: {
         update: os.social.variants.update.handler(socialCommand('social.variant.update')),
@@ -6305,6 +6405,7 @@ export function createRpcHandler(
       },
       metrics: {
         summary: os.social.metrics.summary.handler(socialQuery('social.metrics.summary')),
+        forPosts: os.social.metrics.forPosts.handler(socialQuery('social.metrics.for_posts')),
         totals: os.social.metrics.totals.handler(socialQuery('social.metrics.totals')),
         external: os.social.metrics.external.handler(socialQuery('social.metrics.external')),
         insights: os.social.metrics.insights.handler(socialQuery('social.metrics.insights')),
@@ -6528,6 +6629,7 @@ export function createRpcHandler(
         },
         items: {
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
+          get: os.social.listening.items.get.handler(socialQuery('social.listening.item.get')),
           summary: os.social.listening.items.summary.handler(socialQuery('social.listening.item.summary')),
           trends: os.social.listening.items.trends.handler(socialQuery('social.listening.item.trends')),
           triage: os.social.listening.items.triage.handler(socialCommand('social.listening.item.triage')),
@@ -6549,6 +6651,9 @@ export function createRpcHandler(
           ),
           linkParty: os.social.listening.items.linkParty.handler(socialCommand('social.listening.item.link_party')),
           createFollowupTask: os.social.listening.items.createFollowupTask.handler(socialCommand('social.listening.item.create_followup_task')),
+        },
+        digest: {
+          weekly: os.social.listening.digest.weekly.handler(socialQuery('social.listening.digest.weekly')),
         },
       },
       savedViews: {
@@ -11805,6 +11910,39 @@ export function createRpcHandler(
           };
         }),
       ),
+      byCrmSource: os.projects.byCrmSource.handler(projectsQuery('projects.project.by_crm_source')),
+      createFromCrmQuote: os.projects.createFromCrmQuote.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          if (rest.enableClientPortal === true) {
+            // Generate capability token & hash at the RPC edge so plaintext tokens are never stored in idempotency_key.
+            // Omit idempotencyKey (mirroring projects.portal.linkCreate) so retries do not hit idempotency payload-hash
+            // mismatch while project_crm_quote_uq guarantees single-project uniqueness per quote.
+            const token = randomBytes(32).toString('base64url');
+            const portalTokenHash = sha256Hex(token);
+            const created = await runtime.execute<ProjectCreateFromCrmQuoteResult>(
+              'projects.project.create_from_crm_quote',
+              { ...rest, portalTokenHash },
+              { actor, orgId },
+            );
+            return {
+              ...created,
+              portalToken: created.portalLinkId ? token : null,
+              portalPath: created.portalLinkId ? `${PROJECT_PORTAL_PAGE_PREFIX}/${token}` : null,
+            };
+          }
+          const created = await runtime.execute<ProjectCreateFromCrmQuoteResult>(
+            'projects.project.create_from_crm_quote',
+            rest,
+            { actor, orgId, idempotencyKey },
+          );
+          return {
+            ...created,
+            portalToken: null,
+            portalPath: null,
+          };
+        }),
+      ),
       getTaskRecurrence: os.projects.getTaskRecurrence.handler(projectsQuery('projects.task.recurrence.get')),
       setTaskRecurrence: os.projects.setTaskRecurrence.handler(projectsCommand('projects.task.recurrence.set')),
       clearTaskRecurrence: os.projects.clearTaskRecurrence.handler(projectsCommand('projects.task.recurrence.clear')),
@@ -11869,6 +12007,26 @@ export function createRpcHandler(
       task: {
         setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
         bulkUpdate: os.projects.task.bulkUpdate.handler(projectsCommand('projects.task.bulk_update')),
+        vyBulkTriageSuggest: os.projects.task.vyBulkTriageSuggest.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectTaskBulkTriageSource>(
+              'projects.task.bulk_triage_source',
+              {
+                projectId: input.projectId,
+                taskIds: input.taskIds,
+                locale: input.locale ?? 'vi',
+              },
+              { actor, orgId },
+            );
+            return prepareBulkTriageSuggest(
+              projectBulkTriageCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
         setCustomField: os.projects.task.setCustomField.handler(projectsCommand('projects.task.set_custom_field')),
         listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
         createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),
@@ -12395,6 +12553,40 @@ export function createRpcHandler(
         create: os.projects.expenses.create.handler(projectsCommand('projects.expense.create')),
         update: os.projects.expenses.update.handler(projectsCommand('projects.expense.update')),
         delete: os.projects.expenses.delete.handler(projectsCommand('projects.expense.delete')),
+        proposeFinanceVoucher: os.projects.expenses.proposeFinanceVoucher.handler(
+          projectsCommand('projects.expense.propose_finance_voucher'),
+        ),
+        resetRejectedProposal: os.projects.expenses.resetRejectedProposal.handler(
+          projectsCommand('projects.expense.reset_rejected_proposal'),
+        ),
+        passthroughHandoff: os.projects.expenses.passthroughHandoff.handler(
+          projectsQuery('projects.expense.passthrough_handoff'),
+        ),
+        createPassthroughInvoiceDraft: os.projects.expenses.createPassthroughInvoiceDraft.handler(
+          projectsCommand('projects.expense.create_passthrough_invoice_draft'),
+        ),
+        unmarkBilled: os.projects.expenses.unmarkBilled.handler(
+          projectsCommand('projects.expense.unmark_billed'),
+        ),
+        liveFinanceStatus: os.projects.expenses.liveFinanceStatus.handler(
+          projectsQuery('projects.expense.live_finance_status'),
+        ),
+        vyCostAudit: os.projects.expenses.vyCostAudit.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectExpenseCostAuditSource>(
+              'projects.expense.cost_audit_source',
+              { projectId: input.projectId, ...(input.locale ? { locale: input.locale } : {}) },
+              { actor, orgId },
+            );
+            return prepareProjectExpenseCostAudit(
+              projectExpenseCostAuditCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
       },
       handoverPack: {
         generateDraft: os.projects.handoverPack.generateDraft.handler(
@@ -13434,6 +13626,12 @@ export function createRpcHandler(
             );
           }),
         ),
+        docRequests: {
+          list: os.projects.portal.docRequests.list.handler(projectsQuery('projects.portal.doc_request.list')),
+          create: os.projects.portal.docRequests.create.handler(projectsCommand('projects.portal.doc_request.create')),
+          review: os.projects.portal.docRequests.review.handler(projectsCommand('projects.portal.doc_request.review')),
+          delete: os.projects.portal.docRequests.delete.handler(projectsCommand('projects.portal.doc_request.delete')),
+        },
       },
       intakeForms: {
         list: os.projects.intakeForms.list.handler(projectsQuery('projects.intake_form.list')),
@@ -14956,6 +15154,24 @@ export function createRpcHandler(
       },
       analytics: {
         summary: os.sign.analytics.summary.handler(signQuery('sign.analytics.summary')),
+      },
+      driveImport: {
+        start: os.sign.driveImport.start.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) => {
+            if (context.user.extension) {
+              throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+            }
+            return handleSignDriveImportStart({ runtime, store, orgId, actor, fileId: input.fileId });
+          }),
+        ),
+        status: os.sign.driveImport.status.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) => {
+            if (context.user.extension) {
+              throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+            }
+            return handleSignDriveImportStatus({ runtime, store, orgId, actor, jobId: input.jobId });
+          }),
+        ),
       },
     },
     analytics: {

@@ -250,11 +250,18 @@ export const isSocialScreen = (tab: SocialTab): boolean => tab === 'metrics' || 
 export function defaultSocialTab(counts: { review: number; attention: number }): SocialTab {
   return counts.review > 0 ? 'review' : counts.attention > 0 ? 'attention' : 'upcoming';
 }
+// Maximum combined campaign + content tag filters allowed on social.posts.list (#10271).
+export const MAX_SOCIAL_FILTER_LABELS = 5;
+
 export interface SocialSearch {
   tab?: SocialTab;
   channel?: string;
-  // A label's id (#639): the lists, the board, the calendar and the metrics show only posts with it.
+  // Legacy single label id (#639): kept for existing links and saved views.
   label?: string;
+  // Dedicated campaign label filter (#10271).
+  campaign?: string;
+  // Multi-select content tag label filters (#10271).
+  tags?: string[];
   q?: string;
   // Local calendar days, YYYY-MM-DD, both included.
   from?: string;
@@ -279,11 +286,28 @@ function isDay(value: unknown): value is string {
   return y > 0 && at.getFullYear() === y && at.getMonth() === m - 1 && at.getDate() === d;
 }
 
+function parseTagList(value: unknown): string[] | undefined {
+  const raw = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!UUID_RE.test(trimmed)) continue;
+    const id = trimmed.toLowerCase();
+    if (!out.includes(id)) out.push(id);
+    if (out.length >= MAX_SOCIAL_FILTER_LABELS) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export function parseSocialSearch(search: Record<string, unknown>): SocialSearch {
   const out: SocialSearch = {};
   if (typeof search.tab === 'string' && (SOCIAL_TABS as readonly string[]).includes(search.tab)) out.tab = search.tab as SocialTab;
   if (typeof search.channel === 'string' && UUID_RE.test(search.channel)) out.channel = search.channel;
-  if (typeof search.label === 'string' && UUID_RE.test(search.label)) out.label = search.label;
+  if (typeof search.label === 'string' && UUID_RE.test(search.label)) out.label = search.label.toLowerCase();
+  if (typeof search.campaign === 'string' && UUID_RE.test(search.campaign)) out.campaign = search.campaign.toLowerCase();
+  const tags = parseTagList(search.tags);
+  if (tags) out.tags = tags;
   if (typeof search.q === 'string' && search.q.trim()) out.q = search.q.trim().slice(0, 200);
   if (isDay(search.from)) out.from = search.from;
   if (isDay(search.to)) out.to = search.to;
@@ -299,20 +323,40 @@ export function parseSocialSearch(search: Record<string, unknown>): SocialSearch
   return out;
 }
 
+// Combined deduplicated label IDs from campaign, content tags, and legacy label filters (capped at 5).
+export function activeLabelIds(search: Pick<SocialSearch, 'label' | 'campaign' | 'tags'>): string[] {
+  const out: string[] = [];
+  for (const id of [search.campaign, ...(search.tags ?? []), search.label]) {
+    if (!id) continue;
+    if (!out.includes(id)) out.push(id);
+    if (out.length >= MAX_SOCIAL_FILTER_LABELS) break;
+  }
+  return out;
+}
+
 // The Social home's tabs and filters a saved view keeps (#1300): every filter but the calendar's day, so a view opens on
 // today; the metrics and library tabs are no view of the posts.
 export type ViewFilters = Omit<SocialSearch, 'date' | 'tab'> & { tab?: (typeof SOCIAL_VIEW_TABS)[number] };
 export function viewFiltersOf(search: SocialSearch): ViewFilters {
-  const out = Object.fromEntries(Object.entries(search).filter(([k, v]) => k !== 'date' && k !== 'tab' && v !== undefined && v !== '')) as ViewFilters;
+  const out = Object.fromEntries(
+    Object.entries(search).filter(([k, v]) => k !== 'date' && k !== 'tab' && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0)),
+  ) as ViewFilters;
   // The schedule is the default view, so a view of it keeps no tab (the address names it now, #3654).
   if (search.tab && search.tab !== 'upcoming' && (SOCIAL_VIEW_TABS as readonly string[]).includes(search.tab)) out.tab = search.tab as NonNullable<ViewFilters['tab']>;
   return out;
 }
 
-// Whether two sets of view filters are the same, whatever their key order.
+// Whether two sets of view filters are the same, whatever their key order or tag order.
 export function sameViewFilters(a: ViewFilters, b: ViewFilters): boolean {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof ViewFilters>;
-  return [...keys].every((k) => (a[k] ?? undefined) === (b[k] ?? undefined));
+  return [...keys].every((k) => {
+    if (k === 'tags') {
+      const av = [...new Set(a.tags ?? [])].sort();
+      const bv = [...new Set(b.tags ?? [])].sort();
+      return av.length === bv.length && av.every((id, i) => id === bv[i]);
+    }
+    return (a[k] ?? undefined) === (b[k] ?? undefined);
+  });
 }
 
 // The address of a saved view: its filters through the same checks as a typed link, the tab defaulting to the agenda.

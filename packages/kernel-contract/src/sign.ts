@@ -8811,3 +8811,43 @@ export const zSignEnvelopePrepPagesResult = z.strictObject({
   remappedFieldCount: z.number().int().min(0),
 });
 export type SignEnvelopePrepPagesResult = z.infer<typeof zSignEnvelopePrepPagesResult>;
+
+// Wave 35A (Slice 101, #10245): Google Drive PDF/DOCX/Docs import via ADR-0025 drive.file Picker.
+export const SIGN_GOOGLE_DRIVE_FILE_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+export const SIGN_DRIVE_IMPORT_SOURCE_KINDS = ['pdf', 'docx', 'google_doc'] as const;
+export type SignDriveImportSourceKind = (typeof SIGN_DRIVE_IMPORT_SOURCE_KINDS)[number];
+
+export const zSignDriveImportStartInput = z.strictObject({
+  fileId: z.string().regex(SIGN_GOOGLE_DRIVE_FILE_ID_PATTERN, 'Invalid Google Drive file ID'),
+});
+export type SignDriveImportStartInput = z.infer<typeof zSignDriveImportStartInput>;
+
+export const zSignDriveImportStatusInput = z.strictObject({
+  jobId: zId,
+});
+export type SignDriveImportStatusInput = z.infer<typeof zSignDriveImportStatusInput>;
+
+export const zSignDriveImportCompletedResult = z.strictObject({
+  status: z.literal('completed'),
+  fileId: zId,
+  filename: z.string().min(1).max(255),
+  pageCount: z.number().int().min(1).max(200),
+  sourceKind: z.enum(SIGN_DRIVE_IMPORT_SOURCE_KINDS),
+  sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).nullable(),
+  sourceDocxFileId: zId.nullable(),
+  detectedVariables: z.array(z.string().regex(SIGN_DOCX_VAR_KEY_PATTERN)).max(SIGN_DOCX_MAX_MERGE_VARS),
+  warnings: z.array(z.enum(SIGN_DOCX_TO_PDF_WARNINGS)).max(SIGN_DOCX_TO_PDF_WARNINGS.length),
+});
+export type SignDriveImportCompletedResult = z.infer<typeof zSignDriveImportCompletedResult>;
+
+export const zSignDriveImportPendingResult = z.strictObject({
+  status: z.literal('pending'),
+  jobId: zId,
+});
+export type SignDriveImportPendingResult = z.infer<typeof zSignDriveImportPendingResult>;
+
+export const zSignDriveImportResult = z.discriminatedUnion('status', [
+  zSignDriveImportCompletedResult,
+  zSignDriveImportPendingResult,
+]);
+export type SignDriveImportResult = z.infer<typeof zSignDriveImportResult>;

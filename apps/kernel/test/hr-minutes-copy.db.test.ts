@@ -30,7 +30,9 @@ import {
   HR_MINUTES_COPY_NOTICE_VERSION,
   type HrMinutesCopyListResult,
   type HrMinutesCopyView,
+  type MeetingsAttachHrResult,
   type MeetingsHrLinksResult,
+  type MeetingsHrStatusResult,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { buildHrMinutesCopyCommands, hrCommands, hrQueries } from '@ludy/mod-hr';
@@ -52,6 +54,20 @@ const errCode = (p: Promise<unknown>) =>
     () => null,
     (err: unknown) => (err as { code?: string }).code ?? 'ERR',
   );
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
 
 suite('ADR-0063 Slice C HR minutes attach commands, isolation, and erasure (#5914)', () => {
   const dbName = `ludy_test_hr_min_c_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -790,5 +806,639 @@ suite('ADR-0063 Slice C HR minutes attach commands, isolation, and erasure (#591
       [o1.orgId, attachB.copyId],
     );
     expect(linkAfterDelete.rows).toHaveLength(0);
+  }, 60_000);
+
+  it('rejects mismatched (copyId, meetingId) pairs in hr_status, aggregates audit events in SQL, and fails closed on malformed attachedAt (#10202)', async () => {
+    const org = await seedOrg('harden-status');
+    await rt.execute('kernel.org.set_hr_minutes_attach', { enabled: true }, { actor: asUser(org.owner), orgId: org.orgId });
+
+    const candidateId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, display_name, email, stage)
+       VALUES ($1, $2, $3, 'Le Thi Binh', 'binh@harden.example', 'screening')`,
+      [org.orgId, candidateId, org.defaultEntity],
+    );
+
+    const meetingA = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: 'Initial summary A',
+      publishedDecisions: ['Decision A'],
+      publishedItem: 'Action A',
+    });
+    const privateMeetingB = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: 'Private meeting B summary',
+      publishedDecisions: ['Secret B'],
+      publishedItem: 'Action B',
+    });
+    const pubOnlyMeetingC = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: 'Initial summary C',
+      publishedDecisions: ['Decision C'],
+      publishedItem: 'Action C',
+    });
+
+    const attachA = await rt.execute<MeetingsAttachHrResult>(
+      'meetings.minutes.attach_hr',
+      {
+        meetingId: meetingA,
+        kind: 'interview',
+        targetId: candidateId,
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+        consentSubjectName: 'Le Thi Binh',
+        confirmed: true,
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+    const attachC = await rt.execute<MeetingsAttachHrResult>(
+      'meetings.minutes.attach_hr',
+      {
+        meetingId: pubOnlyMeetingC,
+        kind: 'interview',
+        targetId: candidateId,
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+        consentSubjectName: 'Le Thi Binh',
+        confirmed: true,
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+
+    const copyAView = await rt.query<HrMinutesCopyView>(
+      'hr.minutes_copy.get',
+      { copyId: attachA.copyId },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    // Seed post-attach redact and publish audit events on privateMeetingB (owner is NOT an attendee).
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, target_type, target_id, input_sha256, occurred_at)
+       VALUES ($1, 'user', $2, 'meetings.result.publish', $4, 'ok', 'meetings.meeting', $3, $6, now() + interval '5 seconds'),
+              ($1, 'user', $2, 'meetings.transcript.redact', $5, 'ok', 'meetings.meeting', $3, $6, now() + interval '10 seconds')`,
+      [org.orgId, org.adminRecorder, privateMeetingB, randomUUID(), randomUUID(), '0'.repeat(64)],
+    );
+
+    // Forged pair { copyId: copyA, meetingId: privateMeetingB } must immediately resolve to 'erased'
+    // and never leak privateMeetingB's redact/republish history (for both non-attendee owner and recorder).
+    for (const actorId of [org.owner, org.adminRecorder]) {
+      const forgedOnly = await rt.query<MeetingsHrStatusResult>(
+        'meetings.minutes.hr_status',
+        {
+          items: [
+            {
+              copyId: attachA.copyId,
+              meetingId: privateMeetingB,
+              minutesKey: attachA.minutesKey,
+              attachedAt: copyAView.createdAt,
+            },
+          ],
+        },
+        { actor: asUser(actorId), orgId: org.orgId },
+      );
+      expect(forgedOnly.items).toEqual([{ copyId: attachA.copyId, status: 'erased' }]);
+    }
+
+    // Mixed batch: valid (copyA, meetingA) resolves 'current', forged (copyA, privateMeetingB) resolves 'erased',
+    // and unknown copyId paired with privateMeetingB resolves 'erased'.
+    const unknownCopyId = randomUUID();
+    const mixedStatus = await rt.query<MeetingsHrStatusResult>(
+      'meetings.minutes.hr_status',
+      {
+        items: [
+          {
+            copyId: attachA.copyId,
+            meetingId: meetingA,
+            minutesKey: attachA.minutesKey,
+            attachedAt: copyAView.createdAt,
+          },
+          {
+            copyId: attachA.copyId,
+            meetingId: privateMeetingB,
+            minutesKey: attachA.minutesKey,
+            attachedAt: copyAView.createdAt,
+          },
+          {
+            copyId: unknownCopyId,
+            meetingId: privateMeetingB,
+            minutesKey: attachA.minutesKey,
+            attachedAt: copyAView.createdAt,
+          },
+        ],
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(mixedStatus.items).toEqual([
+      { copyId: attachA.copyId, status: 'current' },
+      { copyId: attachA.copyId, status: 'erased' },
+      { copyId: unknownCopyId, status: 'erased' },
+    ]);
+
+    // Multiple historical publish and redact events on meetingA aggregate accurately via SQL GROUP BY + MAX(occurred_at):
+    // latest publish (+15s) > latest redact (+10s) => 'republished' for both owner and adminRecorder.
+    await adminPool.query(
+      `UPDATE ludy_meetings.meeting_result
+       SET summary = 'Republished multi-event summary A', updated_at = now() + interval '15 seconds'
+       WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+      [org.orgId, meetingA],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, target_type, target_id, input_sha256, occurred_at)
+       VALUES ($1, 'user', $2, 'meetings.result.publish', $4, 'ok', 'meetings.meeting', $3, $9, now() - interval '60 seconds'),
+              ($1, 'user', $2, 'meetings.transcript.redact', $5, 'ok', 'meetings.meeting', $3, $9, now() - interval '30 seconds'),
+              ($1, 'user', $2, 'meetings.result.publish', $6, 'ok', 'meetings.meeting', $3, $9, now() + interval '5 seconds'),
+              ($1, 'user', $2, 'meetings.transcript.redact', $7, 'ok', 'meetings.meeting', $3, $9, now() + interval '10 seconds'),
+              ($1, 'user', $2, 'meetings.result.publish', $8, 'ok', 'meetings.meeting', $3, $9, now() + interval '15 seconds')`,
+      [
+        org.orgId,
+        org.adminRecorder,
+        meetingA,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        '0'.repeat(64),
+      ],
+    );
+    for (const actorId of [org.owner, org.adminRecorder]) {
+      const multiPub = await rt.query<MeetingsHrStatusResult>(
+        'meetings.minutes.hr_status',
+        {
+          items: [
+            {
+              copyId: attachA.copyId,
+              meetingId: meetingA,
+              minutesKey: attachA.minutesKey,
+              attachedAt: copyAView.createdAt,
+            },
+          ],
+        },
+        { actor: asUser(actorId), orgId: org.orgId },
+      );
+      expect(multiPub.items).toEqual([{ copyId: attachA.copyId, status: 'republished' }]);
+    }
+
+    // Adding a newer redact (+25s) > latest publish (+15s) transitions both callers to 'redacted'.
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, target_type, target_id, input_sha256, occurred_at)
+       VALUES ($1, 'user', $2, 'meetings.transcript.redact', $4, 'ok', 'meetings.meeting', $3, $5, now() + interval '25 seconds')`,
+      [org.orgId, org.adminRecorder, meetingA, randomUUID(), '0'.repeat(64)],
+    );
+    for (const actorId of [org.owner, org.adminRecorder]) {
+      const multiRedact = await rt.query<MeetingsHrStatusResult>(
+        'meetings.minutes.hr_status',
+        {
+          items: [
+            {
+              copyId: attachA.copyId,
+              meetingId: meetingA,
+              minutesKey: attachA.minutesKey,
+              attachedAt: copyAView.createdAt,
+            },
+          ],
+        },
+        { actor: asUser(actorId), orgId: org.orgId },
+      );
+      expect(multiRedact.items).toEqual([{ copyId: attachA.copyId, status: 'redacted' }]);
+    }
+
+    // Seed a single publish event on pubOnlyMeetingC, then pass malformed attachedAt values:
+    // fail-closed parsing must never mask a redaction or republish as 'current' (for both
+    // unreadable owner and readable recorder whose published snapshot diverged).
+    await adminPool.query(
+      `UPDATE ludy_meetings.meeting_result
+       SET summary = 'Republished summary C', updated_at = now()
+       WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+      [org.orgId, pubOnlyMeetingC],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.audit_event (org_id, actor_type, actor_id, command, command_id, outcome, target_type, target_id, input_sha256, occurred_at)
+       VALUES ($1, 'user', $2, 'meetings.result.publish', $4, 'ok', 'meetings.meeting', $3, $5, now() - interval '1 second')`,
+      [org.orgId, org.adminRecorder, pubOnlyMeetingC, randomUUID(), '0'.repeat(64)],
+    );
+    for (const actorId of [org.owner, org.adminRecorder]) {
+      for (const badAttachedAt of ['not-a-date', '']) {
+        const badDateRes = await rt.query<MeetingsHrStatusResult>(
+          'meetings.minutes.hr_status',
+          {
+            items: [
+              {
+                copyId: attachA.copyId,
+                meetingId: meetingA,
+                minutesKey: attachA.minutesKey,
+                attachedAt: badAttachedAt,
+              },
+              {
+                copyId: attachC.copyId,
+                meetingId: pubOnlyMeetingC,
+                minutesKey: attachC.minutesKey,
+                attachedAt: badAttachedAt,
+              },
+            ],
+          },
+          { actor: asUser(actorId), orgId: org.orgId },
+        );
+        expect(badDateRes.items).toEqual([
+          { copyId: attachA.copyId, status: 'redacted' },
+          { copyId: attachC.copyId, status: 'republished' },
+        ]);
+      }
+    }
+  }, 60_000);
+
+  it('serializes concurrent attach_hr and detach_hr while preserving non-attendee manager and post-erasure detach (#10202)', async () => {
+    const org = await seedOrg('harden-detach');
+    await rt.execute('kernel.org.set_hr_minutes_attach', { enabled: true }, { actor: asUser(org.owner), orgId: org.orgId });
+
+    const candidateId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, display_name, email, stage)
+       VALUES ($1, $2, $3, 'Tran Van Dung', 'dung@harden.example', 'screening')`,
+      [org.orgId, candidateId, org.defaultEntity],
+    );
+
+    // 1. Non-attendee manager detach (ADR-0063 M6) + unauthorized caller error codes preserved.
+    const managerDetachMeeting = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: 'Manager detach meeting',
+    });
+    const attachedForManager = await rt.execute<MeetingsAttachHrResult>(
+      'meetings.minutes.attach_hr',
+      {
+        meetingId: managerDetachMeeting,
+        kind: 'interview',
+        targetId: candidateId,
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+        consentSubjectName: 'Tran Van Dung',
+        confirmed: true,
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+
+    expect(
+      await errCode(
+        rt.execute(
+          'meetings.minutes.detach_hr',
+          { meetingId: managerDetachMeeting, copyId: attachedForManager.copyId },
+          { actor: asUser(org.attendee), orgId: org.orgId },
+        ),
+      ),
+    ).toBe('FORBIDDEN');
+    expect(
+      await errCode(
+        rt.execute(
+          'meetings.minutes.detach_hr',
+          { meetingId: managerDetachMeeting, copyId: attachedForManager.copyId },
+          { actor: asUser(org.memberRecorder), orgId: org.orgId },
+        ),
+      ),
+    ).toBe('MEETING_NOT_FOUND');
+
+    // Non-attendee owner cannot read the attendees-only meeting under RLS, yet detach_hr succeeds cleanly.
+    const managerDetachRes = await rt.execute<{ meetingId: string; copyId: string; detached: boolean }>(
+      'meetings.minutes.detach_hr',
+      { meetingId: managerDetachMeeting, copyId: attachedForManager.copyId },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(managerDetachRes).toEqual({
+      meetingId: managerDetachMeeting,
+      copyId: attachedForManager.copyId,
+      detached: true,
+    });
+    const afterManagerDetach = await adminPool.query(
+      `SELECT id FROM ludy_hr.record_minutes WHERE org_id = $1 AND id = $2`,
+      [org.orgId, attachedForManager.copyId],
+    );
+    expect(afterManagerDetach.rows).toHaveLength(0);
+
+    // 2. Post-erasure detach: text-purged meeting allows recorder detach, and deleted meeting allows
+    //    manager detach_hr to fail cleanly with HR_MINUTES_LINK_NOT_FOUND (and hr.minutes_copy.delete to succeed).
+    const purgedMeeting = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: 'Text-purged meeting',
+    });
+    const attachedPurged = await rt.execute<MeetingsAttachHrResult>(
+      'meetings.minutes.attach_hr',
+      {
+        meetingId: purgedMeeting,
+        kind: 'interview',
+        targetId: candidateId,
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+        consentSubjectName: 'Tran Van Dung',
+        confirmed: true,
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+    await adminPool.query(
+      `UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2`,
+      [org.orgId, purgedMeeting],
+    );
+    const purgedDetach = await rt.execute<{ detached: boolean }>(
+      'meetings.minutes.detach_hr',
+      { meetingId: purgedMeeting, copyId: attachedPurged.copyId },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+    expect(purgedDetach.detached).toBe(true);
+
+    const deletedMeeting = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: 'Deleted meeting before detach',
+    });
+    const attachedDeleted = await rt.execute<MeetingsAttachHrResult>(
+      'meetings.minutes.attach_hr',
+      {
+        meetingId: deletedMeeting,
+        kind: 'interview',
+        targetId: candidateId,
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+        consentSubjectName: 'Tran Van Dung',
+        confirmed: true,
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+    await rt.execute('meetings.meeting.delete', { meetingId: deletedMeeting }, { actor: asUser(org.adminRecorder), orgId: org.orgId });
+    expect(
+      await errCode(
+        rt.execute(
+          'meetings.minutes.detach_hr',
+          { meetingId: deletedMeeting, copyId: attachedDeleted.copyId },
+          { actor: asUser(org.owner), orgId: org.orgId },
+        ),
+      ),
+    ).toBe('HR_MINUTES_LINK_NOT_FOUND');
+    await rt.execute('hr.minutes_copy.delete', { copyId: attachedDeleted.copyId }, { actor: asUser(org.owner), orgId: org.orgId });
+
+    // 3. Concurrent confirmRepeat replace-attach and detach_hr serialize without deadlocks or orphan links
+    //    (both recorder vs recorder AND recorder vs non-attendee manager).
+    for (const detacher of [org.adminRecorder, org.owner]) {
+      const raceMeeting = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+        publishedSummary: 'Concurrent attach/detach race meeting',
+      });
+      const initial = await rt.execute<MeetingsAttachHrResult>(
+        'meetings.minutes.attach_hr',
+        {
+          meetingId: raceMeeting,
+          kind: 'interview',
+          targetId: candidateId,
+          consentMethod: 'told_at_start',
+          consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+          consentSubjectName: 'Tran Van Dung',
+          confirmed: true,
+        },
+        { actor: asUser(org.adminRecorder), orgId: org.orgId },
+      );
+
+      const [attachOutcome, detachOutcome] = await Promise.allSettled([
+        rt.execute<MeetingsAttachHrResult>(
+          'meetings.minutes.attach_hr',
+          {
+            meetingId: raceMeeting,
+            kind: 'interview',
+            targetId: candidateId,
+            consentMethod: 'in_writing',
+            consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+            consentSubjectName: 'Tran Van Dung',
+            confirmed: true,
+            confirmRepeat: true,
+          },
+          { actor: asUser(org.adminRecorder), orgId: org.orgId },
+        ),
+        rt.execute(
+          'meetings.minutes.detach_hr',
+          { meetingId: raceMeeting, copyId: initial.copyId },
+          { actor: asUser(detacher), orgId: org.orgId },
+        ),
+      ]);
+
+      expect(attachOutcome.status).toBe('fulfilled');
+      if (detachOutcome.status === 'rejected') {
+        expect((detachOutcome.reason as { code?: string }).code).toBe('HR_MINUTES_LINK_NOT_FOUND');
+      }
+      const latestCopyId = (attachOutcome as PromiseFulfilledResult<MeetingsAttachHrResult>).value.copyId;
+      const [linksAfter, copiesAfter] = await Promise.all([
+        adminPool.query<{ copy_id: string }>(
+          `SELECT copy_id::text AS copy_id FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND meeting_id = $2`,
+          [org.orgId, raceMeeting],
+        ),
+        adminPool.query<{ id: string }>(
+          `SELECT id::text AS id FROM ludy_hr.record_minutes WHERE org_id = $1 AND meeting_id = $2`,
+          [org.orgId, raceMeeting],
+        ),
+      ]);
+      expect(linksAfter.rows).toEqual([{ copy_id: latestCopyId }]);
+      expect(copiesAfter.rows).toEqual([{ id: latestCopyId }]);
+    }
+
+    // 4. Concurrent confirmRepeat replace-attach vs hr.minutes_copy.delete (which invokes detach_hr
+    //    nested after locking ludy_hr.record_minutes) must not AB-BA deadlock or leave orphans.
+    const hrDeleteRaceMeeting = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: 'Concurrent attach vs hr.minutes_copy.delete meeting',
+    });
+    const initialForHrDelete = await rt.execute<MeetingsAttachHrResult>(
+      'meetings.minutes.attach_hr',
+      {
+        meetingId: hrDeleteRaceMeeting,
+        kind: 'interview',
+        targetId: candidateId,
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+        consentSubjectName: 'Tran Van Dung',
+        confirmed: true,
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+    const [attachVsHrDel, hrDelOutcome] = await Promise.allSettled([
+      rt.execute<MeetingsAttachHrResult>(
+        'meetings.minutes.attach_hr',
+        {
+          meetingId: hrDeleteRaceMeeting,
+          kind: 'interview',
+          targetId: candidateId,
+          consentMethod: 'in_writing',
+          consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+          consentSubjectName: 'Tran Van Dung',
+          confirmed: true,
+          confirmRepeat: true,
+        },
+        { actor: asUser(org.adminRecorder), orgId: org.orgId },
+      ),
+      rt.execute(
+        'hr.minutes_copy.delete',
+        { copyId: initialForHrDelete.copyId },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ]);
+    expect(attachVsHrDel.status).toBe('fulfilled');
+    if (hrDelOutcome.status === 'rejected') {
+      expect((hrDelOutcome.reason as { code?: string }).code).toBe('HR_MINUTES_COPY_NOT_FOUND');
+    }
+    const latestHrDelCopyId = (attachVsHrDel as PromiseFulfilledResult<MeetingsAttachHrResult>).value.copyId;
+    const [linksAfterHrDel, copiesAfterHrDel] = await Promise.all([
+      adminPool.query<{ copy_id: string }>(
+        `SELECT copy_id::text AS copy_id FROM ludy_meetings.minutes_hr_link WHERE org_id = $1 AND meeting_id = $2`,
+        [org.orgId, hrDeleteRaceMeeting],
+      ),
+      adminPool.query<{ id: string }>(
+        `SELECT id::text AS id FROM ludy_hr.record_minutes WHERE org_id = $1 AND meeting_id = $2`,
+        [org.orgId, hrDeleteRaceMeeting],
+      ),
+    ]);
+    expect(linksAfterHrDel.rows).toEqual([{ copy_id: latestHrDelCopyId }]);
+    expect(copiesAfterHrDel.rows).toEqual([{ id: latestHrDelCopyId }]);
+  }, 60_000);
+
+  it('truncates UTF-16 surrogate pairs safely across snapshot builders and caps >200 action items deterministically in SQL (#10202)', async () => {
+    const org = await seedOrg('harden-utf16');
+    await rt.execute('kernel.org.set_hr_minutes_attach', { enabled: true }, { actor: asUser(org.owner), orgId: org.orgId });
+
+    const candidateId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, display_name, email, stage)
+       VALUES ($1, $2, $3, 'Hoang Thi Lan', 'lan@harden.example', 'screening')`,
+      [org.orgId, candidateId, org.defaultEntity],
+    );
+
+    // 1. Surrogate pair boundary test: each value satisfies Postgres char_length checks while exceeding
+    //    JS UTF-16 code unit limits right across surrogate boundaries (200, 300, 1000, 8000).
+    const emojiMeeting = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: `${'a'.repeat(7997)}😀😀`,
+      publishedDecisions: [`${'b'.repeat(997)}🚀🚀`, `${'c'.repeat(998)}🎉🎉`],
+      publishedItem: null,
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds)
+       VALUES ($1, $2, $3, $4, $5, 'published', 10)`,
+      [org.orgId, emojiMeeting, `${'t'.repeat(297)}🔥🔥`, `${'w'.repeat(197)}👩👩`, `${'d'.repeat(198)}📅📅`],
+    );
+
+    const emojiAttach = await rt.execute<MeetingsAttachHrResult>(
+      'meetings.minutes.attach_hr',
+      {
+        meetingId: emojiMeeting,
+        kind: 'interview',
+        targetId: candidateId,
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+        consentSubjectName: 'Hoang Thi Lan',
+        confirmed: true,
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+
+    // Querying as adminRecorder invokes readPublishedSnapshotsBatch via meetings.minutes.hr_status;
+    // sourceStatus === 'current' proves single and batch snapshot builders yield identical minutesKey.
+    const emojiCopy = await rt.query<HrMinutesCopyView>(
+      'hr.minutes_copy.get',
+      { copyId: emojiAttach.copyId },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+    expect(emojiCopy.minutesKey).toBe(emojiAttach.minutesKey);
+    expect(emojiCopy.sourceStatus).toBe('current');
+    expect(emojiCopy.summary).toBe(`${'a'.repeat(7997)}😀`);
+    expect(emojiCopy.summary.length).toBe(7999);
+    expect(hasLoneSurrogate(emojiCopy.summary)).toBe(false);
+    expect(emojiCopy.decisions).toEqual([`${'b'.repeat(997)}🚀`, `${'c'.repeat(998)}🎉`]);
+    expect(emojiCopy.decisions[0]!.length).toBe(999);
+    expect(emojiCopy.decisions[1]!.length).toBe(1000);
+    expect(emojiCopy.decisions.every((d) => !hasLoneSurrogate(d))).toBe(true);
+    expect(emojiCopy.actionItems).toEqual([
+      {
+        title: `${'t'.repeat(297)}🔥`,
+        who: `${'w'.repeat(197)}👩`,
+        when: `${'d'.repeat(198)}📅`,
+      },
+    ]);
+    expect(emojiCopy.actionItems[0]!.title.length).toBe(299);
+    expect(emojiCopy.actionItems[0]!.who.length).toBe(199);
+    expect(emojiCopy.actionItems[0]!.when.length).toBe(200);
+    expect(hasLoneSurrogate(emojiCopy.actionItems[0]!.title)).toBe(false);
+    expect(hasLoneSurrogate(emojiCopy.actionItems[0]!.who)).toBe(false);
+    expect(hasLoneSurrogate(emojiCopy.actionItems[0]!.when)).toBe(false);
+
+    // 2. >200 published action items across two meetings cap deterministically at 200 in SQL
+    //    (single .limit(200) matches batch ROW_NUMBER() OVER (PARTITION BY meeting_id ...) <= 200).
+    const bigMeeting1 = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: 'Big meeting 1 with 215 items',
+      publishedItem: null,
+    });
+    const bigMeeting2 = await seedMeeting(org.orgId, org.adminRecorder, org.attendee, {
+      publishedSummary: 'Big meeting 2 with 205 items',
+      publishedItem: null,
+    });
+
+    // Insert in reverse transcript_seconds order to verify deterministic SQL ordering before capping.
+    await adminPool.query(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds)
+       SELECT $1, $2, 'M1 Item #' || lpad(g::text, 3, '0'), 'Lead', 'Today', 'published', g
+       FROM generate_series(215, 1, -1) AS g`,
+      [org.orgId, bigMeeting1],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, transcript_seconds)
+       SELECT $1, $2, 'M2 Item #' || lpad(g::text, 3, '0'), 'Lead', 'Today', 'published', g
+       FROM generate_series(205, 1, -1) AS g`,
+      [org.orgId, bigMeeting2],
+    );
+
+    const bigAttach1 = await rt.execute<MeetingsAttachHrResult>(
+      'meetings.minutes.attach_hr',
+      {
+        meetingId: bigMeeting1,
+        kind: 'interview',
+        targetId: candidateId,
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+        consentSubjectName: 'Hoang Thi Lan',
+        confirmed: true,
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+    const bigAttach2 = await rt.execute<MeetingsAttachHrResult>(
+      'meetings.minutes.attach_hr',
+      {
+        meetingId: bigMeeting2,
+        kind: 'interview',
+        targetId: candidateId,
+        consentMethod: 'told_at_start',
+        consentNoticeVersion: HR_MINUTES_COPY_NOTICE_VERSION,
+        consentSubjectName: 'Hoang Thi Lan',
+        confirmed: true,
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+
+    const bigCopy1 = await rt.query<HrMinutesCopyView>(
+      'hr.minutes_copy.get',
+      { copyId: bigAttach1.copyId },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+    expect(bigCopy1.actionItems).toHaveLength(200);
+    expect(bigCopy1.actionItems[0]?.title).toBe('M1 Item #001');
+    expect(bigCopy1.actionItems[199]?.title).toBe('M1 Item #200');
+    expect(bigCopy1.actionItems.some((item) => item.title.includes('#201'))).toBe(false);
+
+    // Batch hr_status across both meetings proves ROW_NUMBER() window cap produces identical minutesKey hashes.
+    const batchStatus = await rt.query<MeetingsHrStatusResult>(
+      'meetings.minutes.hr_status',
+      {
+        items: [
+          {
+            copyId: bigAttach1.copyId,
+            meetingId: bigMeeting1,
+            minutesKey: bigAttach1.minutesKey,
+            attachedAt: bigCopy1.createdAt,
+          },
+          {
+            copyId: bigAttach2.copyId,
+            meetingId: bigMeeting2,
+            minutesKey: bigAttach2.minutesKey,
+            attachedAt: bigCopy1.createdAt,
+          },
+        ],
+      },
+      { actor: asUser(org.adminRecorder), orgId: org.orgId },
+    );
+    expect(batchStatus.items).toEqual([
+      { copyId: bigAttach1.copyId, status: 'current' },
+      { copyId: bigAttach2.copyId, status: 'current' },
+    ]);
   }, 60_000);
 });

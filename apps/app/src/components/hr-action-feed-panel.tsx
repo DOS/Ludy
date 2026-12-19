@@ -172,6 +172,10 @@ export function HrActionFeedPanel({
         return t('brief.shiftUnderstaffed', { count, date });
       case 'overtimeCapRisk':
         return t('brief.overtimeCapRisk', { count });
+      case 'kioskOfflinePending':
+        return t('brief.kioskOfflinePending', { count });
+      case 'kioskAnomalyReview':
+        return t('brief.kioskAnomalyReview', { count });
     }
   };
 

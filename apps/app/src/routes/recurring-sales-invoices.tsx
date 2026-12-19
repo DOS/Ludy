@@ -6,6 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   BUYER_KINDS,
@@ -44,6 +45,8 @@ import {
   PageHeader,
   PeekSheet,
   TableSkeleton,
+  fieldErrorId,
+  focusFirstInvalid,
 } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -57,6 +60,8 @@ import {
   computeLineDraftTotals,
   computeMonthlyEstimatedVnd,
   filterRecurringSchedules,
+  isRecurringLineQuantityInvalid,
+  isRecurringLineUnitPriceInvalid,
   recurringFormFromSchedule,
   recurringRunStatusBadgeVariant,
   recurringStatusBadgeVariant,
@@ -68,6 +73,13 @@ import {
 } from '../lib/recurring-sales-invoices.ts';
 
 const NUM = 'text-right tabular-nums';
+
+const KNOWN_DRAFT_STATES = new Set(['draft', 'submitting', 'pending', 'issued', 'rejected', 'failed'] as const);
+type KnownDraftState = 'draft' | 'submitting' | 'pending' | 'issued' | 'rejected' | 'failed';
+
+function isKnownDraftState(state: string): state is KnownDraftState {
+  return (KNOWN_DRAFT_STATES as ReadonlySet<string>).has(state);
+}
 
 function vatRateOptionsFor(current: string): readonly string[] {
   return current === '' || (RECURRING_SALES_VAT_RATES as readonly string[]).includes(current)
@@ -85,6 +97,7 @@ export function RecurringSalesInvoicesPage() {
 
   const org = useQuery(orpc.org.get.queryOptions());
   const canWrite = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+  const canDelete = org.data?.role === 'owner' || org.data?.role === 'admin';
 
   const [statusFilter, setStatusFilter] = useState<RecurringSalesFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -108,6 +121,8 @@ export function RecurringSalesInvoicesPage() {
   const topFocusRef = useRef<HTMLDivElement | null>(null);
   const noticeRef = useRef<HTMLDivElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const formErrorRef = useRef<HTMLDivElement | null>(null);
 
   // Accessible IDs
   const filterGroupId = useId();
@@ -164,6 +179,7 @@ export function RecurringSalesInvoicesPage() {
 
   const seriesQuery = useQuery({
     ...orpc.einvoice.series.list.queryOptions(),
+    enabled: entity.ready,
     staleTime: 60_000,
   });
 
@@ -205,9 +221,6 @@ export function RecurringSalesInvoicesPage() {
       setFeedbackError(null);
       setFeedbackNotice({ text: vars.id ? t('feedback.updated') : t('feedback.created') });
       await invalidateAll();
-    },
-    onError: (err) => {
-      setFeedbackError(errorMessage(err));
     },
   });
 
@@ -325,6 +338,13 @@ export function RecurringSalesInvoicesPage() {
     }
   }, [feedbackError]);
 
+  useEffect(() => {
+    if (formOpen && saveMutation.error && formErrorRef.current) {
+      formErrorRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      formErrorRef.current.focus?.({ preventScroll: true });
+    }
+  }, [formOpen, saveMutation.error]);
+
   const seriesList = seriesQuery.data ?? [];
   const defaultSeriesId = seriesList.find((s) => s.isDefault)?.id ?? seriesList[0]?.id ?? '';
   const items = listQuery.data?.items ?? [];
@@ -370,8 +390,11 @@ export function RecurringSalesInvoicesPage() {
   const handleSubmitForm = (event: React.FormEvent) => {
     event.preventDefault();
     const errors = validateRecurringScheduleForm(formState, localeSetting);
-    setFormErrors(errors);
-    if (Object.keys(errors).length > 0) return;
+    flushSync(() => setFormErrors(errors));
+    if (Object.keys(errors).length > 0) {
+      focusFirstInvalid(formRef.current);
+      return;
+    }
     saveMutation.mutate(formState);
   };
 
@@ -510,7 +533,7 @@ export function RecurringSalesInvoicesPage() {
             <StatCard
               label={t('kpi.monthlyEstimated')}
               value={
-                <MoneyText className="text-base sm:text-xl lg:text-2xl">
+                <MoneyText className="text-base sm:text-xl lg:text-2xl whitespace-normal break-words sm:whitespace-nowrap">
                   {f.money(monthlyEstimatedVnd, 'VND')}
                 </MoneyText>
               }
@@ -694,6 +717,7 @@ export function RecurringSalesInvoicesPage() {
                           variant="outline"
                           size="sm"
                           className="min-h-11"
+                          aria-label={t('actions.scopedLabel', { action: t('actions.history'), target: schedule.name })}
                           onClick={() => setHistoryScheduleId(schedule.id)}
                           data-testid={`recurring-sales-history-${schedule.id}`}
                         >
@@ -707,6 +731,7 @@ export function RecurringSalesInvoicesPage() {
                             className="min-h-11"
                             disabled={isBusy}
                             loading={runNowMutation.isPending && busyScheduleId === schedule.id}
+                            aria-label={t('actions.scopedLabel', { action: t('actions.runNow'), target: schedule.name })}
                             onClick={() => runNowMutation.mutate(schedule)}
                             data-testid={`recurring-sales-run-${schedule.id}`}
                           >
@@ -721,6 +746,10 @@ export function RecurringSalesInvoicesPage() {
                             className="min-h-11"
                             disabled={isBusy}
                             loading={statusMutation.isPending && busyScheduleId === schedule.id}
+                            aria-label={t('actions.scopedLabel', {
+                              action: schedule.status === 'active' ? t('actions.pause') : t('actions.resume'),
+                              target: schedule.name,
+                            })}
                             onClick={() =>
                               statusMutation.mutate({
                                 id: schedule.id,
@@ -739,19 +768,21 @@ export function RecurringSalesInvoicesPage() {
                             size="sm"
                             className="min-h-11"
                             disabled={isBusy}
+                            aria-label={t('actions.scopedLabel', { action: t('actions.edit'), target: schedule.name })}
                             onClick={() => openEditSheet(schedule)}
                             data-testid={`recurring-sales-edit-${schedule.id}`}
                           >
                             {t('actions.edit')}
                           </Button>
                         )}
-                        {canWrite && (
+                        {canDelete && (
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
                             className="min-h-11 text-destructive hover:text-destructive"
                             disabled={isBusy}
+                            aria-label={t('actions.scopedLabel', { action: t('actions.delete'), target: schedule.name })}
                             onClick={() => setDeleteTarget(schedule)}
                             data-testid={`recurring-sales-delete-${schedule.id}`}
                           >
@@ -800,7 +831,18 @@ export function RecurringSalesInvoicesPage() {
           </>
         }
       >
-        <form id={formId} onSubmit={handleSubmitForm} className="space-y-5" noValidate>
+        <form id={formId} ref={formRef} onSubmit={handleSubmitForm} className="space-y-5" noValidate>
+          {saveMutation.error && (
+            <div
+              ref={formErrorRef}
+              tabIndex={-1}
+              className="outline-none"
+              role="alert"
+              data-testid="recurring-sales-form-error"
+            >
+              <ErrorText>{errorMessage(saveMutation.error)}</ErrorText>
+            </div>
+          )}
           {/* Schedule Basics */}
           <div className="space-y-3">
             <h3 className="text-sm font-medium text-foreground">{t('form.sectionSchedule')}</h3>
@@ -812,7 +854,7 @@ export function RecurringSalesInvoicesPage() {
                 onChange={(e) => setFormState((prev) => ({ ...prev, name: e.target.value }))}
                 placeholder={t('form.namePlaceholder')}
                 aria-invalid={Boolean(formErrors.name)}
-                aria-describedby={formErrors.name ? nameErrId : undefined}
+                aria-describedby={formErrors.name ? fieldErrorId(nameErrId) : undefined}
                 className="min-h-11"
                 data-testid="recurring-sales-input-name"
               />
@@ -853,7 +895,7 @@ export function RecurringSalesInvoicesPage() {
                   value={formState.dayOfMonth}
                   onChange={(e) => setFormState((prev) => ({ ...prev, dayOfMonth: e.target.value }))}
                   aria-invalid={Boolean(formErrors.dayOfMonth)}
-                  aria-describedby={formErrors.dayOfMonth ? dayOfMonthErrId : undefined}
+                  aria-describedby={formErrors.dayOfMonth ? fieldErrorId(dayOfMonthErrId) : undefined}
                   className="min-h-11 tabular-nums"
                   data-testid="recurring-sales-input-day"
                 />
@@ -871,7 +913,7 @@ export function RecurringSalesInvoicesPage() {
                   value={formState.startDate}
                   onChange={(val) => setFormState((prev) => ({ ...prev, startDate: val }))}
                   aria-invalid={Boolean(formErrors.startDate)}
-                  aria-describedby={formErrors.startDate ? startDateErrId : undefined}
+                  aria-describedby={formErrors.startDate ? fieldErrorId(startDateErrId) : undefined}
                   inputClassName="min-h-11"
                   data-testid="recurring-sales-input-start-date"
                 />
@@ -886,7 +928,7 @@ export function RecurringSalesInvoicesPage() {
                   value={formState.endDate}
                   onChange={(val) => setFormState((prev) => ({ ...prev, endDate: val }))}
                   aria-invalid={Boolean(formErrors.endDate)}
-                  aria-describedby={formErrors.endDate ? endDateErrId : undefined}
+                  aria-describedby={formErrors.endDate ? fieldErrorId(endDateErrId) : undefined}
                   inputClassName="min-h-11"
                   data-testid="recurring-sales-input-end-date"
                 />
@@ -986,7 +1028,7 @@ export function RecurringSalesInvoicesPage() {
                       value={formState.buyerName}
                       onChange={(e) => setFormState((prev) => ({ ...prev, buyerName: e.target.value }))}
                       aria-invalid={Boolean(formErrors.buyerName)}
-                      aria-describedby={formErrors.buyerName ? buyerNameErrId : undefined}
+                      aria-describedby={formErrors.buyerName ? fieldErrorId(buyerNameErrId) : undefined}
                       className="min-h-11"
                       data-testid="recurring-sales-input-buyer-name"
                     />
@@ -1023,7 +1065,7 @@ export function RecurringSalesInvoicesPage() {
                       value={formState.buyerEmail}
                       onChange={(e) => setFormState((prev) => ({ ...prev, buyerEmail: e.target.value }))}
                       aria-invalid={Boolean(formErrors.buyerEmail)}
-                      aria-describedby={formErrors.buyerEmail ? buyerEmailErrId : undefined}
+                      aria-describedby={formErrors.buyerEmail ? fieldErrorId(buyerEmailErrId) : undefined}
                       className="min-h-11"
                     />
                     {formErrors.buyerEmail && (
@@ -1082,6 +1124,7 @@ export function RecurringSalesInvoicesPage() {
                           variant="ghost"
                           size="sm"
                           className="min-h-11 text-destructive hover:text-destructive"
+                          aria-label={t('form.removeLineAria', { index: String(index + 1) })}
                           onClick={() =>
                             setFormState((prev) => ({
                               ...prev,
@@ -1102,7 +1145,7 @@ export function RecurringSalesInvoicesPage() {
                         onChange={(e) => updateLine(index, { description: e.target.value })}
                         placeholder={t('form.lineDescriptionPlaceholder')}
                         aria-invalid={Boolean(formErrors.lines && line.description.trim() === '')}
-                        aria-describedby={formErrors.lines ? linesErrId : undefined}
+                        aria-describedby={formErrors.lines ? fieldErrorId(linesErrId) : undefined}
                         className="min-h-11"
                       />
                     </div>
@@ -1123,6 +1166,10 @@ export function RecurringSalesInvoicesPage() {
                           id={qtyId}
                           value={line.quantity}
                           onChange={(val) => updateLine(index, { quantity: val })}
+                          aria-invalid={Boolean(
+                            formErrors.lines && isRecurringLineQuantityInvalid(line.quantity, localeSetting),
+                          )}
+                          aria-describedby={formErrors.lines ? fieldErrorId(linesErrId) : undefined}
                           className="min-h-11 tabular-nums"
                         />
                       </div>
@@ -1132,6 +1179,10 @@ export function RecurringSalesInvoicesPage() {
                           id={priceId}
                           value={line.unitPrice}
                           onChange={(val) => updateLine(index, { unitPrice: val })}
+                          aria-invalid={Boolean(
+                            formErrors.lines && isRecurringLineUnitPriceInvalid(line.unitPrice, localeSetting),
+                          )}
+                          aria-describedby={formErrors.lines ? fieldErrorId(linesErrId) : undefined}
                           className="min-h-11 tabular-nums"
                         />
                       </div>
@@ -1145,7 +1196,13 @@ export function RecurringSalesInvoicesPage() {
                         >
                           {vatRateOptionsFor(line.vatRate).map((rate) => (
                             <NativeSelectOption key={rate} value={rate}>
-                              {rate}
+                              {rate === 'KCT'
+                                ? t('form.vatExempt')
+                                : rate === 'KKKNT'
+                                  ? t('form.vatUndeclared')
+                                  : rate.startsWith('KHAC:')
+                                    ? t('form.vatOtherWithRate', { rate: rate.slice(5) })
+                                    : rate}
                             </NativeSelectOption>
                           ))}
                         </NativeSelect>
@@ -1253,7 +1310,11 @@ export function RecurringSalesInvoicesPage() {
                     </Badge>
                     {run.einvoiceDraftState && (
                       <Badge variant="secondary">
-                        {t('history.draftState', { state: run.einvoiceDraftState })}
+                        {t('history.draftState', {
+                          state: isKnownDraftState(run.einvoiceDraftState)
+                            ? t(`history.draftStates.${run.einvoiceDraftState}`)
+                            : run.einvoiceDraftState,
+                        })}
                       </Badge>
                     )}
                   </div>

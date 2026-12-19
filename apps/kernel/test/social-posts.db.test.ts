@@ -871,4 +871,88 @@ suite('social posts on PostgreSQL (S3)', () => {
     );
     expect(page2.map((p) => p.id)).toEqual([orderedSame[1], orderedSame[2]]);
   });
+
+  it('creates posts with validated labelIds and filters social.post.list with labelIds AND semantics (#10271)', async () => {
+    const o = await org();
+    const other = await org();
+    const conn = await connection(o.orgId, o.owner);
+    const otherConn = await connection(other.orgId, other.owner);
+    const makeLabel = (target: { orgId: string; owner: string }, name: string, extra: Record<string, unknown> = {}) =>
+      exec<{ labelId: string }>(target, target.owner, 'social.label.create', { name, ...extra }).then((r) => r.labelId);
+
+    const tet = await makeLabel(o, 'Tet 2027', { utmCampaign: 'tet-2027', startsOn: '2027-01-20', endsOn: '2027-02-15' });
+    const promo = await makeLabel(o, 'Khuyen mai');
+    const video = await makeLabel(o, 'Video');
+    const foreignLabel = await makeLabel(other, 'Foreign tag');
+
+    // Attaching valid org labels in social.post.create inserts post_label rows in the same transaction.
+    const pBoth = (await exec<{ postId: string }>(o, o.member, 'social.post.create', {
+      body: 'Tet + promo post',
+      channels: [{ connectionId: conn }],
+      labelIds: [tet, promo],
+    })).postId;
+    const pAll = (await exec<{ postId: string }>(o, o.member, 'social.post.create', {
+      body: 'Tet + promo + video post',
+      channels: [{ connectionId: conn }],
+      labelIds: [tet, promo, video],
+    })).postId;
+    const pTetOnly = (await exec<{ postId: string }>(o, o.member, 'social.post.create', {
+      body: 'Tet only post',
+      channels: [{ connectionId: conn }],
+      labelIds: [tet],
+    })).postId;
+    await exec<{ postId: string }>(other, other.owner, 'social.post.create', {
+      body: 'Other org post',
+      channels: [{ connectionId: otherConn }],
+      labelIds: [foreignLabel],
+    });
+
+    expect((await get(o, o.viewer, pBoth)).labelIds.sort()).toEqual([tet, promo].sort());
+    expect((await get(o, o.viewer, pAll)).labelIds.sort()).toEqual([tet, promo, video].sort());
+
+    // Foreign-org or unknown label IDs are rejected cleanly and create no post.
+    const beforeCount = (await rt.query<PostView[]>('social.post.list', { limit: 50 }, { actor: asUser(o.viewer), orgId: o.orgId })).length;
+    await expect(
+      exec(o, o.member, 'social.post.create', { body: 'Foreign label', channels: [{ connectionId: conn }], labelIds: [tet, foreignLabel] }),
+    ).rejects.toMatchObject({ code: 'LABEL_NOT_FOUND', status: 404 });
+    await expect(
+      exec(o, o.member, 'social.post.create', { body: 'Unknown label', channels: [{ connectionId: conn }], labelIds: [randomUUID()] }),
+    ).rejects.toMatchObject({ code: 'LABEL_NOT_FOUND', status: 404 });
+    await expect(
+      exec(o, o.member, 'social.post.create', { body: 'Duplicate labels', channels: [{ connectionId: conn }], labelIds: [tet, tet] }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    expect((await rt.query<PostView[]>('social.post.list', { limit: 50 }, { actor: asUser(o.viewer), orgId: o.orgId })).length).toBe(beforeCount);
+
+    // Multi-label AND filtering on social.post.list + deduplication + legacy labelId compatibility + cross-org isolation.
+    const listIds = (input: Record<string, unknown>) =>
+      rt.query<PostView[]>('social.post.list', input, { actor: asUser(o.viewer), orgId: o.orgId }).then((ps) => ps.map((p) => p.id).sort());
+
+    expect(await listIds({ labelIds: [tet] })).toEqual([pAll, pBoth, pTetOnly].sort());
+    expect(await listIds({ labelIds: [tet, promo] })).toEqual([pAll, pBoth].sort());
+    expect(await listIds({ labelIds: [tet, promo, tet] })).toEqual([pAll, pBoth].sort());
+    expect(await listIds({ labelIds: [tet, promo, video] })).toEqual([pAll]);
+    expect(await listIds({ labelId: tet, labelIds: [promo] })).toEqual([pAll, pBoth].sort());
+    expect(await listIds({ labelIds: [foreignLabel] })).toEqual([]);
+    expect(await listIds({ labelIds: [tet, foreignLabel] })).toEqual([]);
+    // More than 5 labelIds is rejected by contract validation.
+    await expect(listIds({ labelIds: Array.from({ length: 6 }, () => randomUUID()) })).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    // Explicit labelIds on creation from an idea overrides idea_label copying, while omitting labelIds still copies.
+    const idea1 = (await exec<{ ideaId: string }>(o, o.member, 'social.idea.create', { title: 'Idea with labels', labelIds: [tet, promo] })).ideaId;
+    const pFromIdeaExplicit = (await exec<{ postId: string }>(o, o.member, 'social.post.create', {
+      body: 'From idea with explicit labels',
+      channels: [{ connectionId: conn }],
+      ideaId: idea1,
+      labelIds: [video],
+    })).postId;
+    expect((await get(o, o.viewer, pFromIdeaExplicit)).labelIds).toEqual([video]);
+
+    const idea2 = (await exec<{ ideaId: string }>(o, o.member, 'social.idea.create', { title: 'Idea default copy', labelIds: [tet] })).ideaId;
+    const pFromIdeaDefault = (await exec<{ postId: string }>(o, o.member, 'social.post.create', {
+      body: 'From idea default labels',
+      channels: [{ connectionId: conn }],
+      ideaId: idea2,
+    })).postId;
+    expect((await get(o, o.viewer, pFromIdeaDefault)).labelIds).toEqual([tet]);
+  });
 });

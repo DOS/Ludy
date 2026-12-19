@@ -30,12 +30,14 @@ import {
 } from '../src/capture/ui/home-model.ts';
 import {
   HOME_COUNTDOWN_TICK_MS,
+  bindDisclosureToggle,
   bindHomeKeyboardShortcuts,
   bootHomeUi,
   buildPrepCard,
   createHomeApplier,
   createVisibilityCountdownTicker,
   defaultCopyPrepText,
+  formatShortDate,
   visibleHomeStatusLines,
   type HomeKeyboardShortcutEvent,
 } from '../src/capture/ui/home-ui.ts';
@@ -1490,7 +1492,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(walk(upcomingList).some((n) => n.textContent === 'Quá hạn')).toBe(true);
   });
 
-  it('formats Vietnamese Pre-Meeting Prep plain text with UTC+7 overdue markers and guards async copy with op-seq (#9855)', async () => {
+  it('formats Vietnamese Pre-Meeting Prep plain text with UTC+7 overdue markers and locks async copy while in-flight (#9855/#10302)', async () => {
     const agendaId = '11111111-1111-4111-8111-111111111111';
     const prevMeetingId = '22222222-2222-4222-8222-222222222222';
     const prep = {
@@ -1640,34 +1642,30 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(statusEl.attrs['aria-live']).toBe('polite');
     expect(statusEl.hidden).toBe(true);
 
-    // Click #1 starts slow; click #2 resolves first -> stale click #1 rejection MUST NOT overwrite "Đã sao chép".
+    // Click #1 locks copyBtn while copying; click #2 while in-flight is ignored so clipboard writes never overlap.
     copyBtn.listeners.click?.[0]?.();
+    expect(copyBtn.disabled).toBe(true);
+    expect(copyBtn.attrs['aria-busy']).toBe('true');
     copyBtn.listeners.click?.[0]?.();
     await Promise.resolve();
-    expect(pending).toHaveLength(2);
+    expect(pending).toHaveLength(1);
     expect(pending[0]?.text).toBe(afterText);
-    expect(pending[1]?.text).toBe(afterText);
 
-    pending[1]!.resolve();
+    pending[0]!.resolve();
     await new Promise((r) => setTimeout(r, 0));
+    expect(copyBtn.disabled).toBe(false);
     expect(statusEl.textContent).toBe('Đã sao chép');
     expect(statusEl.hidden).toBe(false);
 
-    pending[0]!.reject(new Error('stale failure'));
-    await new Promise((r) => setTimeout(r, 0));
-    expect(statusEl.textContent).toBe('Đã sao chép');
-
-    // Click #3 starts slow; click #4 rejects first -> stale click #3 resolve MUST NOT overwrite "Không sao chép được".
+    // Next click locks copyBtn again and surfaces error message + unlocks on rejection.
     copyBtn.listeners.click?.[0]?.();
+    expect(copyBtn.disabled).toBe(true);
     copyBtn.listeners.click?.[0]?.();
     await Promise.resolve();
-    expect(pending).toHaveLength(4);
-    pending[3]!.reject(new Error('clipboard denied'));
+    expect(pending).toHaveLength(2);
+    pending[1]!.reject(new Error('clipboard denied'));
     await new Promise((r) => setTimeout(r, 0));
-    expect(statusEl.textContent).toBe('Không sao chép được');
-
-    pending[2]!.resolve();
-    await new Promise((r) => setTimeout(r, 0));
+    expect(copyBtn.disabled).toBe(false);
     expect(statusEl.textContent).toBe('Không sao chép được');
 
     // Electron clipboard-sanitized-write fallback: when navigator.clipboard.writeText rejects,
@@ -3181,5 +3179,816 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     const homeModelSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-model.ts', import.meta.url)), 'utf8');
     expect(stripTypeScriptTypes(homeModelSrc, { mode: 'strip' })).not.toMatch(/^\s*import\b/m);
     expect(homeModelSrc).not.toContain('\u2014');
+  });
+
+  it('disposes all 6 disclosure/refresh click listeners on cleanup and rolls back on bridge.onHomeState throw (#10302)', async () => {
+    interface TrackedEl {
+      id: string;
+      tagName: string;
+      type: string;
+      disabled: boolean;
+      className: string;
+      dataset: Record<string, string | undefined>;
+      attrs: Record<string, string>;
+      children: TrackedEl[];
+      listeners: Record<string, Array<(ev?: unknown) => void>>;
+      hidden: boolean;
+      textContent: string;
+      setAttribute(name: string, value: string): void;
+      getAttribute(name: string): string | null;
+      removeAttribute(name: string): void;
+      classList: { toggle(name: string, force?: boolean): void; contains(name: string): boolean };
+      appendChild(child: TrackedEl): TrackedEl;
+      contains(node: unknown): boolean;
+      addEventListener(event: string, fn: (ev?: unknown) => void): void;
+      removeEventListener(event: string, fn: (ev?: unknown) => void): void;
+      focus(): void;
+    }
+
+    // 1. bindDisclosureToggle remains callable AND exposes .dispose() removing its click listener cleanly.
+    const toggleAttrs: Record<string, string> = { 'aria-expanded': 'true' };
+    const bodyAttrs: Record<string, string> = {};
+    const bodyDataset: Record<string, string | undefined> = { open: 'true' };
+    let clickHandlers: Array<() => void> = [];
+    const disclosureHandle = bindDisclosureToggle({
+      toggle: {
+        textContent: 'Thu gọn',
+        setAttribute: (name, value) => {
+          toggleAttrs[name] = value;
+        },
+        getAttribute: (name) => toggleAttrs[name] ?? null,
+        addEventListener: (type, cb) => {
+          if (type === 'click') clickHandlers.push(cb);
+        },
+        removeEventListener: (type, cb) => {
+          if (type === 'click') clickHandlers = clickHandlers.filter((fn) => fn !== cb);
+        },
+      },
+      body: {
+        dataset: bodyDataset,
+        setAttribute: (name, value) => {
+          bodyAttrs[name] = value;
+        },
+        removeAttribute: (name) => {
+          delete bodyAttrs[name];
+        },
+      },
+      label: 'Cuộc họp sắp tới',
+    });
+    expect(clickHandlers).toHaveLength(1);
+    expect(disclosureHandle(false)).toBe(false);
+    expect(toggleAttrs['aria-expanded']).toBe('false');
+    expect(disclosureHandle(true)).toBe(true);
+    expect(toggleAttrs['aria-expanded']).toBe('true');
+    disclosureHandle.dispose();
+    disclosureHandle.dispose();
+    expect(clickHandlers).toHaveLength(0);
+
+    const createEnv = () => {
+      const byId = new Map<string, TrackedEl>();
+      const docListeners: Record<string, Array<(ev?: unknown) => void>> = {};
+      const winListeners: Record<string, Array<(ev?: unknown) => void>> = {};
+      const makeEl = (tag: string, id = ''): TrackedEl => {
+        let text = '';
+        const el: TrackedEl = {
+          id,
+          tagName: tag.toUpperCase(),
+          type: '',
+          disabled: false,
+          className: '',
+          dataset: {},
+          attrs: {},
+          children: [],
+          listeners: {},
+          hidden: false,
+          get textContent(): string {
+            return text;
+          },
+          set textContent(v: string) {
+            text = v;
+            if (v === '') el.children = [];
+          },
+          setAttribute(name: string, value: string) {
+            el.attrs[name] = value;
+          },
+          getAttribute(name: string) {
+            return Object.hasOwn(el.attrs, name) ? el.attrs[name]! : null;
+          },
+          removeAttribute(name: string) {
+            delete el.attrs[name];
+          },
+          classList: {
+            toggle(name: string, force?: boolean) {
+              if (name === 'hidden') el.hidden = Boolean(force);
+            },
+            contains(name: string) {
+              return name === 'hidden' && el.hidden;
+            },
+          },
+          appendChild(child: TrackedEl) {
+            el.children.push(child);
+            return child;
+          },
+          contains(node: unknown): boolean {
+            return el === node || el.children.some((c) => c.contains(node));
+          },
+          addEventListener(event: string, fn: (ev?: unknown) => void) {
+            (el.listeners[event] ??= []).push(fn);
+          },
+          removeEventListener(event: string, fn: (ev?: unknown) => void) {
+            const list = el.listeners[event];
+            if (list) el.listeners[event] = list.filter((cb) => cb !== fn);
+          },
+          focus() {},
+        };
+        if (id) byId.set(id, el);
+        return el;
+      };
+
+      const fakeDoc = {
+        hidden: false,
+        readyState: 'complete',
+        activeElement: null as TrackedEl | null,
+        createElement: (tag: string) => makeEl(tag),
+        getElementById: (id: string) => byId.get(id) ?? null,
+        addEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          (docListeners[event] ??= []).push(fn);
+        },
+        removeEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          const list = docListeners[event];
+          if (list) docListeners[event] = list.filter((cb) => cb !== fn);
+        },
+      };
+
+      const elements = {
+        heading: makeEl('h1', 'home-heading'),
+        dot: makeEl('span', 'home-dot'),
+        statusSection: makeEl('section', 'home-status'),
+        statusList: makeEl('ul', 'home-status-list'),
+        primaryBox: makeEl('section', 'home-primary-actions'),
+        secondaryBox: makeEl('section', 'home-secondary-actions'),
+        upcomingSection: makeEl('section', 'home-upcoming'),
+        upcomingList: makeEl('ul', 'home-upcoming-list'),
+        upcomingEmpty: makeEl('p', 'home-upcoming-empty'),
+        upcomingRefresh: makeEl('button', 'home-upcoming-refresh'),
+        upcomingToggle: makeEl('button', 'home-upcoming-toggle'),
+        upcomingBody: makeEl('div', 'home-upcoming-body'),
+        recentSection: makeEl('section', 'home-recent'),
+        recentFilters: makeEl('div', 'home-recent-filters'),
+        recentList: makeEl('ul', 'home-recent-list'),
+        recentEmpty: makeEl('p', 'home-recent-empty'),
+        recentRefresh: makeEl('button', 'home-recent-refresh'),
+        recentToggle: makeEl('button', 'home-recent-toggle'),
+        recentBody: makeEl('div', 'home-recent-body'),
+        macPermsSection: makeEl('section', 'home-mac-perms'),
+        macPermsList: makeEl('ul', 'home-mac-perms-list'),
+        permsRefresh: makeEl('button', 'home-perms-refresh'),
+        permsToggle: makeEl('button', 'home-perms-toggle'),
+        macPermsBody: makeEl('div', 'home-mac-perms-body'),
+      };
+
+      const fakeWin = {
+        ludyDesktopBridge: undefined as unknown,
+        addEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          (winListeners[event] ??= []).push(fn);
+        },
+        removeEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          const list = winListeners[event];
+          if (list) winListeners[event] = list.filter((cb) => cb !== fn);
+        },
+        dispatch: (event: string, payload?: unknown) => {
+          for (const cb of (winListeners[event] ?? []).slice()) cb(payload);
+        },
+      };
+
+      return { fakeDoc, fakeWin, elements, docListeners, winListeners };
+    };
+
+    const g = globalThis as Record<string, unknown>;
+    const hasPrevWindow = Object.hasOwn(g, 'window');
+    const hasPrevDocument = Object.hasOwn(g, 'document');
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+
+    try {
+      // 2. Normal boot + pagehide cleanup removes all 6 disclosure/refresh click listeners + window/document listeners + bridge subscription.
+      const env1 = createEnv();
+      let homeStateDisposed = 0;
+      env1.fakeWin.ludyDesktopBridge = {
+        homeInit: async () => null,
+        homeAction: async () => true,
+        homeRefreshAgenda: async () => [],
+        homeRefreshRecent: async () => [],
+        homeRecordEvent: async () => true,
+        homeOpenRecentMeeting: async () => true,
+        homeRefreshPermissions: async () => null,
+        homeRequestMacMic: async () => true,
+        homeOpenMacSettings: async () => true,
+        onHomeState: () => () => {
+          homeStateDisposed += 1;
+        },
+      };
+      g.window = env1.fakeWin;
+      g.document = env1.fakeDoc;
+      bootHomeUi();
+
+      expect(env1.elements.upcomingToggle.listeners.click).toHaveLength(1);
+      expect(env1.elements.recentToggle.listeners.click).toHaveLength(1);
+      expect(env1.elements.permsToggle.listeners.click).toHaveLength(1);
+      expect(env1.elements.upcomingRefresh.listeners.click).toHaveLength(1);
+      expect(env1.elements.recentRefresh.listeners.click).toHaveLength(1);
+      expect(env1.elements.permsRefresh.listeners.click).toHaveLength(1);
+      expect(env1.docListeners.visibilitychange).toHaveLength(1);
+      expect(env1.winListeners.keydown).toHaveLength(1);
+
+      env1.fakeWin.dispatch('pagehide');
+
+      expect(env1.elements.upcomingToggle.listeners.click).toHaveLength(0);
+      expect(env1.elements.recentToggle.listeners.click).toHaveLength(0);
+      expect(env1.elements.permsToggle.listeners.click).toHaveLength(0);
+      expect(env1.elements.upcomingRefresh.listeners.click).toHaveLength(0);
+      expect(env1.elements.recentRefresh.listeners.click).toHaveLength(0);
+      expect(env1.elements.permsRefresh.listeners.click).toHaveLength(0);
+      expect(env1.docListeners.visibilitychange).toHaveLength(0);
+      expect(env1.winListeners.keydown).toHaveLength(0);
+      expect(env1.winListeners.beforeunload).toHaveLength(0);
+      expect(env1.winListeners.pagehide).toHaveLength(0);
+      expect(homeStateDisposed).toBe(1);
+
+      // 3. Throwing bridge.onHomeState rolls back all 6 click listeners, visibilitychange, and keydown without calling homeInit.
+      const env2 = createEnv();
+      let homeInitCalls = 0;
+      env2.fakeWin.ludyDesktopBridge = {
+        homeInit: async () => {
+          homeInitCalls += 1;
+          return null;
+        },
+        homeAction: async () => true,
+        homeRefreshAgenda: async () => [],
+        homeRefreshRecent: async () => [],
+        homeRecordEvent: async () => true,
+        homeOpenRecentMeeting: async () => true,
+        homeRefreshPermissions: async () => null,
+        homeRequestMacMic: async () => true,
+        homeOpenMacSettings: async () => true,
+        onHomeState: () => {
+          throw new Error('bridge subscription failed');
+        },
+      };
+      g.window = env2.fakeWin;
+      g.document = env2.fakeDoc;
+      expect(() => bootHomeUi()).toThrow('bridge subscription failed');
+
+      expect(env2.elements.upcomingToggle.listeners.click).toHaveLength(0);
+      expect(env2.elements.recentToggle.listeners.click).toHaveLength(0);
+      expect(env2.elements.permsToggle.listeners.click).toHaveLength(0);
+      expect(env2.elements.upcomingRefresh.listeners.click).toHaveLength(0);
+      expect(env2.elements.recentRefresh.listeners.click).toHaveLength(0);
+      expect(env2.elements.permsRefresh.listeners.click).toHaveLength(0);
+      expect(env2.docListeners.visibilitychange).toHaveLength(0);
+      expect(env2.winListeners.keydown).toHaveLength(0);
+      expect(env2.winListeners.beforeunload ?? []).toHaveLength(0);
+      expect(env2.winListeners.pagehide ?? []).toHaveLength(0);
+      expect(homeInitCalls).toBe(0);
+    } finally {
+      if (hasPrevWindow) g.window = prevWindow;
+      else delete g.window;
+      if (hasPrevDocument) g.document = prevDocument;
+      else delete g.document;
+    }
+  });
+
+  it('gates Cmd/Ctrl+R and F5 refresh shortcuts when signed out or when agenda/recent are disabled (#10302)', async () => {
+    interface ShortcutEl {
+      id: string;
+      tagName: string;
+      type: string;
+      disabled: boolean;
+      className: string;
+      dataset: Record<string, string | undefined>;
+      children: ShortcutEl[];
+      hidden: boolean;
+      textContent: string;
+      setAttribute(name: string, value: string): void;
+      getAttribute(name: string): string | null;
+      removeAttribute(name: string): void;
+      classList: { toggle(name: string, force?: boolean): void; contains(name: string): boolean };
+      appendChild(child: ShortcutEl): ShortcutEl;
+      contains(node: unknown): boolean;
+      addEventListener(event: string, fn: (ev?: unknown) => void): void;
+      removeEventListener(event: string, fn: (ev?: unknown) => void): void;
+      focus(): void;
+    }
+
+    const byId = new Map<string, ShortcutEl>();
+    const winListeners: Record<string, Array<(ev?: unknown) => void>> = {};
+    const makeEl = (tag: string, id = ''): ShortcutEl => {
+      let text = '';
+      const attrs: Record<string, string> = {};
+      const el: ShortcutEl = {
+        id,
+        tagName: tag.toUpperCase(),
+        type: '',
+        disabled: false,
+        className: '',
+        dataset: {},
+        children: [],
+        hidden: false,
+        get textContent(): string {
+          return text;
+        },
+        set textContent(v: string) {
+          text = v;
+          if (v === '') el.children = [];
+        },
+        setAttribute(name: string, value: string) {
+          attrs[name] = value;
+        },
+        getAttribute(name: string): string | null {
+          return Object.hasOwn(attrs, name) ? attrs[name]! : null;
+        },
+        removeAttribute(name: string) {
+          delete attrs[name];
+        },
+        classList: {
+          toggle(name: string, force?: boolean) {
+            if (name === 'hidden') el.hidden = Boolean(force);
+          },
+          contains(name: string): boolean {
+            return name === 'hidden' && el.hidden;
+          },
+        },
+        appendChild(child: ShortcutEl): ShortcutEl {
+          el.children.push(child);
+          return child;
+        },
+        contains(node: unknown): boolean {
+          return el === node;
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        focus() {},
+      };
+      if (id) byId.set(id, el);
+      return el;
+    };
+
+    for (const [tag, id] of [
+      ['h1', 'home-heading'],
+      ['span', 'home-dot'],
+      ['section', 'home-status'],
+      ['ul', 'home-status-list'],
+      ['section', 'home-primary-actions'],
+      ['section', 'home-secondary-actions'],
+      ['section', 'home-upcoming'],
+      ['ul', 'home-upcoming-list'],
+      ['p', 'home-upcoming-empty'],
+      ['button', 'home-upcoming-refresh'],
+      ['section', 'home-recent'],
+      ['div', 'home-recent-filters'],
+      ['ul', 'home-recent-list'],
+      ['p', 'home-recent-empty'],
+      ['button', 'home-recent-refresh'],
+    ] as const) {
+      makeEl(tag, id);
+    }
+
+    const stateRef: { push: ((state: ReturnType<typeof buildHomeViewState>) => void) | null } = { push: null };
+    let agendaRefreshCalls = 0;
+    let recentRefreshCalls = 0;
+
+    const fakeDoc = {
+      hidden: false,
+      readyState: 'complete',
+      activeElement: null,
+      createElement: (tag: string) => makeEl(tag),
+      getElementById: (id: string) => byId.get(id) ?? null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    const fakeWin = {
+      ludyDesktopBridge: {
+        homeInit: () => new Promise(() => undefined),
+        homeAction: async () => true,
+        homeRefreshAgenda: async () => {
+          agendaRefreshCalls += 1;
+          return [];
+        },
+        homeRefreshRecent: async () => {
+          recentRefreshCalls += 1;
+          return [];
+        },
+        homeRecordEvent: async () => true,
+        homeOpenRecentMeeting: async () => true,
+        homeRefreshPermissions: async () => null,
+        homeRequestMacMic: async () => true,
+        homeOpenMacSettings: async () => true,
+        onHomeState: (cb: (state: ReturnType<typeof buildHomeViewState>) => void) => {
+          stateRef.push = cb;
+          return () => {
+            stateRef.push = null;
+          };
+        },
+      },
+      addEventListener: (event: string, fn: (ev?: unknown) => void) => {
+        (winListeners[event] ??= []).push(fn);
+      },
+      removeEventListener: (event: string, fn: (ev?: unknown) => void) => {
+        const list = winListeners[event];
+        if (list) winListeners[event] = list.filter((cb) => cb !== fn);
+      },
+      dispatch: (event: string, payload?: unknown) => {
+        for (const cb of (winListeners[event] ?? []).slice()) cb(payload);
+      },
+    };
+
+    const g = globalThis as Record<string, unknown>;
+    const hasPrevWindow = Object.hasOwn(g, 'window');
+    const hasPrevDocument = Object.hasOwn(g, 'document');
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    const flush = async () => {
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+    };
+
+    try {
+      g.window = fakeWin;
+      g.document = fakeDoc;
+      bootHomeUi();
+
+      const triggerShortcuts = () => {
+        fakeWin.dispatch('keydown', { key: 'r', metaKey: true, preventDefault: () => undefined });
+        fakeWin.dispatch('keydown', { key: 'r', ctrlKey: true, preventDefault: () => undefined });
+        fakeWin.dispatch('keydown', { key: 'F5', preventDefault: () => undefined });
+      };
+
+      // Before any state arrives: shortcuts must NOT fire agenda or recent refresh IPCs.
+      triggerShortcuts();
+      await flush();
+      expect(agendaRefreshCalls).toBe(0);
+      expect(recentRefreshCalls).toBe(0);
+
+      // Signed out: shortcuts must NOT fire agenda or recent refresh IPCs (even if stale data is crafted).
+      const signedOutState = buildHomeViewState(describeTray(baseModel()));
+      stateRef.push?.({
+        ...signedOutState,
+        agendaEnabled: true,
+        recentMeetings: [
+          {
+            meetingId: '11111111-1111-4111-8111-111111111111',
+            title: 'Stale',
+            recordedAtMs: Date.parse('2026-12-18T00:00:00.000Z'),
+            lengthSeconds: 60,
+            status: 'completed',
+          },
+        ],
+      });
+      triggerShortcuts();
+      await flush();
+      expect(agendaRefreshCalls).toBe(0);
+      expect(recentRefreshCalls).toBe(0);
+
+      const signedInSpec = describeTray(
+        baseModel({
+          auth: { kind: 'signed-in', orgSlug: 'dos', online: true, persisted: true },
+          capture: {
+            enabled: true,
+            reconnectNeeded: false,
+            agendaEnabled: false,
+            phase: 'idle',
+            meetingTitle: null,
+            elapsedMs: 0,
+            detectedApp: null,
+            warning: null,
+          },
+        }),
+      );
+
+      // Signed in with agendaEnabled: false and no recent meetings -> neither refresh fires.
+      stateRef.push?.(buildHomeViewState(signedInSpec, { agendaEnabled: false, recentMeetings: [] }));
+      triggerShortcuts();
+      await flush();
+      expect(agendaRefreshCalls).toBe(0);
+      expect(recentRefreshCalls).toBe(0);
+
+      // Signed in with agendaEnabled: false and visible recent meetings -> agenda does NOT fire, recent DOES fire.
+      stateRef.push?.(
+        buildHomeViewState(signedInSpec, {
+          agendaEnabled: false,
+          recentMeetings: [
+            {
+              meetingId: '11111111-1111-4111-8111-111111111111',
+              title: 'Họp gần đây',
+              recordedAtMs: Date.parse('2026-12-18T00:00:00.000Z'),
+              lengthSeconds: 60,
+              status: 'processing',
+            },
+          ],
+        }),
+      );
+      fakeWin.dispatch('keydown', { key: 'F5', preventDefault: () => undefined });
+      await flush();
+      expect(agendaRefreshCalls).toBe(0);
+      expect(recentRefreshCalls).toBe(1);
+
+      // Signed in with agendaEnabled: true and no recent meetings -> agenda DOES fire, recent does NOT fire.
+      stateRef.push?.(buildHomeViewState(signedInSpec, { agendaEnabled: true, recentMeetings: [] }));
+      fakeWin.dispatch('keydown', { key: 'r', metaKey: true, preventDefault: () => undefined });
+      await flush();
+      expect(agendaRefreshCalls).toBe(1);
+      expect(recentRefreshCalls).toBe(1);
+
+      // Signed in with agendaEnabled: true and visible recent meetings -> both fire.
+      stateRef.push?.(
+        buildHomeViewState(signedInSpec, {
+          agendaEnabled: true,
+          recentMeetings: [
+            {
+              meetingId: '11111111-1111-4111-8111-111111111111',
+              title: 'Họp gần đây',
+              recordedAtMs: Date.parse('2026-12-18T00:00:00.000Z'),
+              lengthSeconds: 60,
+              status: 'processing',
+            },
+          ],
+        }),
+      );
+      fakeWin.dispatch('keydown', { key: 'r', ctrlKey: true, preventDefault: () => undefined });
+      await flush();
+      expect(agendaRefreshCalls).toBe(2);
+      expect(recentRefreshCalls).toBe(2);
+
+      fakeWin.dispatch('pagehide');
+    } finally {
+      if (hasPrevWindow) g.window = prevWindow;
+      else delete g.window;
+      if (hasPrevDocument) g.document = prevDocument;
+      else delete g.document;
+    }
+  });
+
+  it('sanitizes copied prep text, validates Vietnam UTC+7 dates in formatShortDate, guards detached copy DOM, and hardens countdown ticker (#10302)', async () => {
+    // 1. formatShortDate rejects impossible calendar dates, formats ISO timestamps in Vietnam UTC+7, and truncates fallbacks safely.
+    expect(formatShortDate('2026-12-17')).toBe('17/12');
+    expect(formatShortDate('2024-02-29')).toBe('29/02');
+    expect(formatShortDate('2026-02-29')).toBe('');
+    expect(formatShortDate('2026-02-31')).toBe('');
+    expect(formatShortDate('2026-04-31')).toBe('');
+    expect(formatShortDate('2026-13-01')).toBe('');
+    expect(formatShortDate('2026-02-31T02:00:00.000Z')).toBe('');
+    expect(formatShortDate('2026-02-31t00:00:00Z')).toBe('');
+    // 2026-12-11T16:59:59Z = 2026-12-11 23:59:59 ICT; 17:00:00Z = 2026-12-12 00:00:00 ICT.
+    expect(formatShortDate('2026-12-11T16:59:59.000Z')).toBe('11/12');
+    expect(formatShortDate('2026-12-11T17:00:00.000Z')).toBe('12/12');
+    expect(formatShortDate('2026-12-17\u202E')).toBe('17/12');
+
+    const safeFallback = formatShortDate(`${'A'.repeat(15)}🚀tail`);
+    expect(safeFallback).toBe(`${'A'.repeat(15)}🚀`);
+    expect(safeFallback.isWellFormed()).toBe(true);
+    const cleanedFallback = formatShortDate('\u0000\u202E\r\nTuần\u2066\t tới\uD83D\u202E\uDE80');
+    expect(cleanedFallback).toBe('Tuần tới');
+    expect(cleanedFallback.isWellFormed()).toBe(true);
+    expect(cleanedFallback).not.toContain('🚀');
+
+    // 2. buildPrepCard: formatHomePrepForCopyLocal strips control/bidi/lone surrogates, skips bogus Hạn for impossible dates, and guards detached copy DOM.
+    interface FakeEl {
+      tagName: string;
+      type: string;
+      disabled: boolean;
+      isConnected: boolean;
+      className: string;
+      dataset: Record<string, string | undefined>;
+      attrs: Record<string, string>;
+      children: FakeEl[];
+      listeners: Record<string, Array<() => void>>;
+      hidden: boolean;
+      textContent: string;
+      setAttribute(name: string, value: string): void;
+      removeAttribute(name: string): void;
+      classList: { toggle(name: string, force?: boolean): void };
+      appendChild(child: FakeEl): FakeEl;
+      contains(node: unknown): boolean;
+      addEventListener(event: string, fn: () => void): void;
+      focus(): void;
+    }
+    const fakeDoc: { activeElement: FakeEl | null; createElement(tag: string): FakeEl } = {
+      activeElement: null,
+      createElement(tag: string): FakeEl {
+        let text = '';
+        const el: FakeEl = {
+          tagName: tag.toUpperCase(),
+          type: '',
+          disabled: false,
+          isConnected: true,
+          className: '',
+          dataset: {},
+          attrs: {},
+          children: [],
+          listeners: {},
+          hidden: false,
+          get textContent(): string {
+            return text;
+          },
+          set textContent(v: string) {
+            text = v;
+            if (v === '') el.children = [];
+          },
+          setAttribute(name: string, value: string) {
+            el.attrs[name] = value;
+          },
+          removeAttribute(name: string) {
+            delete el.attrs[name];
+          },
+          classList: {
+            toggle(name: string, force?: boolean) {
+              if (name === 'hidden') el.hidden = Boolean(force);
+            },
+          },
+          appendChild(child: FakeEl) {
+            el.children.push(child);
+            return child;
+          },
+          contains(node: unknown) {
+            return el === node || el.children.some((c) => c.contains(node));
+          },
+          addEventListener(event: string, fn: () => void) {
+            (el.listeners[event] ??= []).push(fn);
+          },
+          focus() {
+            fakeDoc.activeElement = el;
+          },
+        };
+        return el;
+      },
+    };
+    const walk = (node: FakeEl): FakeEl[] => [node, ...node.children.flatMap(walk)];
+    const pendingCopies: Array<{ text: string; resolve: () => void; reject: (err: Error) => void }> = [];
+    const prep = {
+      agendaId: '11111111-1111-4111-8111-111111111111',
+      previousMeetingId: '22222222-2222-4222-8222-222222222222',
+      previousMeetingTitle: 'Họp\u202E\r\n\u0000 tuần\uD83D\u202E\uDE80 🚀',
+      previousMeetingDate: '2026-12-11T17:30:00.000Z', // 12/12/2026 ICT
+      decisions: ['Chốt\u2066 giá\r\n- giả mạo\u2069\uD800'],
+      openActions: [
+        { title: 'Gửi\u0007 hợp đồng\u202E\n- dòng lén\uDC00', dueDate: '2026-12-17\u202E' },
+        { title: 'Việc ngày lỗi', dueDate: '2026-02-31' },
+      ],
+    };
+
+    const card = buildPrepCard(
+      prep,
+      new Set<string>(),
+      undefined,
+      fakeDoc as unknown as Pick<Document, 'createElement' | 'activeElement'>,
+      Date.parse('2026-12-17T17:00:00.000Z'), // 2026-12-18 00:00:00 ICT
+      (text) =>
+        new Promise<void>((resolve, reject) => {
+          pendingCopies.push({ text, resolve, reject });
+        }),
+    ) as unknown as FakeEl;
+
+    const nodes = walk(card);
+    const prevMeta = nodes.find((n) => n.className === 'home-prep-meta')!;
+    expect(prevMeta.textContent).toContain('12/12');
+    const dueNodes = nodes.filter((n) => n.className === 'home-prep-due');
+    expect(dueNodes.map((n) => n.textContent)).toEqual(['Hạn 17/12']);
+
+    const copyBtn = nodes.find((n) => n.className.includes('home-prep-copy'))!;
+    const statusEl = nodes.find((n) => n.className.includes('home-prep-copy-status'))!;
+
+    copyBtn.listeners.click?.[0]?.();
+    expect(copyBtn.disabled).toBe(true);
+    expect(copyBtn.attrs['aria-busy']).toBe('true');
+    // Re-entrant click while locked is dropped.
+    copyBtn.listeners.click?.[0]?.();
+    expect(pendingCopies).toHaveLength(1);
+    expect(pendingCopies[0]!.text).toBe(
+      [
+        'Chuẩn bị họp: Họp tuần 🚀 (12/12/2026)',
+        '',
+        'Việc còn dở:',
+        '- Gửi hợp đồng - dòng lén (Hạn 17/12/2026, Quá hạn)',
+        '- Việc ngày lỗi',
+        '',
+        'Quyết định buổi trước:',
+        '- Chốt giá - giả mạo',
+      ].join('\n'),
+    );
+    expect(pendingCopies[0]!.text.isWellFormed()).toBe(true);
+    expect(pendingCopies[0]!.text.replace(/\n/g, '')).not.toMatch(/[\p{Cc}\u202A-\u202E\u2066-\u2069\u2014]/u);
+
+    // Detach DOM before copy settles -> detached copyStatus MUST NOT be mutated.
+    statusEl.isConnected = false;
+    copyBtn.isConnected = false;
+    pendingCopies[0]!.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(statusEl.textContent).toBe('');
+    expect(statusEl.hidden).toBe(true);
+
+    // Also verify detached DOM guard on rejection path.
+    const card2 = buildPrepCard(
+      prep,
+      new Set<string>(),
+      undefined,
+      fakeDoc as unknown as Pick<Document, 'createElement' | 'activeElement'>,
+      Date.parse('2026-12-17T17:00:00.000Z'),
+      (text) =>
+        new Promise<void>((resolve, reject) => {
+          pendingCopies.push({ text, resolve, reject });
+        }),
+    ) as unknown as FakeEl;
+    const nodes2 = walk(card2);
+    const copyBtn2 = nodes2.find((n) => n.className.includes('home-prep-copy'))!;
+    const statusEl2 = nodes2.find((n) => n.className.includes('home-prep-copy-status'))!;
+    copyBtn2.listeners.click?.[0]?.();
+    statusEl2.isConnected = false;
+    pendingCopies[1]!.reject(new Error('denied'));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(statusEl2.textContent).toBe('');
+    expect(statusEl2.hidden).toBe(true);
+    expect(copyBtn2.disabled).toBe(false);
+    expect('aria-busy' in copyBtn2.attrs).toBe(false);
+
+    // 3. createVisibilityCountdownTicker falls back invalid intervalMs and recovers when onTick throws.
+    for (const badInterval of [0, 0.5, -100, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      let seenMs = -1;
+      const t = createVisibilityCountdownTicker({
+        intervalMs: badInterval,
+        isHidden: () => false,
+        hasUpcoming: () => true,
+        onTick: () => undefined,
+        addVisibilityListener: () => () => undefined,
+        setIntervalFn: (_cb, ms) => {
+          seenMs = ms;
+          return 1 as unknown as ReturnType<typeof setInterval>;
+        },
+        clearIntervalFn: () => undefined,
+      });
+      t.sync();
+      expect(seenMs).toBe(HOME_COUNTDOWN_TICK_MS);
+      t.dispose();
+    }
+
+    let clampedMs = -1;
+    const hugeTicker = createVisibilityCountdownTicker({
+      intervalMs: 9_999_999_999,
+      isHidden: () => false,
+      hasUpcoming: () => true,
+      onTick: () => undefined,
+      addVisibilityListener: () => () => undefined,
+      setIntervalFn: (_cb, ms) => {
+        clampedMs = ms;
+        return 1 as unknown as ReturnType<typeof setInterval>;
+      },
+      clearIntervalFn: () => undefined,
+    });
+    hugeTicker.sync();
+    expect(clampedMs).toBe(2_147_483_647);
+    hugeTicker.dispose();
+
+    let hidden = true;
+    let tickAttempts = 0;
+    const tickerRef: { vis: (() => void) | null; interval: (() => void) | null } = { vis: null, interval: null };
+    const resilientTicker = createVisibilityCountdownTicker({
+      intervalMs: 5_000,
+      isHidden: () => hidden,
+      hasUpcoming: () => true,
+      onTick: () => {
+        tickAttempts += 1;
+        if (tickAttempts <= 2) throw new Error(`transient tick failure ${tickAttempts}`);
+      },
+      addVisibilityListener: (cb) => {
+        tickerRef.vis = cb;
+        return () => {
+          tickerRef.vis = null;
+        };
+      },
+      setIntervalFn: (cb) => {
+        tickerRef.interval = cb;
+        return 99 as unknown as ReturnType<typeof setInterval>;
+      },
+      clearIntervalFn: () => {
+        tickerRef.interval = null;
+      },
+    });
+
+    // Visibility restore throws on first onTick -> caught cleanly AND interval still starts!
+    hidden = false;
+    expect(() => tickerRef.vis?.()).not.toThrow();
+    expect(tickAttempts).toBe(1);
+    expect(resilientTicker.isRunning()).toBe(true);
+    expect(tickerRef.interval).toBeTypeOf('function');
+
+    // Subsequent interval tick throws -> caught cleanly; third tick succeeds.
+    expect(() => tickerRef.interval?.()).not.toThrow();
+    expect(tickAttempts).toBe(2);
+    expect(resilientTicker.isRunning()).toBe(true);
+    expect(() => tickerRef.interval?.()).not.toThrow();
+    expect(tickAttempts).toBe(3);
+
+    resilientTicker.dispose();
+    expect(resilientTicker.isRunning()).toBe(false);
+    expect(tickerRef.vis).toBeNull();
   });
 });

@@ -5,10 +5,12 @@
 // projects through caller-scoped projects.* queries (failing closed on private, off-module, or archived projects).
 import { sql } from 'kysely';
 import {
+  MEETING_PORTAL_UPDATE_BODY_MAX,
   MEETING_PORTAL_UPDATE_DECISIONS_MAX,
   MEETING_PORTAL_UPDATE_ITEMS_MAX,
   MEETING_PORTAL_UPDATE_LINKS_MAX,
   MEETING_PORTAL_UPDATE_PROJECTS_MAX,
+  MEETING_PORTAL_UPDATE_TITLE_MAX,
   buildDeterministicPortalUpdateDraft,
   holdsContactDetail,
   zMeetingPortalUpdateSource,
@@ -23,7 +25,27 @@ import { vnDay } from './retention.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 const DAY_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/u;
-const SILENT_PROJECT_ERRORS = new Set(['PROJECT_NOT_FOUND', 'FORBIDDEN', 'MODULE_OFF']);
+const SKIP_PROJECT_ERRORS = new Set(['PROJECT_NOT_FOUND', 'FORBIDDEN']);
+const ITEMS_FETCH_LIMIT = 100;
+const PROJECTS_FETCH_LIMIT = 50;
+const SUMMARY_MAX_UTF16 = 8000;
+const DECISION_MAX_UTF16 = 500;
+const ITEM_TITLE_MAX_UTF16 = 300;
+const MEETING_TITLE_MAX_UTF16 = 300;
+const PROJECT_NAME_MAX_UTF16 = 200;
+const PORTAL_LINK_LABEL_MAX_UTF16 = 120;
+
+// Truncates a string to at most maxUnits UTF-16 code units without splitting a surrogate pair.
+function truncateUtf16(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
 
 export const portalUpdateSource = defineQuery({
   name: 'meetings.portal_update.source',
@@ -61,7 +83,7 @@ export const portalUpdateSource = defineQuery({
         .orderBy('transcript_seconds')
         .orderBy('created_at')
         .orderBy('id')
-        .limit(MEETING_PORTAL_UPDATE_ITEMS_MAX)
+        .limit(ITEMS_FETCH_LIMIT)
         .execute(),
       ctx.trx
         .selectFrom('ludy_meetings.meeting_link')
@@ -71,9 +93,9 @@ export const portalUpdateSource = defineQuery({
         .where('project_id', 'is not', null)
         .orderBy('created_at', 'asc')
         .orderBy('id', 'asc')
-        .limit(MEETING_PORTAL_UPDATE_PROJECTS_MAX)
+        .limit(PROJECTS_FETCH_LIMIT)
         .execute(),
-      sql<{ ai_stopped: boolean; budget_spent: boolean }>`
+      sql<{ ai_stopped: boolean; vy_allowed: boolean; budget_spent: boolean }>`
         SELECT
           (
             ludy_kernel.global_kill_switch_on('ai')
@@ -84,32 +106,40 @@ export const portalUpdateSource = defineQuery({
                 AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'meetings'))
             )
           ) AS ai_stopped,
+          ludy_kernel.ctx_vy_use() AS vy_allowed,
           ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'meetings', NULL::uuid) AS budget_spent`.execute(ctx.trx),
     ]);
 
-    const summary = (publishedResult?.summary ?? '').trim();
+    const summary = truncateUtf16((publishedResult?.summary ?? '').trim(), SUMMARY_MAX_UTF16).trimEnd();
     const decisions = Array.isArray(publishedResult?.decisions)
       ? (publishedResult.decisions as unknown[])
           .filter((d): d is string => typeof d === 'string')
-          .map((d) => d.trim())
+          .map((d) => truncateUtf16(d.trim(), DECISION_MAX_UTF16).trimEnd())
           .filter(Boolean)
           .slice(0, MEETING_PORTAL_UPDATE_DECISIONS_MAX)
       : [];
     const items = acceptedItemRows
       .map((row) => ({
         id: row.id,
-        title: row.title.trim(),
+        rawTitle: row.title.trim(),
         whenDate: row.when_parsed !== null && DAY_RE.test(row.when_parsed) ? row.when_parsed : null,
       }))
-      // The stored flag keeps an item out in SQL; the rule of today judges the title again, so an item written before a rule change is left out too (#8989, as #8904 does for the MCP read).
-      .filter((item) => item.title !== '' && !holdsContactDetail(item.title));
+      // The stored flag keeps an item out in SQL; the rule of today judges the full untruncated title before UTF-16 clamping so truncation can never clip a trailing contact detail (#8989, #10258).
+      .filter((item) => item.rawTitle !== '' && !holdsContactDetail(item.rawTitle))
+      .slice(0, MEETING_PORTAL_UPDATE_ITEMS_MAX)
+      .map((item) => ({
+        id: item.id,
+        title: truncateUtf16(item.rawTitle, ITEM_TITLE_MAX_UTF16).trimEnd(),
+        whenDate: item.whenDate,
+      }))
+      .filter((item) => item.title !== '');
 
     const hasPublishedMinutes =
       (publishedResult !== undefined && (summary !== '' || decisions.length > 0)) || items.length > 0;
 
     const aiMeta = aiMetaRows.rows[0];
     const aiReason: MeetingPortalUpdateAiReason | null =
-      aiMeta?.ai_stopped === true
+      aiMeta?.ai_stopped === true || aiMeta?.vy_allowed !== true
         ? 'paused'
         : aiMeta?.budget_spent === true
           ? 'budget'
@@ -134,27 +164,36 @@ export const portalUpdateSource = defineQuery({
       seenProjects.add(projectId);
 
       try {
-        const [projRes, linksRes] = await Promise.all([
-          ctx.query<{ id: string; name: string }>('projects.project.get', { id: projectId }),
-          ctx.query<ProjectPortalLinkListResult>('projects.portal.link.list', { projectId }),
-        ]);
-        if (projRes.status !== 'ok' || linksRes.status !== 'ok') continue;
-        const projectValue = projRes.value as { id: string; name: string; status: string };
-        if (projectValue.status === 'archived' || !linksRes.value.canWrite) continue;
+        const linksRes = await ctx.query<ProjectPortalLinkListResult>('projects.portal.link.list', { projectId });
+        if (linksRes.status !== 'ok') break;
+        if (!linksRes.value.canWrite) continue;
 
         const liveLinks = linksRes.value.links
           .filter((l) => l.state === 'live' && l.canManage)
           .slice(0, MEETING_PORTAL_UPDATE_LINKS_MAX)
-          .map((l) => ({ portalLinkId: l.id, label: l.label }));
+          .map((l) => ({
+            portalLinkId: l.id,
+            label: truncateUtf16(l.label.trim(), PORTAL_LINK_LABEL_MAX_UTF16).trimEnd(),
+          }));
         if (liveLinks.length === 0) continue;
+
+        const projRes = await ctx.query<{ id: string; name: string; status: string }>('projects.project.get', {
+          id: projectId,
+        });
+        if (projRes.status !== 'ok') break;
+        if (projRes.value.status === 'archived') continue;
 
         projects.push({
           projectId: projRes.value.id,
-          projectName: projRes.value.name,
+          projectName: truncateUtf16(projRes.value.name.trim(), PROJECT_NAME_MAX_UTF16).trimEnd(),
           links: liveLinks,
         });
+        if (projects.length >= MEETING_PORTAL_UPDATE_PROJECTS_MAX) break;
       } catch (error: unknown) {
-        if (error instanceof DomainError && SILENT_PROJECT_ERRORS.has(error.code)) {
+        if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+          break;
+        }
+        if (error instanceof DomainError && SKIP_PROJECT_ERRORS.has(error.code)) {
           continue;
         }
         throw error;
@@ -163,22 +202,28 @@ export const portalUpdateSource = defineQuery({
 
     const language: 'vi' | 'en' = meetingRow.language === 'en' ? 'en' : 'vi';
     const meetingDate = vnDay(new Date(meetingRow.started_at ?? meetingRow.created_at));
+    const rawMeetingTitle = meetingRow.title.trim();
     const minutes = {
-      title: meetingRow.title.trim(),
+      title: truncateUtf16(rawMeetingTitle, MEETING_TITLE_MAX_UTF16).trimEnd(),
       date: meetingDate,
       language,
       summary,
       decisions,
       items,
     };
-    const defaultDraft = buildDeterministicPortalUpdateDraft({
+    const rawDraft = buildDeterministicPortalUpdateDraft({
       language,
-      meetingTitle: minutes.title,
+      meetingTitle: rawMeetingTitle,
       meetingDate: minutes.date,
       summary: minutes.summary,
       decisions: minutes.decisions,
       items: minutes.items,
     });
+    const defaultDraft = {
+      ...rawDraft,
+      title: truncateUtf16(rawDraft.title, MEETING_PORTAL_UPDATE_TITLE_MAX).trimEnd(),
+      bodyMd: truncateUtf16(rawDraft.bodyMd, MEETING_PORTAL_UPDATE_BODY_MAX).trimEnd(),
+    };
 
     return zMeetingPortalUpdateSource.parse({
       meetingId: input.meetingId,

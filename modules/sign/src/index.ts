@@ -332,6 +332,15 @@ export {
   type SignDocxConvertStatus,
 } from './docx-convert.ts';
 export {
+  signDriveImportBlobKey,
+  signDriveImportCommands,
+  signDriveImportQueries,
+  zSignDriveImportCompleteInput,
+  zSignDriveImportRequestInput,
+  zSignDriveImportStatusQueryInput,
+  type SignDriveImportStatus,
+} from './drive-import.ts';
+export {
   signApiKeyCommands,
   signApiKeyQueries,
 } from './api-keys.ts';

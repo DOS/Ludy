@@ -148,13 +148,66 @@ function renderButtons(
 
 const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
 const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|[Tt\s])/;
 const MAX_PREP_DISPLAY_ITEMS = 3;
+const MAX_PREP_TEXT_CHARS = 140;
+const MAX_DATE_STR_CHARS = 64;
+const MAX_DUE_DATE_CHARS = 32;
+const MAX_SHORT_DATE_FALLBACK_CHARS = 16;
+const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085]+/g;
+const CONTROL_AND_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
 const MINUTE_MS = 60_000;
 const IMMINENT_BEFORE_MS = 5 * 60 * 1000;
 const IMMINENT_AFTER_MS = 2 * 60 * 1000;
+const MAX_COUNTDOWN_TICK_MS = 2_147_483_647;
 export const HOME_COUNTDOWN_TICK_MS = 30_000;
 
-// Self-contained Vietnam UTC+7 overdue, prep-copy & countdown helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717/#9855).
+// Self-contained Vietnam UTC+7 overdue, prep-copy, sanitization & countdown helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717/#9855/#10302).
+function stripLoneSurrogatesLocal(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += raw[i]! + raw[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += raw[i]!;
+  }
+  return out;
+}
+
+function cleanInlineTextLocal(raw: string, max: number): string {
+  if (typeof raw !== 'string' || !Number.isFinite(max) || max <= 0) return '';
+  const limit = Math.floor(max);
+  if (limit <= 0) return '';
+  const collapsed = stripLoneSurrogatesLocal(raw)
+    .replace(CONTROL_WHITESPACE_RE, ' ')
+    .replace(CONTROL_AND_BIDI_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (collapsed.length === 0) return '';
+  const bounded = collapsed.length > limit * 2 ? collapsed.slice(0, limit * 2) : collapsed;
+  return stripLoneSurrogatesLocal(Array.from(bounded).slice(0, limit).join('')).trim();
+}
+
+function isValidCalendarDateLocal(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
 function vietnamDateKeyLocal(nowMs: number): string | null {
   if (!Number.isFinite(nowMs)) return null;
   const vn = new Date(nowMs + VIETNAM_UTC_OFFSET_MS);
@@ -169,7 +222,7 @@ function isPrepActionOverdueLocal(dueDate: string | null | undefined, nowMs: num
   if (!dueDate || nowMs === undefined || !Number.isFinite(nowMs)) return false;
   const todayKey = vietnamDateKeyLocal(nowMs);
   if (!todayKey) return false;
-  const trimmed = dueDate.trim();
+  const trimmed = cleanInlineTextLocal(dueDate, MAX_DATE_STR_CHARS);
   if (!trimmed) return false;
 
   const ymd = ISO_DATE_ONLY_RE.exec(trimmed);
@@ -177,15 +230,20 @@ function isPrepActionOverdueLocal(dueDate: string | null | undefined, nowMs: num
     const year = Number(ymd[1]);
     const month = Number(ymd[2]);
     const day = Number(ymd[3]);
-    const probe = new Date(Date.UTC(year, month - 1, day));
-    if (
-      probe.getUTCFullYear() !== year ||
-      probe.getUTCMonth() !== month - 1 ||
-      probe.getUTCDate() !== day
-    ) {
+    if (!isValidCalendarDateLocal(year, month, day)) {
       return false;
     }
     return trimmed < todayKey;
+  }
+
+  const isoPrefix = ISO_DATE_PREFIX_RE.exec(trimmed);
+  if (isoPrefix) {
+    const year = Number(isoPrefix[1]);
+    const month = Number(isoPrefix[2]);
+    const day = Number(isoPrefix[3]);
+    if (!isValidCalendarDateLocal(year, month, day)) {
+      return false;
+    }
   }
 
   const parsedMs = Date.parse(trimmed);
@@ -195,22 +253,21 @@ function isPrepActionOverdueLocal(dueDate: string | null | undefined, nowMs: num
 }
 
 function formatVietnamDisplayDateLocal(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = cleanInlineTextLocal(raw, MAX_DATE_STR_CHARS);
   if (!trimmed) return '';
   const ymd = ISO_DATE_ONLY_RE.exec(trimmed);
   if (ymd) {
     const year = Number(ymd[1]);
     const month = Number(ymd[2]);
     const day = Number(ymd[3]);
-    const probe = new Date(Date.UTC(year, month - 1, day));
-    if (
-      probe.getUTCFullYear() === year &&
-      probe.getUTCMonth() === month - 1 &&
-      probe.getUTCDate() === day
-    ) {
-      return `${ymd[3]}/${ymd[2]}/${ymd[1]}`;
-    }
-    return '';
+    return isValidCalendarDateLocal(year, month, day) ? `${ymd[3]}/${ymd[2]}/${ymd[1]}` : '';
+  }
+  const isoPrefix = ISO_DATE_PREFIX_RE.exec(trimmed);
+  if (isoPrefix) {
+    const year = Number(isoPrefix[1]);
+    const month = Number(isoPrefix[2]);
+    const day = Number(isoPrefix[3]);
+    if (!isValidCalendarDateLocal(year, month, day)) return '';
   }
   const parsedMs = Date.parse(trimmed);
   if (Number.isNaN(parsedMs)) return '';
@@ -228,16 +285,26 @@ function isPrepActionOverdueForUi(
 }
 
 function formatHomePrepForCopyLocal(prep: HomeAgendaPrep, nowMs: number | undefined): string {
-  const title = prep.previousMeetingTitle.trim() || 'Cuộc họp';
-  const prevDate = formatVietnamDisplayDateLocal(prep.previousMeetingDate);
+  const title = cleanInlineTextLocal(prep.previousMeetingTitle, MAX_PREP_TEXT_CHARS) || 'Cuộc họp';
+  const cleanedPrevDate =
+    typeof prep.previousMeetingDate === 'string'
+      ? cleanInlineTextLocal(prep.previousMeetingDate, MAX_DATE_STR_CHARS)
+      : '';
+  const prevDate = cleanedPrevDate ? formatVietnamDisplayDateLocal(cleanedPrevDate) : '';
   const sections: string[] = [prevDate ? `Chuẩn bị họp: ${title} (${prevDate})` : `Chuẩn bị họp: ${title}`];
 
   const actionLines: string[] = [];
-  for (const action of prep.openActions.slice(0, MAX_PREP_DISPLAY_ITEMS)) {
-    const actionTitle = action.title.trim();
+  for (const action of prep.openActions) {
+    if (actionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
+    const actionTitle = cleanInlineTextLocal(action.title, MAX_PREP_TEXT_CHARS);
     if (!actionTitle) continue;
-    const dueLabel = action.dueDate ? formatVietnamDisplayDateLocal(action.dueDate) : '';
-    const overdue = isPrepActionOverdueForUi(action, nowMs);
+    const cleanedDueDate =
+      typeof action.dueDate === 'string' ? cleanInlineTextLocal(action.dueDate, MAX_DUE_DATE_CHARS) : '';
+    const dueLabel = cleanedDueDate ? formatVietnamDisplayDateLocal(cleanedDueDate) : '';
+    const overdue = isPrepActionOverdueForUi(
+      { dueDate: cleanedDueDate || null, overdue: action.overdue },
+      nowMs,
+    );
     const metaParts: string[] = [];
     if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
     if (overdue) metaParts.push('Quá hạn');
@@ -247,11 +314,12 @@ function formatHomePrepForCopyLocal(prep: HomeAgendaPrep, nowMs: number | undefi
     sections.push(`Việc còn dở:\n${actionLines.join('\n')}`);
   }
 
-  const decisionLines = prep.decisions
-    .slice(0, MAX_PREP_DISPLAY_ITEMS)
-    .map((d) => d.trim())
-    .filter((d) => d !== '')
-    .map((d) => `- ${d}`);
+  const decisionLines: string[] = [];
+  for (const d of prep.decisions) {
+    if (decisionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
+    const cleaned = cleanInlineTextLocal(d, MAX_PREP_TEXT_CHARS);
+    if (cleaned !== '') decisionLines.push(`- ${cleaned}`);
+  }
   if (decisionLines.length > 0) {
     sections.push(`Quyết định buổi trước:\n${decisionLines.join('\n')}`);
   }
@@ -379,13 +447,36 @@ function formatPrepSummaryCountsLocal(actionCount: number, decisionCount: number
   return parts.join(' · ');
 }
 
-function formatShortDate(raw: string): string {
-  if (!raw) return '';
-  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
-  if (ymd) return `${ymd[3]}/${ymd[2]}`;
-  const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return raw.trim().slice(0, 16);
-  return date.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+export function formatShortDate(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = cleanInlineTextLocal(raw, MAX_DATE_STR_CHARS);
+  if (!cleaned) return '';
+
+  const ymd = ISO_DATE_ONLY_RE.exec(cleaned);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    return isValidCalendarDateLocal(year, month, day) ? `${ymd[3]}/${ymd[2]}` : '';
+  }
+
+  const isoPrefix = ISO_DATE_PREFIX_RE.exec(cleaned);
+  if (isoPrefix) {
+    const year = Number(isoPrefix[1]);
+    const month = Number(isoPrefix[2]);
+    const day = Number(isoPrefix[3]);
+    if (!isValidCalendarDateLocal(year, month, day)) return '';
+  }
+
+  const parsedMs = Date.parse(cleaned);
+  if (!Number.isNaN(parsedMs)) {
+    const vnKey = vietnamDateKeyLocal(parsedMs);
+    if (!vnKey) return '';
+    const [, m, d] = vnKey.split('-');
+    return `${d}/${m}`;
+  }
+
+  return cleanInlineTextLocal(cleaned, MAX_SHORT_DATE_FALLBACK_CHARS);
 }
 
 export function buildPrepCard(
@@ -487,7 +578,8 @@ export function buildPrepCard(
       text.textContent = action.title;
       itemLi.appendChild(text);
 
-      if (action.dueDate || overdue) {
+      const formattedDue = action.dueDate ? formatShortDate(action.dueDate) : '';
+      if (formattedDue || overdue) {
         const dueGroup = doc.createElement('span');
         dueGroup.className = 'home-prep-due-group';
 
@@ -499,10 +591,10 @@ export function buildPrepCard(
           dueGroup.appendChild(overdueBadge);
         }
 
-        if (action.dueDate) {
+        if (formattedDue) {
           const due = doc.createElement('span');
           due.className = 'home-prep-due';
-          due.textContent = `Hạn ${formatShortDate(action.dueDate)}`;
+          due.textContent = `Hạn ${formattedDue}`;
           dueGroup.appendChild(due);
         }
         itemLi.appendChild(dueGroup);
@@ -565,8 +657,14 @@ export function buildPrepCard(
   copyStatus.setAttribute?.('role', 'status');
   copyStatus.setAttribute?.('aria-live', 'polite');
 
+  let copyInFlight = false;
   let copyOpSeq = 0;
   copyBtn.addEventListener('click', () => {
+    if (copyInFlight || copyBtn.disabled) return;
+    const hadFocus = doc.activeElement === copyBtn;
+    copyInFlight = true;
+    copyBtn.disabled = true;
+    copyBtn.setAttribute?.('aria-busy', 'true');
     const seq = ++copyOpSeq;
     const text = formatHomePrepForCopyLocal(prep, getNow());
     const write = onCopyPrep ?? defaultCopyPrepText;
@@ -576,17 +674,30 @@ export function buildPrepCard(
     } catch (err) {
       copyPromise = Promise.reject(err);
     }
-    void copyPromise
-      .then(() => {
-        if (seq !== copyOpSeq) return;
-        copyStatus.textContent = 'Đã sao chép';
+    const finishCopy = (ok: boolean): void => {
+      if (seq !== copyOpSeq) return;
+      copyInFlight = false;
+      if (copyBtn.isConnected !== false) {
+        copyBtn.disabled = false;
+        if (typeof copyBtn.removeAttribute === 'function') {
+          copyBtn.removeAttribute('aria-busy');
+        } else {
+          copyBtn.setAttribute?.('aria-busy', 'false');
+        }
+        const docBody = (doc as { body?: unknown }).body;
+        if (hadFocus && (doc.activeElement === null || doc.activeElement === docBody)) {
+          copyBtn.focus?.();
+        }
+      }
+      if (copyStatus.isConnected !== false) {
+        copyStatus.textContent = ok ? 'Đã sao chép' : 'Không sao chép được';
         copyStatus.classList.toggle('hidden', false);
-      })
-      .catch(() => {
-        if (seq !== copyOpSeq) return;
-        copyStatus.textContent = 'Không sao chép được';
-        copyStatus.classList.toggle('hidden', false);
-      });
+      }
+    };
+    void copyPromise.then(
+      () => finishCopy(true),
+      () => finishCopy(false),
+    );
   });
 
   actionsRow.appendChild(copyBtn);
@@ -1130,6 +1241,8 @@ export interface HomeApplier {
   selectRecentFilter(filter: HomeRecentFilterId): boolean;
   hasUpcomingEvents(): boolean;
   hasRecentMeetings(): boolean;
+  isSignedIn(): boolean;
+  isAgendaEnabled(): boolean;
 }
 
 const SIGNED_IN_ORG_RE = /^Đã đăng nhập \((.+?)\)(?:,|$)/;
@@ -1337,9 +1450,15 @@ export function createHomeApplier(
   };
 
   apply.hasUpcomingEvents = (): boolean =>
-    Boolean(latestState && latestState.agendaEnabled && latestState.upcomingEvents.length > 0);
+    Boolean(latestState && !isDisconnectedHomeState(latestState) && latestState.agendaEnabled && latestState.upcomingEvents.length > 0);
 
-  apply.hasRecentMeetings = (): boolean => latestRecentItems.length > 0;
+  apply.hasRecentMeetings = (): boolean =>
+    Boolean(latestState && !isDisconnectedHomeState(latestState) && latestRecentItems.length > 0);
+
+  apply.isSignedIn = (): boolean => Boolean(latestState && !isDisconnectedHomeState(latestState));
+
+  apply.isAgendaEnabled = (): boolean =>
+    Boolean(latestState && !isDisconnectedHomeState(latestState) && latestState.agendaEnabled);
 
   return apply;
 }
@@ -1360,9 +1479,13 @@ export interface CountdownTickerHandle {
   isRunning(): boolean;
 }
 
-/** Visibility-aware client-side countdown ticker: runs every 30s while visible, pauses when hidden, syncs on visibility restore (#9855). */
+/** Visibility-aware client-side countdown ticker: runs every 30s while visible, pauses when hidden, syncs on visibility restore (#9855/#10302). */
 export function createVisibilityCountdownTicker(options: CountdownTickerOptions): CountdownTickerHandle {
-  const intervalMs = options.intervalMs ?? HOME_COUNTDOWN_TICK_MS;
+  const rawIntervalMs = options.intervalMs;
+  const normalizedIntervalMs =
+    typeof rawIntervalMs === 'number' && Number.isFinite(rawIntervalMs) ? Math.floor(rawIntervalMs) : 0;
+  const intervalMs =
+    normalizedIntervalMs >= 1 ? Math.min(normalizedIntervalMs, MAX_COUNTDOWN_TICK_MS) : HOME_COUNTDOWN_TICK_MS;
   const setIntervalFn = options.setIntervalFn ?? ((cb, ms) => setInterval(cb, ms));
   const clearIntervalFn = options.clearIntervalFn ?? ((id) => clearInterval(id));
   let timerId: ReturnType<typeof setInterval> | null = null;
@@ -1375,6 +1498,14 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
     }
   };
 
+  const runTickSafely = (): void => {
+    try {
+      options.onTick();
+    } catch {
+      // Keep countdown ticker resilient when a tick callback throws.
+    }
+  };
+
   const start = (): void => {
     if (disposed || timerId !== null) return;
     const id = setIntervalFn(() => {
@@ -1382,7 +1513,7 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
         stop();
         return;
       }
-      options.onTick();
+      runTickSafely();
     }, intervalMs);
     if (typeof id === 'object' && id !== null && 'unref' in id && typeof (id as { unref?: unknown }).unref === 'function') {
       (id as { unref: () => void }).unref();
@@ -1404,8 +1535,12 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
     if (options.isHidden()) {
       stop();
     } else if (options.hasUpcoming()) {
-      options.onTick();
-      start();
+      runTickSafely();
+      if (!disposed && !options.isHidden() && options.hasUpcoming()) {
+        start();
+      }
+    } else {
+      stop();
     }
   };
 
@@ -1488,6 +1623,7 @@ export interface DisclosureElements {
     setAttribute(name: string, value: string): void;
     getAttribute(name: string): string | null;
     addEventListener(type: string, cb: () => void): void;
+    removeEventListener?(type: string, cb: () => void): void;
   };
   readonly body: {
     setAttribute(name: string, value: string): void;
@@ -1497,11 +1633,17 @@ export interface DisclosureElements {
   readonly label: string;
 }
 
+export interface DisclosureToggleHandle {
+  (open?: boolean): boolean;
+  dispose(): void;
+}
+
 /** Wires a collapsible grid disclosure toggle, keeping aria-expanded and inert synchronized. */
-export function bindDisclosureToggle(opts: DisclosureElements): (open?: boolean) => boolean {
+export function bindDisclosureToggle(opts: DisclosureElements): DisclosureToggleHandle {
   const { toggle, body, label } = opts;
   let isOpen = toggle.getAttribute('aria-expanded') !== 'false';
-  const apply = (next = !isOpen): boolean => {
+  let disposed = false;
+  const apply = ((next = !isOpen): boolean => {
     isOpen = next;
     toggle.setAttribute('aria-expanded', next ? 'true' : 'false');
     toggle.textContent = next ? 'Thu gọn' : 'Mở rộng';
@@ -1511,11 +1653,18 @@ export function bindDisclosureToggle(opts: DisclosureElements): (open?: boolean)
     if (next) body.removeAttribute('inert');
     else body.setAttribute('inert', '');
     return isOpen;
+  }) as DisclosureToggleHandle;
+  const onClick = (): void => {
+    if (disposed) return;
+    apply(!isOpen);
+  };
+  apply.dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    toggle.removeEventListener?.('click', onClick);
   };
   apply(isOpen);
-  toggle.addEventListener('click', () => {
-    apply(!isOpen);
-  });
+  toggle.addEventListener('click', onClick);
   return apply;
 }
 
@@ -1549,14 +1698,18 @@ export function bootHomeUi(): void {
   const macPermsBody = document.getElementById('home-mac-perms-body');
   if (!statusList || !primaryBox || !secondaryBox) return;
 
+  const disclosureDisposers: Array<() => void> = [];
   if (upcomingToggle && upcomingBody) {
-    bindDisclosureToggle({ toggle: upcomingToggle, body: upcomingBody, label: 'Cuộc họp sắp tới' });
+    const handle = bindDisclosureToggle({ toggle: upcomingToggle, body: upcomingBody, label: 'Cuộc họp sắp tới' });
+    disclosureDisposers.push(() => handle.dispose());
   }
   if (recentToggle && recentBody) {
-    bindDisclosureToggle({ toggle: recentToggle, body: recentBody, label: 'Cuộc họp vừa ghi gần đây' });
+    const handle = bindDisclosureToggle({ toggle: recentToggle, body: recentBody, label: 'Cuộc họp vừa ghi gần đây' });
+    disclosureDisposers.push(() => handle.dispose());
   }
   if (permsToggle && macPermsBody) {
-    bindDisclosureToggle({ toggle: permsToggle, body: macPermsBody, label: 'Quyền ghi âm macOS' });
+    const handle = bindDisclosureToggle({ toggle: permsToggle, body: macPermsBody, label: 'Quyền ghi âm macOS' });
+    disclosureDisposers.push(() => handle.dispose());
   }
 
   let disposed = false;
@@ -1623,16 +1776,21 @@ export function bootHomeUi(): void {
     document,
   );
 
-  upcomingRefresh?.addEventListener('click', () => {
+  const onUpcomingRefreshClick = (): void => {
+    if (!applyState.isAgendaEnabled()) return;
     runGuardedIpc('refresh-agenda', () => bridge.homeRefreshAgenda());
-  });
-  recentRefresh?.addEventListener('click', () => {
-    if (recentRefresh.getAttribute?.('aria-disabled') === 'true') return;
+  };
+  const onRecentRefreshClick = (): void => {
+    if (!applyState.hasRecentMeetings()) return;
+    if (recentRefresh?.getAttribute?.('aria-disabled') === 'true') return;
     runGuardedIpc('refresh-recent', () => bridge.homeRefreshRecent?.());
-  });
-  permsRefresh?.addEventListener('click', () => {
+  };
+  const onPermsRefreshClick = (): void => {
     runGuardedIpc('refresh-permissions', () => bridge.homeRefreshPermissions());
-  });
+  };
+  upcomingRefresh?.addEventListener('click', onUpcomingRefreshClick);
+  recentRefresh?.addEventListener('click', onRecentRefreshClick);
+  permsRefresh?.addEventListener('click', onPermsRefreshClick);
 
   const countdownTicker = createVisibilityCountdownTicker({
     intervalMs: HOME_COUNTDOWN_TICK_MS,
@@ -1671,8 +1829,11 @@ export function bootHomeUi(): void {
     },
     isFilterBarVisible: isRecentFilterBarVisible,
     onRefresh: () => {
-      runGuardedIpc('refresh-agenda', () => bridge.homeRefreshAgenda());
-      if (recentRefresh?.getAttribute?.('aria-disabled') !== 'true') {
+      if (!applyState.isSignedIn()) return;
+      if (applyState.isAgendaEnabled()) {
+        runGuardedIpc('refresh-agenda', () => bridge.homeRefreshAgenda());
+      }
+      if (applyState.hasRecentMeetings() && recentRefresh?.getAttribute?.('aria-disabled') !== 'true') {
         runGuardedIpc('refresh-recent', () => bridge.homeRefreshRecent?.());
       }
     },
@@ -1682,22 +1843,43 @@ export function bootHomeUi(): void {
   });
 
   let receivedPushedState = false;
-  const disposeHomeState = bridge.onHomeState((state) => {
-    if (disposed) return;
-    receivedPushedState = true;
-    applyState(state);
-    countdownTicker.sync();
-  });
+  let disposeHomeState: (() => void) | undefined;
 
   const cleanup = (): void => {
     if (disposed) return;
     disposed = true;
+    inFlightIpc.clear();
     window.removeEventListener?.('beforeunload', cleanup);
     window.removeEventListener?.('pagehide', cleanup);
+    upcomingRefresh?.removeEventListener?.('click', onUpcomingRefreshClick);
+    recentRefresh?.removeEventListener?.('click', onRecentRefreshClick);
+    permsRefresh?.removeEventListener?.('click', onPermsRefreshClick);
+    for (const disposeDisclosure of disclosureDisposers) {
+      disposeDisclosure();
+    }
     countdownTicker.dispose();
     disposeShortcuts();
-    disposeHomeState?.();
+    if (typeof disposeHomeState === 'function') {
+      try {
+        disposeHomeState();
+      } catch {
+        // Ignore bridge unsubscribe errors during teardown.
+      }
+    }
   };
+
+  try {
+    disposeHomeState = bridge.onHomeState((state) => {
+      if (disposed) return;
+      receivedPushedState = true;
+      applyState(state);
+      countdownTicker.sync();
+    });
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+
   window.addEventListener?.('beforeunload', cleanup, { once: true });
   window.addEventListener?.('pagehide', cleanup, { once: true });
 

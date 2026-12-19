@@ -334,6 +334,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.shift-understaffed';
     case 'overtime-cap-risk':
       return 'hr.ops.feed.items.overtime-cap-risk';
+    case 'kiosk-offline-pending':
+      return 'hr.ops.feed.items.kiosk-offline-pending';
+    case 'kiosk-anomaly-review':
+      return 'hr.ops.feed.items.kiosk-anomaly-review';
   }
 }
 
@@ -379,6 +383,10 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.shiftUnderstaffed';
     case 'overtimeCapRisk':
       return 'hr.ops.feed.brief.overtimeCapRisk';
+    case 'kioskOfflinePending':
+      return 'hr.ops.feed.brief.kioskOfflinePending';
+    case 'kioskAnomalyReview':
+      return 'hr.ops.feed.brief.kioskAnomalyReview';
   }
 }
 
@@ -415,6 +423,12 @@ export function formatActionFeedDaysHint(
 
 export type ActionFeedNavigationTarget =
   | { kind: 'in-app'; targetTab: 'team'; buttonLabelKey: MessageKey }
+  | {
+      kind: 'in-app-section';
+      section: 'kiosk-offline';
+      filterHighSkew?: boolean;
+      buttonLabelKey: MessageKey;
+    }
   | { kind: 'web-only'; guidanceKey: MessageKey };
 
 function webGuidanceKeyForHref(href: string): MessageKey {
@@ -427,12 +441,28 @@ function webGuidanceKeyForHref(href: string): MessageKey {
 
 /**
  * Resolves safe navigation for Action Feed items: pending approvals route in-app to the 'team' tab
- * when available; web-only items always display read-only guidance without external URL launches.
+ * when available; kiosk offline & anomaly items open the in-screen offline punch review section;
+ * web-only items always display read-only guidance without external URL launches.
  */
 export function resolveActionFeedNavigation(
   item: Pick<HrActionFeedItem, 'id' | 'category' | 'href'>,
   options: { canOpenTeam: boolean },
 ): ActionFeedNavigationTarget {
+  if (item.id === 'kiosk-offline-pending' || item.category === 'kiosk_offline_pending') {
+    return {
+      kind: 'in-app-section',
+      section: 'kiosk-offline',
+      buttonLabelKey: 'hr.kiosk.ops.openOfflineQueue',
+    };
+  }
+  if (item.id === 'kiosk-anomaly-review' || item.category === 'kiosk_anomaly_review') {
+    return {
+      kind: 'in-app-section',
+      section: 'kiosk-offline',
+      filterHighSkew: true,
+      buttonLabelKey: 'hr.kiosk.ops.reviewAnomalies',
+    };
+  }
   const isPendingApproval =
     item.id === 'pending-approvals' ||
     item.id === 'pending-approvals-l1' ||

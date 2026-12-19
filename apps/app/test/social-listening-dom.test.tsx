@@ -10,6 +10,7 @@ import type {
   SocialListeningItemsTrends,
   SocialListeningSource,
   SocialListeningTrendRange,
+  SocialListeningWeeklyDigest,
 } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -35,6 +36,25 @@ const state = vi.hoisted(() => ({
   } satisfies SocialListeningItemsSummary,
   sources: [] as SocialListeningSource[],
   items: [] as SocialListeningItem[],
+  digest: {
+    windowStart: '2026-12-12T00:00:00.000Z',
+    windowEnd: '2026-12-19T00:00:00.000Z',
+    total: 0,
+    prevTotal: 0,
+    totalDelta: 0,
+    sentiment: { positive: 0, neutral: 0, negative: 0, urgent_complaint: 0, unclassified: 0 },
+    negativeAndUrgent: 0,
+    prevNegativeAndUrgent: 0,
+    negativeDelta: 0,
+    reviewCount: 0,
+    avgRating: null,
+    prevAvgRating: null,
+    ratingDelta: null,
+    unresolvedUrgentCount: 0,
+    topUrgentItems: [],
+    topKeywords: [],
+    topPlatforms: [],
+  } satisfies SocialListeningWeeklyDigest,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -67,6 +87,9 @@ vi.mock('../src/lib/api.ts', async () => {
             }
             if (key === 'social.listening.items.summary') {
               return { queryKey: path, queryFn: async () => state.summary };
+            }
+            if (key === 'social.listening.digest.weekly') {
+              return { queryKey: path, queryFn: async () => state.digest };
             }
             if (key === 'social.listening.sources.list') {
               return { queryKey: path, queryFn: async () => ({ sources: state.sources }) };
@@ -241,6 +264,7 @@ describe('Social Listening trends & webhook setup presets DOM interactions (#101
       orgs: [{ id: 'o1', slug: 'acme', name: 'Acme', role: 'owner' }],
     });
     state.qc.setQueryData(orpc.social.listening.items.summary.queryOptions({ input: {} }).queryKey, state.summary);
+    state.qc.setQueryData(orpc.social.listening.digest.weekly.queryOptions({ input: {} }).queryKey, state.digest);
     state.qc.setQueryData(orpc.social.listening.sources.list.queryOptions({ input: {} }).queryKey, { sources: state.sources });
     state.qc.setQueryData(
       orpc.social.listening.items.list.queryOptions({ input: { limit: 40 } }).queryKey,

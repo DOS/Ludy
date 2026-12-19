@@ -211,6 +211,75 @@ export const zSocialListeningItemsTrends = z.strictObject({
 });
 export type SocialListeningItemsTrends = z.infer<typeof zSocialListeningItemsTrends>;
 
+export const zSocialListeningWeeklyDigestInput = z.strictObject({
+  sourceId: zId.optional(),
+});
+export type SocialListeningWeeklyDigestInput = z.infer<typeof zSocialListeningWeeklyDigestInput>;
+
+export const zSocialListeningDigestSentimentCounts = z.strictObject({
+  positive: z.number().int().min(0),
+  neutral: z.number().int().min(0),
+  negative: z.number().int().min(0),
+  urgent_complaint: z.number().int().min(0),
+  unclassified: z.number().int().min(0),
+});
+export type SocialListeningDigestSentimentCounts = z.infer<typeof zSocialListeningDigestSentimentCounts>;
+
+export const zSocialListeningDigestUrgentItem = z.strictObject({
+  id: zId,
+  platform: z.string(),
+  itemKind: z.enum(SOCIAL_LISTENING_ITEM_KINDS),
+  authorName: z.string().nullable(),
+  snippet: z.string(),
+  rating: z.number().int().min(1).max(5).nullable(),
+  sentiment: z.enum(SOCIAL_LISTENING_SENTIMENTS),
+  publishedAt: z.string(),
+});
+export type SocialListeningDigestUrgentItem = z.infer<typeof zSocialListeningDigestUrgentItem>;
+
+export const zSocialListeningWeeklyDigest = z.strictObject({
+  windowStart: z.string(),
+  windowEnd: z.string(),
+  total: z.number().int().min(0),
+  prevTotal: z.number().int().min(0),
+  totalDelta: z.number().int(),
+  sentiment: zSocialListeningDigestSentimentCounts,
+  negativeAndUrgent: z.number().int().min(0),
+  prevNegativeAndUrgent: z.number().int().min(0),
+  negativeDelta: z.number().int(),
+  reviewCount: z.number().int().min(0),
+  avgRating: z.number().min(1).max(5).nullable(),
+  prevAvgRating: z.number().min(1).max(5).nullable(),
+  ratingDelta: z.number().nullable(),
+  unresolvedUrgentCount: z.number().int().min(0),
+  topUrgentItems: z.array(zSocialListeningDigestUrgentItem).max(3),
+  topKeywords: z
+    .array(
+      z.strictObject({
+        keyword: z.string(),
+        count: z.number().int().min(1),
+      }),
+    )
+    .max(5),
+  topPlatforms: z
+    .array(
+      z.strictObject({
+        platform: z.string(),
+        count: z.number().int().min(1),
+        negativeCount: z.number().int().min(0),
+      }),
+    )
+    .max(5),
+});
+export type SocialListeningWeeklyDigest = z.infer<typeof zSocialListeningWeeklyDigest>;
+
+export const zSocialListeningItemGetOutput = z.strictObject({
+  item: zSocialListeningItem,
+  aiStopped: z.boolean(),
+  aiBudgetSpent: z.boolean(),
+});
+export type SocialListeningItemGetOutput = z.infer<typeof zSocialListeningItemGetOutput>;
+
 export const zSocialListeningItemTriageInput = z.strictObject({
   id: zId,
   status: z.enum(SOCIAL_LISTENING_ITEM_STATUSES).optional(),
@@ -316,6 +385,7 @@ export const socialListeningContract = {
         nextCursor: z.string().nullable(),
       }),
     ),
+    get: oc.input(z.strictObject({ id: zId })).output(zSocialListeningItemGetOutput),
     summary: oc.input(z.strictObject({})).output(zSocialListeningItemsSummary),
     trends: oc.input(zSocialListeningItemsTrendsInput).output(zSocialListeningItemsTrends),
     triage: oc.input(zSocialListeningItemTriageInput).output(z.strictObject({ item: zSocialListeningItem })),
@@ -333,5 +403,8 @@ export const socialListeningContract = {
         }),
       )
       .output(z.strictObject({ item: zSocialListeningItem, taskId: zId })),
+  },
+  digest: {
+    weekly: oc.input(zSocialListeningWeeklyDigestInput).output(zSocialListeningWeeklyDigest),
   },
 };

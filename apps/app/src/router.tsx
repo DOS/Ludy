@@ -176,6 +176,7 @@ const HrEmployeesPage = lazyRouteComponent(() => import('./routes/hr-employees.t
 const HrSelfServicePage = lazyRouteComponent(() => import('./routes/hr-my.tsx'), 'HrSelfServicePage');
 const HrRecruitingPage = lazyRouteComponent(() => import('./routes/hr-recruiting.tsx'), 'HrRecruitingPage');
 const HrAttendancePage = lazyRouteComponent(() => import('./routes/hr-attendance.tsx'), 'HrAttendancePage');
+const HrKioskPage = lazyRouteComponent(() => import('./routes/hr-kiosk.tsx'), 'HrKioskPage');
 const HrDeclarationsPage = lazyRouteComponent(() => import('./routes/hr-declarations.tsx'), 'HrDeclarationsPage');
 const HrPayrollPage = lazyRouteComponent(() => import('./routes/hr-payroll.tsx'), 'HrPayrollPage');
 const HouseholdPage = lazyRouteComponent(() => import('./routes/household.tsx'), 'HouseholdPage');
@@ -543,6 +544,14 @@ const publicPreboardingRoute = createRoute({
   path: HR_PREBOARDING_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: PreboardingPublicPage,
+});
+
+// Shared branch attendance kiosk screen (#10096, Stage 38B): /kiosk (paired via #token= fragment or device token form, zero login).
+const hrKioskRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/kiosk',
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: HrKioskPage,
 });
 
 // Accept links are /-/invite#<token>. The token is moved from the address bar to storage before the sign-in
@@ -1163,11 +1172,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const socialNewRoute = createRoute({
   getParentRoute: () => socialRoute,
   path: 'new',
-  validateSearch: (search: Record<string, unknown>): { at?: string; idea?: string; occasion?: string; on?: string; channel?: string; photo?: string; mail?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { at?: string; idea?: string; listening?: string; occasion?: string; on?: string; channel?: string; photo?: string; mail?: string } => ({
     ...(typeof search.at === 'string' && !Number.isNaN(Date.parse(search.at)) ? { at: new Date(search.at).toISOString() } : {}),
     // ?occasion=<id>&on=<YYYY-MM-DD>: a post for an occasion of the calendar (#702).
     ...(typeof search.occasion === 'string' && OCCASION_IDS.has(search.occasion) && typeof search.on === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(search.on) ? { occasion: search.occasion, on: search.on } : {}),
     ...(typeof search.idea === 'string' && UUID.test(search.idea) ? { idea: search.idea.toLowerCase() } : {}),
+    // ?listening=<id>: a response draft made from a Social Listening item (#10225).
+    ...(typeof search.listening === 'string' && UUID.test(search.listening) ? { listening: search.listening.toLowerCase() } : {}),
     ...(typeof search.channel === 'string' && UUID.test(search.channel) ? { channel: search.channel.toLowerCase() } : {}),
     ...(typeof search.photo === 'string' && UUID.test(search.photo) ? { photo: search.photo.toLowerCase() } : {}),
     // ?mail=<inbound message id>: an AI draft from a forwarded mail of the Inbox (#779).
@@ -1567,6 +1578,7 @@ const routeTree = rootRoute.addChildren([
   publicCareersRoute,
   publicInterviewBookingRoute,
   publicPreboardingRoute,
+  hrKioskRoute,
   shareRoute,
   socialPlanPrintRoute,
   meetingMinutesRoute,

@@ -122,7 +122,7 @@ function normalizeTemplateTask(item: ProjectTemplateTaskItem): ProjectTemplateTa
   };
 }
 
-function parseStoredTemplateTasks(raw: unknown): ProjectTemplateTaskItem[] {
+export function parseStoredTemplateTasks(raw: unknown): ProjectTemplateTaskItem[] {
   const parsed = z.array(zProjectTemplateTaskItem).safeParse(raw);
   return parsed.success ? parsed.data.map(normalizeTemplateTask) : [];
 }
@@ -370,6 +370,9 @@ export const projectTemplateArchive = defineCommand({
         'cost_alert_tier',
         'margin_negative_alerted',
         'client_party_id',
+        'crm_quote_id',
+        'crm_deal_id',
+        'crm_sales_order_id',
         'start_on',
         'target_on',
         'health_status',

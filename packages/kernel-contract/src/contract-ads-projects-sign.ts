@@ -89,7 +89,11 @@ import {
   zProjectColumnReorderFields,
   zProjectColumnReorderResult,
   zProjectColumnUpdateInput,
+  zProjectByCrmSourceInput,
+  zProjectByCrmSourceResult,
   zProjectCreate,
+  zProjectCreateFromCrmQuoteFields,
+  zProjectCreateFromCrmQuoteResult,
   zProjectCreateFromTemplateFields,
   zProjectCreateFromTemplateResult,
   zProjectDetail,
@@ -207,12 +211,26 @@ import {
   zProjectTimeSummaryResult,
   zProjectTimeUnmarkBilledInput,
   zProjectTimeUnmarkBilledResult,
+  zProjectExpenseCostAuditInput,
+  zProjectExpenseCostAuditResult,
   zProjectExpenseCreateInput,
+  zProjectExpenseCreatePassthroughInvoiceDraftInput,
+  zProjectExpenseCreatePassthroughInvoiceDraftResult,
   zProjectExpenseDeleteInput,
   zProjectExpenseDeleteResult,
   zProjectExpenseListInput,
   zProjectExpenseListResult,
+  zProjectExpenseLiveFinanceStatusInput,
+  zProjectExpenseLiveFinanceStatusResult,
   zProjectExpenseMutateResult,
+  zProjectExpensePassthroughHandoffInput,
+  zProjectExpensePassthroughHandoffResult,
+  zProjectExpenseProposeFinanceVoucherInput,
+  zProjectExpenseProposeFinanceVoucherResult,
+  zProjectExpenseResetRejectedProposalInput,
+  zProjectExpenseResetRejectedProposalResult,
+  zProjectExpenseUnmarkBilledInput,
+  zProjectExpenseUnmarkBilledResult,
   zProjectExpenseUpdateFields,
   validProjectExpenseUpdateInput,
   PROJECT_EXPENSE_UPDATE_ISSUE,
@@ -327,6 +345,8 @@ import {
   zProjectTaskGoalAlignmentResult,
   zProjectTaskBulkUpdateFields,
   zProjectTaskBulkUpdateResult,
+  zProjectBulkTriageSuggestFields,
+  zProjectBulkTriageSuggestResult,
   zProjectIssueTemplatesListResult,
   zProjectIssueTemplateCreateInput,
   zProjectIssueTemplateUpdateFields,
@@ -481,6 +501,13 @@ import {
   zProjectIntakeFormRevokeInput,
   zProjectIntakeFormUpdateResult,
   zProjectIntakeFormUpdateRpcInput,
+  zProjectPortalDocRequestCreateInput,
+  zProjectPortalDocRequestDeleteInput,
+  zProjectPortalDocRequestDeleteResult,
+  zProjectPortalDocRequestListInput,
+  zProjectPortalDocRequestListResult,
+  zProjectPortalDocRequestMutateResult,
+  zProjectPortalDocRequestReviewInput,
   zProjectPortalFeedbackConvertToTaskInput,
   zProjectPortalFeedbackConvertToTaskResult,
   zProjectPortalFeedbackDigestInput,
@@ -990,6 +1017,35 @@ export const projectsContract = {
         .refine(validTemplateCreateFromSource, TEMPLATE_CREATE_FROM_SOURCE_ISSUE),
     )
     .output(zProjectCreateFromTemplateResult),
+  byCrmSource: oc.input(zProjectByCrmSourceInput).output(zProjectByCrmSourceResult),
+  createFromCrmQuote: oc
+    .input(
+      zProjectCreateFromCrmQuoteFields
+        .omit({ portalTokenHash: true })
+        .extend({ idempotencyKey: zId })
+        .superRefine((v, ctx) => {
+          if (v.templateId !== undefined && v.builtinKey !== undefined) {
+            ctx.addIssue({
+              code: 'custom',
+              message: 'Provide at most one of templateId or builtinKey',
+              path: ['templateId'],
+            });
+          }
+          if (v.startOn !== undefined && v.targetOn !== undefined && v.startOn > v.targetOn) {
+            ctx.addIssue({
+              code: 'custom',
+              message: 'startOn must be on or before targetOn',
+              path: ['targetOn'],
+            });
+          }
+        }),
+    )
+    .output(
+      zProjectCreateFromCrmQuoteResult.extend({
+        portalToken: z.string().nullable().optional(),
+        portalPath: z.string().nullable().optional(),
+      }),
+    ),
   getTaskRecurrence: oc.input(zProjectTaskRecurrenceGetInput).output(zProjectTaskRecurrenceView.nullable()),
   setTaskRecurrence: oc
     .input(zProjectTaskRecurrenceSetInput.extend({ idempotencyKey: zId }))
@@ -1064,6 +1120,9 @@ export const projectsContract = {
           .refine(validProjectTaskBulkUpdateInput, PROJECT_TASK_BULK_UPDATE_ISSUE),
       )
       .output(zProjectTaskBulkUpdateResult),
+    vyBulkTriageSuggest: oc
+      .input(zProjectBulkTriageSuggestFields.refine(uniqueBulkTaskIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE))
+      .output(zProjectBulkTriageSuggestResult),
     setCustomField: oc
       .input(zProjectTaskSetCustomFieldInput.extend({ idempotencyKey: zId }))
       .output(zProjectTaskSetCustomFieldResult),
@@ -1469,6 +1528,27 @@ export const projectsContract = {
     delete: oc
       .input(zProjectExpenseDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectExpenseDeleteResult),
+    proposeFinanceVoucher: oc
+      .input(zProjectExpenseProposeFinanceVoucherInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseProposeFinanceVoucherResult),
+    resetRejectedProposal: oc
+      .input(zProjectExpenseResetRejectedProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseResetRejectedProposalResult),
+    passthroughHandoff: oc
+      .input(zProjectExpensePassthroughHandoffInput)
+      .output(zProjectExpensePassthroughHandoffResult),
+    createPassthroughInvoiceDraft: oc
+      .input(zProjectExpenseCreatePassthroughInvoiceDraftInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseCreatePassthroughInvoiceDraftResult),
+    unmarkBilled: oc
+      .input(zProjectExpenseUnmarkBilledInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseUnmarkBilledResult),
+    liveFinanceStatus: oc
+      .input(zProjectExpenseLiveFinanceStatusInput)
+      .output(zProjectExpenseLiveFinanceStatusResult),
+    vyCostAudit: oc
+      .input(zProjectExpenseCostAuditInput)
+      .output(zProjectExpenseCostAuditResult),
   },
   handoverPack: {
     generateDraft: oc
@@ -1619,6 +1699,20 @@ export const projectsContract = {
     updateDraftWithVy: oc
       .input(zProjectPortalUpdateDraftWithVyInput)
       .output(zProjectPortalUpdateDraftWithVyResult),
+    docRequests: {
+      list: oc
+        .input(zProjectPortalDocRequestListInput)
+        .output(zProjectPortalDocRequestListResult),
+      create: oc
+        .input(zProjectPortalDocRequestCreateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalDocRequestMutateResult),
+      review: oc
+        .input(zProjectPortalDocRequestReviewInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalDocRequestMutateResult),
+      delete: oc
+        .input(zProjectPortalDocRequestDeleteInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalDocRequestDeleteResult),
+    },
   },
   intakeForms: {
     list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),

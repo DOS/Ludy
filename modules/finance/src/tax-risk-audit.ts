@@ -39,6 +39,8 @@ import {
   buildManagerialPnl,
   evaluateTaxRiskAudit,
   findCashVouchersAboveThreshold,
+  provisionalCitPaymentCutoff,
+  sumProvisionalCitPayments3334,
   type ManagerialPnlChannelInput,
   type ManagerialPnlCustomerInput,
   type ManagerialPnlLedgerLine,
@@ -522,8 +524,9 @@ async function readCitDeductibilityProvisionalFacts(
   }
 
   const yearInputs = (await readYearInputs(ctx, entity, year)).thisYear;
+  const paymentCutoff = provisionalCitPaymentCutoff(year, monthNumber, b.last);
 
-  const [ytdRes, capRes, tk811Res] = await Promise.all([
+  const [ytdRes, capRes, tk811Res, prov3334Res] = await Promise.all([
     sql<{
       interest_6351: string;
       interest_515: string;
@@ -532,7 +535,6 @@ async function readCitDeductibilityProvisionalFacts(
       welfare_3532: string;
       welfare_direct: string;
       salary_334_credit: string;
-      provisional_3334_debit: string;
     }>`
       WITH scoped_lines AS (
         SELECT
@@ -575,7 +577,6 @@ async function readCitDeductibilityProvisionalFacts(
             OR ${prefixConditionSql(sql.ref('l.account_code'), '214')}
             OR ${prefixConditionSql(sql.ref('l.account_code'), '3532')}
             OR ${prefixConditionSql(sql.ref('l.account_code'), '334')}
-            OR ${prefixConditionSql(sql.ref('l.account_code'), '3334')}
           )
       )
       SELECT
@@ -621,10 +622,7 @@ async function readCitDeductibilityProvisionalFacts(
         ), 0)::text AS welfare_direct,
         COALESCE(pg_catalog.sum(credit) FILTER (
           WHERE source_type <> 'finance.opening_balance' AND ${prefixConditionSql(sql.ref('account_code'), '334')}
-        ), 0)::text AS salary_334_credit,
-        COALESCE(pg_catalog.sum(debit) FILTER (
-          WHERE source_type <> 'finance.opening_balance' AND ${prefixConditionSql(sql.ref('account_code'), '3334')}
-        ), 0)::text AS provisional_3334_debit
+        ), 0)::text AS salary_334_credit
       FROM scoped_lines`.execute(ctx.trx),
     sql<{ paid_in_4111: string }>`
       SELECT COALESCE(pg_catalog.sum(l.credit - l.debit), 0)::text AS paid_in_4111
@@ -669,6 +667,29 @@ async function readCitDeductibilityProvisionalFacts(
           WHERE c.org_id = e.org_id AND c.entry_id = e.id
             AND ${prefixConditionSql(sql.ref('c.account_code'), '911')}
         )`.execute(ctx.trx),
+    monthNumber >= 10
+      ? sql<{ entry_date: string; debit: string; description: string }>`
+          SELECT
+            pg_catalog.to_char(e.entry_date, 'YYYY-MM-DD') AS entry_date,
+            COALESCE(pg_catalog.sum(l.debit), 0)::text AS debit,
+            COALESCE(e.description, '') AS description
+          FROM ludy_finance.journal_line l
+          JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+          WHERE l.org_id = ${ctx.orgId}::uuid
+            AND l.legal_entity_id = ${entity}::uuid
+            AND ${prefixConditionSql(sql.ref('l.account_code'), '3334')}
+            AND l.debit > 0
+            AND e.source_type <> 'finance.opening_balance'
+            AND e.entry_date >= ${yearStart}::date
+            AND e.entry_date <= ${paymentCutoff}::date
+            AND e.reverses_entry_id IS NULL
+            AND ${latestRevision('e')}
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_finance.journal_entry r
+              WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
+            )
+          GROUP BY e.entry_date, COALESCE(e.description, '')`.execute(ctx.trx)
+      : Promise.resolve({ rows: [] as { entry_date: string; debit: string; description: string }[] }),
   ]);
 
   const ytdRow = ytdRes.rows[0];
@@ -679,10 +700,25 @@ async function readCitDeductibilityProvisionalFacts(
   const tk811PenaltyEntryCount = Number(tk811Row?.penalty_entry_count ?? 0);
 
   let citEstimateYtd: string | null = null;
+  let citCalendarYear = true;
   if (monthNumber >= 10 && year >= CIT_RATE_FIRST_YEAR) {
     const est = await financeCitEstimate(ctx, { quarter: `${year}-Q4`, legalEntityId: entity }, b.last);
-    citEstimateYtd = est.estimateYtd;
+    citCalendarYear = est.calendarYear;
+    if (est.calendarYear) {
+      citEstimateYtd = est.estimateYtd;
+    }
   }
+
+  const provisionalPaid3334 = sumProvisionalCitPayments3334({
+    year,
+    monthNumber,
+    periodLastDate: b.last,
+    entries: prov3334Res.rows.map((r) => ({
+      entryDate: r.entry_date,
+      debit: r.debit,
+      description: r.description,
+    })),
+  });
 
   return {
     applicable: true,
@@ -703,7 +739,8 @@ async function readCitDeductibilityProvisionalFacts(
     ytdWelfareExpense: canonical(ytdWelfare),
     ytd334SalaryCredit: canonical(money(ytdRow?.salary_334_credit ?? '0')),
     citEstimateYtd,
-    provisionalPaid3334: canonical(money(ytdRow?.provisional_3334_debit ?? '0')),
+    provisionalPaid3334,
+    calendarYear: citCalendarYear,
   };
 }
 

@@ -449,9 +449,10 @@ export const zOwnerTaxBriefOut = z.object({
     requiredRiskLevel: zOwnerTaxBriefRiskLevel,
   }),
   ledgerFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  ledgerEntriesFingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   briefSha256: z.string().regex(/^[0-9a-f]{64}$/),
   confirmationStatus: zOwnerTaxBriefConfirmationStatus,
-  invalidatedReason: z.enum(['new_entries_posted']).nullable(),
+  invalidatedReason: z.enum(['new_entries_posted', 'filing_receipts_changed', 'brief_changed']).nullable(),
   latestConfirmation: z
     .object({
       id: zId,
@@ -470,6 +471,7 @@ export const zOwnerTaxBriefConfirmAsk = z.object({
   period: zMonth,
   legalEntityId: zId.optional(),
   ledgerFingerprint: z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/),
+  briefSha256: z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/),
 });
 export type OwnerTaxBriefConfirmAsk = z.infer<typeof zOwnerTaxBriefConfirmAsk>;
 
@@ -512,6 +514,8 @@ export const zCarryForwardListAsk = z.object({
   toMonth: zMonth,
   legalEntityId: zId.optional(),
   status: zCarryForwardStatus.optional(),
+  after: zId.optional(),
+  limit: z.number().int().min(1).max(200).optional(),
 });
 export type CarryForwardListAsk = z.infer<typeof zCarryForwardListAsk>;
 
@@ -541,6 +545,8 @@ export const zCarryForwardListOut = z.object({
     dismissed: z.number().int().nonnegative(),
   }),
   items: z.array(zCarryForwardItem),
+  truncated: z.boolean(),
+  nextCursor: zId.nullable(),
 });
 export type CarryForwardListOut = z.infer<typeof zCarryForwardListOut>;
 

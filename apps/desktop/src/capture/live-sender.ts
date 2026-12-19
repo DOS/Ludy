@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Desktop live-notes piece sender & the local recording store's interface (ADR-0052 L4a & crash-safe recovery).
 // Matches packages/meeting-recorder/src/live.ts semantics: sequential 15 s pieces, keeps header seq 0 on overflow,
-// retries transient errors (5xx/429/network), stops on permanent 4xx (400/401/403/404/409/413/422), and stores full-recording chunks cleanly on disk.
+// retries transient errors (5xx/408/429/network), stops on permanent 4xx (all 4xx except 408/429), and stores full-recording chunks cleanly on disk.
 import type { SecretBox } from '../token-store.ts';
 import { createSealedRecordingStore, type SealedStoreOptions } from './recording-store.ts';
 
 export const LIVE_MAX_SEQ = 999;
 const MAX_LENGTH_SECONDS = 120;
-const PERMANENT_STATUSES: readonly number[] = [400, 401, 403, 404, 409, 413, 422];
+const DEFAULT_MAX_RETRIES = 3;
+const MAX_ALLOWED_RETRIES = 20;
+const DEFAULT_BASE_DELAY_MS = 1000;
+const MAX_BACKOFF_DELAY_MS = 300_000;
+const DEFAULT_MAX_QUEUE = 8;
+const DEFAULT_FINISH_TIMEOUT_MS = 10_000;
+const MAX_FINISH_TIMEOUT_MS = 300_000;
 
 export interface LivePieceInput {
   seq: number;
@@ -22,8 +28,41 @@ export function liveLengthSeconds(durationMs: number): number {
 }
 
 export function isPermanentLiveError(error: unknown): boolean {
-  const status = typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined;
-  return typeof status === 'number' && PERMANENT_STATUSES.includes(status);
+  if (typeof error !== 'object' || error === null) return false;
+  let status: unknown;
+  try {
+    status = (error as { status?: unknown }).status;
+  } catch {
+    return false;
+  }
+  return (
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
+
+function normalizeMaxRetries(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_MAX_RETRIES;
+  return Math.min(MAX_ALLOWED_RETRIES, Math.max(0, Math.floor(value)));
+}
+
+function normalizeBaseDelayMs(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_BASE_DELAY_MS;
+  return Math.min(MAX_BACKOFF_DELAY_MS, Math.max(0, value));
+}
+
+function normalizeMaxQueue(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_MAX_QUEUE;
+  return Math.max(1, Math.floor(value));
+}
+
+function normalizeFinishTimeoutMs(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_FINISH_TIMEOUT_MS;
+  return Math.min(MAX_FINISH_TIMEOUT_MS, Math.max(0, value));
 }
 
 export interface LiveSenderOptions {
@@ -50,6 +89,7 @@ export interface LiveSender {
 
 function defaultLiveSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
+  const delayMs = Number.isFinite(ms) ? Math.min(MAX_BACKOFF_DELAY_MS, Math.max(0, ms)) : 0;
   return new Promise<void>((resolve) => {
     const onAbort = () => {
       clearTimeout(timer);
@@ -58,15 +98,15 @@ function defaultLiveSleep(ms: number, signal?: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
       resolve();
-    }, Math.max(0, ms));
+    }, delayMs);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
 export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender {
-  const maxRetries = options.maxRetries ?? 3;
-  const baseDelayMs = options.baseDelayMs ?? 1000;
-  const maxQueue = options.maxQueue ?? 8;
+  const maxRetries = normalizeMaxRetries(options.maxRetries);
+  const baseDelayMs = normalizeBaseDelayMs(options.baseDelayMs);
+  const maxQueue = normalizeMaxQueue(options.maxQueue);
   const sleep = options.sleep ?? defaultLiveSleep;
   const isPermanent = options.isPermanent ?? isPermanentLiveError;
   const queue: LivePieceInput[] = [];
@@ -78,6 +118,20 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
   let stopped = false;
   let running = false;
   const idleWaiters: Array<() => void> = [];
+
+  const safeIsPermanent = (error: unknown): boolean => {
+    try {
+      return Boolean(isPermanent(error));
+    } catch {
+      return false;
+    }
+  };
+
+  const backoffDelayMs = (attempt: number): number => {
+    const raw = baseDelayMs * 2 ** attempt;
+    if (!Number.isFinite(raw)) return MAX_BACKOFF_DELAY_MS;
+    return Math.min(MAX_BACKOFF_DELAY_MS, Math.max(0, raw));
+  };
 
   const wakeIdleWaiters = () => {
     for (const wake of idleWaiters.splice(0)) wake();
@@ -116,12 +170,16 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
 
   const deliver = async (piece: LivePieceInput): Promise<void> => {
     for (let attempt = 0; ; attempt += 1) {
+      if (stopped) {
+        dropped += 1;
+        return;
+      }
       try {
         await options.send(piece);
         sent += 1;
         return;
       } catch (error) {
-        if (isPermanent(error)) {
+        if (safeIsPermanent(error)) {
           dropped += 1;
           stopForGood();
           return;
@@ -131,7 +189,7 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
           return;
         }
       }
-      await sleepAbortable(baseDelayMs * 2 ** attempt);
+      await sleepAbortable(backoffDelayMs(attempt));
       if (stopped) {
         dropped += 1;
         return;
@@ -159,12 +217,22 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
   return {
     push(bytes, mimeType, durationMs) {
       try {
-        if (stopped || finishing || bytes.byteLength === 0) return;
+        if (stopped || finishing) return;
+        if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return;
+        if (typeof mimeType !== 'string') return;
+        const normalizedMimeType = mimeType.trim();
+        if (normalizedMimeType.length === 0) return;
         if (nextSeq > LIVE_MAX_SEQ) {
           dropped += 1;
           return;
         }
-        queue.push({ seq: nextSeq, lengthSeconds: liveLengthSeconds(durationMs), bytes, mimeType });
+        const snapshot = new Uint8Array(bytes);
+        queue.push({
+          seq: nextSeq,
+          lengthSeconds: liveLengthSeconds(durationMs),
+          bytes: snapshot,
+          mimeType: normalizedMimeType,
+        });
         nextSeq += 1;
         while (queue.length > maxQueue) {
           const at = queue.findIndex((p) => p.seq !== 0);
@@ -177,7 +245,8 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
         dropped += 1;
       }
     },
-    async finish({ timeoutMs = 10_000 } = {}) {
+    async finish(finishOptions?: { timeoutMs?: number }) {
+      const timeoutMs = normalizeFinishTimeoutMs(finishOptions?.timeoutMs);
       finishing = true;
       if (stopped || (!running && queue.length === 0)) {
         stopForGood();
@@ -189,8 +258,17 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
         wakeFn = resolve;
         idleWaiters.push(wakeFn);
       });
+      if (!stopped && !running && queue.length > 0) {
+        void run();
+      }
+      if (stopped || (!running && queue.length === 0)) {
+        const idx = idleWaiters.indexOf(wakeFn);
+        if (idx >= 0) idleWaiters.splice(idx, 1);
+        stopForGood();
+        return;
+      }
       const timedOut = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        timer = setTimeout(resolve, timeoutMs);
       });
       await Promise.race([drained, timedOut]);
       clearTimeout(timer);

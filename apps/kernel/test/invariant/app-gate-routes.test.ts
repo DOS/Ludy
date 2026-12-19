@@ -161,13 +161,13 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/v1/sign/envelopes/:id/send': { app: 'sign', gate: 'sql', why: '#9930 (Wave 34B Slice 100: ludy_sign.api_key_authenticate + ludy_sign.api_key_send_envelope gate sign:send scope, api_direct_send_enabled = true, org_app_on + entitlement -> opaque 404)' },
   // #9894 (BYO social listening & review webhook, Slice 1 graduated from Step 0 #10002).
   '/api/social/listening/webhook/:hookKey': { app: 'social', gate: 'sql', why: '#9894 (Slice 1: ludy_social.listening_webhook_lookup + listening_webhook_ingest + runtime.appOn + entitledTo gate org_app_on + entitlement -> opaque 404)' },
-  // #10095 (HR Stage 38B S38B-2, Step 0): pending S38B-2 PR moves /api/hr/kiosk/* from 'pending' to 'sql'.
-  '/api/hr/kiosk/status': { app: 'hr', gate: 'pending', why: '#10095 (Step 0: ludy_hr.public_kiosk_resolve_device + public_kiosk_touch_device + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
-  '/api/hr/kiosk/qr': { app: 'hr', gate: 'pending', why: '#10095 (Step 0: ludy_hr.public_kiosk_resolve_device + public_kiosk_issue_qr + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
-  '/api/hr/kiosk/punch': { app: 'hr', gate: 'pending', why: '#10095 (Step 0: ludy_hr.public_kiosk_resolve_device + public_kiosk_pin_lookup/record_failure/punch + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
-  '/api/hr/kiosk/offline-sync': { app: 'hr', gate: 'pending', why: '#10095 (Step 0: ludy_hr.public_kiosk_resolve_device + public_kiosk_offline_enqueue + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
-  // #10250 (Projects Wave 32B Slice 1, Step 0): pending Slice 1 PR moves /api/projects/portal/document-request/upload from 'pending' to 'sql'.
-  '/api/projects/portal/document-request/upload': { app: 'projects', gate: 'pending', why: '#10250 (Wave 32B Slice 1 Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_document_request_preflight / portal_document_request_record_upload gate org_app_on + entitlement -> opaque 404)' },
+  // #10095 (HR Stage 38B S38B-2, graduated from Step 0 #10094): paired kiosk HTTP edge gated in SQL + isHrAllowedForOrg -> opaque 404.
+  '/api/hr/kiosk/status': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_touch_device + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/kiosk/qr': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_issue_qr + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/kiosk/punch': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_pin_lookup/record_failure/punch + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
+  '/api/hr/kiosk/offline-sync': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_offline_enqueue + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
+  // #10250 (Projects Wave 32B Slice 1, graduated from Step 0 #10264): public Client Portal document-request upload gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/portal/document-request/upload': { app: 'projects', gate: 'sql', why: '#10250 (Wave 32B Slice 1: ludy_projects.public_page_org + runtime.appEntitled + portal_document_request_preflight / portal_document_request_record_upload gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

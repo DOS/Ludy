@@ -6,7 +6,7 @@
 // Texts are plain text. Absent when AI is off (the status says so), for a person who is not the recorder, and for a meeting with no transcript.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import type { ProcedureAnswer, ProcedureSaved } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -42,55 +42,210 @@ export const procedureOutOfTalkOrder = (steps: readonly { cites: readonly number
     return Math.min(...step.cites) < Math.min(...previous.cites);
   });
 
+type ProcedureRunVars = {
+  targetMeetingId: string;
+  targetSlug: string;
+  epoch: number;
+  runSeq: number;
+};
+
+type ProcedureSaveVars = {
+  targetMeetingId: string;
+  targetSlug: string;
+  runId: string;
+  epoch: number;
+};
+
+type RunOutcome = {
+  scopeKey: string;
+  epoch: number;
+  runSeq: number;
+  answer: ProcedureAnswer | null;
+  error: unknown;
+};
+
+type SaveOutcome = {
+  scopeKey: string;
+  epoch: number;
+  saved: ProcedureSaved | null;
+  error: unknown;
+};
+
+type PendingOp = {
+  scopeKey: string;
+  epoch: number;
+  kind: 'run' | 'save';
+};
+
 export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, onJump }: { slug: string; meetingId: string; isRecorder: boolean; hasTranscript: boolean; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.procedure');
+  const scopeKey = `${slug}\0${meetingId}`;
   const status = useQuery({ ...orpc.meetings.procedure.status.queryOptions({ input: { meetingId } }), enabled: isRecorder && hasTranscript });
-  const meetingIdRef = useRef(meetingId);
-  meetingIdRef.current = meetingId;
+  const visible = isRecorder && hasTranscript && Boolean(status.data?.enabled);
+
+  const scopeEpochRef = useRef(0);
+  const prevScopeKeyRef = useRef(scopeKey);
+  const runInFlightRef = useRef(false);
+  const saveInFlightRef = useRef(false);
+  const runSeqRef = useRef(0);
+  const focusRafRef = useRef<number | null>(null);
+  const savedNoticeRef = useRef<HTMLParagraphElement | null>(null);
+
+  const [runOutcome, setRunOutcome] = useState<RunOutcome | null>(null);
+  const [saveOutcome, setSaveOutcome] = useState<SaveOutcome | null>(null);
+  const [pendingOp, setPendingOp] = useState<PendingOp | null>(null);
+
+  const cancelPendingFocus = useCallback(() => {
+    if (focusRafRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(focusRafRef.current);
+      }
+      focusRafRef.current = null;
+    }
+  }, []);
+
   const save = useMutation({
     // The run's id only: the server copies the proposal it stored for that run and refuses it when the transcript changed since.
-    mutationFn: ({ targetMeetingId, runId }: { targetMeetingId: string; runId: string }) =>
+    mutationFn: ({ targetMeetingId, runId }: ProcedureSaveVars) =>
       orpc.meetings.procedure.save.call({ meetingId: targetMeetingId, runId }),
-    onSuccess: (_data, vars) => {
+    onSuccess: (data, vars) => {
+      if (vars.epoch !== scopeEpochRef.current) return;
+      setSaveOutcome({
+        scopeKey: `${vars.targetSlug}\0${vars.targetMeetingId}`,
+        epoch: vars.epoch,
+        saved: data,
+        error: null,
+      });
       void queryClient.invalidateQueries({ queryKey: orpc.notes.key() });
       // The button that held the focus is gone: the focus goes to its result.
-      if (vars.targetMeetingId === meetingIdRef.current) {
-        requestAnimationFrame(() => document.getElementById('procedure-saved')?.focus());
+      cancelPendingFocus();
+      if (typeof requestAnimationFrame === 'function') {
+        focusRafRef.current = requestAnimationFrame(() => {
+          focusRafRef.current = null;
+          if (vars.epoch !== scopeEpochRef.current) return;
+          savedNoticeRef.current?.focus();
+        });
       }
+    },
+    onError: (error, vars) => {
+      if (vars.epoch !== scopeEpochRef.current) return;
+      setSaveOutcome({
+        scopeKey: `${vars.targetSlug}\0${vars.targetMeetingId}`,
+        epoch: vars.epoch,
+        saved: null,
+        error,
+      });
+    },
+    onSettled: (_data, _error, vars) => {
+      if (vars.epoch !== scopeEpochRef.current) return;
+      saveInFlightRef.current = false;
+      setPendingOp((prev) => (prev?.kind === 'save' && prev.epoch === vars.epoch ? null : prev));
     },
   });
   const run = useMutation({
-    mutationFn: (targetMeetingId: string) => orpc.meetings.procedure.propose.call({ meetingId: targetMeetingId }),
+    mutationFn: ({ targetMeetingId }: ProcedureRunVars) =>
+      orpc.meetings.procedure.propose.call({ meetingId: targetMeetingId }),
     // A new proposal replaces the old one, and the old save result with it.
-    onMutate: () => save.reset(),
+    onMutate: () => {
+      save.reset();
+    },
+    onSuccess: (data, vars) => {
+      if (vars.epoch !== scopeEpochRef.current) return;
+      setRunOutcome({
+        scopeKey: `${vars.targetSlug}\0${vars.targetMeetingId}`,
+        epoch: vars.epoch,
+        runSeq: vars.runSeq,
+        answer: data,
+        error: null,
+      });
+    },
+    onError: (error, vars) => {
+      if (vars.epoch !== scopeEpochRef.current) return;
+      setRunOutcome({
+        scopeKey: `${vars.targetSlug}\0${vars.targetMeetingId}`,
+        epoch: vars.epoch,
+        runSeq: vars.runSeq,
+        answer: null,
+        error,
+      });
+    },
+    onSettled: (_data, _error, vars) => {
+      if (vars.epoch !== scopeEpochRef.current) return;
+      runInFlightRef.current = false;
+      setPendingOp((prev) => (prev?.kind === 'run' && prev.epoch === vars.epoch ? null : prev));
+    },
   });
 
-  const prevMeetingIdRef = useRef(meetingId);
   const resetRunRef = useRef(run.reset);
-  resetRunRef.current = run.reset;
   const resetSaveRef = useRef(save.reset);
-  resetSaveRef.current = save.reset;
 
   useEffect(() => {
-    if (prevMeetingIdRef.current === meetingId) return;
-    prevMeetingIdRef.current = meetingId;
+    resetRunRef.current = run.reset;
+    resetSaveRef.current = save.reset;
+  }, [run.reset, save.reset]);
+
+  useEffect(() => {
+    return () => {
+      scopeEpochRef.current += 1;
+      runInFlightRef.current = false;
+      saveInFlightRef.current = false;
+      cancelPendingFocus();
+    };
+  }, [cancelPendingFocus]);
+
+  useEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    runInFlightRef.current = false;
+    saveInFlightRef.current = false;
+    cancelPendingFocus();
+    setPendingOp(null);
+    setRunOutcome(null);
+    setSaveOutcome(null);
     resetRunRef.current();
     resetSaveRef.current();
-  }, [meetingId]);
+  }, [scopeKey, cancelPendingFocus]);
+
+  useEffect(() => {
+    if (!visible) cancelPendingFocus();
+  }, [visible, cancelPendingFocus]);
 
   // The recorder alone, with a transcript to read, and only when this system lets Vy work: otherwise no card and no word about it.
-  if (!isRecorder || !hasTranscript || !status.data?.enabled) return null;
-  const runScoped = run.variables === meetingId;
-  const saveScoped = save.variables?.targetMeetingId === meetingId;
-  const activeRunPending = runScoped && run.isPending;
-  const activeSavePending = saveScoped && save.isPending;
-  const activeRunError = runScoped ? run.error : null;
-  const activeSaveError = saveScoped ? save.error : null;
-  const activeSaved = saveScoped ? save.data ?? null : null;
+  if (!visible) return null;
+  const activeRunOutcome = runOutcome?.scopeKey === scopeKey ? runOutcome : null;
+  const activeSaveOutcome = saveOutcome?.scopeKey === scopeKey ? saveOutcome : null;
+  const activeRunPending = pendingOp?.scopeKey === scopeKey && pendingOp.kind === 'run';
+  const activeSavePending = pendingOp?.scopeKey === scopeKey && pendingOp.kind === 'save';
+  const activeRunError = activeRunOutcome?.error ?? null;
+  const activeSaveError = activeSaveOutcome?.error ?? null;
+  const activeSaved = activeSaveOutcome?.saved ?? null;
   // A proposal the server refused as out of date is cleared; its words stay below until the recorder asks Vy again.
   const cleared = procedureGoneCodes.includes(procedureErrorCodeOf(activeSaveError) ?? '');
-  const answer = cleared || !runScoped ? undefined : run.data;
+  const answer = cleared ? undefined : (activeRunOutcome?.answer ?? undefined);
   const proposal = answer?.proposal ?? null;
+
+  const handleRun = () => {
+    if (runInFlightRef.current || saveInFlightRef.current || activeRunPending || activeSavePending) return;
+    runInFlightRef.current = true;
+    const epoch = scopeEpochRef.current;
+    const runSeq = ++runSeqRef.current;
+    cancelPendingFocus();
+    setSaveOutcome(null);
+    setRunOutcome((prev) => (!cleared && prev && prev.scopeKey === scopeKey && prev.answer ? { ...prev, error: null } : null));
+    setPendingOp({ scopeKey, epoch, kind: 'run' });
+    run.mutate({ targetMeetingId: meetingId, targetSlug: slug, epoch, runSeq });
+  };
+
+  const handleSave = () => {
+    if (!answer?.runId || activeSaved !== null || saveInFlightRef.current || runInFlightRef.current || activeSavePending || activeRunPending) return;
+    saveInFlightRef.current = true;
+    const epoch = scopeEpochRef.current;
+    setSaveOutcome(null);
+    setPendingOp({ scopeKey, epoch, kind: 'save' });
+    save.mutate({ targetMeetingId: meetingId, targetSlug: slug, runId: answer.runId, epoch });
+  };
+
   return (
     <Card data-testid="meeting-procedure">
       <CardHeader>
@@ -98,7 +253,7 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
         <CardDescription className="text-xs text-muted-foreground">{t('desc')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Button size="sm" variant={answer ? 'outline' : 'default'} className="max-md:min-h-11" loading={activeRunPending} disabled={activeRunPending || activeSavePending} onClick={() => run.mutate(meetingId)} data-testid="procedure-run">
+        <Button size="sm" variant={answer ? 'outline' : 'default'} className="max-md:min-h-11" loading={activeRunPending} disabled={activeRunPending || activeSavePending} onClick={handleRun} data-testid="procedure-run">
           {answer ? t('restart') : t('button')}
         </Button>
         {/* One live region that is always in the page, so the changes are announced. */}
@@ -110,16 +265,17 @@ export function MeetingProcedure({ slug, meetingId, isRecorder, hasTranscript, o
         </div>
         {activeRunError && <ErrorText>{errorMessage(activeRunError)}</ErrorText>}
         {cleared && <ErrorText>{errorMessage(activeSaveError)}</ErrorText>}
-        {answer && !activeRunPending && (
+        {answer && !activeRunPending && activeRunOutcome && (
           <ProcedureResult
-            key={`${meetingId}-${run.submittedAt}`}
+            key={`${scopeKey}-${activeRunOutcome.runSeq}`}
             answer={answer}
             slug={slug}
             onJump={onJump}
-            onSave={() => answer?.runId && save.mutate({ targetMeetingId: meetingId, runId: answer.runId })}
+            onSave={handleSave}
             saving={activeSavePending}
             saved={activeSaved}
             saveError={activeSaveError}
+            savedNoticeRef={savedNoticeRef}
           />
         )}
       </CardContent>
@@ -136,6 +292,7 @@ export function ProcedureResult({
   saving,
   saved,
   saveError,
+  savedNoticeRef,
 }: {
   answer: ProcedureAnswer;
   slug: string;
@@ -144,22 +301,80 @@ export function ProcedureResult({
   saving: boolean;
   saved: ProcedureSaved | null;
   saveError: unknown;
+  savedNoticeRef?: RefObject<HTMLParagraphElement | null> | undefined;
 }) {
   const t = useTranslations('meetings.procedure');
-  const [sopState, setSopState] = useState<{ noteId: string; revision: number; reviewDueOn: string | null } | null>(null);
-  const [sopVyOpen, setSopVyOpen] = useState(false);
+  const [sopState, setSopState] = useState<{
+    slug: string;
+    noteId: string;
+    proposal: ProcedureAnswer['proposal'];
+    revision: number;
+    reviewDueOn: string | null;
+  } | null>(null);
+  const [sopDialogContext, setSopDialogContext] = useState<{
+    slug: string;
+    noteId: string;
+    proposal: ProcedureAnswer['proposal'];
+    speaker: string | null;
+  } | null>(null);
   const [selectedSpeaker, setSelectedSpeaker] = useState<string | null>(null);
+  const savedNoteId = saved?.noteId ?? null;
+  const { state: copyState, run: runCopy, reset: resetCopy } = useCopyFeedback(copyHandoffText);
   const prevProposalRef = useRef(answer.proposal);
-  const copy = useCopyFeedback(copyHandoffText);
+  const prevSavedContextRef = useRef(`${slug}\0${savedNoteId ?? ''}`);
+  const prevSpeakerRef = useRef(selectedSpeaker);
 
   useEffect(() => {
     if (prevProposalRef.current === answer.proposal) return;
     prevProposalRef.current = answer.proposal;
     setSelectedSpeaker(null);
-  }, [answer.proposal]);
+    setSopDialogContext(null);
+    setSopState(null);
+    resetCopy();
+  }, [answer.proposal, resetCopy]);
 
-  const effectiveRevision = saved ? (sopState?.noteId === saved.noteId ? sopState.revision : saved.revision) : null;
-  const effectiveReviewDueOn = saved && sopState?.noteId === saved.noteId ? sopState.reviewDueOn : null;
+  useEffect(() => {
+    const nextSavedContext = `${slug}\0${savedNoteId ?? ''}`;
+    if (prevSavedContextRef.current === nextSavedContext) return;
+    prevSavedContextRef.current = nextSavedContext;
+    setSopDialogContext(null);
+    setSopState(null);
+    resetCopy();
+  }, [slug, savedNoteId, resetCopy]);
+
+  useEffect(() => {
+    if (prevSpeakerRef.current === selectedSpeaker) return;
+    prevSpeakerRef.current = selectedSpeaker;
+    setSopDialogContext(null);
+    resetCopy();
+  }, [selectedSpeaker, resetCopy]);
+
+  const sopVyOpen =
+    sopDialogContext !== null &&
+    savedNoteId !== null &&
+    sopDialogContext.slug === slug &&
+    sopDialogContext.noteId === savedNoteId &&
+    sopDialogContext.proposal === answer.proposal &&
+    sopDialogContext.speaker === selectedSpeaker;
+
+  const setSopVyOpen = (open: boolean) => {
+    if (open && savedNoteId !== null) {
+      setSopDialogContext({ slug, noteId: savedNoteId, proposal: answer.proposal, speaker: selectedSpeaker });
+    } else {
+      setSopDialogContext(null);
+    }
+  };
+
+  const matchingSopState =
+    saved &&
+    sopState &&
+    sopState.slug === slug &&
+    sopState.noteId === saved.noteId &&
+    sopState.proposal === answer.proposal
+      ? sopState
+      : null;
+  const effectiveRevision = saved ? (matchingSopState ? matchingSopState.revision : saved.revision) : null;
+  const effectiveReviewDueOn = matchingSopState ? matchingSopState.reviewDueOn : null;
   const proposal = answer.proposal;
   if (!proposal) {
     if (answer.reason === 'failed') {
@@ -190,7 +405,7 @@ export function ProcedureResult({
         doneBy: (who) => t('who', { who }),
       },
     });
-    copy.run(plainText);
+    runCopy(plainText);
   };
 
   return (
@@ -253,7 +468,7 @@ export function ProcedureResult({
         </div>
       )}
       <p role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="procedure-copy-status">
-        {copy.state === 'copied' ? t('copied') : copy.state === 'failed' ? t('copyFailed') : ''}
+        {copyState === 'copied' ? t('copied') : copyState === 'failed' ? t('copyFailed') : ''}
       </p>
       {procedureOutOfTalkOrder(proposal.steps) && (
         <p className="text-xs text-muted-foreground" data-testid="procedure-order">
@@ -266,9 +481,9 @@ export function ProcedureResult({
             <span>{step.text}</span>
             <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
               {step.who !== null && <span data-testid="procedure-who">{t('who', { who: step.who })}</span>}
-              {step.cites.map((seconds) => (
+              {step.cites.map((seconds, citeIndex) => (
                 <button
-                  key={seconds}
+                  key={`${seconds}-${citeIndex}`}
                   type="button"
                   className="inline-flex min-h-6 items-center font-mono text-xs text-link underline max-md:min-h-11"
                   title={t('open', { time: clock(seconds) })}
@@ -290,7 +505,7 @@ export function ProcedureResult({
           {t('save')}
         </Button>
       )}
-      <p id="procedure-saved" tabIndex={-1} role="status" className="text-xs text-muted-foreground empty:hidden" data-testid="procedure-saved">
+      <p ref={savedNoticeRef} tabIndex={-1} role="status" className="text-xs text-muted-foreground empty:hidden" data-testid="procedure-saved">
         {saved ? t('saved') : null}
       </p>
       {saved && (
@@ -324,7 +539,9 @@ export function ProcedureResult({
           successToast={t('standardizedSopToast')}
           onSuccess={(next) => {
             setSopState({
+              slug,
               noteId: saved.noteId,
+              proposal: answer.proposal,
               revision: next.revision,
               reviewDueOn: next.reviewDueOn,
             });

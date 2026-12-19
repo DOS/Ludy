@@ -13,7 +13,11 @@ import type { StatementsRegime } from './tt99-reports.ts';
 export const OWNER_TAX_BRIEF_CONFIRMATION_STATUSES = ['unconfirmed', 'confirmed', 'invalidated'] as const;
 export type OwnerTaxBriefConfirmationStatus = (typeof OWNER_TAX_BRIEF_CONFIRMATION_STATUSES)[number];
 
-export const OWNER_TAX_BRIEF_INVALIDATED_REASONS = ['new_entries_posted'] as const;
+export const OWNER_TAX_BRIEF_INVALIDATED_REASONS = [
+  'new_entries_posted',
+  'filing_receipts_changed',
+  'brief_changed',
+] as const;
 export type OwnerTaxBriefInvalidatedReason = (typeof OWNER_TAX_BRIEF_INVALIDATED_REASONS)[number];
 
 export const OWNER_TAX_BRIEF_RISK_LEVELS = ['R2', 'R3'] as const;
@@ -71,9 +75,10 @@ export interface OwnerTaxBriefSnapshot {
   totalTaxPayable: Money;
   risk: OwnerTaxBriefRiskSummary;
   ledgerFingerprint: string;
+  ledgerEntriesFingerprint?: string;
 }
 
-export interface OwnerTaxBriefLedgerFingerprintInput {
+export interface OwnerTaxBriefLedgerEntriesFingerprintInput {
   period: string;
   legalEntityId: string;
   entryCount: string;
@@ -82,6 +87,9 @@ export interface OwnerTaxBriefLedgerFingerprintInput {
   lineCount: string;
   sumDebit: string;
   sumCredit: string;
+}
+
+export interface OwnerTaxBriefLedgerFingerprintInput extends OwnerTaxBriefLedgerEntriesFingerprintInput {
   receiptCount: string;
   latestReceiptId: string | null;
   latestReceiptCreatedAt: string | null;
@@ -97,6 +105,10 @@ export function quarterOfMonth(month: string): string {
   const m = Number(month.slice(5, 7));
   const q = Math.floor((m - 1) / 3) + 1;
   return `${year}-Q${q}`;
+}
+
+export function relevantReceiptPeriodsForMonth(month: string): readonly [string, string, string] {
+  return [month, quarterOfMonth(month), month.slice(0, 4)] as const;
 }
 
 export function requiredConfirmationRiskLevel(hardBlockers: number): OwnerTaxBriefRiskLevel {
@@ -133,6 +145,21 @@ export function computeTotalTaxPayable(parts: {
   return canonical(total);
 }
 
+export function computeLedgerEntriesFingerprint(input: OwnerTaxBriefLedgerEntriesFingerprintInput): string {
+  const payload = JSON.stringify({
+    v: 1,
+    period: input.period,
+    legalEntityId: input.legalEntityId.toLowerCase(),
+    entryCount: input.entryCount,
+    maxEntryId: input.maxEntryId ? input.maxEntryId.toLowerCase() : null,
+    maxEntryCreatedAt: input.maxEntryCreatedAt,
+    lineCount: input.lineCount,
+    sumDebit: canonical(money(input.sumDebit)),
+    sumCredit: canonical(money(input.sumCredit)),
+  });
+  return createHash('sha256').update(payload).digest('hex');
+}
+
 export function computeLedgerFingerprint(input: OwnerTaxBriefLedgerFingerprintInput): string {
   const payload = JSON.stringify({
     v: 1,
@@ -152,21 +179,38 @@ export function computeLedgerFingerprint(input: OwnerTaxBriefLedgerFingerprintIn
 }
 
 export function computeBriefSha256(snapshot: OwnerTaxBriefSnapshot): string {
-  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+  const { ledgerEntriesFingerprint: _ignored, ...canonicalSnapshot } = snapshot;
+  return createHash('sha256').update(JSON.stringify(canonicalSnapshot)).digest('hex');
+}
+
+export interface ConfirmationStatusSubject {
+  ledgerFingerprint: string;
+  briefSha256: string;
+  ledgerEntriesFingerprint?: string | null;
 }
 
 export function resolveConfirmationStatus(
-  liveFingerprint: string,
-  latestFingerprint: string | null,
+  live: ConfirmationStatusSubject,
+  latest: ConfirmationStatusSubject | null,
 ): {
   confirmationStatus: OwnerTaxBriefConfirmationStatus;
   invalidatedReason: OwnerTaxBriefInvalidatedReason | null;
 } {
-  if (latestFingerprint === null) {
+  if (latest === null) {
     return { confirmationStatus: 'unconfirmed', invalidatedReason: null };
   }
-  if (latestFingerprint === liveFingerprint) {
+  if (latest.ledgerFingerprint === live.ledgerFingerprint && latest.briefSha256 === live.briefSha256) {
     return { confirmationStatus: 'confirmed', invalidatedReason: null };
   }
-  return { confirmationStatus: 'invalidated', invalidatedReason: 'new_entries_posted' };
+  if (latest.ledgerFingerprint !== live.ledgerFingerprint) {
+    if (
+      live.ledgerEntriesFingerprint &&
+      latest.ledgerEntriesFingerprint &&
+      live.ledgerEntriesFingerprint === latest.ledgerEntriesFingerprint
+    ) {
+      return { confirmationStatus: 'invalidated', invalidatedReason: 'filing_receipts_changed' };
+    }
+    return { confirmationStatus: 'invalidated', invalidatedReason: 'new_entries_posted' };
+  }
+  return { confirmationStatus: 'invalidated', invalidatedReason: 'brief_changed' };
 }

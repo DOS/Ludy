@@ -6,10 +6,11 @@
 // holds one, and a person uses or drops it; a used line is only a line in this editor until the person saves.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useState, type FormEvent } from 'react';
+import { Suspense, lazy, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ORDER_LINE_INVOICE_ORDERS_MAX,
+  PROJECT_CRM_SOURCE_LOOKUP_MAX,
   QUOTE_DESCRIPTION_MAX,
   QUOTE_LINES_MAX,
   QUOTE_TEXT_MAX,
@@ -18,6 +19,7 @@ import {
   vietnamToday,
   zQuoteLineInput,
   type Deal,
+  type ProjectByCrmSourceItem,
   type Quote,
   type QuoteDecided,
   type QuoteHint,
@@ -45,15 +47,23 @@ import { QuoteDealOffers } from './quote-deal-offers.tsx';
 import { QUOTE_SETTINGS_ID } from './quote-settings-card.tsx';
 import { NewLink, QuoteLinks, QuoteSendPanel, quoteLabel, refreshQuoteQueries } from './quote-send.tsx';
 import { QuoteMinutesCheck } from './quote-minutes-check.tsx';
-import { QuoteSignHandoff, QuoteSignedBanner, financeModuleInstalled, signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
+import { QuoteSignHandoff, QuoteSignedBanner, financeModuleInstalled, isCompletedSignQuoteBannerVisible, signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { QuotePresetPicker, QuotePresetsDialog } from './quote-presets-dialog.tsx';
+import type { QuoteKickoffSource } from './projects/quote-project-kickoff-dialog.tsx';
 import { ErrorText, Field } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
+
+const LazyQuoteProjectKickoffDialog = lazy(() =>
+  import('./projects/quote-project-kickoff-dialog.tsx').then((m) => ({
+    default: m.QuoteProjectKickoffDialog,
+  })),
+);
 
 const refreshQuotes = refreshQuoteQueries;
 
@@ -209,6 +219,9 @@ export function QuoteEditor({
   confirmedOrder,
   heldLines,
   onAccepted,
+  projectsEnabled,
+  linkedProject,
+  onCreateProject,
 }: {
   quote: Quote;
   canEdit: boolean;
@@ -220,10 +233,14 @@ export function QuoteEditor({
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
   heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
   onAccepted?: ((decided: QuoteDecided) => void) | undefined;
+  projectsEnabled?: boolean | undefined;
+  linkedProject?: Pick<ProjectByCrmSourceItem, 'id' | 'name'> | null | undefined;
+  onCreateProject?: (() => void) | undefined;
 }) {
   useModulesVersion();
   const t = useTranslations('quotes');
   const { locale } = useLocaleSetting();
+  const { slug = '' } = useParams({ strict: false }) as { slug?: string };
   const readOnly = quote.status !== 'draft';
   const defaults = useQuery(orpc.crm.quotes.defaults.queryOptions({ input: { partyId: quote.partyId } }));
   const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
@@ -326,7 +343,38 @@ export function QuoteEditor({
         {...(confirmedOrder !== undefined ? { confirmedOrder } : {})}
         {...(heldLines !== undefined ? { heldLines } : {})}
         {...(onAccepted ? { onAccepted } : {})}
+        {...(projectsEnabled !== undefined ? { projectsEnabled } : {})}
+        {...(linkedProject !== undefined ? { linkedProject } : {})}
+        {...(onCreateProject ? { onCreateProject } : {})}
       />
+      {projectsEnabled &&
+        quote.status === 'accepted' &&
+        !isCompletedSignQuoteBannerVisible(quote, signEnvelope, Boolean(signEnabled)) &&
+        (linkedProject || (canEdit && onCreateProject)) && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
+            {linkedProject ? (
+              <Link
+                to="/$slug/projects/$id"
+                params={{ slug, id: linkedProject.id }}
+                className="inline-flex min-h-11 md:min-h-8 items-center justify-center rounded-md border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                data-testid="quote-editor-open-project"
+              >
+                {t('projectKickoff.openProject')}
+              </Link>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 md:min-h-8"
+                onClick={onCreateProject}
+                data-testid="quote-editor-create-project"
+              >
+                {t('projectKickoff.createProject')}
+              </Button>
+            )}
+          </div>
+        )}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={t('editor.validUntil')}>{(c) => <DateInput {...c} required disabled={readOnly} value={validUntil} onChange={setValidUntil} />}</Field>
         {!readOnly && others.length > 0 && (
@@ -550,20 +598,28 @@ export function QuoteEditor({
 
 function QuoteRow({
   quote,
+  slug,
   canEdit,
   signEnabled,
   signEnvelope,
   signLoading,
+  projectsEnabled,
+  linkedProject,
+  onCreateProject,
   confirmedOrder,
   heldLines,
   onAccepted,
   onOpen,
 }: {
   quote: QuoteSummary;
+  slug: string;
   canEdit: boolean;
   signEnabled: boolean;
   signEnvelope: SignEnvelopeBySourceItem | null;
   signLoading: boolean;
+  projectsEnabled: boolean;
+  linkedProject: Pick<ProjectByCrmSourceItem, 'id' | 'name'> | null;
+  onCreateProject: () => void;
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
   heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
   onAccepted: (decided: QuoteDecided) => void;
@@ -579,6 +635,12 @@ function QuoteRow({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const canDecide = canDecideQuote(quote, canEdit);
   const editing = quote.status === 'draft' && canEdit;
+  const showSignedBanner = isCompletedSignQuoteBannerVisible(quote, signEnvelope, signEnabled);
+  const showRowProjectCta =
+    projectsEnabled &&
+    quote.status === 'accepted' &&
+    !showSignedBanner &&
+    (linkedProject !== null || canEdit);
   // The quote as a PDF (#2695), for anyone who may read it: the same quote the screen shows, made by the server.
   const pdf = useMutation({
     mutationFn: async () => {
@@ -619,6 +681,28 @@ function QuoteRow({
         {signEnabled && (
           <QuoteSignHandoff quote={quote} canEdit={canEdit} envelope={signEnvelope} envelopeLoading={signLoading} signEnabled={signEnabled} />
         )}
+        {showRowProjectCta &&
+          (linkedProject ? (
+            <Link
+              to="/$slug/projects/$id"
+              params={{ slug, id: linkedProject.id }}
+              className="inline-flex min-h-11 md:min-h-8 items-center justify-center rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              data-testid="quote-row-open-project"
+            >
+              {t('projectKickoff.openProject')}
+            </Link>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11 md:min-h-8"
+              onClick={onCreateProject}
+              data-testid="quote-row-create-project"
+            >
+              {t('projectKickoff.createProject')}
+            </Button>
+          ))}
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button size="sm" variant="outline" aria-label={t('row.more', { label })} data-testid="quote-row-menu" />} disabled={pdf.isPending}>
             <span aria-hidden="true">⋯</span>
@@ -661,6 +745,9 @@ function QuoteRow({
           confirmedOrder={confirmedOrder}
           heldLines={heldLines}
           onAccepted={onAccepted}
+          projectsEnabled={projectsEnabled}
+          linkedProject={linkedProject}
+          onCreateProject={onCreateProject}
         />
       )}
       {decision && canDecide && <QuoteDecisionPanel quote={quote} mode={decision} onDone={() => setDecision(null)} />}
@@ -676,6 +763,7 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
   const [openId, setOpenId] = useState<string | null>(null);
   const [sentFor, setSentFor] = useState<({ quoteId: string } & SentState) | null>(null);
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [kickoffQuote, setKickoffQuote] = useState<QuoteKickoffSource | null>(null);
   const [recentAcceptedOrders, setRecentAcceptedOrders] = useState<Readonly<Record<string, { id: string; number: string }>>>({});
   const org = useQuery(orpc.org.get.queryOptions());
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -704,6 +792,37 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
   for (const query of signEnvelopeQueries) {
     for (const item of query.data?.items ?? []) {
       signEnvelopeByQuote.set(item.sourceId, item);
+    }
+  }
+  const projectsEnabled = useProjectsAppEnabled();
+  const eligibleProjectQuoteIds = projectsEnabled
+    ? (quotes.data ?? [])
+        .filter(
+          (q) =>
+            q.status === 'accepted' ||
+            isCompletedSignQuoteBannerVisible(q, signEnvelopeByQuote.get(q.id), signEnabled),
+        )
+        .map((q) => q.id)
+    : [];
+  const projectQuoteIdChunks: string[][] = [];
+  for (let i = 0; i < eligibleProjectQuoteIds.length; i += PROJECT_CRM_SOURCE_LOOKUP_MAX) {
+    projectQuoteIdChunks.push(
+      eligibleProjectQuoteIds.slice(i, i + PROJECT_CRM_SOURCE_LOOKUP_MAX),
+    );
+  }
+  const linkedProjectQueries = useQueries({
+    queries: projectQuoteIdChunks.map((chunk) => ({
+      ...orpc.projects.byCrmSource.queryOptions({ input: { quoteIds: chunk } }),
+      enabled: projectsEnabled && chunk.length > 0,
+      retry: false,
+    })),
+  });
+  const linkedProjectByQuote = new Map<string, ProjectByCrmSourceItem>();
+  for (const query of linkedProjectQueries) {
+    for (const proj of query.data?.projects ?? []) {
+      if (proj.crmQuoteId && !linkedProjectByQuote.has(proj.crmQuoteId)) {
+        linkedProjectByQuote.set(proj.crmQuoteId, proj);
+      }
     }
   }
   const withFinance = financeModuleInstalled();
@@ -801,10 +920,14 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
               <QuoteRow
                 key={q.id}
                 quote={q}
+                slug={slug ?? ''}
                 canEdit={canEdit}
                 signEnabled={signEnabled}
                 signEnvelope={signEnvelopesPending ? null : (signEnvelopeByQuote.get(q.id) ?? null)}
                 signLoading={signEnvelopesPending || signEnvelopesError}
+                projectsEnabled={projectsEnabled}
+                linkedProject={linkedProjectByQuote.get(q.id) ?? null}
+                onCreateProject={() => setKickoffQuote(q)}
                 confirmedOrder={confirmedOrder}
                 heldLines={heldLinesForOrder(confirmedOrder)}
                 onAccepted={handleQuoteAccepted}
@@ -826,6 +949,9 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
             sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
             signEnabled={signEnabled}
             signEnvelope={quotes.data ? (signEnvelopesPending ? null : (signEnvelopeByQuote.get(opened.data.id) ?? null)) : undefined}
+            projectsEnabled={projectsEnabled}
+            linkedProject={linkedProjectByQuote.get(opened.data.id) ?? null}
+            onCreateProject={() => setKickoffQuote(opened.data)}
             confirmedOrder={openedOrder}
             heldLines={heldLinesForOrder(openedOrder)}
             onAccepted={handleQuoteAccepted}
@@ -837,6 +963,20 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
           />
         );
       })()}
+      {projectsEnabled && kickoffQuote !== null && (
+        <Suspense fallback={null}>
+          <LazyQuoteProjectKickoffDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setKickoffQuote(null);
+            }}
+            quote={kickoffQuote}
+            slug={slug ?? ''}
+            salesOrderId={confirmedOrderFor(kickoffQuote.id)?.id ?? null}
+            onCreated={() => setKickoffQuote(null)}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }

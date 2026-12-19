@@ -36,6 +36,8 @@ export const HR_ACTION_FEED_CATEGORIES = [
   'pli_01_window',
   'shift_understaffed',
   'overtime_cap_risk',
+  'kiosk_offline_pending',
+  'kiosk_anomaly_review',
 ] as const;
 export type HrActionFeedCategory = (typeof HR_ACTION_FEED_CATEGORIES)[number];
 
@@ -60,6 +62,8 @@ export const HR_ACTION_FEED_ITEM_IDS = [
   'pli-01-window',
   'shift-understaffed',
   'overtime-cap-risk',
+  'kiosk-offline-pending',
+  'kiosk-anomaly-review',
 ] as const;
 export type HrActionFeedItemId = (typeof HR_ACTION_FEED_ITEM_IDS)[number];
 
@@ -84,6 +88,8 @@ export const HR_ACTION_FEED_BRIEF_KEYS = [
   'pli01Window',
   'shiftUnderstaffed',
   'overtimeCapRisk',
+  'kioskOfflinePending',
+  'kioskAnomalyReview',
 ] as const;
 export type HrActionFeedBriefKey = (typeof HR_ACTION_FEED_BRIEF_KEYS)[number];
 
