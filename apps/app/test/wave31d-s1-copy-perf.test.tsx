@@ -117,32 +117,32 @@ function wrap(node: ReactNode, locale: 'vi' | 'en' = 'vi') {
 describe('Wave 31D Slice 1: Vietnamese copy polish (#10089)', () => {
   it('uses natural Vietnamese phrasing across comms, portal, automations, notes comments, and transcript speakers', () => {
     expect(viMessages.notes.transcript.speakersLabel).toBe('Người phát biểu nhận diện được');
-    expect(viMessages.projects.comms.channelDescPlaceholder).toBe('Mô tả ngắn về mục đích thảo luận của kênh...');
+    expect(viMessages.projects.comms.channelDescPlaceholder).toBe('Kênh này dùng để thảo luận việc gì?');
     expect(viMessages.projects.comms.emptyThreadsHint).toBe(
-      'Bắt đầu thảo luận theo chủ đề để cả nhóm nắm bối cảnh rõ ràng và không trôi thông tin.',
+      'Tạo chủ đề mới để thảo luận tập trung theo từng đầu việc, không bị trôi tin nhắn.',
     );
     expect(viMessages.projects.comms.emptyUnreadThreadsHint).toBe(
-      'Bạn đã đọc hết các thảo luận chưa xem trong kênh này.',
+      'Bạn đã xem hết các tin nhắn mới nhất trong kênh này.',
     );
     expect(viMessages.projects.comms.selectThreadHint).toBe(
-      'Chọn một chủ đề ở cột giữa để xem toàn bộ thảo luận và phản hồi.',
+      'Mỗi chủ đề gom gọn các thảo luận, quyết định và công việc liên quan tại một chỗ.',
     );
     expect(viMessages.projects.comms.inboxEmptyHint.all).toBe(
-      'Khi bạn được nhắc tên hoặc tham gia thảo luận trong các dự án, tin nhắn sẽ xuất hiện tại đây.',
+      'Mở tab Thảo luận trong bất kỳ dự án nào để bắt đầu thảo luận cùng nhóm.',
     );
     expect(viMessages.projects.portal.admin.emptyBody).toBe(
-      'Chia sẻ tiến độ dự án với khách hàng chỉ bằng 1 đường link, khách xem được tình trạng và gửi phản hồi ngay mà không cần tài khoản.',
+      'Tạo một liên kết để chia sẻ các hạng mục đã chọn lọc cho khách hàng mà không lộ thảo luận nội bộ.',
     );
     expect(viMessages.projects.automations.actions.vy_summarize_thread).toBe(
-      'Đề xuất @Vy tóm tắt chủ đề thảo luận',
+      '@Vy tóm tắt thảo luận (chờ duyệt)',
     );
     expect(viMessages.projects.automations.proposals.actionType.summarize_thread).toBe(
       '@Vy tóm tắt thảo luận',
     );
-    expect(viMessages.commands['notes.comment.create']).toBe('Thêm bình luận vào ghi chú');
-    expect(viMessages.commands['notes.comment.delete']).toBe('Xóa bình luận trên ghi chú');
-    expect(viMessages.commands['projects.automation.vy_suggest_source']).toBe(
-      'Đề xuất tự động hóa với @Vy từ ghi chú hoặc cuộc họp',
+    expect(viMessages.commands.notes.comment.create).toBe('Thêm bình luận trên ghi chú dùng chung');
+    expect(viMessages.commands.notes.comment.delete).toBe('Xóa bình luận trên ghi chú dùng chung');
+    expect(viMessages.commands.projects.automation.vy_suggest_source).toBe(
+      'Đọc ngữ cảnh công việc, thảo luận hoặc cổng khách hàng cho gợi ý @Vy',
     );
 
     const updatedStrings = [
@@ -155,9 +155,9 @@ describe('Wave 31D Slice 1: Vietnamese copy polish (#10089)', () => {
       viMessages.projects.portal.admin.emptyBody,
       viMessages.projects.automations.actions.vy_summarize_thread,
       viMessages.projects.automations.proposals.actionType.summarize_thread,
-      viMessages.commands['notes.comment.create'],
-      viMessages.commands['notes.comment.delete'],
-      viMessages.commands['projects.automation.vy_suggest_source'],
+      viMessages.commands.notes.comment.create,
+      viMessages.commands.notes.comment.delete,
+      viMessages.commands.projects.automation.vy_suggest_source,
     ];
     for (const copy of updatedStrings) {
       expect(copy).not.toMatch(/trao đổi/i);
@@ -182,10 +182,11 @@ describe('Wave 31D Slice 1: Vietnamese copy polish (#10089)', () => {
     expect(viSrc).not.toMatch(/kết quả then chốt Công tác/i);
 
     // Spot-check fixed keys use "Cộng tác".
-    expect(viMessages.hrOkr.projectsBridge.enabled).toBe('Ludy Cộng tác đang bật');
-    expect(viMessages.hrOkr.projectsBridge.disabled).toBe('Ludy Cộng tác đang tắt');
-    expect(viMessages.hrOkr.projectsBridge.disabledBanner).toContain('Ludy Cộng tác đang tắt');
-    expect(viMessages.hr.probation.projectsDisabledHint).toContain('Ludy Cộng tác đang tắt');
+    expect(viMessages.hrOkr.projectsActive).toBe('Ludy Cộng tác đang bật');
+    expect(viMessages.hrOkr.projectsOff).toBe('Ludy Cộng tác đang tắt (chỉ cập nhật số thủ công)');
+    expect(viMessages.hrOkr.projectOffFallback).toBe('Cộng tác đang tắt: cập nhật tiến độ thủ công');
+    expect(viMessages.hr.probation.projectsBadge).toBe('Ludy Cộng tác đang bật');
+    expect(viMessages.hr.probation.projectsOffBadge).toBe('Ludy Cộng tác chưa bật hoặc chưa gắn tài khoản');
 
     // Legitimate business-trip and employment-history strings stay untouched.
     expect(viSrc).toContain('Công tác phí');
@@ -195,9 +196,8 @@ describe('Wave 31D Slice 1: Vietnamese copy polish (#10089)', () => {
 
     // EN/VI key parity on touched sections remains intact.
     expect(Object.keys(viMessages.projects.comms).sort()).toEqual(Object.keys(enMessages.projects.comms).sort());
-    expect(Object.keys(viMessages.hrOkr.projectsBridge).sort()).toEqual(
-      Object.keys(enMessages.hrOkr.projectsBridge).sort(),
-    );
+    expect(Object.keys(viMessages.hrOkr).sort()).toEqual(Object.keys(enMessages.hrOkr).sort());
+    expect(Object.keys(viMessages.hr.probation).sort()).toEqual(Object.keys(enMessages.hr.probation).sort());
   });
 });
 
@@ -211,10 +211,9 @@ describe('Wave 31D Slice 1: Teamwork route lazy-splitting (#10089)', () => {
 
     const forbiddenStaticProjectsImports = [
       'project-comms-workspace.tsx',
-      'project-comms-inbox-panel.tsx',
       'project-spreadsheet-view.tsx',
       'project-calendar-view.tsx',
-      'project-timeline-view.tsx',
+      'project-timeline.tsx',
       'project-portfolio-view.tsx',
       'project-portfolio-gantt.tsx',
       'project-workload-panel.tsx',
@@ -226,7 +225,7 @@ describe('Wave 31D Slice 1: Teamwork route lazy-splitting (#10089)', () => {
       'project-meta-fields-dialog.tsx',
       'project-triage-panel.tsx',
       'project-time-panel.tsx',
-      'project-github-settings-dialog.tsx',
+      'project-github-settings.tsx',
       'project-issue-templates-dialog.tsx',
       'project-labels-dialog.tsx',
       'project-nav-customize-dialog.tsx',
@@ -245,9 +244,13 @@ describe('Wave 31D Slice 1: Teamwork route lazy-splitting (#10089)', () => {
 
     expect(budgetCardSrc).not.toMatch(/^\s*import\s+(?!type\b).*from\s+['"]\.\/project-retainer-panel\.tsx['"]/m);
     expect(budgetCardSrc).not.toMatch(
+      /^\s*import\s+(?!type\b).*from\s+['"]\.\/project-retainer-rollover-card\.tsx['"]/m,
+    );
+    expect(budgetCardSrc).not.toMatch(
       /^\s*import\s+(?!type\b).*from\s+['"]\.\/project-budget-health-brief-dialog\.tsx['"]/m,
     );
     expect(budgetCardSrc).toContain("import('./project-retainer-panel.tsx')");
+    expect(budgetCardSrc).toContain("import('./project-retainer-rollover-card.tsx')");
     expect(budgetCardSrc).toContain("import('./project-budget-health-brief-dialog.tsx')");
     expect(budgetCardSrc).toContain('<Suspense');
   });
@@ -256,16 +259,20 @@ describe('Wave 31D Slice 1: Teamwork route lazy-splitting (#10089)', () => {
     const notesSrc = readFileSync(new URL('../src/routes/notes.tsx', import.meta.url), 'utf8');
     const hubSrc = readFileSync(new URL('../src/components/notes-meetings-hub.tsx', import.meta.url), 'utf8');
     const myWorkSrc = readFileSync(new URL('../src/routes/my-work.tsx', import.meta.url), 'utf8');
+    const myWorkToolbarSrc = readFileSync(
+      new URL('../src/components/my-work/my-work-toolbar.tsx', import.meta.url),
+      'utf8',
+    );
 
     const forbiddenStaticNotesImports = [
       'note-import-dialog.tsx',
       'note-print-dialog.tsx',
       'note-share-comms-dialog.tsx',
       'note-share-dialog.tsx',
-      'note-embed-picker-dialog.tsx',
+      'note-embed-picker.tsx',
       'note-project-kickoff-dialog.tsx',
       'note-knowledge-qa-panel.tsx',
-      'notes-governance-panel.tsx',
+      'note-governance-table.tsx',
       'note-wiki-audit-dialog.tsx',
       'note-sop-vy-dialog.tsx',
       'notes-meetings-hub.tsx',
@@ -278,8 +285,8 @@ describe('Wave 31D Slice 1: Teamwork route lazy-splitting (#10089)', () => {
     expect(notesSrc).toContain('lazy(() =>');
     expect(notesSrc).toContain('<Suspense');
 
-    expect(hubSrc).not.toMatch(/^\s*import\s+(?!type\b).*from\s+['"]\.\/note-transcript-dialog\.tsx['"]/m);
-    expect(hubSrc).toContain("import('./note-transcript-dialog.tsx')");
+    expect(hubSrc).not.toMatch(/^\s*import\s+(?!type\b).*from\s+['"]\.\/notes\/note-transcript-dialog\.tsx['"]/m);
+    expect(hubSrc).toContain("import('./notes/note-transcript-dialog.tsx')");
     expect(hubSrc).toContain('<Suspense');
 
     const forbiddenStaticMyWorkImports = [
@@ -287,7 +294,7 @@ describe('Wave 31D Slice 1: Teamwork route lazy-splitting (#10089)', () => {
       'my-work-split-calendar-rail.tsx',
       'my-work-vy-planner.tsx',
       'my-work-focus-bar.tsx',
-      'my-work-smart-filter-dialog.tsx',
+      'my-work-smart-filters.tsx',
       'my-work-shortcuts-dialog.tsx',
       'my-work-shutdown-modal.tsx',
       'my-work-timebox-calendar.tsx',
@@ -299,6 +306,7 @@ describe('Wave 31D Slice 1: Teamwork route lazy-splitting (#10089)', () => {
       const staticImportRe = new RegExp(`^\\s*import\\s+(?!type\\b).*from\\s+['"][^'"]*${mod.replace('.', '\\.')}['"]`, 'm');
       expect(myWorkSrc, `static import of ${mod} in my-work.tsx`).not.toMatch(staticImportRe);
     }
+    expect(myWorkToolbarSrc).not.toMatch(/^\s*import\s+(?!type\b).*from\s+['"][^'"]*my-work-vy-planner\.tsx['"]/m);
     expect(myWorkSrc).toContain('lazy(() =>');
     expect(myWorkSrc).toContain('<Suspense');
   });
@@ -357,8 +365,11 @@ describe('Wave 31D Slice 1: Comment & checklist keystroke re-render isolation (#
         canCancel: true,
       },
     });
-    qc.setQueryData(['projects', 'taskProjects', { taskId: TASK_ID }], [
-      { id: PROJECT_ID, name: 'Kế toán Q4', key: 'KT', issueKey: 'KT-1', canWrite: true, canManage: true },
+    qc.setQueryData(['projects', 'taskProjects', { taskIds: [TASK_ID] }], [
+      {
+        taskId: TASK_ID,
+        project: { id: PROJECT_ID, name: 'Kế toán Q4', key: 'KT', issueKey: 'KT-1', canWrite: true, canManage: true },
+      },
     ]);
 
     const body = domHarness.installScopedDom();
@@ -400,7 +411,7 @@ describe('Wave 31D Slice 1: Comment & checklist keystroke re-render isolation (#
     ];
 
     await act(async () => {
-      root.render(wrap(<TaskChecklistSection taskId={TASK_ID} checklist={steps} revision={1} />));
+      root.render(wrap(<TaskChecklistSection taskId={TASK_ID} checklist={steps} checkedOut={false} revision={1} />));
     });
 
     const addInput = container.querySelector(`input[aria-label="${viMessages.tasks.checklistNewStep}"]`);
