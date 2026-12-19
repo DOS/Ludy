@@ -77,10 +77,11 @@ export function VyDailyBriefCard(props: VyDailyBriefCardProps) {
     }
     return (
       activeScopeRef.current.serverUrl === serverUrl &&
+      activeScopeRef.current.orgId === orgId &&
       activeScopeRef.current.orgSlug === orgSlug &&
       activeScopeRef.current.userId === userId
     );
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgId, orgSlug, userId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -122,19 +123,26 @@ export function VyDailyBriefCard(props: VyDailyBriefCardProps) {
       const outcome = await loadTeamworkDailyBriefFromServer(client, {
         language: locale,
         timeZone,
+        onKernelError: (err) => void session.reportKernelError(err),
       });
       if (!outcome.ok) {
         if (outcome.kind === 'module-disabled') {
           if (isScopeStillActive()) {
             setModuleOff(true);
+            setCachedBrief(null);
           }
           if (orgId && userId) {
             void teamworkBriefCache.clearScope({ serverUrl, orgId, userId });
           }
           return null;
         }
-        if (outcome.kind === 'forbidden' && orgId && userId) {
-          void teamworkBriefCache.clearScope({ serverUrl, orgId, userId });
+        if (outcome.kind === 'forbidden') {
+          if (isScopeStillActive()) {
+            setCachedBrief(null);
+          }
+          if (orgId && userId) {
+            void teamworkBriefCache.clearScope({ serverUrl, orgId, userId });
+          }
         }
         return null;
       }

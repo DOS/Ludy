@@ -366,7 +366,6 @@ function buildAllowedSummaryInput(input: TeamworkMobileDailyBriefInput): {
     { label: 'Blocking alert count', value: counts.blockingAlertCount },
     { label: 'Top priorities count', value: Math.min(input.topPriorities.length, TEAMWORK_MOBILE_BRIEF_PRIORITIES_MAX) },
     { label: 'Next window days', value: 7 },
-    { label: 'Top priority cap', value: TEAMWORK_MOBILE_BRIEF_PRIORITIES_MAX },
   ];
 
   const channels: string[] = [...datePartsForAllowed(asOfDate)];

@@ -164,7 +164,7 @@ describe('Teamwork @Vy Mobile Daily Brief (Wave 31A Slice 3, #10137)', () => {
   });
 
   it('wires teamworkBriefCache clearing into App.tsx (org switch & sign-out), AccountPrivacyScreen.tsx, and runtime.ts', () => {
-    const root = join(__dirname, '..', 'src');
+    const root = join(import.meta.dirname, '..', 'src');
     const appSource = readFileSync(join(root, 'App.tsx'), 'utf8');
     const privacySource = readFileSync(join(root, 'screens', 'account', 'AccountPrivacyScreen.tsx'), 'utf8');
     const runtimeSource = readFileSync(join(root, 'runtime.ts'), 'utf8');
@@ -176,7 +176,7 @@ describe('Teamwork @Vy Mobile Daily Brief (Wave 31A Slice 3, #10137)', () => {
   });
 
   it('enforces strictly Vy branding, >=48px targets, and zero console.* or UUIDs in VyDailyBriefCard.tsx', () => {
-    const root = join(__dirname, '..', 'src');
+    const root = join(import.meta.dirname, '..', 'src');
     const cardSource = readFileSync(join(root, 'screens', 'teamwork', 'VyDailyBriefCard.tsx'), 'utf8');
     const cacheSource = readFileSync(join(root, 'screens', 'teamwork', 'brief-cache.ts'), 'utf8');
 
@@ -261,22 +261,49 @@ describe('Teamwork @Vy Mobile Daily Brief (Wave 31A Slice 3, #10137)', () => {
     });
     expect(okOutcome.ok).toBe(true);
 
-    const disabledClient = {
+    for (const errPayload of [
+      Object.assign(new Error('disabled'), { status: 403, data: { code: 'MODULE_DISABLED' } }),
+      Object.assign(new Error('module off'), { status: 404, data: { code: 'MODULE_OFF' } }),
+      Object.assign(new Error('uninstalled'), { status: 404, data: { code: 'NOT_FOUND' } }),
+    ]) {
+      const disabledClient = {
+        projects: {
+          mobile: {
+            daily_brief: vi.fn(async () => {
+              throw errPayload;
+            }),
+          },
+        },
+      } as unknown as Pick<LudyClient, 'projects'>;
+      const disabledOutcome = await loadTeamworkDailyBriefFromServer(disabledClient, {
+        language: 'en',
+        timeZone: 'Asia/Ho_Chi_Minh',
+      });
+      expect(disabledOutcome.ok).toBe(false);
+      if (!disabledOutcome.ok) {
+        expect(disabledOutcome.kind).toBe('module-disabled');
+      }
+    }
+
+    const onKernelError = vi.fn();
+    const unauthClient = {
       projects: {
         mobile: {
           daily_brief: vi.fn(async () => {
-            throw Object.assign(new Error('disabled'), { status: 403, data: { code: 'MODULE_DISABLED' } });
+            throw Object.assign(new Error('unauth'), { status: 401, data: { code: 'UNAUTHENTICATED' } });
           }),
         },
       },
     } as unknown as Pick<LudyClient, 'projects'>;
-    const disabledOutcome = await loadTeamworkDailyBriefFromServer(disabledClient, {
-      language: 'en',
+    const unauthOutcome = await loadTeamworkDailyBriefFromServer(unauthClient, {
+      language: 'vi',
       timeZone: 'Asia/Ho_Chi_Minh',
+      onKernelError,
     });
-    expect(disabledOutcome.ok).toBe(false);
-    if (!disabledOutcome.ok) {
-      expect(disabledOutcome.kind).toBe('module-disabled');
+    expect(unauthOutcome.ok).toBe(false);
+    if (!unauthOutcome.ok) {
+      expect(unauthOutcome.kind).toBe('auth');
     }
+    expect(onKernelError).toHaveBeenCalledTimes(1);
   });
 });

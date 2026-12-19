@@ -6,8 +6,9 @@
 import type { LudyClient } from '@ludy/client';
 import type { KeyValue } from '../../auth/vault.ts';
 import type { MessageKey } from '../../i18n.ts';
+import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
-import { classifyTeamworkError, type TeamworkActionOutcome } from './model.ts';
+import { classifyTeamworkError, type TeamworkActionOutcome, type TeamworkErrorKind } from './model.ts';
 
 const META_KEY = 'ludy.teamwork.brief.meta.v1';
 const STAGE_KEY = 'ludy.teamwork.brief.stage.v1';
@@ -742,7 +743,7 @@ export function selectBriefQuickActions(options: {
 
 export async function loadTeamworkDailyBriefFromServer(
   client: Pick<LudyClient, 'projects'>,
-  params: { language: 'vi' | 'en'; timeZone: string },
+  params: { language: 'vi' | 'en'; timeZone: string; onKernelError?: (error: unknown) => void },
 ): Promise<TeamworkActionOutcome<TeamworkDailyBriefApiResult>> {
   try {
     const value = await client.projects.mobile.daily_brief({
@@ -751,12 +752,20 @@ export async function loadTeamworkDailyBriefFromServer(
     });
     return { ok: true, value };
   } catch (error) {
-    const classified = classifyTeamworkError(error);
+    const rawKind = classifyTeamworkError(error);
+    const { code, status, message } = readErrorCodeAndStatus(error);
+    const kind: TeamworkErrorKind =
+      code === 'MODULE_OFF' || code === 'MODULE_DISABLED' || rawKind === 'not-found' || status === 404
+        ? 'module-disabled'
+        : rawKind;
+    if (kind === 'auth' || kind === 'mfa') {
+      params.onKernelError?.(error);
+    }
     return {
       ok: false,
-      kind: classified.kind,
-      code: classified.code,
-      message: classified.message,
+      kind,
+      code,
+      message: message || null,
     };
   }
 }

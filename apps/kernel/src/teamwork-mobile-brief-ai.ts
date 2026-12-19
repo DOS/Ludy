@@ -17,16 +17,17 @@ import {
   type TeamworkMobileDailyBriefInput as AgentBriefInput,
 } from '@ludy/agent';
 import type { MemberRole } from '@ludy/db';
-import type {
-  MyWork,
-  TeamworkMobileDailyBriefCounts,
-  TeamworkMobileDailyBriefDueGroup,
-  TeamworkMobileDailyBriefPriorityItem,
-  TeamworkMobileDailyBriefResult,
-  TeamworkMobileDailyBriefRiskBadge,
-  TeamworkMobileDailyBriefRiskKind,
-  TeamworkMobileDailyBriefState,
-  TodayItem,
+import {
+  zonedDate,
+  type MyWork,
+  type TeamworkMobileDailyBriefCounts,
+  type TeamworkMobileDailyBriefDueGroup,
+  type TeamworkMobileDailyBriefPriorityItem,
+  type TeamworkMobileDailyBriefResult,
+  type TeamworkMobileDailyBriefRiskBadge,
+  type TeamworkMobileDailyBriefRiskKind,
+  type TeamworkMobileDailyBriefState,
+  type TodayItem,
 } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -71,9 +72,18 @@ function sanitizeShortTitle(raw: string): string {
   return `${collapsed.slice(0, TITLE_MAX - 1)}...`;
 }
 
-function isoDateFromDue(due: string | null | undefined): string | null {
+function isoDateFromDue(due: string | null | undefined, timeZone: string): string | null {
   if (!due) return null;
   const trimmed = due.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.includes('T')) {
+    const ms = Date.parse(trimmed);
+    if (Number.isFinite(ms)) {
+      return zonedDate(timeZone, ms);
+    }
+  }
   const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
   return match ? match[1]! : null;
 }
@@ -160,7 +170,7 @@ export function buildTeamworkMobileDailyBriefSource(
     if (group === 'overdue') overdueCount += 1;
     else if (group === 'today') todayCount += 1;
     else if (group === 'next7') next7Count += 1;
-    const dueOn = isoDateFromDue(todo.dueOn);
+    const dueOn = isoDateFromDue(todo.dueOn, input.timeZone);
     candidates.push({
       groupOrder: DUE_GROUP_ORDER[group],
       priorityRank: todo.priority ?? 4,
@@ -182,7 +192,7 @@ export function buildTeamworkMobileDailyBriefSource(
     if (group === 'overdue') overdueCount += 1;
     else if (group === 'today') todayCount += 1;
     else if (group === 'next7') next7Count += 1;
-    const dueOn = isoDateFromDue(task.due);
+    const dueOn = isoDateFromDue(task.due, input.timeZone);
     candidates.push({
       groupOrder: DUE_GROUP_ORDER[group],
       priorityRank: 2,
@@ -426,5 +436,7 @@ export async function prepareTeamworkMobileDailyBrief(
       error instanceof Error ? error.name : typeof error,
     );
     return deterministicFallback('unavailable');
+  } finally {
+    ticket.release();
   }
 }

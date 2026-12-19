@@ -4534,8 +4534,8 @@ export const zProjectRetainerAdvisorResult = z.object({
 export type ProjectRetainerAdvisorResult = z.infer<typeof zProjectRetainerAdvisorResult>;
 
 // Wave 31A Slice 3 (#10137): Metered @Vy Mobile Daily Brief for Teamwork with deterministic AI-off fallback.
-export const TEAMWORK_MOBILE_DAILY_BRIEF_PRIORITIES_MAX = 3;
-export const TEAMWORK_MOBILE_DAILY_BRIEF_RISKS_MAX = 6;
+const TEAMWORK_MOBILE_DAILY_BRIEF_PRIORITIES_MAX = 3;
+const TEAMWORK_MOBILE_DAILY_BRIEF_RISKS_MAX = 6;
 
 const TEAMWORK_MOBILE_DAILY_BRIEF_STATES = [
   'used',
@@ -4576,7 +4576,7 @@ const TEAMWORK_MOBILE_DAILY_BRIEF_RISK_SEVERITIES = ['warn', 'block'] as const;
 const zTeamworkMobileDailyBriefRiskSeverity = z.enum(TEAMWORK_MOBILE_DAILY_BRIEF_RISK_SEVERITIES);
 export type TeamworkMobileDailyBriefRiskSeverity = z.infer<typeof zTeamworkMobileDailyBriefRiskSeverity>;
 
-export const zTeamworkMobileDailyBriefPriorityItem = z.object({
+const zTeamworkMobileDailyBriefPriorityItem = z.object({
   id: z.string(),
   kind: zTeamworkMobileDailyBriefPriorityKind,
   title: z.string(),
@@ -4587,14 +4587,14 @@ export const zTeamworkMobileDailyBriefPriorityItem = z.object({
 });
 export type TeamworkMobileDailyBriefPriorityItem = z.infer<typeof zTeamworkMobileDailyBriefPriorityItem>;
 
-export const zTeamworkMobileDailyBriefRiskBadge = z.object({
+const zTeamworkMobileDailyBriefRiskBadge = z.object({
   kind: zTeamworkMobileDailyBriefRiskKind,
   severity: zTeamworkMobileDailyBriefRiskSeverity,
   count: z.number().int().positive(),
 });
 export type TeamworkMobileDailyBriefRiskBadge = z.infer<typeof zTeamworkMobileDailyBriefRiskBadge>;
 
-export const zTeamworkMobileDailyBriefCounts = z.object({
+const zTeamworkMobileDailyBriefCounts = z.object({
   overdueCount: z.number().int().nonnegative(),
   todayCount: z.number().int().nonnegative(),
   next7Count: z.number().int().nonnegative(),
@@ -4622,8 +4622,8 @@ export const zTeamworkMobileDailyBriefResult = z.object({
   bullets: z.array(z.string()),
   markdown: z.string(),
   counts: zTeamworkMobileDailyBriefCounts,
-  topPriorities: z.array(zTeamworkMobileDailyBriefPriorityItem),
-  riskBadges: z.array(zTeamworkMobileDailyBriefRiskBadge),
+  topPriorities: z.array(zTeamworkMobileDailyBriefPriorityItem).max(TEAMWORK_MOBILE_DAILY_BRIEF_PRIORITIES_MAX),
+  riskBadges: z.array(zTeamworkMobileDailyBriefRiskBadge).max(TEAMWORK_MOBILE_DAILY_BRIEF_RISKS_MAX),
   notesAvailable: z.boolean(),
   truncated: z.boolean(),
 });

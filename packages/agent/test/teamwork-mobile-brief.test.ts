@@ -261,7 +261,7 @@ describe('teamwork-mobile-brief (Wave 31A Slice 3, #10137)', () => {
 
     const budgetOut = await runTeamworkMobileDailyBrief(SAMPLE_INPUT, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects.mobile_daily_brief');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetOut.source).toBe('deterministic');

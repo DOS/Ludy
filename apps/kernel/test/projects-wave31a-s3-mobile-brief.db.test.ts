@@ -248,7 +248,7 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
       projectId: orgProjId,
       title: 'Member Assigned Task',
       assigneePositionId: memberSeatId,
-      due: `${todayVn}T17:00:00.000+07:00`,
+      due: new Date(`${todayVn}T00:30:00.000+07:00`).toISOString(), // 17:30Z previous UTC day, still todayVn in Asia/Ho_Chi_Minh
       status: 'in_progress',
     });
 
@@ -298,7 +298,7 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
     expect(ownerSource.riskBadges.some((b) => b.kind === 'retainer_alert')).toBe(true);
 
     const ownerAiOff = await prepareTeamworkMobileDailyBrief(
-      teamworkMobileDailyBriefAi(null, new DraftBudget(20, 60_000)),
+      teamworkMobileDailyBriefAi(null, new DraftBudget({ perUserPerMinute: 20, perOrgPerMinute: 60 })),
       orgId,
       owner,
       ownerSource,
@@ -331,7 +331,7 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
 
     // Verify private note body never landed in ludy_kernel.audit_event.
     const auditLeak = await adminPool.query<{ n: string }>(
-      `SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND facts::text LIKE $2`,
+      `SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text LIKE $2`,
       [orgId, `%${SECRET_NOTE_BODY}%`],
     );
     expect(Number(auditLeak.rows[0]?.n ?? '0')).toBe(0);
@@ -342,12 +342,14 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
     expect(memberSource.topPriorities.map((p) => p.title)).toContain('Member Personal Todo');
     expect(memberSource.topPriorities.map((p) => p.title)).toContain('Member Assigned Task');
     expect(memberSource.topPriorities.map((p) => p.title)).not.toContain('Owner Overdue Todo');
+    const memberAssigned = memberSource.topPriorities.find((p) => p.title === 'Member Assigned Task');
+    expect(memberAssigned?.dueOn).toBe(todayVn);
     expect(memberSource.riskBadges.find((b) => b.kind === 'retainer_alert')).toBeUndefined();
     expect(memberSource.riskBadges.find((b) => b.kind === 'budget_alert')).toBeUndefined();
     expect(memberSource.riskBadges.find((b) => b.kind === 'cost_margin_alert')).toBeUndefined();
 
     const memberBriefEn = await prepareTeamworkMobileDailyBrief(
-      teamworkMobileDailyBriefAi(null, new DraftBudget(20, 60_000)),
+      teamworkMobileDailyBriefAi(null, new DraftBudget({ perUserPerMinute: 20, perOrgPerMinute: 60 })),
       orgId,
       ordinaryMember,
       memberSource,
@@ -375,7 +377,7 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
     expect(viewerSource.riskBadges).toEqual([]);
 
     const viewerBrief = await prepareTeamworkMobileDailyBrief(
-      teamworkMobileDailyBriefAi(viewerReader, new DraftBudget(20, 60_000)),
+      teamworkMobileDailyBriefAi(viewerReader, new DraftBudget({ perUserPerMinute: 20, perOrgPerMinute: 60 })),
       orgId,
       viewer,
       viewerSource,
@@ -386,10 +388,11 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
     expect(viewerBrief.source).toBe('deterministic');
     expect(viewerBrief.tainted).toBe(false);
 
-    // D) Metered AI-on path under withAiScope records feature 'projects.mobile_daily_brief' with zero PII.
+    // D) Metered AI-on path under withAiScope records feature 'projects.mobile_daily_brief' with zero PII,
+    // and releases the DraftBudget running lock so sequential calls succeed.
     const meterRecords: Array<{ feature: string; orgId: string }> = [];
     const spyMeter: AiMeter = {
-      check: async () => undefined,
+      admit: async () => undefined,
       record: async (entry) => {
         meterRecords.push({ feature: entry.feature, orgId: entry.orgId });
       },
@@ -409,8 +412,9 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
           })),
       },
     );
+    const sharedBudget = new DraftBudget({ perUserPerMinute: 20, perOrgPerMinute: 60 });
     const aiOnResult = await prepareTeamworkMobileDailyBrief(
-      teamworkMobileDailyBriefAi(meteredReader, new DraftBudget(20, 60_000)),
+      teamworkMobileDailyBriefAi(meteredReader, sharedBudget),
       orgId,
       owner,
       ownerSource,
@@ -420,17 +424,31 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
     expect(aiOnResult.aiState).toBe('used');
     expect(aiOnResult.source).toBe('ai');
     expect(aiOnResult.tainted).toBe(true);
-    expect(meterRecords).toEqual([{ feature: 'projects.mobile_daily_brief', orgId }]);
+
+    const secondAiOnResult = await prepareTeamworkMobileDailyBrief(
+      teamworkMobileDailyBriefAi(meteredReader, sharedBudget),
+      orgId,
+      owner,
+      ownerSource,
+      'en',
+      { meter: spyMeter },
+    );
+    expect(secondAiOnResult.aiState).toBe('used');
+    expect(secondAiOnResult.source).toBe('ai');
+    expect(meterRecords).toEqual([
+      { feature: 'projects.mobile_daily_brief', orgId },
+      { feature: 'projects.mobile_daily_brief', orgId },
+    ]);
 
     // E) AiBudgetExhaustedError degrades cleanly to deterministic 'budget' fallback.
     const exhaustedMeter: AiMeter = {
-      check: async () => {
-        throw new AiBudgetExhaustedError('projects.mobile_daily_brief');
+      admit: async () => {
+        throw new AiBudgetExhaustedError('module', null);
       },
       record: async () => undefined,
     };
     const budgetResult = await prepareTeamworkMobileDailyBrief(
-      teamworkMobileDailyBriefAi(meteredReader, new DraftBudget(20, 60_000)),
+      teamworkMobileDailyBriefAi(meteredReader, sharedBudget),
       orgId,
       owner,
       ownerSource,
@@ -462,7 +480,7 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
       },
     );
     const pausedResult = await prepareTeamworkMobileDailyBrief(
-      teamworkMobileDailyBriefAi(pausedReader, new DraftBudget(20, 60_000)),
+      teamworkMobileDailyBriefAi(pausedReader, sharedBudget),
       orgId,
       owner,
       pausedSource,
@@ -481,7 +499,7 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
     expect(otherSource.counts.overdueCount).toBe(0);
     expect(otherSource.counts.riskAlertCount).toBe(0);
     const otherBrief = await prepareTeamworkMobileDailyBrief(
-      teamworkMobileDailyBriefAi(meteredReader, new DraftBudget(20, 60_000)),
+      teamworkMobileDailyBriefAi(meteredReader, sharedBudget),
       otherOrgId,
       otherOrgOwner,
       otherSource,
