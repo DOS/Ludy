@@ -20,4 +20,14 @@ describe('notes-minutes helpers (#5129)', () => {
     }
     expect(hasRedactedNotes('Ghi chu: [đã xóa]')).toBe(true);
   });
+
+  it('splits on CR and Unicode line breaks and drops invisible-only lines (#10333)', () => {
+    expect(splitNoteLines('A\rB\u2028C\u2029D')).toEqual(['A', 'B', 'C', 'D']);
+    expect(splitNoteLines('\u200B\n\u202E \n')).toEqual([]);
+  });
+
+  it('detects NFD and uppercase erased markers (#10333)', () => {
+    expect(hasRedactedNotes('[ĐÃ XÓA]')).toBe(true);
+    expect(hasRedactedNotes('[đã xóa]'.normalize('NFD'))).toBe(true);
+  });
 });
