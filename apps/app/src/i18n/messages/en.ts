@@ -36980,6 +36980,15 @@ export const en = {
       HR_WORK_LOCATION_CODE_TAKEN: 'This branch code already exists in this legal entity',
       HR_WORK_LOCATION_NOT_FOUND: 'This branch or work location was not found',
       HR_WORK_LOCATION_WRONG_ENTITY: 'This branch does not belong to the selected legal entity',
+      HR_EMPLOYEE_NOT_ACTIVE: 'This employee is no longer active and cannot use a kiosk PIN',
+      HR_KIOSK_CODE_INVALID: 'Kiosk code must be 3 to 16 uppercase letters, digits, hyphens, or underscores',
+      HR_KIOSK_CODE_TAKEN: 'This kiosk code is already assigned to another employee in this legal entity',
+      HR_KIOSK_DEVICE_NOT_FOUND: 'This kiosk device was not found',
+      HR_KIOSK_DEVICE_REVOKED: 'This kiosk device has already been revoked',
+      HR_KIOSK_PIN_SAVE_FAILED: 'Could not save the employee kiosk PIN; please try again',
+      HR_ROTATING_QR_INTERVAL_MISMATCH: 'The branch rotating QR interval does not match the current configuration',
+      HR_ROTATING_QR_INVALID_ROTATION: 'Rotating QR interval must be 30, 45, or 60 seconds',
+      HR_ROTATING_QR_UNAVAILABLE: 'Rotating QR check-in is temporarily unavailable for this branch',
       HR_ABSENCE_RANGE_TOO_LONG: 'Absence calendar range cannot exceed 93 days',
       HR_BULK_EMPTY: 'The employee import file contains no valid data rows',
       HR_BULK_TOO_MANY_ROWS: 'The employee import file exceeds the maximum of 500 rows per upload',
@@ -40802,6 +40811,10 @@ export const en = {
         list: 'List monthly attendance logs, anomalies, and office QR stamp state',
         qr: {
           rotate: 'Generate or rotate the office QR check-in stamp for a legal entity',
+          rotating: {
+            get: 'Issue a short-lived HMAC rotating attendance QR token for a branch or legal entity',
+            rotate: 'Rotate the branch HMAC rotating attendance QR secret and update its interval',
+          },
         },
         import: {
           preview: 'Preview and reconcile an attendance machine Excel/CSV punch file',
@@ -40809,6 +40822,20 @@ export const en = {
           batches: 'List recent attendance machine import batches',
         },
         rollup_to_payroll: 'Roll monthly attendance worked days, overtime, and night hours into a draft pay run',
+      },
+      kiosk: {
+        device: {
+          list: 'List paired branch attendance kiosk devices and their pairing status',
+          pair: 'Pair a new branch attendance kiosk device and issue its one-time device token',
+          revoke: 'Revoke a paired branch attendance kiosk device immediately',
+          rotateToken: 'Rotate the authentication token of an active branch attendance kiosk device',
+        },
+        pin: {
+          clear: 'Clear an employee kiosk PIN and kiosk code',
+          list: 'List employee kiosk PIN status, lockouts, and kiosk codes (never PIN values)',
+          set: 'Set or reset an employee kiosk PIN and kiosk code',
+          unlock: 'Unlock a locked-out employee kiosk PIN and reset failed attempt counters',
+        },
       },
       comp_off: {
         adjust: 'Record a manual compensatory leave balance adjustment for an employee',
@@ -41113,6 +41140,12 @@ export const en = {
             submit: 'Submit a new self-service attendance correction request',
           },
           list: 'View your own monthly attendance history',
+        },
+        kiosk: {
+          pin: {
+            set: 'Set or update your own kiosk attendance PIN',
+            status: 'View your own kiosk attendance PIN status and kiosk code',
+          },
         },
         comp_off: {
           balance: 'View your compensatory leave balance and recent ledger entries',

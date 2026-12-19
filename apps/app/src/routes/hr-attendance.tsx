@@ -357,7 +357,7 @@ export function HrAttendancePage() {
   const [adjDate, setAdjDate] = useState(() => vietnamToday(new Date()));
   const [adjIn, setAdjIn] = useState('08:30');
   const [adjOut, setAdjOut] = useState('17:30');
-  const [adjMethod, setAdjMethod] = useState<'manual' | 'web' | 'qr'>('manual');
+  const [adjMethod, setAdjMethod] = useState<HrAttendanceMethod>('manual');
   const [adjStatus, setAdjStatus] = useState<'adjusted' | 'present' | 'half_day'>('adjusted');
   const [adjNote, setAdjNote] = useState('');
   const [logSearch, setLogSearch] = useState('');
@@ -1506,7 +1506,7 @@ export function HrAttendancePage() {
                 <NativeSelect
                   id="adj-method"
                   value={adjMethod}
-                  onChange={(e) => setAdjMethod(e.target.value as 'manual' | 'web' | 'qr')}
+                  onChange={(e) => setAdjMethod(e.target.value as HrAttendanceMethod)}
                   className={`mt-1 w-full ${PHONE_SELECT_TARGET}`}
                 >
                   {HR_ATTENDANCE_METHODS.map((m) => (

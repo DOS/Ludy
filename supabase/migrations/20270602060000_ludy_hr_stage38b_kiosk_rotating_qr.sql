@@ -884,13 +884,15 @@ BEGIN
      AND NEW.offline_queued IS NOT DISTINCT FROM OLD.offline_queued
      AND NEW.qr_mode IS NOT DISTINCT FROM OLD.qr_mode
      AND NEW.created_by IS NOT DISTINCT FROM OLD.created_by
-     AND NEW.created_at = OLD.created_at
-     AND NEW.worked_minutes = LEAST(
-       1440,
-       GREATEST(0, pg_catalog.floor(pg_catalog.date_part('epoch', NEW.checked_out_at - OLD.checked_in_at) / 60))
-     )::integer
-     AND NEW.status = CASE WHEN NEW.worked_minutes >= 360 THEN 'present' ELSE 'half_day' END THEN
-    RETURN NEW;
+     AND NEW.created_at = OLD.created_at THEN
+    v_expected_minutes := LEAST(
+      1440,
+      GREATEST(0, pg_catalog.floor(pg_catalog.date_part('epoch', NEW.checked_out_at - OLD.checked_in_at) / 60))
+    )::integer;
+    v_expected_status := CASE WHEN v_expected_minutes >= 360 THEN 'present' ELSE 'half_day' END;
+    IF NEW.worked_minutes = v_expected_minutes AND NEW.status = v_expected_status THEN
+      RETURN NEW;
+    END IF;
   END IF;
 
   IF ludy_kernel.ctx_actor_type() = 'user'

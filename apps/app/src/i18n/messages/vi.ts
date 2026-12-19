@@ -37004,6 +37004,15 @@ export const vi = {
       HR_WORK_LOCATION_CODE_TAKEN: 'Mã chi nhánh này đã tồn tại trong pháp nhân',
       HR_WORK_LOCATION_NOT_FOUND: 'Không tìm thấy chi nhánh hoặc địa điểm làm việc này',
       HR_WORK_LOCATION_WRONG_ENTITY: 'Chi nhánh không thuộc pháp nhân đã chọn',
+      HR_EMPLOYEE_NOT_ACTIVE: 'Nhân viên không còn đang làm việc nên không thể thiết lập mã PIN kiosk',
+      HR_KIOSK_CODE_INVALID: 'Mã chấm công kiosk phải dài từ 3 đến 16 ký tự gồm chữ in hoa, số, dấu gạch ngang hoặc gạch dưới',
+      HR_KIOSK_CODE_TAKEN: 'Mã chấm công kiosk này đã được gán cho nhân viên khác trong pháp nhân',
+      HR_KIOSK_DEVICE_NOT_FOUND: 'Không tìm thấy thiết bị kiosk chấm công này',
+      HR_KIOSK_DEVICE_REVOKED: 'Thiết bị kiosk chấm công này đã bị thu hồi',
+      HR_KIOSK_PIN_SAVE_FAILED: 'Không thể lưu mã PIN kiosk cho nhân viên; vui lòng thử lại',
+      HR_ROTATING_QR_INTERVAL_MISMATCH: 'Chu kỳ xoay vòng mã QR chi nhánh không khớp với cấu hình hiện tại',
+      HR_ROTATING_QR_INVALID_ROTATION: 'Chu kỳ xoay vòng mã QR chỉ hỗ trợ 30, 45 hoặc 60 giây',
+      HR_ROTATING_QR_UNAVAILABLE: 'Tạm thời chưa phát hành được mã QR xoay vòng cho chi nhánh này',
       HR_ABSENCE_RANGE_TOO_LONG: 'Khoảng thời gian xem lịch vắng mặt tối đa 93 ngày',
       HR_BULK_EMPTY: 'Tệp nhập nhân viên không có dòng dữ liệu hợp lệ',
       HR_BULK_TOO_MANY_ROWS: 'Tệp nhập nhân viên vượt quá giới hạn tối đa 500 dòng mỗi lần',
@@ -40826,6 +40835,10 @@ export const vi = {
         list: 'Xem bảng công tháng, bất thường chấm công và trạng thái mã QR văn phòng',
         qr: {
           rotate: 'Tạo hoặc xoay vòng mã QR điểm danh văn phòng cho pháp nhân',
+          rotating: {
+            get: 'Phát hành mã QR chấm công xoay vòng ngắn hạn cho chi nhánh hoặc pháp nhân',
+            rotate: 'Xoay khóa bí mật và cập nhật chu kỳ mã QR chấm công xoay vòng của chi nhánh',
+          },
         },
         import: {
           preview: 'Xem trước và đối soát tệp máy chấm công Excel/CSV',
@@ -40833,6 +40846,20 @@ export const vi = {
           batches: 'Xem lịch sử các lô nhập máy chấm công',
         },
         rollup_to_payroll: 'Tổng hợp ngày công, nghỉ không lương, giờ làm thêm và giờ đêm từ chấm công vào bảng lương nháp',
+      },
+      kiosk: {
+        device: {
+          list: 'Xem danh sách thiết bị kiosk chấm công đã ghép nối theo chi nhánh',
+          pair: 'Ghép nối thiết bị kiosk chấm công mới cho chi nhánh và cấp mã xác thực một lần',
+          revoke: 'Thu hồi quyền truy cập của thiết bị kiosk chấm công ngay lập tức',
+          rotateToken: 'Xoay vòng mã xác thực của thiết bị kiosk chấm công đang hoạt động',
+        },
+        pin: {
+          clear: 'Xóa mã PIN và mã chấm công kiosk của nhân viên',
+          list: 'Xem trạng thái thiết lập, khóa tạm và mã chấm công kiosk của nhân viên (không hiện PIN)',
+          set: 'Thiết lập hoặc đặt lại mã PIN và mã chấm công kiosk cho nhân viên',
+          unlock: 'Mở khóa tạm thời mã PIN kiosk và đặt lại bộ đếm nhập sai cho nhân viên',
+        },
       },
       comp_off: {
         adjust: 'Ghi nhận điều chỉnh thủ công số dư quỹ nghỉ bù cho nhân viên',
@@ -41137,6 +41164,12 @@ export const vi = {
             submit: 'Gửi đơn giải trình / bổ sung chấm công mới của bạn',
           },
           list: 'Xem lịch sử chấm công theo tháng của chính bạn',
+        },
+        kiosk: {
+          pin: {
+            set: 'Thiết lập hoặc cập nhật mã PIN chấm công kiosk của chính bạn',
+            status: 'Xem trạng thái mã PIN và mã chấm công kiosk của chính bạn',
+          },
         },
         comp_off: {
           balance: 'Xem số dư quỹ nghỉ bù và lịch sử bút toán gần đây của bạn',
