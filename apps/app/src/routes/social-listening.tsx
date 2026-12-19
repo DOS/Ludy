@@ -14,6 +14,7 @@ import {
   type SocialListeningItem,
   type SocialListeningItemStatus,
   type SocialListeningSentiment,
+  type SocialListeningTrendRange,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -27,6 +28,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { SocialListeningSourcesPanel } from '../components/social-listening-sources-panel.tsx';
+import { SocialListeningTrends } from '../components/social-listening-trends.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -564,14 +566,23 @@ export function SocialListeningPage() {
 
   const activeTab: SocialListeningTab = search.tab ?? 'items';
   const statusFilter: SocialListeningItemStatus | 'all' = search.status ?? 'open';
+  const [trendRange, setTrendRange] = useState<SocialListeningTrendRange>('30d');
   const [queryText, setQueryText] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedItem, setSelectedItem] = useState<SocialListeningItem | null>(null);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQuery(queryText.trim()), 250);
+    const trimmed = queryText.trim();
+    if (trimmed === debouncedQuery) return;
+    const timer = setTimeout(() => setDebouncedQuery(trimmed), 250);
     return () => clearTimeout(timer);
-  }, [queryText]);
+  }, [queryText, debouncedQuery]);
+
+  const handleSelectKeyword = (keyword: string) => {
+    const next = queryText.trim().toLowerCase() === keyword.trim().toLowerCase() ? '' : keyword;
+    setQueryText(next);
+    setDebouncedQuery(next.trim());
+  };
 
   const updateSearch = (patch: Partial<SocialListeningSearch>) => {
     const next: SocialListeningSearch = {
@@ -593,6 +604,15 @@ export function SocialListeningPage() {
 
   const summaryQuery = useQuery(orpc.social.listening.items.summary.queryOptions({ input: {} }));
   const sourcesQuery = useQuery(orpc.social.listening.sources.list.queryOptions({ input: {} }));
+  const trendsQuery = useQuery({
+    ...orpc.social.listening.items.trends.queryOptions({
+      input: {
+        range: trendRange,
+        ...(search.sourceId ? { sourceId: search.sourceId } : {}),
+      },
+    }),
+    enabled: activeTab === 'items',
+  });
 
   const itemsQuery = useQuery(
     orpc.social.listening.items.list.queryOptions({
@@ -689,6 +709,19 @@ export function SocialListeningPage() {
         )
       ) : (
         <div className="space-y-4">
+          {/* Sentiment trends, average star rating, clickable top keywords & platform breakdown */}
+          <SocialListeningTrends
+            range={trendRange}
+            onRangeChange={setTrendRange}
+            activeKeyword={debouncedQuery}
+            onSelectKeyword={handleSelectKeyword}
+            trends={trendsQuery.data}
+            isLoading={trendsQuery.isLoading}
+            error={trendsQuery.error}
+            onRetry={() => { void trendsQuery.refetch(); }}
+            isFetching={trendsQuery.isFetching}
+          />
+
           {/* Filter bar */}
           <Card className="block p-3">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
