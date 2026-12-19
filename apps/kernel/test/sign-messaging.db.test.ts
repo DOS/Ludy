@@ -112,20 +112,21 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
     const tokenHash = sha256Hex(rawToken);
     const sourceSha = sha256Hex(`pdf-${envelopeId}`);
     const storageKey = `org/${orgId}/${sourceSha}`;
+    const generation = `content:${sourceSha}`;
 
     await adminSql(
       `INSERT INTO ludy_kernel.file (
          org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by
-       ) VALUES ($1, $2, $3, $4, 'gen1', 'doc.pdf', 'application/pdf', 128, 'upload', $5)`,
-      [orgId, fileId, sourceSha, storageKey, ownerId],
+       ) VALUES ($1, $2, $3, $4, $5, 'doc.pdf', 'application/pdf', 128, 'upload', $6)`,
+      [orgId, fileId, sourceSha, storageKey, generation, ownerId],
     );
     await adminSql(
       `INSERT INTO ludy_sign.envelope (
          org_id, id, title, status, source_kind, routing_mode, allow_delegation,
          source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, page_count,
          created_by
-       ) VALUES ($1, $2, $3, 'sent', $4, 'parallel', false, $5, $6, 'gen1', $7, 'passed', 1, $8)`,
-      [orgId, envelopeId, `Doc ${envelopeId.slice(0, 6)}`, opts.sourceKind ?? 'standalone', fileId, storageKey, sourceSha, ownerId],
+       ) VALUES ($1, $2, $3, 'sent', $4, 'parallel', false, $5, $6, $7, $8, 'passed', 1, $9)`,
+      [orgId, envelopeId, `Doc ${envelopeId.slice(0, 6)}`, opts.sourceKind ?? 'standalone', fileId, storageKey, generation, sourceSha, ownerId],
     );
     await adminSql(
       `INSERT INTO ludy_sign.signer (
