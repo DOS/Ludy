@@ -676,6 +676,34 @@ export async function flushTeamworkCaptureQueue(
       };
     }
 
+    // Because activeFlushes enforces single-flight per queue, any item still in 'syncing' here
+    // was orphaned by an earlier storage error or interruption; recover it to 'pending' preserving idempotencyKey.
+    if (current.some((item) => item.status === 'syncing')) {
+      const recovered = await queue.update(
+        scope,
+        (items) => ({
+          write: items.some((i) => i.status === 'syncing'),
+          items: items.map((i) =>
+            i.status === 'syncing'
+              ? { ...i, status: 'pending' as const, nextRetryAt: null, updatedAt: now() }
+              : i,
+          ),
+        }),
+        guard,
+      );
+      if (isStale()) {
+        return {
+          syncedCount: 0,
+          syncedTodos: 0,
+          syncedNotes: 0,
+          remainingCount: 0,
+          stoppedReason: 'stale',
+          items: [],
+        };
+      }
+      current = recovered.items;
+    }
+
     const candidates = [...current]
       .reverse()
       .filter((item) => isDueForSync(item, now(), forceRetry));

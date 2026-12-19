@@ -354,18 +354,19 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     }
   }, [allowed, isReadOnly, serverUrl, effectiveOrgId, orgSlug, userId, hydratingLocal, runQueueFlush]);
 
-  // Flush pending captures and refresh local day rollover when app returns to foreground.
+  // Flush pending captures, refresh local day rollover, and clear stale offline state when app returns to foreground.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') return;
       setTodayIso(todayIsoInTimeZone(timeZone));
       if (!allowed || isReadOnly || !effectiveOrgId || !userId) return;
+      void qc.invalidateQueries({ queryKey: myWorkQueryKey });
       if (queuedItemsRef.current.some((item) => item.status === 'pending')) {
         void runQueueFlush({ forceRetry: false, showFeedback: false });
       }
     });
     return () => subscription.remove();
-  }, [allowed, isReadOnly, effectiveOrgId, userId, runQueueFlush, timeZone]);
+  }, [allowed, isReadOnly, effectiveOrgId, userId, runQueueFlush, timeZone, qc, myWorkQueryKey]);
 
   async function handleVerifyMfa() {
     if (verifyingMfa) return;
@@ -640,6 +641,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             ? {
                 ...item,
                 status: 'pending' as const,
+                attempts: 0,
                 nextRetryAt: null,
                 retryable: true,
                 updatedAt: Date.now(),
