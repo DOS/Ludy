@@ -210,12 +210,6 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
       [orgId, memberId],
     );
     await adminSql(
-      `INSERT INTO ludy_kernel.org_app (org_id, module, enabled, updated_by)
-       VALUES ($1, 'sign', true, $2)
-       ON CONFLICT (org_id, module) DO UPDATE SET enabled = true`,
-      [orgId, ownerId],
-    );
-    await adminSql(
       `INSERT INTO ludy_kernel.channel_connection (
          org_id, id, provider, external_account_id, display_name, connected_by
        ) VALUES ($1, $2, 'zalo_oa', 'oa-123', 'Ludy OA', $3)`,
