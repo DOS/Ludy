@@ -274,3 +274,139 @@ export const zSopPlaybookRunNowResult = z.object({
   linkedSourceNote: z.boolean(),
 });
 export type SopPlaybookRunNowResult = z.infer<typeof zSopPlaybookRunNowResult>;
+
+export const SOP_PLAYBOOK_BOTTLENECKS_DEFAULT_RUNS = 20;
+export const SOP_PLAYBOOK_BOTTLENECKS_MAX_RUNS = 20;
+export const SOP_PLAYBOOK_TOP_BOTTLENECKS_MAX = 5;
+export const SOP_PLAYBOOK_STEP_MIN_WORKING_DAYS = -365;
+export const SOP_PLAYBOOK_STEP_MAX_WORKING_DAYS = 365;
+export const SOP_PLAYBOOK_ADVISOR_FINDINGS_MAX = 6;
+export const SOP_PLAYBOOK_ADVISOR_ADJUSTMENTS_MAX = 8;
+export const SOP_PLAYBOOK_ADVISOR_CHECKLIST_SUGGESTIONS_MAX = 5;
+export const SOP_PLAYBOOK_ADVISOR_PROPOSED_MD_MAX = 100_000;
+
+export const SOP_PLAYBOOK_BOTTLENECK_SEVERITIES = ['high', 'medium', 'low', 'healthy'] as const;
+export const zSopPlaybookBottleneckSeverity = z.enum(SOP_PLAYBOOK_BOTTLENECK_SEVERITIES);
+export type SopPlaybookBottleneckSeverity = z.infer<typeof zSopPlaybookBottleneckSeverity>;
+
+export const SOP_PLAYBOOK_ADVISOR_STATES = [
+  'used',
+  'off',
+  'paused',
+  'forbidden',
+  'budget',
+  'busy',
+  'unavailable',
+  'empty',
+] as const;
+export const zSopPlaybookAdvisorState = z.enum(SOP_PLAYBOOK_ADVISOR_STATES);
+export type SopPlaybookAdvisorState = z.infer<typeof zSopPlaybookAdvisorState>;
+
+export const SOP_PLAYBOOK_ADVISOR_ACTIONS = [
+  'extend_offset',
+  'split_step',
+  'clarify_checklist',
+  'remove_blocker',
+  'keep',
+] as const;
+export const zSopPlaybookAdvisorAction = z.enum(SOP_PLAYBOOK_ADVISOR_ACTIONS);
+export type SopPlaybookAdvisorAction = z.infer<typeof zSopPlaybookAdvisorAction>;
+
+export const zSopPlaybookBottlenecksInput = z.strictObject({
+  playbookId: zId,
+  maxRuns: z.number().int().min(1).max(SOP_PLAYBOOK_BOTTLENECKS_MAX_RUNS).optional(),
+});
+export type SopPlaybookBottlenecksInput = z.infer<typeof zSopPlaybookBottlenecksInput>;
+
+export const zSopPlaybookStepBottleneck = z.object({
+  stepIndex: z.number().int().min(0),
+  stepTitle: z.string().min(1).max(SOP_PLAYBOOK_STEP_TITLE_MAX),
+  relativeWorkingDays: z
+    .number()
+    .int()
+    .min(SOP_PLAYBOOK_STEP_MIN_WORKING_DAYS)
+    .max(SOP_PLAYBOOK_STEP_MAX_WORKING_DAYS),
+  observedTaskCount: z.number().int().min(0),
+  doneCount: z.number().int().min(0),
+  lateCompletionCount: z.number().int().min(0),
+  overdueOpenCount: z.number().int().min(0),
+  blockedCount: z.number().int().min(0),
+  completionRatePct: z.number().min(0).max(100),
+  avgCycleHours: z.number().min(0).nullable(),
+  avgCycleDays: z.number().min(0).nullable(),
+  bottleneckScore: z.number().int().min(0),
+  severity: zSopPlaybookBottleneckSeverity,
+});
+export type SopPlaybookStepBottleneck = z.infer<typeof zSopPlaybookStepBottleneck>;
+
+export const zSopPlaybookBottlenecksResult = z.object({
+  playbookId: zId,
+  playbookName: z.string(),
+  sourceNoteId: zId.nullable(),
+  sourceNoteRevision: z.number().int().min(1).nullable(),
+  analyzedRunCount: z.number().int().min(0),
+  totalRunCount: z.number().int().min(0),
+  maxRuns: z.number().int().min(1).max(SOP_PLAYBOOK_BOTTLENECKS_MAX_RUNS),
+  overallCompletionRatePct: z.number().min(0).max(100),
+  totalTasks: z.number().int().min(0),
+  doneTasks: z.number().int().min(0),
+  lateCompletedTasks: z.number().int().min(0),
+  overdueOpenTasks: z.number().int().min(0),
+  blockedTasks: z.number().int().min(0),
+  steps: z.array(zSopPlaybookStepBottleneck),
+  topBottlenecks: z.array(zSopPlaybookStepBottleneck),
+});
+export type SopPlaybookBottlenecksResult = z.infer<typeof zSopPlaybookBottlenecksResult>;
+
+export const zSopPlaybookVyAdviseInput = z.strictObject({
+  playbookId: zId,
+  maxRuns: z.number().int().min(1).max(SOP_PLAYBOOK_BOTTLENECKS_MAX_RUNS).optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type SopPlaybookVyAdviseInput = z.infer<typeof zSopPlaybookVyAdviseInput>;
+
+export const zSopPlaybookStepAdjustment = z.object({
+  stepTitle: z.string().min(1).max(SOP_PLAYBOOK_STEP_TITLE_MAX),
+  currentRelativeWorkingDays: z
+    .number()
+    .int()
+    .min(SOP_PLAYBOOK_STEP_MIN_WORKING_DAYS)
+    .max(SOP_PLAYBOOK_STEP_MAX_WORKING_DAYS),
+  suggestedRelativeWorkingDays: z
+    .number()
+    .int()
+    .min(SOP_PLAYBOOK_STEP_MIN_WORKING_DAYS)
+    .max(SOP_PLAYBOOK_STEP_MAX_WORKING_DAYS),
+  action: zSopPlaybookAdvisorAction,
+  rationale: z.string().min(1).max(600),
+  checklistSuggestions: z
+    .array(z.string().min(1).max(200))
+    .max(SOP_PLAYBOOK_ADVISOR_CHECKLIST_SUGGESTIONS_MAX),
+});
+export type SopPlaybookStepAdjustment = z.infer<typeof zSopPlaybookStepAdjustment>;
+
+export const zSopPlaybookAdvisorSourceNote = z.object({
+  noteId: zId,
+  title: z.string(),
+  revision: z.number().int().min(1),
+  canEdit: z.boolean(),
+  currentMarkdown: z.string(),
+});
+export type SopPlaybookAdvisorSourceNote = z.infer<typeof zSopPlaybookAdvisorSourceNote>;
+
+export const zSopPlaybookVyAdviseResult = z.object({
+  playbookId: zId,
+  playbookName: z.string(),
+  asOfDate: zLocalDate,
+  language: z.enum(['vi', 'en']),
+  aiState: zSopPlaybookAdvisorState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.boolean(),
+  summary: z.string().min(1).max(800),
+  findings: z.array(z.string().min(1).max(400)).max(SOP_PLAYBOOK_ADVISOR_FINDINGS_MAX),
+  stepAdjustments: z.array(zSopPlaybookStepAdjustment).max(SOP_PLAYBOOK_ADVISOR_ADJUSTMENTS_MAX),
+  proposedSopMarkdown: z.string().min(1).max(SOP_PLAYBOOK_ADVISOR_PROPOSED_MD_MAX).nullable(),
+  sourceNote: zSopPlaybookAdvisorSourceNote.nullable(),
+  bottlenecks: zSopPlaybookBottlenecksResult,
+});
+export type SopPlaybookVyAdviseResult = z.infer<typeof zSopPlaybookVyAdviseResult>;

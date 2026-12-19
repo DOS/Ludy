@@ -8,6 +8,8 @@ import {
   PROJECT_MILESTONE_NAME_MAX,
   PROJECT_MILESTONES_ACTIVE_MAX,
   PROJECT_NAME_MAX,
+  SOP_PLAYBOOK_BOTTLENECKS_DEFAULT_RUNS,
+  SOP_PLAYBOOK_BOTTLENECKS_MAX_RUNS,
   SOP_PLAYBOOK_LIST_LIMIT,
   SOP_PLAYBOOK_RUN_KEY_MAX,
   SOP_PLAYBOOK_RUNS_LIMIT,
@@ -17,12 +19,14 @@ import {
   SOP_PLAYBOOK_STEP_TITLE_MAX,
   SOP_PLAYBOOK_STEPS_MAX,
   SOP_PLAYBOOK_STEPS_MAX_BYTES,
+  SOP_PLAYBOOK_TOP_BOTTLENECKS_MAX,
   auditValue,
   keyBetween,
   spreadKeys,
   tableWrite,
   todoDueInstant,
   zSopPlaybookArchiveInput,
+  zSopPlaybookBottlenecksInput,
   zSopPlaybookCreateInput,
   zSopPlaybookListInput,
   zSopPlaybookPreviewFromNoteInput,
@@ -31,6 +35,9 @@ import {
   zSopPlaybookUpdateInput,
   type Note,
   type ProjectVisibility,
+  type SopPlaybookAdvisorSourceNote,
+  type SopPlaybookBottleneckSeverity,
+  type SopPlaybookBottlenecksResult,
   type SopPlaybookCadence,
   type SopPlaybookListResult,
   type SopPlaybookMutateResult,
@@ -40,6 +47,7 @@ import {
   type SopPlaybookRunView,
   type SopPlaybookRunsResult,
   type SopPlaybookStep,
+  type SopPlaybookStepBottleneck,
   type SopPlaybookStepView,
   type SopPlaybookView,
   type TaskChecklistStep,
@@ -536,22 +544,29 @@ export const sopPlaybookPreviewFromNote = defineQuery({
   },
 });
 
+async function loadReadableSourceNoteOrNull(
+  ctx: Pick<CommandContext, 'installed' | 'query'>,
+  noteId: string | null,
+): Promise<Note | null> {
+  if (noteId === null || !ctx.installed('notes')) {
+    return null;
+  }
+  try {
+    const answer = await ctx.query<Note>('notes.note.get', { noteId });
+    return answer.status === 'ok' ? answer.value : null;
+  } catch (error) {
+    if (error instanceof DomainError && (error.status === 404 || error.code === 'MODULE_OFF')) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function canCallerReadSourceNote(
   ctx: Pick<CommandContext, 'installed' | 'query'>,
   noteId: string | null,
 ): Promise<boolean> {
-  if (noteId === null || !ctx.installed('notes')) {
-    return false;
-  }
-  try {
-    const answer = await ctx.query<Note>('notes.note.get', { noteId });
-    return answer.status === 'ok';
-  } catch (error) {
-    if (error instanceof DomainError && (error.status === 404 || error.code === 'MODULE_OFF')) {
-      return false;
-    }
-    throw error;
-  }
+  return (await loadReadableSourceNoteOrNull(ctx, noteId)) !== null;
 }
 
 async function maskUnreadableSourceNote(
@@ -1659,6 +1674,436 @@ export const sopPlaybookRunNow = defineCommand({
   },
 });
 
+export interface SopPlaybookAdvisorInputs {
+  asOfDate: string;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  bottlenecks: SopPlaybookBottlenecksResult;
+  steps: SopPlaybookStepView[];
+  sourceNote: SopPlaybookAdvisorSourceNote | null;
+}
+
+interface BottleneckTaskRow {
+  milestone_id: string;
+  sort_key: string;
+  task_id: string;
+  title: string;
+  status: string;
+  due: Date | string | null;
+  done_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+  has_open_blocker: boolean;
+  now_ts: Date | string;
+}
+
+function roundOneDecimal(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function normalizeStepTitleKey(title: string): string {
+  return title.trim().normalize('NFC').toLowerCase();
+}
+
+function toEpochMs(value: Date | string | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const ms = value instanceof Date ? value.getTime() : Date.parse(String(value));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function classifyBottleneckSeverity(score: number): SopPlaybookBottleneckSeverity {
+  if (score >= 55) return 'high';
+  if (score >= 25) return 'medium';
+  if (score > 0) return 'low';
+  return 'healthy';
+}
+
+async function computePlaybookBottlenecks(
+  ctx: QueryContext,
+  playbook: RawPlaybookRow,
+  requestedMaxRuns: number | undefined,
+): Promise<{
+  bottlenecks: SopPlaybookBottlenecksResult;
+  steps: SopPlaybookStepView[];
+  readableNote: Note | null;
+}> {
+  const maxRuns = Math.min(
+    Math.max(1, requestedMaxRuns ?? SOP_PLAYBOOK_BOTTLENECKS_DEFAULT_RUNS),
+    SOP_PLAYBOOK_BOTTLENECKS_MAX_RUNS,
+  );
+  const steps = parseStoredSteps(playbook.steps);
+  const readableNote = await loadReadableSourceNoteOrNull(ctx, playbook.source_note_id);
+  const maskedSourceNoteId = readableNote !== null ? playbook.source_note_id : null;
+  const maskedSourceNoteRevision = readableNote !== null ? playbook.source_note_revision : null;
+
+  const { rows: countRows } = await sql<{ total_runs: number }>`
+    SELECT COUNT(*)::int AS total_runs
+      FROM ludy_projects.sop_playbook_run
+     WHERE org_id = ${ctx.orgId}::uuid
+       AND playbook_id = ${playbook.id}::uuid`.execute(ctx.trx);
+  const totalRunCount = Number(countRows[0]?.total_runs ?? 0);
+
+  const boundedRuns = await ctx.trx
+    .selectFrom('ludy_projects.sop_playbook_run')
+    .select(['id', 'milestone_id', 'started_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('playbook_id', '=', playbook.id)
+    .orderBy('started_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(maxRuns)
+    .execute();
+
+  const milestoneIds = [
+    ...new Set(
+      boundedRuns
+        .map((r) => r.milestone_id)
+        .filter((id): id is string => id !== null),
+    ),
+  ];
+
+  const runStartedByMilestone = new Map<string, number>();
+  for (const run of boundedRuns) {
+    if (run.milestone_id === null) continue;
+    const ms = toEpochMs(run.started_at);
+    if (ms !== null) {
+      runStartedByMilestone.set(run.milestone_id, ms);
+    }
+  }
+
+  interface StepAccumulator {
+    observedTaskCount: number;
+    doneCount: number;
+    lateCompletionCount: number;
+    overdueOpenCount: number;
+    blockedCount: number;
+    cycleHoursSum: number;
+    cycleHoursSamples: number;
+  }
+
+  const accumulators: StepAccumulator[] = steps.map(() => ({
+    observedTaskCount: 0,
+    doneCount: 0,
+    lateCompletionCount: 0,
+    overdueOpenCount: 0,
+    blockedCount: 0,
+    cycleHoursSum: 0,
+    cycleHoursSamples: 0,
+  }));
+
+  const stepIndicesByTitle = new Map<string, number[]>();
+  for (let i = 0; i < steps.length; i += 1) {
+    const key = normalizeStepTitleKey(steps[i]!.title);
+    const list = stepIndicesByTitle.get(key);
+    if (list) {
+      list.push(i);
+    } else {
+      stepIndicesByTitle.set(key, [i]);
+    }
+  }
+
+  let totalTasks = 0;
+  let doneTasks = 0;
+  let lateCompletedTasks = 0;
+  let overdueOpenTasks = 0;
+  let blockedTasks = 0;
+
+  if (milestoneIds.length > 0 && steps.length > 0) {
+    const { rows: taskRows } = await sql<BottleneckTaskRow>`
+      SELECT
+        pt.milestone_id,
+        pt.sort_key,
+        t.id AS task_id,
+        t.title,
+        t.status,
+        t.due,
+        t.done_at,
+        t.created_at,
+        t.updated_at,
+        (
+          t.status NOT IN ('done', 'cancelled')
+          AND EXISTS (
+            SELECT 1
+              FROM ludy_projects.task_dependency dep
+              JOIN ludy_kernel.task bt
+                ON bt.org_id = dep.org_id
+               AND bt.id = dep.blocker_task_id
+             WHERE dep.org_id = pt.org_id
+               AND dep.project_id = pt.project_id
+               AND dep.blocked_task_id = t.id
+               AND bt.status NOT IN ('done', 'cancelled')
+          )
+        ) AS has_open_blocker,
+        pg_catalog.now() AS now_ts
+      FROM ludy_projects.project_task pt
+      JOIN ludy_kernel.task t
+        ON t.org_id = pt.org_id
+       AND t.id = pt.task_id
+      WHERE pt.org_id = ${ctx.orgId}::uuid
+        AND pt.milestone_id = ANY(${milestoneIds}::uuid[])
+      ORDER BY pt.milestone_id ASC, pt.sort_key ASC, t.created_at ASC, t.id ASC`.execute(ctx.trx);
+
+    const tasksByMilestone = new Map<string, BottleneckTaskRow[]>();
+    for (const row of taskRows) {
+      const bucket = tasksByMilestone.get(row.milestone_id);
+      if (bucket) {
+        bucket.push(row);
+      } else {
+        tasksByMilestone.set(row.milestone_id, [row]);
+      }
+    }
+
+    for (const [milestoneId, runTasks] of tasksByMilestone) {
+      const runStartedMs = runStartedByMilestone.get(milestoneId) ?? null;
+      const matchedSteps = new Set<number>();
+      const matchedTasks = new Map<number, number>();
+
+      // Pass 1: exact normalized title match.
+      for (let tIdx = 0; tIdx < runTasks.length; tIdx += 1) {
+        const key = normalizeStepTitleKey(runTasks[tIdx]!.title);
+        const candidates = stepIndicesByTitle.get(key);
+        if (!candidates) continue;
+        const found = candidates.find((stepIdx) => !matchedSteps.has(stepIdx));
+        if (found !== undefined) {
+          matchedSteps.add(found);
+          matchedTasks.set(tIdx, found);
+        }
+      }
+
+      // Pass 2: positional fallback only when task count matches step count (handles renamed steps).
+      if (runTasks.length === steps.length) {
+        for (let tIdx = 0; tIdx < runTasks.length; tIdx += 1) {
+          if (matchedTasks.has(tIdx)) continue;
+          if (!matchedSteps.has(tIdx)) {
+            matchedSteps.add(tIdx);
+            matchedTasks.set(tIdx, tIdx);
+          }
+        }
+      }
+
+      for (let tIdx = 0; tIdx < runTasks.length; tIdx += 1) {
+        const stepIdx = matchedTasks.get(tIdx);
+        if (stepIdx === undefined) continue;
+
+        const task = runTasks[tIdx]!;
+        const nowMs = toEpochMs(task.now_ts) ?? Date.now();
+        const dueMs = toEpochMs(task.due);
+        const isDone = task.status === 'done';
+        const isCancelled = task.status === 'cancelled';
+        const completedMs = isDone ? (toEpochMs(task.done_at) ?? toEpochMs(task.updated_at)) : null;
+        const createdMs = toEpochMs(task.created_at);
+        const startMs = createdMs ?? runStartedMs;
+
+        const isLateDone = isDone && dueMs !== null && completedMs !== null && completedMs > dueMs;
+        const isOverdueOpen = !isDone && !isCancelled && dueMs !== null && dueMs < nowMs;
+        const isBlocked =
+          !isDone && !isCancelled && (task.status === 'waiting' || task.has_open_blocker === true);
+
+        totalTasks += 1;
+        if (isDone) doneTasks += 1;
+        if (isLateDone) lateCompletedTasks += 1;
+        if (isOverdueOpen) overdueOpenTasks += 1;
+        if (isBlocked) blockedTasks += 1;
+
+        const acc = accumulators[stepIdx]!;
+        acc.observedTaskCount += 1;
+        if (isDone) {
+          acc.doneCount += 1;
+          if (completedMs !== null && startMs !== null) {
+            const elapsedHours = Math.max(0, (completedMs - startMs) / 3_600_000);
+            acc.cycleHoursSum += elapsedHours;
+            acc.cycleHoursSamples += 1;
+          }
+        }
+        if (isLateDone) acc.lateCompletionCount += 1;
+        if (isOverdueOpen) acc.overdueOpenCount += 1;
+        if (isBlocked) acc.blockedCount += 1;
+      }
+    }
+  }
+
+  const stepBottlenecks: SopPlaybookStepBottleneck[] = steps.map((step, index) => {
+    const acc = accumulators[index]!;
+    const completionRatePct =
+      acc.observedTaskCount > 0
+        ? roundOneDecimal((acc.doneCount / acc.observedTaskCount) * 100)
+        : 0;
+    const avgCycleHours =
+      acc.cycleHoursSamples > 0
+        ? roundOneDecimal(acc.cycleHoursSum / acc.cycleHoursSamples)
+        : null;
+    const avgCycleDays =
+      avgCycleHours !== null ? roundOneDecimal(avgCycleHours / 24) : null;
+
+    let bottleneckScore = 0;
+    if (acc.observedTaskCount > 0) {
+      const lateRate = acc.lateCompletionCount / acc.observedTaskCount;
+      const overdueRate = acc.overdueOpenCount / acc.observedTaskCount;
+      const blockedRate = acc.blockedCount / acc.observedTaskCount;
+      const incompleteRate = Math.max(0, acc.observedTaskCount - acc.doneCount) / acc.observedTaskCount;
+      const expectedDays = Math.max(1, step.relativeWorkingDays);
+      const cycleOverrunRatio =
+        avgCycleDays !== null
+          ? Math.min(2, Math.max(0, (avgCycleDays - expectedDays) / expectedDays))
+          : 0;
+
+      const issueCount = acc.lateCompletionCount + acc.overdueOpenCount + acc.blockedCount;
+      const hasBottleneckSignal = issueCount > 0 || cycleOverrunRatio > 0;
+      if (hasBottleneckSignal) {
+        const rawScore =
+          lateRate * 40 +
+          overdueRate * 45 +
+          blockedRate * 35 +
+          incompleteRate * 15 +
+          cycleOverrunRatio * 20;
+        const volumeBonus =
+          issueCount > 0
+            ? Math.min(
+                10,
+                acc.lateCompletionCount * 2 + acc.overdueOpenCount * 3 + acc.blockedCount * 2,
+              )
+            : 0;
+        bottleneckScore = Math.round(rawScore) + volumeBonus;
+      }
+    }
+
+    return {
+      stepIndex: index,
+      stepTitle: step.title,
+      relativeWorkingDays: step.relativeWorkingDays,
+      observedTaskCount: acc.observedTaskCount,
+      doneCount: acc.doneCount,
+      lateCompletionCount: acc.lateCompletionCount,
+      overdueOpenCount: acc.overdueOpenCount,
+      blockedCount: acc.blockedCount,
+      completionRatePct,
+      avgCycleHours,
+      avgCycleDays,
+      bottleneckScore,
+      severity: classifyBottleneckSeverity(bottleneckScore),
+    };
+  });
+
+  const topBottlenecks = stepBottlenecks
+    .filter((step) => step.bottleneckScore > 0)
+    .sort((a, b) => {
+      if (b.bottleneckScore !== a.bottleneckScore) return b.bottleneckScore - a.bottleneckScore;
+      const bIssues = b.overdueOpenCount + b.lateCompletionCount + b.blockedCount;
+      const aIssues = a.overdueOpenCount + a.lateCompletionCount + a.blockedCount;
+      if (bIssues !== aIssues) return bIssues - aIssues;
+      return a.stepIndex - b.stepIndex;
+    })
+    .slice(0, SOP_PLAYBOOK_TOP_BOTTLENECKS_MAX);
+
+  const overallCompletionRatePct =
+    totalTasks > 0 ? roundOneDecimal((doneTasks / totalTasks) * 100) : 0;
+
+  return {
+    bottlenecks: {
+      playbookId: playbook.id,
+      playbookName: playbook.name,
+      sourceNoteId: maskedSourceNoteId,
+      sourceNoteRevision: maskedSourceNoteRevision,
+      analyzedRunCount: boundedRuns.length,
+      totalRunCount,
+      maxRuns,
+      overallCompletionRatePct,
+      totalTasks,
+      doneTasks,
+      lateCompletedTasks,
+      overdueOpenTasks,
+      blockedTasks,
+      steps: stepBottlenecks,
+      topBottlenecks,
+    },
+    steps,
+    readableNote,
+  };
+}
+
+export const sopPlaybookBottlenecks = defineQuery({
+  name: 'projects.sop_playbook.bottlenecks',
+  input: zSopPlaybookBottlenecksInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<SopPlaybookBottlenecksResult> => {
+    userOf(ctx.actor);
+    const playbook = await loadPlaybookRow(ctx.trx, ctx.orgId, input.playbookId, false);
+    const { bottlenecks } = await computePlaybookBottlenecks(ctx, playbook, input.maxRuns);
+    return bottlenecks;
+  },
+});
+
+export const sopPlaybookAdvisorInputs = defineQuery({
+  name: 'projects.sop_playbook.advisor_inputs',
+  input: zSopPlaybookBottlenecksInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<SopPlaybookAdvisorInputs> => {
+    userOf(ctx.actor);
+    const playbook = await loadPlaybookRow(ctx.trx, ctx.orgId, input.playbookId, false);
+
+    const { rows: metaRows } = await sql<{
+      today_vn: string;
+      ai_stopped: boolean;
+      budget_spent: boolean;
+      whole_org: boolean;
+    }>`
+      SELECT
+        pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS today_vn,
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+             WHERE k.org_id = ${ctx.orgId}::uuid
+               AND k.released_at IS NULL
+               AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'projects'))
+          )
+        ) AS ai_stopped,
+        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'projects', NULL::uuid) AS budget_spent,
+        ('*' = ANY ((ludy_kernel.ctx_le_scope())::text[])) AS whole_org`.execute(ctx.trx);
+
+    const meta = metaRows[0];
+    const asOfDate = meta?.today_vn ?? (await queryVnToday(ctx.trx));
+    const aiAllowed = ctx.role !== null && ctx.role !== 'viewer';
+    const aiStopped = meta?.ai_stopped === true;
+    const aiBudgetSpent = meta?.budget_spent === true;
+    const wholeOrg = meta?.whole_org === true;
+
+    const { bottlenecks, steps, readableNote } = await computePlaybookBottlenecks(
+      ctx,
+      playbook,
+      input.maxRuns,
+    );
+
+    const isWriter = ctx.role !== null && WRITERS.includes(ctx.role);
+    const sourceNote: SopPlaybookAdvisorSourceNote | null =
+      readableNote !== null
+        ? {
+            noteId: readableNote.id,
+            title: readableNote.title,
+            revision: readableNote.revision,
+            canEdit:
+              isWriter &&
+              readableNote.deletedAt === null &&
+              (readableNote.mine ||
+                (readableNote.visibility === 'org' &&
+                  readableNote.editableByOrg === true &&
+                  wholeOrg)),
+            currentMarkdown: readableNote.body,
+          }
+        : null;
+
+    return {
+      asOfDate,
+      aiAllowed,
+      aiStopped,
+      aiBudgetSpent,
+      bottlenecks,
+      steps,
+      sourceNote,
+    };
+  },
+});
+
 export const projectSopPlaybookCommands = [
   sopPlaybookCreate,
   sopPlaybookUpdate,
@@ -1670,4 +2115,6 @@ export const projectSopPlaybookQueries = [
   sopPlaybookPreviewFromNote,
   sopPlaybookList,
   sopPlaybookRuns,
+  sopPlaybookBottlenecks,
+  sopPlaybookAdvisorInputs,
 ];

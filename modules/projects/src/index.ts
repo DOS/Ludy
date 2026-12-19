@@ -90,22 +90,28 @@ export { projectRetainerAdvisorInputs, type ProjectRetainerAdvisorInputs };
 import {
   projectSopPlaybookCommands,
   projectSopPlaybookQueries,
+  sopPlaybookAdvisorInputs,
   sopPlaybookArchive,
+  sopPlaybookBottlenecks,
   sopPlaybookCreate,
   sopPlaybookList,
   sopPlaybookPreviewFromNote,
   sopPlaybookRunNow,
   sopPlaybookRuns,
   sopPlaybookUpdate,
+  type SopPlaybookAdvisorInputs,
 } from './sop-playbooks.ts';
 export {
+  sopPlaybookAdvisorInputs,
   sopPlaybookArchive,
+  sopPlaybookBottlenecks,
   sopPlaybookCreate,
   sopPlaybookList,
   sopPlaybookPreviewFromNote,
   sopPlaybookRunNow,
   sopPlaybookRuns,
   sopPlaybookUpdate,
+  type SopPlaybookAdvisorInputs,
 };
 import {
   projectRecurringAdvance,

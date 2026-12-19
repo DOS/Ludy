@@ -510,6 +510,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.rollup',
       'projects.saved_view.list',
       'projects.settings.get',
+      'projects.sop_playbook.advisor_inputs',
+      'projects.sop_playbook.bottlenecks',
       'projects.sop_playbook.list',
       'projects.sop_playbook.preview_from_note',
       'projects.sop_playbook.runs',

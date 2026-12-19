@@ -452,6 +452,8 @@ import {
   validSopPlaybookCreateInput,
   validSopPlaybookUpdateInput,
   zSopPlaybookArchiveInput,
+  zSopPlaybookBottlenecksInput,
+  zSopPlaybookBottlenecksResult,
   zSopPlaybookCreateFields,
   zSopPlaybookListInput,
   zSopPlaybookListResult,
@@ -463,6 +465,8 @@ import {
   zSopPlaybookRunsInput,
   zSopPlaybookRunsResult,
   zSopPlaybookUpdateFields,
+  zSopPlaybookVyAdviseInput,
+  zSopPlaybookVyAdviseResult,
 } from './projects-sop-playbooks.ts';
 import {
   zProjectScheduleAssistInput,
@@ -1439,6 +1443,12 @@ export const projectsContract = {
     runNow: oc
       .input(zSopPlaybookRunNowInput.extend({ idempotencyKey: zId }))
       .output(zSopPlaybookRunNowResult),
+    bottlenecks: oc
+      .input(zSopPlaybookBottlenecksInput)
+      .output(zSopPlaybookBottlenecksResult),
+    vyAdviseImprovements: oc
+      .input(zSopPlaybookVyAdviseInput)
+      .output(zSopPlaybookVyAdviseResult),
   },
   mobile: {
     daily_brief: oc.input(zTeamworkMobileDailyBriefInput).output(zTeamworkMobileDailyBriefResult),

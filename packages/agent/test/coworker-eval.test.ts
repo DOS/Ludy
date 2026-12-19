@@ -660,6 +660,25 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectSopAdvisor: async () => ({
+      output: {
+        summary: 'Qua 3 luot chay, buoc Kiem tra phap ly la diem nghen chinh can dieu chinh moc han.',
+        findings: [
+          'Buoc Kiem tra phap ly ghi nhan 2 lan xong tre va 1 viec bi chan.',
+        ],
+        stepAdjustments: [
+          {
+            stepTitle: 'Kiem tra phap ly',
+            suggestedRelativeWorkingDays: 3,
+            action: 'extend_offset',
+            rationale: 'Chu ky thuc te trung binh 3 ngay, vuot moc T+1 ngay lam viec.',
+            checklistSuggestions: ['Chuan bi truoc bieu mau hop dong truoc khi chuyen duyet'],
+          },
+        ],
+        proposedSopMarkdown: '# SOP Onboarding SME\n- [ ] Kiem tra phap ly (Ngay +3)',
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [

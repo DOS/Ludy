@@ -2727,6 +2727,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.mobile_daily_brief');
     cover('projects.handover_client_summary');
     cover('projects.handover_retro_draft');
+    cover('projects.sop_advisor');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
       language: 'vi',

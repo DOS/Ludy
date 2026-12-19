@@ -95,6 +95,7 @@ export * from './project-portfolio-brief.ts';
 export * from './project-okr-risk-brief.ts';
 export * from './project-cash-gap-brief.ts';
 export * from './project-retainer-advisor.ts';
+export * from './project-sop-advisor.ts';
 export * from './teamwork-mobile-brief.ts';
 export * from './project-handover.ts';
 export * from './project-custom-fields.ts';

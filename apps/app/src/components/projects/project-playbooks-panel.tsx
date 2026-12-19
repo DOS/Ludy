@@ -13,7 +13,7 @@ import {
   type SopPlaybookView,
 } from '@ludy/kernel-contract';
 import { computeNextSopPlaybookRunOn, isSopPlaybookRecurringCadence } from '@ludy/l10n-vn';
-import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -38,6 +38,12 @@ import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimisti
 import { toast } from '../../lib/toast.ts';
 import { ConfirmDialog } from '../confirm-dialog.tsx';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
+
+const LazySopPlaybookAdvisorDialog = lazy(() =>
+  import('./sop-playbook-advisor-dialog.tsx').then((m) => ({
+    default: m.SopPlaybookAdvisorDialog,
+  })),
+);
 
 const EDITABLE_CADENCES: readonly SopPlaybookCadence[] = [
   'manual',
@@ -93,6 +99,7 @@ interface PlaybookCardProps {
   canManageProject: boolean;
   todayIso: string;
   renderAdvisorAction?: ((playbook: SopPlaybookView) => ReactNode) | undefined;
+  onOpenAdvisor?: ((playbook: SopPlaybookView) => void) | undefined;
   onRunSuccess?: ((result: SopPlaybookRunNowResult) => void) | undefined;
 }
 
@@ -104,9 +111,11 @@ function PlaybookCard({
   canManageProject,
   todayIso,
   renderAdvisorAction,
+  onOpenAdvisor,
   onRunSuccess,
 }: PlaybookCardProps) {
   const t = useTranslations('projects.playbooks');
+  const tAdvisor = useTranslations('projects.sopAdvisor');
   const tc = useTranslations('common');
   const f = useFormat();
   const fieldId = useId();
@@ -451,7 +460,22 @@ function PlaybookCard({
           {stepsOpen ? t('toggleStepsHide') : t('toggleStepsShow', { count: String(playbook.steps.length) })}
         </Button>
 
-        {renderAdvisorAction?.(playbook)}
+        {renderAdvisorAction ? (
+          renderAdvisorAction(playbook)
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onOpenAdvisor?.(playbook)}
+            className="gap-1.5 max-md:min-h-11"
+            data-testid="playbook-open-advisor-btn"
+          >
+            <ProjectIcon name="target" className="size-3.5" />
+            <span>{tAdvisor('openAdvisorBtn')}</span>
+          </Button>
+        )}
 
         {canEditPlaybook && (
           <Button
@@ -816,13 +840,27 @@ export function ProjectPlaybooksPanel({
   canManageProject,
   advisorSlot,
   renderAdvisorAction,
+  onOpenAdvisor,
   onRunSuccess,
 }: ProjectPlaybooksPanelProps) {
   const t = useTranslations('projects.playbooks');
   const tc = useTranslations('common');
   const toggleId = useId();
   const [showArchived, setShowArchived] = useState(false);
+  const [advisorPlaybook, setAdvisorPlaybook] = useState<{ id: string; name: string } | null>(null);
   const todayIso = useMemo(() => vnTodayIso(), []);
+
+  useEffect(() => {
+    setAdvisorPlaybook(null);
+  }, [open, slug, projectId]);
+
+  const handleOpenAdvisor = (playbook: SopPlaybookView) => {
+    if (onOpenAdvisor) {
+      onOpenAdvisor(playbook);
+      return;
+    }
+    setAdvisorPlaybook({ id: playbook.id, name: playbook.name });
+  };
 
   const projectPlaybooksQuery = useQuery({
     ...orpc.projects.sopPlaybooks.list.queryOptions({
@@ -849,7 +887,8 @@ export function ProjectPlaybooksPanel({
   const queryError = projectPlaybooksQuery.error ?? allPlaybooksQuery.error;
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <>
+      <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         closeLabel={tc('close')}
         className="sm:max-w-2xl"
@@ -910,6 +949,7 @@ export function ProjectPlaybooksPanel({
                         canManageProject={canManageProject}
                         todayIso={todayIso}
                         renderAdvisorAction={renderAdvisorAction}
+                        onOpenAdvisor={handleOpenAdvisor}
                         onRunSuccess={onRunSuccess}
                       />
                     ))}
@@ -933,6 +973,7 @@ export function ProjectPlaybooksPanel({
                         canManageProject={canManageProject}
                         todayIso={todayIso}
                         renderAdvisorAction={renderAdvisorAction}
+                        onOpenAdvisor={handleOpenAdvisor}
                         onRunSuccess={onRunSuccess}
                       />
                     ))}
@@ -944,5 +985,22 @@ export function ProjectPlaybooksPanel({
         </SheetBody>
       </SheetContent>
     </Sheet>
+    <Suspense fallback={null}>
+      {advisorPlaybook ? (
+        <LazySopPlaybookAdvisorDialog
+          slug={slug}
+          playbookId={advisorPlaybook.id}
+          playbookName={advisorPlaybook.name}
+          open={advisorPlaybook !== null}
+          onOpenChange={(next) => {
+            if (!next) setAdvisorPlaybook(null);
+          }}
+          onApplied={() => {
+            void queryClient.invalidateQueries({ queryKey: orpc.projects.sopPlaybooks.list.key() });
+          }}
+        />
+      ) : null}
+    </Suspense>
+    </>
   );
 }
