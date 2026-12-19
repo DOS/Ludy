@@ -348,6 +348,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     tone: 'info' | 'danger';
     text: string;
   } | null>(null);
+  const [shareBusyMode, setShareBusyMode] = useState<'copy' | 'share' | null>(null);
   const [shareFeedback, setShareFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -359,7 +360,10 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   const translateSeqRef = useRef(0);
   const unpublishActingRef = useRef(false);
   const unpublishSeqRef = useRef(0);
+  const shareActingRef = useRef(false);
+  const shareSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
+  const hasPublishedMinutesRef = useRef(hasPublishedMinutes);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
@@ -381,14 +385,20 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   }, [onMeetingNotFound]);
 
   useEffect(() => {
+    hasPublishedMinutesRef.current = hasPublishedMinutes;
+  }, [hasPublishedMinutes]);
+
+  useEffect(() => {
     scopeRef.current = currentScope;
     translateActingRef.current = false;
     translateSeqRef.current += 1;
     unpublishActingRef.current = false;
     unpublishSeqRef.current += 1;
+    shareActingRef.current = false;
+    shareSeqRef.current += 1;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
-    setSelectedStage(hasPublishedMinutes ? 'published' : 'draft');
+    setSelectedStage(hasPublishedMinutesRef.current ? 'published' : 'draft');
     setPickedTarget(undefined);
     setActiveVersionLang(null);
     setPublishModalOpen(false);
@@ -396,9 +406,18 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     setTranslateError(null);
     setUnpublishPendingLang(null);
     setVersionNotice(null);
+    setShareBusyMode(null);
     setShareFeedback(null);
     setRunIdsByLanguage({});
-  }, [currentScope, hasPublishedMinutes]);
+  }, [currentScope]);
+
+  useEffect(() => {
+    if (!hasPublishedMinutes) {
+      setPublishModalOpen(false);
+    } else {
+      setSelectedStage('published');
+    }
+  }, [hasPublishedMinutes]);
 
   const effectiveStage: TranslationStage =
     isRecorder && hasDraftMinutes && selectedStage === 'draft'
@@ -431,24 +450,32 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         translateSeqRef.current += 1;
         unpublishActingRef.current = false;
         unpublishSeqRef.current += 1;
+        shareActingRef.current = false;
+        shareSeqRef.current += 1;
         setTranslatePending(false);
         setUnpublishPendingLang(null);
+        setShareBusyMode(null);
+        setShareFeedback(null);
         setPublishModalOpen(false);
       }
     });
   }, [serverUrl, orgSlug, userId]);
 
-  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
+  function isSameTenantEpoch(startEpoch: number): boolean {
     const cur = session.state();
     const bound = session.boundUserId();
     return (
       meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
-      !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
       (bound === null || bound === userId)
     );
+  }
+
+  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
+    const cur = session.state();
+    return isSameTenantEpoch(startEpoch) && cur.status === 'active' && !cur.readOnly;
   }
 
   const canViewVersions = canViewMinutesVersions({
@@ -465,6 +492,10 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
     isReadOnly,
     accessRevoked,
   });
+  const canManageVersionsRef = useRef(canManageVersions);
+  useEffect(() => {
+    canManageVersionsRef.current = canManageVersions;
+  }, [canManageVersions]);
   const canTranslateCurrentStage = canTranslateStage({
     stage: effectiveStage,
     isRecorder,
@@ -498,13 +529,37 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   // Sensitive read (`minutesVersion.get`): works 100% with AI off; never refetches on window focus.
   const versionsQuery = useQuery<MeetingMinutesVersions, QueryReasonError>({
     queryKey: versionsQueryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
+      if (isReadOnly || !isSameOnlineTenantEpoch(startEpoch)) {
+        const offlineErr: QueryReasonError = new Error('offline');
+        offlineErr.reason = 'offline';
+        offlineErr.retryAfterSeconds = null;
+        throw offlineErr;
+      }
       const outcome = await loadMeetingMinutesVersions(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal.aborted &&
+              mountedRef.current &&
+              scopeRef.current === activeScope &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -514,17 +569,33 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           accessRevoked,
         },
       );
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok && outcome.reason === 'offline') {
+        const offlineErr: QueryReasonError = new Error('offline');
+        offlineErr.reason = 'offline';
+        offlineErr.retryAfterSeconds = null;
+        throw offlineErr;
+      }
+      if (!isSameOnlineTenantEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        if (isSameOnlineTenantEpoch(startEpoch)) {
-          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            revokedErrRef.current = err;
-            onScopeRevokedRef.current();
-          } else if (outcome.reason === 'not-found') {
-            notFoundErrRef.current = err;
-            onMeetingNotFoundRef.current();
-          }
+        err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          revokedErrRef.current = err;
+          onScopeRevokedRef.current();
+        } else if (outcome.reason === 'not-found') {
+          notFoundErrRef.current = err;
+          onMeetingNotFoundRef.current();
         }
         throw err;
       }
@@ -539,13 +610,37 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   // Sensitive read (`translation.get`): works read-only even when AI is off.
   const translationsQuery = useQuery<MeetingTranslations, QueryReasonError>({
     queryKey: translationsQueryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
+      if (isReadOnly || !isSameOnlineTenantEpoch(startEpoch)) {
+        const offlineErr: QueryReasonError = new Error('offline');
+        offlineErr.reason = 'offline';
+        offlineErr.retryAfterSeconds = null;
+        throw offlineErr;
+      }
       const outcome = await loadMeetingTranslations(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal.aborted &&
+              mountedRef.current &&
+              scopeRef.current === activeScope &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -553,17 +648,33 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           accessRevoked,
         },
       );
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok && outcome.reason === 'offline') {
+        const offlineErr: QueryReasonError = new Error('offline');
+        offlineErr.reason = 'offline';
+        offlineErr.retryAfterSeconds = null;
+        throw offlineErr;
+      }
+      if (!isSameOnlineTenantEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        if (isSameOnlineTenantEpoch(startEpoch)) {
-          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            revokedErrRef.current = err;
-            onScopeRevokedRef.current();
-          } else if (outcome.reason === 'not-found') {
-            notFoundErrRef.current = err;
-            onMeetingNotFoundRef.current();
-          }
+        err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          revokedErrRef.current = err;
+          onScopeRevokedRef.current();
+        } else if (outcome.reason === 'not-found') {
+          notFoundErrRef.current = err;
+          onMeetingNotFoundRef.current();
         }
         throw err;
       }
@@ -583,13 +694,37 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
 
   const statusQuery = useQuery<TranslationStatus, QueryReasonError>({
     queryKey: statusQueryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
+      if (isReadOnly || !isSameOnlineTenantEpoch(startEpoch)) {
+        const offlineErr: QueryReasonError = new Error('offline');
+        offlineErr.reason = 'offline';
+        offlineErr.retryAfterSeconds = null;
+        throw offlineErr;
+      }
       const outcome = await loadMeetingTranslationStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal.aborted &&
+              mountedRef.current &&
+              scopeRef.current === activeScope &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -602,17 +737,33 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           accessRevoked,
         },
       );
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok && outcome.reason === 'offline') {
+        const offlineErr: QueryReasonError = new Error('offline');
+        offlineErr.reason = 'offline';
+        offlineErr.retryAfterSeconds = null;
+        throw offlineErr;
+      }
+      if (!isSameOnlineTenantEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        if (isSameOnlineTenantEpoch(startEpoch)) {
-          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            revokedErrRef.current = err;
-            onScopeRevokedRef.current();
-          } else if (outcome.reason === 'not-found') {
-            notFoundErrRef.current = err;
-            onMeetingNotFoundRef.current();
-          }
+        err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          revokedErrRef.current = err;
+          onScopeRevokedRef.current();
+        } else if (outcome.reason === 'not-found') {
+          notFoundErrRef.current = err;
+          onMeetingNotFoundRef.current();
         }
         throw err;
       }
@@ -625,6 +776,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   });
 
   useEffect(() => {
+    if (!mountedRef.current) return;
     for (const err of [versionsQuery.error, translationsQuery.error, statusQuery.error]) {
       if (!err) continue;
       if (err.reason === 'module-disabled' || err.reason === 'auth') {
@@ -731,7 +883,16 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              mountedRef.current &&
+              scopeRef.current === activeScope &&
+              translateSeqRef.current === seq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -776,7 +937,10 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         setRunIdsByLanguage((prev) => ({ ...prev, [shownTarget]: nextRunId }));
       }
 
-      await qc.invalidateQueries({ queryKey: translationsQueryKey, exact: true });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: translationsQueryKey, exact: true }),
+        qc.invalidateQueries({ queryKey: statusQueryKey, exact: true }),
+      ]);
     } finally {
       if (scopeRef.current === activeScope && translateSeqRef.current === seq) {
         translateActingRef.current = false;
@@ -789,6 +953,9 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
 
   function handleConfirmUnpublish(language: TranslationTarget) {
     if (!canManageVersions || unpublishPendingLang !== null || unpublishActingRef.current) return;
+    const activeScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    const confirmSeq = unpublishSeqRef.current;
     const langName = t(translationLanguageNameKey(language));
     Alert.alert(
       t('meetings.detail.minutesVersion.unpublishConfirmTitle', { language: langName }),
@@ -798,16 +965,39 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         {
           text: t('meetings.detail.minutesVersion.unpublishConfirmAction'),
           style: 'destructive',
-          onPress: () => void handleExecuteUnpublish(language),
+          onPress: () => {
+            if (
+              !mountedRef.current ||
+              !canManageVersionsRef.current ||
+              scopeRef.current !== activeScope ||
+              unpublishSeqRef.current !== confirmSeq ||
+              !isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              return;
+            }
+            void handleExecuteUnpublish(language, activeScope, startEpoch);
+          },
         },
       ],
     );
   }
 
-  async function handleExecuteUnpublish(language: TranslationTarget) {
-    if (!canManageVersions || unpublishActingRef.current) return;
-    const startEpoch = meetingsCache.epoch();
-    const activeScope = currentScope;
+  async function handleExecuteUnpublish(
+    language: TranslationTarget,
+    expectedScope: string,
+    expectedEpoch: number,
+  ) {
+    if (
+      !canManageVersionsRef.current ||
+      unpublishActingRef.current ||
+      !mountedRef.current ||
+      scopeRef.current !== expectedScope ||
+      !isSameOnlineTenantEpoch(expectedEpoch)
+    ) {
+      return;
+    }
+    const startEpoch = expectedEpoch;
+    const activeScope = expectedScope;
     const seq = ++unpublishSeqRef.current;
     unpublishActingRef.current = true;
     setUnpublishPendingLang(language);
@@ -818,7 +1008,16 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              mountedRef.current &&
+              scopeRef.current === activeScope &&
+              unpublishSeqRef.current === seq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -847,13 +1046,11 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           onMeetingNotFoundRef.current();
           return;
         }
-        setVersionNotice({ tone: 'danger', text: t(safeMeetingErrorKey(outcome.reason)) });
+        setVersionNotice({ tone: 'danger', text: formatTranslationActionError(outcome) });
         return;
       }
 
-      if (activeVersionLang === language) {
-        setActiveVersionLang(null);
-      }
+      setActiveVersionLang((prev) => (prev === language ? null : prev));
       setVersionNotice({
         tone: 'info',
         text: t('meetings.detail.minutesVersion.unpublishedSuccess', {
@@ -877,7 +1074,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
   }
 
   async function handleCopyOrShareVersion(mode: 'copy' | 'share') {
-    if (!activePublishedVersion) return;
+    if (!activePublishedVersion || shareActingRef.current) return;
     const publishedItems = (results?.items ?? []).filter((item) => item.stage === 'published');
     const text = formatPublishedMinutesVersionForShare({
       title: meetingTitle,
@@ -888,29 +1085,68 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
       locale,
     });
     if (!text) return;
+
+    const activeScope = currentScope;
+    const seq = ++shareSeqRef.current;
+    shareActingRef.current = true;
+    setShareBusyMode(mode);
     setShareFeedback(null);
-    if (mode === 'copy') {
-      const ok = await sharePort.copyText(text);
-      if (!mountedRef.current) return;
-      setShareFeedback(
-        ok
-          ? { tone: 'info', text: t('meetings.detail.minutesVersion.copied') }
-          : { tone: 'danger', text: t('meetings.detail.minutesVersion.shareUnavailable') },
-      );
-      return;
-    }
-    const res = await sharePort.shareText({
-      title: meetingTitle,
-      message: text,
-    });
-    if (!mountedRef.current) return;
-    if (res === 'shared') {
-      setShareFeedback({ tone: 'info', text: t('meetings.detail.minutesVersion.shared') });
-    } else if (res === 'unavailable') {
+
+    try {
+      if (mode === 'copy') {
+        const ok = await sharePort.copyText(text);
+        if (
+          !mountedRef.current ||
+          scopeRef.current !== activeScope ||
+          shareSeqRef.current !== seq
+        ) {
+          return;
+        }
+        setShareFeedback(
+          ok
+            ? { tone: 'info', text: t('meetings.detail.minutesVersion.copied') }
+            : { tone: 'danger', text: t('meetings.detail.minutesVersion.shareUnavailable') },
+        );
+        return;
+      }
+      const res = await sharePort.shareText({
+        title: meetingTitle,
+        message: text,
+      });
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        shareSeqRef.current !== seq
+      ) {
+        return;
+      }
+      if (res === 'shared') {
+        setShareFeedback({ tone: 'info', text: t('meetings.detail.minutesVersion.shared') });
+      } else if (res === 'unavailable') {
+        setShareFeedback({
+          tone: 'danger',
+          text: t('meetings.detail.minutesVersion.shareUnavailable'),
+        });
+      }
+    } catch {
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        shareSeqRef.current !== seq
+      ) {
+        return;
+      }
       setShareFeedback({
         tone: 'danger',
         text: t('meetings.detail.minutesVersion.shareUnavailable'),
       });
+    } finally {
+      if (scopeRef.current === activeScope && shareSeqRef.current === seq) {
+        shareActingRef.current = false;
+        if (mountedRef.current) {
+          setShareBusyMode(null);
+        }
+      }
     }
   }
 
@@ -975,6 +1211,8 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
               <View style={{ alignSelf: 'flex-start' }}>
                 <SecondaryButton
                   label={t('meetings.prep.retry')}
+                  busy={versionsQuery.isFetching}
+                  disabled={versionsQuery.isFetching}
                   onPress={() => void versionsQuery.refetch()}
                 />
               </View>
@@ -1016,10 +1254,14 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
                   <View style={styles.actionsRow}>
                     <SecondaryButton
                       label={t('meetings.detail.minutesVersion.copyButton')}
+                      busy={shareBusyMode === 'copy'}
+                      disabled={shareBusyMode !== null}
                       onPress={() => void handleCopyOrShareVersion('copy')}
                     />
                     <SecondaryButton
                       label={t('meetings.detail.minutesVersion.shareButton')}
+                      busy={shareBusyMode === 'share'}
+                      disabled={shareBusyMode !== null}
                       onPress={() => void handleCopyOrShareVersion('share')}
                     />
                     <SecondaryButton
@@ -1156,6 +1398,8 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
             <View style={{ alignSelf: 'flex-start' }}>
               <SecondaryButton
                 label={t('meetings.prep.retry')}
+                busy={translationsQuery.isFetching}
+                disabled={translationsQuery.isFetching}
                 onPress={() => void translationsQuery.refetch()}
               />
             </View>
@@ -1181,7 +1425,26 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
               </Banner>
             ) : null}
 
-            {translateEnabled ? (
+            {statusQuery.isError ? (
+              <View style={{ gap: 8 }}>
+                <Banner tone="danger">
+                  <Body tone="danger">
+                    {formatTranslationActionError({
+                      reason: statusQuery.error.reason ?? 'refused',
+                      retryAfterSeconds: statusQuery.error.retryAfterSeconds,
+                    })}
+                  </Body>
+                </Banner>
+                <View style={{ alignSelf: 'flex-start' }}>
+                  <SecondaryButton
+                    label={t('meetings.prep.retry')}
+                    busy={statusQuery.isFetching}
+                    disabled={statusQuery.isFetching}
+                    onPress={() => void statusQuery.refetch()}
+                  />
+                </View>
+              </View>
+            ) : translateEnabled ? (
               <View style={{ gap: 6 }}>
                 {!activeTranslation ? (
                   <Body tone="muted">{t('meetings.detail.translation.desc')}</Body>
@@ -1254,6 +1517,7 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
           publishedVersions={publishedVersions}
           runIdsByLanguage={runIdsByLanguage}
           onPublished={(lang) => {
+            if (!mountedRef.current || scopeRef.current !== currentScope) return;
             setVersionNotice({
               tone: 'info',
               text: t('meetings.detail.minutesVersion.publishedSuccess', {
@@ -1275,7 +1539,11 @@ export function MinutesTranslationCard(props: MinutesTranslationCardProps) {
               }),
             ]);
           }}
-          onClose={() => setPublishModalOpen(false)}
+          onClose={() => {
+            if (mountedRef.current) {
+              setPublishModalOpen(false);
+            }
+          }}
           onScopeRevoked={onScopeRevoked}
           onMeetingNotFound={onMeetingNotFound}
         />
