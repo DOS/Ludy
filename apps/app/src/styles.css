@@ -160,6 +160,10 @@ html.ludy-theme-switching *::after {
   size: A4 portrait;
   margin: 10mm;
 }
+@page handover-pack {
+  size: A4 portrait;
+  margin: 15mm;
+}
 @media print {
   .app-shell-header,
   .app-shell-sidebar {
@@ -175,7 +179,8 @@ html.ludy-theme-switching *::after {
     contain: none;
   }
   body:has([data-slot='dialog-content'] .balance-confirmation-sheet) #root,
-  body:has(.note-print-sheet) #root {
+  body:has(.note-print-sheet) #root,
+  body:has(.handover-pack-print-sheet) #root {
     display: none;
   }
   body:has(.voucher-print-sheet) > :not(.voucher-print-sheet) {
@@ -189,8 +194,12 @@ html.ludy-theme-switching *::after {
   body:has(.balance-confirmation-sheet) [data-slot='dialog-overlay'],
   body:has(.balance-confirmation-sheet) [data-slot='dialog-close'],
   body:has(.note-print-sheet) [data-slot='dialog-overlay'],
-  body:has(.note-print-sheet) [data-slot='dialog-close'] {
-    display: none;
+  body:has(.note-print-sheet) [data-slot='dialog-close'],
+  body:has(.handover-pack-print-sheet) [data-slot='dialog-overlay'],
+  body:has(.handover-pack-print-sheet) [data-slot='dialog-close'],
+  body:has(.handover-pack-print-sheet) [data-slot='sheet-overlay'],
+  body:has(.handover-pack-print-sheet) [data-slot='sheet-content'] {
+    display: none !important;
   }
   .balance-confirmation-sheet {
     page: balance-confirmation;
@@ -200,6 +209,12 @@ html.ludy-theme-switching *::after {
   }
   .note-print-sheet {
     page: note-sheet;
+  }
+  .handover-pack-print-sheet {
+    page: handover-pack;
+    color-scheme: light;
+    background: Canvas;
+    color: CanvasText;
   }
   .sign-dossier-sheet {
     page: sign-dossier;

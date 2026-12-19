@@ -26,6 +26,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { PortalBrandHeader } from '../components/projects/portal-brand-header.tsx';
 import { PortalDeliverableCard } from '../components/projects/portal-deliverable-card.tsx';
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
+import { SafeRoadmapMarkdown } from '../components/roadmap-markdown.tsx';
 import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
 import { useFormat } from '../i18n/provider.tsx';
@@ -36,6 +37,7 @@ import { publicErrorMessage } from '../lib/public-errors.ts';
 import {
   downloadProjectPortalDeliverable,
   groupPortalTasksByStatus,
+  isPortalHandoverUpdate,
   isSafePortalBrandLogo,
   loadProjectPortalView,
   matchesPortalApprovalFilter,
@@ -129,6 +131,14 @@ export function PublicPortalView({
   );
 
   const grouped = openView ? groupPortalTasksByStatus(visibleTasks) : [];
+  const handoverUpdates = useMemo(
+    () => (openView ? openView.updates.filter((item) => isPortalHandoverUpdate(item)) : []),
+    [openView],
+  );
+  const statusUpdates = useMemo(
+    () => (openView ? openView.updates.filter((item) => !isPortalHandoverUpdate(item)) : []),
+    [openView],
+  );
   const doneCount = openView ? openView.tasks.filter((item) => item.status === 'done').length : 0;
   const deliverables = openView?.deliverables ?? [];
   const embeddedIntakeForm = openView?.intakeForm ?? null;
@@ -609,16 +619,53 @@ export function PublicPortalView({
                 </section>
               )}
 
-          {openView.updates.length > 0 && (
+          {handoverUpdates.length > 0 && (
+            <section
+              className="space-y-3"
+              aria-label={t('handoverSection')}
+              data-testid="client-portal-handover-section"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold text-muted-foreground">
+                  {t('handoverSection')}
+                </h2>
+                <Badge variant="success">{handoverUpdates.length}</Badge>
+              </div>
+              <div className="space-y-3">
+                {handoverUpdates.map((update) => (
+                  <Card
+                    key={update.id}
+                    className="border-primary/30"
+                    data-testid={`portal-public-handover-${update.id}`}
+                  >
+                    <CardContent className="space-y-3 p-4" data-testid={`portal-public-update-${update.id}`}>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <Badge variant="success">{t('handoverBadge')}</Badge>
+                          <h3 className="break-words text-sm font-semibold text-foreground">{update.title}</h3>
+                        </div>
+                        <span className="text-xs text-muted-foreground">
+                          {t('updatePublishedOn', { date: formatDay(update.publishedAt) })}
+                        </span>
+                      </div>
+                      <SafeRoadmapMarkdown markdown={update.bodyMd} />
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {statusUpdates.length > 0 && (
             <section className="space-y-3" aria-label={t('updatesSection')} data-testid="client-portal-updates-section">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xs font-semibold text-muted-foreground">
                   {t('updatesSection')}
                 </h2>
-                <Badge variant="outline">{openView.updates.length}</Badge>
+                <Badge variant="outline">{statusUpdates.length}</Badge>
               </div>
               <div className="space-y-3">
-                {openView.updates.map((update) => (
+                {statusUpdates.map((update) => (
                   <Card key={update.id} data-testid={`portal-public-update-${update.id}`}>
                     <CardContent className="space-y-2 p-4">
                       <div className="flex flex-wrap items-start justify-between gap-2">

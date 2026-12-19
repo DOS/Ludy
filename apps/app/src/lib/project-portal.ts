@@ -44,6 +44,7 @@ import {
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalPublicFeedback,
   type ProjectPortalPublicTask,
+  type ProjectPortalPublicUpdate,
   type ProjectPortalPublicView,
 } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
@@ -1012,4 +1013,14 @@ export function matchesPortalApprovalFilter(
   if (filter === 'approved') return effective === 'approved';
   if (filter === 'changes_requested') return effective === 'changes_requested';
   return effective !== 'approved' && effective !== 'changes_requested';
+}
+
+const PORTAL_HANDOVER_TITLE_RE =
+  /(gói bàn giao|bàn giao chu kỳ|bàn giao dự án|báo cáo bàn giao|handover pack|client handover|retainer cycle handover|retainer handover)/i;
+const PORTAL_HANDOVER_BODY_RE =
+  /(^|\n)#\s+(gói bàn giao|báo cáo bàn giao|handover pack|retainer cycle handover|retainer handover)/im;
+
+/** Identifies published Client Handover Pack updates so the public Client Portal can highlight them cleanly. */
+export function isPortalHandoverUpdate(update: Pick<ProjectPortalPublicUpdate, 'title' | 'bodyMd'>): boolean {
+  return PORTAL_HANDOVER_TITLE_RE.test(update.title) || PORTAL_HANDOVER_BODY_RE.test(update.bodyMd);
 }
