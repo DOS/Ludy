@@ -489,5 +489,74 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
         { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toThrow(/Chứng từ mua vào liên kết/);
+
+    // Supplier payment for the same already-claimed purchase document is also refused.
+    await expect(
+      rt.execute(
+        'finance.supplier_payment.prepare',
+        { purchaseDocumentId: docId },
+        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toThrow(/quyết toán|hoàn chi/);
+
+    // Reverse order: a second open purchase document with a pending supplier payment proposal cannot be claimed.
+    const docId2 = randomUUID();
+    const docEntryId2 = randomUUID();
+    const pendingSpProposalId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document
+           (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'purchase', $4, '1C26TAA', '0007778', '2026-10-03', 'VND', 2000000, 200000, 2200000)`,
+        [o.orgId, docId2, o.entity, supplierPartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-03', 'Hóa đơn mua vào NCC 2', 'finance.purchase_document', $3, $4)`,
+        [o.orgId, docEntryId2, docId2, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES
+           ($1, $2, 1, '6422', 2000000, 0, NULL, $4),
+           ($1, $2, 2, '1331', 200000, 0, NULL, $4),
+           ($1, $2, 3, '331', 0, 2200000, $3, $4)`,
+        [o.orgId, docEntryId2, supplierPartyId, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, command, title, payload, eligible_approvers, authors, status)
+         VALUES ($1, $2, $3, 'finance.supplier_payment', 'finance.supplier_payment.record', 'Chi NCC', $4::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending')`,
+        [o.orgId, pendingSpProposalId, o.entity, JSON.stringify({ purchaseDocumentId: docId2 }), o.owner],
+      );
+      await c.query('COMMIT');
+    });
+
+    await expect(
+      rt.execute(
+        'finance.expense_claim.create',
+        {
+          partyId: o.employeePartyId,
+          kind: 'advance_settlement',
+          advanceId: adv.id,
+          claimDate: '2026-10-07',
+          title: 'Quyết toán hóa đơn đang chờ chi NCC',
+          deltaMode: 'keep_open',
+          lines: [
+            {
+              expenseDate: '2026-10-07',
+              description: 'Thanh toán hóa đơn NCC 2',
+              expenseAccount: '6422',
+              amountNet: '1500000',
+              vatAmount: '0',
+              vatDeductible: false,
+              paymentMethod: 'bank',
+              purchaseDocumentId: docId2,
+            },
+          ],
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toThrow(/Chứng từ mua vào liên kết/);
   });
 });

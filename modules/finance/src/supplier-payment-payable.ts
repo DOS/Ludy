@@ -124,6 +124,13 @@ export async function assertInvoiceOpenOnPayableLedger(
                     AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text
                     ${params.excludeProposalId ? sql`AND q.id <> ${params.excludeProposalId}::uuid` : sql``}
                )
+               OR EXISTS (
+                 SELECT 1 FROM ludy_finance.expense_claim_line ecl
+                 JOIN ludy_finance.expense_claim ec ON ec.org_id = ecl.org_id AND ec.id = ecl.claim_id
+                 WHERE ecl.org_id = d.org_id
+                   AND ecl.purchase_document_id = d.id
+                   AND ec.status NOT IN ('cancelled', 'rejected')
+               )
              ) AS is_reserved,
              (np.document_id IS NOT NULL) AS has_named_payment
         FROM ludy_finance.purchase_document d

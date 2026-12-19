@@ -11,6 +11,8 @@ import {
   EMPLOYEE_ADVANCE_LIST_MAX,
   EXPENSE_CLAIM_COMMAND,
   EXPENSE_CLAIM_KIND,
+  SUPPLIER_PAYMENT_COMMAND,
+  VOUCHER_COMMAND,
   VOUCHER_MAX_LINES,
   zAdvanceRequestApproveInput,
   zAdvanceRequestCancelInput,
@@ -64,6 +66,7 @@ import {
   voucherTypeForPayout,
 } from './domain/employee-advance.ts';
 import { canonical } from './domain/money.ts';
+import { lockFxPartyBalance } from './fx-settlement.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
@@ -772,7 +775,7 @@ async function resolvePurchaseDocsForClaim(
 
   if (options.lock) {
     for (const docId of uniqueIds) {
-      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.expense_claim.doc:${ctx.orgId}:${docId}`}, 0))`.execute(
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${SUPPLIER_PAYMENT_COMMAND}:${docId}`}, 0))`.execute(
         ctx.trx,
       );
     }
@@ -807,6 +810,23 @@ async function resolvePurchaseDocsForClaim(
         AND sp.purchase_document_id = d.id AND sp.status IN ('approved', 'paid')
     )`)
     .where(sql<boolean>`NOT EXISTS (
+      SELECT 1 FROM ludy_kernel.proposal q
+      WHERE q.org_id = d.org_id
+        AND q.command = ${SUPPLIER_PAYMENT_COMMAND}
+        AND q.status = 'pending'
+        AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text
+    )`)
+    .where(sql<boolean>`NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.proposal q
+      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(q.payload -> 'invoiceAllocations') AS elem
+      WHERE q.org_id = d.org_id
+        AND q.command = ${VOUCHER_COMMAND}
+        AND q.status IN ('pending', 'executed')
+        AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
+        AND pg_catalog.lower(elem ->> 'documentId') = d.id::text
+    )`)
+    .where(sql<boolean>`NOT EXISTS (
       SELECT 1
       FROM ludy_finance.expense_claim_line ecl
       JOIN ludy_finance.expense_claim ec ON ec.org_id = ecl.org_id AND ec.id = ecl.claim_id
@@ -825,7 +845,12 @@ async function resolvePurchaseDocsForClaim(
     );
   }
 
-  const supplierIds = [...new Set(rows.map((r) => r.supplier_party_id))];
+  const supplierIds = [...new Set(rows.map((r) => r.supplier_party_id))].sort();
+  if (options.lock) {
+    for (const supplierId of supplierIds) {
+      await lockFxPartyBalance(ctx, legalEntityId, 'purchase', supplierId);
+    }
+  }
   const balRes = await sql<{ supplier_party_id: string; open_payable: string }>`
     SELECT
       coalesce(dp.duplicate_of, l.party_id)::text AS supplier_party_id,
