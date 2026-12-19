@@ -107,6 +107,7 @@ import {
   clientOverviews,
   createOrg,
   isHouseholdTaxLookupResult,
+  isWelcomeMailPending,
   listUserExternalOrgs,
   myOrgs,
   offTaxLookupProvider,
@@ -611,6 +612,39 @@ function sepayConnectError(error: unknown): DomainError {
 export interface RpcContext {
   user: AuthUser;
   orgSlug: string | null;
+  acceptLanguage?: string | null;
+}
+
+function preferredWelcomeLanguage(acceptLanguage?: string | null): 'vi' | 'en' {
+  if (!acceptLanguage) return 'vi';
+  for (const part of acceptLanguage.split(',')) {
+    const tag = part.split(';')[0]?.trim().toLowerCase();
+    if (!tag) continue;
+    if (tag === 'vi' || tag.startsWith('vi-')) return 'vi';
+    if (tag === 'en' || tag.startsWith('en-')) return 'en';
+  }
+  return 'vi';
+}
+
+async function maybeEnqueueWelcomeMail(
+  runtime: Runtime,
+  actor: UserActor,
+  orgId: string,
+  orgKind: 'solo' | 'team' | 'firm' | null,
+  acceptLanguage?: string | null,
+): Promise<void> {
+  try {
+    await runtime.execute(
+      'kernel.onboarding.welcome.enqueue',
+      { orgKind, language: preferredWelcomeLanguage(acceptLanguage) },
+      { actor, orgId },
+    );
+  } catch (error) {
+    console.warn(
+      `[onboarding-welcome-mail] org ${orgId.slice(0, 8)}: enqueue skipped`,
+      error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+    );
+  }
 }
 
 export function toORPCError(error: unknown): ORPCError<string, unknown> {
@@ -2865,11 +2899,21 @@ export function createRpcHandler(
         guard(async () => {
           const actor = actorOf(context.user);
           if (externalOrgSync?.mode !== 'jwt' || context.user.extension) {
+            const { orgs, welcomePending } = await runtime.forUser(actor, async (db) => {
+              const visibleOrgs = await sessionOrgs(db, context.user.userId, context.user.sessionId ?? null);
+              const pending = !context.user.extension && visibleOrgs.length > 0
+                ? await isWelcomeMailPending(db, context.user.userId)
+                : false;
+              return { orgs: visibleOrgs, welcomePending: pending };
+            });
+            if (welcomePending && orgs[0]) {
+              await maybeEnqueueWelcomeMail(runtime, actor, orgs[0].orgId, null, context.acceptLanguage);
+            }
             return {
               userId: context.user.userId,
               email: context.user.email,
               displayName: context.user.name,
-              orgs: await runtime.forUser(actor, (db) => sessionOrgs(db, context.user.userId, context.user.sessionId ?? null)),
+              orgs,
             };
           }
 
@@ -2884,10 +2928,11 @@ export function createRpcHandler(
             activeOrgId = synced.activeOrgId;
           }
 
-          const { orgs, linked } = await runtime.forUser(actor, async (db) => {
+          const { orgs, linked, welcomePending } = await runtime.forUser(actor, async (db) => {
             const visibleOrgs = await sessionOrgs(db, context.user.userId, context.user.sessionId ?? null);
             const externalLinks = context.user.issuer ? await listUserExternalOrgs(db, context.user.userId, context.user.issuer) : [];
-            return { orgs: visibleOrgs, linked: externalLinks };
+            const pending = visibleOrgs.length > 0 ? await isWelcomeMailPending(db, context.user.userId) : false;
+            return { orgs: visibleOrgs, linked: externalLinks, welcomePending: pending };
           });
 
           const linkedOrgIds = new Set(linked.map((entry) => entry.orgId));
@@ -2897,6 +2942,11 @@ export function createRpcHandler(
           }
           if (activeOrgId !== null && !orgs.some((org) => org.orgId === activeOrgId)) {
             activeOrgId = null;
+          }
+
+          const welcomeTargetOrgId = activeOrgId ?? orgs[0]?.orgId ?? null;
+          if (welcomePending && welcomeTargetOrgId) {
+            await maybeEnqueueWelcomeMail(runtime, actor, welcomeTargetOrgId, null, context.acceptLanguage);
           }
 
           return {
@@ -2959,7 +3009,12 @@ export function createRpcHandler(
     },
     org: {
       create: os.org.create.handler(({ context, input }) =>
-        guard(() => createOrg(runtime, actorOf(context.user), input.name, input.idempotencyKey, input.kind)),
+        guard(async () => {
+          const actor = actorOf(context.user);
+          const created = await createOrg(runtime, actor, input.name, input.idempotencyKey, input.kind);
+          await maybeEnqueueWelcomeMail(runtime, actor, created.orgId, input.kind ?? null, context.acceptLanguage);
+          return created;
+        }),
       ),
       get: os.org.get.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.get', {}, { actor, orgId }))),
       apps: os.org.apps.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.apps', {}, { actor, orgId }))),

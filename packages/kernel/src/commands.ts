@@ -74,6 +74,7 @@ import { nativePushCommands } from './native-push.ts';
 import { FILE_INGEST_WRITES, INBOUND_RECEIVE_WRITES, inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
 import { savedViewCommands } from './saved-views.ts';
 import { todayMailCommands } from './today-mail.ts';
+import { onboardingWelcomeMailCommands } from './onboarding-welcome-mail.ts';
 import { offboardingCommands } from './offboarding.ts';
 import { memberProfiles } from './profiles.ts';
 import { setAddress, setContactEmail } from './org-address.ts';
@@ -1406,6 +1407,7 @@ const otherKernelCommands = [
   ...inboxItemCommands,
   ...savedViewCommands,
   ...todayMailCommands,
+  ...onboardingWelcomeMailCommands,
   requestProposal,
   requestSystemProposal,
   editProposal,
