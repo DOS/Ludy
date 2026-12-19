@@ -20,6 +20,7 @@ import {
   formatDateShort,
   formatDateTimeShort,
   formatMoney,
+  isPositiveMoney,
   type Locale,
 } from '../approvals/format.ts';
 import type {
@@ -38,6 +39,7 @@ export interface ProjectsAlertsViewProps {
   isManagerScoped: boolean;
   refreshing: boolean;
   isOfflineOrReadOnly: boolean;
+  errorBannerText?: string | null;
   dailyBriefSlot?: ReactNode;
   onRefresh: () => void;
   onOpenApprovals?: () => void;
@@ -63,6 +65,7 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
     isManagerScoped,
     refreshing,
     isOfflineOrReadOnly,
+    errorBannerText = null,
     dailyBriefSlot,
     onRefresh,
     onOpenApprovals,
@@ -93,6 +96,11 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
 
   function renderTodayCard(alert: CachedProjectTodayAlert) {
     const titleText = formatProjectTodayAlertTitle(alert.titleKey, alert.titleParams, t);
+    const amountFormatted =
+      canRenderManagerData && alert.amount
+        ? formatMoney(alert.amount, alert.currency ?? 'VND', locale)
+        : '';
+    const dueFormatted = alert.dueAt ? formatDateShort(alert.dueAt, locale) : '';
     return (
       <View
         key={alert.id}
@@ -113,8 +121,13 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
           </View>
         </View>
         <Text style={[styles.cardTitle, { color: palette.text }]}>{titleText}</Text>
-        {alert.subtitle ? (
-          <Text style={[styles.meta, { color: palette.muted }]}>{alert.subtitle}</Text>
+        {amountFormatted ? (
+          <Text style={[styles.meta, { color: palette.text }]}>{amountFormatted}</Text>
+        ) : null}
+        {dueFormatted ? (
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {t('teamwork.item.dueOn', { date: dueFormatted })}
+          </Text>
         ) : null}
       </View>
     );
@@ -248,7 +261,7 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
         </View>
 
         <Text style={[styles.meta, { color: palette.muted }]}>
-          {burnUrgent && alert.overageHours !== '0'
+          {burnUrgent && isPositiveMoney(alert.overageHours)
             ? t('teamwork.alerts.retainer.burnOverHours', {
                 used: alert.usedBillableHours,
                 overage: alert.overageHours,
@@ -311,6 +324,13 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
       }
     >
       {dailyBriefSlot}
+
+      {errorBannerText ? (
+        <Banner tone="warn">
+          <Body tone="warning">{errorBannerText}</Body>
+          <SecondaryButton label={t('teamwork.refresh')} onPress={onRefresh} />
+        </Banner>
+      ) : null}
 
       {isOfflineOrReadOnly && snapshot ? (
         <Banner tone="warn">

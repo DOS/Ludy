@@ -4,7 +4,7 @@
 // preserves unsent drafts in localStorage across reloads/offline states, and works 100% deterministically with AI off.
 
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { TODO_TITLE_MAX } from '@ludy/kernel-contract';
 import { parseTodoQuickAdd } from '@ludy/l10n-vn';
@@ -106,6 +106,8 @@ export function TeamworkMobileQuickBar({
   const timeZone = timeZoneOverride ?? browserTimeZone();
 
   const [draft, setDraft] = useState<string>(() => readMobileQuickBarDraft(orgSlug));
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [restoredFromStorage, setRestoredFromStorage] = useState<boolean>(
     () => readMobileQuickBarDraft(orgSlug).trim().length > 0,
   );
@@ -114,6 +116,7 @@ export function TeamworkMobileQuickBar({
 
   useEffect(() => {
     const saved = readMobileQuickBarDraft(orgSlug);
+    draftRef.current = saved;
     setDraft(saved);
     setRestoredFromStorage(saved.trim().length > 0);
     setInlineNotice(null);
@@ -151,14 +154,19 @@ export function TeamworkMobileQuickBar({
         throw new Error('EMPTY_TITLE');
       }
       await client.notes.todos.create(payload);
-      return { title: payload.title, targetOrgSlug: input.targetOrgSlug };
+      return { title: payload.title, targetOrgSlug: input.targetOrgSlug, submittedRaw: input.rawInput };
     },
-    onSuccess: ({ title: createdTitle, targetOrgSlug }) => {
-      clearMobileQuickBarDraft(targetOrgSlug);
+    onSuccess: ({ title: createdTitle, targetOrgSlug, submittedRaw }) => {
       if (targetOrgSlug === orgSlug) {
-        setDraft('');
-        setRestoredFromStorage(false);
-        setInlineNotice(null);
+        if (draftRef.current.trim() === submittedRaw) {
+          clearMobileQuickBarDraft(targetOrgSlug);
+          draftRef.current = '';
+          setDraft('');
+          setRestoredFromStorage(false);
+          setInlineNotice(null);
+        }
+      } else if (readMobileQuickBarDraft(targetOrgSlug).trim() === submittedRaw) {
+        clearMobileQuickBarDraft(targetOrgSlug);
       }
       void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
       toast(t('created', { title: createdTitle }), 'success');
@@ -251,6 +259,7 @@ export function TeamworkMobileQuickBar({
         <Input
           type="text"
           value={draft}
+          disabled={createMutation.isPending}
           onChange={(e) => handleChange(e.target.value)}
           placeholder={t('placeholder')}
           aria-label={t('inputAria')}
@@ -262,6 +271,7 @@ export function TeamworkMobileQuickBar({
           <Button
             type="button"
             variant="ghost"
+            disabled={createMutation.isPending}
             onClick={handleClearDraft}
             aria-label={t('clearDraft')}
             data-testid="teamwork-mobile-quick-bar-clear"

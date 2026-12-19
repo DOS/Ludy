@@ -97,17 +97,22 @@ export interface CachedMyWorkSnapshot {
 }
 
 export type CachedProjectAlertUrgency = 'urgent' | 'soon' | 'info';
+export type CachedProjectTodayKind = 'proposal' | 'flag' | 'message' | 'deadline';
 export type CachedRetainerBurnStatus = 'none' | 'healthy' | 'warning_80' | 'over_100';
 export type CachedRetainerRenewalStatus = 'none' | 'upcoming_30' | 'urgent_7' | 'expired';
 export type CachedRetainerCadence = 'monthly' | 'quarterly';
 
 export interface CachedProjectTodayAlert {
   id: string;
+  kind: CachedProjectTodayKind;
   urgency: CachedProjectAlertUrgency;
   titleKey: string;
   titleParams: Record<string, string | number>;
-  subtitle: string | null;
-  entityId: string | null;
+  count: number | null;
+  amount: string | null;
+  currency: string | null;
+  dueAt: string | null;
+  href: string | null;
   managerOnly: boolean;
 }
 
@@ -156,6 +161,7 @@ export interface CachedProjectAlertsSnapshot {
   orgId: string;
   orgSlug: string;
   userId: string;
+  cachedRole?: string | null;
   savedAt: number;
   isManagerScoped: boolean;
   alertsAvailable: boolean;
@@ -191,6 +197,7 @@ export interface TeamworkCache {
     snapshot: Omit<CachedProjectAlertsSnapshot, 'v'>,
     options?: { expectedEpoch?: number },
   ): Promise<boolean>;
+  clearAlertsScope(scope: TeamworkCacheScope): Promise<void>;
   clearScope(scope: TeamworkCacheScope): Promise<void>;
   clear(): Promise<void>;
 }
@@ -444,6 +451,7 @@ interface AlertsCacheMeta {
   orgId: string;
   orgSlug: string;
   userId: string;
+  cachedRole: string | null;
   savedAt: number;
   isManagerScoped: boolean;
   chunks: number;
@@ -461,6 +469,7 @@ function isAlertsCacheMeta(raw: unknown): raw is AlertsCacheMeta {
     isNonEmptyString(c.orgId) &&
     isNonEmptyString(c.orgSlug) &&
     isNonEmptyString(c.userId) &&
+    (c.cachedRole === null || c.cachedRole === undefined || isNonEmptyString(c.cachedRole)) &&
     typeof c.savedAt === 'number' &&
     Number.isFinite(c.savedAt) &&
     typeof c.isManagerScoped === 'boolean' &&
@@ -473,6 +482,10 @@ function isAlertsCacheMeta(raw: unknown): raw is AlertsCacheMeta {
 
 function isValidAlertUrgency(value: unknown): value is CachedProjectAlertUrgency {
   return value === 'urgent' || value === 'soon' || value === 'info';
+}
+
+function isValidTodayKind(value: unknown): value is CachedProjectTodayKind {
+  return value === 'proposal' || value === 'flag' || value === 'message' || value === 'deadline';
 }
 
 function isValidRetainerBurnStatus(value: unknown): value is CachedRetainerBurnStatus {
@@ -497,7 +510,12 @@ function sanitizeDecimalString(value: unknown): string | null {
 function parseCachedTodayAlert(raw: unknown): CachedProjectTodayAlert | null {
   if (!raw || typeof raw !== 'object') return null;
   const a = raw as Record<string, unknown>;
-  if (!isNonEmptyString(a.id) || !isValidAlertUrgency(a.urgency) || !isNonEmptyString(a.titleKey)) {
+  if (
+    !isNonEmptyString(a.id) ||
+    !isValidTodayKind(a.kind) ||
+    !isValidAlertUrgency(a.urgency) ||
+    !isNonEmptyString(a.titleKey)
+  ) {
     return null;
   }
   const titleKey = a.titleKey.trim().slice(0, 120);
@@ -513,13 +531,25 @@ function parseCachedTodayAlert(raw: unknown): CachedProjectTodayAlert | null {
     }
   }
   const managerOnly = a.managerOnly === true || isManagerOnlyProjectTodayKey(titleKey);
+  const amount = sanitizeDecimalString(a.amount);
+  const currency = amount
+    ? isNonEmptyString(a.currency)
+      ? a.currency.trim().toUpperCase().slice(0, 8)
+      : 'VND'
+    : null;
+  const count =
+    typeof a.count === 'number' && Number.isInteger(a.count) && a.count > 0 ? a.count : null;
   return {
     id: a.id.trim().slice(0, 160),
+    kind: a.kind,
     urgency: a.urgency,
     titleKey,
     titleParams,
-    subtitle: isNonEmptyString(a.subtitle) ? truncateText(a.subtitle, 200) : null,
-    entityId: isNonEmptyString(a.entityId) ? a.entityId.trim().slice(0, 128) : null,
+    count,
+    amount,
+    currency,
+    dueAt: isNonEmptyString(a.dueAt) ? a.dueAt.trim().slice(0, 64) : null,
+    href: isNonEmptyString(a.href) && a.href.startsWith('/') ? a.href.trim().slice(0, 300) : null,
     managerOnly,
   };
 }
@@ -583,9 +613,12 @@ function parseCachedRetainerAlert(raw: unknown): CachedProjectRetainerAlert | nu
   ) {
     return null;
   }
-  const usedBillableHours = sanitizeDecimalString(a.usedBillableHours) ?? '0';
+  const usedBillableHours = sanitizeDecimalString(a.usedBillableHours);
+  const overageHours = sanitizeDecimalString(a.overageHours);
+  if (!usedBillableHours || !overageHours) {
+    return null;
+  }
   const effectiveCapHours = sanitizeDecimalString(a.effectiveCapHours);
-  const overageHours = sanitizeDecimalString(a.overageHours) ?? '0';
   const burnPct = sanitizeDecimalString(a.burnPct);
   const rawFeeAmount = sanitizeDecimalString(a.feeAmount);
   const rawFeeCurrency = isNonEmptyString(a.feeCurrency) ? a.feeCurrency.trim().toUpperCase().slice(0, 8) : null;
@@ -653,7 +686,16 @@ export function sanitizeProjectAlertsSnapshot(
         return false;
       }
       return true;
-    });
+    })
+    .map((item) =>
+      isManagerScoped
+        ? item
+        : {
+            ...item,
+            amount: null,
+            currency: null,
+          },
+    );
   const deliverableAlerts = isManagerScoped
     ? input.deliverableAlerts
         .slice(0, MAX_CACHED_DELIVERABLE_ALERTS)
@@ -676,6 +718,7 @@ export function sanitizeProjectAlertsSnapshot(
     orgId: input.orgId.trim(),
     orgSlug: input.orgSlug.trim(),
     userId: input.userId.trim(),
+    cachedRole: isNonEmptyString(input.cachedRole) ? input.cachedRole.trim().slice(0, 40) : null,
     savedAt: input.savedAt,
     isManagerScoped,
     alertsAvailable: input.alertsAvailable === true,
@@ -917,6 +960,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
         orgId: meta.orgId,
         orgSlug: meta.orgSlug,
         userId: meta.userId,
+        cachedRole: meta.cachedRole ?? null,
         savedAt: meta.savedAt,
         isManagerScoped: meta.isManagerScoped,
         alertsAvailable: body.alertsAvailable === true,
@@ -931,13 +975,27 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
     }
   }
 
+  async function clearAlertsOnlyUnlocked(): Promise<void> {
+    const alertsMeta = await readAlertsMeta();
+    const alertsStaged = await readAlertsStage();
+    await store.remove(ALERTS_META_KEY);
+    if (alertsMeta) {
+      highestAlertsGen = Math.max(highestAlertsGen, alertsMeta.gen);
+      await removeAlertsChunks(alertsMeta.gen, alertsMeta.chunks);
+    }
+    if (alertsStaged) {
+      highestAlertsGen = Math.max(highestAlertsGen, alertsStaged.gen);
+      if (!alertsMeta || alertsStaged.gen !== alertsMeta.gen) {
+        await removeAlertsChunks(alertsStaged.gen, alertsStaged.chunks);
+      }
+    }
+    await store.remove(ALERTS_STAGE_KEY);
+  }
+
   async function clearUnlocked(): Promise<void> {
     const meta = await readMeta();
     const staged = await readStage();
-    const alertsMeta = await readAlertsMeta();
-    const alertsStaged = await readAlertsStage();
     await store.remove(META_KEY);
-    await store.remove(ALERTS_META_KEY);
     await store.remove(VERIFIED_ORG_KEY);
     if (meta) {
       highestGen = Math.max(highestGen, meta.gen);
@@ -949,18 +1007,8 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
         await removeChunks(staged.gen, staged.chunks);
       }
     }
-    if (alertsMeta) {
-      highestAlertsGen = Math.max(highestAlertsGen, alertsMeta.gen);
-      await removeAlertsChunks(alertsMeta.gen, alertsMeta.chunks);
-    }
-    if (alertsStaged) {
-      highestAlertsGen = Math.max(highestAlertsGen, alertsStaged.gen);
-      if (!alertsMeta || alertsStaged.gen !== alertsMeta.gen) {
-        await removeAlertsChunks(alertsStaged.gen, alertsStaged.chunks);
-      }
-    }
     await store.remove(STAGE_KEY);
-    await store.remove(ALERTS_STAGE_KEY);
+    await clearAlertsOnlyUnlocked();
   }
 
   return {
@@ -1156,6 +1204,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
           orgId: sanitized.orgId,
           orgSlug: sanitized.orgSlug,
           userId: sanitized.userId,
+          cachedRole: sanitized.cachedRole ?? null,
           savedAt: sanitized.savedAt,
           isManagerScoped: sanitized.isManagerScoped,
           chunks: chunks.length,
@@ -1175,6 +1224,23 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
           await removeAlertsChunks(previous.gen, previous.chunks);
         }
         return true;
+      });
+    },
+
+    clearAlertsScope(scope) {
+      return serialize(async () => {
+        const serverUrl = scope.serverUrl.trim();
+        const orgId = scope.orgId.trim();
+        const userId = scope.userId.trim();
+        const alertsMeta = await readAlertsMeta();
+        if (
+          alertsMeta !== null &&
+          alertsMeta.serverUrl === serverUrl &&
+          alertsMeta.orgId === orgId &&
+          alertsMeta.userId === userId
+        ) {
+          await clearAlertsOnlyUnlocked();
+        }
       });
     },
 

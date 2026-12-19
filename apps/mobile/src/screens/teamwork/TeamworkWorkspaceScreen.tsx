@@ -308,8 +308,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (isScopeStillActive()) {
             setCachedAlerts(null);
           }
-        } else if (outcome.kind === 'module-disabled' && isScopeStillActive()) {
-          setCachedAlerts(null);
+        } else if (outcome.kind === 'module-disabled') {
+          void teamworkCache.clearAlertsScope({ serverUrl, orgId, userId });
+          if (isScopeStillActive()) {
+            setCachedAlerts(null);
+          }
         }
         return outcome;
       }
@@ -739,7 +742,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     alertsOutcome && !alertsOutcome.ok && alertsOutcome.kind === 'offline',
   );
   const alertsOfflineOrReadOnly = isReadOnly || alertsServerOffline;
-  const isManagerScoped = isOrgManagerRole(role) || cachedAlerts?.isManagerScoped === true;
+  const cachedManagerStillValid =
+    cachedAlerts?.isManagerScoped === true &&
+    (isReadOnly || !cachedAlerts.cachedRole || cachedAlerts.cachedRole === role);
+  const isManagerScoped = isOrgManagerRole(role) || cachedManagerStillValid;
 
   const alertCount = useMemo(() => countProjectAlerts(cachedAlerts), [cachedAlerts]);
 
@@ -906,7 +912,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           alertsOutcome &&
           !alertsOutcome.ok &&
           alertsOutcome.kind !== 'offline' &&
-          !cachedAlerts ? (
+          (alertsOutcome.kind === 'mfa' ||
+            alertsOutcome.kind === 'auth' ||
+            alertsOutcome.kind === 'forbidden' ||
+            !cachedAlerts) ? (
           <View style={[styles.scrollContent, { flex: 1 }]}>
             <Banner tone="danger">
               <Body tone="danger">
@@ -973,6 +982,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             isManagerScoped={isManagerScoped}
             refreshing={alertsQuery.isRefetching}
             isOfflineOrReadOnly={alertsOfflineOrReadOnly}
+            errorBannerText={
+              !isReadOnly && alertsOutcome && !alertsOutcome.ok && alertsOutcome.kind === 'generic'
+                ? t('teamwork.alerts.errorGeneric')
+                : null
+            }
             dailyBriefSlot={resolvedDailyBriefSlot}
             onRefresh={() => {
               if (!isReadOnly) {

@@ -72,6 +72,14 @@ const {
   writeMobileQuickBarDraft,
 } = await import('../src/components/projects/teamwork-mobile-quick-bar.tsx');
 
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function setInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
   return {
@@ -228,104 +236,136 @@ describe('TeamworkMobileQuickBar SSR, mounted DOM, offline draft persistence, an
       origRemove(type, fn);
     }) as typeof globalThis.removeEventListener;
 
-    const container = new FakeDomNode(1, 'div');
-    body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
 
-    const renderBar = (orgSlug = 'acme') => (
-      <QueryClientProvider client={apiState.queryClient}>
-        <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
-          <TeamworkMobileQuickBar orgSlug={orgSlug} timeZoneOverride="Asia/Ho_Chi_Minh" />
-        </IntlProvider>
-      </QueryClientProvider>
-    );
+      const renderBar = (orgSlug = 'acme') => (
+        <QueryClientProvider client={apiState.queryClient}>
+          <IntlProvider locale="vi" timeZone={DEFAULT_TIME_ZONE} messages={catalog('vi')}>
+            <TeamworkMobileQuickBar orgSlug={orgSlug} timeZoneOverride="Asia/Ho_Chi_Minh" />
+          </IntlProvider>
+        </QueryClientProvider>
+      );
 
-    await act(async () => {
-      root.render(renderBar('acme'));
-    });
+      await act(async () => {
+        root.render(renderBar('acme'));
+      });
 
-    const input = container.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]');
-    expect(input).not.toBeNull();
-    await act(async () => {
-      if (input) {
-        input.value = 'Goi nha cung cap p1';
-        input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
-      }
-    });
+      const input = container.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]');
+      expect(input).not.toBeNull();
+      await act(async () => {
+        if (input) {
+          setInputValue(input, 'Goi nha cung cap p1');
+        }
+      });
 
-    expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBe('Goi nha cung cap p1');
+      expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBe('Goi nha cung cap p1');
 
-    // Simulate going offline.
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      writable: true,
-      value: { onLine: false },
-    });
-    await act(async () => {
-      for (const fn of listeners.get('offline') ?? []) fn({ type: 'offline' });
-    });
+      // Org switch isolates drafts cleanly.
+      await act(async () => {
+        root.render(renderBar('beta'));
+      });
+      expect(container.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]')?.value).toBe('');
+      await act(async () => {
+        root.render(renderBar('acme'));
+      });
+      expect(container.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]')?.value).toBe(
+        'Goi nha cung cap p1',
+      );
 
-    expect(
-      container.querySelector('[data-testid="teamwork-mobile-quick-bar-offline"]'),
-    ).not.toBeNull();
+      // Simulate going offline.
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        writable: true,
+        value: { onLine: false },
+      });
+      await act(async () => {
+        for (const fn of listeners.get('offline') ?? []) fn({ type: 'offline' });
+      });
 
-    // Submitting while offline preserves draft in localStorage and does not call API.
-    const form = container.querySelector('[data-testid="teamwork-mobile-quick-bar-form"]');
-    await act(async () => {
-      form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
-    });
-    expect(apiState.createTodo).not.toHaveBeenCalled();
-    expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBe('Goi nha cung cap p1');
+      expect(
+        container.querySelector('[data-testid="teamwork-mobile-quick-bar-offline"]'),
+      ).not.toBeNull();
 
-    // Simulate reload (unmount + remount fresh tree) while still offline: draft restores cleanly.
-    await act(async () => {
-      root.unmount();
-    });
-    const container2 = new FakeDomNode(1, 'div');
-    body.appendChild(container2);
-    const root2 = createRoot(container2 as unknown as Element);
-    domHarness.setMountedRoot(root2);
+      // Submitting while offline preserves draft in localStorage and does not call API.
+      const form = container.querySelector('[data-testid="teamwork-mobile-quick-bar-form"]');
+      await act(async () => {
+        form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+      expect(apiState.createTodo).not.toHaveBeenCalled();
+      expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBe('Goi nha cung cap p1');
 
-    await act(async () => {
-      root2.render(renderBar('acme'));
-    });
+      // Simulate reload (unmount + remount fresh tree) while still offline: draft restores cleanly.
+      await act(async () => {
+        root.unmount();
+      });
+      const container2 = new FakeDomNode(1, 'div');
+      body.appendChild(container2);
+      const root2 = createRoot(container2 as unknown as Element);
+      domHarness.setMountedRoot(root2);
 
-    const restoredInput = container2.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]');
-    expect(restoredInput?.value).toBe('Goi nha cung cap p1');
-    expect(
-      container2.querySelector('[data-testid="teamwork-mobile-quick-bar-offline"]'),
-    ).not.toBeNull();
+      await act(async () => {
+        root2.render(renderBar('acme'));
+      });
 
-    // Reconnect online and submit: calls client.notes.todos.create and clears draft.
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      writable: true,
-      value: { onLine: true },
-    });
-    await act(async () => {
-      for (const fn of listeners.get('online') ?? []) fn({ type: 'online' });
-    });
-    expect(
-      container2.querySelector('[data-testid="teamwork-mobile-quick-bar-offline"]'),
-    ).toBeNull();
+      const restoredInput = container2.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]');
+      expect(restoredInput?.value).toBe('Goi nha cung cap p1');
+      expect(
+        container2.querySelector('[data-testid="teamwork-mobile-quick-bar-offline"]'),
+      ).not.toBeNull();
 
-    const form2 = container2.querySelector('[data-testid="teamwork-mobile-quick-bar-form"]');
-    await act(async () => {
-      form2?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
-    });
+      // Reconnect online and submit: calls client.notes.todos.create and clears draft.
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        writable: true,
+        value: { onLine: true },
+      });
+      await act(async () => {
+        for (const fn of listeners.get('online') ?? []) fn({ type: 'online' });
+      });
+      expect(
+        container2.querySelector('[data-testid="teamwork-mobile-quick-bar-offline"]'),
+      ).toBeNull();
 
-    expect(apiState.createTodo).toHaveBeenCalledTimes(1);
-    expect(apiState.createTodo).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: 'Goi nha cung cap',
-        priority: 1,
-      }),
-    );
-    expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBeNull();
-    expect(container2.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]')?.value).toBe(
-      '',
-    );
+      const form2 = container2.querySelector('[data-testid="teamwork-mobile-quick-bar-form"]');
+      await act(async () => {
+        form2?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      });
+
+      expect(apiState.createTodo).toHaveBeenCalledTimes(1);
+      expect(apiState.createTodo).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Goi nha cung cap',
+          priority: 1,
+        }),
+      );
+      expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBeNull();
+      expect(container2.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]')?.value).toBe(
+        '',
+      );
+
+      // Clear draft button removes saved draft cleanly.
+      const input2 = container2.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]');
+      await act(async () => {
+        if (input2) setInputValue(input2, 'Temporary note');
+      });
+      expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBe('Temporary note');
+      const clearBtn = container2.querySelector('[data-testid="teamwork-mobile-quick-bar-clear"]');
+      expect(clearBtn).not.toBeNull();
+      await act(async () => {
+        clearBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBeNull();
+      expect(container2.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]')?.value).toBe(
+        '',
+      );
+    } finally {
+      globalThis.addEventListener = origAdd;
+      globalThis.removeEventListener = origRemove;
+    }
   });
 
   it('maintains VI and EN i18n parity for myWork.mobileQuickBar with zero em/en dashes', () => {

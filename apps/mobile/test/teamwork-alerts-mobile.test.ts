@@ -8,11 +8,13 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MESSAGES, translate } from '../src/i18n.ts';
 import { disconnectDeviceAndWipe, wipeLocalMobileData } from '../src/screens/account/model.ts';
+import { isPositiveMoney } from '../src/screens/approvals/format.ts';
 import {
   MANAGER_ONLY_PROJECT_TODAY_KEYS,
   createTeamworkCache,
   isManagerOnlyProjectTodayKey,
   sanitizeProjectAlertsSnapshot,
+  type CachedMyWorkSnapshot,
   type CachedProjectAlertsSnapshot,
 } from '../src/screens/teamwork/cache.ts';
 import { TEAMWORK_MESSAGES_EN, TEAMWORK_MESSAGES_VI } from '../src/screens/teamwork/i18n-teamwork.ts';
@@ -40,10 +42,15 @@ const LINK_1_ID = '01950000-0000-7000-8000-000000000901';
 function makeTodayResult(items: TodayListApiResult['items']): TodayListApiResult {
   return {
     items,
-    coworkers: [],
+    coworkers: {
+      gm: 'Vy',
+      finance: 'Ly',
+      sales: 'Dy',
+      marketing: 'Uy',
+    },
     dropped: 0,
-    truncated: false,
-    failed: [],
+    truncated: 0,
+    failed: 0,
   };
 }
 
@@ -118,7 +125,7 @@ function makePortalLinkList(
             portalLinkId: LINK_1_ID,
             projectId,
             portalTaskId: null,
-            verdict: 'request_changes',
+            verdict: 'changes_requested',
             authorName: 'Lan Client',
             body: 'Please adjust header spacing',
             tainted: true,
@@ -139,6 +146,8 @@ function makePortalLinkList(
           },
         ],
         updates: [],
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-18T10:00:00.000Z',
         ...overrides,
       },
     ],
@@ -160,20 +169,28 @@ function makeAlertsSnapshot(
     todayAlerts: [
       {
         id: 'proj-overdue-1',
+        kind: 'deadline',
         urgency: 'urgent',
         titleKey: 'projects.taskOverdueDays',
         titleParams: { days: 3 },
-        subtitle: 'Q4 Launch',
-        entityId: PROJECT_1_ID,
+        count: 1,
+        amount: null,
+        currency: null,
+        dueAt: '2026-12-16T17:00:00+07:00',
+        href: '/projects/p1',
         managerOnly: false,
       },
       {
         id: 'proj-cash-gap-1',
+        kind: 'flag',
         urgency: 'urgent',
         titleKey: 'projects.milestoneBillingOverdue',
         titleParams: { count: 2 },
-        subtitle: null,
-        entityId: null,
+        count: 2,
+        amount: '45000000',
+        currency: 'VND',
+        dueAt: null,
+        href: '/projects',
         managerOnly: true,
       },
     ],
@@ -259,39 +276,39 @@ describe('Mobile Project Alerts role and manager gating (#10128)', () => {
           makeTodayResult([
             {
               id: 't-1',
+              kind: 'deadline',
               app: 'projects',
-              urgency: 'urgent',
+              severity: 'block',
               title: { key: 'projects.taskOverdueDays', params: { days: 2 } },
-              subtitle: 'Ship landing page',
-              href: '/acme-co/projects/p1',
-              entityId: PROJECT_1_ID,
+              dueAt: '2026-12-17T17:00:00+07:00',
+              href: '/projects/p1',
             },
             {
               id: 't-2',
+              kind: 'flag',
               app: 'projects',
-              urgency: 'urgent',
+              severity: 'block',
               title: { key: 'projects.budgetExceeded', params: { pct: 120 } },
-              subtitle: 'Internal budget',
-              href: '/acme-co/projects/p1',
-              entityId: PROJECT_1_ID,
+              amount: '120000000',
+              currency: 'VND',
+              href: '/projects/p1',
             },
             {
               id: 't-3',
+              kind: 'flag',
               app: 'projects',
-              urgency: 'urgent',
+              severity: 'block',
               title: { key: 'projects.retainerHoursCapOver', params: { count: 1 } },
-              subtitle: 'Retainer cap',
-              href: '/acme-co/projects',
-              entityId: null,
+              count: 1,
+              href: '/projects',
             },
             {
               id: 't-4',
+              kind: 'deadline',
               app: 'finance',
-              urgency: 'soon',
+              severity: 'warn',
               title: { key: 'finance.invoiceDue', params: {} },
-              subtitle: 'Ignored non-project item',
-              href: '/acme-co/finance',
-              entityId: null,
+              href: '/finance',
             },
           ]),
         ),
@@ -410,12 +427,14 @@ describe('Mobile Project Alerts role and manager gating (#10128)', () => {
           makeTodayResult([
             {
               id: 't-cash',
+              kind: 'flag',
               app: 'projects',
-              urgency: 'urgent',
+              severity: 'block',
               title: { key: 'projects.milestoneBillingOverdue', params: { count: 2 } },
-              subtitle: null,
-              href: '/acme-co/projects',
-              entityId: null,
+              count: 2,
+              amount: '45000000',
+              currency: 'VND',
+              href: '/projects',
             },
           ]),
         ),
@@ -559,6 +578,54 @@ describe('Mobile Project Alerts role and manager gating (#10128)', () => {
     expect(linkList).toHaveBeenCalledTimes(1);
     expect(linkList).toHaveBeenCalledWith({ projectId: PROJECT_1_ID });
   });
+
+  it('propagates MFA/auth errors from portal.linkList instead of swallowing them', async () => {
+    const mfaError = Object.assign(new Error('MFA required'), {
+      code: 'MFA_REQUIRED',
+      status: 403,
+    });
+    const onKernelError = vi.fn();
+    const client: ProjectAlertsClient = {
+      today: { list: vi.fn().mockResolvedValue(makeTodayResult([])) },
+      projects: {
+        portfolioOverview: vi.fn().mockResolvedValue({
+          asOfDate: '2026-12-19',
+          projects: [makePortfolioProject({ id: PROJECT_1_ID, name: 'Managed', canManage: true })],
+          owners: [],
+          workload: [],
+          totals: {
+            projectCount: 1,
+            onTrackCount: 0,
+            atRiskCount: 1,
+            offTrackCount: 0,
+            unsetHealthCount: 0,
+            totalTasks: 5,
+            completedTasks: 2,
+            overdueTasks: 1,
+          },
+          canWrite: true,
+          truncated: false,
+        }),
+        portal: { linkList: vi.fn().mockRejectedValue(mfaError) },
+      },
+    };
+
+    const outcome = await loadProjectAlertsFromServer({
+      client,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+      onKernelError,
+    });
+
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.kind).toBe('mfa');
+    }
+    expect(onKernelError).toHaveBeenCalledWith(mfaError);
+  });
 });
 
 describe('Mobile Project Alerts encrypted cache scoping, sanitization, and wipe (#10128)', () => {
@@ -603,18 +670,66 @@ describe('Mobile Project Alerts encrypted cache scoping, sanitization, and wipe 
     expect(store.data.size).toBe(0);
   });
 
-  it('strips manager-only financial/retainer/deliverable alerts inside sanitizeProjectAlertsSnapshot when isManagerScoped is false', () => {
-    const sanitized = sanitizeProjectAlertsSnapshot(
+  it('strips manager-only financial/retainer/deliverable alerts and malformed retainer decimals in sanitizeProjectAlertsSnapshot', () => {
+    const sanitizedNonManager = sanitizeProjectAlertsSnapshot(
       makeAlertsSnapshot({
         isManagerScoped: false,
       }),
     );
 
-    expect(sanitized.isManagerScoped).toBe(false);
-    expect(sanitized.deliverableAlerts).toEqual([]);
-    expect(sanitized.retainerAlerts).toEqual([]);
-    expect(sanitized.todayAlerts.map((a) => a.titleKey)).toEqual(['projects.taskOverdueDays']);
-    expect(sanitized.overloadAlerts).toHaveLength(1);
+    expect(sanitizedNonManager.isManagerScoped).toBe(false);
+    expect(sanitizedNonManager.deliverableAlerts).toEqual([]);
+    expect(sanitizedNonManager.retainerAlerts).toEqual([]);
+    expect(sanitizedNonManager.todayAlerts.map((a) => a.titleKey)).toEqual([
+      'projects.taskOverdueDays',
+    ]);
+    expect(sanitizedNonManager.todayAlerts[0]?.amount).toBeNull();
+    expect(sanitizedNonManager.overloadAlerts).toHaveLength(1);
+
+    const sanitizedMalformed = sanitizeProjectAlertsSnapshot(
+      makeAlertsSnapshot({
+        isManagerScoped: true,
+        retainerAlerts: [
+          {
+            ...makeAlertsSnapshot().retainerAlerts[0]!,
+            usedBillableHours: 'not-a-decimal',
+          },
+        ],
+      }),
+    );
+    expect(sanitizedMalformed.retainerAlerts).toEqual([]);
+    expect(isPositiveMoney('0.00')).toBe(false);
+    expect(isPositiveMoney('2.50')).toBe(true);
+  });
+
+  it('clearAlertsScope removes persisted alerts without wiping My Work cache', async () => {
+    const store = memoryStore();
+    const cache = createTeamworkCache(store);
+    const myWorkSnap: Omit<CachedMyWorkSnapshot, 'v'> = {
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      savedAt: 1_760_000_000_000,
+      todos: [],
+      tasks: [],
+      tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
+    };
+
+    await cache.save(myWorkSnap);
+    await cache.saveAlerts(makeAlertsSnapshot());
+
+    await cache.clearAlertsScope({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID });
+
+    expect(
+      await cache.loadAlerts({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID }),
+    ).toBeNull();
+    expect(
+      await cache.load({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID }),
+    ).not.toBeNull();
   });
 
   it('wipes alerts cache during wipeLocalMobileData and disconnectDeviceAndWipe', async () => {

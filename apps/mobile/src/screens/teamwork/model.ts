@@ -18,6 +18,7 @@ import {
   type CachedMyWorkSnapshot,
   type CachedMyWorkTask,
   type CachedMyWorkTodo,
+  type CachedProjectAlertUrgency,
   type CachedProjectAlertsSnapshot,
   type CachedProjectDeliverableAlert,
   type CachedProjectRetainerAlert,
@@ -580,6 +581,14 @@ function isActionableRetainer(project: PortfolioProjectRow): boolean {
   return burnFlag || renewalFlag;
 }
 
+function resolveTodayAlertUrgency(
+  item: TodayListApiResult['items'][number],
+): CachedProjectAlertUrgency {
+  if (item.severity === 'block') return 'urgent';
+  if (item.severity === 'warn' || item.kind === 'deadline') return 'soon';
+  return 'info';
+}
+
 function projectAlertPriorityScore(project: PortfolioProjectRow): number {
   let score = 0;
   if (project.healthStatus === 'off_track') score += 40;
@@ -662,11 +671,15 @@ export async function loadProjectAlertsFromServer(params: {
       if (managerOnly && !isManagerScoped) continue;
       todayAlerts.push({
         id: item.id,
-        urgency: item.urgency,
+        kind: item.kind,
+        urgency: resolveTodayAlertUrgency(item),
         titleKey: item.title.key,
         titleParams: item.title.params ?? {},
-        subtitle: item.subtitle ?? null,
-        entityId: item.entityId ?? null,
+        count: item.count ?? null,
+        amount: isManagerScoped ? (item.amount ?? null) : null,
+        currency: isManagerScoped && item.amount ? (item.currency ?? 'VND') : null,
+        dueAt: item.dueAt ?? null,
+        href: item.href ?? null,
         managerOnly,
       });
     }
@@ -737,7 +750,15 @@ export async function loadProjectAlertsFromServer(params: {
     );
 
     for (const settled of portalResults) {
-      if (settled.status !== 'fulfilled') continue;
+      if (settled.status !== 'fulfilled') {
+        const errKind = classifyTeamworkError(settled.reason);
+        if (errKind === 'auth' || errKind === 'mfa') {
+          onKernelError?.(settled.reason);
+          const { code, message } = readErrorCodeAndStatus(settled.reason);
+          return { ok: false, kind: errKind, code, message: message || null };
+        }
+        continue;
+      }
       const { project, res } = settled.value;
       if (!res.canManage) continue;
       for (const link of res.links) {
@@ -769,10 +790,11 @@ export async function loadProjectAlertsFromServer(params: {
     orgId,
     orgSlug,
     userId,
+    cachedRole: role ?? null,
     savedAt: now(),
     isManagerScoped,
     alertsAvailable: true,
-    truncated: Boolean(todayData?.truncated || portfolio?.truncated || portalTruncated),
+    truncated: Boolean((todayData?.truncated ?? 0) > 0 || portfolio?.truncated || portalTruncated),
     todayAlerts,
     deliverableAlerts,
     retainerAlerts,
