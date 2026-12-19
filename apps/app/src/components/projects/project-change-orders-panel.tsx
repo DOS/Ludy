@@ -48,7 +48,7 @@ export interface ProjectChangeOrdersPanelProps {
   project?: ChangeOrderDialogProject | undefined;
   canManage: boolean;
   canViewMoney: boolean;
-  projectCurrency: ProjectBudgetCurrency;
+  projectCurrency?: ProjectBudgetCurrency | undefined;
   currentBudgetAmount?: string | null | undefined;
   currentBudgetHours?: string | null | undefined;
   signEnabledOverride?: boolean | undefined;
@@ -103,7 +103,7 @@ export function ProjectChangeOrdersPanel({
   project,
   canManage,
   canViewMoney,
-  projectCurrency,
+  projectCurrency = 'VND',
   currentBudgetAmount = null,
   currentBudgetHours = null,
   signEnabledOverride,
@@ -120,7 +120,7 @@ export function ProjectChangeOrdersPanel({
     id: projectId,
     name: '',
     status: 'active',
-    visibility: 'workspace',
+    visibility: 'org',
     targetOn: null,
   };
 
@@ -134,6 +134,16 @@ export function ProjectChangeOrdersPanel({
   const [quickSendingId, setQuickSendingId] = useState<string | null>(null);
   const [appliedBannerCode, setAppliedBannerCode] = useState<string | null>(null);
 
+  const quickSendMutation = useMutation(
+    orpc.projects.changeOrders.sendToPortal.mutationOptions({}),
+  );
+
+  const cancelMutation = useMutation(
+    orpc.projects.changeOrders.cancel.mutationOptions({}),
+  );
+  const { reset: resetQuickSend } = quickSendMutation;
+  const { reset: resetCancel } = cancelMutation;
+
   useEffect(() => {
     setStatusFilter('all');
     setFormOpen(false);
@@ -144,7 +154,9 @@ export function ProjectChangeOrdersPanel({
     setCancellingItem(null);
     setQuickSendingId(null);
     setAppliedBannerCode(null);
-  }, [projectId]);
+    resetQuickSend();
+    resetCancel();
+  }, [projectId, resetQuickSend, resetCancel]);
 
   const listQuery = useQuery({
     ...orpc.projects.changeOrders.list.queryOptions({
@@ -184,16 +196,9 @@ export function ProjectChangeOrdersPanel({
     return counts;
   }, [items]);
 
-  const quickSendMutation = useMutation(
-    orpc.projects.changeOrders.sendToPortal.mutationOptions({}),
-  );
-
-  const cancelMutation = useMutation(
-    orpc.projects.changeOrders.cancel.mutationOptions({}),
-  );
-
   const handleSendClick = (item: ProjectChangeOrderItem) => {
     if (!effectiveCanManage || item.status !== 'draft') return;
+    if (quickSendMutation.isPending) return;
     if (!item.portalLinkId) {
       setSendingItem(item);
       return;
@@ -225,7 +230,7 @@ export function ProjectChangeOrdersPanel({
   };
 
   const handleConfirmCancel = () => {
-    if (!cancellingItem || !effectiveCanManage) return;
+    if (!cancellingItem || !effectiveCanManage || cancelMutation.isPending) return;
     const target = cancellingItem;
     const capturedOrg = captureCurrentOrg();
     const capturedEpoch = getCacheEpoch(queryClient);

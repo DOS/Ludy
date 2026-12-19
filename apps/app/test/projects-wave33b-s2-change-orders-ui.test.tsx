@@ -323,10 +323,8 @@ function makePublicPortalView(
 ): ProjectPortalPublicView {
   return {
     requiresEmailOtp: false,
-    orgName: 'Demo Agency',
-    projectName: 'Website Redesign',
-    projectStatus: 'active',
-    linkLabel: 'Client Portal',
+    org: 'Demo Agency',
+    portalLabel: 'Client Portal',
     brand: null,
     showDueDate: true,
     allowClientFeedback: true,
@@ -404,6 +402,8 @@ afterEach(async () => {
 describe('Wave 33B Slice 2 pure helpers (#10493)', () => {
   it('validates signed decimal amounts and integer deltas accurately via decimal.js', () => {
     expect(parseChangeOrderAmountInput('')).toBe('0.00');
+    expect(parseChangeOrderAmountInput('-0')).toBe('0.00');
+    expect(parseChangeOrderAmountInput('-0.00')).toBe('0.00');
     expect(parseChangeOrderAmountInput('5000000')).toBe('5000000.00');
     expect(parseChangeOrderAmountInput('+1250.5')).toBe('1250.50');
     expect(parseChangeOrderAmountInput('-1500000.25')).toBe('-1500000.25');
@@ -520,7 +520,7 @@ describe('decidePortalChangeOrder HTTP client security contract (#10493)', () =>
     expect('token' in parsedBody).toBe(false);
   });
 
-  it('maps 401, 404, 409, 429, and 422 responses cleanly', async () => {
+  it('maps 401 (and forgets cached session), 404, 409, 429, 400, and 422 responses cleanly', async () => {
     const mk = (status: number, body: Record<string, unknown>): typeof fetch =>
       async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -531,12 +531,26 @@ describe('decidePortalChangeOrder HTTP client security contract (#10493)', () =>
       decidedByName: 'Client User',
     };
 
+    rememberPortalSessionToken(TOKEN, 'otp-session-to-clear');
     expect((await decidePortalChangeOrder(base, mk(401, { code: 'PORTAL_OTP_REQUIRED' }))).kind).toBe('otpRequired');
-    expect((await decidePortalChangeOrder(base, mk(404, { code: 'NOT_FOUND' }))).kind).toBe('invalidLink');
+
+    // Subsequent call after 401 must omit x-ludy-portal-session (forgetPortalSessionToken ran).
+    let capturedHeaders: Record<string, string> | undefined;
+    const checkAfter401: typeof fetch = async (_input, init) => {
+      capturedHeaders = init?.headers as Record<string, string> | undefined;
+      return new Response(JSON.stringify({ code: 'NOT_FOUND' }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    expect((await decidePortalChangeOrder(base, checkAfter401)).kind).toBe('invalidLink');
+    expect(capturedHeaders?.[PORTAL_SESSION_HEADER]).toBeUndefined();
+
     expect((await decidePortalChangeOrder(base, mk(409, { code: 'CHANGE_ORDER_ALREADY_DECIDED' }))).kind).toBe(
       'conflict',
     );
     expect((await decidePortalChangeOrder(base, mk(429, { code: 'RATE_LIMITED' }))).kind).toBe('rateLimited');
+    expect((await decidePortalChangeOrder(base, mk(400, { code: 'BAD_REQUEST' }))).kind).toBe('validationError');
     expect((await decidePortalChangeOrder(base, mk(422, { code: 'VALIDATION' }))).kind).toBe('validationError');
   });
 });
@@ -669,7 +683,7 @@ describe('ProjectChangeOrdersPanel & Dialogs (RBAC redaction, Sign/Private gatin
         createElement(ProjectChangeOrdersPanel, {
           slug: 'demo-org',
           projectId: PROJECT_ID,
-          project: { id: PROJECT_ID, name: 'Demo', status: 'active', visibility: 'workspace', targetOn: '2026-12-01' },
+          project: { id: PROJECT_ID, name: 'Demo', status: 'active', visibility: 'org', targetOn: '2026-12-01' },
           canManage: true,
           canViewMoney: true,
           projectCurrency: 'VND',
@@ -712,7 +726,7 @@ describe('ProjectChangeOrdersPanel & Dialogs (RBAC redaction, Sign/Private gatin
         createElement(ProjectChangeOrdersPanel, {
           slug: 'demo-org',
           projectId: PROJECT_ID,
-          project: { id: PROJECT_ID, name: 'Demo', status: 'active', visibility: 'workspace', targetOn: null },
+          project: { id: PROJECT_ID, name: 'Demo', status: 'active', visibility: 'org', targetOn: null },
           canManage: false,
           canViewMoney: false,
           projectCurrency: 'VND',
@@ -746,7 +760,7 @@ describe('ProjectChangeOrdersPanel & Dialogs (RBAC redaction, Sign/Private gatin
         createElement(ProjectChangeOrderDecisionDialog, {
           open: true,
           onOpenChange: () => {},
-          project: { id: PROJECT_ID, name: 'Public Proj', status: 'active', visibility: 'workspace' },
+          project: { id: PROJECT_ID, name: 'Public Proj', status: 'active', visibility: 'org' },
           changeOrder: item,
           signEnabledOverride: false,
         }),
@@ -780,7 +794,7 @@ describe('ProjectChangeOrdersPanel & Dialogs (RBAC redaction, Sign/Private gatin
         createElement(ProjectChangeOrderApplyDialog, {
           open: true,
           onOpenChange: () => {},
-          project: { id: PROJECT_ID, name: 'Demo', status: 'active', visibility: 'workspace', targetOn: '2026-11-20' },
+          project: { id: PROJECT_ID, name: 'Demo', status: 'active', visibility: 'org', targetOn: '2026-11-20' },
           currency: 'VND',
           currentBudgetAmount: '10000000.00',
           currentBudgetHours: '20.00',
@@ -801,7 +815,7 @@ describe('ProjectChangeOrdersPanel & Dialogs (RBAC redaction, Sign/Private gatin
         createElement(ProjectChangeOrderApplyDialog, {
           open: true,
           onOpenChange: () => {},
-          project: { id: PROJECT_ID, name: 'Demo', status: 'active', visibility: 'workspace', targetOn: '2026-11-20' },
+          project: { id: PROJECT_ID, name: 'Demo', status: 'active', visibility: 'org', targetOn: '2026-11-20' },
           currency: 'VND',
           currentBudgetAmount: '10000000.00',
           currentBudgetHours: '20.00',

@@ -31764,10 +31764,10 @@ export const vi = {
       emptyHint: 'Chưa có đề nghị phát sinh nào cho dự án này.',
       emptyFilterHint: 'Không có đề nghị phát sinh nào khớp bộ lọc trạng thái.',
       redactedMoneyHint: 'Chỉ quản lý dự án mới xem được giá trị tiền phát sinh.',
-      limitReachedHint: 'Dự án đã đạt giới hạn tối đa {max} đề nghị phát sinh.',
+      limitReachedHint: 'Dự án đã đạt giới hạn tối đa {max, number} đề nghị phát sinh.',
       filterStatusLabel: 'Lọc đề nghị phát sinh theo trạng thái',
-      filterAll: 'Tất cả ({count})',
-      filterStatusOption: '{label} ({count})',
+      filterAll: 'Tất cả ({count, number})',
+      filterStatusOption: '{label} ({count, number})',
       summary: {
         totalCount: '{count, number} mục',
         pendingCount: 'Chờ khách duyệt',

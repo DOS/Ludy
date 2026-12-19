@@ -88,7 +88,7 @@ function loadPortalSessionToken(token: string): string | null {
   return null;
 }
 
-function rememberPortalSessionToken(token: string, sessionToken: string): void {
+export function rememberPortalSessionToken(token: string, sessionToken: string): void {
   const key = portalSessionStorageKey(token);
   memoryPortalSessions.set(key, sessionToken);
   if (typeof window === 'undefined') return;

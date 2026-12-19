@@ -31741,10 +31741,10 @@ export const en = {
       emptyHint: 'No scope change orders for this project yet.',
       emptyFilterHint: 'No change orders match this status filter.',
       redactedMoneyHint: 'Only project managers can view change order monetary deltas.',
-      limitReachedHint: 'This project reached the maximum of {max} change orders.',
+      limitReachedHint: 'This project reached the maximum of {max, number} change orders.',
       filterStatusLabel: 'Filter change orders by status',
-      filterAll: 'All ({count})',
-      filterStatusOption: '{label} ({count})',
+      filterAll: 'All ({count, number})',
+      filterStatusOption: '{label} ({count, number})',
       summary: {
         totalCount: '{count, number} total',
         pendingCount: 'Awaiting client',

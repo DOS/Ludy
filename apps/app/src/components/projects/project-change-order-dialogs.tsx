@@ -55,7 +55,7 @@ import type { Locale } from '../../i18n/locale.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
-import { useCrossAppModuleEnabled } from '../../lib/cross-app-modules.ts';
+import { useSignAppEnabled } from '../../lib/cross-app-modules.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX } from '../../lib/projects.ts';
 import {
@@ -104,6 +104,7 @@ export function parseChangeOrderAmountInput(raw: string): string | null {
     const dec = money(normalized);
     if (!dec.isFinite()) return null;
     if (dec.abs().greaterThan(money(PROJECT_CHANGE_ORDER_AMOUNT_DELTA_MAX_ABS))) return null;
+    if (dec.isZero()) return '0.00';
     return dec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
   } catch {
     return null;
@@ -251,6 +252,7 @@ export function ProjectChangeOrderFormDialog({
   const [portalLinkId, setPortalLinkId] = useState('');
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [invalidField, setInvalidField] = useState<'title' | 'amount' | 'hours' | 'schedule' | null>(null);
+  const [invalidSubmitSeq, setInvalidSubmitSeq] = useState(0);
 
   const portalLinksQuery = useQuery({
     ...orpc.projects.portal.linkList.queryOptions({ input: { projectId } }),
@@ -277,6 +279,7 @@ export function ProjectChangeOrderFormDialog({
     idempotencyRef.current.rotate();
     setFieldError(null);
     setInvalidField(null);
+    setInvalidSubmitSeq(0);
     resetCreate();
     resetUpdate();
     if (editingItem) {
@@ -296,6 +299,19 @@ export function ProjectChangeOrderFormDialog({
     }
   }, [open, editingItem, resetCreate, resetUpdate]);
 
+  useEffect(() => {
+    if (!open || !portalLinksQuery.data) return;
+    setPortalLinkId((prev) => {
+      if (!prev) return prev;
+      return livePortalLinks.some((link) => link.id === prev) ? prev : '';
+    });
+  }, [open, portalLinksQuery.data, livePortalLinks]);
+
+  useEffect(() => {
+    if (!open || !invalidField || invalidSubmitSeq === 0) return;
+    focusFirstInvalid(formRef.current);
+  }, [open, invalidField, invalidSubmitSeq]);
+
   const isPending = createMutation.isPending || updateMutation.isPending;
   const serverError = createMutation.error ?? updateMutation.error;
 
@@ -306,15 +322,15 @@ export function ProjectChangeOrderFormDialog({
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
       setInvalidField('title');
+      setInvalidSubmitSeq((n) => n + 1);
       setFieldError(t('form.titleRequiredError'));
-      focusFirstInvalid(formRef.current);
       return;
     }
     const parsedAmount = parseChangeOrderAmountInput(amountDelta);
     if (parsedAmount === null) {
       setInvalidField('amount');
+      setInvalidSubmitSeq((n) => n + 1);
       setFieldError(t('form.amountInvalidError'));
-      focusFirstInvalid(formRef.current);
       return;
     }
     const parsedHours = parseSignedIntInput(
@@ -324,8 +340,8 @@ export function ProjectChangeOrderFormDialog({
     );
     if (parsedHours === null) {
       setInvalidField('hours');
+      setInvalidSubmitSeq((n) => n + 1);
       setFieldError(t('form.hoursInvalidError'));
-      focusFirstInvalid(formRef.current);
       return;
     }
     const parsedSchedule = parseSignedIntInput(
@@ -335,8 +351,8 @@ export function ProjectChangeOrderFormDialog({
     );
     if (parsedSchedule === null) {
       setInvalidField('schedule');
+      setInvalidSubmitSeq((n) => n + 1);
       setFieldError(t('form.scheduleInvalidError'));
-      focusFirstInvalid(formRef.current);
       return;
     }
 
@@ -738,8 +754,7 @@ export function ProjectChangeOrderDecisionDialog({
   const idempotencyRef = useRef(createTimeEntryIdempotencyTracker());
 
   const isPrivateProject = project.visibility === 'private';
-  const queriedSignEnabled = useCrossAppModuleEnabled(
-    'sign',
+  const queriedSignEnabled = useSignAppEnabled(
     open && !isPrivateProject && signEnabledOverride === undefined,
   );
   const signEnabled = signEnabledOverride ?? queriedSignEnabled;
