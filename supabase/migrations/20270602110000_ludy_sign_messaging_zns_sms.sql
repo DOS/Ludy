@@ -1393,13 +1393,13 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  -- Canonical lock order: envelope -> signer -> signing_token -> signing_otp.
+  -- Canonical lock order: envelope (FOR UPDATE for public_append_event) -> signer -> signing_token -> signing_otp.
   SELECT e.id, e.status, e.expires_at, e.source_sha256
   INTO v_env
   FROM ludy_sign.envelope e
   WHERE e.org_id = v_lookup.org_id
     AND e.id = v_lookup.envelope_id
-  FOR SHARE;
+  FOR UPDATE;
 
   SELECT s.id, s.signer_role, s.email, s.name, s.require_email_otp, s.status
   INTO v_signer

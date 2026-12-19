@@ -521,6 +521,23 @@ const signEnvelopePushNotice = defineCommand({
       )
     `.execute(ctx.trx);
 
+    const { rows: recentNoticeRows } = await sql<{ n: number }>`
+      SELECT COUNT(*)::int AS n
+      FROM ludy_sign.messaging_delivery
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND signer_id = ${input.signerId}::uuid
+        AND kind IN ('invite', 'reminder')
+        AND status IN ('queued', 'claimed', 'sent', 'unknown')
+        AND created_at > ${ctx.now}::timestamptz - interval '24 hours'
+    `.execute(ctx.trx);
+    if ((recentNoticeRows[0]?.n ?? 0) >= 3) {
+      throw new DomainError(
+        'SIGN_MESSAGING_SIGNER_COOLDOWN',
+        429,
+        'Đã gửi tối đa 3 thông báo Zalo ZNS / SMS cho người ký này trong 24 giờ qua',
+      );
+    }
+
     const settings = await ctx.trx
       .selectFrom('ludy_sign.messaging_settings')
       .selectAll()
