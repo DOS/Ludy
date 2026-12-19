@@ -53,6 +53,8 @@ const MACHINERY = new Set([
   'ludy_ads.ad_token_seal',
   // #9548: definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants.
   'ludy_crm.enrichment_connector_secret',
+  // #10368 (External Email API v1 Slice 1, Step 0): atomic per-org per-UTC-day transactional API send counter (definer-only, RLS enabled, zero login role grants). Lands before its table (PENDING_TABLES).
+  'ludy_email.api_daily_usage',
   // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
   'ludy_email.dkim_key',
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
@@ -77,6 +79,8 @@ const MACHINERY = new Set([
   // #3024: the deliveries of a grant's wake-up (ids, dates and amounts only) and the signal keys already sent for it: reached only by definers, no login role grant. Land before their tables (PENDING_TABLES).
   'ludy_kernel.agent_wake_delivery',
   'ludy_kernel.agent_wake_signal_seen',
+  // #10368 (Unified org API keys, Step 0): scoped org API keys storing SHA-256 key hashes only (key_sha256): reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_kernel.api_key',
   'ludy_kernel.auth_session_org',
   'ludy_kernel.calendar_credential',
   // #7291 (step 0): the hand-off queue of gateway agents still to be ended once an org's entitlement row is purged (an agent id only, no personal data): reached only by worker definers, RLS enabled, zero login role grants.
@@ -175,6 +179,8 @@ const PENDING_TABLES = new Set<string>([
   // #9751 Step 0 (#9754) -> Step 1: ludy_crm.pre_meeting_brief graduated to active RLS checks.
   // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
   // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
+  // #10368 (External Email API v1 Slice 1, Step 0): atomic per-org daily API send counter (MACHINERY).
+  'ludy_email.api_daily_usage',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -210,6 +216,9 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
+  // Stage 39A HR (#10359, Step 0): attendance bonus ("Chuyen can") policies and per-run multi-branch payroll cost allocations. Land before their tables.
+  'ludy_hr.attendance_bonus_policy',
+  'ludy_hr.payroll_branch_allocation',
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -220,6 +229,8 @@ const PENDING_TABLES = new Set<string>([
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
+  // #10368 (Unified org API keys, Step 0): definer-only MACHINERY storing SHA-256 hashes only.
+  'ludy_kernel.api_key',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
@@ -312,6 +323,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
+  ['ludy_hr.attendance_bonus_policy', () => 'false'], // HR Stage 39A (#10359): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin policy management and linked active employee reads run only in a user context.
   ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_import_batch', () => 'false'], // HR (#6673): closed to agent and sealed contexts; owner/admin import batches run only in a user context.
   ['ludy_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
@@ -356,6 +368,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.overtime_request', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
+  ['ludy_hr.payroll_branch_allocation', () => 'false'], // HR Stage 39A (#10359): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); strict owner/admin-only branch payroll cost allocations run only in a user context.
   ['ludy_hr.payroll_dependent', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_employee', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_employment', () => 'false'], // HR, as above.
@@ -591,6 +604,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   // Payroll (ADR-0046 point 4, #2530) is read and written by an owner or admin of the org alone, in a user context: the system context sees and changes none of it. This entry proves only that; that no other person reaches it is the "is for owners and admins only" case for every ludy_hr table (#2715).
   // Departments and lightweight recruiting (#3403), Stage 5C attendance (#4447), Stage 6 HR (#4527, #4528, #4529), and Stage 7A shifts (#5216): user-context only; system and agent contexts read and write none.
   ['ludy_hr.approval_delegation', 'false'],
+  ['ludy_hr.attendance_bonus_policy', 'false'],
   ['ludy_hr.attendance_correction_request', 'false'],
   ['ludy_hr.attendance_import_batch', 'false'],
   ['ludy_hr.attendance_log', 'false'],
@@ -636,6 +650,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.payroll_adjustment_item', 'false'],
   // The bank bulk-salary layout an org sets once (#2532): owners and admins alone, like the pay it exports.
   ['ludy_hr.payroll_bank_template', 'false'],
+  ['ludy_hr.payroll_branch_allocation', 'false'],
   ['ludy_hr.payroll_dependent', 'false'],
   ['ludy_hr.payroll_employee', 'false'],
   ['ludy_hr.payroll_employment', 'false'],
@@ -1036,6 +1051,9 @@ const einvoiceTaxCode = () => String(1_000_000_000 + einvoiceTaxSeq++);
 // Stock items (#2512) are unique per entity by code, and an alias by its key: each seeded one takes the next.
 let stockSeq = 0;
 const stockCode = () => `SP${(stockSeq++).toString().padStart(5, '0')}`;
+// External Email API daily usage (#10368) is unique per (org_id, day): each seeded row takes a distinct UTC date.
+let emailApiDailyUsageDaySeq = 0;
+const nextEmailApiDailyUsageDay = () => new Date(Date.UTC(2026, 0, 1 + ++emailApiDailyUsageDaySeq)).toISOString().slice(0, 10);
 // A closed month of stock (#2513) is unique per entity and month: each seeded one takes the next month from January 2000.
 let stockMonthSeq = 0;
 const stockMonth = () => {
@@ -3000,6 +3018,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #10368 (External Email API v1 Slice 1, Step 0): definer-only per-org UTC daily API send counter (MACHINERY). Lands in PENDING_TABLES before its migration.
+  'ludy_email.api_daily_usage': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        day: nextEmailApiDailyUsageDay(),
+        sent_count: 1,
+      },
+    }),
   },
   // #544 (Email E7, step 1 of 2): campaign audiences (manual/imported lists and saved-filter segments). Lands in PENDING_TABLES before its migration.
   'ludy_email.audience': {
@@ -5300,6 +5329,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #10359 (Stage 39A, Step 0): attendance ("Chuyen can") bonus policy per legal entity and optional work location/department (owner/admin write and owner/admin or matching active linked-member read in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). active='false' avoids partial active unique index collisions across multiple matrix rows. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.attendance_bonus_policy': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix bonus ${tag()}`,
+        bonus_amount: '500000',
+        active: 'false',
+        effective_from: '2026-11-01',
+      },
+    }),
+  },
   // #6009 (Stage 9A): self-service employee missed-punch or client-visit attendance correction request with L1/admin approval
   // (owner/admin, linked self employee, and L1 department manager in a user context; system and agent contexts read and write none).
   // Lands in PENDING_TABLES before its Stage 9A migration.
@@ -6112,6 +6155,40 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #10359 (Stage 39A, Step 0): actual multi-branch payroll cost and cross-branch floater allocation per payroll run and optional work location (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Each row seeds a fresh draft payroll_run so UNIQUE NULLS NOT DISTINCT (org_id, run_id, work_location_id) never collides and frozen_at stays NULL. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.payroll_branch_allocation': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const run = randomUUID();
+      const month = payrollMonth();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_run', values: { org_id: o.id, id: run, month, working_days: '26' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          run_id: run,
+          month,
+          employee_count: 1,
+          gross_vnd: '10000000',
+          employer_bhxh_vnd: '1750000',
+          employer_bhyt_vnd: '300000',
+          employer_bhtn_vnd: '100000',
+          employer_union_vnd: '200000',
+          overtime_vnd: '0',
+          attendance_bonus_vnd: '0',
+          per_day_allowance_vnd: '0',
+          net_vnd: '8950000',
+          employer_cost_vnd: '12350000',
+          floater_hours_lent: '0',
+          floater_hours_borrowed: '0',
+          floater_cost_lent_vnd: '0',
+          floater_cost_borrowed_vnd: '0',
+          allocation_method: 'home_location',
+          computed_at: new Date().toISOString(),
+        },
+      };
+    },
+  },
   // position is an SQL keyword, so the catalog prints the name quoted.
   // #2530: a person on a payroll (ADR-0046), per legal entity (the org's default, by its trigger). Owners and admins alone read and write payroll: AUTHOR_ONLY keeps the system context out, and the "is for owners and
   // admins only" case below (every ludy_hr table) keeps a plain member and a viewer out. Tenant roles update the name, the status and the stamp only, so the update probes assign the name to itself.
@@ -6831,6 +6908,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_kernel.ai_step': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), feature: 'social.draft', module: 'social', outcome: 'succeeded', input_tokens: 1, output_tokens: 1, cost: '0.000000' },
+    }),
+  },
+  // #10368 (Unified org API keys, Step 0): definer-only MACHINERY storing SHA-256 key hashes only. Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.api_key': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix org API key ${tag()}`,
+        key_prefix: `ludy_${'ak'}_${'0'.repeat(8)}`,
+        key_sha256: hex64(),
+        scopes: '{email:send,email:read}',
+        created_by: o.owner,
+      },
     }),
   },
   'ludy_kernel.audit_event': {
