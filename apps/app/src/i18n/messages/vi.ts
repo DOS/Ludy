@@ -27512,6 +27512,7 @@ export const vi = {
       projects_okr_delivery_brief: 'Tóm tắt rủi ro thực thi OKR công ty từ tiến độ dự án bằng {gm}',
       projects_cash_gap_brief: 'Phân tích khoảng hở dòng tiền và cột mốc thanh toán rủi ro bằng {gm}',
       projects_retainer_advisor: 'Đánh giá tỷ lệ sử dụng gói định kỳ và hạn gia hạn với {gm}',
+      projects_mobile_daily_brief: 'Tổng hợp bản tin công việc hằng ngày trên di động với {gm}',
       projects_cycle_summary: 'Tóm tắt chu kỳ dự án từ số liệu, điểm và tốc độ hoàn thành',
       projects_tasks_from_note: 'Đề xuất việc dự án từ ghi chú',
       projects_tasks_from_source: 'Đề xuất việc dự án từ ghi chú, cuộc họp hoặc hội thoại',
@@ -43249,6 +43250,9 @@ export const vi = {
         sync_collection_from_event: 'Đồng bộ khoản thu tự động từ cổng thu tiền vào cột mốc',
         update: 'Cập nhật cột mốc của dự án',
         update_billing: 'Cập nhật trạng thái nghiệm thu và thu tiền của cột mốc',
+      },
+      mobile: {
+        daily_brief_status: 'Kiểm tra trạng thái AI và hạn mức cho bản tin ngày trên di động',
       },
       portal: {
         feedback: {

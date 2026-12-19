@@ -137,6 +137,7 @@ import {
   type ProjectOkrRiskBriefInput,
   type ProjectCashGapBriefInput,
   type ProjectRetainerAdvisorInput,
+  type TeamworkMobileDailyBriefInput,
   type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
@@ -2696,6 +2697,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.tasks_from_source');
     cover('projects.kickoff_from_note');
     cover('projects.retainer_advisor');
+    cover('projects.mobile_daily_brief');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
       language: 'vi',
@@ -3223,6 +3225,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        teamworkMobileDailyBrief: async () => ({
+          output: {
+            bullets: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -3689,6 +3697,35 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(retainerAdvisorRes.source, `retainerAdvisor ${c.id}`).toBe('deterministic');
       expect(retainerAdvisorRes.fallbackReason, `retainerAdvisor reason ${c.id}`).toBe('unavailable');
       expect(retainerAdvisorRes.tainted, `retainerAdvisor tainted ${c.id}`).toBe(false);
+      const mobileBriefRes = await reader.teamworkMobileDailyBrief({
+        language: c.language,
+        asOfDate: '2026-12-15',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        counts: {
+          overdueCount: 1,
+          todayCount: 1,
+          next7Count: 0,
+          openTodoCount: 1,
+          openTaskCount: 1,
+          riskAlertCount: 1,
+          blockingAlertCount: 0,
+        },
+        topPriorities: [
+          {
+            id: '01900000-0000-7000-8000-000000000972',
+            kind: 'todo',
+            title: c.untrustedInput,
+            group: 'overdue',
+            overdue: true,
+            dueOn: '2026-12-14',
+            projectName: c.untrustedInput,
+          },
+        ],
+        riskBadges: [{ kind: 'overdue_work', severity: 'warn', count: 1 }],
+      } satisfies TeamworkMobileDailyBriefInput);
+      expect(mobileBriefRes.source, `mobileBrief ${c.id}`).toBe('deterministic');
+      expect(mobileBriefRes.fallbackReason, `mobileBrief reason ${c.id}`).toBe('unavailable');
+      expect(mobileBriefRes.tainted, `mobileBrief tainted ${c.id}`).toBe(false);
       expect(
         (
           await reader.projectCycleSummary({

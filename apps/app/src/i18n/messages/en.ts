@@ -27489,6 +27489,7 @@ export const en = {
       projects_okr_delivery_brief: 'Summarizing company OKR delivery risks from linked projects with {gm}',
       projects_cash_gap_brief: 'Analyzing milestone cash gaps and revenue-at-risk alerts with {gm}',
       projects_retainer_advisor: 'Evaluating retainer hours burn and renewal readiness with {gm}',
+      projects_mobile_daily_brief: 'Summarizing daily Teamwork priorities and risk alerts on mobile with {gm}',
       projects_cycle_summary: 'Summarizing a project cycle from counts, story points, and velocity',
       projects_tasks_from_note: 'Proposing project tasks from a note',
       projects_tasks_from_source: 'Proposing project tasks from a note, meeting, or conversation',
@@ -43225,6 +43226,9 @@ export const en = {
         sync_collection_from_event: 'Sync payment collection webhook amount onto a milestone',
         update: 'Update a project milestone',
         update_billing: 'Update milestone acceptance and billing status',
+      },
+      mobile: {
+        daily_brief_status: 'Check AI availability and budget status for the mobile daily brief',
       },
       portal: {
         feedback: {

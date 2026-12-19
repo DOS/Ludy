@@ -450,6 +450,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.meta_field.list',
       'projects.milestone.list',
       'projects.milestone.live_billing_status',
+      'projects.mobile.daily_brief_status',
       'projects.okr.linked_projects',
       'projects.okr.risk_brief_inputs',
       'projects.portal.feedback.digest_source',
