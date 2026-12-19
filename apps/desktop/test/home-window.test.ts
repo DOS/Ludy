@@ -17,6 +17,7 @@ import {
   MAX_HOME_UPCOMING_EVENTS,
   buildHomeViewState,
   categorizeHomeRecentStatus,
+  cleanInlineText,
   countHomeRecentMeetings,
   filterHomeRecentMeetings,
   formatHomePrepForCopy,
@@ -2834,5 +2835,351 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     );
     expect(recentFilters.children[0]!.getAttribute('aria-pressed')).toBe('true');
     expect(recentFilters.children[3]!.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('hardens imminent/overdue recomputation, prep cap ordering, event deduplication, and bidi/surrogate sanitization in home-model (#10178)', () => {
+    const signedInSpec = describeTray(
+      baseModel({
+        auth: { kind: 'signed-in', orgSlug: 'dos', online: true, persisted: true },
+        capture: {
+          enabled: true,
+          reconnectNeeded: false,
+          agendaEnabled: true,
+          phase: 'idle',
+          meetingTitle: null,
+          elapsedMs: 0,
+          detectedApp: null,
+          warning: null,
+        },
+      }),
+    );
+
+    // 1. Stop latching stale imminent: true when finite nowMs is provided; only fall back when nowMs is absent/non-finite.
+    const baseNowMs = Date.parse('2026-12-18T09:00:00.000Z');
+    const imminentView = buildHomeViewState(signedInSpec, {
+      agendaEnabled: true,
+      nowMs: baseNowMs,
+      upcomingEvents: [
+        {
+          id: 'evt-future-stale',
+          title: 'Họp 30 phút nữa',
+          startsAt: '2026-12-18T09:30:00.000Z',
+          endsAt: '2026-12-18T10:00:00.000Z',
+          joinHost: 'meet.google.com',
+          imminent: true,
+        },
+        {
+          id: 'evt-ended-stale',
+          title: 'Họp đã kết thúc',
+          startsAt: '2026-12-18T08:00:00.000Z',
+          endsAt: '2026-12-18T08:30:00.000Z',
+          joinHost: null,
+          imminent: true,
+        },
+        {
+          id: 'evt-soon-fresh',
+          title: 'Họp 3 phút nữa',
+          startsAt: '2026-12-18T09:03:00.000Z',
+          endsAt: '2026-12-18T09:30:00.000Z',
+          joinHost: null,
+          imminent: false,
+        },
+      ],
+    });
+    expect(imminentView.upcomingEvents[0]?.imminent).toBeUndefined();
+    expect(imminentView.upcomingEvents[0]?.countdown).toEqual({ kind: 'upcoming', label: 'Còn 30 phút', tone: 'info' });
+    expect(imminentView.upcomingEvents[1]?.imminent).toBeUndefined();
+    expect(imminentView.upcomingEvents[1]?.countdown).toBeUndefined();
+    expect(imminentView.upcomingEvents[2]?.imminent).toBe(true);
+    expect(imminentView.upcomingEvents[2]?.countdown).toEqual({ kind: 'imminent', label: 'Còn 3 phút', tone: 'warn' });
+
+    for (const missingNow of [undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const fallbackView = buildHomeViewState(signedInSpec, {
+        agendaEnabled: true,
+        nowMs: missingNow,
+        upcomingEvents: [
+          {
+            id: 'evt-fallback',
+            title: 'Họp dự phòng',
+            startsAt: '2026-12-18T09:30:00.000Z',
+            endsAt: '2026-12-18T10:00:00.000Z',
+            joinHost: null,
+            imminent: true,
+            countdown: { kind: 'imminent', label: 'Sắp bắt đầu', tone: 'warn' },
+          },
+        ],
+      });
+      expect(fallbackView.upcomingEvents[0]?.imminent).toBe(true);
+      expect(fallbackView.upcomingEvents[0]?.countdown).toEqual({ kind: 'imminent', label: 'Sắp bắt đầu', tone: 'warn' });
+    }
+
+    // 2. Recompute overdue cleanly in formatHomePrepForCopy when finite nowMs is provided, preserving dueDate: null/empty and non-finite nowMs.
+    const agendaId = '11111111-1111-4111-8111-111111111111';
+    const prevMeetingId = '22222222-2222-4222-8222-222222222222';
+    const beforeVnMidnight = Date.parse('2026-12-17T16:59:59.000Z'); // 2026-12-17 23:59:59 ICT
+    const atVnMidnight = Date.parse('2026-12-17T17:00:00.000Z'); // 2026-12-18 00:00:00 ICT
+    const copyPrep = {
+      agendaId,
+      previousMeetingId: prevMeetingId,
+      previousMeetingTitle: 'Họp giao ban',
+      previousMeetingDate: '2026-12-11T02:00:00.000Z',
+      decisions: ['Chốt giá quý 1'],
+      openActions: [
+        { title: 'Gửi hợp đồng', dueDate: '2026-12-17', overdue: true },
+        { title: 'Gọi khách hàng', dueDate: '2026-12-16', overdue: false },
+        { title: 'Xử lý gấp', dueDate: null, overdue: true },
+      ],
+    };
+
+    const beforeCopy = formatHomePrepForCopy(copyPrep, beforeVnMidnight);
+    expect(beforeCopy).toContain('- Gửi hợp đồng (Hạn 17/12/2026)');
+    expect(beforeCopy).not.toContain('- Gửi hợp đồng (Hạn 17/12/2026, Quá hạn)');
+    expect(beforeCopy).toContain('- Gọi khách hàng (Hạn 16/12/2026, Quá hạn)');
+    expect(beforeCopy).toContain('- Xử lý gấp (Quá hạn)');
+
+    const afterCopy = formatHomePrepForCopy(
+      {
+        ...copyPrep,
+        openActions: [
+          { title: 'Gửi hợp đồng', dueDate: '2026-12-17', overdue: false },
+          { title: 'Chuẩn bị slide', dueDate: '2026-12-18', overdue: true },
+          { title: 'Việc không hạn', dueDate: '   ', overdue: true },
+        ],
+      },
+      atVnMidnight,
+    );
+    expect(afterCopy).toContain('- Gửi hợp đồng (Hạn 17/12/2026, Quá hạn)');
+    expect(afterCopy).toContain('- Chuẩn bị slide (Hạn 18/12/2026)');
+    expect(afterCopy).not.toContain('- Chuẩn bị slide (Hạn 18/12/2026, Quá hạn)');
+    expect(afterCopy).toContain('- Việc không hạn (Quá hạn)');
+
+    for (const nonFiniteNow of [undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const preservedCopy = formatHomePrepForCopy(
+        {
+          ...copyPrep,
+          openActions: [{ title: 'Giữ cờ quá hạn', dueDate: '2026-12-25', overdue: true }],
+        },
+        nonFiniteNow,
+      );
+      expect(preservedCopy).toContain('- Giữ cờ quá hạn (Hạn 25/12/2026, Quá hạn)');
+    }
+
+    // 3. Recompute event.prep.openActions[].overdue on live ticks in recomputeUpcomingEventCountdowns with reference stability when unchanged.
+    const livePrep = {
+      agendaId,
+      previousMeetingId: prevMeetingId,
+      previousMeetingTitle: 'Họp tuần trước',
+      previousMeetingDate: '2026-12-11T02:00:00.000Z',
+      decisions: ['Chốt giá'],
+      openActions: [
+        { title: 'Gửi hợp đồng', dueDate: '2026-12-17', overdue: false },
+        { title: 'Xử lý gấp', dueDate: null, overdue: true },
+      ],
+    };
+    const liveEvents = [
+      {
+        id: agendaId,
+        title: 'Họp sáng',
+        startsAt: '2026-12-18T02:00:00.000Z',
+        endsAt: '2026-12-18T02:30:00.000Z',
+        joinHost: 'meet.google.com',
+        prep: livePrep,
+      },
+    ];
+
+    const unchangedTick = recomputeUpcomingEventCountdowns(liveEvents, beforeVnMidnight);
+    expect(unchangedTick[0]?.prep).toBe(livePrep);
+
+    const nanTick = recomputeUpcomingEventCountdowns(liveEvents, Number.NaN);
+    expect(nanTick[0]?.prep).toBe(livePrep);
+
+    const midnightTick = recomputeUpcomingEventCountdowns(liveEvents, atVnMidnight);
+    expect(midnightTick[0]?.prep).not.toBe(livePrep);
+    expect(midnightTick[0]?.prep?.openActions).toEqual([
+      { title: 'Gửi hợp đồng', dueDate: '2026-12-17', overdue: true },
+      { title: 'Xử lý gấp', dueDate: null, overdue: true },
+    ]);
+    // Original object remains unmutated.
+    expect(livePrep.openActions[0]?.overdue).toBe(false);
+
+    // Subsequent tick at same VN day keeps the updated prep reference intact.
+    const steadyTick = recomputeUpcomingEventCountdowns(midnightTick, atVnMidnight + 60_000);
+    expect(steadyTick[0]?.prep).toBe(midnightTick[0]?.prep);
+
+    // Stale overdue: true clears when nowMs moves before the due date.
+    const clearedTick = recomputeUpcomingEventCountdowns(midnightTick, beforeVnMidnight);
+    expect(clearedTick[0]?.prep?.openActions[0]?.overdue).toBeUndefined();
+    expect(clearedTick[0]?.prep?.openActions[1]?.overdue).toBe(true);
+
+    // 4. Deduplicate/trim event.id in sanitizeUpcomingEvents and prevent 6+ unrelated prep records from starving displayed upcoming events.
+    const displayedUuid1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const displayedUuid5 = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const unrelatedPrepItems = Array.from({ length: 7 }, (_, i) => ({
+      agendaId: `0000000${i}-0000-4000-8000-00000000000${i}`,
+      previousMeetingId: prevMeetingId,
+      previousMeetingTitle: `Cuộc họp không hiển thị ${i}`,
+      previousMeetingDate: '2026-12-10T02:00:00.000Z',
+      decisions: [`Quyết định cũ ${i}`],
+      openActions: [],
+    }));
+    const starvationView = buildHomeViewState(signedInSpec, {
+      agendaEnabled: true,
+      nowMs: atVnMidnight,
+      upcomingEvents: [
+        { id: '', title: 'Empty ID', startsAt: '2026-12-18T02:00:00.000Z', endsAt: '2026-12-18T02:30:00.000Z', joinHost: null },
+        { id: '   \t\n  ', title: 'Whitespace ID', startsAt: '2026-12-18T02:00:00.000Z', endsAt: '2026-12-18T02:30:00.000Z', joinHost: null },
+        { id: `  ${displayedUuid1}  `, title: 'Event 1', startsAt: '2026-12-18T02:00:00.000Z', endsAt: '2026-12-18T02:30:00.000Z', joinHost: null },
+        { id: displayedUuid1.toUpperCase(), title: 'Event 1 Duplicate', startsAt: '2026-12-18T02:00:00.000Z', endsAt: '2026-12-18T02:30:00.000Z', joinHost: null },
+        { id: '  evt-2  ', title: 'Event 2', startsAt: '2026-12-18T03:00:00.000Z', endsAt: '2026-12-18T03:30:00.000Z', joinHost: null },
+        { id: 'evt-2', title: 'Event 2 Duplicate', startsAt: '2026-12-18T03:00:00.000Z', endsAt: '2026-12-18T03:30:00.000Z', joinHost: null },
+        { id: 'evt-3', title: 'Event 3', startsAt: '2026-12-18T04:00:00.000Z', endsAt: '2026-12-18T04:30:00.000Z', joinHost: null },
+        { id: 'evt-4', title: 'Event 4', startsAt: '2026-12-18T05:00:00.000Z', endsAt: '2026-12-18T05:30:00.000Z', joinHost: null },
+        { id: ` ${displayedUuid5} `, title: 'Event 5', startsAt: '2026-12-18T06:00:00.000Z', endsAt: '2026-12-18T06:30:00.000Z', joinHost: null },
+        { id: 'evt-6', title: 'Event 6 Capped', startsAt: '2026-12-18T07:00:00.000Z', endsAt: '2026-12-18T07:30:00.000Z', joinHost: null },
+      ],
+      agendaPrep: [
+        ...unrelatedPrepItems,
+        {
+          agendaId: displayedUuid5,
+          previousMeetingId: prevMeetingId,
+          previousMeetingTitle: 'Họp cho sự kiện 5',
+          previousMeetingDate: '2026-12-11T02:00:00.000Z',
+          decisions: ['Giữ nguyên tiến độ'],
+          openActions: [{ title: 'Việc không hạn quá hạn', dueDate: null, overdue: true }],
+        },
+        {
+          agendaId: displayedUuid1,
+          previousMeetingId: prevMeetingId,
+          previousMeetingTitle: 'Họp cho sự kiện 1',
+          previousMeetingDate: '2026-12-11T02:00:00.000Z',
+          decisions: ['Chốt kế hoạch'],
+          openActions: [],
+        },
+      ],
+    });
+    expect(starvationView.upcomingEvents.map((e) => e.id)).toEqual([
+      displayedUuid1,
+      'evt-2',
+      'evt-3',
+      'evt-4',
+      displayedUuid5,
+    ]);
+    expect(starvationView.upcomingEvents[0]?.prep?.previousMeetingTitle).toBe('Họp cho sự kiện 1');
+    expect(starvationView.upcomingEvents[4]?.prep?.previousMeetingTitle).toBe('Họp cho sự kiện 5');
+    expect(starvationView.upcomingEvents[4]?.prep?.openActions[0]?.overdue).toBe(true);
+
+    // 5. Surrogate-safe truncation and C0/C1 + Unicode bidi control sanitization across all display strings and formatHomePrepForCopy.
+    const dirtyControls =
+      '\u0000\u0007\u001B\u001F\u007F\u0080\u009B\u009F\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069';
+    expect(cleanInlineText(`  ${dirtyControls}Họp\r\n\t\v\f\u0085  tuần\u202E mới  `, 160)).toBe('Họp tuần mới');
+    expect(cleanInlineText(` ${dirtyControls} \n\t `, 160)).toBe('');
+
+    const boundarySurrogate = `${'A'.repeat(159)}🚀tail`;
+    const truncatedBoundary = cleanInlineText(boundarySurrogate, 160);
+    expect(truncatedBoundary).toBe(`${'A'.repeat(159)}🚀`);
+    expect(truncatedBoundary.isWellFormed()).toBe(true);
+
+    const emojiFlood = '🚀'.repeat(200);
+    const truncatedEmoji = cleanInlineText(emojiFlood, 160);
+    expect(Array.from(truncatedEmoji)).toHaveLength(160);
+    expect(truncatedEmoji.isWellFormed()).toBe(true);
+
+    // Lone surrogates separated by a bidi char never forge a surrogate pair and always stay well-formed.
+    const forgedPairAttempt = cleanInlineText('\uD83D\u202E\uDE80', 10);
+    expect(forgedPairAttempt.isWellFormed()).toBe(true);
+    expect(forgedPairAttempt).not.toContain('🚀');
+
+    const sanitizedView = buildHomeViewState(signedInSpec, {
+      agendaEnabled: true,
+      upcomingEvents: [
+        {
+          id: agendaId,
+          title: `Họp\u202E\n${'B'.repeat(155)}🚀extra`,
+          startsAt: '2026-12-18T02:00:00.000Z',
+          endsAt: '2026-12-18T02:30:00.000Z',
+          joinHost: `  meet.google.com\u202E\r\n\u0000 `,
+          countdown: { kind: 'imminent', label: `  Sắp\u202E\n bắt đầu\u0007 `, tone: 'warn' },
+        },
+        {
+          id: 'evt-blank-fields',
+          title: ` ${dirtyControls}\r\n `,
+          startsAt: '2026-12-18T03:00:00.000Z',
+          endsAt: '2026-12-18T03:30:00.000Z',
+          joinHost: ` ${dirtyControls} `,
+        },
+      ],
+      agendaPrep: [
+        {
+          agendaId,
+          previousMeetingId: prevMeetingId,
+          previousMeetingTitle: `Họp\u202E tuần\n\ttrước\u2066`,
+          previousMeetingDate: '2026-12-11T02:00:00.000Z',
+          decisions: [`Chốt\u202E giá\r\n- giả mạo`],
+          openActions: [{ title: `Gửi\u0000 hợp đồng\u2069\n- thêm dòng`, dueDate: '2026-12-17\u202E' }],
+        },
+      ],
+      recentMeetings: [
+        {
+          meetingId: prevMeetingId,
+          title: `Ghi\u202E chú\n${'C'.repeat(151)}🚀tail`,
+          recordedAtMs: atVnMidnight,
+          lengthSeconds: 120,
+          status: 'completed',
+        },
+        {
+          meetingId: '44444444-4444-4444-8444-444444444444',
+          title: ` ${dirtyControls} `,
+          recordedAtMs: atVnMidnight,
+          lengthSeconds: 60,
+          status: 'completed',
+        },
+      ],
+    });
+
+    const ev0 = sanitizedView.upcomingEvents[0]!;
+    expect(ev0.title.isWellFormed()).toBe(true);
+    expect(ev0.title).toBe(`Họp ${'B'.repeat(155)}🚀`);
+    expect(ev0.joinHost).toBe('meet.google.com');
+    expect(ev0.countdown?.label).toBe('Sắp bắt đầu');
+    expect(ev0.prep?.previousMeetingTitle).toBe('Họp tuần trước');
+    expect(ev0.prep?.decisions).toEqual(['Chốt giá - giả mạo']);
+    expect(ev0.prep?.openActions).toEqual([{ title: 'Gửi hợp đồng - thêm dòng', dueDate: '2026-12-17' }]);
+
+    const ev1 = sanitizedView.upcomingEvents[1]!;
+    expect(ev1.title).toBe('Sự kiện lịch');
+    expect(ev1.joinHost).toBeNull();
+
+    expect(sanitizedView.recentMeetings[0]?.title.isWellFormed()).toBe(true);
+    expect(sanitizedView.recentMeetings[0]?.title).toBe(`Ghi chú ${'C'.repeat(151)}🚀`);
+    expect(sanitizedView.recentMeetings[1]?.title).toBe('Cuộc họp');
+
+    const sanitizedCopy = formatHomePrepForCopy(
+      {
+        agendaId,
+        previousMeetingId: prevMeetingId,
+        previousMeetingTitle: `Họp\u202E\n- dòng giả`,
+        previousMeetingDate: '2026-12-11T02:00:00.000Z',
+        decisions: [`Quyết định\u2066\r\n- giả mạo\u2069`],
+        openActions: [{ title: `Gửi\u202E báo giá\n- dòng lén`, dueDate: '2026-12-17\u202E' }],
+      },
+      atVnMidnight,
+    );
+    expect(sanitizedCopy).toBe(
+      [
+        'Chuẩn bị họp: Họp - dòng giả (11/12/2026)',
+        '',
+        'Việc còn dở:',
+        '- Gửi báo giá - dòng lén (Hạn 17/12/2026, Quá hạn)',
+        '',
+        'Quyết định buổi trước:',
+        '- Quyết định - giả mạo',
+      ].join('\n'),
+    );
+    expect(sanitizedCopy.isWellFormed()).toBe(true);
+
+    // Critical runtime bundle invariant: home-model.ts stripped to JS must have ZERO runtime ES module imports.
+    const homeModelSrc = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-model.ts', import.meta.url)), 'utf8');
+    expect(stripTypeScriptTypes(homeModelSrc, { mode: 'strip' })).not.toMatch(/^\s*import\b/m);
+    expect(homeModelSrc).not.toContain('\u2014');
   });
 });
