@@ -305,6 +305,7 @@ export function EmailCampaignsPanel({
   const [guardResumeReason, setGuardResumeReason] = useState('');
   const [fourEyesThresholdInput, setFourEyesThresholdInput] = useState('500');
   const [monthlyCapInput, setMonthlyCapInput] = useState('');
+  const [apiDailyCapInput, setApiDailyCapInput] = useState('1000');
   const [summaryState, setSummaryState] = useState<(EmailCampaignAiSummaryResult & { campaignId: string }) | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
@@ -327,6 +328,12 @@ export function EmailCampaignsPanel({
       setMonthlyCapInput(cap === null ? '' : String(cap));
     }
   }, [statusQuery.data?.setting.monthlySendCap]);
+  useEffect(() => {
+    const cap = statusQuery.data?.setting.apiDailySendCap;
+    if (cap !== undefined) {
+      setApiDailyCapInput(String(cap));
+    }
+  }, [statusQuery.data?.setting.apiDailySendCap]);
   const audiencesQuery = useQuery(orpc.email.audiences.queryOptions({ input: { includeArchived: false } }));
   const campaignsQuery = useQuery({
     ...orpc.email.campaigns.queryOptions({ input: {} }),
@@ -489,6 +496,7 @@ export function EmailCampaignsPanel({
                 : {}),
               ...(vars.openTrackingEnabled !== undefined ? { openTrackingEnabled: prev.setting.openTrackingEnabled } : {}),
               ...(vars.monthlySendCap !== undefined ? { monthlySendCap: prev.setting.monthlySendCap } : {}),
+              ...(vars.apiDailySendCap !== undefined ? { apiDailySendCap: prev.setting.apiDailySendCap } : {}),
             },
             ...(vars.monthlySendCap !== undefined && vars.monthlySendCap !== null
               ? { effectiveMonthlyCap: prev.metrics.effectiveMonthlyCap }
@@ -510,6 +518,7 @@ export function EmailCampaignsPanel({
                 : {}),
               ...(vars.openTrackingEnabled !== undefined ? { openTrackingEnabled: vars.openTrackingEnabled } : {}),
               ...(vars.monthlySendCap !== undefined ? { monthlySendCap: vars.monthlySendCap } : {}),
+              ...(vars.apiDailySendCap !== undefined ? { apiDailySendCap: vars.apiDailySendCap } : {}),
             },
             metrics:
               vars.monthlySendCap !== undefined && vars.monthlySendCap !== null
@@ -1067,6 +1076,52 @@ export function EmailCampaignsPanel({
                     </Button>
                   )}
                 </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={1000000}
+                    aria-label={t('apiDailyCapLabel')}
+                    className="min-h-11 w-32 tabular-nums"
+                    data-testid="email-api-daily-cap-input"
+                    value={apiDailyCapInput}
+                    onChange={(e) => setApiDailyCapInput(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    data-testid="email-api-daily-cap-save"
+                    disabled={updateSettingMutation.isPending}
+                    onClick={() => {
+                      const parsed = Number.parseInt(apiDailyCapInput.trim(), 10);
+                      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 1_000_000) return;
+                      updateSettingMutation.mutate({
+                        apiDailySendCap: parsed,
+                        idempotencyKey: crypto.randomUUID(),
+                      });
+                    }}
+                  >
+                    {t('saveApiDailyCapButton')}
+                  </Button>
+                </div>
+              </div>
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted-foreground">
+                <span className="tabular-nums" data-testid="email-api-daily-usage-badge">
+                  {t('apiDailyUsageLabel', {
+                    sent: String(metrics?.apiDailySentToday ?? 0),
+                    cap: String(setting.apiDailySendCap),
+                  })}
+                </span>
+                {orgSlug && (
+                  <a
+                    href={`/${encodeURIComponent(orgSlug)}/settings/connections#org-api-keys`}
+                    className="inline-flex min-h-11 items-center font-medium text-link underline"
+                    data-testid="email-org-api-keys-link"
+                  >
+                    {t('manageOrgApiKeysLink')}
+                  </a>
+                )}
               </div>
               {updateSettingMutation.error && (
                 <div className="w-full">

@@ -4,6 +4,7 @@ import { appendUtmParams } from './utm.ts';
 
 export interface RenderEmailTemplateOptions {
   readonly utm?: ResolvedEmailUtmParams | null | undefined;
+  readonly substitute?: boolean | undefined;
 }
 
 export interface MarketingFooterContext {
@@ -51,10 +52,18 @@ export function safeRenderedUrl(rawUrl: string, protocols: readonly string[] = [
 }
 
 export function substituteFields(template: string, fields: Readonly<Record<string, string | null | undefined>>): string {
-  return template.replace(/\{\{([a-z0-9_]+)\}\}/g, (_match, key: string) => {
+  return template.replace(/\{\{([a-zA-Z0-9_]{1,40})\}\}/g, (_match, key: string) => {
     const raw = fields[key];
     return raw === undefined || raw === null ? '' : cleanBodyText(String(raw));
   });
+}
+
+function resolveTemplateText(
+  value: string,
+  fields: Readonly<Record<string, string | null | undefined>>,
+  substitute: boolean,
+): string {
+  return substitute ? substituteFields(value, fields) : cleanBodyText(value);
 }
 
 const EMAIL_FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,Helvetica,sans-serif";
@@ -74,11 +83,16 @@ function renderButtonHtml(label: string, url: string): string {
 function renderBlockHtml(
   block: EmailBlock,
   fields: Readonly<Record<string, string | null | undefined>>,
-  linkOpts?: { readonly utm?: ResolvedEmailUtmParams | null | undefined; readonly unsubscribeUrl?: string | null | undefined },
+  linkOpts?: {
+    readonly utm?: ResolvedEmailUtmParams | null | undefined;
+    readonly unsubscribeUrl?: string | null | undefined;
+    readonly substitute?: boolean | undefined;
+  },
 ): { html: string; text: string } {
+  const shouldSubstitute = linkOpts?.substitute !== false;
   switch (block.type) {
     case 'heading': {
-      const resolved = substituteFields(block.text, fields).trim();
+      const resolved = resolveTemplateText(block.text, fields, shouldSubstitute).trim();
       const tag = block.level === 1 ? 'h1' : block.level === 2 ? 'h2' : 'h3';
       const size = block.level === 1 ? '24px' : block.level === 2 ? '19px' : '16px';
       const weight = block.level === 3 ? '600' : '700';
@@ -89,7 +103,7 @@ function renderBlockHtml(
       };
     }
     case 'text': {
-      const resolved = substituteFields(block.text, fields).trim();
+      const resolved = resolveTemplateText(block.text, fields, shouldSubstitute).trim();
       const color = block.tone === 'muted' ? '#64748b' : '#1e293b';
       const size = block.tone === 'muted' ? '13px' : '15px';
       const lineHeight = block.tone === 'muted' ? '1.55' : '1.6';
@@ -103,8 +117,8 @@ function renderBlockHtml(
       return { html, text: resolved };
     }
     case 'button': {
-      const label = substituteFields(block.label, fields).trim();
-      const safeUrl = safeRenderedUrl(substituteFields(block.url, fields));
+      const label = resolveTemplateText(block.label, fields, shouldSubstitute).trim();
+      const safeUrl = safeRenderedUrl(resolveTemplateText(block.url, fields, shouldSubstitute));
       const url = appendUtmParams(safeUrl, linkOpts?.utm, { unsubscribeUrl: linkOpts?.unsubscribeUrl });
       return {
         html: renderButtonHtml(label, url),
@@ -112,8 +126,8 @@ function renderBlockHtml(
       };
     }
     case 'image': {
-      const url = safeRenderedUrl(substituteFields(block.url, fields), ['https:']);
-      const alt = substituteFields(block.alt, fields).trim();
+      const url = safeRenderedUrl(resolveTemplateText(block.url, fields, shouldSubstitute), ['https:']);
+      const alt = resolveTemplateText(block.alt, fields, shouldSubstitute).trim();
       const width = block.width ?? 560;
       if (url === '#') return { html: '', text: '' };
       return {
@@ -132,8 +146,8 @@ function renderBlockHtml(
       const cells: string[] = [];
       const textParts: string[] = [];
       for (const col of block.columns) {
-        const heading = col.heading ? substituteFields(col.heading, fields).trim() : '';
-        const body = substituteFields(col.text, fields).trim();
+        const heading = col.heading ? resolveTemplateText(col.heading, fields, shouldSubstitute).trim() : '';
+        const body = resolveTemplateText(col.text, fields, shouldSubstitute).trim();
         const headingHtml = heading
           ? `<div style="font-family:${EMAIL_FONT_STACK};font-weight:600;font-size:14px;line-height:1.4;color:#0f172a;margin:0 0 6px 0;">${escapeHtml(heading)}</div>`
           : '';
@@ -147,11 +161,11 @@ function renderBlockHtml(
       };
     }
     case 'promo': {
-      const badge = block.badge ? substituteFields(block.badge, fields).trim() : '';
-      const title = substituteFields(block.title, fields).trim();
-      const body = substituteFields(block.body, fields).trim();
-      const btnLabel = block.buttonLabel ? substituteFields(block.buttonLabel, fields).trim() : '';
-      const rawBtnUrl = block.buttonUrl ? safeRenderedUrl(substituteFields(block.buttonUrl, fields)) : '';
+      const badge = block.badge ? resolveTemplateText(block.badge, fields, shouldSubstitute).trim() : '';
+      const title = resolveTemplateText(block.title, fields, shouldSubstitute).trim();
+      const body = resolveTemplateText(block.body, fields, shouldSubstitute).trim();
+      const btnLabel = block.buttonLabel ? resolveTemplateText(block.buttonLabel, fields, shouldSubstitute).trim() : '';
+      const rawBtnUrl = block.buttonUrl ? safeRenderedUrl(resolveTemplateText(block.buttonUrl, fields, shouldSubstitute)) : '';
       const btnUrl = rawBtnUrl
         ? appendUtmParams(rawBtnUrl, linkOpts?.utm, { unsubscribeUrl: linkOpts?.unsubscribeUrl })
         : '';
@@ -167,7 +181,7 @@ function renderBlockHtml(
       };
     }
     case 'footer': {
-      const resolved = substituteFields(block.text, fields).trim();
+      const resolved = resolveTemplateText(block.text, fields, shouldSubstitute).trim();
       return {
         html: `<p style="margin:18px 0 0 0;padding-top:14px;border-top:1px solid #e2e8f0;font-family:${EMAIL_FONT_STACK};font-size:12px;line-height:1.55;color:#64748b;">${escapeHtml(resolved)}</p>`,
         text: resolved,
@@ -238,19 +252,26 @@ export function renderEmailTemplate(
   marketingFooter?: MarketingFooterContext,
   options?: RenderEmailTemplateOptions,
 ): RenderedEmailTemplate {
-  const subject = cleanHeaderText(substituteFields(template.subject, fields), 240);
-  const preheader = cleanHeaderText(substituteFields(template.preheader, fields), 240);
+  const shouldSubstitute = options?.substitute !== false;
+  const subject = cleanHeaderText(resolveTemplateText(template.subject, fields, shouldSubstitute), 240);
+  const preheader = cleanHeaderText(resolveTemplateText(template.preheader, fields, shouldSubstitute), 240);
 
   const resolvedFooter =
     template.kind === 'campaign'
       ? (marketingFooter ?? defaultMarketingFooterContext(template.locale, fields.org_name ?? 'Ludy', fields))
       : undefined;
-  const linkOpts = options?.utm
-    ? {
-        utm: options.utm,
-        unsubscribeUrl: resolvedFooter?.unsubscribeUrl ?? fields.unsubscribe_url ?? null,
-      }
-    : undefined;
+  const linkOpts =
+    options?.utm || !shouldSubstitute
+      ? {
+          ...(options?.utm
+            ? {
+                utm: options.utm,
+                unsubscribeUrl: resolvedFooter?.unsubscribeUrl ?? fields.unsubscribe_url ?? null,
+              }
+            : {}),
+          substitute: shouldSubstitute,
+        }
+      : undefined;
 
   const htmlParts: string[] = [];
   const textParts: string[] = [];

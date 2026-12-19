@@ -52,41 +52,8 @@ interface PendingEntry {
 // #10095 (Stage 38B S38B-2): all 7 ludy_hr.public_kiosk_* definers graduated to CHECKED below.
 // #10250 (Projects Wave 32B Slice 1, graduated from Step 0 #10264): ludy_projects.portal_document_request_preflight and portal_document_request_record_upload graduated to CHECKED below.
 // #10247 (Wave 35B Slice 102): ludy_sign.public_request_otp(text,text,text) graduated to CHECKED below.
+// #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_v1_{resolve_send_context,send,message_get} graduated to CHECKED below.
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  // #10368 (External Email API v1 Slice 1, Step 0 pre-registration): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'email') + entitledTo(..., 'email') in email-api-v1.ts.
-  {
-    fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10368 (External Email API v1 send context resolver, Slice 1 PR pending)',
-    expires: '2027-06-30',
-  },
-  {
-    fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10368 (External Email API v1 idempotent transactional send, Slice 1 PR pending)',
-    expires: '2027-06-30',
-  },
-  {
-    fn: 'ludy_email.api_v1_message_get(text,uuid)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10368 (External Email API v1 message status lookup, Slice 1 PR pending)',
-    expires: '2027-06-30',
-  },
   // #10401 (Projects Wave 33B Slice 1, Step 0 pre-registration): public Client Portal scope change order decision RPC.
   {
     fn: 'ludy_projects.portal_change_order_decide(text,uuid,text,text,text,text,text)',
@@ -152,31 +119,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_messenger.reopen_dm_channel(uuid)',
     'sealed-context definer re-attaching missing channel_member rows for an existing 1:1 DM between ctx_user_id and a verified tenant_member peer in ctx_org_id; reachable only after Runtime MODULE_OFF check in messenger.dm.open (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.api_key_authenticate(text,text)',
-    'ludy_kernel core unified org API key authenticator (parameterized by p_module, so module-specific enforcement is verified by pgTAP and by each PENDING_CHECKED module definer plus edge entitledTo checks, #10368)',
-    { reason: '#10368 (Unified org API key authenticator, Slice 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.api_key_insert(uuid,text,text,text,text[],timestamp with time zone)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); reachable only through authenticated org API key creation command (#10368)',
-    { reason: '#10368 (Unified org API key insert definer, Slice 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.api_key_list()',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); returns metadata without key_sha256 only through authenticated org API key list query (#10368)',
-    { reason: '#10368 (Unified org API key list definer, Slice 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_kernel.api_key_revoke(uuid)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); revokes key in ctx_org_id only through authenticated org API key revoke command (#10368)',
-    { reason: '#10368 (Unified org API key revoke definer, Slice 1 PR pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_email.api_daily_usage_today()',
-    'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)',
-    { reason: '#10368 (External Email API v1 daily usage reader, Slice 1 PR pending)', expires: '2027-06-30' },
   ],
   [
     'ludy_kernel.welcome_mail_pending(uuid)',
@@ -322,6 +264,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.unsubscribe_apply(uuid,uuid,uuid,uuid,text,text,uuid[],uuid[])', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-unsubscribe.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.campaign_click_resolve(uuid,uuid,uuid,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-click.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.campaign_open_record(uuid,uuid,integer)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-open.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_message_get(text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.public_page_org(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.todo_feed_events(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-todo-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.note_share_link_view(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
@@ -803,6 +748,11 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_social.listening_source_secret_drop(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and Social entitlement via social.listening.source.update or delete to drop sealed BYO listening webhook signing secrets (#9894)'],
   ['ludy_social.listening_source_secret_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and Social entitlement via social.listening.source.create or rotate_secret to seal BYO listening webhook signing secrets (#9894)'],
   ['ludy_social.review_plan_posts_add(uuid,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_kernel.api_key_authenticate(text,text)', 'ludy_kernel core unified org API key authenticator (parameterized by p_module, so module-specific enforcement is verified by pgTAP and by each CHECKED module definer plus edge entitledTo checks, #10368)'],
+  ['ludy_kernel.api_key_insert(uuid,text,text,text,text[],timestamp with time zone)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); reachable only through authenticated org API key creation command (#10368)'],
+  ['ludy_kernel.api_key_list()', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); returns metadata without key_sha256 only through authenticated org API key list query (#10368)'],
+  ['ludy_kernel.api_key_revoke(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); revokes key in ctx_org_id only through authenticated org API key revoke command (#10368)'],
+  ['ludy_email.api_daily_usage_today()', 'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)'],
 ];
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

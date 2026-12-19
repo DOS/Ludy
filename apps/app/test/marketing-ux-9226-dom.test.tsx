@@ -611,6 +611,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
         warmupDailyCap: 200,
         maxDailyCap: 5000,
         monthlySendCap: 2500,
+        apiDailySendCap: 1000,
         guardPausedAt: null,
         guardPauseReason: null,
         guardResumedAt: null,
@@ -627,6 +628,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
         effectiveDailyCap: 200,
         sentThisMonth: 200,
         effectiveMonthlyCap: 2500,
+        apiDailySentToday: 0,
         complaintsSupported: true,
       },
     };
@@ -893,6 +895,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
         warmupDailyCap: 200,
         maxDailyCap: 5000,
         monthlySendCap: 2500,
+        apiDailySendCap: 1000,
         guardPausedAt: null,
         guardPauseReason: null,
         guardResumedAt: null,
@@ -909,6 +912,7 @@ describe('Marketing Studio UX overhaul DOM & optimistic regressions (#9226)', ()
         effectiveDailyCap: 200,
         sentThisMonth: 0,
         effectiveMonthlyCap: 2500,
+        apiDailySentToday: 0,
         complaintsSupported: true,
       },
     });
