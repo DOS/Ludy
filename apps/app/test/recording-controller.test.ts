@@ -742,7 +742,7 @@ describe('controller hardening (#10426)', () => {
     await settle();
     expect(getRecorderSnapshot().phase).toBe('uploading');
     expect(api.upload).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(5000);
     await flush();
     expect(track.stopped).toBe(true);
     expect(api.upload).toHaveBeenCalledTimes(1);
@@ -881,13 +881,16 @@ describe('controller hardening (#10426)', () => {
         return store.put(meta);
       },
     };
+    let leaving: Promise<void> | null = null;
     class FailingStartRecorder extends FakeRecorder {
       override start() {
+        leaving = stopAndSave({ quiet: true });
         throw new Error('encoder init failed');
       }
     }
     vi.stubGlobal('MediaRecorder', FailingStartRecorder);
     await startRecording(input(trackedStore));
+    await leaving;
     expect(createdIds).toHaveLength(1);
     expect(await store.list('acme:u1')).toHaveLength(0);
     expect(isOwnRecording(createdIds[0]!)).toBe(false);

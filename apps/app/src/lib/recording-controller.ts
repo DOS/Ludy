@@ -91,6 +91,8 @@ interface Live {
 
 // How long an ended recorder's last chunk and stop event are waited for before the end is handled anyway.
 const STOP_EVENT_WAIT_MS = 1000;
+// A live recorder flushing a large final video/audio chunk can take longer than an already-ended one.
+const LIVE_STOP_EVENT_WAIT_MS = 5000;
 
 // The server is told the capture is alive, or over when the person stopped. Best effort: a beat that does not get through is only missed, and an answer of "not open" (another capture took the call over after a long
 // silence) never stops this recording.
@@ -465,7 +467,7 @@ export async function startRecording(input: StartInput): Promise<void> {
   // A device that goes away mid-recording (microphone unplugged, permission taken back) ends its tracks: say why it stopped.
   for (const track of stream.getTracks()) {
     track.addEventListener('ended', () => {
-      if (live !== l || l.stoppedHandled) return;
+      if (live !== l || l.stoppedHandled || state.phase === 'uploading') return;
       trackPending(l, () => l.writer.markStopped('mic_lost'));
       const tracks = l.stream.getTracks();
       if (tracks.length > 0 && tracks.every((t) => t.readyState === 'ended')) {
@@ -591,7 +593,7 @@ function stopRecorder(l: Live): void {
     return;
   }
   if (!l.stoppedHandled) {
-    l.stopFallback ??= setTimeout(() => void onStopped(l), STOP_EVENT_WAIT_MS);
+    l.stopFallback ??= setTimeout(() => void onStopped(l), LIVE_STOP_EVENT_WAIT_MS);
   }
 }
 
