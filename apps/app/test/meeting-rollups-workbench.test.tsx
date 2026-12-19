@@ -650,9 +650,11 @@ describe('Cross-Meeting Rollups Workbench mounted DOM & a11y flows (#9772)', () 
     expect(container.querySelectorAll('[data-testid="customer-voice-theme"]')).toHaveLength(2);
 
     // Set a filter again, then trigger a fresh gather run: filter and copy status reset cleanly.
+    // Filtering, copying, and resetting trigger zero extra RPCs (only gather settle invalidates customerVoice.status).
     await act(async () => {
       setFieldValue(container.querySelector('[data-testid="customer-voice-filter"]')!, 'bao gia');
     });
+    expect(state.queryFetches).toEqual(['meetings.customerVoice.status']);
     await act(async () => {
       clickNode(container.querySelector('[data-testid="customer-voice-run"]'));
       await flushMicrotasks();
@@ -661,7 +663,7 @@ describe('Cross-Meeting Rollups Workbench mounted DOM & a11y flows (#9772)', () 
     expect(container.querySelector('[data-testid="customer-voice-filter"]')?.value).toBe('');
     expect(container.querySelector('[data-testid="customer-voice-copy-status"]')?.textContent).toBe('');
     expect(container.querySelectorAll('[data-testid="customer-voice-theme"]')).toHaveLength(2);
-    expect(state.queryFetches).toEqual([]);
+    expect(state.queryFetches).toEqual(['meetings.customerVoice.status', 'meetings.customerVoice.status']);
 
     await act(async () => {
       root.unmount();
