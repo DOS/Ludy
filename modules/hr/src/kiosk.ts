@@ -1354,11 +1354,13 @@ export const kioskOfflinePunchDecide = defineCommand({
         'employee_id',
         'punch_kind',
         'device_recorded_at',
+        'pin_verified',
         'review_status',
         'attendance_log_id',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', uniqueIds)
+      .orderBy('id', 'asc')
       .forUpdate()
       .execute();
 
@@ -1381,6 +1383,7 @@ export const kioskOfflinePunchDecide = defineCommand({
 
     if (!isAdmin) {
       const checkedLocs = new Map<string, boolean>();
+      const pinUnverifiedEmployeeIds = new Set<string>();
       for (const row of lockedRows) {
         const device = deviceById.get(row.kiosk_device_id);
         if (!device?.work_location_id) {
@@ -1401,6 +1404,34 @@ export const kioskOfflinePunchDecide = defineCommand({
             403,
             'Bạn chỉ được duyệt bản ghi chấm công ngoại tuyến thuộc chi nhánh do mình phụ trách',
           );
+        }
+        if (parsed.decision === 'approve' && row.review_status === 'pending' && !row.pin_verified) {
+          pinUnverifiedEmployeeIds.add(row.employee_id);
+        }
+      }
+
+      if (pinUnverifiedEmployeeIds.size > 0) {
+        const entityIds = [...new Set(lockedRows.map((r) => r.legal_entity_id))];
+        const homeLocByEmp = new Map<string, string | null>();
+        for (const leId of entityIds) {
+          const { rows: metaRows } = await sql<{ employee_id: string; home_location_id: string | null }>`
+            SELECT employee_id, home_location_id
+              FROM ludy_hr.kiosk_pin_list_meta(${ctx.orgId}::uuid, ${leId}::uuid)
+          `.execute(ctx.trx);
+          for (const mr of metaRows) {
+            homeLocByEmp.set(mr.employee_id, mr.home_location_id);
+          }
+        }
+        for (const row of lockedRows) {
+          if (row.review_status !== 'pending' || row.pin_verified) continue;
+          const device = deviceById.get(row.kiosk_device_id);
+          if (!device?.work_location_id || homeLocByEmp.get(row.employee_id) !== device.work_location_id) {
+            throw new DomainError(
+              'FORBIDDEN',
+              403,
+              'Bản ghi ngoại tuyến chưa xác thực mã PIN của nhân sự ngoài chi nhánh cần quản trị viên nhân sự duyệt',
+            );
+          }
         }
       }
     }
@@ -1449,17 +1480,16 @@ export const kioskOfflinePunchDecide = defineCommand({
     } else if (pendingRows.length > 0 && parsed.decision === 'approve') {
       // Refuse approval when the target month's timesheet is frozen or payroll run is approved/locked.
       const checkedPeriods = new Set<string>();
-      for (const row of pendingRows) {
-        const month = vietnamToday(toDate(row.device_recorded_at)).slice(0, 7);
-        const key = `${row.legal_entity_id}:${month}`;
-        if (checkedPeriods.has(key)) continue;
+      const assertMonthOpen = async (legalEntityId: string, month: string) => {
+        const key = `${legalEntityId}:${month}`;
+        if (checkedPeriods.has(key)) return;
         checkedPeriods.add(key);
 
         const frozenPeriod = await ctx.trx
           .selectFrom('ludy_hr.timesheet_period')
           .select(['id'])
           .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', row.legal_entity_id)
+          .where('legal_entity_id', '=', legalEntityId)
           .where('month', '=', month)
           .where('status', '=', 'locked')
           .executeTakeFirst();
@@ -1474,7 +1504,7 @@ export const kioskOfflinePunchDecide = defineCommand({
         const { rows: payrollLockRows } = await sql<{ locked: boolean }>`
           SELECT ludy_hr.hr_stage6b_payroll_run_locked(
             ${ctx.orgId}::uuid,
-            ${row.legal_entity_id}::uuid,
+            ${legalEntityId}::uuid,
             ${month}::text
           ) AS locked
         `.execute(ctx.trx);
@@ -1485,6 +1515,11 @@ export const kioskOfflinePunchDecide = defineCommand({
             `Kỳ lương tháng ${month} đã duyệt hoặc đã khóa nên không thể duyệt chấm công ngoại tuyến`,
           );
         }
+      };
+
+      for (const row of pendingRows) {
+        const month = vietnamToday(toDate(row.device_recorded_at)).slice(0, 7);
+        await assertMonthOpen(row.legal_entity_id, month);
       }
 
       // Process chronologically (check_in before check_out at equal timestamps) so paired shifts approve cleanly.
@@ -1538,7 +1573,7 @@ export const kioskOfflinePunchDecide = defineCommand({
           } else {
             let existing = await ctx.trx
               .selectFrom('ludy_hr.attendance_log')
-              .select(['id', 'checked_in_at', 'checked_out_at', 'status', 'work_location_id'])
+              .select(['id', 'work_date', 'checked_in_at', 'checked_out_at', 'status', 'work_location_id', 'kiosk_device_id'])
               .where('org_id', '=', ctx.orgId)
               .where('employee_id', '=', row.employee_id)
               .where('work_date', '=', workDate)
@@ -1549,7 +1584,7 @@ export const kioskOfflinePunchDecide = defineCommand({
               const prevDate = vietnamToday(new Date(recordedAt.getTime() - DAY_MS));
               existing = await ctx.trx
                 .selectFrom('ludy_hr.attendance_log')
-                .select(['id', 'checked_in_at', 'checked_out_at', 'status', 'work_location_id'])
+                .select(['id', 'work_date', 'checked_in_at', 'checked_out_at', 'status', 'work_location_id', 'kiosk_device_id'])
                 .where('org_id', '=', ctx.orgId)
                 .where('employee_id', '=', row.employee_id)
                 .where('work_date', '=', prevDate)
@@ -1567,11 +1602,20 @@ export const kioskOfflinePunchDecide = defineCommand({
               );
             }
 
+            // Re-check frozen timesheet and locked payroll against the matched attendance_log's
+            // actual work_date month (protects overnight shifts crossing a month boundary).
+            const matchedWorkDate =
+              typeof existing.work_date === 'string'
+                ? existing.work_date.slice(0, 10)
+                : existing.work_date.toISOString().slice(0, 10);
+            await assertMonthOpen(row.legal_entity_id, matchedWorkDate.slice(0, 7));
+
             if (
               !isAdmin &&
-              existing.work_location_id !== null &&
-              device?.work_location_id &&
-              existing.work_location_id !== device.work_location_id
+              !(
+                (device?.work_location_id && existing.work_location_id === device.work_location_id) ||
+                existing.kiosk_device_id === row.kiosk_device_id
+              )
             ) {
               throw new DomainError(
                 'FORBIDDEN',
@@ -1580,7 +1624,7 @@ export const kioskOfflinePunchDecide = defineCommand({
               );
             }
 
-            if (existing.checked_out_at === null && existing.status !== 'adjusted') {
+            if (existing.checked_out_at === null && existing.status === 'missing_checkout') {
               const checkedInMs = toDate(existing.checked_in_at).getTime();
               if (recordedAt.getTime() < checkedInMs) {
                 throw new DomainError(

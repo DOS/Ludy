@@ -411,6 +411,55 @@ function restoreAttendanceAliases(text: string, names: ReadonlyMap<string, strin
     .replace(/(?<![\p{L}\p{N}])[EK]\d+(?![\p{L}\p{N}])/giu, (alias) => names.get(alias.toUpperCase()) ?? alias);
 }
 
+// Static schema/enum words that naturally appear in the anonymized prompt JSON and must
+// not cause a false-positive PayrollPromptLeakError when a kiosk device carries a generic
+// single-word name such as "Kiosk" or "Shift".
+const STATIC_KIOSK_PROMPT_WORDS = new Set([
+  'kiosk',
+  'high',
+  'medium',
+  'count',
+  'shift',
+  'burst',
+  'skew',
+  'offline',
+  'punch',
+  'failed',
+  'pin',
+  'month',
+  'kind',
+  'detail',
+  'summary',
+  'highlights',
+  'anomalies',
+  'employee',
+  'device',
+  'total',
+  'pending',
+  'approved',
+  'rejected',
+  'short',
+  'long',
+  'weekend',
+  'holiday',
+  'work',
+  'date',
+  'level',
+  'source',
+  'label',
+  'clean',
+  'match',
+  'true',
+  'false',
+  'null',
+]);
+
+function isSafeStaticPromptToken(name: string): boolean {
+  const clean = name.trim().toLowerCase();
+  if (clean.length < 3) return true;
+  return STATIC_KIOSK_PROMPT_WORDS.has(clean);
+}
+
 function buildAliases(
   anomalies: readonly AttendanceAnomalyItem[],
   pendingCorrections: readonly AttendancePendingCorrectionItem[] = [],
@@ -479,7 +528,10 @@ function buildAliases(
     const alias = `K${idx + 1}`;
     aliasByDeviceId.set(deviceId, alias);
     realNameByAlias.set(alias, deviceName);
-    if (deviceName.trim().length >= 3) forbidden.push(deviceName.trim());
+    const trimmed = deviceName.trim();
+    if (trimmed.length >= 3 && !isSafeStaticPromptToken(trimmed)) {
+      forbidden.push(trimmed);
+    }
   });
   return { aliasByEmployeeId, aliasByDeviceId, realNameByAlias, forbidden };
 }

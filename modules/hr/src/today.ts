@@ -2608,7 +2608,7 @@ async function appendKioskOperationalWatches(
     const elevated = Number(row.elevated_failure_count ?? 0);
     const skew = Number(row.offline_high_skew_count ?? 0);
     lockedTotal += locked;
-    anomalyTotal += locked + elevated + skew;
+    anomalyTotal += Math.max(locked, elevated) + skew;
   }
   if (anomalyTotal > 0) {
     items.push({

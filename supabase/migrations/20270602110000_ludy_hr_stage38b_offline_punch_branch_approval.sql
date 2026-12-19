@@ -55,7 +55,12 @@ BEGIN
     '              AND op.employee_id = attendance_log.employee_id '
     '              AND op.review_status = ''pending'' '
     '              AND d.work_location_id IS NOT NULL '
-    '              AND ludy_hr.is_active_location_manager(d.org_id, d.work_location_id)'
+    '              AND ludy_hr.is_active_location_manager(d.org_id, d.work_location_id) '
+    '              AND (attendance_log.work_location_id = d.work_location_id OR attendance_log.kiosk_device_id = op.kiosk_device_id) '
+    '              AND attendance_log.work_date IN ('
+    '                (op.device_recorded_at AT TIME ZONE ''Asia/Ho_Chi_Minh'')::date,'
+    '                ((op.device_recorded_at AT TIME ZONE ''Asia/Ho_Chi_Minh'')::date - 1)'
+    '              )'
     '          )'
     '        )'
     '      )'
@@ -112,7 +117,8 @@ BEGIN
     '              AND op.kiosk_device_id = attendance_log.kiosk_device_id '
     '              AND op.punch_kind = ''check_in'' '
     '              AND op.review_status = ''pending'' '
-    '              AND d.work_location_id = attendance_log.work_location_id'
+    '              AND d.work_location_id = attendance_log.work_location_id '
+    '              AND attendance_log.work_date = (op.device_recorded_at AT TIME ZONE ''Asia/Ho_Chi_Minh'')::date'
     '          )'
     '        )'
     '      )'
@@ -145,7 +151,11 @@ BEGIN
     '              AND op.review_status = ''pending'' '
     '              AND d.work_location_id IS NOT NULL '
     '              AND ludy_hr.is_active_location_manager(d.org_id, d.work_location_id) '
-    '              AND (attendance_log.work_location_id IS NULL OR attendance_log.work_location_id = d.work_location_id)'
+    '              AND (attendance_log.work_location_id = d.work_location_id OR attendance_log.kiosk_device_id = op.kiosk_device_id) '
+    '              AND attendance_log.work_date IN ('
+    '                (op.device_recorded_at AT TIME ZONE ''Asia/Ho_Chi_Minh'')::date,'
+    '                ((op.device_recorded_at AT TIME ZONE ''Asia/Ho_Chi_Minh'')::date - 1)'
+    '              )'
     '          )'
     '        )'
     '      )'
@@ -178,7 +188,11 @@ BEGIN
     '              AND op.review_status = ''pending'' '
     '              AND d.work_location_id IS NOT NULL '
     '              AND ludy_hr.is_active_location_manager(d.org_id, d.work_location_id) '
-    '              AND (attendance_log.work_location_id IS NULL OR attendance_log.work_location_id = d.work_location_id)'
+    '              AND (attendance_log.work_location_id = d.work_location_id OR attendance_log.kiosk_device_id = op.kiosk_device_id) '
+    '              AND attendance_log.work_date IN ('
+    '                (op.device_recorded_at AT TIME ZONE ''Asia/Ho_Chi_Minh'')::date,'
+    '                ((op.device_recorded_at AT TIME ZONE ''Asia/Ho_Chi_Minh'')::date - 1)'
+    '              )'
     '          )'
     '        )'
     '      )'
@@ -273,12 +287,42 @@ BEGIN
      AND NEW.checked_in_at IS NOT NULL
      AND NEW.checked_out_at IS NULL
      AND NEW.worked_minutes IS NULL
+     AND NEW.created_by IS NOT DISTINCT FROM ludy_kernel.ctx_user_id()
+     AND NEW.qr_mode IS NULL
+     AND NEW.geofence_id IS NULL
+     AND NEW.geofence_status = 'not_configured'
+     AND NEW.geofence_distance_meters IS NULL
+     AND NEW.wifi_verified IS NULL
+     AND NEW.checkout_geofence_status IS NULL
+     AND NEW.checkout_distance_meters IS NULL
+     AND NEW.checkout_wifi_verified IS NULL
+     AND NEW.exception_status IS NULL
+     AND NEW.exception_decided_by IS NULL
+     AND NEW.exception_decided_at IS NULL
+     AND NEW.note IS NULL
      AND ludy_hr.is_active_location_manager(NEW.org_id, NEW.work_location_id) THEN
     SELECT wl.legal_entity_id, wl.archived_at INTO v_loc_entity, v_loc_archived
       FROM ludy_hr.work_location wl
      WHERE wl.org_id = NEW.org_id AND wl.id = NEW.work_location_id;
     IF NOT FOUND OR v_loc_entity IS DISTINCT FROM NEW.legal_entity_id OR v_loc_archived IS NOT NULL THEN
       RAISE EXCEPTION 'attendance log work location must be active and belong to the same legal entity' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (
+      SELECT 1
+        FROM ludy_hr.timesheet_period tp
+       WHERE tp.org_id = NEW.org_id
+         AND tp.legal_entity_id = NEW.legal_entity_id
+         AND tp.month = pg_catalog.to_char(NEW.work_date, 'YYYY-MM')
+         AND tp.status = 'locked'
+    ) THEN
+      RAISE EXCEPTION 'HR_KIOSK_TIMESHEET_LOCKED' USING ERRCODE = '42501';
+    END IF;
+    IF ludy_hr.hr_stage6b_payroll_run_locked(
+      NEW.org_id,
+      NEW.legal_entity_id,
+      pg_catalog.to_char(NEW.work_date, 'YYYY-MM')
+    ) THEN
+      RAISE EXCEPTION 'HR_KIOSK_PAYROLL_LOCKED' USING ERRCODE = '42501';
     END IF;
     IF EXISTS (
       SELECT 1
@@ -294,6 +338,17 @@ BEGIN
          AND d.work_location_id = NEW.work_location_id
          AND NEW.work_date = (op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
          AND NEW.checked_in_at = op.device_recorded_at
+         AND (
+           op.pin_verified = true
+           OR EXISTS (
+             SELECT 1
+               FROM ludy_hr.payroll_employee e
+              WHERE e.org_id = op.org_id
+                AND e.id = op.employee_id
+                AND e.home_location_id = d.work_location_id
+                AND e.erased_at IS NULL
+           )
+         )
     ) THEN
       RETURN NEW;
     END IF;
@@ -724,8 +779,40 @@ BEGIN
             AND op.device_recorded_at = NEW.checked_out_at
             AND d.work_location_id IS NOT NULL
             AND ludy_hr.is_active_location_manager(d.org_id, d.work_location_id)
-            AND (OLD.work_location_id IS NULL OR OLD.work_location_id = d.work_location_id)
+            AND (OLD.work_location_id = d.work_location_id OR OLD.kiosk_device_id = op.kiosk_device_id)
+            AND OLD.work_date IN (
+              (op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+              ((op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1)
+            )
+            AND (
+              op.pin_verified = true
+              OR EXISTS (
+                SELECT 1
+                  FROM ludy_hr.payroll_employee e
+                 WHERE e.org_id = op.org_id
+                   AND e.id = op.employee_id
+                   AND e.home_location_id = d.work_location_id
+                   AND e.erased_at IS NULL
+              )
+            )
        ) THEN
+      IF EXISTS (
+        SELECT 1
+          FROM ludy_hr.timesheet_period tp
+         WHERE tp.org_id = OLD.org_id
+           AND tp.legal_entity_id = OLD.legal_entity_id
+           AND tp.month = pg_catalog.to_char(OLD.work_date, 'YYYY-MM')
+           AND tp.status = 'locked'
+      ) THEN
+        RAISE EXCEPTION 'HR_KIOSK_TIMESHEET_LOCKED' USING ERRCODE = '42501';
+      END IF;
+      IF ludy_hr.hr_stage6b_payroll_run_locked(
+        OLD.org_id,
+        OLD.legal_entity_id,
+        pg_catalog.to_char(OLD.work_date, 'YYYY-MM')
+      ) THEN
+        RAISE EXCEPTION 'HR_KIOSK_PAYROLL_LOCKED' USING ERRCODE = '42501';
+      END IF;
       RETURN NEW;
     END IF;
   END IF;
@@ -926,3 +1013,194 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_hr.hr_stage6b_payroll_run_locked(uuid, uuid, text) TO ludy_tenant;
+
+-- 8. Update public_kiosk_offline_enqueue() so PIN-free offline sync releases the transient
+--    pending_attempts lookup slot (without clearing failed_attempts or locked_until).
+CREATE OR REPLACE FUNCTION ludy_hr.public_kiosk_offline_enqueue(
+  p_org_id uuid,
+  p_device_id uuid,
+  p_employee_id uuid,
+  p_client_punch_id text,
+  p_punch_kind text,
+  p_device_recorded_at timestamptz,
+  p_pin_verified boolean DEFAULT false
+)
+RETURNS TABLE(
+  id uuid,
+  review_status text,
+  clock_skew_seconds integer,
+  duplicate boolean
+)
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+#variable_conflict use_column
+DECLARE
+  v_dev record;
+  v_pin record;
+  v_client_id text;
+  v_now timestamptz;
+  v_skew integer;
+  v_row record;
+  v_was_inserted boolean := false;
+  v_pin_verified boolean;
+BEGIN
+  IF p_org_id IS NULL
+     OR p_device_id IS NULL
+     OR p_employee_id IS NULL
+     OR p_device_recorded_at IS NULL
+     OR p_punch_kind NOT IN ('check_in', 'check_out') THEN
+    RETURN;
+  END IF;
+
+  v_client_id := pg_catalog.btrim(COALESCE(p_client_punch_id, ''));
+  IF pg_catalog.length(v_client_id) < 1 OR pg_catalog.length(v_client_id) > 128 THEN
+    RETURN;
+  END IF;
+
+  SELECT d.org_id, d.id, d.legal_entity_id
+    INTO v_dev
+    FROM ludy_hr.kiosk_device d
+    JOIN ludy_kernel.tenant t ON t.org_id = d.org_id
+    LEFT JOIN ludy_hr.work_location wl
+      ON wl.org_id = d.org_id
+     AND wl.legal_entity_id = d.legal_entity_id
+     AND wl.id = d.work_location_id
+   WHERE d.org_id = p_org_id
+     AND d.id = p_device_id
+     AND d.status = 'active'
+     AND d.pin_enabled = true
+     AND t.status = 'active'
+     AND ludy_kernel.org_app_on(d.org_id, 'hr')
+     AND (d.work_location_id IS NULL OR wl.archived_at IS NULL);
+
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+      FROM ludy_hr.payroll_employee e
+     WHERE e.org_id = v_dev.org_id
+       AND e.legal_entity_id = v_dev.legal_entity_id
+       AND e.id = p_employee_id
+       AND e.status = 'active'
+       AND e.erased_at IS NULL
+  ) THEN
+    RETURN;
+  END IF;
+
+  v_now := pg_catalog.now();
+  v_pin_verified := COALESCE(p_pin_verified, false);
+
+  IF v_pin_verified THEN
+    SELECT p.id, p.pending_attempts, p.pending_claimed_at, p.locked_until
+      INTO v_pin
+      FROM ludy_hr.employee_kiosk_pin p
+     WHERE p.org_id = v_dev.org_id
+       AND p.legal_entity_id = v_dev.legal_entity_id
+       AND p.employee_id = p_employee_id
+     FOR UPDATE;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'HR_KIOSK_PIN_NOT_SET' USING ERRCODE = 'P0002';
+    END IF;
+
+    IF v_pin.locked_until IS NOT NULL AND v_pin.locked_until > v_now THEN
+      RAISE EXCEPTION 'HR_KIOSK_PIN_LOCKED' USING ERRCODE = '42501';
+    END IF;
+
+    IF v_pin.pending_attempts <= 0
+       OR v_pin.pending_claimed_at IS NULL
+       OR v_pin.pending_claimed_at < v_now - interval '60 seconds' THEN
+      RAISE EXCEPTION 'HR_KIOSK_PIN_NOT_VERIFIED' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  v_skew := LEAST(2147483647::double precision, GREATEST(-2147483648::double precision, pg_catalog.round(pg_catalog.date_part('epoch', v_now - p_device_recorded_at))))::integer;
+
+  UPDATE ludy_hr.kiosk_device d
+     SET last_seen_at = v_now,
+         updated_at = v_now
+   WHERE d.org_id = v_dev.org_id AND d.id = v_dev.id;
+
+  INSERT INTO ludy_hr.kiosk_offline_punch (
+    org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id,
+    punch_kind, device_recorded_at, server_received_at, clock_skew_seconds,
+    pin_verified, review_status, updated_at
+  ) VALUES (
+    v_dev.org_id, v_dev.legal_entity_id, v_dev.id, p_employee_id, v_client_id,
+    p_punch_kind, p_device_recorded_at, v_now, v_skew,
+    v_pin_verified, 'pending', v_now
+  )
+  ON CONFLICT (org_id, kiosk_device_id, client_punch_id) DO NOTHING
+  RETURNING ludy_hr.kiosk_offline_punch.id, ludy_hr.kiosk_offline_punch.review_status, ludy_hr.kiosk_offline_punch.clock_skew_seconds
+  INTO v_row;
+  v_was_inserted := FOUND;
+
+  IF v_pin_verified THEN
+    UPDATE ludy_hr.employee_kiosk_pin p
+       SET failed_attempts = 0,
+           pending_attempts = 0,
+           pending_claimed_at = NULL,
+           lockout_count = 0,
+           locked_until = NULL,
+           updated_at = v_now
+     WHERE p.org_id = v_dev.org_id
+       AND p.id = v_pin.id;
+  ELSE
+    -- Release the transient lookup slot claimed on the PIN-free offline-sync path without
+    -- resetting failed_attempts or locked_until so PIN-free syncs never throttle online PINs.
+    UPDATE ludy_hr.employee_kiosk_pin p
+       SET pending_attempts = GREATEST(0, p.pending_attempts - 1),
+           pending_claimed_at = CASE WHEN p.pending_attempts <= 1 THEN NULL ELSE p.pending_claimed_at END,
+           updated_at = v_now
+     WHERE p.org_id = v_dev.org_id
+       AND p.legal_entity_id = v_dev.legal_entity_id
+       AND p.employee_id = p_employee_id
+       AND p.pending_attempts > 0
+       AND p.pending_claimed_at IS NOT NULL
+       AND p.pending_claimed_at >= v_now - interval '5 seconds';
+  END IF;
+
+  IF v_was_inserted THEN
+    id := v_row.id;
+    review_status := v_row.review_status;
+    clock_skew_seconds := v_row.clock_skew_seconds;
+    duplicate := false;
+    RETURN NEXT;
+    RETURN;
+  END IF;
+
+  SELECT op.id, op.review_status, op.clock_skew_seconds
+    INTO v_row
+    FROM ludy_hr.kiosk_offline_punch op
+   WHERE op.org_id = v_dev.org_id
+     AND op.kiosk_device_id = v_dev.id
+     AND op.client_punch_id = v_client_id;
+
+  IF FOUND THEN
+    id := v_row.id;
+    review_status := v_row.review_status;
+    clock_skew_seconds := v_row.clock_skew_seconds;
+    duplicate := true;
+    RETURN NEXT;
+  END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION ludy_hr.public_kiosk_offline_enqueue(uuid, uuid, uuid, text, text, timestamptz, boolean) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_hr.public_kiosk_offline_enqueue(uuid, uuid, uuid, text, text, timestamptz, boolean) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_hr.public_kiosk_offline_enqueue(uuid, uuid, uuid, text, text, timestamptz, boolean) TO ludy_app;

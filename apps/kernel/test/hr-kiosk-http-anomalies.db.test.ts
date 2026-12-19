@@ -122,6 +122,7 @@ describe('HR Stage 38B S38B-2 unit helpers & Ly kiosk anomaly narrator (#10095)'
         deviceName: null,
         workDate: null,
         count: 2,
+        clockSkewSeconds: null,
         detail: '2 locked kiosk PINs',
       },
       {
@@ -145,6 +146,7 @@ describe('HR Stage 38B S38B-2 unit helpers & Ly kiosk anomaly narrator (#10095)'
         deviceName: 'Quay Thu Ngan Bi Mat',
         workDate: '2026-08-12',
         count: 3,
+        clockSkewSeconds: null,
         detail: '3 punches within 60s',
       },
       {
@@ -156,6 +158,7 @@ describe('HR Stage 38B S38B-2 unit helpers & Ly kiosk anomaly narrator (#10095)'
         deviceName: 'Quay Thu Ngan Bi Mat',
         workDate: '2026-08-12',
         count: 1,
+        clockSkewSeconds: null,
         detail: 'Off-shift kiosk punch',
       },
     ];
@@ -183,8 +186,10 @@ describe('HR Stage 38B S38B-2 unit helpers & Ly kiosk anomaly narrator (#10095)'
         generate: async ({ prompt }) => {
           capturedPrompt = prompt;
           return {
-            summary: 'Tháng 2026-08 ghi nhận 4 tín hiệu bất thường kiosk tại K1 cần quản lý rà soát.',
-            highlights: ['E1 chấm công ngoại tuyến lệch đồng hồ trên K1 ngày 2026-08-12.'],
+            output: {
+              summary: 'Tháng 2026-08 ghi nhận 4 tín hiệu bất thường kiosk tại K1 cần quản lý rà soát.',
+              highlights: ['E1 chấm công ngoại tuyến lệch đồng hồ trên K1 ngày 2026-08-12.'],
+            },
           };
         },
       },
@@ -202,7 +207,7 @@ describe('HR Stage 38B S38B-2 unit helpers & Ly kiosk anomaly narrator (#10095)'
       {
         reader: {
           attendanceAnomalies: async () => {
-            throw new PayrollPromptLeakError('leaked kiosk device name');
+            throw new PayrollPromptLeakError();
           },
         },
         budget: new DraftBudget(),
@@ -210,6 +215,7 @@ describe('HR Stage 38B S38B-2 unit helpers & Ly kiosk anomaly narrator (#10095)'
       {
         read: async () => ({
           month: '2026-08',
+          today: '2026-08-12',
           legalEntityId: '00000000-0000-0000-0000-000000000099',
           lang: 'vi',
           anomalies: [],
@@ -1001,7 +1007,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
       { month: currentMonth, lang: 'vi' },
     );
     expect(briefOff.ai).toEqual({ ok: false, reason: 'off' });
-    expect(briefOff.kioskAnomalies.length).toBeGreaterThanOrEqual(4);
+    expect((briefOff.kioskAnomalies ?? []).length).toBeGreaterThanOrEqual(4);
     expect(briefOff.summary.length).toBeGreaterThan(0);
 
     // 10. VyTasksRail operational watches (hr.action_feed, llmCost: 0, role & branch scoped)

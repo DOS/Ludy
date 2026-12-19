@@ -532,15 +532,18 @@ export async function runKioskOfflineSync(
         noPinEmployeeCache.set(item.kioskCode, employeeId);
       }
       if (!employeeId) {
-        rejectedCount += 1;
+        // Avoid an employee-code enumeration oracle on PIN-free offline sync: perform
+        // constant-cost dummy scrypt work and return an opaque queued acknowledgement without
+        // writing any row to the database.
+        await runDummyKioskPinScrypt('0000');
+        acceptedCount += 1;
         results.push({
           clientPunchId: item.clientPunchId,
           maskedCode,
-          status: 'rejected',
-          queuedForReview: false,
+          status: 'queued',
+          queuedForReview: true,
           pinVerified: false,
-          clockSkewSeconds: null,
-          errorCode: 'HR_KIOSK_CODE_NOT_FOUND',
+          clockSkewSeconds: 0,
         });
         continue;
       }

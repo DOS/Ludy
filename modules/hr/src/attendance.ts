@@ -2297,9 +2297,11 @@ async function loadKioskAnomalies(
         'd.device_name',
         'op.device_recorded_at',
         'op.clock_skew_seconds',
+        'op.review_status',
       ])
       .where('op.org_id', '=', args.orgId)
       .where('op.legal_entity_id', '=', args.legalEntityId)
+      .where('op.review_status', '<>', 'rejected')
       .where('e.erased_at', 'is', null)
       .where(
         sql<boolean>`(op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${args.monthStart}::date`,
@@ -2385,7 +2387,11 @@ async function loadKioskAnomalies(
   for (const op of offlineRows) {
     const rec = op.device_recorded_at instanceof Date ? op.device_recorded_at : new Date(op.device_recorded_at);
     const workDate = vietnamToday(rec);
-    recordBurst(op.kiosk_device_id, op.device_name, workDate, rec.getTime());
+    // Only pending offline punches enter burstBuckets here; approved offline punches are
+    // already materialized in kioskLogs below so each punch is counted at most once.
+    if (op.review_status === 'pending') {
+      recordBurst(op.kiosk_device_id, op.device_name, workDate, rec.getTime());
+    }
 
     const skew = Number(op.clock_skew_seconds ?? 0);
     const absSkew = Math.abs(skew);
