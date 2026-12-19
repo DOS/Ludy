@@ -97,6 +97,8 @@ import {
   zProjectColumnUpdateInput,
   zProjectByCrmSourceInput,
   zProjectByCrmSourceResult,
+  zProjectByPartyInput,
+  zProjectByPartyResult,
   zProjectCreate,
   zProjectCreateFromCrmQuoteFields,
   zProjectCreateFromCrmQuoteResult,
@@ -242,6 +244,8 @@ import {
   PROJECT_EXPENSE_UPDATE_ISSUE,
   PROJECT_HANDOVER_PACK_UPDATE_ISSUE,
   validProjectHandoverPackUpdateInput,
+  zProjectHandoverEmailEnrollOptionsInput,
+  zProjectHandoverEmailEnrollOptionsResult,
   zProjectHandoverPackApproveInput,
   zProjectHandoverPackGenerateDraftInput,
   zProjectHandoverPackGetInput,
@@ -1028,6 +1032,7 @@ export const projectsContract = {
     )
     .output(zProjectCreateFromTemplateResult),
   byCrmSource: oc.input(zProjectByCrmSourceInput).output(zProjectByCrmSourceResult),
+  byParty: oc.input(zProjectByPartyInput).output(zProjectByPartyResult),
   createFromCrmQuote: oc
     .input(
       zProjectCreateFromCrmQuoteFields
@@ -1589,6 +1594,9 @@ export const projectsContract = {
     vyDraftRetrospective: oc
       .input(zProjectHandoverPackVyDraftRetrospectiveInput)
       .output(zProjectHandoverPackVyDraftRetrospectiveResult),
+    emailEnrollOptions: oc
+      .input(zProjectHandoverEmailEnrollOptionsInput)
+      .output(zProjectHandoverEmailEnrollOptionsResult),
   },
   triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
   intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),
