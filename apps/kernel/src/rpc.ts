@@ -4005,6 +4005,18 @@ export function createRpcHandler(
           update: os.hr.payroll.recurringAllowances.update.handler(hrCommand('hr.payroll.allowance.update')),
           deactivate: os.hr.payroll.recurringAllowances.deactivate.handler(hrCommand('hr.payroll.allowance.deactivate')),
         },
+        attendanceBonusPolicies: {
+          list: os.hr.payroll.attendanceBonusPolicies.list.handler(hrQuery('hr.payroll.attendance_bonus_policy.list')),
+          create: os.hr.payroll.attendanceBonusPolicies.create.handler(
+            hrCommand('hr.payroll.attendance_bonus_policy.create'),
+          ),
+          update: os.hr.payroll.attendanceBonusPolicies.update.handler(
+            hrCommand('hr.payroll.attendance_bonus_policy.update'),
+          ),
+          archive: os.hr.payroll.attendanceBonusPolicies.archive.handler(
+            hrCommand('hr.payroll.attendance_bonus_policy.archive'),
+          ),
+        },
         kpiCommissions: {
           list: os.hr.payroll.kpiCommissions.list.handler(hrQuery('hr.payroll.kpi.list')),
           create: os.hr.payroll.kpiCommissions.create.handler(hrCommand('hr.payroll.kpi.create')),

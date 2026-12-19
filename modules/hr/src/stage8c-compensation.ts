@@ -11,6 +11,7 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   calculatePayroll,
+  calculatePerWorkedDayAllowance,
   Decimal,
   listRulesUsed,
   money,
@@ -224,6 +225,8 @@ export const recurringAllowanceList = defineQuery({
         'a.label',
         'a.amount',
         'a.tax_exempt_amount',
+        'a.calc_basis',
+        'a.prorate_cap_days',
         'a.named_in_contract',
         'a.active',
         'a.effective_from',
@@ -253,6 +256,10 @@ export const recurringAllowanceList = defineQuery({
       const amount = normalizeStage8cInputMoney(row.amount);
       const taxExemptAmount = normalizeStage8cInputMoney(row.tax_exempt_amount);
       const taxableAmount = normalizeStage8cInputMoney(money(row.amount).minus(row.tax_exempt_amount).toFixed());
+      const effectiveExemptForCap =
+        row.calc_basis === 'per_worked_day'
+          ? money(row.tax_exempt_amount).times(row.prorate_cap_days ?? HR_DEFAULT_WORKING_DAYS)
+          : money(row.tax_exempt_amount);
       return {
         id: row.id,
         legalEntityId: row.legal_entity_id,
@@ -263,8 +270,10 @@ export const recurringAllowanceList = defineQuery({
         amount,
         taxExemptAmount,
         taxableAmount,
+        calcBasis: row.calc_basis,
+        prorateCapDays: row.prorate_cap_days === null ? null : normalizeStage8cInputMoney(row.prorate_cap_days),
         capLimit: capInfo.cap,
-        capExceeded: money(row.tax_exempt_amount).greaterThan(capInfo.cap),
+        capExceeded: effectiveExemptForCap.greaterThan(capInfo.cap),
         capRuleId: capInfo.ruleId,
         namedInContract: row.named_in_contract,
         active: row.active,
@@ -317,6 +326,8 @@ export const recurringAllowanceCreate = defineCommand({
       'label',
       'amount',
       'tax_exempt_amount',
+      'calc_basis',
+      'prorate_cap_days',
       'named_in_contract',
       'active',
       'effective_from',
@@ -370,6 +381,8 @@ export const recurringAllowanceCreate = defineCommand({
           label: input.label.replace(/\u2014/g, '-'),
           amount: split.amount,
           tax_exempt_amount: split.taxExemptAmount,
+          calc_basis: input.calcBasis,
+          prorate_cap_days: input.calcBasis === 'per_worked_day' ? (input.prorateCapDays ?? null) : null,
           named_in_contract: input.namedInContract,
           active: true,
           effective_from: input.effectiveFrom ?? null,
@@ -398,6 +411,7 @@ export const recurringAllowanceCreate = defineCommand({
       allowanceId: inserted.id,
       employeeId: emp.id,
       code: input.code,
+      calcBasis: input.calcBasis,
       namedInContract: input.namedInContract,
       active: inserted.active,
       syncedDraftRuns,
@@ -419,6 +433,8 @@ export const recurringAllowanceUpdate = defineCommand({
       'label',
       'amount',
       'tax_exempt_amount',
+      'calc_basis',
+      'prorate_cap_days',
       'named_in_contract',
       'active',
       'effective_from',
@@ -453,6 +469,8 @@ export const recurringAllowanceUpdate = defineCommand({
         'label',
         'amount',
         'tax_exempt_amount',
+        'calc_basis',
+        'prorate_cap_days',
         'named_in_contract',
         'active',
         'effective_from',
@@ -494,6 +512,20 @@ export const recurringAllowanceUpdate = defineCommand({
           ? undefined
           : existing.tax_exempt_amount;
     const split = resolveValidatedAllowanceSplit(existing.code, targetAmount, targetExempt, refMonth);
+    const nextCalcBasis = input.calcBasis ?? existing.calc_basis;
+    const nextProrateCapDays =
+      nextCalcBasis === 'flat_monthly'
+        ? null
+        : input.prorateCapDays !== undefined
+          ? input.prorateCapDays
+          : existing.prorate_cap_days;
+    if (nextCalcBasis === 'flat_monthly' && input.prorateCapDays !== undefined && input.prorateCapDays !== null) {
+      throw new DomainError(
+        'HR_ALLOWANCE_PRORATE_CAP_INVALID',
+        422,
+        'Trần số ngày công chỉ áp dụng cho phụ cấp tính theo ngày công thực tế',
+      );
+    }
 
     const nextActive = input.active ?? existing.active;
     if (nextActive && !existing.active && existing.code !== 'other') {
@@ -522,6 +554,8 @@ export const recurringAllowanceUpdate = defineCommand({
           label: input.label !== undefined ? input.label.replace(/\u2014/g, '-') : existing.label,
           amount: split.amount,
           tax_exempt_amount: split.taxExemptAmount,
+          calc_basis: nextCalcBasis,
+          prorate_cap_days: nextProrateCapDays,
           named_in_contract: input.namedInContract ?? existing.named_in_contract,
           active: nextActive,
           effective_from: nextEffectiveFrom,
@@ -554,6 +588,7 @@ export const recurringAllowanceUpdate = defineCommand({
       allowanceId: existing.id,
       employeeId: emp.id,
       code: existing.code,
+      calcBasis: nextCalcBasis,
       active: nextActive,
       syncedDraftRuns,
     });
@@ -1178,6 +1213,8 @@ async function computeRaiseSimulation(
       'label',
       'amount',
       'tax_exempt_amount',
+      'calc_basis',
+      'prorate_cap_days',
       'named_in_contract',
       'effective_from',
       'effective_to',
@@ -1210,15 +1247,45 @@ async function computeRaiseSimulation(
     if (row.effective_from !== null && iso(row.effective_from) > mEnd) continue;
     if (row.effective_to !== null && iso(row.effective_to) < mStart) continue;
     const capInfo = resolveRecurringAllowanceCap(row.code, month, PAYROLL_RULES);
-    if (money(row.tax_exempt_amount).greaterThan(capInfo.cap)) {
-      allowanceCapExceededCount += 1;
-    }
     const entry = allowancesByEmp.get(row.employee_id) ?? {
       items: [],
       total: money(0),
       exempt: money(0),
       taxable: money(0),
     };
+    if (row.calc_basis === 'per_worked_day') {
+      const calc = calculatePerWorkedDayAllowance({
+        code: row.code,
+        dailyRate: row.amount,
+        dailyExemptRate: row.tax_exempt_amount,
+        workedDays: workingDays,
+        prorateCapDays: row.prorate_cap_days,
+        month,
+      });
+      if (money(row.tax_exempt_amount).times(calc.effectiveDays).greaterThan(capInfo.cap)) {
+        allowanceCapExceededCount += 1;
+      }
+      entry.total = entry.total.plus(calc.grossAmount);
+      entry.exempt = entry.exempt.plus(calc.taxExemptAmount);
+      entry.taxable = entry.taxable.plus(calc.taxableAmount);
+      if (entry.items.length < 20) {
+        entry.items.push({
+          label: row.label,
+          amount: calc.grossAmount,
+          type: row.code === 'lunch' ? 'meal_cash' : 'other',
+          namedInContract: row.named_in_contract,
+          code: row.code,
+          exemptAmount: calc.taxExemptAmount,
+          calcBasis: 'per_worked_day',
+          prorateWithBase: false,
+        });
+      }
+      allowancesByEmp.set(row.employee_id, entry);
+      continue;
+    }
+    if (money(row.tax_exempt_amount).greaterThan(capInfo.cap)) {
+      allowanceCapExceededCount += 1;
+    }
     const amtDec = money(row.amount).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
     const exDec = money(row.tax_exempt_amount).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
     const clampedEx = exDec.lessThanOrEqualTo(amtDec) ? exDec : amtDec;
@@ -1328,6 +1395,11 @@ async function computeRaiseSimulation(
         namedInContract: a.namedInContract,
         ...(a.code !== undefined ? { code: a.code } : {}),
         ...(a.exemptAmount !== undefined ? { exemptAmount: a.exemptAmount } : {}),
+        ...(a.prorateWithBase !== undefined
+          ? { prorateWithBase: a.prorateWithBase }
+          : a.calcBasis === 'per_worked_day'
+            ? { prorateWithBase: false }
+            : {}),
       })),
       otherRegularPay: '0',
       commitment: false,
@@ -1758,6 +1830,8 @@ export const selfCompensationList = defineQuery({
         'label',
         'amount',
         'tax_exempt_amount',
+        'calc_basis',
+        'prorate_cap_days',
         'named_in_contract',
         'active',
         'effective_from',
@@ -1790,6 +1864,8 @@ export const selfCompensationList = defineQuery({
         amount: normalizeStage8cInputMoney(row.amount),
         taxExemptAmount: normalizeStage8cInputMoney(row.tax_exempt_amount),
         taxableAmount: normalizeStage8cInputMoney(money(row.amount).minus(row.tax_exempt_amount).toFixed()),
+        calcBasis: row.calc_basis,
+        prorateCapDays: row.prorate_cap_days === null ? null : normalizeStage8cInputMoney(row.prorate_cap_days),
         namedInContract: row.named_in_contract,
         active: row.active,
         effectiveFrom: row.effective_from === null ? null : iso(row.effective_from),

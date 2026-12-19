@@ -25,6 +25,14 @@ import {
   zQuietCustomerSetting,
   zQuietCustomerSettingSet,
 } from './crm-pre-meeting-brief.ts';
+import {
+  zHrAttendanceBonusPolicyActionResult,
+  zHrAttendanceBonusPolicyCreate,
+  zHrAttendanceBonusPolicyList,
+  zHrAttendanceBonusPolicyRef,
+  zHrAttendanceBonusPolicyUpdate,
+  zHrAttendanceBonusPolicyView,
+} from './hr-stage39a.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -2023,6 +2031,12 @@ export const hrContract = {
       create: oc.input(zHrRecurringAllowanceCreate).output(zHrRecurringAllowanceActionResult),
       update: oc.input(zHrRecurringAllowanceUpdate).output(zHrRecurringAllowanceActionResult),
       deactivate: oc.input(zHrRecurringAllowanceRef).output(zHrRecurringAllowanceActionResult),
+    },
+    attendanceBonusPolicies: {
+      list: oc.input(zHrAttendanceBonusPolicyList).output(z.array(zHrAttendanceBonusPolicyView)),
+      create: oc.input(zHrAttendanceBonusPolicyCreate).output(zHrAttendanceBonusPolicyActionResult),
+      update: oc.input(zHrAttendanceBonusPolicyUpdate).output(zHrAttendanceBonusPolicyActionResult),
+      archive: oc.input(zHrAttendanceBonusPolicyRef).output(zHrAttendanceBonusPolicyActionResult),
     },
     kpiCommissions: {
       list: oc.input(zHrKpiCommissionList).output(z.array(zHrKpiCommissionView)),
