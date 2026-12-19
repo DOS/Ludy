@@ -529,10 +529,12 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     });
 
     // Fill title, amount, and optional initial note, then click Lưu & tạo tiếp.
-    const inputs = container.querySelectorAll('input');
-    const titleInput = inputs[0]!;
-    const amountInput = inputs.find((el) => el.getAttribute('inputmode') === 'decimal')!;
+    const titleInput = container.querySelector('[data-testid="deal-create-title"]')!;
+    const amountInput = container.querySelector('[data-testid="deal-create-amount"]')!;
     const noteTextarea = container.querySelector('[data-testid="deal-create-note"]')!;
+    expect(titleInput).not.toBeNull();
+    expect(amountInput).not.toBeNull();
+    expect(noteTextarea).not.toBeNull();
 
     state.createActivityShouldFail = true;
     await act(async () => {

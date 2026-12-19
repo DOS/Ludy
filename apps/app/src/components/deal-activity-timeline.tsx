@@ -49,7 +49,7 @@ export const DEAL_TIMELINE_FILTER_PILLS: readonly TimelineFilterPill[] = [...CRM
 
 export function isTaskTimelineItem(item: CrmDealTimelineItem): boolean {
   if (item.source === 'activity') {
-    return item.activity.linkedTaskId !== null || Boolean(item.activity.nextStepText);
+    return item.activity.linkedTaskId !== null || !!item.activity.nextStepText;
   }
   if (item.source === 'deal_event') {
     return item.eventKind === 'deal.next_step_raised' || item.eventKind === 'deal.next_step_resolved';

@@ -256,6 +256,7 @@ function CreateDealDialogBody({
             <Input
               {...c}
               ref={titleRef}
+              data-testid="deal-create-title"
               maxLength={DEAL_TITLE_MAX}
               value={title}
               onChange={(e) => {
@@ -283,6 +284,7 @@ function CreateDealDialogBody({
           {(c) => (
             <AmountInput
               {...c}
+              data-testid="deal-create-amount"
               value={amount}
               onChange={(v) => {
                 setAmount(v);
