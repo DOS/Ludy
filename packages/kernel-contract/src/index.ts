@@ -387,3 +387,4 @@ export * from './finance-books-health.ts';
 export * from './finance-tax-calendar.ts';
 export * from './hr-notifications.ts';
 export * from './projects-messenger.ts';
+export * from './hr-stage39a.ts';

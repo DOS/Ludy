@@ -1207,7 +1207,7 @@ GRANT EXECUTE ON FUNCTION ludy_projects.portal_link_open_v2(text, text) TO ludy_
 --    Deletes ludy_projects.project_change_order before ludy_projects.portal_link,
 --    project_milestone, and project.
 -- ============================================================================
--- migration-lint: cross-module #10401 org_purge restates the full cross-module table list from 20270602180000_ludy_email_api_v1.sql to include ludy_projects.project_change_order ahead of ludy_projects.portal_link
+-- migration-lint: cross-module #10401 org_purge restates the full cross-module table list from 20270602200000_ludy_hr_stage39a_attendance_pay_branch_cost.sql to include ludy_projects.project_change_order ahead of ludy_projects.portal_link
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1434,6 +1434,9 @@ BEGIN
   DELETE FROM ludy_hr.recurring_allowance ra WHERE ra.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.recurring_allowance', v_n);
+  DELETE FROM ludy_hr.attendance_bonus_policy abp WHERE abp.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.attendance_bonus_policy', v_n);
   DELETE FROM ludy_hr.comp_off_entry coe WHERE coe.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.comp_off_entry', v_n);
@@ -1464,6 +1467,9 @@ BEGIN
   DELETE FROM ludy_hr.bhxh_c12_reconcile bcr WHERE bcr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.bhxh_c12_reconcile', v_n);
+  DELETE FROM ludy_hr.payroll_branch_allocation pba WHERE pba.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_branch_allocation', v_n);
   DELETE FROM ludy_hr.payroll_line l WHERE l.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_line', v_n);
