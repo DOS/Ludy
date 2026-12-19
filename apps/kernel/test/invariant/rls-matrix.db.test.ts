@@ -247,6 +247,9 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
+  // #10246 Step 0 -> #10247 (eSign Wave 35B Slice 102, Gap A10): opt-in BYO Zalo ZNS & SMS messaging delivery/monthly-cap ledger and settings. Land before their tables.
+  'ludy_sign.messaging_delivery',
+  'ludy_sign.messaging_settings',
   // #9180 Step 0 -> #9230 (eSign Slice 95d, ADR-0069): ludy_sign.envelope_anchor_receipt graduated to active RLS checks.
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
@@ -512,6 +515,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_star', () => 'false'], // Per-member starred envelope state (#7358 / #7353 Slice 15a); read in a user context only, agent reads none.
   ['ludy_sign.folder', () => 'false'], // Per-org eSign folder (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
+  ['ludy_sign.messaging_delivery', () => 'false'], // Per-org opt-in ZNS/BYO SMS delivery & monthly cap ledger (#10246 Step 0 -> #10247); user or system context only, agent reads none.
+  ['ludy_sign.messaging_settings', () => 'false'], // Per-org opt-in ZNS/BYO SMS settings & monthly caps (#10246 Step 0 -> #10247); user or system context only, agent reads none.
   ['ludy_sign.org_stamp', () => 'false'], // Org stamps require a user context of an org member (#3817); an agent context reads none.
   ['ludy_sign.reminder_settings', () => 'false'], // Per-org eSign auto-reminder cadence settings (#6519 Slice 11a); user or system context only, agent reads none.
   ['ludy_sign.template_approver', () => 'false'], // Default internal pre-send approver on a template (#6346 Slice 9a); user or system context only, agent reads none.
@@ -9897,6 +9902,46 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         image_sha256: hex64(),
         width_px: 1,
         height_px: 1,
+      },
+    }),
+  },
+  // eSign Wave 35B Slice 102 (#10246 Step 0 -> #10247): audit & monthly cap reservation log for opt-in ZNS/BYO SMS delivery (zero raw OTP codes or phone numbers persisted); user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_sign.messaging_delivery': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      const signer = signSignerRow(o.id, envelope.id);
+      return {
+        setup: [
+          { table: 'ludy_sign.envelope', values: envelope },
+          { table: 'ludy_sign.signer', values: signer },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          envelope_id: envelope.id,
+          signer_id: signer.id,
+          channel: 'zns',
+          kind: 'otp',
+          month_key: '2026-12',
+          cost_vnd: '350.0000',
+          status: 'queued',
+        },
+      };
+    },
+  },
+  // eSign Wave 35B Slice 102 (#10246 Step 0 -> #10247): per-org opt-in BYO Zalo ZNS & SMS messaging settings (UNIQUE (org_id), disabled by default); user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_sign.messaging_settings': {
+    noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin with fresh MFA writes it through its command',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        zns_enabled: 'false',
+        sms_enabled: 'false',
+        zns_unit_cost_vnd: '0.0000',
+        zns_monthly_cap_vnd: '0.0000',
+        sms_monthly_cap: 0,
+        updated_by: o.owner,
       },
     }),
   },
