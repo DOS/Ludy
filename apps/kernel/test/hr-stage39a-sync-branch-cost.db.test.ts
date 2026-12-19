@@ -2,11 +2,12 @@
 // Stage 39A S39A-2 DB integration tests (#10360, docs/plan/payroll.md section 38) on real PostgreSQL 17:
 // 1. Attendance-driven payroll preview (`hr.payroll.attendance_pay.preview`):
 //    - Attendance bonus policy specificity precedence: branch+department > branch > department > org-wide default
-//    - Per-worked-day meal allowance calculation with 1,200,000 VND/month PIT-exempt vs taxable split
+//    - Per-worked-day lunch allowance calculation with 1,200,000 VND/month PIT-exempt vs taxable split
 //    - Near-miss & meal PIT cap deterministic checks (llmCost: 0) and diff vs draft run lines.
 // 2. Draft payroll sync (`hr.payroll.run.sync_attendance_pay`):
 //    - Syncs computed attendanceBonus & per_worked_day allowances into draft payroll_line
 //    - Preserves manual overrides unless explicitly reset via `resetManualOverridesForLineId`
+//    - Refuses invalid `resetManualOverridesForLineId` with 404 `HR_LINE_NOT_FOUND`
 //    - Refuses approved/non-draft runs with 409 `HR_RUN_NOT_DRAFT`
 //    - Zero raw VND amounts in `audit_event`.
 // 3. S39A-1 P2 follow-ups in `payroll-run.ts`:
@@ -14,7 +15,7 @@
 //    - `runSyncLeave` batches `per_worked_day` catalog refresh across multiple changed employees.
 // 4. Employee self-service (`hr.self.attendance_pay.get`):
 //    - Linked member reads own MTD Chuyen can status, active policy thresholds, remaining margins,
-//      and per-worked-day meal PIT cap progress with zero peer or branch payroll exposure
+//      approved `unpaid_leave` requests, and per-worked-day meal PIT cap progress with zero peer or branch payroll exposure
 //    - Unlinked member is rejected with 403 `HR_SELF_NOT_LINKED`.
 // 5. Actual multi-branch payroll cost (`hr.payroll.branch_cost.get`, `hr.payroll.branch_cost.export_xlsx`,
 //    and atomic freeze on `hr.payroll.run.approve`):
@@ -36,6 +37,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  zHrPayrollInputs,
   type HrActionFeedResult,
   type HrAttendanceBonusPolicyActionResult,
   type HrAttendancePayPreviewResult,
@@ -47,6 +49,7 @@ import {
   type HrRunSyncAttendancePayResult,
   type HrRunWritten,
   type HrSelfAttendancePayResult,
+  type HrShiftTemplateView,
   type HrWorkLocationView,
   type HrWritten,
 } from '@ludy/kernel-contract';
@@ -131,7 +134,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
           checkInIso,
           checkOutIso,
           d.missingCheckout ? null : workedMins,
-          d.missingCheckout ? 'missing_checkout' : 'checked_out',
+          d.missingCheckout ? 'missing_checkout' : 'present',
           d.workLocationId,
         ],
       );
@@ -256,7 +259,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     });
     const run = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2026-07',
-      workingDays: 22,
+      workingDays: '22',
     });
 
     const cost = await o.query<HrBranchPayrollCostResult>(o.owner, 'hr.payroll.branch_cost.get', {
@@ -265,7 +268,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     expect(cost.hasBranches).toBe(false);
     expect(cost.branches).toEqual([]);
     expect(cost.runId).toBe(run.runId);
-    expect(cost.reconciliationDriftVnd).toBe('0');
+    expect(cost.totals.reconciliationDriftVnd).toBe('0');
 
     // Member & viewer must be rejected with 403
     await expect(
@@ -302,6 +305,9 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     const deptSales = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
       name: 'Kinh doanh',
       payFunction: 'sales',
+    });
+    await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.set_manager', {
+      departmentId: deptSales.departmentId,
       managerUserId: o.deptMgr,
     });
     const deptOps = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
@@ -361,7 +367,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     const empC = empCRes.employeeId as string;
 
     // 3. Create 4 attendance bonus policies to verify specificity precedence:
-    //    branch+dept (1,000,000) > branch Q1 (800,000) > dept Sales (600,000) > org default (500,000)
+    //    branch+dept (1,000,000, maxLate=1) > branch Q1 (800,000, maxLate=2) > dept Sales (600,000, maxLate=1) > org default (500,000)
     await o.exec<HrAttendanceBonusPolicyActionResult>(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
       name: 'Chuyen can toan cong ty',
       bonusAmount: '500000',
@@ -375,7 +381,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     await o.exec<HrAttendanceBonusPolicyActionResult>(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
       name: 'Chuyen can phong Kinh doanh',
       bonusAmount: '600000',
-      maxLateCount: 2,
+      maxLateCount: 1,
       maxEarlyLeaveCount: 1,
       maxUnpaidLeaveDays: '0',
       minWorkedDays: '10',
@@ -407,11 +413,11 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       effectiveFrom: '2026-01-01',
     });
 
-    // 4. Create per_worked_day meal allowances (70,000 VND/day):
+    // 4. Create per_worked_day lunch allowances (70,000 VND/day for empA, 50,000 VND/day for empB):
     //    On 20 worked days = 1,400,000 VND -> 1,200,000 PIT-exempt + 200,000 taxable!
     await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
       employeeId: empA,
-      code: 'meal',
+      code: 'lunch',
       label: 'Phu cap an trua theo ngay cong',
       amount: '70000',
       calcBasis: 'per_worked_day',
@@ -420,7 +426,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     });
     await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
       employeeId: empB,
-      code: 'meal',
+      code: 'lunch',
       label: 'Phu cap an trua theo ngay cong',
       amount: '50000',
       calcBasis: 'per_worked_day',
@@ -428,8 +434,9 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       effectiveFrom: '2026-01-01',
     });
 
-    // 5. Create a shift template (08:00-17:00, 60m break = 8h) and assign to empA so late check-ins count!
-    const shiftTpl = await o.exec<{ id: string }>(o.owner, 'hr.shift.template.create', {
+    // 5. Create a shift template (08:00-17:00, 60m break = 8h, grace 5m) and published assignments
+    //    so late check-ins are detected for empA and empC!
+    const shiftTpl = await o.exec<HrShiftTemplateView>(o.owner, 'hr.shift.template.create', {
       code: 'HC',
       name: 'Ca hanh chinh',
       startMinute: 480,
@@ -438,14 +445,13 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       graceLateMinutes: 5,
       graceEarlyMinutes: 5,
     });
-    // Assign empA to shift template for days 1..20 of 2026-08
     for (let day = 1; day <= 20; day += 1) {
       const dd = String(day).padStart(2, '0');
       await adminPool.query(
         `INSERT INTO ludy_hr.shift_assignment (
-           org_id, legal_entity_id, employee_id, shift_template_id, work_date, work_location_id
+           org_id, legal_entity_id, employee_id, shift_template_id, work_date, work_location_id, publish_status
          )
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::date, $6::uuid)`,
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::date, $6::uuid, 'published')`,
         [
           o.orgId,
           o.defaultLeId,
@@ -454,6 +460,16 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
           `2026-08-${dd}`,
           day <= 15 ? locQ1.id : locQ7.id, // empA floats to Q7 for 5 days (40h)!
         ],
+      );
+    }
+    for (let day = 1; day <= 12; day += 1) {
+      const dd = String(day).padStart(2, '0');
+      await adminPool.query(
+        `INSERT INTO ludy_hr.shift_assignment (
+           org_id, legal_entity_id, employee_id, shift_template_id, work_date, work_location_id, publish_status
+         )
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::date, $6::uuid, 'published')`,
+        [o.orgId, o.defaultLeId, empC, shiftTpl.id, `2026-08-${dd}`, locQ7.id],
       );
     }
 
@@ -490,7 +506,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     });
     const julRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2026-07',
-      workingDays: 22,
+      workingDays: '22',
     });
     const julSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: julRun.runId });
     await o.exec(
@@ -505,7 +521,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     expect(julBranchCost.hasBranches).toBe(true);
     expect(julBranchCost.frozen).toBe(true);
     expect(julBranchCost.frozenAt).not.toBeNull();
-    expect(julBranchCost.reconciliationDriftVnd).toBe('0');
+    expect(julBranchCost.totals.reconciliationDriftVnd).toBe('0');
 
     // Verify frozen DB rows cannot be mutated after approval (trigger HR_BRANCH_ALLOCATION_FROZEN)
     await expect(
@@ -519,10 +535,11 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
 
     // 7. Seed 2026-08 attendance:
     // - empA: 20 worked days (15 at home Q1, 5 floating at Q7 = 40h), 1 late check-in (20 min) ->
-    //   policy Q1+Sales allows maxLateCount=1 => QUALIFIES for 1,000,000 VND AND is NEAR-MISS (remaining late margin = 0)!
-    //   meal allowance = 20 * 70,000 = 1,400,000 -> 1,200,000 exempt + 200,000 taxable!
-    // - empB: 14 worked days at Q1, 0 late -> matches Q1 branch policy (800,000 VND), meal = 14 * 50,000 = 700,000 (all exempt)
-    // - empC: 12 worked days at Q7, 0 late -> matches Sales dept policy (600,000 VND)
+    //   policy Q1+Sales allows maxLateCount=1 => QUALIFIES for 1,000,000 VND (remaining late margin = 0)!
+    //   lunch allowance = 20 * 70,000 = 1,400,000 -> 1,200,000 exempt + 200,000 taxable!
+    // - empB: 14 worked days at Q1, 0 late -> matches Q1 branch policy (800,000 VND), lunch = 14 * 50,000 = 700,000 (all exempt)
+    // - empC: 12 worked days at Q7, 2 late check-ins (20 min each) -> matches Sales dept policy (maxLateCount=1, 600,000 VND)
+    //   => fails by exactly 1 late check-in -> qualified=false, nearMiss=true, computedAttendanceBonus='0'!
     await seedWorkedDays({
       orgId: o.orgId,
       legalEntityId: o.defaultLeId,
@@ -552,64 +569,74 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       days: Array.from({ length: 12 }, (_, idx) => ({
         day: idx + 1,
         workLocationId: locQ7.id,
+        lateMinutes: idx < 2 ? 20 : 0,
       })),
     });
 
     // Open 2026-08 draft run
     const augRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2026-08',
-      workingDays: 22,
+      workingDays: '22',
     });
 
     // 8. Preview attendance pay (`hr.payroll.attendance_pay.preview`)
     const preview = await o.query<HrAttendancePayPreviewResult>(o.owner, 'hr.payroll.attendance_pay.preview', {
-      month: '2026-08',
       runId: augRun.runId,
     });
     expect(preview.runId).toBe(augRun.runId);
     expect(preview.runStatus).toBe('draft');
-    expect(preview.employees).toHaveLength(3);
+    expect(preview.llmCost).toBe(0);
+    expect(preview.rows).toHaveLength(3);
 
-    const rowA = preview.employees.find((e) => e.employeeId === empA)!;
-    const rowB = preview.employees.find((e) => e.employeeId === empB)!;
-    const rowC = preview.employees.find((e) => e.employeeId === empC)!;
+    const rowA = preview.rows.find((e) => e.employeeId === empA)!;
+    const rowB = preview.rows.find((e) => e.employeeId === empB)!;
+    const rowC = preview.rows.find((e) => e.employeeId === empC)!;
 
-    // Policy specificity checks
+    // Policy specificity & evaluation checks
     expect(rowA.policyScope).toBe('branch_department');
-    expect(rowA.attendanceBonusQualified).toBe(true);
-    expect(rowA.attendanceBonusNearMiss).toBe(true);
+    expect(rowA.qualified).toBe(true);
+    expect(rowA.nearMiss).toBe(false);
     expect(rowA.lateCount).toBe(1);
-    expect(rowA.computedAttendanceBonusVnd).toBe('1000000');
+    expect(rowA.computedAttendanceBonus).toBe('1000000');
     expect(rowA.workedDays).toBe('20');
-    expect(rowA.perDayAllowanceTotalVnd).toBe('1400000');
-    expect(rowA.perDayAllowanceExemptVnd).toBe('1200000');
-    expect(rowA.perDayAllowanceTaxableVnd).toBe('200000');
+    expect(rowA.computedPerDayAllowanceTotal).toBe('1400000');
+    expect(rowA.computedPerDayTaxExemptTotal).toBe('1200000');
+    expect(rowA.computedPerDayTaxableTotal).toBe('200000');
+    expect(rowA.mealPitCapExceeded).toBe(true);
     expect(rowA.perDayAllowances).toHaveLength(1);
-    expect(rowA.perDayAllowances[0]!.mealCapExceeded).toBe(true);
+    expect(rowA.perDayAllowances[0]!.capExceeded).toBe(true);
 
     expect(rowB.policyScope).toBe('branch');
-    expect(rowB.computedAttendanceBonusVnd).toBe('800000');
-    expect(rowB.perDayAllowanceTotalVnd).toBe('700000');
-    expect(rowB.perDayAllowanceExemptVnd).toBe('700000');
-    expect(rowB.perDayAllowanceTaxableVnd).toBe('0');
+    expect(rowB.qualified).toBe(true);
+    expect(rowB.computedAttendanceBonus).toBe('800000');
+    expect(rowB.computedPerDayAllowanceTotal).toBe('700000');
+    expect(rowB.computedPerDayTaxExemptTotal).toBe('700000');
+    expect(rowB.computedPerDayTaxableTotal).toBe('0');
 
     expect(rowC.policyScope).toBe('department');
-    expect(rowC.computedAttendanceBonusVnd).toBe('600000');
+    expect(rowC.qualified).toBe(false);
+    expect(rowC.nearMiss).toBe(true);
+    expect(rowC.nearMissReason).toBe('late_count_exceeded');
+    expect(rowC.lateCount).toBe(2);
+    expect(rowC.computedAttendanceBonus).toBe('0');
 
     // Deterministic checks (llmCost: 0)
-    expect(preview.deterministicChecks.some((c) => c.code === 'chuyen_can_near_miss' && c.llmCost === 0)).toBe(true);
-    expect(preview.deterministicChecks.some((c) => c.code === 'meal_pit_cap_exceeded' && c.llmCost === 0)).toBe(true);
+    expect(preview.deterministicChecks.some((c) => c.code === 'chuyen_can_near_miss' && c.llmCost === 0 && c.count === 1)).toBe(
+      true,
+    );
+    expect(preview.deterministicChecks.some((c) => c.code === 'meal_pit_cap_exceeded' && c.llmCost === 0 && c.count === 1)).toBe(
+      true,
+    );
 
     // 9. Manually override empB's attendanceBonus before syncing, then verify sync preserves empB's manual override
     const augSheetBefore = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
-    const lineA = augSheetBefore.lines.find((l) => l.employeeId === empA)!;
     const lineB = augSheetBefore.lines.find((l) => l.employeeId === empB)!;
-    const lineC = augSheetBefore.lines.find((l) => l.employeeId === empC)!;
+    const lineBInputsBefore = zHrPayrollInputs.parse(lineB.inputs);
 
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
       lineId: lineB.id,
       inputs: {
-        ...lineB.inputs,
+        ...lineBInputsBefore,
         attendanceBonus: '950000',
         attendanceBonusFromPolicy: false,
       },
@@ -621,25 +648,36 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       { runId: augRun.runId },
     );
     expect(syncRes1.runId).toBe(augRun.runId);
-    expect(syncRes1.updatedLines).toBeGreaterThanOrEqual(2);
-    expect(syncRes1.manualOverridesPreserved).toBeGreaterThanOrEqual(1);
-    expect(syncRes1.branchAllocationsRefreshed).toBeGreaterThanOrEqual(2);
+    expect(syncRes1.syncedAttendanceBonusLines).toBeGreaterThanOrEqual(1);
+    expect(syncRes1.syncedPerDayAllowanceLines).toBeGreaterThanOrEqual(2);
+    expect(syncRes1.skippedManualOverrideLines).toBe(1);
+    expect(syncRes1.branchAllocationCount).toBeGreaterThanOrEqual(2);
 
     const augSheetAfter1 = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
-    const lineAAfter1 = augSheetAfter1.lines.find((l) => l.employeeId === empA)!;
-    const lineBAfter1 = augSheetAfter1.lines.find((l) => l.employeeId === empB)!;
-    const lineCAfter1 = augSheetAfter1.lines.find((l) => l.employeeId === empC)!;
+    const lineAInputs1 = zHrPayrollInputs.parse(augSheetAfter1.lines.find((l) => l.employeeId === empA)!.inputs);
+    const lineBInputs1 = zHrPayrollInputs.parse(augSheetAfter1.lines.find((l) => l.employeeId === empB)!.inputs);
+    const lineCInputs1 = zHrPayrollInputs.parse(augSheetAfter1.lines.find((l) => l.employeeId === empC)!.inputs);
 
-    expect(lineAAfter1.inputs.attendanceBonus).toBe('1000000');
-    expect(lineAAfter1.inputs.attendanceBonusFromPolicy).toBe(true);
-    expect(lineAAfter1.inputs.allowances.find((a) => a.code === 'meal')?.amount).toBe('1400000');
-    expect(lineAAfter1.inputs.allowances.find((a) => a.code === 'meal')?.exempt).toBe('1200000');
-    expect(lineAAfter1.inputs.allowances.find((a) => a.code === 'meal')?.prorateWithBase).toBe(false);
+    expect(lineAInputs1.attendanceBonus).toBe('1000000');
+    expect(lineAInputs1.attendanceBonusFromPolicy).toBe(true);
+    expect(lineAInputs1.allowances.find((a) => a.code === 'lunch')).toMatchObject({
+      amount: '1400000',
+      exemptAmount: '1200000',
+      prorateWithBase: false,
+    });
 
     // Manual override on empB preserved
-    expect(lineBAfter1.inputs.attendanceBonus).toBe('950000');
-    expect(lineBAfter1.inputs.attendanceBonusFromPolicy).toBe(false);
-    expect(lineCAfter1.inputs.attendanceBonus).toBe('600000');
+    expect(lineBInputs1.attendanceBonus).toBe('950000');
+    expect(lineBInputs1.attendanceBonusFromPolicy).toBe(false);
+    expect(lineCInputs1.attendanceBonus).toBe('0');
+
+    // Invalid resetManualOverridesForLineId rejected with 404 HR_LINE_NOT_FOUND
+    await expect(
+      o.exec(o.owner, 'hr.payroll.run.sync_attendance_pay', {
+        runId: augRun.runId,
+        resetManualOverridesForLineId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: 'HR_LINE_NOT_FOUND', status: 404 });
 
     // Explicit reset overrides empB back to policy (800,000)
     const syncRes2 = await o.exec<HrRunSyncAttendancePayResult>(
@@ -647,11 +685,12 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       'hr.payroll.run.sync_attendance_pay',
       { runId: augRun.runId, resetManualOverridesForLineId: lineB.id },
     );
-    expect(syncRes2.updatedLines).toBeGreaterThanOrEqual(1);
+    expect(syncRes2.syncedAttendanceBonusLines).toBe(1);
+    expect(syncRes2.skippedManualOverrideLines).toBe(0);
     const augSheetAfter2 = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
-    const lineBAfter2 = augSheetAfter2.lines.find((l) => l.employeeId === empB)!;
-    expect(lineBAfter2.inputs.attendanceBonus).toBe('800000');
-    expect(lineBAfter2.inputs.attendanceBonusFromPolicy).toBe(true);
+    const lineBInputs2 = zHrPayrollInputs.parse(augSheetAfter2.lines.find((l) => l.employeeId === empB)!.inputs);
+    expect(lineBInputs2.attendanceBonus).toBe('800000');
+    expect(lineBInputs2.attendanceBonusFromPolicy).toBe(true);
 
     // Sync on already-approved July run must fail with 409 HR_RUN_NOT_DRAFT
     await expect(
@@ -687,11 +726,11 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       ],
     });
     const afterTimekeeping = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
-    const lineBMealAfterTk = afterTimekeeping.lines
-      .find((l) => l.employeeId === empB)!
-      .inputs.allowances.find((a) => a.code === 'meal');
+    const lineBLunchAfterTk = zHrPayrollInputs
+      .parse(afterTimekeeping.lines.find((l) => l.employeeId === empB)!.inputs)
+      .allowances.find((a) => a.code === 'lunch');
     // workingDays(22) - unpaidLeaveDays(2) = 20 worked days * 50,000 = 1,000,000
-    expect(lineBMealAfterTk?.amount).toBe('1000000');
+    expect(lineBLunchAfterTk?.amount).toBe('1000000');
 
     //     b) runSyncLeave batches per_worked_day refresh cleanly across multiple changed employees
     await o.exec(o.owner, 'hr.payroll.leave.set', {
@@ -711,10 +750,14 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     // empA: (22 - 1) * 70,000 = 1,470,000 (exempt 1,200,000)
     // empB: (22 - 3) * 50,000 = 950,000 (exempt 950,000)
     expect(
-      afterLeaveSync.lines.find((l) => l.employeeId === empA)!.inputs.allowances.find((a) => a.code === 'meal')?.amount,
+      zHrPayrollInputs
+        .parse(afterLeaveSync.lines.find((l) => l.employeeId === empA)!.inputs)
+        .allowances.find((a) => a.code === 'lunch')?.amount,
     ).toBe('1470000');
     expect(
-      afterLeaveSync.lines.find((l) => l.employeeId === empB)!.inputs.allowances.find((a) => a.code === 'meal')?.amount,
+      zHrPayrollInputs
+        .parse(afterLeaveSync.lines.find((l) => l.employeeId === empB)!.inputs)
+        .allowances.find((a) => a.code === 'lunch')?.amount,
     ).toBe('950000');
 
     // Re-sync attendance pay before checking branch cost so worked days / attendanceBonus reflect attendance
@@ -727,18 +770,33 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       month: '2026-08',
     });
     expect(selfA.month).toBe('2026-08');
-    expect(selfA.workedDays).toBe('20');
-    expect(selfA.lateCount).toBe(1);
-    expect(selfA.policy?.scope).toBe('branch_department');
-    expect(selfA.policy?.bonusAmountVnd).toBe('1000000');
-    expect(selfA.qualified).toBe(true);
-    expect(selfA.nearMiss).toBe(true);
-    expect(selfA.remainingMargins.lateRemaining).toBe(0);
-    expect(selfA.mealCapProgress.capVnd).toBe('1200000');
-    expect(selfA.mealCapProgress.accruedVnd).toBe('1400000');
-    expect(selfA.mealCapProgress.exemptVnd).toBe('1200000');
-    expect(selfA.mealCapProgress.taxableVnd).toBe('200000');
-    expect(selfA.mealCapProgress.exceeded).toBe(true);
+    expect(selfA.metrics.workedDays).toBe('20');
+    expect(selfA.metrics.lateCount).toBe(1);
+    expect(selfA.attendanceBonus?.policyScope).toBe('branch_department');
+    expect(selfA.attendanceBonus?.bonusAmount).toBe('1000000');
+    expect(selfA.attendanceBonus?.qualified).toBe(true);
+    expect(selfA.attendanceBonus?.nearMiss).toBe(false);
+    expect(selfA.attendanceBonus?.remainingMargins.lateRemaining).toBe(0);
+    expect(selfA.perWorkedDayTotals.mealCapMonthlyLimit).toBe('1200000');
+    expect(selfA.perWorkedDayTotals.mealAccruedAmount).toBe('1400000');
+    expect(selfA.perWorkedDayTotals.mealTaxExemptUsed).toBe('1200000');
+    expect(selfA.perWorkedDayTotals.taxableTotal).toBe('200000');
+    expect(selfA.perWorkedDayTotals.mealCapExceeded).toBe(true);
+
+    // Approved `unpaid_leave` row in `ludy_hr.leave_request` is counted accurately in `hr.self.attendance_pay.get`
+    await adminPool.query(
+      `INSERT INTO ludy_hr.leave_request (
+         org_id, legal_entity_id, employee_id, month, start_on, end_on, kind, days, status
+       )
+       VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-09', '2026-09-05', '2026-09-05', 'unpaid_leave', 1, 'approved')`,
+      [o.orgId, o.defaultLeId, empB],
+    );
+    const selfBSep = await o.query<HrSelfAttendancePayResult>(o.staffB, 'hr.self.attendance_pay.get', {
+      month: '2026-09',
+    });
+    expect(selfBSep.metrics.unpaidLeaveDays).toBe('1');
+    expect(selfBSep.attendanceBonus?.qualified).toBe(false);
+    expect(selfBSep.attendanceBonus?.failedReasons).toContain('unpaid_leave_exceeded');
 
     // Unlinked member rejected with 403 HR_SELF_NOT_LINKED
     await expect(
@@ -746,13 +804,14 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     ).rejects.toMatchObject({ code: 'HR_SELF_NOT_LINKED', status: 403 });
 
     // 12. Multi-branch actual payroll cost & cross-branch floater allocation (`hr.payroll.branch_cost.get`)
-    //     Add a large overtime/bonus spike to empC (Q7) so Q7 spikes >20% MoM vs July!
+    //     Add a large bonus spike to empC (Q7) so Q7 spikes >20% MoM vs July!
     const augSheetPreBonus = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
     const lineCNow = augSheetPreBonus.lines.find((l) => l.employeeId === empC)!;
+    const lineCNowInputs = zHrPayrollInputs.parse(lineCNow.inputs);
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
       lineId: lineCNow.id,
       inputs: {
-        ...lineCNow.inputs,
+        ...lineCNowInputs,
         bonus: '10000000',
       },
     });
@@ -762,8 +821,8 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     });
     expect(augBranchCost.hasBranches).toBe(true);
     expect(augBranchCost.frozen).toBe(false);
-    expect(augBranchCost.reconciliationDriftVnd).toBe('0');
-    expect(augBranchCost.priorMonth).toBe('2026-07');
+    expect(augBranchCost.totals.reconciliationDriftVnd).toBe('0');
+    expect(augBranchCost.priorMonth?.month).toBe('2026-07');
     expect(augBranchCost.branches).toHaveLength(2);
 
     // Floater symmetry: empA worked 5 days (40h) at Q7 while home is Q1
@@ -772,19 +831,20 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     expect(augBranchCost.totals.floaterCostLentVnd).toBe(augBranchCost.totals.floaterCostBorrowedVnd);
     expect(money(augBranchCost.totals.floaterCostLentVnd).gt(0)).toBe(true);
     expect(augBranchCost.floaterTransfers).toHaveLength(1);
-    expect(augBranchCost.floaterTransfers[0]!.fromLocationId).toBe(locQ1.id);
-    expect(augBranchCost.floaterTransfers[0]!.toLocationId).toBe(locQ7.id);
-    expect(augBranchCost.floaterTransfers[0]!.hoursTransferred).toBe('40.00');
+    expect(augBranchCost.floaterTransfers[0]!.fromWorkLocationId).toBe(locQ1.id);
+    expect(augBranchCost.floaterTransfers[0]!.toWorkLocationId).toBe(locQ7.id);
+    expect(augBranchCost.floaterTransfers[0]!.hours).toBe('40.00');
 
     // Sum of branch employerCostVnd matches run totals to the exact VND
     const branchSum = toMoney(
-      augBranchCost.branches.reduce((acc, b) => acc.plus(money(b.employerCostVnd)), money(0)),
+      augBranchCost.branches.reduce((acc, b) => acc.plus(money(b.employerCostVnd)), money('0')),
     );
     expect(branchSum).toBe(augBranchCost.totals.employerCostVnd);
 
     // Q7 spiked >20% MoM vs July due to floater + 10M bonus
     const q7Row = augBranchCost.branches.find((b) => b.workLocationId === locQ7.id)!;
-    expect(q7Row.spikeFlag).toBe(true);
+    expect(q7Row.momDeltaPct).not.toBeNull();
+    expect(money(q7Row.momDeltaPct!).gte(money('20'))).toBe(true);
     expect(augBranchCost.deterministicChecks.some((c) => c.code === 'branch_labor_cost_spike' && c.llmCost === 0)).toBe(
       true,
     );
@@ -808,14 +868,12 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     );
     expect(xlsxRes.filename).toContain('2026-08');
     expect(xlsxRes.branchCount).toBe(2);
-    expect(xlsxRes.floaterTransferCount).toBe(1);
-    const xlsxBytes = new Uint8Array(Buffer.from(xlsxRes.contentBase64, 'base64'));
+    expect(xlsxRes.totalEmployerCostVnd).toBe(augBranchCost.totals.employerCostVnd);
+    const xlsxBytes = new Uint8Array(Buffer.from(xlsxRes.base64, 'base64'));
     const xlsxInspection = await inspectBranchPayrollCostWorkbook(xlsxBytes);
     expect(xlsxInspection.sheetNames).toHaveLength(3);
     expect(xlsxInspection.formulaCells).toBe(0);
-    expect(xlsxInspection.branchRowCount).toBe(2);
-    expect(xlsxInspection.floaterRowCount).toBe(1);
-    expect(xlsxInspection.allTextValues.some((v) => v === "'=Chi nhanh Quan 1")).toBe(true);
+    expect(xlsxInspection.stringValues.some((v) => v === "'=Chi nhanh Quan 1")).toBe(true);
 
     const exportAuditRows = (
       await adminPool.query<{ detail: unknown }>(
@@ -844,6 +902,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     expect(branchSpikeItem?.count).toBeGreaterThanOrEqual(1);
     const ownerFeedJson = JSON.stringify(ownerFeed);
     expect(ownerFeedJson).not.toContain('Nguyen Van An');
+    expect(ownerFeedJson).not.toContain('Le Minh Cuong');
     expect(ownerFeedJson).not.toContain(augBranchCost.totals.employerCostVnd);
 
     const branchMgrFeed = await o.query<HrActionFeedResult>(o.branchMgr, 'hr.action_feed', {
@@ -870,7 +929,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     });
     expect(augBranchFrozen.frozen).toBe(true);
     expect(augBranchFrozen.frozenAt).not.toBeNull();
-    expect(augBranchFrozen.reconciliationDriftVnd).toBe('0');
+    expect(augBranchFrozen.totals.reconciliationDriftVnd).toBe('0');
     expect(augBranchFrozen.totals.employerCostVnd).toBe(augBranchCost.totals.employerCostVnd);
   });
 });

@@ -18,6 +18,7 @@ import {
 import {
   HR_DEFAULT_WORKING_DAYS,
   tableWrite,
+  vietnamToday,
   zHrAttendancePayPreviewAsk,
   zHrAttendancePayPreviewResult,
   zHrPayrollInputs,
@@ -221,6 +222,20 @@ function currentPerDayAllowanceSum(inputs: HrPayrollInputs): string {
     }
   }
   return toMoney(total.toDecimalPlaces(0));
+}
+
+function isAllowancesManualOverride(existing: HrPayrollInputs): boolean {
+  return (
+    existing.allowancesFromCatalog === false ||
+    (existing.allowancesFromCatalog == null && existing.allowances.length > 0)
+  );
+}
+
+function isAttendanceBonusManualOverride(existing: HrPayrollInputs): boolean {
+  return (
+    existing.attendanceBonusFromPolicy === false ||
+    (existing.attendanceBonusFromPolicy == null && !money(existing.attendanceBonus ?? '0').isZero())
+  );
 }
 
 async function computeRunAttendancePayPreviewData(
@@ -446,7 +461,7 @@ async function computeRunAttendancePayPreviewData(
     const attendanceBonusDiff = toMoney(
       money(computedAttendanceBonus).minus(money(currentAttendanceBonus)),
     );
-    const attendanceBonusManualOverride = existing.attendanceBonusFromPolicy === false;
+    const attendanceBonusManualOverride = isAttendanceBonusManualOverride(existing);
 
     const perDayEval = evaluatePerDayAllowancesForEmployee(
       perDayByEmp.get(line.employee_id) ?? [],
@@ -455,7 +470,7 @@ async function computeRunAttendancePayPreviewData(
     );
     const currentPerDay = currentPerDayAllowanceSum(existing);
     const perDayDiff = toMoney(money(perDayEval.totalAmount).minus(money(currentPerDay)));
-    const allowancesManualOverride = existing.allowancesFromCatalog === false;
+    const allowancesManualOverride = isAllowancesManualOverride(existing);
 
     if (attendanceBonusManualOverride || allowancesManualOverride) {
       manualOverrideCount += 1;
@@ -693,9 +708,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
     const payRun = await loadRun(ctx, parsed.runId);
     if (payRun.status !== 'draft') throw notDraft();
 
-    const { preview, workedDaysByEmployee, computedBonusByLineId } =
-      await computeRunAttendancePayPreviewData(ctx, payRun.id);
-
+    // Lock draft pay lines FOR UPDATE before reading preview data to eliminate TOCTOU races.
     const [lines, people] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.payroll_line')
@@ -710,17 +723,28 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       ),
     ]);
 
-    const empIdsToRefreshCatalog = lines
-      .filter((line) => {
-        const existing = parseInputs(line.inputs);
-        const resetThis = parsed.resetManualOverridesForLineId === line.id;
-        return existing.allowancesFromCatalog !== false || resetThis;
-      })
-      .map((l) => l.employee_id);
+    if (parsed.resetManualOverridesForLineId !== undefined) {
+      const targetLine = lines.find((l) => l.id === parsed.resetManualOverridesForLineId);
+      if (!targetLine) {
+        throw new DomainError('HR_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng lương này');
+      }
+      if (!people.has(targetLine.employee_id)) {
+        throw new DomainError(
+          'HR_RUN_STALE',
+          409,
+          'Nhân sự của dòng lương này không còn nằm trong kỳ tính lương; hãy tính lại bảng lương trước',
+        );
+      }
+    }
 
+    const { preview, workedDaysByEmployee, computedBonusByLineId } =
+      await computeRunAttendancePayPreviewData(ctx, payRun.id);
+
+    // Load active catalog allowances for all locked pay lines so skipped manual overrides are counted accurately.
+    const allLockedEmpIds = [...new Set(lines.map((l) => l.employee_id))];
     const catalogAllowancesByEmp = await loadActiveRecurringAllowancesByEmployee(
       ctx,
-      empIdsToRefreshCatalog,
+      allLockedEmpIds,
       payRun.legal_entity_id,
       payRun.month,
       {
@@ -750,10 +774,10 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       let nextAttendanceBonus = existing.attendanceBonus;
       let nextAttendanceBonusFromPolicy = existing.attendanceBonusFromPolicy;
       let bonusSkipped = false;
-      if (existing.attendanceBonusFromPolicy !== false || resetThis) {
+      const bonusManualOverride = isAttendanceBonusManualOverride(existing);
+      if (!bonusManualOverride || resetThis) {
         nextAttendanceBonus = computedBonus;
         nextAttendanceBonusFromPolicy = true;
-        syncedAttendanceBonusLines += 1;
       } else {
         bonusSkipped = true;
       }
@@ -765,12 +789,12 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       const hasPerDayCatalog =
         catalogList !== undefined && catalogList.some((a) => a.calcBasis === 'per_worked_day');
       const hadPerDayExisting = existing.allowances.some((a) => a.calcBasis === 'per_worked_day');
+      const allowancesManualOverride = isAllowancesManualOverride(existing);
 
-      if (existing.allowancesFromCatalog !== false || resetThis) {
+      if (!allowancesManualOverride || resetThis) {
         if (hasPerDayCatalog || hadPerDayExisting) {
           nextAllowances = catalogList ?? [];
           nextAllowancesFromCatalog = true;
-          syncedPerDayAllowanceLines += 1;
         }
       } else if (hasPerDayCatalog || hadPerDayExisting) {
         allowancesSkipped = true;
@@ -779,6 +803,19 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       if (bonusSkipped || allowancesSkipped) {
         skippedManualOverrideLines += 1;
       }
+
+      const bonusChanged =
+        nextAttendanceBonus !== existing.attendanceBonus ||
+        nextAttendanceBonusFromPolicy !== existing.attendanceBonusFromPolicy;
+      const allowancesChanged =
+        nextAllowancesFromCatalog !== existing.allowancesFromCatalog ||
+        JSON.stringify(nextAllowances) !== JSON.stringify(existing.allowances);
+
+      if (!bonusChanged && !allowancesChanged) {
+        continue;
+      }
+      if (bonusChanged) syncedAttendanceBonusLines += 1;
+      if (allowancesChanged) syncedPerDayAllowanceLines += 1;
 
       const merged = zHrPayrollInputs.parse({
         ...existing,
@@ -839,8 +876,7 @@ export const hrSelfAttendancePayGet = defineQuery({
     const selfEmp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
     if (!selfEmp) throw selfNotLinked();
 
-    const nowDate = new Date();
-    const asOfDate = nowDate.toISOString().slice(0, 10);
+    const asOfDate = vietnamToday(new Date());
     const month = parsed.month ?? asOfDate.slice(0, 7);
     const start = monthStart(month);
     const end = monthEnd(month);
@@ -882,6 +918,7 @@ export const hrSelfAttendancePayGet = defineQuery({
         .where('sa.org_id', '=', ctx.orgId)
         .where('sa.legal_entity_id', '=', selfEmp.legal_entity_id)
         .where('sa.employee_id', '=', selfEmp.id)
+        .where('sa.publish_status', '=', 'published')
         .where('sa.work_date', '>=', start)
         .where('sa.work_date', '<=', end)
         .execute(),
@@ -993,7 +1030,7 @@ export const hrSelfAttendancePayGet = defineQuery({
     let paidLeaveDec = money('0');
     let unpaidLeaveDec = money('0');
     for (const lr of leaveRows) {
-      if (lr.kind === 'unpaid') {
+      if (lr.kind === 'unpaid_leave') {
         unpaidLeaveDec = unpaidLeaveDec.plus(lr.days);
       } else if (
         lr.kind === 'annual_leave' ||

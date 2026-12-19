@@ -12,9 +12,10 @@
 import { createHash } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
+import { sql } from 'kysely';
 import { money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
 import {
-  tableWrite,
+  vietnamToday,
   zHrBranchPayrollCostAsk,
   zHrBranchPayrollCostExportAsk,
   zHrBranchPayrollCostExportResult,
@@ -39,7 +40,6 @@ import {
 import { amountCell } from './declaration-xlsx.ts';
 import { MANAGERS, userOf } from './employees.ts';
 import { neutralizeFormulaText, resolveScopedEntity } from './executive-dashboard.ts';
-import { hrManifest } from './manifest.ts';
 import { monthEnd, monthStart } from './payroll-dates.ts';
 
 const UNASSIGNED_KEY = '__unassigned__';
@@ -922,6 +922,7 @@ async function loadPriorMonthBranchSnapshot(
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', prevMonth)
+    .where('status', '<>', 'draft')
     .orderBy('created_at', 'desc')
     .limit(1)
     .executeTakeFirst();
@@ -1035,7 +1036,7 @@ async function computeBranchPayrollCostReport(
       };
       targetMonth = found.month;
     } else {
-      targetMonth = input.month ?? new Date().toISOString().slice(0, 7);
+      targetMonth = input.month ?? vietnamToday(new Date()).slice(0, 7);
     }
   }
 
@@ -1105,8 +1106,7 @@ async function computeBranchPayrollCostReport(
 
   const frozenRows = storedRows.filter((r) => r.frozen_at !== null);
   const isFrozen = frozenRows.length > 0;
-  const liveCalc = await computeLiveRunBranchAllocation(ctx, run);
-  const hasBranches = isFrozen ? true : liveCalc.hasBranches;
+  const hasBranches = isFrozen ? true : activeBranchesCount > 0;
 
   if (!hasBranches) {
     return {
@@ -1129,6 +1129,13 @@ async function computeBranchPayrollCostReport(
       }),
     };
   }
+
+  // Only run full live allocation when draft (not frozen), or when frozen has non-zero floater transfers to detail.
+  const frozenHasFloaters =
+    isFrozen &&
+    frozenRows.some((r) => nonNegVnd(safeMoney(r.floater_cost_lent_vnd)).gt(0));
+  const liveCalc =
+    !isFrozen || frozenHasFloaters ? await computeLiveRunBranchAllocation(ctx, run) : null;
 
   // For frozen (approved/paid/closed) runs, always serve the immutable frozen snapshot rows!
   // For draft runs, compute live from current draft payroll lines + attendance/shifts so totals stay 100% fresh.
@@ -1165,7 +1172,7 @@ async function computeBranchPayrollCostReport(
           floaterCostBorrowedVnd: toMoney(nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd))),
           allocationMethod: r.allocation_method as HrBranchAllocationMethod,
         }))
-    : liveCalc.allocation.buckets;
+    : liveCalc!.allocation.buckets;
 
   const priorSnapshot = await loadPriorMonthBranchSnapshot(ctx, legalEntityId, run.month);
 
@@ -1261,38 +1268,47 @@ async function computeBranchPayrollCostReport(
     };
   });
 
-  const floaterTransfers: HrBranchFloaterTransferRow[] = liveCalc.allocation.floaterTransfers.map(
-    (t) => {
-      const fromLabel = labelFor(t.fromWorkLocationId);
-      const toLabel = labelFor(t.toWorkLocationId);
-      return {
-        fromWorkLocationId: t.fromWorkLocationId,
-        fromWorkLocationCode: fromLabel.code,
-        fromWorkLocationName: fromLabel.name,
-        toWorkLocationId: t.toWorkLocationId,
-        toWorkLocationCode: toLabel.code,
-        toWorkLocationName: toLabel.name,
-        floaterEmployeeCount: t.floaterEmployeeCount,
-        hours: t.hours,
-        costVnd: t.costVnd,
-      };
-    },
-  );
+  // For frozen runs, only emit live floater transfers when their sum matches the frozen lent total
+  // so post-approval profile/shift edits never produce transfer rows contradicting frozen branch totals.
+  const rawTransfers = liveCalc?.allocation.floaterTransfers ?? [];
+  const rawTransfersSum = rawTransfers.reduce((acc, t) => acc.plus(money(t.costVnd)), money('0'));
+  const transfersToEmit =
+    !isFrozen || rawTransfersSum.equals(totFloaterCostLent) ? rawTransfers : [];
 
-  // Distinct employee count across the run's calculated pay lines.
-  const distinctEmpCountRow = await ctx.trx
+  const floaterTransfers: HrBranchFloaterTransferRow[] = transfersToEmit.map((t) => {
+    const fromLabel = labelFor(t.fromWorkLocationId);
+    const toLabel = labelFor(t.toWorkLocationId);
+    return {
+      fromWorkLocationId: t.fromWorkLocationId,
+      fromWorkLocationCode: fromLabel.code,
+      fromWorkLocationName: fromLabel.name,
+      toWorkLocationId: t.toWorkLocationId,
+      toWorkLocationCode: toLabel.code,
+      toWorkLocationName: toLabel.name,
+      floaterEmployeeCount: t.floaterEmployeeCount,
+      hours: t.hours,
+      costVnd: t.costVnd,
+    };
+  });
+
+  // Independent SQL aggregate over the run's calculated pay lines for genuine drift reconciliation.
+  const runLineAgg = await ctx.trx
     .selectFrom('ludy_hr.payroll_line')
-    .select(({ fn }) => fn.count<string>('id').as('cnt'))
+    .select([
+      sql<number>`pg_catalog.count(*)::int`.as('cnt'),
+      sql<string>`pg_catalog.coalesce(pg_catalog.sum(gross::numeric), 0)::text`.as('sum_gross'),
+      sql<string>`pg_catalog.coalesce(pg_catalog.sum(net::numeric), 0)::text`.as('sum_net'),
+      sql<string>`pg_catalog.coalesce(pg_catalog.sum(employer_cost::numeric), 0)::text`.as('sum_employer_cost'),
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('run_id', '=', run.id)
     .where('kind', '=', 'pay')
     .where('status', '=', 'calculated')
     .executeTakeFirst();
-  const runEmployeeCount = Number(distinctEmpCountRow?.cnt ?? 0);
-
-  const runGrossVnd = isFrozen ? toMoney(totGross) : liveCalc.allocation.runGrossVnd;
-  const runNetVnd = isFrozen ? toMoney(totNet) : liveCalc.allocation.runNetVnd;
-  const runEmployerCostVnd = isFrozen ? toMoney(totEmpCost) : liveCalc.allocation.runEmployerCostVnd;
+  const runEmployeeCount = Number(runLineAgg?.cnt ?? 0);
+  const runGrossVnd = toMoney(nonNegVnd(safeMoney(runLineAgg?.sum_gross)));
+  const runNetVnd = toMoney(nonNegVnd(safeMoney(runLineAgg?.sum_net)));
+  const runEmployerCostVnd = toMoney(nonNegVnd(safeMoney(runLineAgg?.sum_employer_cost)));
   const driftVnd = toMoney(totEmpCost.minus(money(runEmployerCostVnd)).toDecimalPlaces(0));
 
   const deterministicChecks: HrAttendancePayDeterministicCheck[] = [];
@@ -1376,6 +1392,78 @@ export async function computeBranchCostSpikeCountForEntity(
   legalEntityId: string,
   month: string,
 ): Promise<number> {
+  // Fast path: compare materialized `payroll_branch_allocation` rows directly without scanning attendance/shifts.
+  const [curRun, prevRun] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', month)
+      .orderBy('created_at', 'desc')
+      .limit(1)
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', priorMonthOf(month))
+      .where('status', '<>', 'draft')
+      .orderBy('created_at', 'desc')
+      .limit(1)
+      .executeTakeFirst(),
+  ]);
+  if (!curRun || !prevRun) return 0;
+
+  // Fast path applies when current run is frozen (non-draft); draft runs always compute fresh
+  // so edits via `hr.payroll.line.inputs.set` are reflected immediately without stale snapshots.
+  if (curRun.status !== 'draft') {
+    const [curStored, prevStored] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_branch_allocation')
+        .select(['work_location_id', 'employer_cost_vnd', 'floater_cost_borrowed_vnd', 'employee_count'])
+        .where('org_id', '=', ctx.orgId)
+        .where('run_id', '=', curRun.id)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_branch_allocation')
+        .select(['work_location_id', 'employer_cost_vnd', 'floater_cost_borrowed_vnd', 'employee_count'])
+        .where('org_id', '=', ctx.orgId)
+        .where('run_id', '=', prevRun.id)
+        .execute(),
+    ]);
+
+    if (curStored.length > 0 && prevStored.length > 0) {
+      const prevByKey = new Map<string, { employerCost: DecimalValue; floaterBorrowed: DecimalValue }>();
+      for (const r of prevStored) {
+        const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
+        const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd));
+        if (r.employee_count === 0 && empCost.isZero() && floater.isZero()) continue;
+        prevByKey.set(r.work_location_id ?? UNASSIGNED_KEY, {
+          employerCost: empCost,
+          floaterBorrowed: floater,
+        });
+      }
+      let spikeCount = 0;
+      for (const r of curStored) {
+        const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
+        const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd));
+        if (r.employee_count === 0 && empCost.isZero() && floater.isZero()) continue;
+        const prior = prevByKey.get(r.work_location_id ?? UNASSIGNED_KEY);
+        if (!prior) continue;
+        const empSpiked =
+          prior.employerCost.gt(0) &&
+          empCost.minus(prior.employerCost).div(prior.employerCost).times(100).gte(SPIKE_THRESHOLD_PCT);
+        const floaterSpiked =
+          prior.floaterBorrowed.gt(0) &&
+          floater.minus(prior.floaterBorrowed).div(prior.floaterBorrowed).times(100).gte(SPIKE_THRESHOLD_PCT);
+        if (empSpiked || floaterSpiked) spikeCount += 1;
+      }
+      return spikeCount;
+    }
+  }
+
   const { report } = await computeBranchPayrollCostReport(ctx, {
     legalEntityId,
     month,
@@ -1396,8 +1484,14 @@ function setSafeText(cell: ExcelJS.Cell, value: string): void {
 }
 
 function setMoneyCell(cell: ExcelJS.Cell, vnd: string): void {
-  cell.value = amountCell(vnd);
-  cell.numFmt = '#,##0';
+  const a = amountCell(vnd);
+  cell.value = a.value;
+  if (a.kind === 'number') {
+    cell.numFmt = a.numFmt;
+  } else {
+    cell.numFmt = EXCEL_TEXT_FMT;
+    cell.alignment = { horizontal: 'right' };
+  }
 }
 
 function setDecimalCell(cell: ExcelJS.Cell, value: string): void {

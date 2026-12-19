@@ -59,7 +59,7 @@ export type HrAttendancePayNearMissReason =
 
 export interface HrAttendancePayDeterministicCheck {
   code: HrAttendancePayCheckCode;
-  severity: 'info' | 'warning';
+  severity: 'info' | 'warn';
   count: number;
   llmCost: 0;
   summaryVi: string;
@@ -105,7 +105,7 @@ export function evaluateAttendancePayDeterministicChecks(
   if (nearMissCount > 0) {
     checks.push({
       code: 'chuyen_can_near_miss',
-      severity: 'warning',
+      severity: 'warn',
       count: nearMissCount,
       llmCost: 0,
       summaryVi: `${nearMissCount} nhân sự suýt đạt thưởng Chuyên cần trong kỳ, cần HR rà soát lại chấm công trước khi chốt bảng lương.`,
@@ -136,7 +136,7 @@ export function evaluateAttendancePayDeterministicChecks(
   if (branchSpikeCount > 0) {
     checks.push({
       code: 'branch_labor_cost_spike',
-      severity: 'warning',
+      severity: 'warn',
       count: branchSpikeCount,
       llmCost: 0,
       summaryVi: `${branchSpikeCount} chi nhánh tăng chi phí nhân công thực tế hoặc chi phí điều chuyển từ ${threshold.toFixed(0)}% trở lên so với tháng trước.`,
@@ -202,6 +202,7 @@ export interface HrAttendancePayBranchSpikeAliasFact {
   previousEmployerCostVnd: string | null;
   deltaPercent: string | null;
   floaterCostBorrowedVnd: string;
+  previousFloaterCostBorrowedVnd?: string | null;
   floaterCostLentVnd: string;
 }
 
@@ -331,7 +332,16 @@ const ALLOWED_BRANCH_SPIKE_KEYS = new Set<string>([
   'previousEmployerCostVnd',
   'deltaPercent',
   'floaterCostBorrowedVnd',
+  'previousFloaterCostBorrowedVnd',
   'floaterCostLentVnd',
+]);
+
+const ALLOWED_SOURCE_KEYS = new Set([
+  'month',
+  'summary',
+  'nearMissEmployees',
+  'mealCapExceededEmployees',
+  'branchSpikes',
 ]);
 
 const FORBIDDEN_AUTO_MUTATE_RE =
@@ -490,9 +500,7 @@ export function buildAttendancePayBriefPrompt(
   allowedBAliases: Set<string>;
 } {
   const src = input.source;
-  if (typeof src !== 'object' || src === null) {
-    throw new PayrollPromptLeakError();
-  }
+  assertAllowedKeys(src, ALLOWED_SOURCE_KEYS);
   const month = requireMonth(src.month);
   assertAllowedKeys(src.summary, ALLOWED_SUMMARY_KEYS);
   const summary = {
@@ -513,48 +521,73 @@ export function buildAttendancePayBriefPrompt(
     throw new PayrollPromptLeakError();
   }
 
+  // Validate every supplied row before slicing so no untrusted payload past index 40 bypasses key/leak guards.
+  const validatedNearMiss = src.nearMissEmployees.map((row) => {
+    assertAllowedKeys(row, ALLOWED_NEAR_MISS_KEYS);
+    const alias = requireAlias(row.alias, STRICT_E_ALIAS_RE);
+    const lateCount = requireNonNegativeInt(row.lateCount);
+    const earlyLeaveCount = requireNonNegativeInt(row.earlyLeaveCount);
+    const unpaidLeaveDays = requireDecimal(row.unpaidLeaveDays);
+    const missingCheckoutCount = requireNonNegativeInt(row.missingCheckoutCount);
+    const potentialBonusVnd = requireDecimal(row.potentialBonusVnd);
+    const reason = requireNearMissReason(row.reason);
+    return { alias, lateCount, earlyLeaveCount, unpaidLeaveDays, missingCheckoutCount, potentialBonusVnd, reason };
+  });
+
+  const validatedMealCap = src.mealCapExceededEmployees.map((row) => {
+    assertAllowedKeys(row, ALLOWED_MEAL_CAP_KEYS);
+    const alias = requireAlias(row.alias, STRICT_E_ALIAS_RE);
+    const totalVnd = requireDecimal(row.totalVnd);
+    const exemptVnd = requireDecimal(row.exemptVnd);
+    const taxableVnd = requireDecimal(row.taxableVnd);
+    return { alias, totalVnd, exemptVnd, taxableVnd };
+  });
+
+  const validatedBranches = src.branchSpikes.map((row) => {
+    assertAllowedKeys(row, ALLOWED_BRANCH_SPIKE_KEYS);
+    const alias = requireAlias(row.alias, STRICT_B_ALIAS_RE);
+    const currentEmployerCostVnd = requireDecimal(row.currentEmployerCostVnd);
+    const previousEmployerCostVnd = requireOptionalDecimal(row.previousEmployerCostVnd);
+    const deltaPercent = requireOptionalDecimal(row.deltaPercent);
+    const floaterCostBorrowedVnd = requireDecimal(row.floaterCostBorrowedVnd);
+    const previousFloaterCostBorrowedVnd =
+      row.previousFloaterCostBorrowedVnd === undefined
+        ? null
+        : requireOptionalDecimal(row.previousFloaterCostBorrowedVnd);
+    const floaterCostLentVnd = requireDecimal(row.floaterCostLentVnd);
+    return {
+      alias,
+      currentEmployerCostVnd,
+      previousEmployerCostVnd,
+      deltaPercent,
+      floaterCostBorrowedVnd,
+      previousFloaterCostBorrowedVnd,
+      floaterCostLentVnd,
+    };
+  });
+
   const allowedEAliases = new Set<string>();
   const allowedBAliases = new Set<string>();
 
-  const nearMissLines = src.nearMissEmployees
+  const nearMissLines = validatedNearMiss
     .slice(0, ATTENDANCE_PAY_BRIEF_PROMPT_LIMIT)
     .map((row) => {
-      assertAllowedKeys(row, ALLOWED_NEAR_MISS_KEYS);
-      const alias = requireAlias(row.alias, STRICT_E_ALIAS_RE);
-      allowedEAliases.add(alias);
-      const lateCount = requireNonNegativeInt(row.lateCount);
-      const earlyLeaveCount = requireNonNegativeInt(row.earlyLeaveCount);
-      const unpaidLeaveDays = requireDecimal(row.unpaidLeaveDays);
-      const missingCheckoutCount = requireNonNegativeInt(row.missingCheckoutCount);
-      const potentialBonusVnd = requireDecimal(row.potentialBonusVnd);
-      const reason = requireNearMissReason(row.reason);
-      return `  - ${alias}: reason=${reason}, late=${lateCount}, earlyLeave=${earlyLeaveCount}, unpaidLeaveDays=${unpaidLeaveDays}, missingCheckout=${missingCheckoutCount}, potentialBonusVnd=${potentialBonusVnd}`;
+      allowedEAliases.add(row.alias);
+      return `  - ${row.alias}: reason=${row.reason}, late=${row.lateCount}, earlyLeave=${row.earlyLeaveCount}, unpaidLeaveDays=${row.unpaidLeaveDays}, missingCheckout=${row.missingCheckoutCount}, potentialBonusVnd=${row.potentialBonusVnd}`;
     });
 
-  const mealCapLines = src.mealCapExceededEmployees
+  const mealCapLines = validatedMealCap
     .slice(0, ATTENDANCE_PAY_BRIEF_PROMPT_LIMIT)
     .map((row) => {
-      assertAllowedKeys(row, ALLOWED_MEAL_CAP_KEYS);
-      const alias = requireAlias(row.alias, STRICT_E_ALIAS_RE);
-      allowedEAliases.add(alias);
-      const totalVnd = requireDecimal(row.totalVnd);
-      const exemptVnd = requireDecimal(row.exemptVnd);
-      const taxableVnd = requireDecimal(row.taxableVnd);
-      return `  - ${alias}: totalVnd=${totalVnd}, exemptVnd=${exemptVnd}, taxableVnd=${taxableVnd}`;
+      allowedEAliases.add(row.alias);
+      return `  - ${row.alias}: totalVnd=${row.totalVnd}, exemptVnd=${row.exemptVnd}, taxableVnd=${row.taxableVnd}`;
     });
 
-  const branchLines = src.branchSpikes
+  const branchLines = validatedBranches
     .slice(0, ATTENDANCE_PAY_BRIEF_PROMPT_LIMIT)
     .map((row) => {
-      assertAllowedKeys(row, ALLOWED_BRANCH_SPIKE_KEYS);
-      const alias = requireAlias(row.alias, STRICT_B_ALIAS_RE);
-      allowedBAliases.add(alias);
-      const currentEmployerCostVnd = requireDecimal(row.currentEmployerCostVnd);
-      const previousEmployerCostVnd = requireOptionalDecimal(row.previousEmployerCostVnd);
-      const deltaPercent = requireOptionalDecimal(row.deltaPercent);
-      const floaterCostBorrowedVnd = requireDecimal(row.floaterCostBorrowedVnd);
-      const floaterCostLentVnd = requireDecimal(row.floaterCostLentVnd);
-      return `  - ${alias}: currentEmployerCostVnd=${currentEmployerCostVnd}, previousEmployerCostVnd=${previousEmployerCostVnd ?? 'none'}, deltaPercent=${deltaPercent ?? 'none'}, floaterBorrowedVnd=${floaterCostBorrowedVnd}, floaterLentVnd=${floaterCostLentVnd}`;
+      allowedBAliases.add(row.alias);
+      return `  - ${row.alias}: currentEmployerCostVnd=${row.currentEmployerCostVnd}, previousEmployerCostVnd=${row.previousEmployerCostVnd ?? 'none'}, deltaPercent=${row.deltaPercent ?? 'none'}, floaterBorrowedVnd=${row.floaterCostBorrowedVnd}, previousFloaterBorrowedVnd=${row.previousFloaterCostBorrowedVnd ?? 'none'}, floaterLentVnd=${row.floaterCostLentVnd}`;
     });
 
   const body = [
@@ -747,6 +780,18 @@ export async function askAttendancePayBrief(
     forbidden,
   );
 
+  const evaluatedBranchRows = input.source.branchSpikes.map((b) => ({
+    alias: b.alias,
+    currentEmployerCostVnd: b.currentEmployerCostVnd,
+    previousEmployerCostVnd: b.previousEmployerCostVnd,
+    floaterCostBorrowedVnd: b.floaterCostBorrowedVnd,
+    ...(b.previousFloaterCostBorrowedVnd !== undefined
+      ? { previousFloaterCostBorrowedVnd: b.previousFloaterCostBorrowedVnd }
+      : {}),
+  }));
+  const detectedBranchSpikeCount = evaluatedBranchRows.filter((b) => isBranchCostSpike(b)).length;
+  const effectiveBranchSpikeCount = Math.max(detectedBranchSpikeCount, input.source.summary.branchSpikeCount);
+
   const checks = evaluateAttendancePayDeterministicChecks({
     nearMissRows: Array.from({ length: input.source.summary.nearMissCount }, () => ({
       nearMiss: true,
@@ -754,18 +799,10 @@ export async function askAttendancePayBrief(
     mealCapRows: Array.from({ length: input.source.summary.mealCapExceededCount }, () => ({
       taxableVnd: '1',
     })),
-    branchRows:
-      input.source.branchSpikes.length > 0
-        ? input.source.branchSpikes.map((b) => ({
-            alias: b.alias,
-            currentEmployerCostVnd: b.currentEmployerCostVnd,
-            previousEmployerCostVnd: b.previousEmployerCostVnd,
-            floaterCostBorrowedVnd: b.floaterCostBorrowedVnd,
-          }))
-        : Array.from({ length: input.source.summary.branchSpikeCount }, () => ({
-            currentEmployerCostVnd: '120',
-            previousEmployerCostVnd: '100',
-          })),
+    branchRows: Array.from({ length: effectiveBranchSpikeCount }, () => ({
+      currentEmployerCostVnd: '120',
+      previousEmployerCostVnd: '100',
+    })),
   });
 
   const deterministic = buildDeterministicAttendancePayBrief(input);
@@ -834,7 +871,7 @@ export async function askAttendancePayBrief(
     String(s.mealCapExceededCount),
     String(s.branchCount),
     String(s.branchSpikeCount),
-    ...input.source.nearMissEmployees.flatMap((row) => [
+    ...input.source.nearMissEmployees.slice(0, ATTENDANCE_PAY_BRIEF_PROMPT_LIMIT).flatMap((row) => [
       row.alias,
       String(row.lateCount),
       String(row.earlyLeaveCount),
@@ -842,18 +879,21 @@ export async function askAttendancePayBrief(
       String(row.missingCheckoutCount),
       ...formatAmountVariants(row.potentialBonusVnd),
     ]),
-    ...input.source.mealCapExceededEmployees.flatMap((row) => [
+    ...input.source.mealCapExceededEmployees.slice(0, ATTENDANCE_PAY_BRIEF_PROMPT_LIMIT).flatMap((row) => [
       row.alias,
       ...formatAmountVariants(row.totalVnd),
       ...formatAmountVariants(row.exemptVnd),
       ...formatAmountVariants(row.taxableVnd),
     ]),
-    ...input.source.branchSpikes.flatMap((row) => [
+    ...input.source.branchSpikes.slice(0, ATTENDANCE_PAY_BRIEF_PROMPT_LIMIT).flatMap((row) => [
       row.alias,
       ...formatAmountVariants(row.currentEmployerCostVnd),
       ...(row.previousEmployerCostVnd ? formatAmountVariants(row.previousEmployerCostVnd) : []),
       ...formatPercentVariants(row.deltaPercent),
       ...formatAmountVariants(row.floaterCostBorrowedVnd),
+      ...(row.previousFloaterCostBorrowedVnd
+        ? formatAmountVariants(row.previousFloaterCostBorrowedVnd)
+        : []),
       ...formatAmountVariants(row.floaterCostLentVnd),
     ]),
   ].filter(Boolean);

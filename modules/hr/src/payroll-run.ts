@@ -1828,7 +1828,7 @@ export const runImportTimekeeping = defineCommand({
       ...resolveDraftLineTarget(byLineId, people, row.lineId),
     }));
     // Refresh per_worked_day catalog allowances in one batched query when unpaidLeaveDays or daysNotEmployed change.
-    const perDayRefreshWorkedDays = new Map<string, ReturnType<typeof money>>();
+    const perDayRefreshWorkedDays = new Map<string, string>();
     const perDayRefreshEmpIds: string[] = [];
     for (const { row, line, existing } of resolvedRows) {
       if (
@@ -2075,7 +2075,7 @@ export const runSyncLeave = defineCommand({
       nextMaternity: { days: string; fromLedger: boolean };
       needsPerDayRefresh: boolean;
     }> = [];
-    const perDayRefreshWorkedDays = new Map<string, ReturnType<typeof money>>();
+    const perDayRefreshWorkedDays = new Map<string, string>();
     const perDayRefreshEmpIds: string[] = [];
 
     for (const row of locked) {
