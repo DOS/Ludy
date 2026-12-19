@@ -91,6 +91,7 @@ describe('describeDesktopNotification and resolveNotificationUrl', () => {
     expect(resolveNotificationUrl(LUDY, `/acme/%2E%2e/other-org/meetings/${meetingId}`)).toBeNull();
     expect(resolveNotificationUrl(LUDY, `/acme/.%2e/other-org/meetings/${meetingId}`)).toBeNull();
     expect(resolveNotificationUrl(LUDY, `/acme/%252e%252e/other-org/meetings/${meetingId}`)).toBeNull();
+    expect(resolveNotificationUrl(LUDY, `/acme/%2525252e%2525252e/other-org/meetings/${meetingId}`)).toBeNull();
     expect(resolveNotificationUrl(LUDY, `/acme/./meetings/${meetingId}`)).toBeNull();
     expect(resolveNotificationUrl(LUDY, `/acme/%2e/meetings/${meetingId}`)).toBeNull();
     expect(resolveNotificationUrl(LUDY, `/o/acme/../other-org/meetings/${meetingId}`)).toBeNull();
@@ -130,6 +131,17 @@ describe('describeDesktopNotification and resolveNotificationUrl', () => {
     expect(resolveNotificationUrl(LUDY, `/${'a'.repeat(63)}-/meetings/${meetingId}`)).toBeNull();
     expect(buildPrepMeetingUrl(LUDY, 'acme-', meetingId)).toBeNull();
     expect(buildPrepMeetingUrl(LUDY, '-acme', meetingId)).toBeNull();
+
+    // Reserved /o/ prefix must never backtrack to accept invalid or missing org slugs.
+    expect(resolveNotificationUrl(LUDY, `/o/a-/meetings/${meetingId}`)).toBeNull();
+    expect(resolveNotificationUrl(LUDY, `/o/-acme/meetings/${meetingId}`)).toBeNull();
+    expect(resolveNotificationUrl(LUDY, `/o/${slug65}/meetings/${meetingId}`)).toBeNull();
+    expect(resolveNotificationUrl(LUDY, `/o/INVALID/meetings/${meetingId}`)).toBeNull();
+    expect(resolveNotificationUrl(LUDY, '/o//login')).toBeNull();
+    expect(resolveNotificationUrl(LUDY, '/o/')).toBeNull();
+    expect(resolveNotificationUrl(LUDY, `/o/o/meetings/${meetingId}`)).toBeNull();
+    expect(resolveNotificationUrl(LUDY, `/o/%61cme/meetings/${meetingId}`)).toBeNull();
+    expect(buildPrepMeetingUrl(LUDY, 'o', meetingId)).toBeNull();
   });
 });
 
@@ -684,6 +696,51 @@ describe('createNotificationPoller', () => {
     await poller.pollNow();
     expect(shown).toEqual([]);
     poller.stop();
+
+    // Mid-flight sign-out during an active poll must also stop the timer and clear stale session state.
+    let midSession: NotificationTargetSession | null = {
+      ludyUrl: LUDY,
+      token: 'crx_mid',
+      orgSlug: 'acme',
+      notificationsEnabled: true,
+    };
+    let midTimers = 0;
+    let releaseMid!: (res: Response) => void;
+    let holdMid = false;
+    const midPoller = createNotificationPoller({
+      fetch: async () => {
+        if (holdMid) {
+          holdMid = false;
+          return new Promise<Response>((resolve) => {
+            releaseMid = resolve;
+          });
+        }
+        return json(200, { json: { items: [itemA] } });
+      },
+      getSession: () => midSession,
+      isOptedIn: () => true,
+      showNotification: (n) => void shown.push(n.body),
+      openExternal: async () => undefined,
+      onUnauthorized: async () => undefined,
+      setInterval: () => {
+        midTimers += 1;
+        return midTimers;
+      },
+      clearInterval: () => {
+        midTimers = Math.max(0, midTimers - 1);
+      },
+    });
+    midPoller.refreshConfig();
+    await midPoller.pollNow();
+    expect(midTimers).toBe(1);
+    holdMid = true;
+    const inFlightPoll = midPoller.pollNow();
+    midSession = null;
+    releaseMid(json(200, { json: { items: [itemB, itemA] } }));
+    await inFlightPoll;
+    expect(midTimers).toBe(0);
+    expect(shown).toEqual([]);
+    midPoller.stop();
   });
 
   it('refreshes active unread IDs (LRU), prevents >MAX_SEEN_IDS baseline floods, and skips blank item IDs (#10205)', async () => {
@@ -721,8 +778,16 @@ describe('createNotificationPoller', () => {
     // Second poll with identical 550 unread items + blank IDs must emit zero notifications.
     await pollerA.pollNow();
     expect(shownA).toEqual([]);
-    // Third poll adding one genuinely new item emits exactly that 1 notification.
-    feed = [mkItem(MAX_SEEN_IDS + 51, false), ...baselineItems];
+    // Shrinking a >500-item unread baseline in newest-first order (marking newest read, then removing it) must not evict older active unread items.
+    const newestFirst = [...baselineItems].reverse();
+    feed = [{ ...newestFirst[0]!, read: true }, ...newestFirst.slice(1)];
+    await pollerA.pollNow();
+    expect(shownA).toEqual([]);
+    feed = newestFirst.slice(2);
+    await pollerA.pollNow();
+    expect(shownA).toEqual([]);
+    // Next poll adding one genuinely new item emits exactly that 1 notification.
+    feed = [mkItem(MAX_SEEN_IDS + 51, false), ...newestFirst.slice(2)];
     await pollerA.pollNow();
     expect(shownA).toHaveLength(1);
     pollerA.stop();

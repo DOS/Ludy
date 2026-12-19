@@ -11,11 +11,12 @@ import { DesktopApiError, fetchDesktopNotifications, type DesktopNotificationIte
 export const DESKTOP_NOTIFICATION_POLL_MS = 45_000;
 export const MAX_NOTIFICATIONS_PER_POLL = 5;
 export const MAX_SEEN_IDS = 500;
+// Hard memory ceiling for seenSet when an unread backlog exceeds MAX_SEEN_IDS.
 const MAX_SEEN_IDS_HARD_CAP = 5_000;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/i;
-const ORG_PATH_RE = /^\/(?:o\/)?([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)\//;
+const ORG_SLUG_SEGMENT_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const WEEKLY_LINK_QUERY = '?tool=digest';
 
 export interface NotificationPresentation {
@@ -33,7 +34,7 @@ function validUuid(value: string | null | undefined): string | null {
 function validSlug(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim().toLowerCase();
-  return SLUG_RE.test(trimmed) ? trimmed : null;
+  return trimmed !== 'o' && SLUG_RE.test(trimmed) ? trimmed : null;
 }
 
 /**
@@ -121,6 +122,7 @@ function hasDotSegment(rawPathname: string): boolean {
   for (const segment of rawPathname.split('/')) {
     if (segment === '.' || segment === '..') return true;
     let current = segment;
+    let stabilized = false;
     for (let pass = 0; pass < 3; pass += 1) {
       let decoded: string;
       try {
@@ -137,11 +139,28 @@ function hasDotSegment(rawPathname: string): boolean {
       ) {
         return true;
       }
-      if (decoded === current) break;
+      if (decoded === current) {
+        stabilized = true;
+        break;
+      }
       current = decoded;
     }
+    if (!stabilized) return true;
   }
   return false;
+}
+
+function matchOrgPrefix(pathname: string): string | null {
+  if (pathname.startsWith('/o/')) {
+    const match = /^\/o\/([^/]+)\//.exec(pathname);
+    if (!match) return null;
+    const slug = match[1];
+    return slug !== undefined && slug !== 'o' && ORG_SLUG_SEGMENT_RE.test(slug) ? match[0] : null;
+  }
+  const match = /^\/([^/]+)\//.exec(pathname);
+  if (!match) return null;
+  const slug = match[1];
+  return slug !== undefined && slug !== 'o' && ORG_SLUG_SEGMENT_RE.test(slug) ? match[0] : null;
 }
 
 /** Resolves a safe relative path against the configured ludyUrl origin, rejecting foreign or malformed URLs. */
@@ -151,14 +170,14 @@ export function resolveNotificationUrl(ludyUrl: string, path: string): string | 
   if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\') || hasControlChar(path)) return null;
   const rawPathname = extractRawPathname(path);
   if (hasDotSegment(rawPathname)) return null;
-  const rawOrgMatch = ORG_PATH_RE.exec(rawPathname);
-  if (!rawOrgMatch) return null;
+  const rawOrgPrefix = matchOrgPrefix(rawPathname);
+  if (rawOrgPrefix === null) return null;
   try {
     const resolved = new URL(path, checkedBase.url);
     const baseOrigin = new URL(checkedBase.url).origin;
     if (resolved.origin !== baseOrigin) return null;
-    const resolvedOrgMatch = ORG_PATH_RE.exec(resolved.pathname);
-    if (!resolvedOrgMatch || resolvedOrgMatch[0] !== rawOrgMatch[0]) return null;
+    const resolvedOrgPrefix = matchOrgPrefix(resolved.pathname);
+    if (resolvedOrgPrefix === null || resolvedOrgPrefix !== rawOrgPrefix) return null;
     if (resolved.username !== '' || resolved.password !== '') return null;
     return resolved.toString();
   } catch {
@@ -225,6 +244,11 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   let inFlightKey: string | null = null;
   const seenSet = new Set<string>();
 
+  const promoteSeen = (id: string) => {
+    if (seenSet.has(id)) seenSet.delete(id);
+    seenSet.add(id);
+  };
+
   const evictSeen = (limit: number) => {
     while (seenSet.size > limit) {
       const oldest = seenSet.values().next().value;
@@ -234,8 +258,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   };
 
   const touchSeen = (id: string, limit: number) => {
-    if (seenSet.has(id)) seenSet.delete(id);
-    seenSet.add(id);
+    promoteSeen(id);
     evictSeen(limit);
   };
 
@@ -332,21 +355,22 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
 
         if (!baselineDone) {
           for (const { item, id } of validItems) {
-            if (item.read) touchSeen(id, seenLimit);
+            if (item.read) promoteSeen(id);
           }
           for (const { item, id } of validItems) {
-            if (!item.read) touchSeen(id, seenLimit);
+            if (!item.read) promoteSeen(id);
           }
+          evictSeen(seenLimit);
           baselineDone = true;
           return;
         }
 
-        // Refresh already-seen IDs still present in the latest poll (read first, unread last) so active unread items stay MRU.
+        // Refresh already-seen IDs still present in the latest poll (read first, unread last) before evicting.
         for (const { item, id } of validItems) {
-          if (item.read && seenSet.has(id)) touchSeen(id, seenLimit);
+          if (item.read && seenSet.has(id)) promoteSeen(id);
         }
         for (const { item, id } of validItems) {
-          if (!item.read && seenSet.has(id)) touchSeen(id, seenLimit);
+          if (!item.read && seenSet.has(id)) promoteSeen(id);
         }
         evictSeen(seenLimit);
 
