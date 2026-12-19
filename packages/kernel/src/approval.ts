@@ -104,6 +104,9 @@ const POLICIES: Record<string, CommandPolicy> = {
   'finance.marketplace_fee_clearing.record': LEDGER,
   // The settlement of an approved supplier payment (#3700 S3c) records a bank voucher (Dr 331 / Cr the bank) from the bank line of the transfer and moves the payment to paid: the same rule.
   'finance.supplier_payment.settle.record': LEDGER,
+  // Standalone TK 141 employee advance disbursement and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks: the same rule.
+  'finance.advance_request.approve': LEDGER,
+  'finance.expense_claim.approve': LEDGER,
   // What opens the way to spend on an ad platform (ADR-0043 point 1, #2294): a plain base-role policy, no approval
   // permission and no ledger. Owners and admins approve (Q2), with four-eyes and the one-person path (P10): an owner alone
   // approves their own request, flagged self_approved; with two eligible approvers someone other than an author approves.
@@ -182,7 +185,8 @@ export function liveApprovalCommands(): string[] {
 // 35: the proposal-only twin that fills a contact's missing email or phone from an Inbox conversation after human confirmation (kernel.party.fill_contact_approved, #8311, in ENGAGE_PROPOSALS) was given its approval policy.
 // 36: the proposal-only twin that sends one fixed approved WhatsApp Business outbound template notice within the monthly VND cap and proven PDPL consent (crm.whatsapp.template_send_approved, #9795, in ENGAGE_PROPOSALS) was given its approval policy.
 // 37: the proposal-only twin that suppresses an opted-out campaign reply sender after human confirmation (email.reply.suppress_approved, #9834) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 37;
+// 38: standalone TK 141 employee advance disbursement (finance.advance_request.approve) and expense claim / settlement (finance.expense_claim.approve, #10102) were given their ledger approval policy.
+export const APPROVAL_POLICY_VERSION = 38;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

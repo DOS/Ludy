@@ -134,8 +134,11 @@ export interface LudyFinanceSchema {
   'ludy_finance.einvoice_draft_line': FinanceEinvoiceDraftLineTable;
   'ludy_finance.einvoice_notice': FinanceEinvoiceNoticeTable;
   'ludy_finance.einvoice_series': FinanceEinvoiceSeriesTable;
+  'ludy_finance.employee_advance': FinanceEmployeeAdvanceTable;
   'ludy_finance.entry_review_mark': FinanceEntryReviewMarkTable;
   'ludy_finance.expense_budget': FinanceExpenseBudgetTable;
+  'ludy_finance.expense_claim': FinanceExpenseClaimTable;
+  'ludy_finance.expense_claim_line': FinanceExpenseClaimLineTable;
   'ludy_finance.export_template': FinanceExportTemplateTable;
   'ludy_finance.fct_assessment': FinanceFctAssessmentTable;
   'ludy_finance.fixed_asset': FinanceFixedAssetTable;
@@ -2692,6 +2695,28 @@ export interface FinanceEntryReviewMarkTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_finance.employee_advance */
+export interface FinanceEmployeeAdvanceTable {
+  org_id: string;
+  id: ColumnType<string, string | undefined, string>;
+  legal_entity_id: string;
+  party_id: string;
+  advance_date: string;
+  due_date: string | null;
+  amount: string;
+  settled_amount: ColumnType<string, string | undefined, string>;
+  currency: ColumnType<string, string | undefined, string>;
+  payout_account: string;
+  purpose: string;
+  status: ColumnType<string, string | undefined, string>;
+  proposal_id: string | null;
+  payout_voucher_id: string | null;
+  payout_journal_entry_id: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.expense_budget */
 export interface FinanceExpenseBudgetTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2703,6 +2728,60 @@ export interface FinanceExpenseBudgetTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.expense_claim */
+export interface FinanceExpenseClaimTable {
+  org_id: string;
+  id: ColumnType<string, string | undefined, string>;
+  legal_entity_id: string;
+  party_id: string;
+  kind: string;
+  advance_id: string | null;
+  claim_date: string;
+  title: string;
+  total_net: ColumnType<string, string | undefined, string>;
+  total_vat: ColumnType<string, string | undefined, string>;
+  total_amount: string;
+  delta_amount: ColumnType<string, string | undefined, string>;
+  delta_mode: ColumnType<string, string | undefined, string>;
+  payout_account: string | null;
+  has_vat_non_cash_risk: ColumnType<boolean, boolean | undefined, boolean>;
+  has_missing_invoice: ColumnType<boolean, boolean | undefined, boolean>;
+  ly_flags: ColumnType<unknown, unknown, unknown>;
+  status: ColumnType<string, string | undefined, string>;
+  proposal_id: string | null;
+  settlement_journal_entry_id: string | null;
+  delta_voucher_id: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.expense_claim_line */
+export interface FinanceExpenseClaimLineTable {
+  org_id: string;
+  id: ColumnType<string, string | undefined, string>;
+  legal_entity_id: string;
+  claim_id: string;
+  line_no: number;
+  expense_date: string;
+  description: string;
+  expense_account: string;
+  amount_net: ColumnType<string, string | undefined, string>;
+  vat_amount: ColumnType<string, string | undefined, string>;
+  vat_deductible: ColumnType<boolean, boolean | undefined, boolean>;
+  total: string;
+  payment_method: string;
+  vendor_name: string | null;
+  vendor_tax_code: string | null;
+  invoice_series: string | null;
+  invoice_number: string | null;
+  invoice_date: string | null;
+  purchase_document_id: string | null;
+  receipt_file_id: string | null;
+  vat_non_cash_risk: ColumnType<boolean, boolean | undefined, boolean>;
+  missing_vat_invoice: ColumnType<boolean, boolean | undefined, boolean>;
 }
 
 /** ludy_finance.export_template */

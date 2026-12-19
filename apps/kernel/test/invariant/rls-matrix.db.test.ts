@@ -196,10 +196,7 @@ const PENDING_TABLES = new Set<string>([
   // #8732 (Upgrade 3 Slice 1/3, step 1; Refs #8572): ludy_finance.owner_tax_confirmation and ludy_finance.period_carry_forward graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #8905 (TT58-1, step 1; Refs #8461): ludy_finance.micro_enterprise_profile graduated to active RLS checks in Step 1.
-  // #10102 (Wave 5C-B1, Step 0; Refs #10099): standalone TK 141 employee advance and multi-line expense claim tables. Land before their tables.
-  'ludy_finance.employee_advance',
-  'ludy_finance.expense_claim',
-  'ludy_finance.expense_claim_line',
+  // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
   // #10100 (Wave 5C-A1, Step 0; Refs #10099): recurring sales invoice schedule and idempotent run tables. Land before their tables.
   'ludy_finance.recurring_sales_invoice',
   'ludy_finance.recurring_sales_invoice_run',

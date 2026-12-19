@@ -612,6 +612,42 @@ export type CashForecastItemTable = Refine<
   }
 >;
 
+// Standalone TK 141 Employee Advances & Multi-line Expense Claims (#10102, Wave 5C-B1; Refs #10099).
+export const EMPLOYEE_ADVANCE_CURRENCIES = ['VND'] as const;
+export type EmployeeAdvanceCurrency = (typeof EMPLOYEE_ADVANCE_CURRENCIES)[number];
+export const EMPLOYEE_ADVANCE_STATUSES = ['draft', 'pending_approval', 'disbursed', 'partially_settled', 'settled', 'cancelled'] as const;
+export type EmployeeAdvanceStatus = (typeof EMPLOYEE_ADVANCE_STATUSES)[number];
+export const EXPENSE_CLAIM_KINDS = ['advance_settlement', 'direct_reimbursement'] as const;
+export type ExpenseClaimKind = (typeof EXPENSE_CLAIM_KINDS)[number];
+export const EXPENSE_CLAIM_DELTA_MODES = ['none', 'keep_open', 'refund_now', 'payout_now'] as const;
+export type ExpenseClaimDeltaMode = (typeof EXPENSE_CLAIM_DELTA_MODES)[number];
+export const EXPENSE_CLAIM_STATUSES = ['draft', 'pending_approval', 'approved', 'rejected', 'cancelled'] as const;
+export type ExpenseClaimStatus = (typeof EXPENSE_CLAIM_STATUSES)[number];
+export const EXPENSE_CLAIM_LINE_PAYMENT_METHODS = ['cash', 'bank'] as const;
+export type ExpenseClaimLinePaymentMethod = (typeof EXPENSE_CLAIM_LINE_PAYMENT_METHODS)[number];
+
+export type EmployeeAdvanceTable = Refine<
+  G.FinanceEmployeeAdvanceTable,
+  {
+    currency: ColumnType<EmployeeAdvanceCurrency, EmployeeAdvanceCurrency | undefined, EmployeeAdvanceCurrency>;
+    status: ColumnType<EmployeeAdvanceStatus, EmployeeAdvanceStatus | undefined, EmployeeAdvanceStatus>;
+  }
+>;
+export type ExpenseClaimTable = Refine<
+  G.FinanceExpenseClaimTable,
+  {
+    kind: ColumnType<ExpenseClaimKind, ExpenseClaimKind, ExpenseClaimKind>;
+    delta_mode: ColumnType<ExpenseClaimDeltaMode, ExpenseClaimDeltaMode | undefined, ExpenseClaimDeltaMode>;
+    status: ColumnType<ExpenseClaimStatus, ExpenseClaimStatus | undefined, ExpenseClaimStatus>;
+  }
+>;
+export type ExpenseClaimLineTable = Refine<
+  G.FinanceExpenseClaimLineTable,
+  {
+    payment_method: ColumnType<ExpenseClaimLinePaymentMethod, ExpenseClaimLinePaymentMethod, ExpenseClaimLinePaymentMethod>;
+  }
+>;
+
 // Monthly operating expense budgets and recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892).
 export const EXPENSE_BUDGET_CATEGORIES = ['rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
 export type ExpenseBudgetCategory = (typeof EXPENSE_BUDGET_CATEGORIES)[number];
@@ -4414,7 +4450,10 @@ type Refined = Tables<{
   'ludy_finance.channel_settlement_line': ChannelSettlementLineTable;
   'ludy_finance.stock_alias': StockAliasTable;
   'ludy_finance.cash_forecast_item': CashForecastItemTable;
+  'ludy_finance.employee_advance': EmployeeAdvanceTable;
   'ludy_finance.expense_budget': ExpenseBudgetTable;
+  'ludy_finance.expense_claim': ExpenseClaimTable;
+  'ludy_finance.expense_claim_line': ExpenseClaimLineTable;
   'ludy_finance.recurring_expense_template': RecurringExpenseTemplateTable;
   'ludy_finance.recurring_expense_generation': RecurringExpenseGenerationTable;
   'ludy_finance.household_profile': HouseholdProfileTable;

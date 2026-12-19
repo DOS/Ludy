@@ -484,6 +484,32 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_legal',
     reason: 'Name of the counterparty representative who confirmed or disputed an accounting balance confirmation letter (#9888); audit evidence kept with accounting records and deleted on org purge',
   },
+  // Standalone TK 141 employee advances and multi-line expense claims (#10102, Wave 5C-B1; Refs #10099).
+  'ludy_finance.employee_advance.purpose': {
+    kind: 'other',
+    handling: 'keep_org',
+    reason: 'Business purpose entered for a TK 141 employee cash advance (#10102); operational accounting record kept with the org and deleted on org purge',
+  },
+  'ludy_finance.expense_claim.title': {
+    kind: 'other',
+    handling: 'keep_org',
+    reason: 'Title entered for an expense claim or advance settlement (#10102); operational accounting record kept with the org and deleted on org purge',
+  },
+  'ludy_finance.expense_claim_line.description': {
+    kind: 'other',
+    handling: 'keep_org',
+    reason: 'Line-item expense description on an expense claim (#10102); operational accounting record kept with the org and deleted on org purge',
+  },
+  'ludy_finance.expense_claim_line.vendor_name': {
+    kind: 'name',
+    handling: 'keep_legal',
+    reason: 'Supplier name recorded on an expense claim line for VAT deductibility and accounting audit trail (#10102); kept with accounting records and deleted on org purge',
+  },
+  'ludy_finance.expense_claim_line.vendor_tax_code': {
+    kind: 'tax_code',
+    handling: 'keep_legal',
+    reason: 'Supplier tax code recorded on an expense claim line for 5M VND non-cash VAT grouping and accounting audit trail (#10102); kept with accounting records and deleted on org purge',
+  },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
   'ludy_kernel.channel_connection.display_name': {
