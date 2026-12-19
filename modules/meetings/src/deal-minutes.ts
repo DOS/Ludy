@@ -12,17 +12,67 @@ import {
   DEAL_MINUTES_LINE_CHARS,
   DEAL_MINUTES_MEETINGS_MAX,
   DEAL_MINUTES_SUMMARY_CHARS,
-  holdsContactDetail,
+  heldInSentSequence,
   zDealMinutes,
   zDealMinutesInput,
   type DealMinutes,
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { minuteFactsHeldBack, type MinuteFact } from './minute-facts.ts';
 import { vnDay } from './retention.ts';
 import { ROLES, userOf } from './transcript.ts';
 
 const cut = (value: string, max: number) => Array.from(value.replace(/\s+/gu, ' ').trim()).slice(0, max).join('');
+
+type DealMinutesLine = DealMinutes['lines'][number];
+
+/**
+ * The lines of one meeting for the model: its summary, its decisions (at most DEAL_MINUTES_DECISIONS_MAX) and its action item titles (at most DEAL_MINUTES_ITEMS_MAX), each cut. A line that holds a
+ * contact detail, or holds one together with its neighbours (a number or an address broken over two or three lines, #9110), is left out, and before the cap so a left-out item does not take a place.
+ * The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989). Pure.
+ */
+export function dealMinutesLines(meeting: { summary: string; decisions: readonly unknown[]; items: readonly string[] }): DealMinutesLine[] {
+  const facts: Array<MinuteFact & { kind: DealMinutesLine['kind'] }> = [];
+  const summary = cut(meeting.summary, DEAL_MINUTES_SUMMARY_CHARS);
+  if (summary !== '') facts.push({ kind: 'summary', raw: meeting.summary, shown: summary });
+  // Every decision is read, so that the held-set sees the one after the last that is kept (a number is never cut in the middle by the cap); the cap is applied to the ones that are kept.
+  for (const d of meeting.decisions.filter((d): d is string => typeof d === 'string')) {
+    const shown = cut(d, DEAL_MINUTES_LINE_CHARS);
+    if (shown !== '') facts.push({ kind: 'decision', raw: d, shown });
+  }
+  for (const title of meeting.items) {
+    const shown = cut(title, DEAL_MINUTES_LINE_CHARS);
+    if (shown !== '') facts.push({ kind: 'item', raw: title, shown });
+  }
+  const held = minuteFactsHeldBack(facts);
+  const lines: DealMinutesLine[] = [];
+  let decisions = 0;
+  let items = 0;
+  facts.forEach((fact, index) => {
+    if (held[index]) return;
+    if (fact.kind === 'decision') {
+      if (decisions >= DEAL_MINUTES_DECISIONS_MAX) return;
+      decisions += 1;
+    }
+    if (fact.kind === 'item') {
+      if (items >= DEAL_MINUTES_ITEMS_MAX) return;
+      items += 1;
+    }
+    lines.push({ kind: fact.kind, text: fact.shown });
+  });
+  // The caps have made the last decision and the first item neighbours that were never compared: the lines that are SENT are judged again (the sent form of each line is its text).
+  return guardSentDealLines(lines);
+}
+
+/**
+ * The lines of the deal's meetings, in the order the model reads them (after the caps, meeting after meeting), without any that holds a contact detail alone or with its neighbours: the check is made over the
+ * whole sequence that is sent, so a number split between the last line of one meeting and the first of the next is held too (#9110). Pure.
+ */
+export function guardSentDealLines(lines: readonly DealMinutesLine[]): DealMinutesLine[] {
+  const held = heldInSentSequence(lines.map((line) => line.text));
+  return lines.filter((_line, index) => held[index] !== true);
+}
 
 export const dealMinutesExcerpt = defineQuery({
   name: 'meetings.deal.minutes_excerpt',
@@ -70,21 +120,15 @@ export const dealMinutesExcerpt = defineQuery({
     const lines: DealMinutes['lines'] = [];
     for (const { id } of meetings) {
       const result = results.find((r) => r.meeting_id === id);
-      const summary = result ? cut(result.summary, DEAL_MINUTES_SUMMARY_CHARS) : '';
-      if (summary !== '') lines.push({ kind: 'summary', text: summary });
-      const decisions = result && Array.isArray(result.decisions) ? (result.decisions as unknown[]) : [];
-      for (const d of decisions.filter((d): d is string => typeof d === 'string').slice(0, DEAL_MINUTES_DECISIONS_MAX)) {
-        const text = cut(d, DEAL_MINUTES_LINE_CHARS);
-        if (text !== '') lines.push({ kind: 'decision', text });
-      }
-      // The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989), before the cap so a left-out item does not take a place.
-      const outward = items.filter((i) => i.meeting_id === id && !holdsContactDetail(i.title));
-      for (const item of outward.slice(0, DEAL_MINUTES_ITEMS_MAX)) {
-        const text = cut(item.title, DEAL_MINUTES_LINE_CHARS);
-        if (text !== '' && !holdsContactDetail(text)) lines.push({ kind: 'item', text });
-      }
+      lines.push(
+        ...dealMinutesLines({
+          summary: result ? result.summary : '',
+          decisions: result && Array.isArray(result.decisions) ? (result.decisions as unknown[]) : [],
+          items: items.filter((i) => i.meeting_id === id).map((i) => i.title),
+        }),
+      );
     }
-    return zDealMinutes.parse({ lines });
+    return zDealMinutes.parse({ lines: guardSentDealLines(lines) });
   },
 });
 

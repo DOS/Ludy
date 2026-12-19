@@ -39,9 +39,20 @@ export function factFlat(value: string, max: number = MEETING_FACT_TEXT_CHARS, e
 // A fact flattened without any cut, and in NFKC: what a join of facts reads as. Each fact is sent whole in a join, so the 300-unit cut of the shown form does not apply to it.
 const wholeOf = (text: string): string => factFlat(text, Number.MAX_SAFE_INTEGER).normalize('NFKC');
 
+// Whether any of the forms of a text holds a contact detail. The forms are usually one string (plain text that is already flat and in NFKC), so the same string is never judged twice: the rule is the cost of a read.
+const anyHolds = (forms: readonly string[]): boolean => {
+  const seen = new Set<string>();
+  for (const form of forms) {
+    if (seen.has(form)) continue;
+    seen.add(form);
+    if (holdsContactDetail(form)) return true;
+  }
+  return false;
+};
+
 // A contact detail that only shows once the text is flattened ("0901", a no-break space, "234 567") must be found before it is sent or shown: the text as stored, flattened, and in NFKC (a full-width digit, "…" as
 // "...") are all read, whole and uncut.
-const holdsContact = (value: string): boolean => holdsContactDetail(value) || holdsContactDetail(value.normalize('NFKC')) || holdsContactDetail(wholeOf(value));
+const holdsContact = (value: string): boolean => anyHolds([value, value.normalize('NFKC'), wholeOf(value)]);
 
 /**
  * Whether a text may be given to the model or shown: not blank, and no link, email address or phone number in it, read as stored, as flattened and as it would be sent. `shown` is the exact form that is sent or shown
@@ -49,9 +60,9 @@ const holdsContact = (value: string): boolean => holdsContactDetail(value) || ho
  * the cut form is read as well as the whole one.
  */
 export function factEligible(text: string, shown: (text: string) => string = (value) => factFlat(value)): boolean {
-  if (text.trim() === '' || holdsContact(text)) return false;
+  if (text.trim() === '') return false;
   const sent = shown(text);
-  return !holdsContactDetail(sent) && !holdsContactDetail(sent.normalize('NFKC'));
+  return !anyHolds([text, text.normalize('NFKC'), wholeOf(text), sent, sent.normalize('NFKC')]);
 }
 
 /** What else holds a fact back from the model, given by the caller (the kernel passes the bare-link check of the member-Vy checks: this package imports no agent code). */
@@ -70,6 +81,11 @@ export interface FactHoldOptions {
    * check reads the sentences of a summary so: the sentence beside a phone number is not shown to the model). Unmarked facts, and the facts a pair or a triple holds, spread nothing.
    */
   failClosedNeighbours?: readonly boolean[];
+  /**
+   * Facts (same length as the facts; true to mark) that the caller keeps out for a reason outside their own text (a flag, an owner that holds a contact detail): they are treated as held back alone, so the facts on
+   * either side of one meet as neighbours and an "@" or a digit run at its edge is read against the next fact written, as it would be if the fact were still there.
+   */
+  alsoHeld?: readonly boolean[];
   /**
    * The exact form of a fact that is sent to the model or shown (default: `factFlat`, 300 UTF-16 units with no ellipsis). The guard reads this form of each fact, as well as the whole text, so a cut that makes a
    * contact detail is found; the share check passes the form it sends (299 units and an ellipsis).
@@ -96,7 +112,8 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   const shown = options.shown ?? ((value: string): string => factFlat(value));
   // The form of each fact that is sent, flat and in NFKC.
   const reads = texts.map((text) => shown(text).normalize('NFKC'));
-  const held = texts.map((text, index) => !factEligible(text, shown) || (link !== undefined && link(reads[index] as string)));
+  const extra = options.alsoHeld;
+  const held = texts.map((text, index) => extra?.[index] === true || !factEligible(text, shown) || (link !== undefined && link(reads[index] as string)));
   // Which facts hold something alone (or are blank), before any neighbour is looked at: the facts the fail-closed option spreads from.
   const alone = held.slice();
   // The facts written, blank ones skipped, in order: the neighbours of the "@" and digit rules are the next fact written, held back or not.

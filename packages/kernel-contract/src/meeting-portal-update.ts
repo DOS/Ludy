@@ -125,6 +125,8 @@ export interface DeterministicPortalUpdateDraftInput {
   summary: string;
   decisions: readonly string[];
   items: readonly { title: string; whenDate: string | null }[];
+  // Decisions the source read already kept out because they hold a contact detail, alone or with their neighbours (#9110): they are not in `decisions`, and they count as left out so the screen still says so.
+  decisionsKeptOut?: number;
 }
 
 // A way to reach someone (an address, a link, a long run of digits such as a phone number) or an amount (a figure with a currency, a percent or a scale word): a line that holds one is not copied into text a customer
@@ -193,7 +195,7 @@ export function buildDeterministicPortalUpdateDraft(
   const sections: string[] = [];
   // The free-text summary is the team's own account of the talk and is not prefilled (#7194); only what the meeting decided and the accepted items go in, and only when they hold no contact or amount.
   const summaryLeftOut = plainText(input.summary, 2400).text !== '';
-  let linesLeftOut = 0;
+  let linesLeftOut = Math.max(0, Math.floor(input.decisionsKeptOut ?? 0));
   const shareable = (text: string): boolean => {
     if (!holdsContactOrAmount(text)) return true;
     linesLeftOut += 1;
@@ -234,5 +236,5 @@ export function buildDeterministicPortalUpdateDraft(
       ? rawBody
       : bodyPoints.slice(0, MEETING_PORTAL_UPDATE_BODY_MAX).join('').trim();
 
-  return { title, bodyMd, leftOut: { summary: summaryLeftOut, ...(titleLeftOut ? { title: true as const } : {}), lines: linesLeftOut } };
+  return { title, bodyMd, leftOut: { summary: summaryLeftOut, ...(titleLeftOut ? { title: true as const } : {}), lines: Math.min(linesLeftOut, MEETING_PORTAL_UPDATE_DECISIONS_MAX + MEETING_PORTAL_UPDATE_ITEMS_MAX) } };
 }

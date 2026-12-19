@@ -118,6 +118,18 @@ describe('factsHeldBack: paragraphs and fail-closed neighbours', () => {
   });
 });
 
+describe('factsHeldBack: facts the caller keeps out for another reason (#9110)', () => {
+  it('treats a marked fact as held back alone: its two sides are neighbours, and an "@" at its edge reads against the next fact written', () => {
+    const list = ['Gửi báo giá', 'Gọi 0901', 'Việc có cờ', '234 567', 'Chốt gói A'];
+    const held = factsHeldBack(list, {}, { alsoHeld: [false, false, true, false, false] });
+    expect(list.filter((_text, index) => held[index] !== true)).toEqual(['Gửi báo giá', 'Chốt gói A']);
+    // The "@" half is held with the fact that follows it in the list, not with the next fact that is kept.
+    const email = ['Gửi báo giá', 'Gửi cho lan@', 'example.com', 'Chốt gói A'];
+    const heldEmail = factsHeldBack(email, {}, { alsoHeld: [false, false, true, false] });
+    expect(email.filter((_text, index) => heldEmail[index] !== true)).toEqual(['Gửi báo giá', 'Chốt gói A']);
+  });
+});
+
 describe('factsHeldBack: size', () => {
   // Each test here takes 1.5 to 4.5 s on a CI runner and more on a busy shard, while the unit project's default test timeout is 5 s (vitest.config.ts): a test that is slow because the shard is busy must
   // not fail by timeout, so each has its own limit of 60 s (#9165 left the 10 s bounds below shadowed by the 5 s default). The ratio tests, not the timeout, decide whether the guard is linear.
