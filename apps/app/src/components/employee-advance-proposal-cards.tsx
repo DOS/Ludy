@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Inbox R3 human-approval cards for standalone TK 141 employee advances (finance.advance_request) and
 // multi-line expense claims (finance.expense_claim; #10103, Wave 5C-B2; Refs #10099).
-// Deterministic Ly risk flags render strictly via CoworkerAttribution/ProposalSurface (zero "Ask Ly" or chat UI per #1210).
+// Deterministic Ly risk flags render strictly via CoworkerAttribution/ProposalSurface (zero coworker chat UI per #1210).
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';

@@ -2,7 +2,7 @@
 // Standalone TK 141 Employee Advances & Multi-line Expense Claims workspace (/$slug/accounting/advances; #10103, Wave 5C-B2; Refs #10099).
 // - Zero ludy_hr dependency: employee/founder parties come from ludy_kernel.party.
 // - Works 100% with AI off; deterministic Ly risk flags (5M VND non-cash VAT gate, missing VAT invoice, overdue 141 advances)
-//   render strictly via <CoworkerAttribution coworker="finance"> / <ProposalSurface> — ZERO "Ask Ly" or chat drawer UI (#1210).
+//   render strictly via <CoworkerAttribution coworker="finance"> / <ProposalSurface> with zero coworker chat UI (#1210).
 // - All ledger postings flow through R3 proposals (inbox.request -> human approval in Finance Inbox).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
