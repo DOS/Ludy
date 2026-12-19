@@ -8,13 +8,14 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, MeetingContextHistory } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import type { Deal, MeetingContextHistory, MeetingContextHistoryScope } from '@ludy/kernel-contract';
+import { DomainError, Runtime, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
-import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { meetingsCommands, meetingsQueries, resolveAuthorizedScopes } from '@ludy/mod-meetings';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
@@ -26,6 +27,7 @@ suite('meeting context history across linked project, party and deal (#8698)', (
   const dbName = `ludy_test_ctx_hist_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let db: ReturnType<typeof createDb>;
   let rt: Runtime;
   let rtNoExtras: Runtime;
   let orgId = '';
@@ -77,11 +79,11 @@ suite('meeting context history across linked project, party and deal (#8698)', (
   async function addItem(
     meetingId: string,
     title: string,
-    over: { task?: string; stage?: 'draft' | 'published'; privateProjectId?: string } = {},
+    over: { task?: string; stage?: 'draft' | 'published'; privateProjectId?: string; dismissed?: boolean } = {},
   ): Promise<string> {
     const id = randomUUID();
     let taskId: string | null = null;
-    if (over.task !== undefined) {
+    if (over.task !== undefined && over.dismissed !== true) {
       taskId = randomUUID();
       await sqlAdmin(
         `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type, status) VALUES ($1, $2, $3, 'human', 'system', $4)`,
@@ -94,10 +96,13 @@ suite('meeting context history across linked project, party and deal (#8698)', (
         );
       }
     }
+    const status = over.dismissed === true ? 'dismissed' : taskId === null ? 'suggested' : 'accepted';
+    const dismissedBy = over.dismissed === true ? users.rec : null;
+    const dismissedAt = over.dismissed === true ? new Date().toISOString() : null;
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
-       VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', $6, $7, $8, false, 10)`,
-      [orgId, id, meetingId, title, users.lan, over.stage ?? 'published', taskId === null ? 'suggested' : 'accepted', taskId],
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, dismissed_by, dismissed_at, tainted, transcript_seconds)
+       VALUES ($1, $2, $3, $4, 'Lan', $5, 'thứ sáu', $6, $7, $8, $9, $10, false, 10)`,
+      [orgId, id, meetingId, title, users.lan, over.stage ?? 'published', status, taskId, dismissedBy, dismissedAt],
     );
     return id;
   }
@@ -126,7 +131,7 @@ suite('meeting context history across linked project, party and deal (#8698)', (
     login.username = 'ludy_app';
     login.password = 'test-app-pw';
     pool = createPool({ connectionString: login.toString(), max: 4 });
-    const db = createDb(pool);
+    db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
@@ -152,6 +157,7 @@ suite('meeting context history across linked project, party and deal (#8698)', (
     await sqlAdmin('DELETE FROM ludy_kernel.task WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_crm.deal WHERE org_id = $1', [orgId]);
+    await sqlAdmin('UPDATE ludy_kernel.party SET duplicate_of = NULL WHERE org_id = $1 AND duplicate_of IS NOT NULL', [orgId]);
     await sqlAdmin('DELETE FROM ludy_kernel.party WHERE org_id = $1', [orgId]);
   });
 
@@ -381,7 +387,7 @@ suite('meeting context history across linked project, party and deal (#8698)', (
     await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1 AND id = $2', [orgId, project]);
     expect(await history('rec', currentP)).toEqual(empty(currentP));
 
-    // A deal id that names no deal (never created, or deleted: the link holds no foreign key either way): crm.deal.get answers DEAL_NOT_FOUND, which drops the scope and is not an error of the history.
+    // A deal id that names no deal (never created, or deleted: the link holds no foreign key either way): crm.deal.titles omits missing deals, which drops the scope without error.
     const deal = randomUUID();
     const earlierD = await meeting('rec', -300, { visibility: 'org', title: 'Họp trước của thương vụ bị xóa' });
     const currentD = await meeting('rec', -20, { visibility: 'org', title: 'Họp nay của thương vụ bị xóa' });
@@ -389,5 +395,292 @@ suite('meeting context history across linked project, party and deal (#8698)', (
     await addLinkRaw(currentD, 'deal_id', deal);
     await addResult(earlierD, ['Quyết định của thương vụ đã xóa']);
     expect(await history('rec', currentD)).toEqual(empty(currentD));
+  });
+
+  it('excludes merged duplicate CRM parties from authorized scopes and earlier meeting continuity (#10117)', async () => {
+    const primaryParty = await addParty('Công ty Minh Quang');
+    const duplicateParty = await addParty('Công ty Minh Quang (trùng)');
+
+    const earlierPrimary = await meeting('rec', -400, { readers: ['lan'], title: 'Họp với hồ sơ chính' });
+    const earlierDuplicate = await meeting('rec', -300, { readers: ['lan'], title: 'Họp với hồ sơ trùng' });
+    const currentBoth = await meeting('rec', -20, { readers: ['lan'], title: 'Họp hiện tại gắn cả hai hồ sơ' });
+    const currentDupOnly = await meeting('rec', -10, { readers: ['lan'], title: 'Họp hiện tại chỉ gắn hồ sơ trùng' });
+
+    await addLinkRaw(earlierPrimary, 'party_id', primaryParty);
+    await addLinkRaw(earlierDuplicate, 'party_id', duplicateParty);
+    await addLinkRaw(currentBoth, 'party_id', duplicateParty);
+    await addLinkRaw(currentBoth, 'party_id', primaryParty);
+    await addLinkRaw(currentDupOnly, 'party_id', duplicateParty);
+
+    await addResult(earlierPrimary, ['Quyết định giữ lại từ hồ sơ chính']);
+    await addResult(earlierDuplicate, ['Quyết định cũ của hồ sơ trùng']);
+
+    // Before merging, both party links resolve.
+    const beforeMerge = await history('lan', currentBoth);
+    expect(beforeMerge.scopes.map((s) => s.targetId)).toEqual([duplicateParty, primaryParty]);
+    expect(beforeMerge.meetings.map((m) => m.meetingId)).toEqual([earlierDuplicate, earlierPrimary]);
+
+    // Merge duplicateParty into primaryParty (`duplicate_of` set).
+    await sqlAdmin('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, duplicateParty, primaryParty]);
+
+    // Merged duplicate party is excluded from scopes and never joins earlier meetings; active primary party still resolves.
+    const afterMerge = await history('lan', currentBoth);
+    expect(afterMerge.scopes).toEqual([{ kind: 'party', targetId: primaryParty, label: 'Công ty Minh Quang' }]);
+    expect(afterMerge.meetings.map((m) => m.meetingId)).toEqual([earlierPrimary]);
+    expect(JSON.stringify(afterMerge)).not.toContain('Quyết định cũ của hồ sơ trùng');
+    expect(JSON.stringify(afterMerge)).not.toContain(duplicateParty);
+
+    // A meeting linked solely to a merged duplicate party returns empty scopes and zero history.
+    expect(await history('lan', currentDupOnly)).toEqual({
+      meetingId: currentDupOnly,
+      scopes: [],
+      meetings: [],
+      hasMore: false,
+      totalDecisions: 0,
+      totalOpenItems: 0,
+    });
+  });
+
+  it('resolves multi-deal and >50-project scopes in bounded <=50 batches via crm.deal.titles and projects.project.titles without N+1 or Zod failure (#10117)', async () => {
+    const activeParty = await addParty('Khách hàng Batch');
+    const duplicateParty = await addParty('Khách hàng Batch trùng');
+    await sqlAdmin('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, duplicateParty, activeParty]);
+
+    // Seed 55 org-visible projects plus 1 private project (unreadable to `lan`) and 1 missing project id (57 total > 50).
+    const insertedProjects = await sqlAdmin<{ id: string; name: string }>(
+      `INSERT INTO ludy_projects.project (org_id, name, owner_user_id, status, visibility, created_by)
+       SELECT $1, 'Dự án batch ' || g, $2, 'active', 'org', $2
+       FROM pg_catalog.generate_series(1, 55) AS g
+       RETURNING id, name`,
+      [orgId, users.rec],
+    );
+    const privateProject = (await exec<{ projectId: string }>('owner', 'projects.project.create', { name: 'Dự án kín batch', visibility: 'private', memberUserIds: [] })).projectId;
+    const missingProject = randomUUID();
+
+    // Seed 52 active deals (first via command to reuse the open stage id, then 51 in one SQL batch) plus 1 missing deal id (53 total > 50).
+    const firstDeal = await exec<Deal>('rec', 'crm.deal.create', { partyId: activeParty, title: 'Thương vụ batch 1', amount: '1000000', expectedClose: '2026-12-31' });
+    const stageRow = await sqlAdmin<{ stage_id: string }>('SELECT stage_id FROM ludy_crm.deal WHERE org_id = $1 AND id = $2', [orgId, firstDeal.id]);
+    const extraDeals = await sqlAdmin<{ id: string; title: string }>(
+      `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, stage_id, sort_key, expected_close, owner_user_id, created_by, updated_by)
+       SELECT $1, $2, 'Thương vụ batch ' || g, 1000000, $3, 'z' || pg_catalog.lpad(g::text, 4, '0'), '2026-12-31'::date, $4, $4, $4
+       FROM pg_catalog.generate_series(2, 52) AS g
+       RETURNING id, title`,
+      [orgId, activeParty, stageRow.rows[0]!.stage_id, users.rec],
+    );
+    const allDeals = [{ id: firstDeal.id, title: firstDeal.title }, ...extraDeals.rows];
+    const missingDeal = randomUUID();
+
+    // Spy runtime to assert bounded batch calls (<= 50) and zero `crm.deal.get` N+1 calls.
+    const dealTitleBatchSizes: number[] = [];
+    const projectTitleBatchSizes: number[] = [];
+    let dealGetCalls = 0;
+
+    const zResolveScopesInput = z.strictObject({
+      projectIds: z.array(z.string().uuid()),
+      dealIds: z.array(z.string().uuid()),
+      partyIds: z.array(z.string().uuid()),
+    });
+    const testResolveScopesQuery = defineQuery({
+      name: 'meetings.test.resolve_scopes',
+      input: zResolveScopesInput,
+      access: ['owner', 'admin', 'member'],
+      handler: (ctx, input): Promise<MeetingContextHistoryScope[]> => resolveAuthorizedScopes(ctx, input.projectIds, input.dealIds, input.partyIds),
+    });
+
+    const spyCrmQueries = crmQueries.map((q) => {
+      if (q.name === 'crm.deal.titles') {
+        return {
+          ...q,
+          handler: (ctx: QueryContext, input: unknown) => {
+            dealTitleBatchSizes.push((input as { dealIds: string[] }).dealIds.length);
+            return (q.handler as (c: QueryContext, i: unknown) => Promise<unknown>)(ctx, input);
+          },
+        };
+      }
+      if (q.name === 'crm.deal.get') {
+        return {
+          ...q,
+          handler: (ctx: QueryContext, input: unknown) => {
+            dealGetCalls += 1;
+            return (q.handler as (c: QueryContext, i: unknown) => Promise<unknown>)(ctx, input);
+          },
+        };
+      }
+      return q;
+    });
+    const spyProjectQueries = projectsQueries.map((q) => {
+      if (q.name === 'projects.project.titles') {
+        return {
+          ...q,
+          handler: (ctx: QueryContext, input: unknown) => {
+            projectTitleBatchSizes.push((input as { projectIds: string[] }).projectIds.length);
+            return (q.handler as (c: QueryContext, i: unknown) => Promise<unknown>)(ctx, input);
+          },
+        };
+      }
+      return q;
+    });
+
+    const rtSpy = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...spyCrmQueries, ...meetingsQueries, testResolveScopesQuery, ...spyProjectQueries],
+    });
+
+    // End-to-end `meetings.series.context_history` uses `crm.deal.titles` (never `crm.deal.get`).
+    const mEarlier = await meeting('rec', -200, { readers: ['lan'], title: 'Buổi trước có thương vụ' });
+    const mCurrent = await meeting('rec', -20, { readers: ['lan'], title: 'Buổi hiện tại có thương vụ' });
+    await addLinkRaw(mEarlier, 'deal_id', firstDeal.id);
+    await addLinkRaw(mCurrent, 'project_id', insertedProjects.rows[0]!.id);
+    await addLinkRaw(mCurrent, 'deal_id', firstDeal.id);
+    await addLinkRaw(mCurrent, 'party_id', activeParty);
+    await addResult(mEarlier, ['Chốt giá gói triển khai']);
+
+    const e2e = await history('lan', mCurrent, rtSpy);
+    expect(e2e.scopes).toEqual([
+      { kind: 'project', targetId: insertedProjects.rows[0]!.id, label: insertedProjects.rows[0]!.name },
+      { kind: 'deal', targetId: firstDeal.id, label: firstDeal.title },
+      { kind: 'party', targetId: activeParty, label: 'Khách hàng Batch' },
+    ]);
+    expect(e2e.meetings.map((m) => m.meetingId)).toEqual([mEarlier]);
+    expect(dealGetCalls).toBe(0);
+    expect(dealTitleBatchSizes).toEqual([1]);
+    expect(projectTitleBatchSizes).toEqual([1]);
+
+    // Direct PostgreSQL/RLS test of `resolveAuthorizedScopes` with 57 projects (>50), 53 deals (>50), and active + merged parties.
+    dealTitleBatchSizes.length = 0;
+    projectTitleBatchSizes.length = 0;
+    const projectIdsInput = [...insertedProjects.rows.map((p) => p.id), privateProject, missingProject];
+    const dealIdsInput = [...allDeals.map((d) => d.id), missingDeal];
+    const partyIdsInput = [duplicateParty, activeParty];
+
+    const resolvedLan = await query<MeetingContextHistoryScope[]>(
+      'lan',
+      'meetings.test.resolve_scopes',
+      { projectIds: projectIdsInput, dealIds: dealIdsInput, partyIds: partyIdsInput },
+      rtSpy,
+    );
+    expect(dealGetCalls).toBe(0);
+    expect(projectTitleBatchSizes).toEqual([50, 7]);
+    expect(dealTitleBatchSizes).toEqual([50, 3]);
+    expect(resolvedLan).toEqual([
+      ...insertedProjects.rows.map((p) => ({ kind: 'project' as const, targetId: p.id, label: p.name })),
+      ...allDeals.map((d) => ({ kind: 'deal' as const, targetId: d.id, label: d.title })),
+      { kind: 'party' as const, targetId: activeParty, label: 'Khách hàng Batch' },
+    ]);
+
+    // Owner sees the private project in addition to the 55 org projects.
+    const resolvedOwner = await query<MeetingContextHistoryScope[]>(
+      'owner',
+      'meetings.test.resolve_scopes',
+      { projectIds: projectIdsInput, dealIds: dealIdsInput, partyIds: partyIdsInput },
+      rtSpy,
+    );
+    expect(resolvedOwner.filter((s) => s.kind === 'project')).toHaveLength(56);
+    expect(resolvedOwner.some((s) => s.kind === 'project' && s.targetId === privateProject)).toBe(true);
+
+    // Module-off survival (CRM and Projects absent): drops deal/project scopes cleanly and keeps active party.
+    const rtNoExtrasTest = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, testResolveScopesQuery],
+    });
+    const resolvedBare = await query<MeetingContextHistoryScope[]>(
+      'lan',
+      'meetings.test.resolve_scopes',
+      { projectIds: projectIdsInput, dealIds: dealIdsInput, partyIds: partyIdsInput },
+      rtNoExtrasTest,
+    );
+    expect(resolvedBare).toEqual([{ kind: 'party', targetId: activeParty, label: 'Khách hàng Batch' }]);
+
+    // Graceful FORBIDDEN fallback when CRM/Projects title queries deny access.
+    const rtForbidden = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...crmQueries.map((q) =>
+          q.name === 'crm.deal.titles' ? { ...q, handler: async () => Promise.reject(new DomainError('FORBIDDEN', 403, 'forbidden')) } : q,
+        ),
+        ...meetingsQueries,
+        testResolveScopesQuery,
+        ...projectsQueries.map((q) =>
+          q.name === 'projects.project.titles' ? { ...q, handler: async () => Promise.reject(new DomainError('FORBIDDEN', 403, 'forbidden')) } : q,
+        ),
+      ],
+    });
+    const resolvedForbidden = await query<MeetingContextHistoryScope[]>(
+      'lan',
+      'meetings.test.resolve_scopes',
+      { projectIds: projectIdsInput, dealIds: dealIdsInput, partyIds: partyIdsInput },
+      rtForbidden,
+    );
+    expect(resolvedForbidden).toEqual([{ kind: 'party', targetId: activeParty, label: 'Khách hàng Batch' }]);
+  });
+
+  it('does not starve earlier qualifying meetings behind >25 recent empty, draft-only, dismissed, whitespace-only, or all-done linked meetings (#10117)', async () => {
+    const partyId = await addParty('Khách hàng Chuỗi Dài');
+    const privateProject = (await exec<{ projectId: string }>('owner', 'projects.project.create', { name: 'Dự án kín lọc ứng viên', visibility: 'private', memberUserIds: [] })).projectId;
+    const current = await meeting('rec', 0, { readers: ['lan'], title: 'Buổi hiện tại' });
+    await addLinkRaw(current, 'party_id', partyId);
+
+    // 6 earlier qualifying meetings (oldest q1 to newest q6) covering both decisions and open action item branches.
+    const q1 = await meeting('rec', -1200, { readers: ['lan'], title: 'Buổi đủ điều kiện 1' });
+    const q2 = await meeting('rec', -1100, { readers: ['lan'], title: 'Buổi đủ điều kiện 2' });
+    const q3 = await meeting('rec', -1000, { readers: ['lan'], title: 'Buổi đủ điều kiện 3' });
+    const q4 = await meeting('rec', -900, { readers: ['lan'], title: 'Buổi đủ điều kiện 4' });
+    const q5 = await meeting('rec', -800, { readers: ['lan'], title: 'Buổi đủ điều kiện 5' });
+    const q6 = await meeting('rec', -700, { readers: ['lan'], title: 'Buổi đủ điều kiện 6' });
+    for (const mid of [q1, q2, q3, q4, q5, q6]) {
+      await addLinkRaw(mid, 'party_id', partyId);
+    }
+
+    await addResult(q1, ['Quyết định cũ nhất để kiểm tra hasMore']);
+    await addItem(q2, 'Việc chưa giao buổi 2');
+    await addItem(q3, 'Việc đang làm buổi 3', { task: 'in_progress' });
+    await addResult(q4, ['Quyết định A buổi 4', 'Quyết định B buổi 4']);
+    await addItem(q4, 'Việc chờ làm buổi 4', { task: 'todo' });
+    await addItem(q4, 'Việc đã xong buổi 4', { task: 'done' });
+    await addResult(q5, ['Quyết định buổi 5']);
+    await addResult(q6, ['Quyết định buổi 6']);
+    await addItem(q6, 'Việc trong dự án kín buổi 6', { task: 'done', privateProjectId: privateProject });
+
+    // 30 newer non-qualifying linked meetings (> CANDIDATE_MEETINGS_MAX = 25) placed ahead of q6.
+    for (let i = 0; i < 30; i++) {
+      const mid = await meeting('rec', -400 + i * 10, { readers: ['lan'], title: `Buổi không đủ điều kiện ${i + 1}` });
+      await addLinkRaw(mid, 'party_id', partyId);
+      if (i < 8) {
+        // Untranscribed / completely empty meeting.
+      } else if (i < 15) {
+        // Draft-only result and draft action item.
+        await addResult(mid, ['Quyết định nháp không được tính'], 'draft');
+        await addItem(mid, 'Việc nháp không được tính', { stage: 'draft' });
+      } else if (i < 22) {
+        // Published empty decisions and only done/cancelled tasks.
+        await addResult(mid, []);
+        await addItem(mid, 'Việc đã xong', { task: 'done' });
+        await addItem(mid, 'Việc đã hủy', { task: 'cancelled' });
+      } else if (i < 27) {
+        // Published empty decisions and only dismissed action item.
+        await addResult(mid, []);
+        await addItem(mid, 'Việc đã bỏ qua', { dismissed: true });
+      } else {
+        // Published whitespace-only decisions (still filtered safely in TS).
+        await addResult(mid, ['   ', '']);
+      }
+    }
+
+    // Reader `lan` sees the 5 newest qualifying meetings with `hasMore: true` and accurate counts.
+    const outLan = await history('lan', current);
+    expect(outLan.hasMore).toBe(true);
+    expect(outLan.meetings.map((m) => m.meetingId)).toEqual([q6, q5, q4, q3, q2]);
+    expect(outLan.totalDecisions).toBe(4);
+    expect(outLan.totalOpenItems).toBe(3);
+    expect(outLan.meetings[0]!.openItems).toHaveLength(1);
+    expect(outLan.meetings[0]!.openItems[0]).toMatchObject({ title: 'Việc trong dự án kín buổi 6', taskHidden: true });
+
+    // Recorder `rec` can read drafts via RLS, yet SQL `stage = 'published'` still excludes draft-only meetings.
+    const outRec = await history('rec', current);
+    expect(outRec.hasMore).toBe(true);
+    expect(outRec.meetings.map((m) => m.meetingId)).toEqual([q6, q5, q4, q3, q2]);
+    expect(outRec.totalDecisions).toBe(4);
+    expect(outRec.totalOpenItems).toBe(3);
   });
 });
