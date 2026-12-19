@@ -3601,6 +3601,10 @@ export function createRpcHandler(
           clear: os.hr.kiosk.pin.clear.handler(hrCommand('hr.kiosk.pin.clear')),
           unlock: os.hr.kiosk.pin.unlock.handler(hrCommand('hr.kiosk.pin.unlock')),
         },
+        offlinePunch: {
+          list: os.hr.kiosk.offlinePunch.list.handler(hrQuery('hr.kiosk.offlinePunch.list')),
+          decide: os.hr.kiosk.offlinePunch.decide.handler(hrCommand('hr.kiosk.offlinePunch.decide')),
+        },
       },
       onboarding: {
         list: os.hr.onboarding.list.handler(hrQuery('hr.onboarding.list')),

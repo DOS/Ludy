@@ -11,6 +11,7 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import type { Db } from '@ludy/db';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
+  HR_KIOSK_TOKEN_HEADER,
   brandSlug,
   ACCEPTED_ARCHIVE_TYPES,
   ACCEPTED_UPLOAD_TYPES,
@@ -167,7 +168,7 @@ import {
   type VatReport,
 } from '@ludy/mod-finance';
 import { readLogoImage, renderQuotePdf, type QuoteDocumentData } from '@ludy/mod-crm';
-import { buildBankFileWorkbook, buildDeclarationWorkbook } from '@ludy/mod-hr';
+import { buildBankFileWorkbook, buildDeclarationWorkbook, hashKioskDeviceToken } from '@ludy/mod-hr';
 import { readYearArchiveManifest, verifyYearArchive } from './year-archive.ts';
 import { readPeriodArchiveManifest, verifyPeriodArchive } from './period-archive.ts';
 import { hostedLoginTokenOrigin, hostedLoginView } from './auth-hosted-login.ts';
@@ -340,6 +341,21 @@ import {
   runPublicPreboardingSubmit,
   runPublicPreboardingView,
 } from './hr-preboarding-http.ts';
+import {
+  KIOSK_OFFLINE_SYNC_MAX_BYTES,
+  KIOSK_OFFLINE_SYNC_PER_MINUTE,
+  KIOSK_PUNCH_MAX_BYTES,
+  KIOSK_PUNCH_PER_MINUTE,
+  KIOSK_QR_MAX_BYTES,
+  KIOSK_QR_PER_MINUTE,
+  KIOSK_STATUS_MAX_BYTES,
+  KIOSK_STATUS_PER_MINUTE,
+  extractKioskDeviceToken,
+  runKioskOfflineSync,
+  runKioskPunch,
+  runKioskQr,
+  runKioskStatus,
+} from './hr-kiosk-http.ts';
 import { QuoteAcceptError, quoteAcceptPublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
@@ -896,6 +912,17 @@ export interface HttpDeps {
     preboardingViews: RateLimiter;
     preboardingSubmits: RateLimiter;
     preboardingOcr: RateLimiter;
+  }>;
+  // Per-IP and per-device-hash rate limiters for HR Stage 38B paired kiosk HTTP edge (#10095).
+  kioskLimits?: Partial<{
+    statusIp: RateLimiter;
+    statusDevice: RateLimiter;
+    qrIp: RateLimiter;
+    qrDevice: RateLimiter;
+    punchIp: RateLimiter;
+    punchDevice: RateLimiter;
+    offlineSyncIp: RateLimiter;
+    offlineSyncDevice: RateLimiter;
   }>;
   // Per-IP, per-token-hash, and upload concurrency limiters for Finance public document-request upload links (#9725, #9824).
   documentRequestLinkLimits?: Partial<{
@@ -5347,6 +5374,139 @@ export function createHttpApp(deps: HttpDeps) {
               404,
             );
           }
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Stage 38B S38B-2 (#10095): Paired shared-device kiosk HTTP edge (POST only, header/body token, opaque 404).
+    const kioskStatusIpLimit = deps.kioskLimits?.statusIp ?? new RateLimiter({ perMinute: KIOSK_STATUS_PER_MINUTE });
+    const kioskStatusDeviceLimit = deps.kioskLimits?.statusDevice ?? new RateLimiter({ perMinute: KIOSK_STATUS_PER_MINUTE });
+    const kioskQrIpLimit = deps.kioskLimits?.qrIp ?? new RateLimiter({ perMinute: KIOSK_QR_PER_MINUTE });
+    const kioskQrDeviceLimit = deps.kioskLimits?.qrDevice ?? new RateLimiter({ perMinute: KIOSK_QR_PER_MINUTE });
+    const kioskPunchIpLimit = deps.kioskLimits?.punchIp ?? new RateLimiter({ perMinute: KIOSK_PUNCH_PER_MINUTE });
+    const kioskPunchDeviceLimit = deps.kioskLimits?.punchDevice ?? new RateLimiter({ perMinute: KIOSK_PUNCH_PER_MINUTE });
+    const kioskOfflineSyncIpLimit = deps.kioskLimits?.offlineSyncIp ?? new RateLimiter({ perMinute: KIOSK_OFFLINE_SYNC_PER_MINUTE });
+    const kioskOfflineSyncDeviceLimit = deps.kioskLimits?.offlineSyncDevice ?? new RateLimiter({ perMinute: KIOSK_OFFLINE_SYNC_PER_MINUTE });
+
+    const kioskEdgeGuard = (ipLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      setCareersSecurityHeaders(c);
+      if (
+        c.req.query('token') !== undefined ||
+        c.req.query('kioskToken') !== undefined ||
+        c.req.query('kiosk_token') !== undefined ||
+        c.req.query('access_token') !== undefined
+      ) {
+        return c.json(
+          { code: 'HR_KIOSK_QUERY_TOKEN_FORBIDDEN', message: 'Kiosk credentials must not be passed in URL query parameters' },
+          400,
+        );
+      }
+      const decision = ipLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Thiết bị gửi quá nhiều yêu cầu, vui lòng thử lại sau', retryAfterSeconds: decision.retryAfterSeconds },
+          429,
+        );
+      }
+      await next();
+    };
+
+    const kioskBodyLimit = (maxSize: number) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setCareersSecurityHeaders(c);
+          return c.json({ code: 'HR_KIOSK_PAYLOAD_TOO_LARGE', message: 'Kích thước dữ liệu gửi từ kiosk vượt giới hạn cho phép' }, 413);
+        },
+      });
+
+    const enforceKioskDeviceLimit = (c: Context, deviceLimit: RateLimiter, rawToken: string | null) => {
+      if (!rawToken) return null;
+      const decision = deviceLimit.take(hashKioskDeviceToken(rawToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Thiết bị kiosk gửi quá nhiều yêu cầu, vui lòng thử lại sau', retryAfterSeconds: decision.retryAfterSeconds },
+          429,
+        );
+      }
+      return null;
+    };
+
+    app.post(
+      '/api/hr/kiosk/status',
+      kioskEdgeGuard(kioskStatusIpLimit),
+      kioskBodyLimit(KIOSK_STATUS_MAX_BYTES),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const rawToken = extractKioskDeviceToken(c.req.header(HR_KIOSK_TOKEN_HEADER), body);
+          const limited = enforceKioskDeviceLimit(c, kioskStatusDeviceLimit, rawToken);
+          if (limited) return limited;
+          const res = await runKioskStatus(runtime, roadmapBilling, rawToken);
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/kiosk/qr',
+      kioskEdgeGuard(kioskQrIpLimit),
+      kioskBodyLimit(KIOSK_QR_MAX_BYTES),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const rawToken = extractKioskDeviceToken(c.req.header(HR_KIOSK_TOKEN_HEADER), body);
+          const limited = enforceKioskDeviceLimit(c, kioskQrDeviceLimit, rawToken);
+          if (limited) return limited;
+          const res = await runKioskQr(runtime, roadmapBilling, rawToken);
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/kiosk/punch',
+      kioskEdgeGuard(kioskPunchIpLimit),
+      kioskBodyLimit(KIOSK_PUNCH_MAX_BYTES),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const rawToken = extractKioskDeviceToken(c.req.header(HR_KIOSK_TOKEN_HEADER), body);
+          const limited = enforceKioskDeviceLimit(c, kioskPunchDeviceLimit, rawToken);
+          if (limited) return limited;
+          const res = await runKioskPunch(runtime, roadmapBilling, rawToken, body);
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
+          return c.json(res.result);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/hr/kiosk/offline-sync',
+      kioskEdgeGuard(kioskOfflineSyncIpLimit),
+      kioskBodyLimit(KIOSK_OFFLINE_SYNC_MAX_BYTES),
+      async (c) => {
+        try {
+          const body = await c.req.json().catch(() => null);
+          const rawToken = extractKioskDeviceToken(c.req.header(HR_KIOSK_TOKEN_HEADER), body);
+          const limited = enforceKioskDeviceLimit(c, kioskOfflineSyncDeviceLimit, rawToken);
+          if (limited) return limited;
+          const res = await runKioskOfflineSync(runtime, roadmapBilling, rawToken, body);
+          if (res.status === 'not_found') return careersOpaqueNotFound(c);
           return c.json(res.result);
         } catch (error) {
           return problem(c, error);
