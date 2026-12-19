@@ -305,7 +305,7 @@ suite('onboarding welcome mail on PostgreSQL (#10383)', () => {
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
-         VALUES ($1, ludy_kernel.mail_address_hash($2), 'all', 'bounce_hard')`,
+         VALUES ($1, ludy_kernel.mail_address_hash($2), 'all', 'hard_bounce')`,
         [org.orgId, user.email],
       ),
     );
