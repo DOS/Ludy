@@ -455,7 +455,9 @@ export const financeRecurringSalesInvoiceCreateCommand = defineCommand({
       throw scheduleLimit();
     }
 
-    const nextRunOn = firstRunDate(input.startDate, input.dayOfMonth, input.cadence, endDate);
+    const today = await databaseToday(ctx.trx);
+    const effectiveStart = input.startDate >= today ? input.startDate : today;
+    const nextRunOn = firstRunDate(effectiveStart, input.dayOfMonth, input.cadence, endDate);
     const status: RecurringSalesInvoiceStatus = nextRunOn === null ? 'ended' : 'active';
 
     const inserted = (await ctx.trx
@@ -610,18 +612,20 @@ export const financeRecurringSalesInvoiceSetStatusCommand = defineCommand({
     }
 
     let nextRunOn = before.next_run_on;
-    if (input.status === 'active' && nextRunOn === null) {
-      const candidate = before.last_run_on
-        ? advanceRunDate(before.last_run_on, before.day_of_month, before.cadence, before.end_date)
-        : firstRunDate(before.start_date, before.day_of_month, before.cadence, before.end_date);
-      if (candidate === null) {
-        throw new DomainError(
-          'RECURRING_SALES_NO_FUTURE_RUN',
-          422,
-          'Lịch đã qua ngày kết thúc nên không thể kích hoạt lại; hãy cập nhật ngày kết thúc trước',
-        );
+    if (input.status === 'active') {
+      const today = await databaseToday(ctx.trx);
+      if (nextRunOn === null || nextRunOn < today) {
+        const effectiveStart = before.start_date >= today ? before.start_date : today;
+        const candidate = firstRunDate(effectiveStart, before.day_of_month, before.cadence, before.end_date);
+        if (candidate === null) {
+          throw new DomainError(
+            'RECURRING_SALES_NO_FUTURE_RUN',
+            422,
+            'Lịch đã qua ngày kết thúc nên không thể kích hoạt lại; hãy cập nhật ngày kết thúc trước',
+          );
+        }
+        nextRunOn = candidate;
       }
-      nextRunOn = candidate;
     } else if (input.status === 'ended') {
       nextRunOn = null;
     }
@@ -777,6 +781,8 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       if (schedule.end_date !== null && schedule.next_run_on > schedule.end_date) {
         throw new DomainError('RECURRING_SALES_ENDED', 409, 'Lịch hóa đơn định kỳ đã vượt quá ngày kết thúc');
       }
+    } else if (schedule.status === 'ended') {
+      throw new DomainError('RECURRING_SALES_ENDED', 409, 'Lịch hóa đơn định kỳ đã kết thúc, không thể tạo bản nháp mới');
     }
 
     const runDate = triggerKind === 'scheduled' ? (schedule.next_run_on as string) : (input.runDate ?? schedule.next_run_on ?? today);
@@ -791,6 +797,22 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
         422,
         'Kỳ hóa đơn không khớp với chu kỳ (tháng/quý/năm) của lịch này',
       );
+    }
+    if (triggerKind === 'manual') {
+      if (billingPeriod !== billingPeriodForDate(runDate, schedule.cadence)) {
+        throw new DomainError(
+          'RECURRING_SALES_PERIOD_DATE_MISMATCH',
+          422,
+          'Ngày lập bản nháp không nằm trong kỳ hóa đơn đã chọn',
+        );
+      }
+      if (runDate < schedule.start_date || (schedule.end_date !== null && runDate > schedule.end_date)) {
+        throw new DomainError(
+          'RECURRING_SALES_DATE_RANGE',
+          422,
+          'Ngày lập bản nháp nằm ngoài khoảng thời gian hiệu lực của lịch này',
+        );
+      }
     }
 
     await lockSchedulePeriod(ctx, schedule.id, billingPeriod);
@@ -880,55 +902,77 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
 
     const draftId = randomUUID();
     const { computed } = computedResult;
+    // Scheduled runs stamp invoice_date with today (VN) so delayed sweeps never produce backdated drafts with null late_reason.
+    const draftInvoiceDate = triggerKind === 'scheduled' ? today : runDate;
 
-    await ctx.trx
-      .insertInto('ludy_finance.einvoice_draft')
-      .values({
-        org_id: ctx.orgId,
-        id: draftId,
-        legal_entity_id: schedule.legal_entity_id,
-        series_id: resolvedSeriesId,
-        invoice_date: runDate,
-        sale_date: null,
-        late_reason: null,
-        currency: schedule.currency,
-        buyer_kind: schedule.buyer_kind,
-        buyer_party_id: resolvedPartyId,
-        buyer_tax_code: schedule.buyer_kind === 'consumer' ? null : schedule.buyer_tax_code,
-        buyer_name: schedule.buyer_kind === 'consumer' ? null : schedule.buyer_name,
-        buyer_address: schedule.buyer_kind === 'consumer' ? null : schedule.buyer_address,
-        buyer_email: schedule.buyer_kind === 'consumer' ? null : schedule.buyer_email,
-        buyer_identity_kind: null,
-        buyer_identity: null,
-        buyer_nationality: null,
-        subtotal: computed.subtotal,
-        vat_amount: computed.vatAmount,
-        total: computed.total,
-        created_by: userId,
-      })
-      .execute();
-
-    // Insert lines with source_kind = NULL so accountants can freely edit the draft before issuing.
-    for (const [index, line] of computed.lines.entries()) {
+    const insertDraft = async () => {
       await ctx.trx
-        .insertInto('ludy_finance.einvoice_draft_line')
+        .insertInto('ludy_finance.einvoice_draft')
         .values({
           org_id: ctx.orgId,
+          id: draftId,
           legal_entity_id: schedule.legal_entity_id,
-          draft_id: draftId,
-          line_no: index + 1,
-          description: line.description,
-          unit: line.unit,
-          quantity: line.quantity,
-          unit_price: line.unitPrice,
-          amount: line.amount,
-          vat_rate: line.vatRate,
-          vat_amount: line.vatAmount,
-          source_kind: null,
-          source_id: null,
-          source_line_no: null,
+          series_id: resolvedSeriesId,
+          invoice_date: draftInvoiceDate,
+          sale_date: null,
+          late_reason: null,
+          currency: schedule.currency,
+          buyer_kind: schedule.buyer_kind,
+          buyer_party_id: resolvedPartyId,
+          buyer_tax_code: schedule.buyer_kind === 'consumer' ? null : schedule.buyer_tax_code,
+          buyer_name: schedule.buyer_kind === 'consumer' ? null : schedule.buyer_name,
+          buyer_address: schedule.buyer_kind === 'consumer' ? null : schedule.buyer_address,
+          buyer_email: schedule.buyer_kind === 'consumer' ? null : schedule.buyer_email,
+          buyer_identity_kind: null,
+          buyer_identity: null,
+          buyer_nationality: null,
+          subtotal: computed.subtotal,
+          vat_amount: computed.vatAmount,
+          total: computed.total,
+          created_by: userId,
         })
         .execute();
+
+      // Insert lines with source_kind = NULL so accountants can freely edit the draft before issuing.
+      for (const [index, line] of computed.lines.entries()) {
+        await ctx.trx
+          .insertInto('ludy_finance.einvoice_draft_line')
+          .values({
+            org_id: ctx.orgId,
+            legal_entity_id: schedule.legal_entity_id,
+            draft_id: draftId,
+            line_no: index + 1,
+            description: line.description,
+            unit: line.unit,
+            quantity: line.quantity,
+            unit_price: line.unitPrice,
+            amount: line.amount,
+            vat_rate: line.vatRate,
+            vat_amount: line.vatAmount,
+            source_kind: null,
+            source_id: null,
+            source_line_no: null,
+          })
+          .execute();
+      }
+    };
+
+    if (triggerKind === 'scheduled') {
+      await sql`SAVEPOINT sp_recurring_sales_draft`.execute(ctx.trx);
+      try {
+        await insertDraft();
+        await sql`RELEASE SAVEPOINT sp_recurring_sales_draft`.execute(ctx.trx);
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code;
+        if (code === '23514' || code === '23503' || code === '23502' || code === '22P02') {
+          await sql`ROLLBACK TO SAVEPOINT sp_recurring_sales_draft`.execute(ctx.trx);
+          await sql`RELEASE SAVEPOINT sp_recurring_sales_draft`.execute(ctx.trx);
+          return recordFailedScheduledRun(ctx, schedule, billingPeriod, runDate, `DRAFT_PG_${code}`);
+        }
+        throw error;
+      }
+    } else {
+      await insertDraft();
     }
 
     const insertedRun = (await ctx.trx
@@ -952,14 +996,14 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       schedule.last_run_on === null || runDate > schedule.last_run_on ? runDate : schedule.last_run_on;
     let nextRunOn = schedule.next_run_on;
     let nextStatus = schedule.status;
+    // Advance next_run_on ONLY when this run billed the exact period that next_run_on points to (never skip unbilled periods).
     if (
-      nextRunOn === null ||
-      runDate >= nextRunOn ||
+      schedule.status === 'active' &&
+      nextRunOn !== null &&
       billingPeriodForDate(nextRunOn, schedule.cadence) === billingPeriod
     ) {
-      const anchor = nextRunOn !== null && nextRunOn > runDate ? nextRunOn : runDate;
-      nextRunOn = advanceRunDate(anchor, schedule.day_of_month, schedule.cadence, schedule.end_date);
-      if (nextRunOn === null && nextStatus === 'active') {
+      nextRunOn = advanceRunDate(nextRunOn, schedule.day_of_month, schedule.cadence, schedule.end_date);
+      if (nextRunOn === null) {
         nextStatus = 'ended';
       }
     }

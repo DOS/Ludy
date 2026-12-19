@@ -140,7 +140,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
         name: 'Gói bảo trì tháng anh Hùng',
         cadence: 'monthly',
         dayOfMonth: 5,
-        startDate: '2026-10-01',
+        startDate: '2028-10-01',
         buyer: {
           kind: 'business',
           taxCode: '0101234567',
@@ -155,7 +155,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     );
 
     expect(created.status).toBe('active');
-    expect(created.nextRunOn).toBe('2026-10-05');
+    expect(created.nextRunOn).toBe('2028-10-05');
     expect(created.subtotal).toBe('10000000');
     expect(created.vatAmount).toBe('1000000');
     expect(created.total).toBe('11000000');
@@ -221,7 +221,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
         name: 'Retainer hàng tháng',
         cadence: 'monthly',
         dayOfMonth: 10,
-        startDate: '2026-10-01',
+        startDate: '2028-10-01',
         buyer: {
           kind: 'business',
           taxCode: '0309998888',
@@ -238,12 +238,12 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     const [first, second] = await Promise.all([
       rt.execute<RecurringSalesInvoiceRunResult>(
         'finance.recurring_sales_invoice.run_period',
-        { id: schedule.id, billingPeriod: '2026-10', runDate: '2026-10-10' },
+        { id: schedule.id, billingPeriod: '2028-10', runDate: '2028-10-10' },
         { actor: asUser(o.member), orgId: o.orgId },
       ),
       rt.execute<RecurringSalesInvoiceRunResult>(
         'finance.recurring_sales_invoice.run_period',
-        { id: schedule.id, billingPeriod: '2026-10', runDate: '2026-10-10' },
+        { id: schedule.id, billingPeriod: '2028-10', runDate: '2028-10-10' },
         { actor: asUser(o.member), orgId: o.orgId },
       ),
     ]);
@@ -274,7 +274,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
       {
         draftId,
         legalEntityId: o.entity,
-        date: '2026-10-10',
+        date: '2028-10-10',
         seriesId: null,
         buyer: {
           kind: 'business',
@@ -297,8 +297,8 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
       { id: schedule.id },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
-    expect(detail.lastRunOn).toBe('2026-10-10');
-    expect(detail.nextRunOn).toBe('2026-11-10');
+    expect(detail.lastRunOn).toBe('2028-10-10');
+    expect(detail.nextRunOn).toBe('2028-11-10');
     expect(detail.runs).toHaveLength(1);
 
     // Notification emitted with PII-free detail
@@ -317,22 +317,28 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     // ludy_app must NOT be allowed to execute recurring_sales_invoices_due
     await expect(pool.query('SELECT * FROM ludy_finance.recurring_sales_invoices_due(10)')).rejects.toThrow();
 
-    // Create a due schedule with end_date = 2026-01-15 so sweep runs it once and ends it
+    // Create a schedule starting today and ending today so the worker sweep runs it once and ends it
+    const todayVn = await admin(
+      async (c) =>
+        (await c.query<{ d: string }>("SELECT ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::text AS d")).rows[0]
+          ?.d as string,
+    );
+    const todayDay = Number(todayVn.slice(8, 10));
     const due = await rt.execute<RecurringSalesInvoice>(
       'finance.recurring_sales_invoice.create',
       {
         legalEntityId: o.entity,
-        name: 'Gói một kỳ quá hạn',
+        name: 'Gói một kỳ đến hạn hôm nay',
         cadence: 'monthly',
-        dayOfMonth: 15,
-        startDate: '2026-01-01',
-        endDate: '2026-01-31',
+        dayOfMonth: todayDay,
+        startDate: todayVn,
+        endDate: todayVn,
         buyer: { kind: 'consumer' },
         lines: [{ description: 'Dịch vụ định kỳ', unit: 'Gói', quantity: '1', unitPrice: '2000000', vatRate: '10%' }],
       },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
-    expect(due.nextRunOn).toBe('2026-01-15');
+    expect(due.nextRunOn).toBe(todayVn);
 
     const createdCount = await sweepFinanceRecurringSales({ runtime: rt, workerDb });
     expect(createdCount).toBeGreaterThanOrEqual(1);
@@ -359,7 +365,6 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     );
     expect(summary.unissuedDraftCount).toBe(1);
     expect(summary.unissuedDraftTotal).toBe('2200000');
-    expect(summary.overdueUnissuedDraftCount).toBe(1);
 
     const offBrief = await explainRecurringSalesBrief(
       recurringSalesBriefAi(null, new DraftBudget()),
@@ -370,7 +375,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     );
     expect(offBrief.ai).toBe('off');
     expect(offBrief.text).toBeNull();
-    expect(offBrief.fallbackText).toContain('1 bản nháp hóa đơn định kỳ quá ngày lập');
+    expect(offBrief.fallbackText).toContain('1 bản nháp hóa đơn định kỳ');
 
     const usedBrief = await explainRecurringSalesBrief(
       recurringSalesBriefAi(

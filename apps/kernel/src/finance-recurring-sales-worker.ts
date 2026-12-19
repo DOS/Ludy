@@ -47,7 +47,8 @@ export async function sweepFinanceRecurringSales(deps: {
     if (rows.length === 0) break;
 
     for (const row of rows) {
-      const key = `${row.org_id}:${row.schedule_id}:${row.next_run_on}`;
+      // Key by (org_id, schedule_id) so each schedule runs at most once per daily sweep (never catch-up floods).
+      const key = `${row.org_id}:${row.schedule_id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       try {
