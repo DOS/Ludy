@@ -3,14 +3,14 @@
 // One click runs the recorder's own Vy once to extract what the customer needs, customer concerns, buying signals, and agreed next steps with owners, each backed by clickable line citations
 // jumping to the transcript line, plus code-computed customer talk-time share from mapped speakers. Nothing is saved or written back to the deal.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SalesInsightAnswer, SalesInsightCitation, SalesInsightDeal, SalesInsightItem, SalesInsightNextStep, SalesInsightStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   SALES_INSIGHT_SECTION_FILTERS,
   copyAnalysisText,
@@ -29,21 +29,132 @@ type DisabledStatusReason = (typeof STATUS_DISABLED_REASONS)[number];
 const isDisabledStatusReason = (reason: SalesInsightStatus['reason']): reason is DisabledStatusReason =>
   reason !== null && (STATUS_DISABLED_REASONS as readonly string[]).includes(reason);
 
+const isTerminalAiState = (state: SalesInsightAnswer['state']): boolean =>
+  state === 'off' || state === 'paused' || state === 'budget';
+
+interface AnalyzeVars {
+  meetingId: string;
+  reqSeq: number;
+}
+
+interface ScopedAnswer {
+  meetingId: string;
+  reqSeq: number;
+  answer: SalesInsightAnswer;
+}
+
+interface ScopedError {
+  meetingId: string;
+  reqSeq: number;
+  error: unknown;
+}
+
 export function MeetingSalesInsight({ meetingId, isRecorder, hasTranscript, onJump }: { meetingId: string; isRecorder: boolean; hasTranscript: boolean; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.salesInsight');
-  const status = useQuery({ ...orpc.meetings.salesInsight.status.queryOptions({ input: { meetingId } }), enabled: isRecorder && hasTranscript });
-  const run = useMutation({ mutationFn: () => orpc.meetings.salesInsight.analyze.call({ meetingId }) });
+  const idBase = useId();
+  const headingId = `${idBase}-heading`;
+  const disabledReasonId = `${idBase}-disabled-reason`;
 
-  if (!isRecorder || !hasTranscript || !status.data?.available) return null;
+  const mountedRef = useRef(true);
+  const activeContextRef = useRef({ meetingId, isRecorder, hasTranscript });
+  const reqSeqRef = useRef(0);
+  const analyzeInFlightRef = useRef(false);
 
-  const deal = status.data.deal;
-  const answer = run.data;
-  const disabledReason = !status.data.enabled && isDisabledStatusReason(status.data.reason) ? status.data.reason : null;
+  const [pendingRequest, setPendingRequest] = useState<AnalyzeVars | null>(null);
+  const [scopedAnswer, setScopedAnswer] = useState<ScopedAnswer | null>(null);
+  const [scopedError, setScopedError] = useState<ScopedError | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+      analyzeInFlightRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const prev = activeContextRef.current;
+    const changed =
+      prev.meetingId !== meetingId ||
+      prev.isRecorder !== isRecorder ||
+      prev.hasTranscript !== hasTranscript;
+    activeContextRef.current = { meetingId, isRecorder, hasTranscript };
+    if (!changed) return;
+    reqSeqRef.current += 1;
+    analyzeInFlightRef.current = false;
+    setPendingRequest(null);
+    setScopedAnswer(null);
+    setScopedError(null);
+  }, [meetingId, isRecorder, hasTranscript]);
+
+  const status = useQuery({
+    ...orpc.meetings.salesInsight.status.queryOptions({ input: { meetingId } }),
+    enabled: isRecorder && hasTranscript,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const isCurrentRequest = (vars: AnalyzeVars): boolean =>
+    mountedRef.current &&
+    activeContextRef.current.meetingId === vars.meetingId &&
+    activeContextRef.current.isRecorder &&
+    activeContextRef.current.hasTranscript &&
+    reqSeqRef.current === vars.reqSeq;
+
+  const run = useMutation({
+    mutationFn: async ({ meetingId: targetMeetingId }: AnalyzeVars) =>
+      orpc.meetings.salesInsight.analyze.call({ meetingId: targetMeetingId }),
+    onSuccess: (data: SalesInsightAnswer, vars: AnalyzeVars) => {
+      if (!isCurrentRequest(vars)) return;
+      setScopedError(null);
+      setScopedAnswer({ meetingId: vars.meetingId, reqSeq: vars.reqSeq, answer: data });
+      if (isTerminalAiState(data.state)) {
+        void queryClient.invalidateQueries({
+          queryKey: orpc.meetings.salesInsight.status.key({ input: { meetingId: vars.meetingId } }),
+        });
+      }
+    },
+    onError: (error: unknown, vars: AnalyzeVars) => {
+      if (!isCurrentRequest(vars)) return;
+      setScopedAnswer(null);
+      setScopedError({ meetingId: vars.meetingId, reqSeq: vars.reqSeq, error });
+    },
+    onSettled: (_data: SalesInsightAnswer | undefined, _error: unknown, vars: AnalyzeVars) => {
+      if (reqSeqRef.current === vars.reqSeq) {
+        analyzeInFlightRef.current = false;
+        if (mountedRef.current) {
+          setPendingRequest((prev) => (prev !== null && prev.reqSeq === vars.reqSeq ? null : prev));
+        }
+      }
+    },
+  });
+
+  const statusData = status.data && status.data.meetingId === meetingId ? status.data : null;
+  if (!isRecorder || !hasTranscript || !statusData?.available) return null;
+
+  const deal = statusData.deal;
+  const activeAnswer = scopedAnswer !== null && scopedAnswer.meetingId === meetingId ? scopedAnswer : null;
+  const activeError = scopedError !== null && scopedError.meetingId === meetingId ? scopedError.error : null;
+  const isPending = pendingRequest !== null && pendingRequest.meetingId === meetingId;
+  const answer = activeAnswer?.answer;
+  const disabledReason = !statusData.enabled && isDisabledStatusReason(statusData.reason) ? statusData.reason : null;
+
+  const handleAnalyze = () => {
+    if (!mountedRef.current || !isRecorder || !hasTranscript || !statusData.enabled) return;
+    if (analyzeInFlightRef.current) return;
+    analyzeInFlightRef.current = true;
+    const reqSeq = reqSeqRef.current + 1;
+    reqSeqRef.current = reqSeq;
+    setPendingRequest({ meetingId, reqSeq });
+    setScopedError(null);
+    run.mutate({ meetingId, reqSeq });
+  };
 
   return (
-    <Card data-testid="meeting-sales-insight" aria-labelledby="sales-insight-heading">
+    <Card data-testid="meeting-sales-insight" aria-labelledby={headingId}>
       <CardHeader>
-        <CardTitle id="sales-insight-heading" role="heading" aria-level={2} className="text-base font-medium">
+        <CardTitle id={headingId} role="heading" aria-level={2} className="text-base font-medium">
           {t('title')}
         </CardTitle>
         <CardDescription className="text-xs text-muted-foreground">
@@ -53,13 +164,15 @@ export function MeetingSalesInsight({ meetingId, isRecorder, hasTranscript, onJu
       <CardContent className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <Button
+            type="button"
             size="sm"
             variant={answer ? 'outline' : 'default'}
             className="min-h-11"
-            loading={run.isPending}
-            disabled={run.isPending || !status.data.enabled}
+            loading={isPending}
+            disabled={isPending || !statusData.enabled}
             aria-label={answer ? t('restart') : t('button')}
-            onClick={() => run.mutate()}
+            aria-describedby={disabledReason ? disabledReasonId : undefined}
+            onClick={handleAnalyze}
             data-testid="sales-insight-run"
           >
             {answer ? t('restart') : t('button')}
@@ -67,23 +180,23 @@ export function MeetingSalesInsight({ meetingId, isRecorder, hasTranscript, onJu
         </div>
 
         {disabledReason && (
-          <p className="text-xs text-muted-foreground" role="note" data-testid="sales-insight-disabled-reason">
+          <p id={disabledReasonId} className="text-xs text-muted-foreground" role="note" data-testid="sales-insight-disabled-reason">
             {t(`statusReasons.${disabledReason}`)}
           </p>
         )}
 
         <div role="status" aria-live="polite" className="space-y-2 empty:hidden">
-          {run.isPending && <p className="text-xs">{t('running')}</p>}
-          {answer?.state === 'ready' && !run.isPending && (
+          {isPending && <p className="text-xs">{t('running')}</p>}
+          {answer?.state === 'ready' && !isPending && (
             <p className="sr-only">
               {t('foundNeeds', { needs: (answer.needs ?? []).length })}, {t('found', { concerns: answer.concerns.length, signals: answer.buyingSignals.length, steps: answer.nextSteps.length })}
             </p>
           )}
-          {answer?.state === 'none' && !run.isPending && <p className="sr-only">{t('none')}</p>}
+          {answer?.state === 'none' && !isPending && <p className="sr-only">{t('none')}</p>}
         </div>
 
-        {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
-        {answer && !run.isPending && <SalesInsightResult key={run.submittedAt} answer={answer} deal={deal} onJump={onJump} />}
+        {activeError !== null && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+        {activeAnswer && !isPending && <SalesInsightResult key={`${activeAnswer.meetingId}-${activeAnswer.reqSeq}`} answer={activeAnswer.answer} deal={deal} onJump={onJump} />}
       </CardContent>
     </Card>
   );
@@ -262,9 +375,18 @@ function CitationChips({ citations, onJump }: { citations: readonly SalesInsight
   const t = useTranslations('meetings.salesInsight');
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
-      {citations.map((c) => {
+      {citations.map((c, index) => {
         const label = clock(c.seconds);
-        return <CitationChipButton key={c.lineId} lineId={c.lineId} seconds={c.seconds} timeLabel={label} jumpLabel={t('open', { time: label })} onJump={onJump} />;
+        return (
+          <CitationChipButton
+            key={`${c.lineId}-${index}`}
+            lineId={c.lineId}
+            seconds={c.seconds}
+            timeLabel={label}
+            jumpLabel={t('open', { time: label })}
+            onJump={onJump}
+          />
+        );
       })}
     </span>
   );
@@ -272,10 +394,11 @@ function CitationChips({ citations, onJump }: { citations: readonly SalesInsight
 
 function InsightSection({ sectionKey, items, onJump }: { sectionKey: 'needs' | 'concerns' | 'buyingSignals'; items: readonly SalesInsightItem[]; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.salesInsight');
+  const headingId = `${useId()}-${sectionKey}`;
   if (items.length === 0) return null;
   return (
-    <section className="space-y-1.5" aria-labelledby={`sales-insight-${sectionKey}`} data-testid={`sales-insight-${sectionKey}`}>
-      <h3 id={`sales-insight-${sectionKey}`} className="text-sm font-semibold">
+    <section className="space-y-1.5" aria-labelledby={headingId} data-testid={`sales-insight-${sectionKey}`}>
+      <h3 id={headingId} className="text-sm font-semibold">
         {t(`sections.${sectionKey}`)}
       </h3>
       <ul className="space-y-2">
@@ -292,10 +415,11 @@ function InsightSection({ sectionKey, items, onJump }: { sectionKey: 'needs' | '
 
 function NextStepsSection({ items, onJump }: { items: readonly SalesInsightNextStep[]; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.salesInsight');
+  const headingId = `${useId()}-nextSteps`;
   if (items.length === 0) return null;
   return (
-    <section className="space-y-1.5" aria-labelledby="sales-insight-nextSteps" data-testid="sales-insight-nextSteps">
-      <h3 id="sales-insight-nextSteps" className="text-sm font-semibold">
+    <section className="space-y-1.5" aria-labelledby={headingId} data-testid="sales-insight-nextSteps">
+      <h3 id={headingId} className="text-sm font-semibold">
         {t('sections.nextSteps')}
       </h3>
       <ul className="space-y-2">
