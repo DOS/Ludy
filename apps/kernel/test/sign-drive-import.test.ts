@@ -28,7 +28,7 @@ const JOB_ID = '44444444-4444-4444-8444-444444444444';
 const FILE_ID = '1AbCdEfGhIjKlMnOpQrStUvWxYz_-0123456789';
 const PDF_BYTES = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
 const DOCX_BYTES = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
-const ACTOR: UserActor = { type: 'user', userId: USER_ID };
+const ACTOR: UserActor = { type: 'user', userId: USER_ID, aal: 1 };
 
 function makeStore(): BlobStore & { blobs: Map<string, Uint8Array> } {
   const blobs = new Map<string, Uint8Array>();
