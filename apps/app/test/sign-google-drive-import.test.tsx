@@ -20,6 +20,10 @@ vi.mock('../src/lib/auth.ts', () => ({
   }),
 }));
 
+vi.mock('../src/lib/sign-api.ts', () => ({
+  importSignFromGoogleDrive: vi.fn(),
+}));
+
 import { GoogleDriveImportButton } from '../src/components/sign/google-drive-import-button.tsx';
 
 function renderButton(locale: 'vi' | 'en' = 'vi') {
