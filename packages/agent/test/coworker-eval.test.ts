@@ -731,6 +731,28 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectMessengerThreadActions: async () => ({
+      output: {
+        summary: 'Nhom da thong nhat ke hoach kiem thu va chuan bi ban giao giao dien moi.',
+        proposedTasks: [
+          {
+            title: 'Hoan thien kiem thu giao dien ban giao',
+            description: 'Ra soat danh muc kiem thu truoc buoi hop chot tuan nay.',
+            priority: 'high',
+            issueType: 'task',
+            sourceMessageId: '01950000-0000-7000-8000-000000000801',
+            rationale: 'Duoc nhac trong tin nhan phan cong kiem thu cua Minh.',
+          },
+        ],
+        decisionNoteDraft: {
+          title: 'Quyet dinh chot pham vi ban giao tuan nay',
+          context: 'Nhom trao doi ve lich kiem thu va ban giao giao dien.',
+          decision: 'Thong nhat chot pham vi kiem thu truoc khi ban giao.',
+          actionItems: ['Hoan thien kiem thu giao dien ban giao'],
+        },
+      },
+      usage: zeroUsage,
+    }),
     projectCrmKickoffPlan: async ({ prompt }) => {
       const hasPlaybook = prompt.includes('00000000-0000-4000-8000-000000000901');
       return {
