@@ -7,6 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import {
   EMPLOYEE_ADVANCE_LINE_MAX,
@@ -50,6 +51,7 @@ import {
   PageCanvas,
   PageHeader,
   TableSkeleton,
+  focusFirstInvalid,
 } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import {
@@ -181,6 +183,7 @@ function NewAdvanceSheet({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
   const wasOpenRef = useRef(false);
+  const formRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
@@ -205,8 +208,12 @@ function NewAdvanceSheet({
     if (!isPositiveWholeVnd(amount)) errors.amount = t('validation.amountPositiveVnd');
     if (!payoutAccount || !isCashOrBankPayoutAccount(payoutAccount)) errors.payoutAccount = t('validation.payoutAccountRequired');
     if (!purpose.trim()) errors.purpose = t('validation.purposeRequired');
-    setFieldErrors(errors);
-    return Object.keys(errors).length === 0;
+    flushSync(() => setFieldErrors(errors));
+    if (Object.keys(errors).length > 0) {
+      focusFirstInvalid(formRef.current);
+      return false;
+    }
+    return true;
   };
 
   const handleSave = async (submitForApproval: boolean) => {
@@ -272,7 +279,8 @@ function NewAdvanceSheet({
           <SheetTitle>{t('newAdvance.title')}</SheetTitle>
           <SheetDescription>{t('newAdvance.description')}</SheetDescription>
         </SheetHeader>
-        <SheetBody className="space-y-4">
+        <SheetBody>
+          <div ref={formRef} className="space-y-4">
           {submitError && <ErrorText>{submitError}</ErrorText>}
           <div className="space-y-1.5">
             <Label htmlFor={partyFieldId}>{t('fields.employee')}</Label>
@@ -399,6 +407,7 @@ function NewAdvanceSheet({
               </p>
             )}
           </div>
+          </div>
         </SheetBody>
         <SheetFooter>
           <Button
@@ -485,6 +494,7 @@ function NewExpenseClaimSheet({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
   const wasOpenRef = useRef(false);
+  const claimFormRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
@@ -568,8 +578,12 @@ function NewExpenseClaimSheet({
     if (submitForApproval && evaluation.hasVatNonCashRisk && !acknowledgeNonCashVatRisk) {
       errors.acknowledge = t('validation.acknowledgeVatRiskRequired');
     }
-    setFieldErrors(errors);
-    return Object.keys(errors).length === 0;
+    flushSync(() => setFieldErrors(errors));
+    if (Object.keys(errors).length > 0) {
+      focusFirstInvalid(claimFormRef.current);
+      return false;
+    }
+    return true;
   };
 
   const handleSave = async (submitForApproval: boolean) => {
@@ -657,7 +671,8 @@ function NewExpenseClaimSheet({
           <SheetTitle>{t('newClaim.title')}</SheetTitle>
           <SheetDescription>{t('newClaim.description')}</SheetDescription>
         </SheetHeader>
-        <SheetBody className="space-y-4">
+        <SheetBody>
+          <div ref={claimFormRef} className="space-y-4">
           {submitError && <ErrorText>{submitError}</ErrorText>}
           {fieldErrors.total && (
             <p className="text-xs text-destructive" role="alert">
@@ -802,6 +817,7 @@ function NewExpenseClaimSheet({
                   id={ackId}
                   checked={acknowledgeNonCashVatRisk}
                   onCheckedChange={(checked) => setAcknowledgeNonCashVatRisk(checked === true)}
+                  aria-invalid={Boolean(fieldErrors.acknowledge)}
                   aria-describedby={fieldErrors.acknowledge ? ackErrId : undefined}
                 />
                 <Label htmlFor={ackId} className="text-xs font-normal leading-snug">
@@ -846,6 +862,7 @@ function NewExpenseClaimSheet({
               const descId = `${fieldPrefix}-l${idx}-desc`;
               const descErrId = `${fieldPrefix}-l${idx}-desc-err`;
               const acctId = `${fieldPrefix}-l${idx}-acct`;
+              const acctErrId = `${fieldPrefix}-l${idx}-acct-err`;
               const methodId = `${fieldPrefix}-l${idx}-method`;
               const netId = `${fieldPrefix}-l${idx}-net`;
               const netErrId = `${fieldPrefix}-l${idx}-net-err`;
@@ -878,6 +895,7 @@ function NewExpenseClaimSheet({
                         variant="ghost"
                         size="sm"
                         className="min-h-11 text-destructive md:min-h-0"
+                        aria-label={t('actions.removeLineAria', { index: String(lineNumber) })}
                         onClick={() => removeLine(line.localId)}
                       >
                         {t('actions.removeLine')}
@@ -910,6 +928,8 @@ function NewExpenseClaimSheet({
                         className="w-full min-h-11"
                         value={line.expenseAccount}
                         onChange={(e) => updateLine(line.localId, { expenseAccount: e.target.value })}
+                        aria-invalid={Boolean(fieldErrors[`line-${idx}-account`])}
+                        aria-describedby={fieldErrors[`line-${idx}-account`] ? acctErrId : undefined}
                       >
                         {expenseAccounts.map((acc) => (
                           <NativeSelectOption key={acc.code} value={acc.code}>
@@ -917,6 +937,11 @@ function NewExpenseClaimSheet({
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>
+                      {fieldErrors[`line-${idx}-account`] && (
+                        <p id={acctErrId} className="text-xs text-destructive" role="alert">
+                          {fieldErrors[`line-${idx}-account`]}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -1082,6 +1107,7 @@ function NewExpenseClaimSheet({
               )}
             </div>
           </div>
+          </div>
         </SheetBody>
         <SheetFooter>
           <Button
@@ -1152,6 +1178,12 @@ export function AccountingAdvancesPage() {
   const errorRef = useRef<HTMLDivElement | null>(null);
   const newAdvanceBtnRef = useRef<HTMLButtonElement | null>(null);
   const newClaimBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastCancelKindRef = useRef<'advance' | 'claim'>('advance');
+
+  const openCancelDialog = (target: { kind: 'advance' | 'claim'; id: string; label: string }) => {
+    lastCancelKindRef.current = target.kind;
+    setCancelTarget(target);
+  };
 
   const advanceFilterId = useId();
   const claimFilterId = useId();
@@ -1190,15 +1222,17 @@ export function AccountingAdvancesPage() {
     staleTime: 60_000,
   });
 
+  const anySheetOpen = newAdvanceOpen || claimSheetState.open;
+
   const partiesQuery = useQuery({
     ...orpc.parties.pick.queryOptions({ input: { all: true } }),
-    enabled: entity.ready && canEdit,
+    enabled: entity.ready && canEdit && anySheetOpen,
     staleTime: 60_000,
   });
 
   const accountsQuery = useQuery({
     ...orpc.accounts.list.queryOptions(),
-    enabled: entity.ready && canEdit,
+    enabled: entity.ready && canEdit && anySheetOpen,
     staleTime: 60_000,
   });
 
@@ -1579,6 +1613,10 @@ export function AccountingAdvancesPage() {
                               size="sm"
                               className="min-h-11 md:min-h-0"
                               loading={submitAdvanceMutation.isPending && submitAdvanceMutation.variables === adv.id}
+                              aria-label={t('actions.scopedLabel', {
+                                action: t('actions.submitApproval'),
+                                target: adv.partyName,
+                              })}
                               onClick={() => submitAdvanceMutation.mutate(adv.id)}
                               data-testid="advance-submit-btn"
                             >
@@ -1589,8 +1627,12 @@ export function AccountingAdvancesPage() {
                               variant="outline"
                               size="sm"
                               className="min-h-11 md:min-h-0"
+                              aria-label={t('actions.scopedLabel', {
+                                action: t('actions.cancelItem'),
+                                target: adv.partyName,
+                              })}
                               onClick={() =>
-                                setCancelTarget({ kind: 'advance', id: adv.id, label: adv.partyName })
+                                openCancelDialog({ kind: 'advance', id: adv.id, label: adv.partyName })
                               }
                             >
                               {t('actions.cancelItem')}
@@ -1601,6 +1643,10 @@ export function AccountingAdvancesPage() {
                           <Link
                             to="/$slug/inbox/$id"
                             params={{ slug, id: adv.proposalId }}
+                            aria-label={t('actions.scopedLabel', {
+                              action: t('actions.openProposal'),
+                              target: adv.partyName,
+                            })}
                             className={buttonVariants({
                               variant: 'outline',
                               size: 'sm',
@@ -1616,6 +1662,10 @@ export function AccountingAdvancesPage() {
                             variant="outline"
                             size="sm"
                             className="min-h-11 md:min-h-0"
+                            aria-label={t('actions.scopedLabel', {
+                              action: t('actions.settleAdvance'),
+                              target: adv.partyName,
+                            })}
                             onClick={() =>
                               setClaimSheetState({ open: true, kind: 'advance_settlement', advance: adv })
                             }
@@ -1730,6 +1780,10 @@ export function AccountingAdvancesPage() {
                               submitClaimMutation.isPending &&
                               submitClaimMutation.variables?.claimId === claim.id
                             }
+                            aria-label={t('actions.scopedLabel', {
+                              action: t('actions.submitApproval'),
+                              target: claim.title,
+                            })}
                             onClick={() => {
                               if (claim.hasVatNonCashRisk) {
                                 setRiskSubmitClaim(claim);
@@ -1749,8 +1803,12 @@ export function AccountingAdvancesPage() {
                             variant="outline"
                             size="sm"
                             className="min-h-11 md:min-h-0"
+                            aria-label={t('actions.scopedLabel', {
+                              action: t('actions.cancelItem'),
+                              target: claim.title,
+                            })}
                             onClick={() =>
-                              setCancelTarget({ kind: 'claim', id: claim.id, label: claim.title })
+                              openCancelDialog({ kind: 'claim', id: claim.id, label: claim.title })
                             }
                           >
                             {t('actions.cancelItem')}
@@ -1761,6 +1819,10 @@ export function AccountingAdvancesPage() {
                         <Link
                           to="/$slug/inbox/$id"
                           params={{ slug, id: claim.proposalId }}
+                          aria-label={t('actions.scopedLabel', {
+                            action: t('actions.openProposal'),
+                            target: claim.title,
+                          })}
                           className={buttonVariants({
                             variant: 'outline',
                             size: 'sm',
@@ -1815,7 +1877,7 @@ export function AccountingAdvancesPage() {
           if (!open) setCancelTarget(null);
         }}
         finalFocus={() =>
-          cancelTarget?.kind === 'claim' ? newClaimBtnRef.current : newAdvanceBtnRef.current
+          lastCancelKindRef.current === 'claim' ? newClaimBtnRef.current : newAdvanceBtnRef.current
         }
         destructive
         title={
