@@ -515,11 +515,11 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_projects.sop_playbooks_due(integer) TO ludy_worker;
 
 -- ---------------------------------------------------------------------------
--- 4. Restate ludy_kernel.org_purge(integer) verbatim from 20270602030000_ludy_crm_deal_stage_history.sql
+-- 4. Restate ludy_kernel.org_purge(integer) verbatim from 20270602050000_ludy_social_listening.sql
 --    adding ludy_projects.sop_playbook_run and ludy_projects.sop_playbook ahead of project_milestone and project.
 -- ---------------------------------------------------------------------------
 
--- migration-lint: cross-module #10092 org_purge restates the full cross-module table list from 20270602030000_ludy_crm_deal_stage_history.sql to include ludy_projects.sop_playbook_run and ludy_projects.sop_playbook ahead of ludy_projects.project_milestone
+-- migration-lint: cross-module #10092 org_purge restates the full cross-module table list from 20270602050000_ludy_social_listening.sql to include ludy_projects.sop_playbook_run and ludy_projects.sop_playbook ahead of ludy_projects.project_milestone
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -602,7 +602,8 @@ DECLARE
     'ludy_social.channel_set', 'ludy_social.chat_alert_target', 'ludy_social.chat_alert',
     'ludy_social.feed_item', 'ludy_social.feed', 'ludy_social.idea_label', 'ludy_social.idea',
     'ludy_social.post_label', 'ludy_social.queue_slot', 'ludy_social.queue', 'ludy_social.label',
-    'ludy_social.link_preview', 'ludy_social.media_tag', 'ludy_social.metric_snapshot',
+    'ludy_social.link_preview', 'ludy_social.listening_item', 'ludy_social.listening_source_secret', 'ludy_social.listening_source',
+    'ludy_social.media_tag', 'ludy_social.metric_snapshot',
     'ludy_social.notification', 'ludy_social.notification_mail_off', 'ludy_social.notification_mute', 'ludy_social.occasion_off',
     'ludy_social.post_comment', 'ludy_social.post_media', 'ludy_social.post_version', 'ludy_social.publish_hold', 'ludy_social.report_link',
     'ludy_social.report_schedule_run', 'ludy_social.report_schedule', 'ludy_social.review_feedback',

@@ -550,7 +550,9 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
               t.relname = 'project'
               OR EXISTS (
                 SELECT 1 FROM pg_catalog.pg_attribute a
-                 WHERE a.attrelid = t.oid AND a.attname = 'project_id' AND NOT a.attisdropped
+                 WHERE a.attrelid = t.oid
+                   AND a.attname IN ('project_id', 'target_project_id')
+                   AND NOT a.attisdropped
               )
             )
           ORDER BY t.relname`,
@@ -591,6 +593,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_task_label',
           'project_triage_item',
           'roadmap_board',
+          'sop_playbook',
+          'sop_playbook_run',
           'task_attachment',
           'task_dependency',
           'time_entry',
@@ -991,6 +995,46 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         await attemptSql(
           actor,
           `DELETE FROM ludy_projects.project_expense WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      const insSopPlaybook = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.sop_playbook (org_id, project_id, name, steps, created_by) VALUES ($1, $2, 'Hijack playbook', '[{"title":"Step 1","offset_working_days":0,"checklist":[]}]'::jsonb, $3)`,
+        [orgId, privateProjectId, targetUid],
+      );
+      expect(insSopPlaybook).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.sop_playbook SET name = 'Hijacked' WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.sop_playbook WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      const insSopPlaybookRun = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.sop_playbook_run (org_id, playbook_id, run_key, target_project_id) VALUES ($1, $2, 'hijack-run', $3)`,
+        [orgId, randomUUID(), privateProjectId],
+      );
+      expect(insSopPlaybookRun).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.sop_playbook_run SET status = 'cancelled' WHERE org_id = $1 AND target_project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.sop_playbook_run WHERE org_id = $1 AND target_project_id = $2`,
           [orgId, privateProjectId],
         ),
       ).toEqual({ ok: true, rowCount: 0 });
