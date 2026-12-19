@@ -24,6 +24,7 @@ import {
   formatPillAudioHealth,
   formatPillClock,
   formatPillFrozenTimestamp,
+  sanitizePillText,
   type PillAudioHealth,
   type PillNoteResponse,
   type PillViewPayload,
@@ -2262,6 +2263,933 @@ describe('pill-ui DOM and styles', () => {
       await flush();
       expect(shellEl.classList.contains('is-paused')).toBe(false);
       expect(pauseBtn.textContent).toBe(PILL_PAUSE_LABEL);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('clamps non-finite and negative elapsedMs in formatPillClock, DOM clock, and quick-note elapsedSeconds (#10189)', async () => {
+    expect(formatPillClock(Number.NaN)).toBe('00:00');
+    expect(formatPillClock(Number.POSITIVE_INFINITY)).toBe('00:00');
+    expect(formatPillClock(Number.NEGATIVE_INFINITY)).toBe('00:00');
+    expect(formatPillClock(-5_000)).toBe('00:00');
+    expect(formatPillClock(-0)).toBe('00:00');
+    expect(formatPillClock(65_900)).toBe('01:05');
+
+    const makeClockEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        focus: () => undefined,
+        addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, key?: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+        'pill-note-toggle',
+        'pill-notes-count',
+        'pill-note-bar',
+        'pill-note-timestamp',
+        'pill-note-input',
+        'pill-note-save',
+        'pill-note-status',
+      ].map((id) => [id, makeClockEl(id)]),
+    );
+    byId.get('pill-note-bar')!.classList.add('hidden');
+
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    const submitted: Array<{ text: string; elapsedSeconds?: number }> = [];
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-clock',
+            title: 'Họp kiểm tra đồng hồ',
+            elapsedMs: Number.NaN,
+            warning: null,
+          }),
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          pillQuickNote: async (text: string, elapsedSeconds?: number) => {
+            submitted.push({ text, ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}) });
+            return { ok: true, notesCount: submitted.length };
+          },
+          pillSetExpanded: async (expanded: boolean) => ({ ok: true, expanded }),
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      bootPillUi();
+      await flush();
+
+      const clockEl = byId.get('pill-clock')!;
+      const noteInput = byId.get('pill-note-input')!;
+      const noteSave = byId.get('pill-note-save')!;
+      const tsBadge = byId.get('pill-note-timestamp')!;
+
+      expect(clockEl.textContent).toBe('00:00');
+      expect(tsBadge.textContent).toBe('[00:00]');
+
+      for (const badMs of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -12_000, Number.NaN]) {
+        pushUpdate({
+          meetingId: 'm-clock',
+          title: 'Họp kiểm tra đồng hồ',
+          elapsedMs: badMs,
+          warning: null,
+        });
+        expect(clockEl.textContent).toBe('00:00');
+        expect(tsBadge.textContent).toBe('[00:00]');
+      }
+
+      byId.get('pill-note-toggle')!.dispatch('click');
+      noteInput.value = 'Ghi chú đồng hồ an toàn';
+      noteInput.dispatch('input');
+      noteSave.dispatch('click');
+      await flush();
+
+      expect(submitted).toEqual([{ text: 'Ghi chú đồng hồ an toàn', elapsedSeconds: 0 }]);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('disposes IPC listeners once on pagehide/beforeunload, suppresses late async callbacks, and survives listener registration throws (#10189)', async () => {
+    const makeLifecycleEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        focus: () => undefined,
+        addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, key?: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
+        },
+      };
+    };
+
+    const makeAllEls = () => {
+      const map = new Map(
+        [
+          'pill-shell',
+          'pill-paused-badge',
+          'pill-pause',
+          'pill-title',
+          'pill-clock',
+          'pill-warning',
+          'pill-mac-settings',
+          'pill-stop',
+          'pill-event',
+          'pill-event-title',
+          'pill-detach',
+          'pill-detach-status',
+          'pill-bookmark',
+          'pill-note-toggle',
+          'pill-notes-count',
+          'pill-note-bar',
+          'pill-note-timestamp',
+          'pill-note-input',
+          'pill-note-save',
+          'pill-note-status',
+        ].map((id) => [id, makeLifecycleEl(id)]),
+      );
+      map.get('pill-note-bar')!.classList.add('hidden');
+      map.get('pill-note-status')!.classList.add('hidden');
+      return map;
+    };
+
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      // 1. Capture unsubscribers, run once across pagehide + beforeunload, and ignore late async/push mutations after dispose.
+      const byId = makeAllEls();
+      const winListeners = new Map<string, Set<() => void>>();
+      let unsubUpdateCount = 0;
+      let unsubFocusCount = 0;
+      let pushUpdate: (state: PillViewPayload) => void = () => {};
+      let pushFocus: () => void = () => {};
+      let resolveInit!: (state: PillViewPayload | null) => void;
+      let resolveNote!: (res: PillNoteResponse) => void;
+      let resolveBookmark!: (res: PillNoteResponse) => void;
+      let resolvePause!: (res: { ok: boolean }) => void;
+      let resolveDetach!: (res: { ok: boolean }) => void;
+      let rejectStop!: (err: Error) => void;
+      let resolveExpand!: (res: { ok: boolean; expanded: boolean }) => void;
+      let resolveMacSettings!: () => void;
+
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        addEventListener: (type: string, cb: () => void) => {
+          const set = winListeners.get(type) ?? new Set<() => void>();
+          set.add(cb);
+          winListeners.set(type, set);
+        },
+        removeEventListener: (type: string, cb: () => void) => {
+          winListeners.get(type)?.delete(cb);
+        },
+        ludyDesktopBridge: {
+          pillInit: () =>
+            new Promise<PillViewPayload | null>((resolve) => {
+              resolveInit = resolve;
+            }),
+          pillStop: () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectStop = reject;
+            }),
+          pillPause: () =>
+            new Promise<{ ok: boolean }>((resolve) => {
+              resolvePause = resolve;
+            }),
+          pillDetachEvent: () =>
+            new Promise<{ ok: boolean }>((resolve) => {
+              resolveDetach = resolve;
+            }),
+          pillBookmark: () =>
+            new Promise<PillNoteResponse>((resolve) => {
+              resolveBookmark = resolve;
+            }),
+          pillQuickNote: () =>
+            new Promise<PillNoteResponse>((resolve) => {
+              resolveNote = resolve;
+            }),
+          pillSetExpanded: () =>
+            new Promise<{ ok: boolean; expanded: boolean }>((resolve) => {
+              resolveExpand = resolve;
+            }),
+          openMacAudioSettings: () =>
+            new Promise<void>((resolve) => {
+              resolveMacSettings = resolve;
+            }),
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => {
+              unsubUpdateCount += 1;
+              throw new Error('unsub error should not block sibling unsub');
+            };
+          },
+          onPillFocusNote: (cb: () => void) => {
+            pushFocus = cb;
+            return () => {
+              unsubFocusCount += 1;
+            };
+          },
+        },
+      };
+
+      bootPillUi();
+
+      pushUpdate({
+        meetingId: 'm-life',
+        title: 'Cuộc họp ban đầu',
+        elapsedMs: 10_000,
+        warning: 'Thiếu quyền âm thanh',
+        macAudioSettingsAvailable: true,
+        eventTitle: 'Weekly Sync',
+        eventDetached: false,
+      });
+
+      const titleEl = byId.get('pill-title')!;
+      const noteBar = byId.get('pill-note-bar')!;
+      const noteInput = byId.get('pill-note-input')!;
+      const noteStatus = byId.get('pill-note-status')!;
+      const pauseBtn = byId.get('pill-pause')!;
+      const detachBtn = byId.get('pill-detach')!;
+      const detachStatus = byId.get('pill-detach-status')!;
+      const stopBtn = byId.get('pill-stop')!;
+      const macSettingsBtn = byId.get('pill-mac-settings')!;
+
+      // Kick off in-flight operations before teardown.
+      byId.get('pill-note-toggle')!.dispatch('click');
+      noteInput.value = 'Ghi chú trước khi đóng';
+      byId.get('pill-note-save')!.dispatch('click');
+      byId.get('pill-bookmark')!.dispatch('click');
+      pauseBtn.dispatch('click');
+      detachBtn.dispatch('click');
+      macSettingsBtn.dispatch('click');
+      stopBtn.dispatch('click');
+
+      const snapshotTitle = titleEl.textContent;
+      const snapshotStopDisabled = stopBtn.disabled;
+      const snapshotMacDisabled = macSettingsBtn.disabled;
+
+      // Fire pagehide then beforeunload (using captured listeners too) -> each unsubscriber runs exactly once.
+      const pagehideListeners = Array.from(winListeners.get('pagehide') ?? []);
+      const beforeunloadListeners = Array.from(winListeners.get('beforeunload') ?? []);
+      expect(pagehideListeners.length).toBe(1);
+      expect(beforeunloadListeners.length).toBe(1);
+      for (const cb of pagehideListeners) cb();
+      expect(winListeners.get('pagehide')?.size ?? 0).toBe(0);
+      expect(winListeners.get('beforeunload')?.size ?? 0).toBe(0);
+      for (const cb of beforeunloadListeners) cb();
+      expect(unsubUpdateCount).toBe(1);
+      expect(unsubFocusCount).toBe(1);
+
+      // Late async settlements and stray push callbacks after dispose must be no-ops.
+      resolveInit({ meetingId: 'm-init-late', title: 'Đè sau dispose', elapsedMs: 99_000, warning: null });
+      resolveNote({ ok: true, notesCount: 9, statusText: 'Không được hiển thị' });
+      resolveBookmark({ ok: true, notesCount: 8, statusText: 'Không được hiển thị' });
+      resolvePause({ ok: true });
+      resolveDetach({ ok: true });
+      resolveExpand({ ok: false, expanded: false });
+      resolveMacSettings();
+      rejectStop(new Error('late stop failure'));
+      pushUpdate({ meetingId: 'm-late', title: 'Push sau dispose', elapsedMs: 50_000, warning: 'Cảnh báo trễ' });
+      pushFocus();
+      await flush();
+
+      expect(titleEl.textContent).toBe(snapshotTitle);
+      expect(stopBtn.disabled).toBe(snapshotStopDisabled);
+      expect(macSettingsBtn.disabled).toBe(snapshotMacDisabled);
+      expect(noteStatus.textContent).toBe('');
+      expect(detachStatus.textContent).toBe('');
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+
+      // 2. Synchronous throws from onPillUpdate / onPillFocusNote must not prevent pillInit() from rendering.
+      const byId2 = makeAllEls();
+      let initCalls = 0;
+      g.document = { getElementById: (id: string) => byId2.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => {
+            initCalls += 1;
+            return {
+              meetingId: 'm-fallback-init',
+              title: 'Khởi tạo thành công',
+              elapsedMs: 4_000,
+              warning: null,
+            };
+          },
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          onPillUpdate: () => {
+            throw new Error('broken update listener');
+          },
+          onPillFocusNote: () => {
+            throw new Error('broken focus listener');
+          },
+        },
+      };
+
+      expect(() => bootPillUi()).not.toThrow();
+      await flush();
+      expect(initCalls).toBe(1);
+      expect(byId2.get('pill-title')!.textContent).toBe('Khởi tạo thành công');
+      expect(byId2.get('pill-clock')!.textContent).toBe('00:04');
+
+      // 3. Void-returning onPillUpdate / onPillFocusNote do not crash dispose().
+      const byId3 = makeAllEls();
+      const winListeners3 = new Map<string, Set<() => void>>();
+      g.document = { getElementById: (id: string) => byId3.get(id) ?? null };
+      g.window = {
+        addEventListener: (type: string, cb: () => void) => {
+          const set = winListeners3.get(type) ?? new Set<() => void>();
+          set.add(cb);
+          winListeners3.set(type, set);
+        },
+        removeEventListener: (type: string, cb: () => void) => {
+          winListeners3.get(type)?.delete(cb);
+        },
+        ludyDesktopBridge: {
+          pillInit: async () => null,
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          onPillUpdate: () => undefined,
+          onPillFocusNote: () => undefined,
+        },
+      };
+      expect(() => bootPillUi()).not.toThrow();
+      expect(() => {
+        const beforeunloadListeners3 = Array.from(winListeners3.get('beforeunload') ?? []);
+        for (const cb of beforeunloadListeners3) cb();
+      }).not.toThrow();
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('resets meeting-switch state completely, clears stale warning/event DOM text, floors note counts, and strips control/bidi characters (#10189)', async () => {
+    expect(sanitizePillText('  \u0000\u001f\u007f\u202A\u202E\u2066\u2069\u200E\u200F\u061C  ')).toBe('');
+    expect(sanitizePillText('Họp\u0007 \u202Echốt\u2066 giá\u007f 15tr\u200F')).toBe('Họp chốt giá 15tr');
+    expect(sanitizePillText(null)).toBe('');
+    expect(sanitizePillText(123)).toBe('');
+
+    const makeStateEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      let setAttrCalls = 0;
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => {
+          setAttrCalls += 1;
+          attrs.set(k, v);
+        },
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        setAttributeCount: () => setAttrCalls,
+        focus: () => undefined,
+        addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, key?: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-shell',
+        'pill-paused-badge',
+        'pill-pause',
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-mac-settings',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+        'pill-note-toggle',
+        'pill-notes-count',
+        'pill-note-bar',
+        'pill-note-timestamp',
+        'pill-note-input',
+        'pill-note-save',
+        'pill-note-status',
+        'pill-audio-health',
+        'pill-health-app',
+        'pill-health-mic',
+      ].map((id) => [id, makeStateEl(id)]),
+    );
+    byId.get('pill-note-bar')!.classList.add('hidden');
+    byId.get('pill-note-status')!.classList.add('hidden');
+    byId.get('pill-audio-health')!.classList.add('hidden');
+
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    let rejectNextExpand = false;
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-1',
+            title: '\u202EHọp\u0007 tuần\u2066 1\u2069',
+            elapsedMs: 10_000,
+            paused: true,
+            warning: '\u200FThiếu\u0000 quyền micro\u007f',
+            macAudioSettingsAvailable: true,
+            eventTitle: '\u061CWeekly\u202A Sync\u202C',
+            eventDetached: false,
+            audioHealth: { app: 'active', mic: 'active' },
+            notesCount: 1.9,
+            notesExpanded: true,
+            noteStatus: '\u200EĐã lưu\u001f ghi chú',
+          }),
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          pillSetExpanded: async (expanded: boolean) => {
+            if (rejectNextExpand) throw new Error('expand rejected');
+            return { ok: true, expanded };
+          },
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      bootPillUi();
+      await flush();
+
+      const titleEl = byId.get('pill-title')!;
+      const warningEl = byId.get('pill-warning')!;
+      const eventRow = byId.get('pill-event')!;
+      const eventTitleEl = byId.get('pill-event-title')!;
+      const detachStatus = byId.get('pill-detach-status')!;
+      const notesCountEl = byId.get('pill-notes-count')!;
+      const noteStatusEl = byId.get('pill-note-status')!;
+      const noteBar = byId.get('pill-note-bar')!;
+      const noteToggleBtn = byId.get('pill-note-toggle')!;
+      const shellEl = byId.get('pill-shell')!;
+      const healthAppEl = byId.get('pill-health-app')!;
+
+      // Control/bidi characters stripped across rendered fields and fractional notesCount floored.
+      expect(titleEl.textContent).toBe('Họp tuần 1');
+      expect(warningEl.textContent).toBe('Thiếu quyền micro');
+      expect(eventTitleEl.textContent).toBe('Weekly Sync');
+      expect(noteStatusEl.textContent).toBe('Đã lưu ghi chú');
+      expect(notesCountEl.textContent).toBe('1');
+      expect(notesCountEl.classList.contains('hidden')).toBe(false);
+      expect(shellEl.classList.contains('is-paused')).toBe(true);
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+
+      // Non-object payloads pushed into onPillUpdate are ignored safely.
+      expect(() => pushUpdate('bad-payload' as unknown as PillViewPayload)).not.toThrow();
+      expect(() => pushUpdate(42 as unknown as PillViewPayload)).not.toThrow();
+      expect(titleEl.textContent).toBe('Họp tuần 1');
+
+      // Non-finite and sub-1 counts hide badge cleanly; clearing warning/eventTitle clears stale DOM text.
+      pushUpdate({
+        meetingId: 'm-1',
+        title: '\u202E\u0000   ',
+        elapsedMs: 11_000,
+        warning: null,
+        eventTitle: 'Weekly Sync',
+        eventDetached: true,
+        notesCount: Number.POSITIVE_INFINITY,
+      });
+      expect(titleEl.textContent).toBe('Đang ghi cuộc họp');
+      expect(warningEl.textContent).toBe('');
+      expect(warningEl.classList.contains('hidden')).toBe(true);
+      expect(notesCountEl.textContent).toBe('');
+      expect(notesCountEl.classList.contains('hidden')).toBe(true);
+      expect(detachStatus.textContent).toBe(PILL_DETACHED_TEXT);
+
+      pushUpdate({
+        meetingId: 'm-1',
+        title: 'Họp tuần 1',
+        elapsedMs: 12_000,
+        paused: false,
+        warning: '\u202E\u0007',
+        eventTitle: null,
+        audioHealth: { app: 'active', mic: 'active' },
+        notesCount: 0.9,
+      });
+      expect(warningEl.textContent).toBe('');
+      expect(warningEl.classList.contains('hidden')).toBe(true);
+      expect(eventRow.classList.contains('hidden')).toBe(true);
+      expect(eventTitleEl.textContent).toBe('');
+      expect(detachStatus.textContent).toBe('');
+      expect(notesCountEl.textContent).toBe('');
+      expect(notesCountEl.classList.contains('hidden')).toBe(true);
+
+      // Switch to m-2 with identical audioHealth key ('1:active:active'): resets lastConfirmedExpanded, lastConfirmedExpandSeq, lastAudioHealth/Key, isPaused, and serverNoteStatusGen.
+      const healthAttrCountBeforeSwitch = healthAppEl.setAttributeCount();
+      pushUpdate({
+        meetingId: 'm-2',
+        title: 'Họp tuần 2',
+        elapsedMs: 1_000,
+        paused: false,
+        warning: null,
+        audioHealth: { app: 'active', mic: 'active' },
+        notesExpanded: false,
+      });
+      expect(shellEl.classList.contains('is-paused')).toBe(false);
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      expect(healthAppEl.getAttribute('data-state')).toBe('active');
+      // Audio-health cache key was reset on meetingChanged so badges re-synced cleanly.
+      expect(healthAppEl.setAttributeCount()).toBeGreaterThan(healthAttrCountBeforeSwitch);
+
+      // Failed expand in m-2 reverts to m-2's collapsed state (false), NOT m-1's prior expanded state (true).
+      rejectNextExpand = true;
+      noteToggleBtn.dispatch('click');
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      expect(noteToggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // Pause m-2 then switch to m-3 without paused field: isPaused resets cleanly to false.
+      pushUpdate({
+        meetingId: 'm-2',
+        title: 'Họp tuần 2',
+        elapsedMs: 2_000,
+        paused: true,
+        warning: null,
+      });
+      expect(shellEl.classList.contains('is-paused')).toBe(true);
+      pushUpdate({
+        meetingId: 'm-3',
+        title: 'Họp tuần 3',
+        elapsedMs: 500,
+        warning: null,
+      });
+      expect(shellEl.classList.contains('is-paused')).toBe(false);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('prevents Stop-vs-Pause/Detach resolution races and enforces single-flight lock on macSettingsBtn (#10189)', async () => {
+    const makeRaceEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, key?: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-shell',
+        'pill-paused-badge',
+        'pill-pause',
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-mac-settings',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+      ].map((id) => [id, makeRaceEl(id)]),
+    );
+    byId.get('pill-paused-badge')!.classList.add('hidden');
+
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    let resolvePause!: (res: { ok: boolean }) => void;
+    let resolveDetach!: (res: { ok: boolean }) => void;
+    let rejectStop!: (err: Error) => void;
+    let macSettingsCalls = 0;
+    const macSettingsResolvers: Array<() => void> = [];
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-race-1',
+            title: 'Họp chống race',
+            elapsedMs: 20_000,
+            paused: false,
+            warning: 'Thiếu quyền âm thanh',
+            macAudioSettingsAvailable: true,
+            eventTitle: 'Weekly Sync',
+            eventDetached: false,
+          }),
+          pillPause: () =>
+            new Promise<{ ok: boolean }>((resolve) => {
+              resolvePause = resolve;
+            }),
+          pillDetachEvent: () =>
+            new Promise<{ ok: boolean }>((resolve) => {
+              resolveDetach = resolve;
+            }),
+          pillStop: () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectStop = reject;
+            }),
+          openMacAudioSettings: () => {
+            macSettingsCalls += 1;
+            return new Promise<void>((resolve) => {
+              macSettingsResolvers.push(resolve);
+            });
+          },
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      bootPillUi();
+      await flush();
+
+      const shellEl = byId.get('pill-shell')!;
+      const pauseBtn = byId.get('pill-pause')!;
+      const stopBtn = byId.get('pill-stop')!;
+      const eventRow = byId.get('pill-event')!;
+      const eventTitleEl = byId.get('pill-event-title')!;
+      const detachBtn = byId.get('pill-detach')!;
+      const detachStatus = byId.get('pill-detach-status')!;
+      const macSettingsBtn = byId.get('pill-mac-settings')!;
+
+      // 1. macSettingsBtn single-flight lock blocks rapid duplicate clicks until settled.
+      macSettingsBtn.dispatch('click');
+      expect(macSettingsBtn.disabled).toBe(true);
+      macSettingsBtn.dispatch('click');
+      macSettingsBtn.dispatch('click');
+      expect(macSettingsCalls).toBe(1);
+
+      macSettingsResolvers[0]!();
+      await flush();
+      expect(macSettingsBtn.disabled).toBe(false);
+
+      // Meeting switch resets openingMacSettings and ignores late settlement from prior meeting.
+      macSettingsBtn.dispatch('click');
+      expect(macSettingsBtn.disabled).toBe(true);
+      expect(macSettingsCalls).toBe(2);
+      pushUpdate({
+        meetingId: 'm-race-2',
+        title: 'Họp chống race 2',
+        elapsedMs: 1_000,
+        paused: false,
+        warning: 'Thiếu quyền âm thanh',
+        macAudioSettingsAvailable: true,
+        eventTitle: 'Weekly Sync 2',
+        eventDetached: false,
+      });
+      expect(macSettingsBtn.disabled).toBe(false);
+      macSettingsBtn.dispatch('click');
+      expect(macSettingsBtn.disabled).toBe(true);
+      expect(macSettingsCalls).toBe(3);
+      macSettingsResolvers[1]!();
+      await flush();
+      expect(macSettingsBtn.disabled).toBe(true);
+      macSettingsResolvers[2]!();
+      await flush();
+      expect(macSettingsBtn.disabled).toBe(false);
+
+      // 2. Start Pause and Detach, then click Stop before either settles.
+      pauseBtn.dispatch('click');
+      detachBtn.dispatch('click');
+      stopBtn.dispatch('click');
+      expect(stopBtn.disabled).toBe(true);
+      expect(pauseBtn.disabled).toBe(true);
+      expect(detachBtn.disabled).toBe(true);
+      expect(macSettingsBtn.disabled).toBe(true);
+
+      // Late Pause and Detach resolutions must NOT flip isPaused or mutate eventRow/detachStatus while stopping.
+      resolvePause({ ok: true });
+      resolveDetach({ ok: true });
+      await flush();
+      expect(shellEl.classList.contains('is-paused')).toBe(false);
+      expect(pauseBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(pauseBtn.disabled).toBe(true);
+      expect(eventRow.classList.contains('detached')).toBe(false);
+      expect(eventTitleEl.textContent).toBe('Weekly Sync 2');
+      expect(detachBtn.classList.contains('hidden')).toBe(false);
+      expect(detachStatus.textContent).toBe('');
+      expect(detachBtn.disabled).toBe(true);
+
+      // If Stop subsequently fails, both Pause and Detach flags were reset so controls recover cleanly.
+      rejectStop(new Error('stop failed'));
+      await flush();
+      expect(stopBtn.disabled).toBe(false);
+      expect(pauseBtn.disabled).toBe(false);
+      expect(pauseBtn.textContent).toBe(PILL_PAUSE_LABEL);
+      expect(detachBtn.disabled).toBe(false);
+      expect(detachBtn.textContent).toBe(PILL_DETACH_LABEL);
+      expect(macSettingsBtn.disabled).toBe(false);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('ignores key-repeat Enter and rejects control/bidi-only quick notes while stripping control/bidi before submit (#10189)', async () => {
+    interface RepeatKeyEvent {
+      key?: string;
+      repeat?: boolean;
+      isComposing?: boolean;
+      keyCode?: number;
+      preventDefault(): void;
+    }
+    const makeKeyEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: RepeatKeyEvent) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        focus: () => undefined,
+        addEventListener(type: string, cb: (ev: RepeatKeyEvent) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, init: Partial<RepeatKeyEvent> = {}) {
+          let prevented = false;
+          const ev: RepeatKeyEvent = {
+            ...init,
+            preventDefault() {
+              prevented = true;
+            },
+          };
+          for (const cb of listeners.get(type) ?? []) cb(ev);
+          return prevented;
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+        'pill-note-toggle',
+        'pill-notes-count',
+        'pill-note-bar',
+        'pill-note-timestamp',
+        'pill-note-input',
+        'pill-note-save',
+        'pill-note-status',
+      ].map((id) => [id, makeKeyEl(id)]),
+    );
+    byId.get('pill-note-bar')!.classList.add('hidden');
+
+    const submitted: Array<{ text: string; elapsedSeconds?: number }> = [];
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-key-repeat',
+            title: 'Họp ghi chú nhanh',
+            elapsedMs: 30_000,
+            warning: null,
+          }),
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          pillQuickNote: async (text: string, elapsedSeconds?: number) => {
+            submitted.push({ text, ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}) });
+            return { ok: true, notesCount: submitted.length, statusText: '\u202EĐã lưu\u0007' };
+          },
+          pillSetExpanded: async (expanded: boolean) => ({ ok: true, expanded }),
+          onPillUpdate: () => () => undefined,
+        },
+      };
+
+      bootPillUi();
+      await flush();
+
+      const input = byId.get('pill-note-input')!;
+      const noteStatus = byId.get('pill-note-status')!;
+
+      byId.get('pill-note-toggle')!.dispatch('click');
+
+      // Key-repeat Enter is ignored without submitting.
+      input.value = 'Ghi chú giữ phím Enter';
+      expect(input.dispatch('keydown', { key: 'Enter', repeat: true })).toBe(true);
+      await flush();
+      expect(submitted).toEqual([]);
+
+      // Control/bidi-only input is rejected without calling bridge.pillQuickNote.
+      input.value = ' \u0000\u0007\u001f\u007f\u202A\u202E\u2066\u2069\u200E\u200F\u061C ';
+      input.dispatch('keydown', { key: 'Enter', repeat: false });
+      byId.get('pill-note-save')!.dispatch('click');
+      await flush();
+      expect(submitted).toEqual([]);
+
+      // Non-repeat Enter strips control/bidi characters before trimming and submits clean text.
+      input.value = '  \u202EChốt\u0007 hợp đồng\u2066 Q4\u007f  ';
+      input.dispatch('keydown', { key: 'Enter', repeat: false });
+      await flush();
+      expect(submitted).toEqual([{ text: 'Chốt hợp đồng Q4', elapsedSeconds: 30 }]);
+      expect(input.value).toBe('');
+      expect(noteStatus.textContent).toBe('Đã lưu');
     } finally {
       g.window = prevWindow;
       g.document = prevDocument;
