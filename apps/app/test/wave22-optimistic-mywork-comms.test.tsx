@@ -423,6 +423,7 @@ await bootstrapDom.teardownScopedDom();
 
 const { MyWorkPage } = await import('../src/routes/my-work.tsx');
 // Pre-warm lazy MyWorkPage sub-chunks so React.lazy resolves deterministically during mounted DOM tests (#10089).
+await import('../src/components/my-work-calendar-sync-bar.tsx');
 await import('../src/components/my-work/my-work-timebox-calendar.tsx');
 await import('../src/components/todo-detail-modal.tsx');
 const { TodoQuickAddBar } = await import('../src/components/todo-quick-add.tsx');

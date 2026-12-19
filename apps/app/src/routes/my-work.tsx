@@ -4092,7 +4092,7 @@ export function MyWorkPage() {
             <ErrorText>{errorMessage(list.error ?? calendarQuery.error)}</ErrorText>
           ) : view === 'calendar' ? (
             <div className={cn('space-y-4 transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')} data-testid="my-work-calendar-view">
-              <Suspense fallback={<ListSkeleton rows={4} />}>
+              <Suspense fallback={null}>
                 <LazyMyWorkCalendarSyncBar
                   slug={slug}
                   connections={externalConnections}
@@ -4101,6 +4101,8 @@ export function MyWorkPage() {
                   writer={writer}
                   onOpenFeedDialog={() => setFeedDialogOpen(true)}
                 />
+              </Suspense>
+              <Suspense fallback={<ListSkeleton rows={4} />}>
                 <LazyMyWorkTimeboxCalendar
                 slug={slug}
                 locale={locale}
