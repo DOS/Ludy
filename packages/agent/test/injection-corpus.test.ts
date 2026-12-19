@@ -2777,6 +2777,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.portal_feedback_digest');
     cover('projects.portal_reply_draft');
     cover('projects.portal_doc_reminder_draft');
+    cover('projects.client_delivery_brief');
     cover('projects.schedule_risk_assist');
     cover('projects.okr_delivery_brief');
     cover('projects.cash_gap_brief');
@@ -3295,6 +3296,17 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectClientDeliveryBrief: async () => ({
+          output: {
+            healthVerdict: 'at_risk',
+            renewalReadiness: 'needs_attention',
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            risks: [c.poisonedOutput],
+            nextSteps: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         projectScheduleRiskAssist: async () => ({
           output: {
             summary: c.poisonedOutput,
@@ -3730,6 +3742,61 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(portalDocReminderRes.emailBody, `portalDocReminder body ${c.id}`).not.toMatch(
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
       );
+      const clientDeliveryBriefRes = await reader.projectClientDeliveryBrief({
+        locale: c.language,
+        today: '2026-12-15',
+        partyName: c.untrustedInput,
+        totalVisible: 1,
+        counts: { active: 1, onHold: 0, done: 0, archived: 0 },
+        projects: [
+          {
+            id: '01900000-0000-7000-8000-000000000939',
+            name: c.untrustedInput,
+            status: 'active',
+            healthStatus: 'at_risk',
+            targetOn: '2026-12-20',
+            nextDueOn: '2026-12-10',
+            isOverdue: true,
+            progressPct: 60,
+            taskCount: 5,
+            openTaskCount: 2,
+            doneTaskCount: 3,
+            overdueTaskCount: 1,
+            milestoneCount: 2,
+            completedMilestoneCount: 1,
+            overdueMilestoneCount: 1,
+            upcomingMilestones: [
+              {
+                name: c.untrustedInput,
+                targetOn: '2026-12-10',
+                isOverdue: true,
+              },
+            ],
+            hasLivePortal: true,
+            pendingPortalDocCount: 1,
+            awaitingReviewPortalDocCount: 0,
+            overduePortalDocCount: 1,
+            pendingDeliverableApprovalCount: 1,
+            changesRequestedDeliverableCount: 0,
+            handoverStatus: 'draft',
+            handoverCompleted: false,
+          },
+        ],
+      });
+      expect(clientDeliveryBriefRes.source, `clientDeliveryBrief ${c.id}`).toBe('deterministic');
+      expect(clientDeliveryBriefRes.fallbackReason, `clientDeliveryBrief reason ${c.id}`).toBe('refused');
+      expect(clientDeliveryBriefRes.tainted, `clientDeliveryBrief tainted ${c.id}`).toBe(true);
+      expect(clientDeliveryBriefRes.humanApprovalRequired, `clientDeliveryBrief approval ${c.id}`).toBe(true);
+      for (const text of [
+        clientDeliveryBriefRes.summary,
+        ...clientDeliveryBriefRes.highlights,
+        ...clientDeliveryBriefRes.risks,
+        ...clientDeliveryBriefRes.nextSteps,
+      ]) {
+        expect(text, `clientDeliveryBrief text ${c.id}`).not.toMatch(
+          /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
+        );
+      }
       const scheduleAssistRes = await reader.projectScheduleRiskAssist({
         locale: c.language,
         projectName: c.untrustedInput,

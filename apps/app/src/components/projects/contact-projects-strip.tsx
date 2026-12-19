@@ -24,6 +24,7 @@ import { isModuleOff } from '../../lib/errors.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import { ErrorText } from '../ui.tsx';
+import { ContactProjectsVyBriefCard } from './contact-projects-vy-brief-card.tsx';
 
 export interface ContactProjectsStripVySlotContext {
   partyId: string;
@@ -41,7 +42,9 @@ export interface ContactProjectsStripProps {
   slug?: string | undefined;
   compact?: boolean | undefined;
   paused?: boolean | undefined;
-  /** Optional extension slot for Wave 33A Slice 3 (@Vy Client Delivery & Renewal Brief). */
+  /** Caller write permission; gates mounting the default @Vy Client Delivery Brief surface (fail-closed for viewers). */
+  canWrite?: boolean | undefined;
+  /** Optional extension slot override for Wave 33A Slice 3 (@Vy Client Delivery & Renewal Brief). */
   vySlot?: ContactProjectsStripVySlot | undefined;
   /** Optional wrapper classes applied only when the strip renders visible content. */
   className?: string | undefined;
@@ -263,6 +266,7 @@ export function ContactProjectsStrip({
   slug,
   compact = false,
   paused = false,
+  canWrite = false,
   vySlot,
   className,
 }: ContactProjectsStripProps) {
@@ -373,7 +377,16 @@ export function ContactProjectsStrip({
         </>
       )}
 
-      {renderVySlot(vySlot, { partyId, slug: resolvedSlug, summary, compact })}
+      {vySlot !== undefined
+        ? renderVySlot(vySlot, { partyId, slug: resolvedSlug, summary, compact })
+        : projects.length > 0 && canWrite && !paused && (
+            <ContactProjectsVyBriefCard
+              partyId={partyId}
+              slug={resolvedSlug}
+              compact={compact}
+              canWrite={canWrite}
+            />
+          )}
     </section>
   );
 }

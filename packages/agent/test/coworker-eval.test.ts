@@ -604,6 +604,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectClientDeliveryBrief: async () => ({
+      output: {
+        healthVerdict: 'watch',
+        renewalReadiness: 'needs_attention',
+        summary:
+          'Tai khoan Cong ty Minh Anh hien co 2 du an (1 dang chay, 1 hoan thanh, tien do trung binh 80%), can xu ly 1 tai lieu cong khach hang dang cho truoc khi de xuat gia han.',
+        highlights: [
+          '1 du an da hoan thanh va xuat ban goi ban giao len cong khach hang.',
+          'Tien do trung binh dat 80%.',
+        ],
+        risks: ['Con 1 tai lieu khach hang chua tai len tren cong.'],
+        nextSteps: ['Nhac khach hang bo sung 1 tai lieu con thieu truoc khi trao doi gia han.'],
+      },
+      usage: zeroUsage,
+    }),
     projectScheduleRiskAssist: async () => ({
       output: {
         summary: 'Du an co 1 cong viec qua han can dieu chinh han chot sang ngay lam viec tiep theo.',

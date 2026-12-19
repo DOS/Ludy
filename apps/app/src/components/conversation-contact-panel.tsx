@@ -781,6 +781,7 @@ export function ContactPanel({
                 partyId={c.contact.partyId}
                 slug={slug}
                 compact
+                canWrite={canWrite}
                 paused={paused || hidePanelContent}
                 className="border-b border-border/60 py-2.5"
               />

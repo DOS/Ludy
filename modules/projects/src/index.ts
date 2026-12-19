@@ -221,6 +221,20 @@ import {
   type EmailSequenceEligibilityResult,
   type PartyProjectProgressInput,
 } from './party-summary.ts';
+import {
+  projectClientDeliveryBriefQueries,
+  projectClientDeliveryBriefSource,
+  type ProjectClientDeliveryBriefMilestoneItem,
+  type ProjectClientDeliveryBriefProjectItem,
+  type ProjectClientDeliveryBriefSource,
+} from './client-delivery-brief.ts';
+export {
+  projectClientDeliveryBriefQueries,
+  projectClientDeliveryBriefSource,
+  type ProjectClientDeliveryBriefMilestoneItem,
+  type ProjectClientDeliveryBriefProjectItem,
+  type ProjectClientDeliveryBriefSource,
+};
 import { projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 import { projectTaskSetDates, projectTimeline } from './timeline.ts';
 import { projectCycleCommands, projectCycleQueries } from './cycles.ts';
@@ -1114,4 +1128,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectMessengerThreadActionsQueries,
   ...projectPartySummaryQueries,
   ...projectChangeOrderQueries,
+  ...projectClientDeliveryBriefQueries,
 ] as unknown as QueryDef<unknown, unknown>[];
