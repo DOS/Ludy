@@ -1025,7 +1025,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       month: '2026-10',
       days: Array.from({ length: 12 }, (_, idx) => ({ day: idx + 1, workLocationId: locQ1.id })),
     });
-    const octRun = await o.exec<HrRunCreateResult>(o.owner, 'hr.payroll.run.create', {
+    const octRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2026-10',
       workingDays: '22',
     });
@@ -1068,7 +1068,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
 
     // 17. Legacy pre-snapshot approved run (non-draft run with zero frozen branch allocation rows)
     //     MUST NOT recompute a mutable live split; returns legacySnapshotMissing: true with empty branches.
-    const junRun = await o.exec<HrRunCreateResult>(o.owner, 'hr.payroll.run.create', {
+    const junRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2026-06',
       workingDays: '22',
     });

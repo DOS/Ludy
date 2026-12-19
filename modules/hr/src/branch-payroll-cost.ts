@@ -1416,7 +1416,7 @@ export async function computeBranchCostSpikeCountForEntity(
   const [curRun, prevRun] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('month', '=', month)
@@ -1438,10 +1438,10 @@ export async function computeBranchCostSpikeCountForEntity(
 
   // Read materialized `payroll_branch_allocation` rows first (draft rows written by sync,
   // frozen rows written by approve) to avoid scanning attendance_log/shift_assignment on Home loads.
-  const [curStored, prevStored] = await Promise.all([
+  const [curStored, prevStored, latestLineUpdate] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_branch_allocation')
-      .select(['work_location_id', 'employer_cost_vnd', 'floater_cost_borrowed_vnd', 'employee_count', 'frozen_at'])
+      .select(['work_location_id', 'employer_cost_vnd', 'floater_cost_borrowed_vnd', 'employee_count', 'frozen_at', 'computed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('run_id', '=', curRun.id)
       .execute(),
@@ -1452,6 +1452,14 @@ export async function computeBranchCostSpikeCountForEntity(
       .where('run_id', '=', prevRun.id)
       .where('frozen_at', 'is not', null)
       .execute(),
+    curRun.status === 'draft'
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_line')
+          .select(sql<Date | string | null>`max(updated_at)`.as('max_updated_at'))
+          .where('org_id', '=', ctx.orgId)
+          .where('run_id', '=', curRun.id)
+          .executeTakeFirst()
+      : Promise.resolve(undefined),
   ]);
 
   if (prevStored.length === 0) return 0;
@@ -1464,7 +1472,30 @@ export async function computeBranchCostSpikeCountForEntity(
     return 0;
   }
 
-  if (effectiveCurStored.length > 0) {
+  let draftSnapshotFresh = curRun.status !== 'draft';
+  if (curRun.status === 'draft' && effectiveCurStored.length > 0) {
+    let maxComputedMs = 0;
+    for (const r of effectiveCurStored) {
+      const ms = r.computed_at instanceof Date ? r.computed_at.getTime() : Date.parse(String(r.computed_at));
+      if (Number.isFinite(ms) && ms > maxComputedMs) maxComputedMs = ms;
+    }
+    const runUpdatedMs =
+      curRun.updated_at instanceof Date ? curRun.updated_at.getTime() : Date.parse(String(curRun.updated_at));
+    const lineUpdatedRaw = latestLineUpdate?.max_updated_at;
+    const lineUpdatedMs =
+      lineUpdatedRaw instanceof Date
+        ? lineUpdatedRaw.getTime()
+        : lineUpdatedRaw
+          ? Date.parse(String(lineUpdatedRaw))
+          : 0;
+    const latestDraftChangeMs = Math.max(
+      Number.isFinite(runUpdatedMs) ? runUpdatedMs : 0,
+      Number.isFinite(lineUpdatedMs) ? lineUpdatedMs : 0,
+    );
+    draftSnapshotFresh = maxComputedMs >= latestDraftChangeMs;
+  }
+
+  if (effectiveCurStored.length > 0 && draftSnapshotFresh) {
     const prevByKey = new Map<string, { employerCost: DecimalValue; floaterBorrowed: DecimalValue }>();
     for (const r of prevStored) {
       const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
@@ -1493,7 +1524,7 @@ export async function computeBranchCostSpikeCountForEntity(
     return spikeCount;
   }
 
-  // Only fall back to live calculation when a draft run has no materialized rows yet.
+  // Fall back to live calculation only when a draft run has no materialized rows yet or lines changed since sync.
   const { report } = await computeBranchPayrollCostReport(ctx, {
     legalEntityId,
     month,
