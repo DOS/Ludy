@@ -252,7 +252,9 @@ export function ProjectPortalDocReminderVyCard({
 
   const fallbackKey = result ? resolveDocReminderFallbackNoticeKey(result.aiState) : null;
   const hasDraftFields =
-    result !== null && result.aiState !== 'forbidden' && (zaloDraft.length > 0 || emailBodyDraft.length > 0);
+    result !== null &&
+    result.aiState !== 'forbidden' &&
+    (zaloDraft.length > 0 || emailSubjectDraft.length > 0 || emailBodyDraft.length > 0);
 
   return (
     <section

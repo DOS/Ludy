@@ -4645,8 +4645,8 @@ export function ProjectDetailView({
           empty={tn('panel.emptyRecord')}
         />
       ) : view === 'portal' ? (
-        <Suspense fallback={<ListSkeleton rows={4} />}>
-          <div className="space-y-4">
+        <div className="space-y-4">
+          <Suspense fallback={null}>
             <LazyProjectPortalDocReminderVyCard
               key={`doc-reminder-${project.id}`}
               slug={slug}
@@ -4654,6 +4654,8 @@ export function ProjectDetailView({
               projectStatus={project.status}
               canWrite={project.canWrite}
             />
+          </Suspense>
+          <Suspense fallback={<ListSkeleton rows={4} />}>
             <LazyProjectPortalPanel
               key={project.id}
               projectId={project.id}
@@ -4668,8 +4670,8 @@ export function ProjectDetailView({
                 handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
               }}
             />
-          </div>
-        </Suspense>
+          </Suspense>
+        </div>
       ) : view === 'automations' ? (
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">
           <Suspense fallback={<ListSkeleton rows={4} />}>

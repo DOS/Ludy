@@ -486,7 +486,7 @@ export function buildDeterministicProjectPortalDocReminder(
   };
 
   const checklistLines = shownItems.map(formatItemLine);
-  if (remainingCount > 0) {
+  if (shownItems.length > 0 && remainingCount > 0) {
     checklistLines.push(
       isVi
         ? `... và ${remainingCount} mục tài liệu khác trên cổng khách hàng.`
