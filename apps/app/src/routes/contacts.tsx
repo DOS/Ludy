@@ -37,6 +37,7 @@ import { CompanyPeople, PersonCompany } from '../components/company-link.tsx';
 import { ContactAttention } from '../components/contact-attention.tsx';
 import { CompanyDossierPanel } from '../components/company-dossier-panel.tsx';
 import { ContactDeals } from '../components/contact-deals.tsx';
+import { ContactProjectsStrip } from '../components/projects/contact-projects-strip.tsx';
 import { ContactHygieneBadges, HygieneRiskBanner, indexHygieneBatch, isCrmAiEnabled, readPartyHygieneResult } from '../components/crm-hygiene-badge.tsx';
 import { ContactLifecycleBadges, ContactLifecycleEditor } from '../components/contact-lifecycle.tsx';
 import { ContactProfileSuggestions } from '../components/contact-profile-suggestions.tsx';
@@ -50,6 +51,7 @@ import { ConditionChips } from '../components/condition-chips.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { isModuleDeployed } from '../lib/cross-app-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import {
@@ -269,6 +271,13 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
 
             <TabsContent value="deals" keepMounted className="space-y-4 pt-3">
               <ContactDeals contact={contact} canEdit={canEdit} />
+              {isModuleDeployed('projects') && (
+                <ContactProjectsStrip
+                  key={`projects:${slug}:${contact.id}`}
+                  partyId={contact.id}
+                  slug={slug}
+                />
+              )}
               <ContactConversations partyId={contact.id} />
               {meetingsInstalled() && <LinkedMeetings kind="party" targetId={contact.id} />}
             </TabsContent>

@@ -5,7 +5,7 @@
 // so crove-extract detects signature boxes automatically with 100% AI-off parity.
 import { SIGN_MAX_TAG_ROLES } from '@ludy/kernel-contract';
 import { toPdfAsciiText } from './hr-contract-pdf.ts';
-import { vnMoment } from './minutes.ts';
+import { vnMoment, type VnMoment } from './minutes.ts';
 
 export interface MeetingMinutesPdfSection {
   title?: string | null;
@@ -38,55 +38,103 @@ export interface MeetingMinutesPdfInput {
   signers?: readonly MeetingMinutesPdfSigner[];
 }
 
-function escapePdfLiteral(ascii: string): string {
-  return ascii.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+export function escapePdfLiteral(text: string): string {
+  return text
+    .replace(/[^\x20-\x7e]/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
 }
 
-function neutralizePdfTags(text: string): string {
-  return text.replace(/\{\{/g, '{ {').replace(/\}\}/g, '} }');
+export function neutralizePdfTags(text: string): string {
+  return toPdfAsciiText(text)
+    .replace(/\{(?=\{)/g, '{ ')
+    .replace(/\}(?=\})/g, '} ');
 }
 
-function wrapAsciiSegment(raw: string, maxChars: number): string[] {
-  const clean = toPdfAsciiText(neutralizePdfTags(raw));
+const LINE_SPLIT_RE = /\r\n|\r|\n|\u2028|\u2029/u;
+
+export function wrapAsciiSegment(raw: string, maxChars: number, maxLines?: number): string[] {
+  const clean = neutralizePdfTags(raw);
   if (!clean) return [];
-  if (clean.length <= maxChars) return [clean];
+  const lineCap =
+    maxLines !== undefined && Number.isFinite(maxLines) ? Math.max(0, Math.floor(maxLines)) : Number.POSITIVE_INFINITY;
+  if (lineCap === 0) return [];
+  if (!Number.isFinite(maxChars) || maxChars < 1) return [clean];
+  const limit = Math.floor(maxChars);
+  if (clean.length <= limit) return [clean];
   const words = clean.split(' ');
   const lines: string[] = [];
   let current = '';
   for (const word of words) {
     let remaining = word;
-    while (remaining.length > maxChars) {
+    while (remaining.length > limit) {
       if (current) {
         lines.push(current);
         current = '';
+        if (lines.length >= lineCap) return lines;
       }
-      lines.push(remaining.slice(0, maxChars));
-      remaining = remaining.slice(maxChars);
+      lines.push(remaining.slice(0, limit));
+      remaining = remaining.slice(limit);
+      if (lines.length >= lineCap) return lines;
     }
     if (!remaining) continue;
     if (!current) {
       current = remaining;
-    } else if (current.length + 1 + remaining.length <= maxChars) {
+    } else if (current.length + 1 + remaining.length <= limit) {
       current = `${current} ${remaining}`;
     } else {
       lines.push(current);
+      if (lines.length >= lineCap) return lines;
       current = remaining;
     }
   }
-  if (current) lines.push(current);
+  if (current && lines.length < lineCap) lines.push(current);
   return lines;
 }
 
-function wrapMultilineText(raw: string, maxChars: number): string[] {
-  const rawLines = raw.split(/\r?\n/);
+function wrapMultilineText(raw: string, maxChars: number, maxLines?: number): string[] {
+  const cap =
+    maxLines !== undefined && Number.isFinite(maxLines) ? Math.max(0, Math.floor(maxLines)) : Number.POSITIVE_INFINITY;
+  if (cap === 0) return [];
+  const rawLines = raw.split(LINE_SPLIT_RE);
   const out: string[] = [];
   for (const line of rawLines) {
-    const wrapped = wrapAsciiSegment(line, maxChars);
+    const remaining = Number.isFinite(cap) ? cap - out.length : undefined;
+    if (remaining !== undefined && remaining <= 0) break;
+    const wrapped = wrapAsciiSegment(line, maxChars, remaining);
     if (wrapped.length > 0) {
       out.push(...wrapped);
     }
   }
   return out;
+}
+
+function clampWrappedLines(lines: string[], maxLines: number, maxChars: number): string[] {
+  if (lines.length <= maxLines) return lines;
+  const kept = lines.slice(0, maxLines);
+  const lastIdx = kept.length - 1;
+  const last = kept[lastIdx] ?? '';
+  const suffix = '...';
+  if (maxChars <= suffix.length) {
+    kept[lastIdx] = last.slice(0, maxChars);
+  } else {
+    kept[lastIdx] = `${last.slice(0, maxChars - suffix.length).trimEnd()}${suffix}`;
+  }
+  return kept;
+}
+
+function safeVnMoment(iso: string | null | undefined): VnMoment | null {
+  if (typeof iso !== 'string') return null;
+  const trimmed = iso.trim();
+  if (!trimmed) return null;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  try {
+    return vnMoment(trimmed);
+  } catch {
+    return null;
+  }
 }
 
 interface PdfTextDraw {
@@ -100,13 +148,19 @@ interface PdfTextDraw {
 const PAGE_TOP_Y = 790;
 const PAGE_BOTTOM_Y = 62;
 const SIGNATURE_COLUMN_MAX_CHARS = 36;
+const SIGNATURE_MAX_ROLE_LINES = 3;
+const SIGNATURE_MAX_NAME_LINES = 3;
 const LEFT_SIG_X = 68;
 const RIGHT_SIG_X = 328;
+export const MAX_CONTENT_PAGES = 50;
+const TRUNCATION_RESERVE_Y = 36;
+const TRUNCATION_NOTICE = '[Noi dung da duoc rut gon do vuot gioi han trang / Content truncated]';
 
 export function buildMeetingMinutesFilename(meetingDateIso: string, meetingId: string): string {
-  const moment = vnMoment(meetingDateIso);
-  const safeDate = `${moment.year}-${moment.month}-${moment.day}`;
-  const suffix = meetingId.replace(/[^A-Za-z0-9]/g, '').slice(0, 8) || 'mtg';
+  const moment = safeVnMoment(meetingDateIso);
+  const rawDate = moment ? `${moment.year}-${moment.month}-${moment.day}` : '';
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : 'undated';
+  const suffix = String(meetingId ?? '').replace(/[^A-Za-z0-9]/g, '').slice(0, 8) || 'mtg';
   return `bien-ban-cuoc-hop-${safeDate}-${suffix}.pdf`;
 }
 
@@ -114,6 +168,7 @@ export function buildMeetingMinutesPdfBytes(input: MeetingMinutesPdfInput): Uint
   const pages: PdfTextDraw[][] = [[]];
   let currentPage = pages[0]!;
   let y = PAGE_TOP_Y;
+  let contentTruncated = false;
 
   const startNewPage = () => {
     currentPage = [];
@@ -121,17 +176,51 @@ export function buildMeetingMinutesPdfBytes(input: MeetingMinutesPdfInput): Uint
     y = PAGE_TOP_Y;
   };
 
+  const remainingContentLines = (size: number): number => {
+    const pitch = size + 4;
+    const finalThreshold = PAGE_BOTTOM_Y + TRUNCATION_RESERVE_Y + size;
+    if (pages.length >= MAX_CONTENT_PAGES) {
+      return y >= finalThreshold ? Math.floor((y - finalThreshold) / pitch) + 1 : 0;
+    }
+    const normalThreshold = PAGE_BOTTOM_Y + size;
+    const onCurrent = y >= normalThreshold ? Math.floor((y - normalThreshold) / pitch) + 1 : 0;
+    const fullPagesAfter = MAX_CONTENT_PAGES - pages.length;
+    const perNormalPage = Math.floor((PAGE_TOP_Y - normalThreshold) / pitch) + 1;
+    const onFinalPage = Math.floor((PAGE_TOP_Y - finalThreshold) / pitch) + 1;
+    return onCurrent + Math.max(0, fullPagesAfter - 1) * perNormalPage + onFinalPage;
+  };
+
   const addLine = (
     text: string,
     opts: { x?: number; size?: number; bold?: boolean; gapAfter?: number; maxChars?: number } = {},
   ) => {
+    if (contentTruncated) return;
     const x = opts.x ?? 52;
     const size = opts.size ?? 10;
     const maxChars = opts.maxChars ?? 84;
-    const wrapped = wrapMultilineText(text, maxChars);
-    const segments = wrapped.length > 0 ? wrapped : [''];
-    for (const segment of segments) {
-      if (y < PAGE_BOTTOM_Y + size) {
+    const lineBudget = remainingContentLines(size);
+    const wrapped = wrapMultilineText(text, maxChars, lineBudget + 1);
+    if (wrapped.length === 0) {
+      const threshold =
+        pages.length >= MAX_CONTENT_PAGES ? PAGE_BOTTOM_Y + TRUNCATION_RESERVE_Y + size : PAGE_BOTTOM_Y + size;
+      if (y < threshold) {
+        if (pages.length >= MAX_CONTENT_PAGES) return;
+        startNewPage();
+      }
+      currentPage.push({ x, y, size, ...(opts.bold ? { bold: true } : {}), text: '' });
+      y -= size + 4;
+      if (opts.gapAfter) {
+        y -= opts.gapAfter;
+      }
+      return;
+    }
+    for (const segment of wrapped) {
+      if (pages.length >= MAX_CONTENT_PAGES) {
+        if (y < PAGE_BOTTOM_Y + TRUNCATION_RESERVE_Y + size) {
+          contentTruncated = true;
+          return;
+        }
+      } else if (y < PAGE_BOTTOM_Y + size) {
         startNewPage();
       }
       currentPage.push({ x, y, size, ...(opts.bold ? { bold: true } : {}), text: segment });
@@ -142,64 +231,115 @@ export function buildMeetingMinutesPdfBytes(input: MeetingMinutesPdfInput): Uint
     }
   };
 
-  const companyHeader = toPdfAsciiText(neutralizePdfTags(input.companyName || 'TO CHUC / WORKSPACE')).toUpperCase();
+  const companyHeader = (neutralizePdfTags(input.companyName) || 'TO CHUC / WORKSPACE').toUpperCase();
   addLine(companyHeader, { size: 10.5, bold: true, gapAfter: 8 });
   addLine('BIEN BAN CUOC HOP / MEETING MINUTES', { x: 162, size: 14, bold: true, gapAfter: 4 });
-  addLine(`V/v: ${input.title || 'Cuoc hop'}`, { size: 11, bold: true, gapAfter: 10 });
+  const safeTitle = neutralizePdfTags(input.title) || 'Cuoc hop';
+  addLine(`V/v: ${safeTitle}`, { size: 11, bold: true, gapAfter: 10 });
 
-  const from = vnMoment(input.startedAt ?? input.createdAt);
-  const to = input.endedAt ? vnMoment(input.endedAt) : null;
-  const timeText = to
-    ? `Tu ${from.time} den ${to.time}, ngay ${from.day}/${from.month}/${from.year}`
-    : `Tu ${from.time}, ngay ${from.day}/${from.month}/${from.year}`;
+  const from = safeVnMoment(input.startedAt) ?? safeVnMoment(input.createdAt);
+  const to = safeVnMoment(input.endedAt);
+  let timeText: string;
+  if (from && to) {
+    const sameDay = from.year === to.year && from.month === to.month && from.day === to.day;
+    timeText = sameDay
+      ? `Tu ${from.time} den ${to.time}, ngay ${from.day}/${from.month}/${from.year}`
+      : `Tu ${from.time}, ngay ${from.day}/${from.month}/${from.year} den ${to.time}, ngay ${to.day}/${to.month}/${to.year}`;
+  } else if (from) {
+    timeText = `Tu ${from.time}, ngay ${from.day}/${from.month}/${from.year}`;
+  } else if (to) {
+    timeText = `Den ${to.time}, ngay ${to.day}/${to.month}/${to.year}`;
+  } else {
+    timeText = '........................';
+  }
   addLine(`Thoi gian / Time: ${timeText}`);
 
-  const placeText = input.place?.trim() ? input.place.trim() : '........................';
+  const placeText = neutralizePdfTags(input.place ?? '') || '........................';
   addLine(`Dia diem / Place: ${placeText}`, { gapAfter: 4 });
 
+  const safeRecorderName = neutralizePdfTags(input.recorderName) || 'Nguoi ghi bien ban';
   addLine('Thanh phan tham du / Attendees:', { bold: true });
-  const uniqueAttendees = input.attendees.length > 0 ? input.attendees : [input.recorderName || 'Nguoi ghi bien ban'];
-  uniqueAttendees.forEach((attendee, index) => {
-    const suffix = index === 0 ? ' (Nguoi ghi bien ban / Minute taker)' : '';
-    addLine(`- ${attendee}${suffix}`, { x: 64, maxChars: 80 });
-  });
-  y -= 6;
+  const seenAttendees = new Set<string>();
+  let renderedAttendeeCount = 0;
+  for (const rawAttendee of input.attendees) {
+    if (contentTruncated) break;
+    const ascii = neutralizePdfTags(rawAttendee);
+    if (!ascii) continue;
+    const key = rawAttendee.trim().normalize('NFC').replace(/\s+/g, ' ').toLowerCase();
+    if (seenAttendees.has(key)) continue;
+    seenAttendees.add(key);
+    const suffix = renderedAttendeeCount === 0 ? ' (Nguoi ghi bien ban / Minute taker)' : '';
+    addLine(`- ${ascii}${suffix}`, { x: 64, maxChars: 80 });
+    renderedAttendeeCount += 1;
+  }
+  if (renderedAttendeeCount === 0 && !contentTruncated) {
+    addLine(`- ${safeRecorderName} (Nguoi ghi bien ban / Minute taker)`, { x: 64, maxChars: 80 });
+  }
+  if (!contentTruncated) y -= 6;
 
   addLine('I. NOI DUNG CUOC HOP (MEETING SUMMARY)', { size: 11, bold: true, gapAfter: 2 });
-  if (input.sections.length === 0) {
-    addLine('Chua co noi dung tom tat duoc chia se.');
-  } else {
-    input.sections.forEach((section, index) => {
-      if (section.title && section.title.trim() !== '') {
-        addLine(`${index + 1}. ${section.title.trim()}`, { bold: true });
+  if (!contentTruncated) {
+    if (input.sections.length === 0) {
+      addLine('Chua co noi dung tom tat duoc chia se.');
+    } else {
+      for (let index = 0; index < input.sections.length; index += 1) {
+        if (contentTruncated) break;
+        const section = input.sections[index]!;
+        const safeSectionTitle = section.title ? neutralizePdfTags(section.title) : '';
+        if (safeSectionTitle) {
+          addLine(`${index + 1}. ${safeSectionTitle}`, { bold: true });
+        }
+        addLine(section.text, { gapAfter: 4 });
       }
-      addLine(section.text, { gapAfter: 4 });
-    });
-  }
-  y -= 4;
-
-  addLine('II. KET LUAN VA QUYET DINH (CONCLUSIONS & DECISIONS)', { size: 11, bold: true, gapAfter: 2 });
-  if (input.conclusions.length === 0) {
-    addLine('Chua co ket luan duoc ghi.');
-  } else {
-    for (const conclusion of input.conclusions) {
-      addLine(`- ${conclusion}`, { x: 64, maxChars: 80 });
     }
   }
-  y -= 6;
+  if (!contentTruncated) y -= 4;
+
+  addLine('II. KET LUAN VA QUYET DINH (CONCLUSIONS & DECISIONS)', { size: 11, bold: true, gapAfter: 2 });
+  let renderedConclusionCount = 0;
+  if (!contentTruncated) {
+    for (const conclusion of input.conclusions) {
+      if (contentTruncated) break;
+      const nonEmptyLines = conclusion
+        .split(LINE_SPLIT_RE)
+        .map((line) => line.trim())
+        .filter((line) => neutralizePdfTags(line) !== '');
+      if (nonEmptyLines.length === 0) continue;
+      addLine(`- ${nonEmptyLines.join('\n')}`, { x: 64, maxChars: 80 });
+      renderedConclusionCount += 1;
+    }
+    if (renderedConclusionCount === 0 && !contentTruncated) {
+      addLine('Chua co ket luan duoc ghi.');
+    }
+  }
+  if (!contentTruncated) y -= 6;
 
   addLine('III. CONG VIEC CAN THUC HIEN (ACTION ITEMS)', { size: 11, bold: true, gapAfter: 2 });
-  if (input.actions.length === 0) {
-    addLine('Khong co cong viec nao duoc giao.');
-  } else {
-    input.actions.forEach((action, index) => {
-      const ownerPart = action.owner?.trim() ? action.owner.trim() : '........';
-      const duePart = action.due?.trim() ? action.due.trim() : '........';
-      addLine(`${index + 1}. ${action.title} [Phu trach: ${ownerPart} | Han: ${duePart}]`, {
-        x: 64,
-        maxChars: 80,
-      });
-    });
+  if (!contentTruncated) {
+    if (input.actions.length === 0) {
+      addLine('Khong co cong viec nao duoc giao.');
+    } else {
+      for (let index = 0; index < input.actions.length; index += 1) {
+        if (contentTruncated) break;
+        const action = input.actions[index]!;
+        const actionTitle = neutralizePdfTags(action.title) || 'Cong viec';
+        const ownerPart = neutralizePdfTags(action.owner ?? '') || '........';
+        const duePart = neutralizePdfTags(action.due ?? '') || '........';
+        addLine(`${index + 1}. ${actionTitle} [Phu trach: ${ownerPart} | Han: ${duePart}]`, {
+          x: 64,
+          maxChars: 80,
+        });
+      }
+    }
+  }
+
+  if (contentTruncated) {
+    const noticeSize = 9;
+    if (y < PAGE_BOTTOM_Y + noticeSize) {
+      startNewPage();
+    }
+    currentPage.push({ x: 52, y, size: noticeSize, bold: true, text: TRUNCATION_NOTICE });
+    y -= noticeSize + 4;
   }
   y -= 10;
 
@@ -207,17 +347,36 @@ export function buildMeetingMinutesPdfBytes(input: MeetingMinutesPdfInput): Uint
     input.signers && input.signers.length > 0
       ? input.signers.slice(0, SIGN_MAX_TAG_ROLES)
       : [
-          { name: input.recorderName || 'Nguoi ghi bien ban', roleLabel: 'NGUOI GHI BIEN BAN' },
+          { name: safeRecorderName, roleLabel: 'NGUOI GHI BIEN BAN' },
           { name: '', roleLabel: 'CHU TRI CUOC HOP' },
         ];
+
+  const formatRoleLines = (roleLabel: string): string[] => {
+    const safeRole = (neutralizePdfTags(roleLabel) || 'NGUOI KY').toUpperCase();
+    return clampWrappedLines(
+      wrapAsciiSegment(safeRole, SIGNATURE_COLUMN_MAX_CHARS, SIGNATURE_MAX_ROLE_LINES + 1),
+      SIGNATURE_MAX_ROLE_LINES,
+      SIGNATURE_COLUMN_MAX_CHARS,
+    );
+  };
+
+  const formatNameLines = (name: string): string[] => {
+    const safeName = neutralizePdfTags(name);
+    if (!safeName) return [];
+    return clampWrappedLines(
+      wrapAsciiSegment(safeName, SIGNATURE_COLUMN_MAX_CHARS, SIGNATURE_MAX_NAME_LINES + 1),
+      SIGNATURE_MAX_NAME_LINES,
+      SIGNATURE_COLUMN_MAX_CHARS,
+    );
+  };
 
   for (let i = 0; i < effectiveSigners.length; i += 2) {
     const left = effectiveSigners[i]!;
     const right = effectiveSigners[i + 1] ?? null;
-    const leftNameLines = left.name.trim() ? wrapAsciiSegment(left.name, SIGNATURE_COLUMN_MAX_CHARS) : [''];
-    const rightNameLines = right && right.name.trim() ? wrapAsciiSegment(right.name, SIGNATURE_COLUMN_MAX_CHARS) : [''];
-    const leftRoleLines = wrapAsciiSegment(left.roleLabel.toUpperCase(), SIGNATURE_COLUMN_MAX_CHARS);
-    const rightRoleLines = right ? wrapAsciiSegment(right.roleLabel.toUpperCase(), SIGNATURE_COLUMN_MAX_CHARS) : [];
+    const leftRoleLines = formatRoleLines(left.roleLabel);
+    const rightRoleLines = right ? formatRoleLines(right.roleLabel) : [];
+    const leftNameLines = formatNameLines(left.name);
+    const rightNameLines = right ? formatNameLines(right.name) : [];
     const maxRoleLines = Math.max(leftRoleLines.length, rightRoleLines.length, 1);
     const maxNameLines = Math.max(leftNameLines.length, rightNameLines.length, 1);
     const rowHeight = maxRoleLines * 13 + 74 + maxNameLines * 13;
@@ -227,7 +386,7 @@ export function buildMeetingMinutesPdfBytes(input: MeetingMinutesPdfInput): Uint
     }
     const rowTopY = y - 6;
 
-    const renderSigColumn = (colX: number, signer: MeetingMinutesPdfSigner, roleIndex: number, roleLines: string[], nameLines: string[]) => {
+    const renderSigColumn = (colX: number, roleIndex: number, roleLines: string[], nameLines: string[]) => {
       const safeRoleLines = roleLines.length > 0 ? roleLines : ['NGUOI KY'];
       safeRoleLines.forEach((line, idx) => {
         currentPage.push({ x: colX, y: rowTopY - idx * 13, size: 10, bold: true, text: line });
@@ -241,9 +400,9 @@ export function buildMeetingMinutesPdfBytes(input: MeetingMinutesPdfInput): Uint
       });
     };
 
-    renderSigColumn(LEFT_SIG_X, left, i, leftRoleLines, leftNameLines);
+    renderSigColumn(LEFT_SIG_X, i, leftRoleLines, leftNameLines);
     if (right) {
-      renderSigColumn(RIGHT_SIG_X, right, i + 1, rightRoleLines, rightNameLines);
+      renderSigColumn(RIGHT_SIG_X, i + 1, rightRoleLines, rightNameLines);
     }
 
     y = rowTopY - rowHeight - 10;

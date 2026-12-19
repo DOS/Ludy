@@ -35,6 +35,7 @@ import {
 import { ApiError } from '../lib/errors.ts';
 import { isKernelErrorCode } from '../lib/kernel-errors.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import type { VyBackgroundRunStatus } from '../lib/vy-floating-dock.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText } from './ui.tsx';
 
@@ -60,6 +61,14 @@ const PROMOTABLE_STATUS_CODES = new Set([
 ]);
 
 const VY_COWORKER_KEY: ChatCoworkerKey = 'gm';
+const BACKGROUND_PROMPT_MAX_CHARS = 40;
+
+function formatBackgroundPromptLabel(text: string): string | null {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return null;
+  if (normalized.length <= BACKGROUND_PROMPT_MAX_CHARS) return normalized;
+  return `${normalized.slice(0, BACKGROUND_PROMPT_MAX_CHARS - 1).trimEnd()}\u2026`;
+}
 
 export interface CoworkerChatPanelHandle {
   submitMessage: (text: string) => void;
@@ -80,6 +89,8 @@ export interface CoworkerChatPanelProps {
   embedded?: boolean | undefined;
   onReadyChange?: ((isReady: boolean) => void) | undefined;
   onStreamingChange?: ((isStreaming: boolean) => void) | undefined;
+  keepStreamAliveWhenClosed?: boolean | undefined;
+  onBackgroundStatusChange?: ((status: VyBackgroundRunStatus) => void) | undefined;
 }
 
 export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerChatPanelProps>(function CoworkerChatPanel({
@@ -96,6 +107,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   hideComposer = false,
   onReadyChange,
   onStreamingChange,
+  keepStreamAliveWhenClosed = false,
+  onBackgroundStatusChange,
 }, ref) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
@@ -110,6 +123,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const [draftText, setDraftText] = useState('');
   const [chatState, setChatState] = useState<CoworkerChatState>(createInitialChatState);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [activePromptSnippet, setActivePromptSnippet] = useState<string | null>(null);
   const [turnErrorCode, setTurnErrorCode] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [interruptedNotice, setInterruptedNotice] = useState(false);
@@ -117,6 +131,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const hydratedThreadRef = useRef<string | null>(null);
   const scopeVersionRef = useRef(0);
   const prevInitialPromptRef = useRef<string | null>(null);
+  const onBackgroundStatusChangeRef = useRef(onBackgroundStatusChange);
+  onBackgroundStatusChangeRef.current = onBackgroundStatusChange;
   const activeScopeRef = useRef({ orgId, coworkerKey: VY_COWORKER_KEY });
   activeScopeRef.current = { orgId, coworkerKey: VY_COWORKER_KEY };
 
@@ -136,16 +152,24 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       scopeVersionRef.current += 1;
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
+      onBackgroundStatusChangeRef.current?.({ running: false, label: null });
     };
   }, []);
 
   useEffect(() => {
     if (!open) {
+      if (keepStreamAliveWhenClosed && streamAbortRef.current !== null) {
+        setTurnErrorCode(null);
+        setActionError(null);
+        setInterruptedNotice(false);
+        return;
+      }
       scopeVersionRef.current += 1;
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
       hydratedThreadRef.current = null;
       setIsStreaming(false);
+      setActivePromptSnippet(null);
       setTurnErrorCode(null);
       setActionError(null);
       setInterruptedNotice(false);
@@ -155,7 +179,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           : prev,
       );
     }
-  }, [open]);
+  }, [open, keepStreamAliveWhenClosed]);
 
   useEffect(() => {
     scopeVersionRef.current += 1;
@@ -163,6 +187,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
     setIsStreaming(false);
+    setActivePromptSnippet(null);
     setActiveThreadId(null);
     setDraftText('');
     setDraftNewThread(false);
@@ -170,6 +195,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     setTurnErrorCode(null);
     setActionError(null);
     setInterruptedNotice(false);
+    onBackgroundStatusChangeRef.current?.({ running: false, label: null });
   }, [orgId]);
 
   const canQueryCoworkers = open && Boolean(orgId) && (!permissionsLoaded || canUseVy);
@@ -326,6 +352,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
     setIsStreaming(false);
+    setActivePromptSnippet(null);
     setDraftNewThread(false);
     setActiveThreadId(threadId);
     setChatState(createInitialChatState());
@@ -340,6 +367,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
     setIsStreaming(false);
+    setActivePromptSnippet(null);
     setDraftNewThread(true);
     setActiveThreadId(null);
     setChatState(createInitialChatState());
@@ -356,6 +384,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     setIsStreaming(false);
+    setActivePromptSnippet(null);
     setInterruptedNotice(true);
     setChatState((prev) =>
       applyStreamEventToChatState(prev, {
@@ -379,6 +408,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     setActionError(null);
     setTurnErrorCode(null);
     setInterruptedNotice(false);
+    setActivePromptSnippet(formatBackgroundPromptLabel(trimmed));
     setIsStreaming(true);
 
     const controller = new AbortController();
@@ -448,6 +478,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       if (streamAbortRef.current === controller) {
         streamAbortRef.current = null;
         setIsStreaming(false);
+        setActivePromptSnippet(null);
       }
     }
   };
@@ -466,6 +497,13 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   useEffect(() => {
     onStreamingChange?.(isStreaming);
   }, [isStreaming, onStreamingChange]);
+
+  useEffect(() => {
+    onBackgroundStatusChangeRef.current?.({
+      running: isStreaming,
+      label: isStreaming ? activePromptSnippet : null,
+    });
+  }, [isStreaming, activePromptSnippet]);
 
   useImperativeHandle(ref, () => ({
     submitMessage,

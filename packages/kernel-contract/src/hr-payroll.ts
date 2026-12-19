@@ -25,6 +25,7 @@ export const HR_ALLOWANCE_TYPES = ['meal_cash', 'other'] as const;
 export type HrAllowanceType = (typeof HR_ALLOWANCE_TYPES)[number];
 const HR_PAYROLL_ALLOWANCE_CODES = ['lunch', 'phone', 'transport', 'uniform', 'housing', 'responsibility', 'other'] as const;
 export type HrPayrollAllowanceCode = (typeof HR_PAYROLL_ALLOWANCE_CODES)[number];
+const HR_PAYROLL_ALLOWANCE_CALC_BASES = ['flat_monthly', 'per_worked_day'] as const;
 export const HR_DEDUCTION_KINDS = ['damage', 'other'] as const;
 export type HrDeductionKind = (typeof HR_DEDUCTION_KINDS)[number];
 
@@ -74,6 +75,8 @@ const zHrPayrollInputsObject = z.strictObject({
         namedInContract: z.boolean(),
         code: z.enum(HR_PAYROLL_ALLOWANCE_CODES).optional(),
         exemptAmount: zHrWage.optional(),
+        calcBasis: z.enum(HR_PAYROLL_ALLOWANCE_CALC_BASES).optional(),
+        prorateWithBase: z.boolean().optional(),
       }),
     )
     .max(20)
@@ -102,6 +105,8 @@ const zHrPayrollInputsObject = z.strictObject({
   overtimeFromRequests: z.boolean().nullable().default(null),
   nightHours: zHrHours.default('0'),
   bonus: zHrWage.default('0'),
+  attendanceBonus: zHrWage.optional(),
+  attendanceBonusFromPolicy: z.boolean().nullable().optional(),
   kpiCommission: zHrWage.optional(),
   kpiCommissionFromEntries: z.boolean().nullable().optional(),
   offboardingLeavePayout: zHrWage.optional(),

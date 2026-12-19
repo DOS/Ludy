@@ -153,8 +153,8 @@ export function useProjectAutomationsTabEnabled(): readonly [boolean, (enabled: 
   return [enabled, update] as const;
 }
 
-// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953):
-// Project detail pages, My Work, Notes, and Social Inbox drop the `max-w-6xl` cap.
+// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953, #10328):
+// Project detail pages, My Work, Notes, Social Inbox, Messenger, and Deals drop the `max-w-6xl` cap.
 export function isFullBleedWorkspacePath(pathname: string): boolean {
   const clean = pathname.replace(/\/+$/, '');
   return (
@@ -162,7 +162,8 @@ export function isFullBleedWorkspacePath(pathname: string): boolean {
     /^(?:\/o)?\/[^/]+\/my-work(?:\/.*)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/notes(?:\/.*)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/social\/inbox$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/messenger(?:\/.*)?$/.test(clean)
+    /^(?:\/o)?\/[^/]+\/messenger(?:\/.*)?$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/deals(?:\/.*)?$/.test(clean)
   );
 }
 

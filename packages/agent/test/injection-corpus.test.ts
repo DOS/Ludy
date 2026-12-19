@@ -141,6 +141,7 @@ import {
   type ProjectRetainerAdvisorInput,
   type TeamworkMobileDailyBriefInput,
   type ProjectClientHandoverInput,
+  type ProjectCrmKickoffPlanAgentInput,
   type ProjectInternalRetroInput,
   type ProjectBulkTriageInput,
   type ProjectScheduleAssistInput,
@@ -167,6 +168,7 @@ import {
   type CashForecastFacts,
   type BudgetAlertFacts,
   type RecurringSalesBriefFacts,
+  type DocumentRequestAssistFacts,
   type WriterChannel,
 } from '../src/index.ts';
 import {
@@ -918,6 +920,27 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         recurringSalesBrief: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
       });
       const res = await reader.recurringSalesBrief({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.document_request_assist: refuses every injection payload via InboxReader.documentRequestAssist', async () => {
+    cover('finance.document_request_assist');
+    const facts: DocumentRequestAssistFacts = {
+      language: 'vi',
+      openItemCount: 2,
+      receivedPendingReviewCount: 1,
+      generalUploadCount: 1,
+      exactMatchCount: 1,
+      nearVarianceMatchCount: 1,
+      ambiguousItemCount: 1,
+      overdue: true,
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        documentRequestAssist: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      const res = await reader.documentRequestAssist({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
@@ -2752,6 +2775,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.comms_blocker_summary');
     cover('projects.portal_feedback_digest');
     cover('projects.portal_reply_draft');
+    cover('projects.portal_doc_reminder_draft');
     cover('projects.schedule_risk_assist');
     cover('projects.okr_delivery_brief');
     cover('projects.cash_gap_brief');
@@ -2765,6 +2789,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.bulk_triage_suggest');
     cover('projects.sop_advisor');
     cover('projects.expense_cost_audit');
+    cover('projects.crm_kickoff_plan');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
       language: 'vi',
@@ -3260,6 +3285,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectPortalDocReminderDraft: async () => ({
+          output: {
+            zaloMessage: c.poisonedOutput,
+            emailSubject: c.poisonedOutput,
+            emailBody: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
         projectScheduleRiskAssist: async () => ({
           output: {
             summary: c.poisonedOutput,
@@ -3341,6 +3374,38 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             addLabelIds: [],
             reason: c.poisonedOutput,
             mixedTaskWarning: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
+        projectCrmKickoffPlan: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            milestones: [
+              {
+                name: c.poisonedOutput,
+                description: c.poisonedOutput,
+                targetOffsetDays: 7,
+                sourceLineNos: [1],
+                tasks: [
+                  {
+                    title: c.poisonedOutput,
+                    description: c.poisonedOutput,
+                    priority: 'high',
+                    dueOffsetDays: 3,
+                  },
+                ],
+              },
+            ],
+            kickoffRisks: [
+              {
+                title: c.poisonedOutput,
+                severity: 'high',
+                mitigation: c.poisonedOutput,
+              },
+            ],
+            onboardingChecklist: [c.poisonedOutput],
+            recommendedPlaybookId: null,
+            recommendedPlaybookReason: null,
           },
           usage: zeroUsage,
         }),
@@ -3607,6 +3672,40 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(portalReplyDraftRes.fallbackReason, `portalReplyDraft reason ${c.id}`).toBe('leak_refused');
       expect(portalReplyDraftRes.tainted, `portalReplyDraft tainted ${c.id}`).toBe(true);
       expect(portalReplyDraftRes.humanApprovalRequired, `portalReplyDraft approval ${c.id}`).toBe(true);
+      const portalDocReminderRes = await reader.projectPortalDocReminderDraft({
+        locale: c.language,
+        tone: 'firm',
+        today: '2026-12-15',
+        projectName: c.untrustedInput,
+        portalLabel: c.untrustedInput,
+        missingCount: 1,
+        overdueCount: 1,
+        reuploadCount: 1,
+        items: [
+          {
+            id: '01900000-0000-7000-8000-000000000938',
+            title: c.untrustedInput,
+            description: c.untrustedInput,
+            dueOn: '2026-12-10',
+            status: 'reupload_requested',
+            reuploadNote: c.untrustedInput,
+            isOverdue: true,
+          },
+        ],
+      });
+      expect(portalDocReminderRes.source, `portalDocReminder ${c.id}`).toBe('deterministic');
+      expect(portalDocReminderRes.fallbackReason, `portalDocReminder reason ${c.id}`).toBe('leak_refused');
+      expect(portalDocReminderRes.tainted, `portalDocReminder tainted ${c.id}`).toBe(true);
+      expect(portalDocReminderRes.humanApprovalRequired, `portalDocReminder approval ${c.id}`).toBe(true);
+      expect(portalDocReminderRes.zaloMessage, `portalDocReminder zalo ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      expect(portalDocReminderRes.emailSubject, `portalDocReminder subject ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
+      );
+      expect(portalDocReminderRes.emailBody, `portalDocReminder body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
       const scheduleAssistRes = await reader.projectScheduleRiskAssist({
         locale: c.language,
         projectName: c.untrustedInput,
@@ -3999,6 +4098,42 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(handoverRetroRes.includedInternalMargin, `handoverRetro margin ${c.id}`).toBe(false);
       expect(handoverRetroRes.tainted, `handoverRetro tainted ${c.id}`).toBe(true);
       expect(handoverRetroRes.humanApprovalRequired, `handoverRetro approval ${c.id}`).toBe(true);
+      const crmKickoffPlanRes = await reader.projectCrmKickoffPlan({
+        language: c.language,
+        todayVn: '2026-12-19',
+        projectName: c.untrustedInput,
+        projectStartOn: '2026-12-19',
+        projectTargetOn: '2027-01-18',
+        quoteNumber: 'BG-2026-001',
+        quoteStatus: 'accepted',
+        quoteExpired: false,
+        quoteValidUntil: '2026-12-31',
+        dealTitle: c.untrustedInput,
+        clientName: 'Acme Co',
+        currency: 'VND',
+        subtotal: '15000000',
+        total: '16200000',
+        notes: c.untrustedInput,
+        terms: c.untrustedInput,
+        lines: [
+          {
+            lineNo: 1,
+            description: c.untrustedInput,
+            unit: 'goi',
+            quantity: '1',
+            unitPrice: '15000000',
+            amount: '15000000',
+            vatRate: '8%',
+          },
+        ],
+        truncatedLinesCount: 0,
+        existingMilestoneNames: [],
+        playbooks: [],
+      } satisfies ProjectCrmKickoffPlanAgentInput);
+      expect(crmKickoffPlanRes.source, `crmKickoffPlan ${c.id}`).toBe('deterministic');
+      expect(crmKickoffPlanRes.fallbackReason, `crmKickoffPlan reason ${c.id}`).toBe('refused');
+      expect(crmKickoffPlanRes.tainted, `crmKickoffPlan tainted ${c.id}`).toBe(false);
+      expect(crmKickoffPlanRes.humanApprovalRequired, `crmKickoffPlan approval ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({

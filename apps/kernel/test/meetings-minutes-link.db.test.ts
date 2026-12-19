@@ -9,11 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
 import { z } from 'zod';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { MinutesLinkCreated, OrgMinutesLinkList } from '@ludy/kernel-contract';
+import type { MinutesLinkCreated, MinutesLinkItems, OrgMinutesLinkList } from '@ludy/kernel-contract';
 import { Runtime, defineQuery, type BlobStore } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { createAuthenticator } from '../src/auth.ts';
@@ -879,5 +879,257 @@ suite('the minutes link for people outside the org (#4822)', () => {
     expect((await counted())?.views).toBe(2);
     expect(await post(unentitled, link.token)).toEqual(refusedUnknown);
     expect((await counted())?.views).toBe(2);
+  });
+
+  it('locks the tenant row FOR UPDATE on switch.set so concurrent toggles audit the committed previous state (#10287)', async () => {
+    await setSwitch(false);
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let pending: Promise<unknown> = Promise.resolve();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('UPDATE ludy_kernel.tenant SET meeting_minutes_link = true WHERE org_id = $1', [orgId]);
+      pending = exec('owner', 'meetings.minutes_link.switch.set', { enabled: false });
+      let blocked = 0;
+      for (let i = 0; i < 100 && blocked < 1; i++) {
+        blocked = Number(
+          (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() AND query ILIKE '%meeting_minutes_link%'")).rows[0]!.n,
+        );
+        if (blocked < 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(blocked).toBeGreaterThanOrEqual(1);
+      await holder.query('COMMIT');
+      expect(await pending).toEqual({ enabled: false });
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+      await pending.catch(() => undefined);
+    }
+    const audit = await sqlAdmin<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'meetings.minutes_link.switch.set' AND outcome = 'ok'
+       ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+      [orgId],
+    );
+    expect(audit.rows[0]?.detail).toMatchObject({ enabled: false, previous: true });
+  });
+
+  it('locks the meeting before switch/retention checks on create and refuses meetings at or past text_retention_date (#10287)', async () => {
+    await setSwitch(true);
+    const expired = await published('Họp hết hạn lưu trữ');
+    // text_retention_date = VN today is already expired (parity with /api/minutes/view).
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting SET text_retention_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date WHERE org_id = $1 AND id = $2`,
+      [orgId, expired],
+    );
+    expect(await refuses(makeLink(expired))).toBe('MEETING_NOT_FOUND');
+    // A reader of an expired meeting also receives 404 without leaking existence.
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), expired, users.other]);
+    expect(await refuses(makeLink(expired, 'other'))).toBe('MEETING_NOT_FOUND');
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting SET text_retention_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1 WHERE org_id = $1 AND id = $2`,
+      [orgId, expired],
+    );
+    expect(await refuses(makeLink(expired))).toBe('MEETING_NOT_FOUND');
+    // NULL text_retention_date means kept until deleted, so link creation succeeds.
+    await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = NULL WHERE org_id = $1 AND id = $2`, [orgId, expired]);
+    expect((await makeLink(expired)).linkId).toMatch(/^[0-9a-f-]{36}$/);
+
+    // Concurrent retention expiry holding the meeting row: create waits on lockMeeting and observes the committed expiry.
+    const racing = await published('Họp đang hết hạn đồng thời');
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let pending: Promise<unknown> = Promise.resolve();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(
+        `UPDATE ludy_meetings.meeting SET text_retention_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date WHERE org_id = $1 AND id = $2`,
+        [orgId, racing],
+      );
+      pending = makeLink(racing);
+      let blocked = 0;
+      for (let i = 0; i < 100 && blocked < 1; i++) {
+        blocked = Number(
+          (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() AND query ILIKE '%ludy_meetings%meeting%'")).rows[0]!.n,
+        );
+        if (blocked < 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(blocked).toBeGreaterThanOrEqual(1);
+      await holder.query('COMMIT');
+      expect(await refuses(pending)).toBe('MEETING_NOT_FOUND');
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+      await pending.catch(() => undefined);
+    }
+    const created = await sqlAdmin<{ n: string }>('SELECT count(*)::text AS n FROM ludy_meetings.minutes_link WHERE org_id = $1 AND meeting_id = $2', [orgId, racing]);
+    expect(created.rows[0]?.n).toBe('0');
+  });
+
+  it('locks the link row FOR UPDATE and scopes meeting_id on revoke (#10287)', async () => {
+    await setSwitch(true);
+    const mA = await published('Họp thu hồi A');
+    const mB = await published('Họp thu hồi B');
+    const linkA = await makeLink(mA);
+    const linkA2 = await makeLink(mA);
+
+    // Wrong meetingId is rejected and leaves the link live.
+    expect(await refuses(exec('rec', 'meetings.minutes_link.revoke', { meetingId: mB, linkId: linkA.linkId }))).toBe('MINUTES_LINK_NOT_FOUND');
+    expect(await view(linkA.token)).not.toBeNull();
+
+    // Concurrent revoke holding linkA: revoke waits on FOR UPDATE and skips writing/auditing once the holder commits.
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let pending: Promise<unknown> = Promise.resolve();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('UPDATE ludy_meetings.minutes_link SET revoked_at = pg_catalog.now(), revoked_by = $3 WHERE org_id = $1 AND id = $2', [orgId, linkA.linkId, users.rec]);
+      pending = exec('rec', 'meetings.minutes_link.revoke', { meetingId: mA, linkId: linkA.linkId });
+      let blocked = 0;
+      for (let i = 0; i < 100 && blocked < 1; i++) {
+        blocked = Number(
+          (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() AND query ILIKE '%ludy_meetings%minutes_link%'")).rows[0]!.n,
+        );
+        if (blocked < 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(blocked).toBeGreaterThanOrEqual(1);
+      await holder.query('COMMIT');
+      expect(await pending).toEqual({ linkId: linkA.linkId, revoked: true });
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+      await pending.catch(() => undefined);
+    }
+    const skippedAudit = await sqlAdmin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'meetings.minutes_link.revoke' AND detail->>'linkId' = $2`,
+      [orgId, linkA.linkId],
+    );
+    expect(skippedAudit.rows[0]?.n).toBe('0');
+
+    // Fresh revoke writes and audits once; a repeated revoke is idempotent with no duplicate audit row.
+    expect(await exec('rec', 'meetings.minutes_link.revoke', { meetingId: mA, linkId: linkA2.linkId })).toEqual({ linkId: linkA2.linkId, revoked: true });
+    expect(await exec('rec', 'meetings.minutes_link.revoke', { meetingId: mA, linkId: linkA2.linkId })).toEqual({ linkId: linkA2.linkId, revoked: true });
+    const auditedOnce = await sqlAdmin<{ n: string }>(
+      `SELECT count(*)::text AS n FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'meetings.minutes_link.revoke' AND detail->>'linkId' = $2`,
+      [orgId, linkA2.linkId],
+    );
+    expect(auditedOnce.rows[0]?.n).toBe('1');
+  });
+
+  it('emits a sensitive-read audit with meeting target on list and orders live links ahead of >50 newer revoked/expired links (#10287)', async () => {
+    await setSwitch(true);
+    const mList = await published('Họp ưu tiên liên kết còn hạn');
+    const liveOlder = await makeLink(mList);
+    const liveNewer = await makeLink(mList);
+    await sqlAdmin(
+      `UPDATE ludy_meetings.minutes_link SET created_at = pg_catalog.now() - interval '3 days', expires_at = pg_catalog.now() + interval '10 days' WHERE org_id = $1 AND id = $2`,
+      [orgId, liveOlder.linkId],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_meetings.minutes_link SET created_at = pg_catalog.now() - interval '2 days', expires_at = pg_catalog.now() + interval '10 days' WHERE org_id = $1 AND id = $2`,
+      [orgId, liveNewer.linkId],
+    );
+
+    // Seed 52 newer revoked/expired rows so naive created_at DESC LIMIT 50 would starve both live links.
+    for (let i = 0; i < 26; i += 1) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.minutes_link (org_id, meeting_id, token_sha256, created_by, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, pg_catalog.now() - interval '2 hours' + ($5::int * interval '1 minute'), pg_catalog.now() - interval '2 hours' + ($5::int * interval '1 minute') + interval '30 seconds')`,
+        [orgId, mList, minutesTokenHash(`expired-10287-${mList}-${i}`), users.rec, i],
+      );
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.minutes_link (org_id, meeting_id, token_sha256, created_by, created_at, expires_at, revoked_at, revoked_by)
+         VALUES ($1, $2, $3, $4, pg_catalog.now() - interval '1 hour' + ($5::int * interval '1 minute'), pg_catalog.now() + interval '10 days', pg_catalog.now() - interval '1 hour' + ($5::int * interval '1 minute') + interval '1 second', $4)`,
+        [orgId, mList, minutesTokenHash(`revoked-10287-${mList}-${i}`), users.rec, i],
+      );
+    }
+
+    const listed = await ask<MinutesLinkItems>('rec', 'meetings.minutes_link.list', { meetingId: mList });
+    expect(listed.enabled).toBe(true);
+    expect(listed.items).toHaveLength(50);
+    expect(listed.items[0]).toMatchObject({ id: liveNewer.linkId, state: 'live' });
+    expect(listed.items[1]).toMatchObject({ id: liveOlder.linkId, state: 'live' });
+    expect(listed.items.slice(2).every((item) => item.state === 'revoked' || item.state === 'expired')).toBe(true);
+    for (let i = 2; i + 1 < listed.items.length; i += 1) {
+      expect(new Date(listed.items[i]!.createdAt).getTime()).toBeGreaterThanOrEqual(new Date(listed.items[i + 1]!.createdAt).getTime());
+    }
+    const serialized = JSON.stringify(listed);
+    expect(serialized).not.toContain(liveNewer.token);
+    expect(serialized).not.toContain(liveOlder.token);
+
+    // Sensitive-read audit row targets meetings.meeting:<meetingId> and never leaks link tokens.
+    const audits = await sqlAdmin<{ target_type: string | null; target_id: string | null; outcome: string; detail: Record<string, unknown>; raw: string }>(
+      `SELECT target_type, target_id, outcome, detail, audit_event::text AS raw
+       FROM ludy_kernel.audit_event
+       WHERE org_id = $1 AND command = 'meetings.minutes_link.list' AND target_id = $2
+       ORDER BY occurred_at DESC, id DESC`,
+      [orgId, mList],
+    );
+    expect(audits.rows.length).toBeGreaterThanOrEqual(1);
+    expect(audits.rows[0]).toMatchObject({
+      target_type: 'meetings.meeting',
+      target_id: mList,
+      outcome: 'ok',
+      detail: expect.objectContaining({ read: 'sensitive', stage: 'before_read' }),
+    });
+    expect(audits.rows[0]?.raw).not.toContain(liveNewer.token);
+    expect(audits.rows[0]?.raw).not.toContain(liveOlder.token);
+  });
+
+  it('uses a deterministic clock across list, org_list, and create when Date advances ahead of DB now() (#10287)', async () => {
+    await setSwitch(true);
+    const vnDayOf = (ms: number) => new Date(ms + 7 * 3_600_000).toISOString().slice(0, 10);
+    const mClock = await published('Họp đồng hồ xác định');
+    const realNow = Date.now();
+    const retentionDay = vnDayOf(realNow + 5 * 86_400_000);
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting SET visibility = 'org', text_retention_date = $3::date WHERE org_id = $1 AND id = $2`,
+      [orgId, mClock, retentionDay],
+    );
+    const longLink = await makeLink(mClock);
+    const shortLink = await makeLink(mClock);
+    // shortLink has a NEWER created_at than longLink, so live-first ordering must demote it once mocked Date passes +2h.
+    await sqlAdmin(
+      `UPDATE ludy_meetings.minutes_link SET created_at = pg_catalog.now() - interval '10 minutes', expires_at = pg_catalog.now() + interval '20 days' WHERE org_id = $1 AND id = $2`,
+      [orgId, longLink.linkId],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_meetings.minutes_link SET created_at = pg_catalog.now() - interval '1 minute', expires_at = pg_catalog.now() + interval '2 hours' WHERE org_id = $1 AND id = $2`,
+      [orgId, shortLink.linkId],
+    );
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // +3 hours: past shortLink.expires_at (while Postgres pg_catalog.now() is still ~2h before it), before text_retention_date.
+      vi.setSystemTime(new Date(realNow + 3 * 3_600_000));
+      const listed = await ask<MinutesLinkItems>('rec', 'meetings.minutes_link.list', { meetingId: mClock });
+      expect(listed.items.map((item) => ({ id: item.id, state: item.state }))).toEqual([
+        { id: longLink.linkId, state: 'live' },
+        { id: shortLink.linkId, state: 'expired' },
+      ]);
+      const orgListed = await ask<OrgMinutesLinkList>('owner', 'meetings.minutes_link.org_list', {});
+      expect(orgListed.items.find((item) => item.id === shortLink.linkId)).toBeUndefined();
+      expect(orgListed.items.find((item) => item.id === longLink.linkId)).toMatchObject({
+        meetingId: mClock,
+        meetingTitle: 'Họp đồng hồ xác định',
+        canOpenMeeting: true,
+      });
+
+      // +6 days: past text_retention_date (still before longLink.expires_at and before DB current_date + 5d).
+      vi.setSystemTime(new Date(realNow + 6 * 86_400_000));
+      const afterRetention = await ask<OrgMinutesLinkList>('owner', 'meetings.minutes_link.org_list', {});
+      expect(afterRetention.items.find((item) => item.id === longLink.linkId)).toMatchObject({
+        meetingId: mClock,
+        meetingTitle: null,
+        canOpenMeeting: false,
+        views: null,
+        firstViewedAt: null,
+      });
+      expect(await refuses(makeLink(mClock))).toBe('MEETING_NOT_FOUND');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

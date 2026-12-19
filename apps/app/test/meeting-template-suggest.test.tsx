@@ -60,7 +60,7 @@ describe('who sees the card', () => {
     expect(html).toContain('Gợi ý loại cuộc họp');
     expect(html).toContain('Họp khách hàng');
     expect(html).toContain('Dùng loại này');
-    expect(html).toContain('cuộc họp này gắn với một cơ hội bán hàng');
+    expect(html).toContain('cuộc họp này gắn với một deal bán hàng');
     expect(gate(suggestion({}), null, {}, 'en')).toContain('Because this meeting is linked to a deal.');
   });
   it('words every reason and joins several', () => {

@@ -219,6 +219,7 @@ export interface LudyFinanceSchema {
 
 export interface LudyHrSchema {
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
+  'ludy_hr.attendance_bonus_policy': HrAttendanceBonusPolicyTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
@@ -263,6 +264,7 @@ export interface LudyHrSchema {
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
+  'ludy_hr.payroll_branch_allocation': HrPayrollBranchAllocationTable;
   'ludy_hr.payroll_dependent': HrPayrollDependentTable;
   'ludy_hr.payroll_employee': HrPayrollEmployeeTable;
   'ludy_hr.payroll_employment': HrPayrollEmploymentTable;
@@ -525,6 +527,8 @@ export interface LudySignSchema {
   'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
+  'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
+  'ludy_sign.messaging_settings': SignMessagingSettingsTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
@@ -1994,6 +1998,7 @@ export interface EmailMarketingSettingTable {
   click_tracking_enabled: Generated<boolean>;
   open_tracking_enabled: Generated<boolean>;
   monthly_send_cap: number | null;
+  api_daily_send_cap: Generated<number>;
 }
 
 /** ludy_email.sender_domain */
@@ -2133,6 +2138,7 @@ export interface EmailTemplateTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   ai_drafted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  api_slug: string | null;
 }
 
 /** ludy_email.template_version */
@@ -4104,6 +4110,28 @@ export interface HrApprovalDelegationTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.attendance_bonus_policy */
+export interface HrAttendanceBonusPolicyTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  name: string;
+  bonus_amount: string;
+  max_late_count: Generated<number>;
+  max_early_leave_count: Generated<number>;
+  max_unpaid_leave_days: Generated<string>;
+  min_worked_days: string | null;
+  allow_missing_checkout: Generated<boolean>;
+  work_location_id: string | null;
+  department_id: string | null;
+  active: Generated<boolean>;
+  effective_from: string | null;
+  effective_to: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.attendance_correction_request */
 export interface HrAttendanceCorrectionRequestTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5083,6 +5111,36 @@ export interface HrPayrollBankTemplateTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.payroll_branch_allocation */
+export interface HrPayrollBranchAllocationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  run_id: ColumnType<string, string, NotGranted>;
+  month: ColumnType<string, string, NotGranted>;
+  work_location_id: ColumnType<string | null, string | null, NotGranted>;
+  employee_count: Generated<number>;
+  gross_vnd: Generated<string>;
+  employer_bhxh_vnd: Generated<string>;
+  employer_bhyt_vnd: Generated<string>;
+  employer_bhtn_vnd: Generated<string>;
+  employer_union_vnd: Generated<string>;
+  overtime_vnd: Generated<string>;
+  attendance_bonus_vnd: Generated<string>;
+  per_day_allowance_vnd: Generated<string>;
+  net_vnd: Generated<string>;
+  employer_cost_vnd: Generated<string>;
+  floater_hours_lent: Generated<string>;
+  floater_hours_borrowed: Generated<string>;
+  floater_cost_lent_vnd: Generated<string>;
+  floater_cost_borrowed_vnd: Generated<string>;
+  allocation_method: Generated<string>;
+  computed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  frozen_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.payroll_dependent */
 export interface HrPayrollDependentTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5428,6 +5486,8 @@ export interface HrRecurringAllowanceTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  calc_basis: Generated<string>;
+  prorate_cap_days: string | null;
 }
 
 /** ludy_hr.review_cycle */
@@ -8924,6 +8984,16 @@ export interface ProjectsTimeEntryTable {
   billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   invoice_ref: string | null;
   cost_rate: string | null;
+  approval_status: Generated<string>;
+  submitted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  submitted_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  approved_by: string | null;
+  rejection_note: string | null;
+  finance_draft_id: string | null;
+  finance_handoff_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hr_contractor_payout_id: string | null;
+  hr_payout_handoff_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_sign.ai_analysis */
@@ -9435,6 +9505,49 @@ export interface SignMemberSignatureTable {
   image_sha256: string;
   width_px: number;
   height_px: number;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.messaging_delivery */
+export interface SignMessagingDeliveryTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  signer_id: string;
+  otp_id: string | null;
+  channel: string;
+  kind: string;
+  month_key: string;
+  cost_vnd: Generated<string>;
+  status: Generated<string>;
+  provider_msg_id: string | null;
+  error_code: string | null;
+  claimed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.messaging_settings */
+export interface SignMessagingSettingsTable {
+  org_id: string;
+  id: Generated<string>;
+  zns_enabled: Generated<boolean>;
+  sms_enabled: Generated<boolean>;
+  zns_channel_connection_id: string | null;
+  zns_otp_template_id: string | null;
+  zns_invite_template_id: string | null;
+  zns_reminder_template_id: string | null;
+  zns_unit_cost_vnd: Generated<string>;
+  zns_monthly_cap_vnd: Generated<string>;
+  sms_webhook_url: string | null;
+  sms_credential_key_id: string | null;
+  sms_credential_ciphertext: Buffer | null;
+  sms_credential_hint: string | null;
+  sms_monthly_cap: Generated<number>;
+  updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

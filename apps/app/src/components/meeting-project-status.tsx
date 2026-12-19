@@ -3,9 +3,9 @@
 // reads: at most four points of what was decided and four of what may be at risk, every one checked by code against the facts it cites; the number of meetings behind a point is counted by code from those citations.
 // What is still open is code's, in every answer (the published action items still open of those meetings). With AI off, the budget spent, or no point that holds up, the same button shows the code-only timeline of the
 // published decisions of each meeting instead. Facts with a contact detail are not given to Vy and are not shown. The answer lives only in this component's state: nothing is stored.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   PROJECT_STATUS_FACTS_MAX,
@@ -37,7 +37,13 @@ import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 
-// Keyed by `projectId` so stale answers, filters, active section pills, and copy feedback reset cleanly when switching projects.
+interface ProjectStatusRunVars {
+  projectId: string;
+  scope: string;
+  epoch: number;
+}
+
+// Keyed by `${slug}:${projectId}` so stale answers, filters, active section pills, and copy feedback reset cleanly when switching orgs or projects.
 function MeetingProjectStatusPanel({
   projectId,
   slug,
@@ -50,15 +56,99 @@ function MeetingProjectStatusPanel({
   const t = useTranslations('meetings.projectStatus');
   const panelId = useId();
   const f = useFormat();
-  const [runSeq, setRunSeq] = useState(0);
-  const run = useMutation({
-    mutationFn: (): Promise<ProjectStatusAnswer> => orpc.meetings.projectStatus.write.call({ projectId }),
-    onSuccess: () => setRunSeq((n) => n + 1),
+  const queryClient = useQueryClient();
+  const scope = `${slug}:${projectId}`;
+
+  const mountedRef = useRef(true);
+  const scopeRef = useRef(scope);
+  const runEpochRef = useRef(0);
+  const runLockRef = useRef(false);
+
+  const [prevScope, setPrevScope] = useState(scope);
+  const [settled, setSettled] = useState<{ scope: string; answer: ProjectStatusAnswer; seq: number } | null>(null);
+  const [runError, setRunError] = useState<{ scope: string; error: unknown } | null>(null);
+  const [isRunning, setIsRunning] = useState(false);
+
+  const run = useMutation<ProjectStatusAnswer, unknown, ProjectStatusRunVars>({
+    mutationFn: ({ projectId: targetProjectId }): Promise<ProjectStatusAnswer> =>
+      orpc.meetings.projectStatus.write.call({ projectId: targetProjectId }),
+    onSuccess: (data, vars) => {
+      if (!mountedRef.current || scopeRef.current !== vars.scope || runEpochRef.current !== vars.epoch) return;
+      setSettled({ scope: vars.scope, answer: data, seq: vars.epoch });
+      setRunError(null);
+    },
+    onError: (err, vars) => {
+      if (!mountedRef.current || scopeRef.current !== vars.scope || runEpochRef.current !== vars.epoch) return;
+      setSettled(null);
+      setRunError({ scope: vars.scope, error: err });
+    },
+    onSettled: (_data, _error, vars) => {
+      if (scopeRef.current === vars.scope && runEpochRef.current === vars.epoch) {
+        runLockRef.current = false;
+        if (mountedRef.current) {
+          setIsRunning(false);
+          void queryClient.invalidateQueries({ queryKey: orpc.meetings.projectStatus.status.key() });
+        }
+      }
+    },
   });
+
+  const runResetRef = useRef(run.reset);
+  useEffect(() => {
+    runResetRef.current = run.reset;
+  }, [run.reset]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runEpochRef.current += 1;
+      runLockRef.current = false;
+    };
+  }, []);
+
+  if (prevScope !== scope) {
+    setPrevScope(scope);
+    setSettled(null);
+    setRunError(null);
+    setIsRunning(false);
+  }
+
+  useEffect(() => {
+    if (scopeRef.current === scope) return;
+    scopeRef.current = scope;
+    runEpochRef.current += 1;
+    runLockRef.current = false;
+    setSettled(null);
+    setRunError(null);
+    setIsRunning(false);
+    runResetRef.current();
+  }, [scope]);
+
+  const activePending = isRunning && prevScope === scope;
+  const activeError = runError !== null && runError.scope === scope ? runError : null;
+  const activeSettled = settled !== null && settled.scope === scope ? settled : null;
+
+  const handleRun = () => {
+    if (!mountedRef.current) return;
+    if (scopeRef.current !== scope) {
+      scopeRef.current = scope;
+      runEpochRef.current += 1;
+      runLockRef.current = false;
+    }
+    if (runLockRef.current || activePending) return;
+    runLockRef.current = true;
+    const epoch = ++runEpochRef.current;
+    setSettled(null);
+    setRunError(null);
+    setIsRunning(true);
+    run.mutate({ projectId, scope, epoch });
+  };
+
   return (
     <div className="space-y-2 border-t pt-3" data-testid="project-status">
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-        <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" loading={run.isPending} disabled={run.isPending} aria-controls={panelId} onClick={() => run.mutate()} data-testid="project-status-run">
+        <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" loading={activePending} disabled={activePending} aria-controls={panelId} onClick={handleRun} data-testid="project-status-run">
           {t('submit')}
         </Button>
         <span className="text-xs text-muted-foreground">{t('hint')}</span>
@@ -68,10 +158,10 @@ function MeetingProjectStatusPanel({
           </span>
         )}
       </div>
-      <div id={panelId} aria-live="polite" className="space-y-2" data-testid="project-status-live">
-        {run.isPending && <p className="text-xs text-muted-foreground">{t('running')}</p>}
-        {run.error && <ErrorText>{errorMessage(run.error)}</ErrorText>}
-        {run.data && <ProjectStatusResult key={runSeq} slug={slug} answer={run.data} />}
+      <div id={panelId} aria-live="polite" aria-busy={activePending} className="space-y-2" data-testid="project-status-live">
+        {activePending && <p className="text-xs text-muted-foreground">{t('running')}</p>}
+        {activeError !== null && <ErrorText>{errorMessage(activeError.error)}</ErrorText>}
+        {activeSettled !== null && <ProjectStatusResult key={activeSettled.seq} slug={slug} answer={activeSettled.answer} />}
       </div>
     </div>
   );
@@ -81,7 +171,7 @@ export function MeetingProjectStatus({ projectId, slug }: { projectId: string; s
   // What one run is expected to cost, when Vy may be asked now: the button works with AI off too (the code-only blocks), so this only adds the figure.
   const status = useQuery({ ...orpc.meetings.projectStatus.status.queryOptions({ input: {} }), ...READ_ONCE });
   const estimate = status.data?.enabled === true ? status.data.estimate : null;
-  return <MeetingProjectStatusPanel key={projectId} projectId={projectId} slug={slug} estimate={estimate} />;
+  return <MeetingProjectStatusPanel key={`${slug}:${projectId}`} projectId={projectId} slug={slug} estimate={estimate} />;
 }
 
 function MeetingLink({ slug, id, title }: { slug: string; id: string; title: string }) {
@@ -230,9 +320,29 @@ function ProjectStatusResultBody({ slug, answer }: { slug: string; answer: Proje
     return t('sectionOpen', { count: openItemCount });
   };
 
+  const canCopy = reportText.trim() !== '';
+
+  const handleCopy = () => {
+    if (!canCopy) return;
+    copy.run(reportText);
+  };
+
+  const selectSection = (next: ProjectStatusSection) => {
+    if (next === activeSection) return;
+    setActiveSection(next);
+    copy.reset();
+  };
+
+  const updateFilterQuery = (next: string) => {
+    if (next === filterQuery) return;
+    setFilterQuery(next);
+    copy.reset();
+  };
+
   const resetFilters = () => {
     setFilterQuery('');
     setActiveSection('all');
+    copy.reset();
   };
 
   return (
@@ -253,8 +363,8 @@ function ProjectStatusResultBody({ slug, answer }: { slug: string; answer: Proje
                 size="sm"
                 variant="outline"
                 className={PHONE_TARGET}
-                disabled={reportText === ''}
-                onClick={() => copy.run(reportText)}
+                disabled={!canCopy}
+                onClick={handleCopy}
                 data-testid="project-status-copy"
               >
                 {copy.state === 'copied' ? t('copiedReport') : t('copyReport')}
@@ -294,7 +404,7 @@ function ProjectStatusResultBody({ slug, answer }: { slug: string; answer: Proje
                 variant={activeSection === sec ? 'default' : 'outline'}
                 className={PHONE_TARGET}
                 aria-pressed={activeSection === sec}
-                onClick={() => setActiveSection(sec)}
+                onClick={() => selectSection(sec)}
                 data-testid={`project-status-section-${sec}`}
               >
                 {sectionLabel(sec)}
@@ -310,7 +420,7 @@ function ProjectStatusResultBody({ slug, answer }: { slug: string; answer: Proje
                 placeholder={t('filterPlaceholder')}
                 value={filterQuery}
                 maxLength={200}
-                onChange={(e) => setFilterQuery(e.target.value)}
+                onChange={(e) => updateFilterQuery(e.target.value)}
                 onCompositionStart={() => {
                   composingRef.current = true;
                 }}
@@ -324,14 +434,14 @@ function ProjectStatusResultBody({ slug, answer }: { slug: string; answer: Proje
                   const isComposing = composingRef.current || isImeComposing(e);
                   if (e.key === 'Escape' && !isComposing && filterQuery !== '') {
                     e.preventDefault();
-                    setFilterQuery('');
+                    updateFilterQuery('');
                   }
                 }}
                 className="h-8 w-64 max-w-full max-md:min-h-11"
                 data-testid="project-status-filter"
               />
               {filterQuery !== '' && (
-                <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={() => setFilterQuery('')} data-testid="project-status-filter-clear">
+                <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={() => updateFilterQuery('')} data-testid="project-status-filter-clear">
                   {t('filterClear')}
                 </Button>
               )}
@@ -398,11 +508,15 @@ function ProjectStatusResultBody({ slug, answer }: { slug: string; answer: Proje
 }
 
 // The answer from the server's answer alone: Vy's points (each with the meetings its citations name, counted by code), or the code-only timeline of decisions, the still-open items (code's in both cases), and what
-// the answer says about itself (who wrote it, why code did, what was left out). Remounts the inner body whenever a new answer object arrives so filter, active section, and copy feedback reset cleanly.
+// the answer says about itself (who wrote it, why code did, what was left out). Remounts the inner body whenever a new org slug or answer object arrives so filter, active section, and copy feedback reset cleanly.
 export function ProjectStatusResult({ slug, answer }: { slug: string; answer: ProjectStatusAnswer }) {
-  const [tracked, setTracked] = useState<{ answer: ProjectStatusAnswer; gen: number }>({ answer, gen: 0 });
-  if (tracked.answer !== answer) {
-    setTracked({ answer, gen: tracked.gen + 1 });
+  const [tracked, setTracked] = useState<{ slug: string; answer: ProjectStatusAnswer; gen: number }>({
+    slug,
+    answer,
+    gen: 0,
+  });
+  if (tracked.slug !== slug || tracked.answer !== answer) {
+    setTracked({ slug, answer, gen: tracked.gen + 1 });
   }
-  return <ProjectStatusResultBody key={tracked.gen} slug={slug} answer={answer} />;
+  return <ProjectStatusResultBody key={`${slug}:${tracked.gen}`} slug={slug} answer={answer} />;
 }

@@ -19,14 +19,84 @@ const VIDEO_MIME_CANDIDATES = [
   'video/mp4',
 ] as const;
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function assertValidStreamId(streamId: unknown): string {
+  if (typeof streamId !== 'string' || streamId.trim().length === 0 || hasAsciiControlChar(streamId)) {
+    throw new RangeError('Invalid tab capture streamId: expected a non-empty string without ASCII control characters');
+  }
+  return streamId;
+}
+
+function isSafeMimeForKind(candidate: unknown, expectedPrefix: `${RecordingKind}/`): candidate is string {
+  if (typeof candidate !== 'string' || !candidate.startsWith(expectedPrefix) || hasAsciiControlChar(candidate)) {
+    return false;
+  }
+  const subtype = (candidate.slice(expectedPrefix.length).split(';', 1)[0] ?? '').trim();
+  return subtype.length > 0;
+}
+
+function readOwn(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function makeTabSource(streamId: string): { mandatory: { chromeMediaSource: 'tab'; chromeMediaSourceId: string } } {
+  return { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: streamId } };
+}
+
 export function recorderMimeCandidates(
   isTypeSupported: (type: string) => boolean,
   kind: RecordingKind,
 ): Array<string | undefined> {
-  const pool = kind === 'video' ? VIDEO_MIME_CANDIDATES : AUDIO_MIME_CANDIDATES;
-  const preferred = pickRecorderMime(isTypeSupported, kind);
-  const supported = pool.filter((type) => isTypeSupported(type));
-  const ordered = preferred ? [preferred, ...supported.filter((type) => type !== preferred)] : supported;
+  const normalizedKind: RecordingKind = kind === 'video' ? 'video' : 'audio';
+  const expectedPrefix: `${RecordingKind}/` = `${normalizedKind}/`;
+  const pool = normalizedKind === 'video' ? VIDEO_MIME_CANDIDATES : AUDIO_MIME_CANDIDATES;
+
+  const probeCache = new Map<string, boolean>();
+  const safeSupports = (type: string): boolean => {
+    if (typeof isTypeSupported !== 'function') return false;
+    const cached = probeCache.get(type);
+    if (cached !== undefined) return cached;
+    let supported = false;
+    try {
+      supported = isTypeSupported(type) === true;
+    } catch {
+      supported = false;
+    }
+    probeCache.set(type, supported);
+    return supported;
+  };
+
+  let rawPreferred: unknown;
+  try {
+    rawPreferred = pickRecorderMime(safeSupports, normalizedKind);
+  } catch {
+    rawPreferred = undefined;
+  }
+  const preferred = isSafeMimeForKind(rawPreferred, expectedPrefix) ? rawPreferred : undefined;
+
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (candidate: string): void => {
+    if (!isSafeMimeForKind(candidate, expectedPrefix) || seen.has(candidate)) return;
+    seen.add(candidate);
+    ordered.push(candidate);
+  };
+
+  if (preferred !== undefined) {
+    addCandidate(preferred);
+  }
+  for (const type of pool) {
+    if (safeSupports(type)) {
+      addCandidate(type);
+    }
+  }
   return [...ordered, undefined];
 }
 
@@ -41,13 +111,22 @@ export interface CapturePlan {
 }
 
 export function capturePlan(input: { streamId: string; keepVideo: boolean; isTypeSupported: (type: string) => boolean }): CapturePlan {
-  const kind: RecordingKind = input.keepVideo ? 'video' : 'audio';
-  const source = { mandatory: { chromeMediaSource: 'tab' as const, chromeMediaSourceId: input.streamId } };
-  const mimeCandidates = recorderMimeCandidates(input.isTypeSupported, kind);
+  const rawInput: unknown = input;
+  if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
+    throw new RangeError('Invalid capturePlan input: expected an object with a valid streamId');
+  }
+  const record = rawInput as Record<string, unknown>;
+  const streamId = assertValidStreamId(readOwn(record, 'streamId'));
+  const keepVideo = readOwn(record, 'keepVideo') === true;
+  const kind: RecordingKind = keepVideo ? 'video' : 'audio';
+  const mimeCandidates = recorderMimeCandidates(
+    readOwn(record, 'isTypeSupported') as (type: string) => boolean,
+    kind,
+  );
   return {
     kind,
     mimeType: mimeCandidates[0],
     mimeCandidates,
-    tabConstraints: { audio: source, video: input.keepVideo ? source : false },
+    tabConstraints: { audio: makeTabSource(streamId), video: keepVideo ? makeTabSource(streamId) : false },
   };
 }

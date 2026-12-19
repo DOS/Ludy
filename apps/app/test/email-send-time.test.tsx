@@ -310,6 +310,7 @@ function mockQueriesForSuggestion(suggestion: EmailCampaignSendTimeSuggestion) {
           warmupDailyCap: 200,
           maxDailyCap: 1000,
           monthlySendCap: null,
+          apiDailySendCap: 1000,
           guardPausedAt: null,
           guardPauseReason: null,
           guardResumedAt: null,
@@ -326,6 +327,7 @@ function mockQueriesForSuggestion(suggestion: EmailCampaignSendTimeSuggestion) {
           effectiveDailyCap: 200,
           sentThisMonth: 0,
           effectiveMonthlyCap: 1000,
+          apiDailySentToday: 0,
           complaintsSupported: true,
         },
       };

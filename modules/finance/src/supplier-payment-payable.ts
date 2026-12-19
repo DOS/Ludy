@@ -105,6 +105,18 @@ export async function assertInvoiceOpenOnPayableLedger(
          AND cv.voucher_type IN ('cash_payment', 'bank_debit')
          AND cv.proposal_id IS NOT NULL
          AND cv.party_id IN (${partyGroupIdsSql})
+      UNION
+      SELECT DISTINCT pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}') AS document_id
+        FROM ludy_finance.cash_voucher cv
+        JOIN ludy_kernel.proposal q
+          ON q.org_id = cv.org_id
+         AND q.id = cv.proposal_id
+         AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
+       WHERE cv.org_id = ${ctx.orgId}::uuid
+         AND cv.legal_entity_id = ${params.legalEntityId}::uuid
+         AND cv.voucher_type IN ('cash_payment', 'bank_debit')
+         AND cv.proposal_id IS NOT NULL
+         AND cv.party_id IN (${partyGroupIdsSql})
     ),
     candidates AS (
       SELECT d.id,
@@ -221,6 +233,19 @@ export const supplierPaymentPayable = defineQuery({
            AND q.id = cv.proposal_id
            AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
           CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(q.payload -> 'invoiceAllocations') AS elem
+        UNION
+        SELECT DISTINCT pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}') AS document_id
+          FROM owed_parties op
+          JOIN ludy_finance.cash_voucher cv
+            ON cv.org_id = ${ctx.orgId}::uuid
+           AND cv.legal_entity_id = op.legal_entity_id
+           AND cv.party_id = op.party_id
+           AND cv.voucher_type IN ('cash_payment', 'bank_debit')
+           AND cv.proposal_id IS NOT NULL
+          JOIN ludy_kernel.proposal q
+            ON q.org_id = cv.org_id
+           AND q.id = cv.proposal_id
+           AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
       ),
       candidates AS (
         SELECT d.id,

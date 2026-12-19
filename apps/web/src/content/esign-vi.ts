@@ -10,15 +10,7 @@ export const esignVi = {
   ogTitle: 'Ký hợp đồng qua Zalo & QR. Nhận cọc ngay.',
   crumbLabel: 'Đường dẫn',
   hero: { title: 'Ký hợp đồng qua Zalo & QR. Nhận cọc ngay.', lead: `Gửi PDF hoặc Word, ký mượt trên điện thoại và thu cọc VietQR 36 ngân hàng. ${N.gm} rà rủi ro, bạn duyệt gửi.`, primary: 'Dùng thử miễn phí', secondary: 'Tự host miễn phí', note: 'Dùng Ludy Cloud hoặc tự host AGPL-3.0 miễn phí.' },
-  how: {
-    title: 'Bốn bước đến hợp đồng niêm phong', lead: 'Xem thử góc nhìn người ký trước gửi; gợi ý gửi giờ hành chính VN & lịch nhắc .ics khi tắt AI.',
-    steps: [
-      { name: 'Chọn mẫu hoặc tải tệp', body: '9 mẫu SME, 5 bộ hồ sơ SME nhiều tệp, tạo biến thể mẫu 1 chạm & tự điền MST từ CRM.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
-      { name: 'Đặt ô ký và duyệt', body: 'Đặt ô ký, ký nháy mọi trang nhiều bên; kiểm tra trước gửi (SĐT VN, MST 10/13 số).', outcome: 'Sẵn sàng gửi', tone: 'accent' as const },
-      { name: 'Gửi qua Zalo hoặc QR', body: 'Zalo PIN, hàng đợi ký quầy, lưu nháp & khôi phục 1 chạm, báo ô thiếu & nhảy 1 chạm.', outcome: 'Đã gửi ký', tone: 'ok' as const },
-      { name: 'Niêm phong & thu cọc', body: 'VietQR nhiều đợt, gói .zip, bảng điểm hồ sơ Q1-Q4, CSV & in biên bản bàn giao A4.', outcome: 'Niêm phong xong', tone: 'ok' as const },
-    ],
-  },
+  how: { title: 'Bốn bước đến hợp đồng niêm phong', lead: 'Xem thử góc nhìn người ký trước gửi; gợi ý gửi giờ hành chính VN & lịch nhắc .ics khi tắt AI.', steps: [{ name: 'Chọn mẫu hoặc tải tệp', body: '9 mẫu SME, 5 bộ hồ sơ SME nhiều tệp, tạo biến thể mẫu 1 chạm & tự điền MST từ CRM.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const }, { name: 'Đặt ô ký và duyệt', body: 'Đặt ô ký, ký nháy mọi trang nhiều bên; kiểm tra trước gửi (SĐT VN, MST 10/13 số).', outcome: 'Sẵn sàng gửi', tone: 'accent' as const }, { name: 'Gửi qua Zalo hoặc QR', body: 'Zalo PIN, hàng đợi ký quầy, lưu nháp & khôi phục 1 chạm, báo ô thiếu & nhảy 1 chạm.', outcome: 'Đã gửi ký', tone: 'ok' as const }, { name: 'Niêm phong & thu cọc', body: 'VietQR nhiều đợt, gói .zip, bảng điểm hồ sơ Q1-Q4, CSV & in biên bản bàn giao A4.', outcome: 'Niêm phong xong', tone: 'ok' as const }] },
   groups: {
     title: 'Việc Ludy eSign làm hôm nay', lead: 'Bảng câu trả lời & bảng giá đã ký, tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & chép lời nhắc nhóm.',
     items: [
@@ -30,76 +22,20 @@ export const esignVi = {
       { id: 'tich-hop-webhook-mcp-va-api', title: 'Webhook bảo mật, MCP & REST API', lead: 'Kết nối ERP/AI ngoài với phân quyền tối thiểu, tách tổ chức.', points: ['Webhook HTTPS có chữ ký HMAC (không kèm PDF hay hồ sơ HR), xoay khoá 24 giờ', '4 công cụ MCP chỉ đọc và REST API tải bản niêm phong, tạo nháp chờ duyệt gửi'] },
     ],
   },
-  soon: {
-    title: 'Sắp ra mắt', lead: 'Các mục chờ thẩm định pháp lý hoặc tài khoản đối tác.', label: 'Sắp ra mắt',
-    items: [
-      { title: 'Chữ ký số công cộng VNPT, Viettel, MISA (PAdES-LTV)', body: 'Thử PAdES-LTV ngoại tuyến sẵn sàng; CA trực tiếp chờ đối tác.' },
-      { title: 'Hợp đồng lao động điện tử (NĐ 337/2025) & VNeID', body: 'Hồ sơ nhân sự đã khoá quyền; kết nối Bộ Nội vụ & VNeID chờ pháp lý.' },
-    ],
-  },
-  coworker: {
-    title: `${N.gm} làm gì trong Ludy eSign`, lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách; bạn xác nhận mọi áp dụng, lịch hẹn gửi & lần gửi. Tắt AI đủ 100%.`,
-    doesTitle: `${N.gm} làm`, does: ['Tóm tắt hồ sơ đối tác, gia hạn & cọc; rà luồng xem thử, MST/lệch tổng & ô biến thể', 'Gợi ý giờ hành chính 1 chạm; nháp báo trước Zalo (chép), lời mời, nhắc nhóm, bàn giao', 'Gợi ý ô ký; nháp việc Ludy Projects, ghi chú thanh toán, nhắc hạn ký, tin liên hệ lại'],
-    doesNotTitle: `${N.gm} không làm`, doesNot: ['Không tự gửi hợp đồng hay tin nhắc, tự hẹn gửi, duyệt nội bộ, tạo dự án/hoá đơn', 'Không tự thêm ô, sửa công thức tiền, tài khoản VietQR hay tệp PDF đã niêm phong', 'Không chạy AI trên trang ký công khai, không lộ hồ sơ mật hay thay luật sư'],
-  },
-  audience: {
-    title: 'Ludy eSign dành cho ai', lead: 'Trang chủ 4 tầng gọn & lối tắt thanh bên; hợp doanh nghiệp nhỏ, đội nhóm & tự host.',
-    items: [
-      { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: '9 mẫu SME, in standee QR A5/A4/2-up/4-up, tạo việc nhắc nghĩa vụ lên Công việc & thu VietQR.' },
-      { title: 'Bán hàng, dự án, kế toán & nhân sự', body: 'Thống kê tỷ lệ & tốc độ ký theo nhân viên/mẫu (CSV UTF-8), gộp nhiều đợt thành 1 hoá đơn & khoá HR.' },
-      { title: 'Đội kỹ thuật & tổ chức tự cài đặt', body: 'Mã nguồn mở AGPL-3.0 trên Docker Compose, sẵn Webhook, MCP & REST API.' },
-    ],
-  },
-  faq: {
-    title: 'Câu hỏi về Ludy eSign',
-    items: [
-      { q: 'Chữ ký trên Ludy eSign có giá trị pháp lý như thế nào?', a: 'Chữ ký điện tử kèm SHA-256, quét QR hoặc tải PDF xác minh không đăng nhập theo Luật GDĐT 20/2023/QH15. CA công cộng (PAdES-LTV) chờ kết nối.' },
-      { q: 'Khách ký qua Zalo hoặc quét QR có cần tài khoản không?', a: 'Không. Mở link Zalo/QR: thẻ tóm tắt 3 dòng trước ký, chọn tiếng Việt/Anh, đọc gọn chỉnh cỡ chữ, tìm không dấu, xem lại & tải bản xem trước, không tài khoản.' },
-      { q: 'Tắt AI thì các tính năng ký có chạy bình thường không?', a: 'Có: đến giờ hẹn tự rà lại nội dung & duyệt trước khi gửi, tải nhanh PDF nhiều trang, ngưỡng duyệt VND, gói bàn giao khách .zip & chép tin bàn giao Zalo/email.' },
-      { q: 'VietQR sau ký có giữ tiền hộ hay chặn việc ký không?', a: 'Không. QR cọc chỉ hiện cho khách sau ký và tiền về thẳng bạn; nội bộ có nhắc thu VietQR tự động, hàng đợi cọc quá hạn theo nhóm ngày & sao chép nhắc Zalo/SMS.' },
-    ],
-  },
+  soon: { title: 'Sắp ra mắt', lead: 'Các mục chờ thẩm định pháp lý hoặc tài khoản đối tác.', label: 'Sắp ra mắt', items: [{ title: 'Chữ ký số công cộng VNPT, Viettel, MISA (PAdES-LTV)', body: 'Thử PAdES-LTV ngoại tuyến sẵn sàng; CA trực tiếp chờ đối tác.' }, { title: 'Hợp đồng lao động điện tử (NĐ 337/2025) & VNeID', body: 'Hồ sơ nhân sự đã khoá quyền; kết nối Bộ Nội vụ & VNeID chờ pháp lý.' }] },
+  coworker: { title: `${N.gm} làm gì trong Ludy eSign`, lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách; bạn xác nhận mọi áp dụng, lịch hẹn gửi & lần gửi. Tắt AI đủ 100%.`, doesTitle: `${N.gm} làm`, does: ['Tóm tắt hồ sơ đối tác, gia hạn & cọc; rà luồng xem thử, MST/lệch tổng & ô biến thể', 'Gợi ý giờ hành chính 1 chạm; nháp báo trước Zalo (chép), lời mời, nhắc nhóm, bàn giao', 'Gợi ý ô ký; nháp việc Ludy Projects, ghi chú thanh toán, nhắc hạn ký, tin liên hệ lại'], doesNotTitle: `${N.gm} không làm`, doesNot: ['Không tự gửi hợp đồng hay tin nhắc, tự hẹn gửi, duyệt nội bộ, tạo dự án/hoá đơn', 'Không tự thêm ô, sửa công thức tiền, tài khoản VietQR hay tệp PDF đã niêm phong', 'Không chạy AI trên trang ký công khai, không lộ hồ sơ mật hay thay luật sư'] },
+  audience: { title: 'Ludy eSign dành cho ai', lead: 'Trang chủ 4 tầng gọn & lối tắt thanh bên; hợp doanh nghiệp nhỏ, đội nhóm & tự host.', items: [{ title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: '9 mẫu SME, in standee QR A5/A4/2-up/4-up, tạo việc nhắc nghĩa vụ lên Công việc & thu VietQR.' }, { title: 'Bán hàng, dự án, kế toán & nhân sự', body: 'Thống kê tỷ lệ & tốc độ ký theo nhân viên/mẫu (CSV UTF-8), gộp nhiều đợt thành 1 hoá đơn & khoá HR.' }, { title: 'Đội kỹ thuật & tổ chức tự cài đặt', body: 'Mã nguồn mở AGPL-3.0 trên Docker Compose, sẵn Webhook, MCP & REST API.' }] },
+  faq: { title: 'Câu hỏi về Ludy eSign', items: [{ q: 'Chữ ký trên Ludy eSign có giá trị pháp lý như thế nào?', a: 'Chữ ký điện tử kèm SHA-256, quét QR hoặc tải PDF xác minh không đăng nhập theo Luật GDĐT 20/2023/QH15. CA công cộng (PAdES-LTV) chờ kết nối.' }, { q: 'Khách ký qua Zalo hoặc quét QR có cần tài khoản không?', a: 'Không. Mở link Zalo/QR: thẻ tóm tắt 3 dòng trước ký, chọn tiếng Việt/Anh, đọc gọn chỉnh cỡ chữ, tìm không dấu, xem lại & tải bản xem trước, không tài khoản.' }, { q: 'Tắt AI thì các tính năng ký có chạy bình thường không?', a: 'Có: đến giờ hẹn tự rà lại nội dung & duyệt trước khi gửi, tải nhanh PDF nhiều trang, ngưỡng duyệt VND, gói bàn giao khách .zip & chép tin bàn giao Zalo/email.' }, { q: 'VietQR sau ký có giữ tiền hộ hay chặn việc ký không?', a: 'Không. QR cọc chỉ hiện cho khách sau ký và tiền về thẳng bạn; nội bộ có nhắc thu VietQR tự động, hàng đợi cọc quá hạn theo nhóm ngày & sao chép nhắc Zalo/SMS.' }] },
   cta: { title: 'Ký hợp đồng nhanh và nhận cọc gọn hơn', body: 'Dùng thử Ludy Cloud miễn phí, hoặc tự host bằng Docker Compose.', primary: 'Dùng thử miễn phí', secondary: 'Xem cách tự host' },
   fragments: {
     sample: 'Dữ liệu mẫu',
-    hero: {
-      label: 'Bản thử Ludy eSign: ký, dấu đỏ, QR CCCD & rà điều khoản', tablistLabel: 'Chế độ xem Ludy eSign', docTitle: 'Gạo Sạch Mekong · Q4/2026',
-      tabs: [{ id: 'sign' as const, label: 'Ký & Đóng dấu' }, { id: 'qr' as const, label: 'Quét QR & CCCD' }, { id: 'vy' as const, label: `${N.gm} rà điều khoản` }],
-      sign: { statusPending: 'Chờ ký', statusSealed: 'Đã niêm phong · SHA-256', ctaSign: 'Thử ký ngay', ctaReset: 'Ký lại', sigZoneHint: 'Chạm để ký & đóng dấu', signerName: 'Trần Thị Hoa', stampTop1: 'GẠO SẠCH', stampTop2: 'MEKONG', stampMid: 'ĐÃ KÝ', vietqrTitle: 'VietQR · 36 ngân hàng', vietqrAmount: '9.720.000 VND', vietqrCode: 'CK-8K2M4P', vietqrBadge: 'Cọc 30%' },
-      qr: { kioskTitle: 'QR tại quầy', kioskBadge: 'Quét bằng camera', kioskUrl: 'qr.ludy.vn/quay', cccdTitle: 'CCCD · Mặt trước', cccdMask: '********4821', gpsBadge: 'Đã xoá GPS', otpBadge: 'Không CAPTCHA' },
-      vy: { badgeReview: `${N.gm} · 5/6`, badgePass: `${N.gm} · 6/6`, riskBadge: 'Phạt quá 8% · Gợi ý sửa', appliedBadge: 'Đã áp dụng · Phạt ≤ 8%', riskRule: 'Điều 301: trần phạt ≤ 8%', reviewBadge: '5/6 đạt chuẩn', passBadge: '6/6 đạt chuẩn', applyBtn: 'Áp dụng gợi ý', undoBtn: 'Hoàn tác', financeBadge: 'Chuyển Kế toán · 36 ngân hàng', vietqrCode: 'CK-8K2M4P' },
-    },
-    templatesAndDrafting: {
-      title: 'Word (.docx) sang PDF A4, Biến thể mẫu & Xem thử',
-      sub: 'Nhân bản biến thể mẫu 1 chạm (giữ biến .docx nhiều tệp, vai trò, ô điều kiện/công thức, tách riêng link ký & cổng mẫu) · Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh): ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt · Studio 3 cột kéo thả ô lên PDF (Hoàn tác/Làm lại, căn lề & ảnh trang) cho cả hồ sơ & mẫu (ô màu theo vai trò, xem thử 1 chạm, đủ khi tắt AI) · Soạn 2 bước & Tự ký 1 chạm · Tìm mẫu tức thì không dấu, bộ lọc nhanh 1 hàng & sắp xếp chuẩn · Ô liên hệ tự điền (Họ tên, Email, Công ty, Chức danh, SĐT) & Người gửi tự điền sẵn trước khi gửi · Xoay/xóa/đổi thứ tự trang PDF & gộp 1-20 ảnh chụp thành PDF A4 · Kiểm tra định dạng ô (MST, CCCD 12 số, SĐT VN, Email) & chèn ảnh trực tiếp lên trang PDF',
-      docxCode: '.docx', pdfCode: 'PDF A4', vatCode: 'VAT 10%', sigBadge: 'Chữ ký', stampBadge: 'Dấu đỏ', starterKinds: ['NDA 2 chiều', 'Dịch vụ', 'Thuê nhà', 'Nghiệm thu', 'Thanh lý', 'CTV'],
-    },
-    handoffs: {
-      title: 'Zalo OA & VietQR 36 ngân hàng',
-      sub: 'Giờ hành chính (.ics) · mẫu nhắc Zalo/Email theo loại · tiến độ người ký & tự dừng nhắc · Chi tiết hồ sơ đã gửi gọn: dòng thời gian người ký, nhãn hạn ký & 1 chạm nhắc Zalo, chép link, gia hạn, tải PDF & gói chứng cứ · Tổng quan gửi lô gọn: thanh tiến độ 1 nhìn & lọc 1 chạm Lỗi/Chờ ký · Bảng giá tương tác có dòng bắt buộc/tùy chọn nhiều mục (mô tả, đơn vị, giới hạn SL, chiết khấu trước VAT) tính lại chuẩn máy chủ vào cọc VietQR/Tingee',
-      zaloHeader: 'Zalo OA · Gạo Sạch Mekong', zaloLive: 'Đang hoạt động', zaloCardTitle: 'Hợp đồng cung ứng Q4/2026', zaloCta: 'Chạm để ký',
-      vietqrTitle: 'VietQR', vietqrBanks: '36 ngân hàng', vietqrCode: 'CK-8K2M4P', vietqrBadge: 'Khớp sao kê',
-    },
-    ceremony: {
-      title: 'Standee QR in sẵn & Quầy 5 phút',
-      sub: 'In A5/A4/2-up/4-up tự ký · Màn hình quầy đổi QR 5 phút · Ký di động mượt: nút chạm 44 px & thanh đáy an toàn · Link ký trực tiếp & cổng mẫu tự ký tìm không dấu tức thì, nút chạm 44 px',
-      qrBadge: 'Quét QR', qrUrl: 'qr.ludy.vn/quay', cccdLabel: 'CCCD', cccdMask: '********4821', gpsBadge: 'Đã xoá GPS',
-    },
-    sealing: {
-      title: 'Niêm phong Hash Anchor, bảng câu trả lời & Kho',
-      sub: 'Xác minh QR /sign/verify · Lưu lô PDF ký giấy · Thư mục gắn sao · Bảng câu trả lời biểu mẫu/bảng giá & CSV UTF-8 an toàn công thức (link trực tiếp, cổng mẫu, gửi lô, mẫu, thư mục; tự rà MST/lệch tổng) · So sánh dấu vân tay SHA-256 8 cụm trực quan & thẻ chứng nhận xác minh in/chép 1 chạm (0 byte tệp rời trình duyệt)',
-      badge: 'Hash Anchor', certCode: 'CS-7F3A-91C2', nodes: ['Đã ký', 'Thư mục Q1-Q4', 'Biên bản A4'],
-    },
-    obligationsAndPlaybook: {
-      title: 'Lịch gia hạn, so sánh cũ-mới & sổ tay',
-      sub: 'Lịch gia hạn & phí định kỳ theo tháng/quý · Sổ tay kiểm giá trị/VAT',
-      milestones: ['So sánh cũ-mới', 'Nhắc cọc & >48h', 'Phụ lục 1 chạm'], diffOld: 'Phạt 12%', diffNew: 'Phạt ≤ 8%', lineageCode: '2026 -> 2027',
-    },
-    integrations: {
-      title: 'Webhook, REST API & MCP',
-      sub: 'Tách biệt theo tổ chức · Trung tâm Cài đặt 3 nhóm việc & bảng kiểm sẵn sàng 5 mục (X/5) nhảy 1 chạm tới mục chưa cấu hình · SDK nhúng ký iframe không phụ thuộc (danh sách tên miền HTTPS riêng; trang ký mặc định chặn nhúng) & REST API gửi bật riêng (MFA mới, trừ hồ sơ HR & họp)',
-      hubLabel: 'Ludy eSign', nodes: [{ code: 'Webhook', meta: 'HMAC-SHA256' }, { code: 'REST API', meta: 'sign:read' }, { code: 'MCP', meta: 'ludy.read' }],
-    },
+    hero: { label: 'Bản thử Ludy eSign: ký, dấu đỏ, QR CCCD & rà điều khoản', tablistLabel: 'Chế độ xem Ludy eSign', docTitle: 'Gạo Sạch Mekong · Q4/2026', tabs: [{ id: 'sign' as const, label: 'Ký & Đóng dấu' }, { id: 'qr' as const, label: 'Quét QR & CCCD' }, { id: 'vy' as const, label: `${N.gm} rà điều khoản` }], sign: { statusPending: 'Chờ ký', statusSealed: 'Đã niêm phong · SHA-256', ctaSign: 'Thử ký ngay', ctaReset: 'Ký lại', sigZoneHint: 'Chạm để ký & đóng dấu', signerName: 'Trần Thị Hoa', stampTop1: 'GẠO SẠCH', stampTop2: 'MEKONG', stampMid: 'ĐÃ KÝ', vietqrTitle: 'VietQR · 36 ngân hàng', vietqrAmount: '9.720.000 VND', vietqrCode: 'CK-8K2M4P', vietqrBadge: 'Cọc 30%' }, qr: { kioskTitle: 'QR tại quầy', kioskBadge: 'Quét bằng camera', kioskUrl: 'qr.ludy.vn/quay', cccdTitle: 'CCCD · Mặt trước', cccdMask: '********4821', gpsBadge: 'Đã xoá GPS', otpBadge: 'Không CAPTCHA' }, vy: { badgeReview: `${N.gm} · 5/6`, badgePass: `${N.gm} · 6/6`, riskBadge: 'Phạt quá 8% · Gợi ý sửa', appliedBadge: 'Đã áp dụng · Phạt ≤ 8%', riskRule: 'Điều 301: trần phạt ≤ 8%', reviewBadge: '5/6 đạt chuẩn', passBadge: '6/6 đạt chuẩn', applyBtn: 'Áp dụng gợi ý', undoBtn: 'Hoàn tác', financeBadge: 'Chuyển Kế toán · 36 ngân hàng', vietqrCode: 'CK-8K2M4P' } },
+    templatesAndDrafting: { title: 'Word (.docx) sang PDF A4, Biến thể mẫu & Xem thử', sub: 'Nhân bản biến thể mẫu 1 chạm (giữ biến .docx nhiều tệp, vai trò, ô điều kiện/công thức, tách riêng link ký & cổng mẫu) · Xem thử Người ký/Duyệt/CC (máy tính & điện thoại 375 px, Việt/Anh): ô điều kiện, công thức, bảng giá & thẻ cọc VietQR ngay trên trình duyệt · Studio 3 cột kéo thả ô lên PDF (Hoàn tác/Làm lại, căn lề & ảnh trang) cho cả hồ sơ & mẫu (ô màu theo vai trò, xem thử 1 chạm, đủ khi tắt AI) · Soạn 2 bước & Tự ký 1 chạm · Tìm mẫu tức thì không dấu, bộ lọc nhanh 1 hàng & sắp xếp chuẩn · Ô liên hệ tự điền (Họ tên, Email, Công ty, Chức danh, SĐT) & Người gửi tự điền sẵn trước khi gửi · Xoay/xóa/đổi thứ tự trang PDF & gộp 1-20 ảnh chụp thành PDF A4 · Kiểm tra định dạng ô (MST, CCCD 12 số, SĐT VN, Email) & chèn ảnh trực tiếp lên trang PDF · Nhập trực tiếp PDF, .docx & Google Docs từ Google Drive qua Google Picker phạm vi hẹp (chỉ tệp bạn chọn, không mở rộng quyền Drive)', docxCode: '.docx', pdfCode: 'PDF A4', vatCode: 'VAT 10%', sigBadge: 'Chữ ký', stampBadge: 'Dấu đỏ', starterKinds: ['NDA 2 chiều', 'Dịch vụ', 'Thuê nhà', 'Nghiệm thu', 'Thanh lý', 'CTV'] },
+    handoffs: { title: 'Zalo OA & VietQR 36 ngân hàng', sub: 'Giờ hành chính (.ics) · mẫu nhắc Zalo/Email theo loại · tiến độ người ký & tự dừng nhắc · Chi tiết hồ sơ đã gửi gọn: dòng thời gian người ký, nhãn hạn ký & 1 chạm nhắc Zalo, chép link, gia hạn, tải PDF & gói chứng cứ · Tổng quan gửi lô gọn: thanh tiến độ 1 nhìn & lọc 1 chạm Lỗi/Chờ ký · Bảng giá tương tác có dòng bắt buộc/tùy chọn nhiều mục (mô tả, đơn vị, giới hạn SL, chiết khấu trước VAT) tính lại chuẩn máy chủ vào cọc VietQR/Tingee · Tùy chọn tự cắm Zalo OA ZNS & SMS OTP/nhắc ký có trần chi phí tháng & mã hóa khóa (tắt mặc định giữ tự host 0 đ, trừ hồ sơ HR & họp)', zaloHeader: 'Zalo OA · Gạo Sạch Mekong', zaloLive: 'Đang hoạt động', zaloCardTitle: 'Hợp đồng cung ứng Q4/2026', zaloCta: 'Chạm để ký', vietqrTitle: 'VietQR', vietqrBanks: '36 ngân hàng', vietqrCode: 'CK-8K2M4P', vietqrBadge: 'Khớp sao kê' },
+    ceremony: { title: 'Standee QR in sẵn & Quầy 5 phút', sub: 'In A5/A4/2-up/4-up tự ký · Màn hình quầy đổi QR 5 phút · Ký di động mượt: nút chạm 44 px & thanh đáy an toàn · Link ký trực tiếp & cổng mẫu tự ký tìm không dấu tức thì, nút chạm 44 px', qrBadge: 'Quét QR', qrUrl: 'qr.ludy.vn/quay', cccdLabel: 'CCCD', cccdMask: '********4821', gpsBadge: 'Đã xoá GPS' },
+    sealing: { title: 'Niêm phong Hash Anchor, bảng câu trả lời & Kho', sub: 'Xác minh QR /sign/verify · Lưu lô PDF ký giấy · Thư mục gắn sao · Bảng câu trả lời biểu mẫu/bảng giá & CSV UTF-8 an toàn công thức (link trực tiếp, cổng mẫu, gửi lô, mẫu, thư mục; tự rà MST/lệch tổng) · So sánh dấu vân tay SHA-256 8 cụm trực quan & thẻ chứng nhận xác minh in/chép 1 chạm (0 byte tệp rời trình duyệt)', badge: 'Hash Anchor', certCode: 'CS-7F3A-91C2', nodes: ['Đã ký', 'Thư mục Q1-Q4', 'Biên bản A4'] },
+    obligationsAndPlaybook: { title: 'Lịch gia hạn, so sánh cũ-mới & sổ tay', sub: 'Lịch gia hạn & phí định kỳ theo tháng/quý · Sổ tay kiểm giá trị/VAT', milestones: ['So sánh cũ-mới', 'Nhắc cọc & >48h', 'Phụ lục 1 chạm'], diffOld: 'Phạt 12%', diffNew: 'Phạt ≤ 8%', lineageCode: '2026 -> 2027' },
+    integrations: { title: 'Webhook, REST API & MCP', sub: 'Tách biệt theo tổ chức · Trung tâm Cài đặt 3 nhóm việc & bảng kiểm sẵn sàng 5 mục (X/5) nhảy 1 chạm tới mục chưa cấu hình · SDK nhúng ký iframe không phụ thuộc (danh sách tên miền HTTPS riêng; trang ký mặc định chặn nhúng) & REST API gửi bật riêng (MFA mới, trừ hồ sơ HR & họp)', hubLabel: 'Ludy eSign', nodes: [{ code: 'Webhook', meta: 'HMAC-SHA256' }, { code: 'REST API', meta: 'sign:read' }, { code: 'MCP', meta: 'ludy.read' }] },
   },
   comparison: {
     title: 'So sánh Ludy eSign với Documenso, DocuSign & MISA', lead: 'Đối chiếu tính năng thiết yếu cho SME Việt Nam.', caption: '9 tiêu chí: Ludy eSign, Documenso, DocuSign & MISA AMIS WeSign.', capabilityLabel: 'Tiêu chí',

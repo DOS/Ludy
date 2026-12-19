@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Contract schemas for unified organization REST API keys (ludy_kernel.api_key, #10368).
+import { z } from 'zod';
+import { zId } from './schemas.ts';
+
+export const ORG_API_KEY_SCOPES = ['email:send', 'email:read', 'email:contacts'] as const;
+export type OrgApiKeyScope = (typeof ORG_API_KEY_SCOPES)[number];
+export const zOrgApiKeyScope = z.enum(ORG_API_KEY_SCOPES);
+
+export const ORG_API_KEY_MAX_ACTIVE = 50;
+
+export const zOrgApiKeyRecord = z.strictObject({
+  id: zId,
+  name: z.string(),
+  keyPrefix: z.string(),
+  scopes: z.array(zOrgApiKeyScope),
+  createdBy: zId.nullable(),
+  expiresAt: z.iso.datetime({ offset: true }).nullable(),
+  revokedAt: z.iso.datetime({ offset: true }).nullable(),
+  lastUsedAt: z.iso.datetime({ offset: true }).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type OrgApiKeyRecord = z.infer<typeof zOrgApiKeyRecord>;
+
+export const zOrgApiKeyListInput = z.strictObject({});
+export type OrgApiKeyListInput = z.infer<typeof zOrgApiKeyListInput>;
+
+export const zOrgApiKeyListResult = z.strictObject({
+  items: z.array(zOrgApiKeyRecord),
+});
+export type OrgApiKeyListResult = z.infer<typeof zOrgApiKeyListResult>;
+
+export const zOrgApiKeyCreateInput = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  scopes: z.array(zOrgApiKeyScope).min(1).max(ORG_API_KEY_SCOPES.length),
+  expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+export type OrgApiKeyCreateInput = z.infer<typeof zOrgApiKeyCreateInput>;
+
+export const zOrgApiKeyCreateResult = z.strictObject({
+  apiKey: zOrgApiKeyRecord,
+  secret: z.string().regex(/^ludy_ak_[A-Za-z0-9_-]{32,64}$/),
+});
+export type OrgApiKeyCreateResult = z.infer<typeof zOrgApiKeyCreateResult>;
+
+export const zOrgApiKeyRevokeInput = z.strictObject({
+  apiKeyId: zId,
+  idempotencyKey: zId.optional(),
+});
+export type OrgApiKeyRevokeInput = z.infer<typeof zOrgApiKeyRevokeInput>;

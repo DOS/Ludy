@@ -15,7 +15,9 @@ import {
   CUSTOMER_VOICE_DAYS,
   CUSTOMER_VOICE_FACTS_PER_MEETING_MAX,
   CUSTOMER_VOICE_MEETINGS_MAX,
+  ITEMS_PER_MEETING_MAX,
   customerVoiceFlat,
+  holdsContactDetail,
   zAskStarted,
   zBriefEmpty,
   zCustomerVoiceFacts,
@@ -34,9 +36,12 @@ import { ROLES, userOf } from './transcript.ts';
 
 export const CUSTOMER_VOICE_FEATURE = 'meetings.customer_voice';
 
-// The most published action items read for the window, and the most tracked words the org keeps (the trackers' own bound).
-const ITEMS_MAX = 2_000;
+// Candidate customer meetings are scanned in keyset-paginated batches so published rows with blank/headings-only
+// summaries and no usable action items do not starve the 40-meeting cap or falsely flip `cut`.
+const MEETING_BATCH_SIZE = CUSTOMER_VOICE_MEETINGS_MAX + 1;
+const MAX_MEETING_BATCHES = 20;
 const TERMS_MAX = 20;
+const SQL_WS = ' \t\r\n';
 
 // One sentence of a published summary: a heading line ("## Tóm tắt") is no sentence, and the markers in front of a line (a bullet, a dash, a quote mark, a list number, several of them: "- 1. foo") are taken off, a line with nothing
 // left is dropped. Anchored, and the loop is bounded.
@@ -70,106 +75,201 @@ export const customerVoiceFacts = defineQuery({
     // The window is Vietnam calendar days, as the digest's is: "30 days" is today and the 29 days before it, from the start of that day.
     const now = new Date();
     const since = new Date(vnDayStart(dayAfter(now, -(CUSTOMER_VOICE_DAYS - 1))));
-    // The meetings the caller reads (row security), not yet past their text date, linked to a customer or a deal, with a published result, newest first. One more than the limit is read, to know whether the limit cut.
-    const readable = await ctx.trx
-      .selectFrom('ludy_meetings.meeting as m')
-      .select(['m.id', 'm.title', 'm.started_at'])
-      .where('m.org_id', '=', ctx.orgId)
-      .where('m.started_at', '>=', since)
-      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', vnDay(now))]))
-      .where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('ludy_meetings.meeting_link as l')
-            .select('l.id')
-            .whereRef('l.org_id', '=', 'm.org_id')
-            .whereRef('l.meeting_id', '=', 'm.id')
-            .where((eb2) => eb2.or([eb2('l.party_id', 'is not', null), eb2('l.deal_id', 'is not', null)])),
-        ),
-      )
-      .where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('ludy_meetings.meeting_result as r')
-            .select('r.id')
-            .whereRef('r.org_id', '=', 'm.org_id')
-            .whereRef('r.meeting_id', '=', 'm.id')
-            .where('r.stage', '=', 'published'),
-        ),
-      )
-      .orderBy('m.started_at', 'desc')
-      .orderBy('m.id')
-      .limit(CUSTOMER_VOICE_MEETINGS_MAX + 1)
-      .execute();
-    const meetings = readable.slice(0, CUSTOMER_VOICE_MEETINGS_MAX);
-    if (meetings.length === 0) return zCustomerVoiceFacts.parse({ meetings: [], cut: false, empty: true });
-    const ids = meetings.map((m) => m.id);
-    // Published results and published action item titles only, read under the caller's own row security (a published row is read by the readers of its meeting).
-    const results = await ctx.trx
-      .selectFrom('ludy_meetings.meeting_result')
-      .select(['meeting_id', 'summary', 'decisions'])
-      .where('org_id', '=', ctx.orgId)
-      .where('stage', '=', 'published')
-      .where('meeting_id', 'in', ids)
-      .orderBy('meeting_id')
-      .orderBy('id')
-      .execute();
-    const items = await ctx.trx
-      .selectFrom('ludy_meetings.action_item')
-      .select(['meeting_id', 'title'])
-      .where('org_id', '=', ctx.orgId)
-      .where('stage', '=', 'published')
-      .where('meeting_id', 'in', ids)
-      // An item whose title carries a phone number, an email or a link (flag contact_in_title) is not read at all, as the org-wide minutes read leaves it out (not `flags = '[]'`: that would also drop items with other flags).
-      .where(sql<boolean>`NOT pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
-      .orderBy('meeting_id')
-      .orderBy('created_at')
-      .orderBy('id')
-      .limit(ITEMS_MAX + 1)
-      .execute();
-    let cut = readable.length > CUSTOMER_VOICE_MEETINGS_MAX || items.length > ITEMS_MAX;
-    const itemsOf = new Map<string, string[]>();
-    for (const item of items.slice(0, ITEMS_MAX)) {
-      const list = itemsOf.get(item.meeting_id);
-      if (list) list.push(item.title);
-      else itemsOf.set(item.meeting_id, [item.title]);
-    }
-    const resultsOf = new Map<string, { decisions: string[]; summary: string[] }>();
-    for (const result of results) {
-      const held = resultsOf.get(result.meeting_id) ?? { decisions: [], summary: [] };
-      held.decisions.push(...asStrings(result.decisions));
-      held.summary.push(...summarySentences(result.summary));
-      resultsOf.set(result.meeting_id, held);
-    }
-    // The org's tracked words, as the trackers read them: a word typed with marks is found with its marks only.
-    const terms = await ctx.trx
-      .selectFrom('ludy_meetings.tracker_term')
-      .select(['id', 'term'])
-      .where('org_id', '=', ctx.orgId)
-      .orderBy(sql`pg_catalog.lower(term)`)
-      .orderBy('id')
-      .limit(TERMS_MAX)
-      .execute();
-    const tracked = terms.flatMap((t) => {
-      const target = needleOf(t.term);
-      return target === null ? [] : [{ term: t.term, target }];
-    });
+    const todayVn = vnDay(now);
     const out: CustomerVoiceMeeting[] = [];
-    for (const meeting of meetings) {
-      const held = resultsOf.get(meeting.id) ?? { decisions: [], summary: [] };
-      // Decisions first (what was agreed), then what the minutes say, then what was asked to be done: the cap keeps the first of them.
-      const all = [...held.decisions, ...held.summary, ...(itemsOf.get(meeting.id) ?? [])].map((text) => text.trim()).filter((text) => text !== '');
-      if (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX) cut = true;
-      const facts = all.slice(0, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX);
-      // The cap must not cut a number or an address in the middle: a kept fact that ends in a digit or an "@" may be the first half of one whose second half is the fact cut off, and the neighbour check never sees that
-      // half. The trailing run of such facts is left out too (they still count for the tracked words).
-      if (all.length > facts.length) {
-        while (facts.length > 0 && /[\d@]$/u.test(customerVoiceFlat(facts[facts.length - 1] as string).normalize('NFKC'))) facts.pop();
+    let cut = false;
+    let tracked: Array<{ term: string; target: Needle }> | null = null;
+    let cursor: { heldAtRaw: string; id: string } | null = null;
+    let exhausted = false;
+
+    for (let page = 0; page < MAX_MEETING_BATCHES; page += 1) {
+      // The meetings the caller reads (row security on meeting and meeting_result), not yet past their text date, linked to a non-erased customer party (direct or canonical merged) or a deal,
+      // with a published result, newest first using coalesce(started_at, created_at) and m.id desc. Keyset-paginated so empty published rows never starve the 40-meeting cap or falsely flip `cut`.
+      let query = ctx.trx
+        .selectFrom('ludy_meetings.meeting as m')
+        .innerJoin('ludy_meetings.meeting_result as r', (join) =>
+          join
+            .onRef('r.org_id', '=', 'm.org_id')
+            .onRef('r.meeting_id', '=', 'm.id')
+            .on('r.stage', '=', 'published'),
+        )
+        .select([
+          'm.id',
+          'm.title',
+          'r.summary',
+          'r.decisions',
+          sql<Date | string>`coalesce(m.started_at, m.created_at)`.as('held_at'),
+          sql<string>`coalesce(m.started_at, m.created_at)::text`.as('held_at_raw'),
+        ])
+        .where('m.org_id', '=', ctx.orgId)
+        .where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${since}`)
+        .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', todayVn)]))
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('ludy_meetings.meeting_link as l')
+              .select('l.id')
+              .whereRef('l.org_id', '=', 'm.org_id')
+              .whereRef('l.meeting_id', '=', 'm.id')
+              .where((eb2) =>
+                eb2.or([
+                  eb2('l.deal_id', 'is not', null),
+                  eb2.and([
+                    eb2('l.party_id', 'is not', null),
+                    eb2.exists(
+                      eb2
+                        .selectFrom('ludy_kernel.party as a')
+                        .innerJoin('ludy_kernel.party as k', (join) =>
+                          join
+                            .onRef('k.org_id', '=', 'a.org_id')
+                            .on(sql<boolean>`k.id = coalesce(a.duplicate_of, a.id)`),
+                        )
+                        .select('a.id')
+                        .whereRef('a.org_id', '=', 'l.org_id')
+                        .whereRef('a.id', '=', 'l.party_id')
+                        .where('a.erased_at', 'is', null)
+                        .where('k.erased_at', 'is', null),
+                    ),
+                  ]),
+                ]),
+              ),
+          ),
+        )
+        .where((eb) =>
+          eb.or([
+            sql<boolean>`pg_catalog.btrim(r.summary, ${SQL_WS}) <> ''`,
+            sql<boolean>`pg_catalog.jsonb_typeof(r.decisions) = 'array' AND pg_catalog.jsonb_array_length(r.decisions) > 0`,
+            eb.exists(
+              eb
+                .selectFrom('ludy_meetings.action_item as ai')
+                .select('ai.id')
+                .whereRef('ai.org_id', '=', 'm.org_id')
+                .whereRef('ai.meeting_id', '=', 'm.id')
+                .where('ai.stage', '=', 'published')
+                .where(sql<boolean>`NOT pg_catalog.jsonb_exists(ai.flags, 'contact_in_title')`)
+                .where(sql<boolean>`pg_catalog.btrim(ai.title, ${SQL_WS}) <> ''`),
+            ),
+          ]),
+        )
+        .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
+        .orderBy('m.id', 'desc')
+        .limit(MEETING_BATCH_SIZE);
+
+      if (cursor !== null) {
+        query = query.where(
+          sql<boolean>`(coalesce(m.started_at, m.created_at), m.id) < (${cursor.heldAtRaw}::timestamptz, ${cursor.id}::uuid)`,
+        );
       }
-      if (facts.length === 0) continue;
-      // The tracked words are counted over everything the meeting's published minutes say, not only the facts Vy may be given (the code-only list is the core, and a cap on facts is no reason to miss a word).
-      out.push({ meetingId: meeting.id, title: meeting.title, startedAt: new Date(meeting.started_at as Date | string).toISOString(), facts, hits: hitsOf(all, tracked) });
+
+      const batch = await query.execute();
+      if (batch.length === 0) {
+        exhausted = true;
+        break;
+      }
+
+      if (tracked === null) {
+        // The org's tracked words, as the trackers read them: a word typed with marks is found with its marks only.
+        const terms = await ctx.trx
+          .selectFrom('ludy_meetings.tracker_term')
+          .select(['id', 'term'])
+          .where('org_id', '=', ctx.orgId)
+          .orderBy(sql`pg_catalog.lower(term)`)
+          .orderBy('id')
+          .limit(TERMS_MAX)
+          .execute();
+        tracked = terms.flatMap((t) => {
+          const target = needleOf(t.term);
+          return target === null ? [] : [{ term: t.term, target }];
+        });
+      }
+
+      const ids = batch.map((m) => m.id);
+      // Published action item titles only, bounded per meeting (LATERAL cap) under the caller's own row security
+      // so one large older meeting cannot starve newer meetings.
+      const itemRows = (
+        await sql<{ meeting_id: string; title: string }>`
+          SELECT m_ids.meeting_id, a.title
+          FROM pg_catalog.unnest(${sql.val(ids)}::uuid[]) WITH ORDINALITY AS m_ids(meeting_id, ord)
+          CROSS JOIN LATERAL (
+            SELECT ai.title, ai.created_at, ai.id
+            FROM ludy_meetings.action_item ai
+            WHERE ai.org_id = ${ctx.orgId}::uuid
+              AND ai.stage = 'published'
+              AND ai.meeting_id = m_ids.meeting_id
+              -- An item whose title carries a phone number, an email or a link (flag contact_in_title) is not read at all, as the org-wide minutes read leaves it out (not flags = '[]': that would also drop items with other flags).
+              AND NOT pg_catalog.jsonb_exists(ai.flags, 'contact_in_title')
+              AND pg_catalog.btrim(ai.title, ${SQL_WS}) <> ''
+            ORDER BY ai.created_at, ai.id
+            LIMIT ${ITEMS_PER_MEETING_MAX + 1}
+          ) AS a
+          ORDER BY m_ids.ord, a.created_at, a.id
+        `.execute(ctx.trx)
+      ).rows;
+
+      const rawCountOf = new Map<string, number>();
+      const itemsOf = new Map<string, string[]>();
+      const itemsCut = new Set<string>();
+      for (const item of itemRows) {
+        const seen = (rawCountOf.get(item.meeting_id) ?? 0) + 1;
+        rawCountOf.set(item.meeting_id, seen);
+        if (seen > ITEMS_PER_MEETING_MAX) {
+          itemsCut.add(item.meeting_id);
+          continue;
+        }
+        const trimmed = item.title.trim();
+        // Defense-in-depth: also drop unflagged action items that fail the current contact-detail rule, while keeping summary and decisions for downstream factsHeldBack.
+        if (trimmed === '' || holdsContactDetail(item.title) || holdsContactDetail(trimmed)) continue;
+        const list = itemsOf.get(item.meeting_id);
+        if (list) list.push(trimmed);
+        else itemsOf.set(item.meeting_id, [trimmed]);
+      }
+
+      let overflowed = false;
+      for (const meeting of batch) {
+        const decisions = asStrings(meeting.decisions);
+        const summary = summarySentences(meeting.summary);
+        // Decisions first (what was agreed), then what the minutes say, then what was asked to be done: the cap keeps the first of them.
+        const all = [...decisions, ...summary, ...(itemsOf.get(meeting.id) ?? [])].map((text) => text.trim()).filter((text) => text !== '');
+        const facts = all.slice(0, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX);
+        // The cap must not cut a number or an address in the middle: a kept fact that ends in a digit or an "@" may be the first half of one whose second half is the fact cut off, and the neighbour check never sees that
+        // half. The trailing run of such facts is left out too (they still count for the tracked words).
+        if (all.length > facts.length) {
+          while (facts.length > 0 && /[\d@]$/u.test(customerVoiceFlat(facts[facts.length - 1] as string).normalize('NFKC'))) facts.pop();
+        }
+        // The tracked words are counted over everything the meeting's published minutes say, not only the facts Vy may be given (the code-only list is the core, and a cap on facts is no reason to miss a word).
+        const hits = hitsOf(all, tracked);
+        if (facts.length === 0 && hits.length === 0) {
+          if (out.length < CUSTOMER_VOICE_MEETINGS_MAX && (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX || itemsCut.has(meeting.id))) cut = true;
+          continue;
+        }
+        if (out.length >= CUSTOMER_VOICE_MEETINGS_MAX) {
+          cut = true;
+          overflowed = true;
+          break;
+        }
+        if (all.length > CUSTOMER_VOICE_FACTS_PER_MEETING_MAX || itemsCut.has(meeting.id)) cut = true;
+        out.push({
+          meetingId: meeting.id,
+          title: meeting.title,
+          startedAt: new Date(meeting.held_at).toISOString(),
+          facts,
+          hits,
+        });
+      }
+
+      if (overflowed || batch.length < MEETING_BATCH_SIZE) {
+        exhausted = true;
+        break;
+      }
+      const last = batch[batch.length - 1];
+      if (last === undefined) {
+        exhausted = true;
+        break;
+      }
+      cursor = { heldAtRaw: last.held_at_raw, id: last.id };
     }
+
+    if (!exhausted) cut = true;
     return zCustomerVoiceFacts.parse({ meetings: out, cut, empty: out.length === 0 });
   },
 });

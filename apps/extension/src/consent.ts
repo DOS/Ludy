@@ -62,26 +62,58 @@ export interface ConsentInput {
 
 export type ConsentBlocker = ReturnType<typeof startBlocker>;
 
-// Why a recording cannot start yet, or null. An unknown consent method counts as none.
-export function consentBlocker(input: ConsentInput): ConsentBlocker {
-  const method = (CONSENT_METHODS as readonly string[]).includes(input.consentMethod) ? input.consentMethod : '';
-  return startBlocker({ title: input.title, consentMethod: method, consentAgreed: input.consentAgreed });
+const INVISIBLE_CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// Resolve the consent payload sent on start: standard orgs default to 1-click ToS/verbal consent; strict orgs require
-// an explicit written consent method and confirmation checkbox (#9906).
+function readOwn(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function visibleTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(INVISIBLE_CONTROL_OR_FORMAT_RE, '').trim();
+}
+
+// Why a recording cannot start yet, or null. An unknown consent method counts as none.
+export function consentBlocker(input: ConsentInput): ConsentBlocker {
+  const raw: unknown = input;
+  if (!isPlainRecord(raw)) return 'title';
+  const title = visibleTitle(readOwn(raw, 'title'));
+  const rawMethod = readOwn(raw, 'consentMethod');
+  const method = typeof rawMethod === 'string' && (CONSENT_METHODS as readonly string[]).includes(rawMethod) ? rawMethod : '';
+  const agreed = readOwn(raw, 'consentAgreed') === true;
+  return startBlocker({ title, consentMethod: method, consentAgreed: agreed });
+}
+
+// Resolve the consent payload sent on start: standard orgs default to 1-click ToS/verbal consent only when strictOrg is
+// explicitly false; any other value fails closed to strict written consent and explicit boolean confirmation (#9906, #10337).
 export function resolveStartConsent(input: ConsentInput, strictOrg: boolean): ConsentInput {
-  if (!strictOrg) {
+  const raw: unknown = input;
+  if (!isPlainRecord(raw)) {
     return {
-      title: input.title,
+      title: '',
+      consentMethod: '',
+      consentAgreed: false,
+    };
+  }
+  const rawTitle = readOwn(raw, 'title');
+  const title = typeof rawTitle === 'string' ? rawTitle : '';
+  if (strictOrg === false) {
+    return {
+      title,
       consentMethod: DEFAULT_STANDARD_CONSENT_METHOD,
       consentAgreed: true,
     };
   }
+  const rawMethod = readOwn(raw, 'consentMethod');
+  const rawAgreed = readOwn(raw, 'consentAgreed');
   return {
-    title: input.title,
-    consentMethod: isWrittenConsentMethod(input.consentMethod) ? input.consentMethod : '',
-    consentAgreed: input.consentAgreed,
+    title,
+    consentMethod: isWrittenConsentMethod(rawMethod) ? rawMethod : '',
+    consentAgreed: rawAgreed === true,
   };
 }
 

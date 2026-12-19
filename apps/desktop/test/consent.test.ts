@@ -55,6 +55,24 @@ describe('RECORDING_NOTICE sync', () => {
     expect(noticeToCopy('vi')).toEqual({ text: RECORDING_NOTICE.text.vi, version: RECORDING_NOTICE.version });
     expect(noticeToCopy('en')).toEqual({ text: RECORDING_NOTICE.text.en, version: RECORDING_NOTICE.version });
   });
+
+  it('freezes RECORDING_NOTICE and falls back to vi on invalid or prototype noticeToCopy languages (#10353)', () => {
+    expect(Object.isFrozen(RECORDING_NOTICE)).toBe(true);
+    expect(Object.isFrozen(RECORDING_NOTICE.text)).toBe(true);
+    expect(() => {
+      (RECORDING_NOTICE as { version: string }).version = 'mutated';
+    }).toThrow(TypeError);
+    expect(() => {
+      (RECORDING_NOTICE.text as { vi: string }).vi = 'mutated';
+    }).toThrow(TypeError);
+
+    const expectedVi = { text: RECORDING_NOTICE.text.vi, version: RECORDING_NOTICE.version };
+    for (const badLang of ['fr', '', undefined, null, 'toString', 'constructor', '__proto__', 'valueOf', 123, {}]) {
+      const result = noticeToCopy(badLang as unknown as Parameters<typeof noticeToCopy>[0]);
+      expect(result).toEqual(expectedVi);
+      expect(typeof result.text).toBe('string');
+    }
+  });
 });
 
 describe('consentBlocker', () => {
@@ -69,6 +87,81 @@ describe('consentBlocker', () => {
       'consentMethod',
     );
     expect(consentBlocker({ title: 'Standup', consentMethod: 'in_call_chat', consentAgreed: true, strictConsentPolicy: true })).toBeNull();
+  });
+
+  it('fails closed on invisible/bidi/control-only titles, non-boolean flags, and malformed runtime inputs (#10353)', () => {
+    type ConsentBlockerInput = Parameters<typeof consentBlocker>[0];
+
+    // Invisible, zero-width, bidi, soft-hyphen, and C0/C1 control-only titles are rejected.
+    for (const invisibleTitle of [
+      '\u200B',
+      '\uFEFF',
+      '\u202E',
+      '\u00AD',
+      '\u0000\u001F\u007F\u009F',
+      ' \u200B\uFEFF\u202E\u00AD\t\n ',
+    ]) {
+      expect(consentBlocker({ title: invisibleTitle, consentMethod: 'in_call_chat', consentAgreed: true })).toBe('title');
+    }
+
+    // Real visible titles remain accepted.
+    expect(consentBlocker({ title: 'Họp tuần 🚀', consentMethod: 'in_call_chat', consentAgreed: true })).toBeNull();
+    expect(consentBlocker({ title: '\u200BStandup', consentMethod: 'in_call_chat', consentAgreed: true })).toBeNull();
+
+    // Non-boolean truthy consentAgreed values fail closed.
+    for (const badAgreed of ['false', 'true', 1, {}, [], null, undefined]) {
+      expect(
+        consentBlocker({
+          title: 'Standup',
+          consentMethod: 'in_call_chat',
+          consentAgreed: badAgreed as unknown as boolean,
+        }),
+      ).toBe('consentAgreed');
+    }
+
+    // Explicit false or omitted strictConsentPolicy allows told_at_start; malformed policy flags fail closed as strict.
+    expect(consentBlocker({ title: 'Standup', consentMethod: 'told_at_start', consentAgreed: true, strictConsentPolicy: false })).toBeNull();
+    for (const badPolicy of ['false', 0, null, '', {}]) {
+      expect(
+        consentBlocker({
+          title: 'Standup',
+          consentMethod: 'told_at_start',
+          consentAgreed: true,
+          strictConsentPolicy: badPolicy as unknown as boolean,
+        }),
+      ).toBe('consentMethod');
+      expect(
+        consentBlocker({
+          title: 'Standup',
+          consentMethod: 'in_call_chat',
+          consentAgreed: true,
+          strictConsentPolicy: badPolicy as unknown as boolean,
+        }),
+      ).toBeNull();
+    }
+
+    // Malformed top-level inputs or non-string fields return deterministic blockers without throwing.
+    for (const badInput of [null, undefined, 'Standup', 42, true, []]) {
+      expect(consentBlocker(badInput as unknown as ConsentBlockerInput)).toBe('title');
+    }
+    for (const badTitle of [null, undefined, 123, {}, []]) {
+      expect(
+        consentBlocker({
+          title: badTitle as unknown as string,
+          consentMethod: 'in_call_chat',
+          consentAgreed: true,
+        }),
+      ).toBe('title');
+    }
+    for (const badMethod of [null, undefined, 123, {}, 'toString', 'constructor', '__proto__']) {
+      expect(
+        consentBlocker({
+          title: 'Standup',
+          consentMethod: badMethod as unknown as string,
+          consentAgreed: true,
+        }),
+      ).toBe('consentMethod');
+    }
   });
 });
 
@@ -109,6 +202,53 @@ describe('formatCaptureAlreadyRunning', () => {
     expect(formatCaptureAlreadyRunning(null, 'vi')).toContain('Cuộc họp này đang được ghi ở một nơi khác');
     expect(formatCaptureAlreadyRunning(null, 'en')).toContain('already being recorded somewhere else');
     expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: 'not-a-date' }, 'en')).toContain('already being recorded somewhere else');
+  });
+
+  it('never throws, leaks undefined/prototype methods, or formats 1970 on malformed details or languages (#10353)', () => {
+    type DetailsArg = Parameters<typeof formatCaptureAlreadyRunning>[0];
+    type LangArg = Parameters<typeof formatCaptureAlreadyRunning>[1];
+    const validSince = '2026-11-24T09:00:00.000Z';
+
+    // Invalid or prototype languages fall back to Vietnamese without throwing.
+    for (const badLang of ['fr', '', null, 'toString', 'constructor', '__proto__', 123]) {
+      const msg = formatCaptureAlreadyRunning({ kind: 'desktop', since: validSince }, badLang as unknown as LangArg);
+      expect(msg).toContain('Ứng dụng Ludy Desktop đang ghi cuộc họp này từ ');
+      expect(msg).not.toContain('undefined');
+      expect(formatCaptureAlreadyRunning(null, badLang as unknown as LangArg)).toContain('Cuộc họp này đang được ghi ở một nơi khác');
+    }
+
+    // Non-object details fall back cleanly.
+    for (const badDetails of [undefined, 'desktop', 42, true, []]) {
+      expect(formatCaptureAlreadyRunning(badDetails as unknown as DetailsArg, 'en')).toContain('already being recorded somewhere else');
+      expect(formatCaptureAlreadyRunning(badDetails as unknown as DetailsArg, 'vi')).toContain('Cuộc họp này đang được ghi ở một nơi khác');
+    }
+
+    // Empty, whitespace, null, numeric, or non-string since values never coerce to Unix epoch 1970.
+    for (const badSince of ['', '   ', null, undefined, 0, 123456, false, {}, []]) {
+      const enMsg = formatCaptureAlreadyRunning({ kind: 'desktop', since: badSince } as unknown as DetailsArg, 'en');
+      const viMsg = formatCaptureAlreadyRunning({ kind: 'desktop', since: badSince } as unknown as DetailsArg, 'vi');
+      expect(enMsg).toContain('already being recorded somewhere else');
+      expect(enMsg).not.toContain('1970');
+      expect(viMsg).toContain('Cuộc họp này đang được ghi ở một nơi khác');
+      expect(viMsg).not.toContain('1970');
+    }
+
+    // Unknown, non-string, or Object.prototype kind values fall back cleanly without interpolating undefined or native code.
+    for (const badKind of ['unknown', '', null, undefined, 123, 'toString', 'constructor', '__proto__', 'valueOf']) {
+      const enMsg = formatCaptureAlreadyRunning({ kind: badKind, since: validSince } as unknown as DetailsArg, 'en');
+      const viMsg = formatCaptureAlreadyRunning({ kind: badKind, since: validSince } as unknown as DetailsArg, 'vi');
+      expect(enMsg).toContain('already being recorded somewhere else');
+      expect(enMsg).not.toContain('undefined');
+      expect(enMsg).not.toContain('function');
+      expect(viMsg).toContain('Cuộc họp này đang được ghi ở một nơi khác');
+      expect(viMsg).not.toContain('undefined');
+      expect(viMsg).not.toContain('function');
+    }
+
+    // Non-boolean own values do not match own === true.
+    const nonBoolOwn = formatCaptureAlreadyRunning({ kind: 'app', since: validSince, own: 'true' } as unknown as DetailsArg, 'en');
+    expect(nonBoolOwn).toContain('The Ludy app has been recording this meeting since ');
+    expect(nonBoolOwn).not.toContain('You are already recording');
   });
 });
 

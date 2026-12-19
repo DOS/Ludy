@@ -19,6 +19,18 @@ import {
 export { projectsMobileDailyBriefStatus, type ProjectsMobileDailyBriefStatus };
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
+  projectMessengerBridgeCommands,
+  projectMessengerBridgeQueries,
+  projectsMessengerCardPreview,
+  projectsTaskFromMessengerMessage,
+} from './messenger-bridge.ts';
+export {
+  projectMessengerBridgeCommands,
+  projectMessengerBridgeQueries,
+  projectsMessengerCardPreview,
+  projectsTaskFromMessengerMessage,
+};
+import {
   projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
@@ -157,6 +169,24 @@ import {
   projectCrmKickoffCommands,
   projectCrmKickoffQueries,
 } from './crm-kickoff.ts';
+import {
+  projectCrmKickoffAdvisorQueries,
+  projectCrmKickoffPlanSource,
+  type ProjectCrmKickoffPlanSource,
+  type ProjectCrmKickoffPlanSourceLine,
+  type ProjectCrmKickoffPlanSourcePlaybook,
+} from './crm-kickoff-advisor.ts';
+import {
+  classifyEmailSequenceEligibility,
+  computePartyProjectProgressPct,
+  pickEarliestIsoDate,
+  projectByParty,
+  projectHandoverEmailEnrollOptions,
+  projectPartySummaryQueries,
+  type EmailSequenceEligibilityInput,
+  type EmailSequenceEligibilityResult,
+  type PartyProjectProgressInput,
+} from './party-summary.ts';
 import { projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 import { projectTaskSetDates, projectTimeline } from './timeline.ts';
 import { projectCycleCommands, projectCycleQueries } from './cycles.ts';
@@ -418,6 +448,12 @@ export {
 } from './time.ts';
 export { projectsManifest } from './manifest.ts';
 export { projectsToday } from './today.ts';
+export {
+  projectPortalDocReminderQueries,
+  projectPortalDocRequestReminderSource,
+  type ProjectPortalDocReminderSource,
+  type ProjectPortalDocReminderSourceItem,
+} from './portal-doc-reminder.ts';
 export {
   addLocalDays,
   daysBetweenLocalDates,
@@ -846,12 +882,47 @@ export {
   projectHandoverPackVyClientSummarySource,
   projectHandoverPackVyRetrospectiveSource,
   projectByCrmSource,
+  projectByParty,
   projectCreateFromCrmQuote,
+  projectCrmKickoffPlanSource,
+  projectHandoverEmailEnrollOptions,
+  classifyEmailSequenceEligibility,
+  computePartyProjectProgressPct,
+  pickEarliestIsoDate,
+  type EmailSequenceEligibilityInput,
+  type EmailSequenceEligibilityResult,
+  type PartyProjectProgressInput,
+  type ProjectCrmKickoffPlanSource,
+  type ProjectCrmKickoffPlanSourceLine,
+  type ProjectCrmKickoffPlanSourcePlaybook,
   type ProjectHandoverVyClientSummarySource,
   type ProjectHandoverVyRetrospectiveSource,
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 };
+export {
+  assertMondayDate,
+  buildContractorPayoutDescription,
+  buildTimesheetInvoiceLineDescription,
+  buildTimesheetWeekDays,
+  computeContractorPayoutGrossVnd,
+  computeEntryLaborCost,
+  computeTimesheetInvoiceLineVnd,
+  projectTimesheetBridgeCommands,
+  projectTimesheetBridgeQueries,
+  projectTimeBatchApprove,
+  projectTimeBatchSubmit,
+  projectTimeCreateFinanceInvoiceDraft,
+  projectTimeHandoffHrContractorPayout,
+  projectTimeUnmarkFinanceDraft,
+  projectTimeUnmarkHrPayout,
+  projectTimeWeeklyGrid,
+  resolveContractorHourlyRate,
+} from './timesheet-bridge.ts';
+import {
+  projectTimesheetBridgeCommands,
+  projectTimesheetBridgeQueries,
+} from './timesheet-bridge.ts';
 export {
   projectArchive,
   projectBoard,
@@ -922,6 +993,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTimeDelete,
   projectTimeMarkBilled,
   projectTimeUnmarkBilled,
+  ...projectTimesheetBridgeCommands,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
   ...projectIntakeFormCommands,
@@ -933,6 +1005,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectSopPlaybookCommands,
   ...projectHandoverPackCommands,
   ...projectCrmKickoffCommands,
+  ...projectMessengerBridgeCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -985,6 +1058,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeSummary,
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
+  ...projectTimesheetBridgeQueries,
   projectBudgetRetainerRollover,
   projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
@@ -1000,4 +1074,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectSopPlaybookQueries,
   ...projectHandoverPackQueries,
   ...projectCrmKickoffQueries,
+  ...projectCrmKickoffAdvisorQueries,
+  ...projectMessengerBridgeQueries,
+  ...projectPartySummaryQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

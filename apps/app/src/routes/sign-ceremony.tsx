@@ -1403,14 +1403,14 @@ export function SignCeremonyPage() {
     }
   };
 
-  const handleRequestOtp = async () => {
+  const handleRequestOtp = async (channel: 'email' | 'sms' | 'zns' = 'email') => {
     if (!token) return;
     setOtpSending(true);
     setOtpError(null);
     try {
-      await publicSignApi.requestOtp(token);
+      await publicSignApi.requestOtp(token, channel);
       setOtpSent(true);
-      toast(t('otpSentToast'));
+      toast(channel === 'zns' ? t('otpSentZnsToast') : channel === 'sms' ? t('otpSentSmsToast') : t('otpSentToast'));
     } catch (error) {
       setOtpError(publicErrorMessage(error, t('otpRequestFailed')));
     } finally {
@@ -2024,16 +2024,42 @@ export function SignCeremonyPage() {
               ) : null}
               {otpError ? <ErrorText>{otpError}</ErrorText> : null}
 
-              <Button
-                type="button"
-                variant="outline"
-                className="min-h-11 w-full"
-                loading={otpSending}
-                onClick={() => void handleRequestOtp()}
-                data-testid="otp-request-btn"
-              >
-                {otpSent ? t('otpResend') : t('otpSend')}
-              </Button>
+              <div className="space-y-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 w-full"
+                  loading={otpSending}
+                  onClick={() => void handleRequestOtp('email')}
+                  data-testid="otp-request-btn"
+                >
+                  {otpSent ? t('otpResend') : t('otpSend')}
+                </Button>
+                {viewState.znsOtpAvailable ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 w-full"
+                    loading={otpSending}
+                    onClick={() => void handleRequestOtp('zns')}
+                    data-testid="otp-request-zns-btn"
+                  >
+                    {t('otpSendZns', { phone: viewState.maskedPhone ?? '' })}
+                  </Button>
+                ) : null}
+                {viewState.smsOtpAvailable ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 w-full"
+                    loading={otpSending}
+                    onClick={() => void handleRequestOtp('sms')}
+                    data-testid="otp-request-sms-btn"
+                  >
+                    {t('otpSendSms', { phone: viewState.maskedPhone ?? '' })}
+                  </Button>
+                ) : null}
+              </div>
 
               <form onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-3">
                 <div className="space-y-1.5">

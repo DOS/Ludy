@@ -33,6 +33,7 @@ import { PlaybookRulesCard } from '../components/sign/playbook-rules-card.tsx';
 import { SignApprovalThresholdCard } from '../components/sign/sign-approval-threshold-card.tsx';
 import { SignBrandingCard } from '../components/sign/sign-branding-card.tsx';
 import { SignDepositProfileSettingsCard } from '../components/sign/sign-deposit-profile-card.tsx';
+import { SignMessagingSettingsCard } from '../components/sign/sign-messaging-settings-card.tsx';
 import { SignReminderSettingsCard } from '../components/sign/sign-reminder-settings-card.tsx';
 import { SignReminderTemplatesCard } from '../components/sign/sign-reminder-templates-card.tsx';
 import { SignSettingsReadinessBar } from '../components/sign/sign-settings-readiness-bar.tsx';
@@ -2419,6 +2420,7 @@ export function SignSettingsPage() {
               <SettingsCollapsibleSection id="settings-reminders" title={tReminders('title')}>
                 <div className="space-y-6">
                   <SignReminderSettingsCard slug={slug} role={orgQuery.data?.role} />
+                  <SignMessagingSettingsCard slug={slug} role={orgQuery.data?.role} />
                   <SignApprovalThresholdCard slug={slug} role={orgQuery.data?.role} />
                   <SignReminderTemplatesCard slug={slug} role={orgQuery.data?.role} orgName={orgName} />
                 </div>

@@ -4,9 +4,9 @@ import { vietnamToday, type Board, type BoardColumn, type Deal } from '@ludy/ker
 import { money } from '@ludy/l10n-vn';
 import { EMPTY_DEAL_FILTER, type DealFilterState } from './deal-filter.ts';
 
-// The three ways to look at the deals. `?tab=` of the screen keeps the one in use through a reload (#3647), and the Home list links to `?tab=next`.
+// The four ways to look at deals (#3647, #10328). `?tab=` keeps the active view through a reload, Home links to `?tab=next`, and `?tab=reports` holds weekly sales and KPI cards.
 // It is read and written on the address directly: `tab` is a param of other screens too, with other values, which the router's typed search cannot hold at once.
-export const DEAL_VIEWS = ['board', 'list', 'next'] as const;
+export const DEAL_VIEWS = ['board', 'list', 'next', 'reports'] as const;
 export type DealView = (typeof DEAL_VIEWS)[number];
 export const isDealView = (value: unknown): value is DealView => DEAL_VIEWS.some((v) => v === value);
 
@@ -36,6 +36,30 @@ export function readDealTarget(search: string): { dealId: string; quoteId: strin
 
 // An open deal past its expected close, by the calendar day in Vietnam (#3649): between 00:00 and 07:00 there the UTC date is still yesterday's, and a flag a day late is a deal nobody chased.
 export const isDealOverdue = (deal: Pick<Deal, 'stageKind' | 'expectedClose'>, today: string = vietnamToday()): boolean => deal.stageKind === 'open' && deal.expectedClose !== null && deal.expectedClose < today;
+
+const LOCAL_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MS_PER_DAY = 86_400_000;
+
+function parseLocalDateUtcMs(date: string): number | null {
+  const match = LOCAL_DATE_RE.exec(date);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const ms = Date.UTC(year, month - 1, day);
+  const check = new Date(ms);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) return null;
+  return ms;
+}
+
+// Signed calendar-day delta between `expectedClose` and Vietnam today (`> 0` days left, `0` today, `< 0` days overdue).
+export function dealCloseDeltaDays(expectedClose: string | null, today: string = vietnamToday()): number | null {
+  if (!expectedClose) return null;
+  const closeMs = parseLocalDateUtcMs(expectedClose);
+  const todayMs = parseLocalDateUtcMs(today);
+  if (closeMs === null || todayMs === null) return null;
+  return Math.round((closeMs - todayMs) / MS_PER_DAY);
+}
 
 // No deal on the board and no filter in use: five empty columns, which the screen replaces with the one action (#3647). A deal closed more than 30 days ago is not on the board.
 export const isEmptyBoard = (board: Board | undefined): boolean => board !== undefined && board.columns.length > 0 && board.columns.every((c) => c.count === 0 && c.cards.length === 0);

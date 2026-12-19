@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -47,6 +47,7 @@ suite('Tracker alerts (#4873)', () => {
   const pools: pg.Pool[] = [];
   let orgId = '';
   let otherOrgId = '';
+  let branchId = '';
   let runtime: Runtime;
   let worker: Runtime;
   const users: Record<string, string> = {};
@@ -135,9 +136,9 @@ suite('Tracker alerts (#4873)', () => {
     otherOrgId = (await createOrg(runtime, asUser('boss2').actor, 'Công ty Khác')).orgId;
     await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'admin'), ($1, $7, 'viewer'), ($1, $8, 'member')`, [orgId, users.rec, users.lan, users.nam, users.out, users.adm, users.vwr, users.scp]);
     // A member whose only role assignment names one branch: their context is scoped to it, so a meeting shared with the whole org is not theirs to read.
-    const branch = randomUUID();
-    await sqlAdmin(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhánh', 'branch', $3)`, [orgId, branch, users.owner]);
-    await sqlAdmin(`INSERT INTO ludy_kernel.role_assignment (org_id, id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, 'external_accountant', $4, $5)`, [orgId, randomUUID(), users.scp, branch, users.owner]);
+    branchId = randomUUID();
+    await sqlAdmin(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'Chi nhánh', 'branch', $3)`, [orgId, branchId, users.owner]);
+    await sqlAdmin(`INSERT INTO ludy_kernel.role_assignment (org_id, id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, $3, 'external_accountant', $4, $5)`, [orgId, randomUUID(), users.scp, branchId, users.owner]);
   }, 300_000);
 
   afterAll(async () => {
@@ -535,5 +536,187 @@ suite('Tracker alerts (#4873)', () => {
     }
     // The login of the API reads and runs none of it.
     await expect(ask('meetings.tracker.alert_get', 'out', {})).resolves.toEqual({ on: false });
+  });
+
+  it('serializes concurrent trackerAlertSet calls via per-user advisory lock without dropping language switches or resurrecting disabled alerts (#10402)', async () => {
+    await clear();
+    const lockKey = `meetings.tracker_alert:${orgId}:${users.lan}`;
+    const waitForAdvisoryLock = async () => {
+      let blocked = 0;
+      for (let i = 0; i < 100 && blocked < 1; i += 1) {
+        blocked = Number(
+          (
+            await sqlAdmin<{ n: string }>(
+              "SELECT count(*)::text AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' AND datname = current_database() AND query ILIKE '%pg_advisory_xact_lock%'",
+            )
+          ).rows[0]!.n,
+        );
+        if (blocked < 1) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return blocked;
+    };
+
+    // Case 1: Concurrent language switch waits for the advisory lock and commits 'en' rather than hitting ON CONFLICT DO NOTHING.
+    const holder1 = new pg.Client({ connectionString: adminUrl });
+    await holder1.connect();
+    let pending1: Promise<TrackerAlertState> = Promise.resolve({ on: false });
+    try {
+      await holder1.query('BEGIN');
+      await holder1.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey]);
+      await holder1.query(
+        `INSERT INTO ludy_meetings.tracker_alert (org_id, user_id, language) VALUES ($1, $2, 'vi')
+         ON CONFLICT (org_id, user_id) DO UPDATE SET language = EXCLUDED.language`,
+        [orgId, users.lan],
+      );
+      pending1 = run<TrackerAlertState>('meetings.tracker.alert_set', 'lan', { on: true, language: 'en' });
+      expect(await waitForAdvisoryLock()).toBeGreaterThanOrEqual(1);
+      await holder1.query('COMMIT');
+      expect(await pending1).toEqual({ on: true });
+    } finally {
+      await holder1.query('ROLLBACK').catch(() => undefined);
+      await holder1.end();
+      await pending1.catch(() => undefined);
+    }
+    const afterSwitch = await sqlAdmin<{ language: string }>('SELECT language FROM ludy_meetings.tracker_alert WHERE org_id = $1 AND user_id = $2', [orgId, users.lan]);
+    expect(afterSwitch.rows).toEqual([{ language: 'en' }]);
+
+    // Case 2: Concurrent opt-out waits for the advisory lock so an in-flight opt-in cannot resurrect the alert.
+    const holder2 = new pg.Client({ connectionString: adminUrl });
+    await holder2.connect();
+    let pending2: Promise<TrackerAlertState> = Promise.resolve({ on: true });
+    try {
+      await holder2.query('BEGIN');
+      await holder2.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey]);
+      await holder2.query(
+        `INSERT INTO ludy_meetings.tracker_alert (org_id, user_id, language) VALUES ($1, $2, 'vi')
+         ON CONFLICT (org_id, user_id) DO UPDATE SET language = EXCLUDED.language`,
+        [orgId, users.lan],
+      );
+      pending2 = run<TrackerAlertState>('meetings.tracker.alert_set', 'lan', { on: false });
+      expect(await waitForAdvisoryLock()).toBeGreaterThanOrEqual(1);
+      await holder2.query('COMMIT');
+      expect(await pending2).toEqual({ on: false });
+    } finally {
+      await holder2.query('ROLLBACK').catch(() => undefined);
+      await holder2.end();
+      await pending2.catch(() => undefined);
+    }
+    const afterOptOut = await sqlAdmin<{ id: string }>('SELECT id FROM ludy_meetings.tracker_alert WHERE org_id = $1 AND user_id = $2', [orgId, users.lan]);
+    expect(afterOptOut.rows).toEqual([]);
+  });
+
+  it('uses deterministic ctx.now across tracker_alert_hits and tracker_alert_recipients when Date diverges from DB now() (#10402)', async () => {
+    await clear();
+    await addTerm('giá');
+    await optIn('lan');
+    const vnDayOf = (ms: number) => new Date(ms + 7 * 3_600_000).toISOString().slice(0, 10);
+    const realNow = Date.now();
+    const futureMeeting = await published('Họp hết hạn theo ctx.now', 'org', [], ['Bàn về giá.']);
+    const todayMeeting = await published('Họp còn hạn theo ctx.now', 'org', [], ['Bàn về giá.']);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2', [
+      orgId,
+      futureMeeting.meetingId,
+      vnDayOf(realNow + 5 * 86_400_000),
+    ]);
+    await sqlAdmin('UPDATE ludy_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2', [
+      orgId,
+      todayMeeting.meetingId,
+      vnDayOf(realNow),
+    ]);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // +6 days: past futureMeeting.text_retention_date under ctx.now while DB pg_catalog.now() is still 5 days before it.
+      vi.setSystemTime(new Date(realNow + 6 * 86_400_000));
+      expect(await notice(futureMeeting.eventId)).toEqual({ notified: 0, mailed: 0 });
+      expect(await told()).toEqual([]);
+
+      // -2 days: before todayMeeting.text_retention_date under ctx.now while DB pg_catalog.now() is already at it.
+      // Both tracker_alert_hits and tracker_alert_recipients must honor ctx.now for this dispatch to notify and mail lan.
+      vi.setSystemTime(new Date(realNow - 2 * 86_400_000));
+      expect(await notice(todayMeeting.eventId)).toEqual({ notified: 1, mailed: 1 });
+      expect(await told()).toEqual(['lan']);
+      expect(await mails()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('batches recipient legal-entity lookup per page preserving uploaderEntity semantics and mute filtering (#10402)', async () => {
+    await clear();
+    await addTerm('giá');
+    await optIn('lan', 'adm', 'scp');
+    const defaultEntityId = (
+      await sqlAdmin<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1', [orgId])
+    ).rows[0]!.id;
+
+    // Attendees-only meeting with an unscoped member (lan), an admin (adm), and a branch-scoped member (scp).
+    const first = await published('Họp theo chi nhánh', 'attendees', ['lan', 'adm', 'scp'], ['Bàn về giá mới.']);
+    expect(await notice(first.eventId)).toEqual({ notified: 3, mailed: 3 });
+    const rows = (
+      await sqlAdmin<{ user_id: string; legal_entity_id: string }>(
+        'SELECT user_id, legal_entity_id FROM ludy_kernel.notification WHERE org_id = $1 AND kind = $2 AND subject_id = $3',
+        [orgId, TRACKER_ALERT_KIND, first.meetingId],
+      )
+    ).rows;
+    const entityByUser = new Map(rows.map((r) => [r.user_id, r.legal_entity_id]));
+    expect(entityByUser.get(users.scp as string)).toBe(branchId);
+    expect(entityByUser.get(users.lan as string)).toBe(defaultEntityId);
+    expect(entityByUser.get(users.adm as string)).toBe(defaultEntityId);
+
+    // Muting still excludes only the muted recipient while preserving branch entity assignment for scp.
+    await run('kernel.notification.mute', 'lan', { kind: TRACKER_ALERT_KIND, muted: true });
+    try {
+      const second = await published('Họp chi nhánh tắt tiếng', 'attendees', ['lan', 'scp'], ['Bàn về giá mới.']);
+      expect(await notice(second.eventId)).toEqual({ notified: 1, mailed: 1 });
+      const secondRows = (
+        await sqlAdmin<{ user_id: string; legal_entity_id: string }>(
+          'SELECT user_id, legal_entity_id FROM ludy_kernel.notification WHERE org_id = $1 AND kind = $2 AND subject_id = $3',
+          [orgId, TRACKER_ALERT_KIND, second.meetingId],
+        )
+      ).rows;
+      expect(secondRows).toEqual([{ user_id: users.scp, legal_entity_id: branchId }]);
+    } finally {
+      await run('kernel.notification.mute', 'lan', { kind: TRACKER_ALERT_KIND, muted: false });
+    }
+  });
+
+  it('handles malformed outbox payloads cleanly and truncates astral org names without lone UTF-16 surrogates (#10402)', async () => {
+    await clear();
+    await addTerm('giá');
+    await optIn('lan');
+
+    // Malformed outbox payload returns { notified: 0, mailed: 0 } cleanly without throwing.
+    const badEventId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.outbox_event (org_id, id, type, payload, actor_type) VALUES ($1, $2, $3, $4::jsonb, 'system')`,
+      [orgId, badEventId, TRACKER_ALERT_EVENT, JSON.stringify({ meetingId: 'not-a-uuid' })],
+    );
+    expect(await notice(badEventId)).toEqual({ notified: 0, mailed: 0 });
+    expect(await told()).toEqual([]);
+
+    // Astral characters straddling UTF-16 index 200 are truncated on whole code points with zero lone surrogates.
+    const loneSurrogateRe = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    const originalName = (await sqlAdmin<{ name: string }>('SELECT name FROM ludy_kernel.tenant WHERE org_id = $1', [orgId])).rows[0]!.name;
+    try {
+      // Postgres length() counts code points (200), while JS UTF-16 length is 201.
+      await sqlAdmin('UPDATE ludy_kernel.tenant SET name = $2 WHERE org_id = $1', [orgId, `${'A'.repeat(199)}🎉`]);
+      const boundary = await published('Họp tên công ty emoji biên', 'org', [], ['Bàn về giá.']);
+      expect(await notice(boundary.eventId)).toEqual({ notified: 1, mailed: 1 });
+      const boundaryMail = (await mails()).find((m) => String(m.payload.path).endsWith(`/meetings/${boundary.meetingId}`));
+      expect(boundaryMail?.payload.org).toBe('A'.repeat(199));
+      expect(loneSurrogateRe.test(String(boundaryMail?.payload.org ?? ''))).toBe(false);
+
+      // 150 emojis = 150 Postgres code points, 300 JS UTF-16 code units -> clamped cleanly to 100 intact emojis (200 UTF-16 units).
+      await sqlAdmin('UPDATE ludy_kernel.tenant SET name = $2 WHERE org_id = $1', [orgId, '🎉'.repeat(150)]);
+      const astral = await published('Họp tên công ty nhiều emoji', 'org', [], ['Bàn về giá.']);
+      expect(await notice(astral.eventId)).toEqual({ notified: 1, mailed: 1 });
+      const astralMail = (await mails()).find((m) => String(m.payload.path).endsWith(`/meetings/${astral.meetingId}`));
+      expect(astralMail?.payload.org).toBe('🎉'.repeat(100));
+      expect(String(astralMail?.payload.org).length).toBe(200);
+      expect(loneSurrogateRe.test(String(astralMail?.payload.org ?? ''))).toBe(false);
+    } finally {
+      await sqlAdmin('UPDATE ludy_kernel.tenant SET name = $2 WHERE org_id = $1', [orgId, originalName]);
+    }
   });
 });

@@ -16,6 +16,7 @@ import {
 } from './email-campaign-mail.ts';
 import { EMAIL_SEQUENCE_TEMPLATE, emailSequenceMailTemplate } from './email-sequence-mail.ts';
 import { EMAIL_WELCOME_TEMPLATE, emailWelcomeMailTemplate } from './email-welcome-mail.ts';
+import { EMAIL_API_V1_TEMPLATE, emailApiV1MailTemplate } from './email-api-v1-mail.ts';
 import { FOLLOWUP_MAIL_TEMPLATE, followupMailTemplate } from './followup-mail.ts';
 import { MISSING_INVOICE_TEMPLATE, missingInvoiceMailTemplate } from './missing-invoice-mail.ts';
 import { notificationMailTemplate } from './notification-mail.ts';
@@ -40,6 +41,7 @@ import { weeklyMailTemplate } from './weekly-mail.ts';
 import { summaryReadyMailTemplate } from './summary-ready-mail.ts';
 import { trackerAlertMailTemplate } from './tracker-alert-mail.ts';
 import { todayMailTemplate } from './today-mail.ts';
+import { ONBOARDING_WELCOME_MAIL_TEMPLATE, onboardingWelcomeMailTemplate } from './onboarding-welcome-mail.ts';
 import { usageDeferredMailTemplate } from './usage-deferred-mail.ts';
 
 export const MAIL_TEMPLATES: MailTemplates = {
@@ -65,6 +67,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   'kernel.usage.deferred': usageDeferredMailTemplate,
   // The daily "Hôm nay cần bạn" mail of a member who opted in, counts and links only (#2406).
   'kernel.today_mail': todayMailTemplate,
+  // One-time Ludy Welcome & Quick-Start onboarding email (#10383).
+  [ONBOARDING_WELCOME_MAIL_TEMPLATE]: onboardingWelcomeMailTemplate,
   // A member's reply to an email conversation of the Inbox (#2439).
   'kernel.conversation_reply': conversationReplyMailTemplate,
   // A booking of the public booking page confirmed, moved or cancelled, and its reminders (#1319).
@@ -99,6 +103,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   [EMAIL_WELCOME_TEMPLATE]: emailWelcomeMailTemplate,
   // Multi-step drip email automation sequence step (#8770).
   [EMAIL_SEQUENCE_TEMPLATE]: emailSequenceMailTemplate,
+  // External transactional Email API v1 structured send (#10368).
+  [EMAIL_API_V1_TEMPLATE]: emailApiV1MailTemplate,
   // Public eSign invitation, reminder, OTP verification, and completed document notifications (#3324).
   ...signMailTemplates,
 };

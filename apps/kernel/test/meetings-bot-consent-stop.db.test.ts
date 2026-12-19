@@ -390,4 +390,95 @@ suite('meeting bot consent, one-click stop and delete, and dropped-stream end (L
     expect(cap?.kind).toBe('app');
     expect(cap?.ended_at).toBeNull();
   });
+
+  // #10387: the window is not a clamp. A piece that claims the longest start the contract allows, held by a slow kernel long enough that its audio began before the notice, is refused, not kept.
+  it('makes the notice gate stricter on a slow kernel, never looser, and refuses an absurd held time', async () => {
+    const bot = await claimedBot('recorder');
+    const rows = async () => (await sqlAdmin('SELECT 1 FROM ludy_meetings.live_chunk WHERE meeting_id = $1', [bot.meetingId])).rowCount ?? 0;
+    await runtime.execute('meetings.bot.confirm_notice', { meetingId: bot.meetingId, confirmed: true }, { actor: asUser('recorder'), orgId });
+    // The notice was confirmed five hours ago, longer ago than the live window.
+    await sqlAdmin("UPDATE ludy_meetings.bot_session SET notice_confirmed_at = now() - interval '5 hours' WHERE id = $1", [bot.started.sessionId]);
+    const maxClaim = (4 * 3600 + 15 * 60) * 1000;
+    // Claimed 4h15m ago and held two more hours: began 6h15m ago, before the notice. Clamping to the window would have kept it.
+    expect(
+      await refusal(runtime.execute('meetings.bot.chunk', { ...piece(bot.meetingId, 0), startedAgoMs: maxClaim, receivedAtMs: performance.now() - 2 * 3600 * 1000 }, { actor: bot.actor, orgId })),
+    ).toMatchObject({ code: 'BOT_PIECE_BEFORE_NOTICE', status: 409 });
+    // A held time past any sane bound is refused whole.
+    expect(
+      await refusal(runtime.execute('meetings.bot.chunk', { ...piece(bot.meetingId, 0), startedAgoMs: 0, receivedAtMs: performance.now() - 25 * 3600 * 1000 }, { actor: bot.actor, orgId })),
+    ).toMatchObject({ code: 'BOT_PIECE_BEFORE_NOTICE', status: 409 });
+    expect(await rows()).toBe(0);
+    // The same claim with no extra hold began 4h15m ago, after the notice: kept.
+    const kept = await runtime.execute<{ duplicate: boolean }>('meetings.bot.chunk', { ...piece(bot.meetingId, 0), startedAgoMs: maxClaim }, { actor: bot.actor, orgId });
+    expect(kept.duplicate).toBe(false);
+    expect(await rows()).toBe(1);
+  });
+
+  // #10387: a meeting ended while start or confirm_notice waited on the meeting row is judged as the locked row stands.
+  it('re-checks the meeting under the lock in start and confirm_notice', async () => {
+    const waitForLockWaiter = async () => {
+      for (let i = 0; i < 200; i += 1) {
+        const waiting = await sqlAdmin(
+          "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE datname = current_database() AND usename = 'ludy_app' AND wait_event_type = 'Lock'",
+        );
+        if ((waiting.rowCount ?? 0) > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error('the command never waited on the meeting row');
+    };
+    const endWhileLocked = async (meetingId: string, run: () => Promise<unknown>) =>
+      client(adminUrl, async (c) => {
+        await c.query('BEGIN');
+        await c.query('SELECT 1 FROM ludy_meetings.meeting WHERE id = $1 FOR UPDATE', [meetingId]);
+        const pending = refusal(run());
+        await waitForLockWaiter();
+        await c.query('UPDATE ludy_meetings.meeting SET ended_at = now() WHERE id = $1', [meetingId]);
+        await c.query('COMMIT');
+        return pending;
+      });
+
+    const startMeeting = await create('recorder');
+    expect(await endWhileLocked(startMeeting, () => start('recorder', startMeeting))).toMatchObject({ code: 'LIVE_CLOSED', status: 409 });
+    expect((await sqlAdmin('SELECT 1 FROM ludy_meetings.bot_session WHERE meeting_id = $1', [startMeeting])).rowCount).toBe(0);
+
+    const bot = await claimedBot('recorder');
+    expect(
+      await endWhileLocked(bot.meetingId, () =>
+        runtime.execute('meetings.bot.confirm_notice', { meetingId: bot.meetingId, confirmed: true }, { actor: asUser('recorder'), orgId }),
+      ),
+    ).toMatchObject({ code: 'LIVE_CLOSED', status: 409 });
+    const sess = (await sqlAdmin<{ notice_confirmed_at: Date | null }>('SELECT notice_confirmed_at FROM ludy_meetings.bot_session WHERE id = $1', [bot.started.sessionId])).rows[0];
+    expect(sess?.notice_confirmed_at).toBeNull();
+  });
+
+  // #10387: a repeat stop answers the same and changes nothing: no capture re-closed, no meeting row touched.
+  it('repeats meetings.bot.stop without churn on an already stopped meeting', async () => {
+    const bot = await claimedBot('recorder');
+    await runtime.execute('meetings.bot.confirm_notice', { meetingId: bot.meetingId, confirmed: true }, { actor: asUser('recorder'), orgId });
+    await runtime.execute('meetings.bot.chunk', piece(bot.meetingId, 0), { actor: bot.actor, orgId });
+    await runtime.execute<BotStopped>('meetings.bot.stop', { meetingId: bot.meetingId }, { actor: asUser('recorder'), orgId });
+    const snapshot = async () =>
+      (
+        await sqlAdmin<{ updated_at: string; ended_at: string; cap_ended_at: string; cap_reason: string }>(
+          `SELECT m.updated_at::text, m.ended_at::text, c.ended_at::text AS cap_ended_at, c.ended_reason AS cap_reason
+             FROM ludy_meetings.meeting m JOIN ludy_meetings.capture_session c ON c.org_id = m.org_id AND c.meeting_id = m.id WHERE m.id = $1`,
+          [bot.meetingId],
+        )
+      ).rows[0];
+    const before = await snapshot();
+    const repeat = await runtime.execute<BotStopped>('meetings.bot.stop', { meetingId: bot.meetingId }, { actor: asUser('recorder'), orgId });
+    expect(repeat).toEqual({ meetingId: bot.meetingId, sessionId: null, stopped: true, chunksDiscarded: 0, liveLinesDeleted: 0 });
+    expect(await snapshot()).toEqual(before);
+    expect(before?.cap_reason).toBe('stopped');
+  });
+
+  // #10387: the status poll reads the recorder from openMeeting and still hides the session from anyone else.
+  it('shows the bot session to the recorder only, from one meeting read', async () => {
+    const bot = await claimedBot('recorder');
+    expect((await runtime.query<BotStatus>('meetings.bot.status', { meetingId: bot.meetingId }, { actor: asUser('recorder'), orgId })).session).toMatchObject({
+      sessionId: bot.started.sessionId,
+      status: 'claimed',
+    });
+    expect(await runtime.query<BotStatus>('meetings.bot.status', { meetingId: bot.meetingId }, { actor: asUser('owner'), orgId })).toEqual({ enabled: true, session: null });
+  });
 });

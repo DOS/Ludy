@@ -48,6 +48,7 @@ type StarterCategoryFilter = 'all' | EmailStarterTemplateCategory;
 
 function serializeTemplateSnapshot(input: {
   name: string;
+  apiSlug: string;
   subject: string;
   preheader: string;
   blocks: readonly EmailBlock[];
@@ -70,7 +71,9 @@ export function EmailTemplatesPanel() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [kind, setKind] = useState<EmailTemplateKind>('transactional');
+  const [transactionalMode, setTransactionalMode] = useState<'slot' | 'api'>('slot');
   const [slot, setSlot] = useState<EmailTemplateSlot>('kernel.member.invite');
+  const [apiSlug, setApiSlug] = useState('');
   const [locale, setLocale] = useState<EmailTemplateLocale>('vi');
   const [name, setName] = useState('');
   const [subject, setSubject] = useState('Lời mời tham gia {{org_name}} trên {{brand_name}}');
@@ -99,7 +102,12 @@ export function EmailTemplatesPanel() {
     enabled: editorOpen && editingId !== null,
   });
 
-  const allowedFields = kind === 'campaign' ? EMAIL_CAMPAIGN_MERGE_FIELDS : EMAIL_SLOT_MERGE_FIELDS[slot];
+  const allowedFields =
+    kind === 'campaign'
+      ? EMAIL_CAMPAIGN_MERGE_FIELDS
+      : transactionalMode === 'api'
+        ? []
+        : EMAIL_SLOT_MERGE_FIELDS[slot];
 
   const openPreview = async (target: EmailPreviewTicketInput) => {
     setPreviewLoading(true);
@@ -146,7 +154,7 @@ export function EmailTemplatesPanel() {
   const editingAiDrafted = list.data?.templates.find((tpl) => tpl.id === editingId)?.aiDrafted === true;
 
   const trustedPreviewUrl = previewUrl && isTrustedEmailPreviewUrl(previewUrl) ? previewUrl : null;
-  const currentSnapshot = serializeTemplateSnapshot({ name, subject, preheader, blocks });
+  const currentSnapshot = serializeTemplateSnapshot({ name, apiSlug, subject, preheader, blocks });
   const latestSnapshotRef = useRef(currentSnapshot);
   latestSnapshotRef.current = currentSnapshot;
   const submittedSnapshotRef = useRef<string | null>(null);
@@ -159,6 +167,7 @@ export function EmailTemplatesPanel() {
         const syncedBlocks = structuredClone(created.blocks);
         const serverSnapshot = serializeTemplateSnapshot({
           name: created.name,
+          apiSlug: created.apiSlug ?? '',
           subject: created.subject,
           preheader: created.preheader,
           blocks: syncedBlocks,
@@ -168,6 +177,7 @@ export function EmailTemplatesPanel() {
         // Only overwrite local form fields with server-trimmed values if no edits happened while saving.
         if (submittedSnapshotRef.current !== null && latestSnapshotRef.current === submittedSnapshotRef.current) {
           setName(created.name);
+          setApiSlug(created.apiSlug ?? '');
           setSubject(created.subject);
           setPreheader(created.preheader);
           setBlocks(syncedBlocks);
@@ -186,6 +196,7 @@ export function EmailTemplatesPanel() {
         const syncedBlocks = structuredClone(updated.blocks);
         const serverSnapshot = serializeTemplateSnapshot({
           name: updated.name,
+          apiSlug: updated.apiSlug ?? '',
           subject: updated.subject,
           preheader: updated.preheader,
           blocks: syncedBlocks,
@@ -193,6 +204,7 @@ export function EmailTemplatesPanel() {
         setSavedSnapshot(serverSnapshot);
         if (submittedSnapshotRef.current !== null && latestSnapshotRef.current === submittedSnapshotRef.current) {
           setName(updated.name);
+          setApiSlug(updated.apiSlug ?? '');
           setSubject(updated.subject);
           setPreheader(updated.preheader);
           setBlocks(syncedBlocks);
@@ -257,7 +269,9 @@ export function EmailTemplatesPanel() {
   const startNewTemplate = () => {
     setEditingId(null);
     setKind('transactional');
+    setTransactionalMode('slot');
     setSlot('kernel.member.invite');
+    setApiSlug('');
     setLocale(appLocale);
     setName('');
     setSubject('Lời mời tham gia {{org_name}} trên {{brand_name}}');
@@ -271,7 +285,13 @@ export function EmailTemplatesPanel() {
   const loadTemplateIntoForm = (tpl: EmailTemplateSummary) => {
     setEditingId(tpl.id);
     setKind(tpl.kind);
-    if (tpl.slot) setSlot(tpl.slot);
+    if (tpl.slot) {
+      setTransactionalMode('slot');
+      setSlot(tpl.slot);
+    } else if (tpl.kind === 'transactional') {
+      setTransactionalMode('api');
+    }
+    setApiSlug(tpl.apiSlug ?? '');
     setLocale(tpl.locale);
     setName(tpl.name);
     setSubject(tpl.subject);
@@ -281,6 +301,7 @@ export function EmailTemplatesPanel() {
     setSavedSnapshot(
       serializeTemplateSnapshot({
         name: tpl.name,
+        apiSlug: tpl.apiSlug ?? '',
         subject: tpl.subject,
         preheader: tpl.preheader,
         blocks: clonedBlocks,
@@ -294,7 +315,9 @@ export function EmailTemplatesPanel() {
   const startFromBuiltin = (builtin: EmailBuiltinTemplate) => {
     setEditingId(null);
     setKind('transactional');
+    setTransactionalMode('slot');
     setSlot(builtin.slot);
+    setApiSlug('');
     setLocale(builtin.locale);
     setName(`${builtin.slot} (${builtin.locale})`);
     setSubject(builtin.subject);
@@ -309,6 +332,8 @@ export function EmailTemplatesPanel() {
     setPreviewStarter(null);
     setEditingId(null);
     setKind('campaign');
+    setTransactionalMode('slot');
+    setApiSlug('');
     setLocale(starter.locale);
     setName(starter.name);
     setSubject(starter.subject);
@@ -322,12 +347,22 @@ export function EmailTemplatesPanel() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     submittedSnapshotRef.current = currentSnapshot;
+    const normalizedApiSlug = apiSlug.trim().toLowerCase() || null;
     if (editingId) {
-      updateMut.mutate({ id: editingId, name, subject, preheader, blocks, idempotencyKey: crypto.randomUUID() });
+      updateMut.mutate({
+        id: editingId,
+        name,
+        ...(kind === 'transactional' && transactionalMode === 'api' ? { apiSlug: normalizedApiSlug } : {}),
+        subject,
+        preheader,
+        blocks,
+        idempotencyKey: crypto.randomUUID(),
+      });
     } else {
       createMut.mutate({
         kind,
-        slot: kind === 'transactional' ? slot : null,
+        slot: kind === 'transactional' && transactionalMode === 'slot' ? slot : null,
+        apiSlug: kind === 'transactional' && transactionalMode === 'api' ? normalizedApiSlug : null,
         locale,
         name,
         subject,
@@ -473,6 +508,11 @@ export function EmailTemplatesPanel() {
                         <span className="font-medium text-foreground">{tpl.name}</span>
                         <Badge variant="outline">{t(`kinds.${tpl.kind}`)}</Badge>
                         {tpl.slot && <Badge variant="outline">{tpl.slot}</Badge>}
+                        {tpl.apiSlug && (
+                          <Badge variant="secondary" className="font-mono" data-testid="email-template-api-slug-badge">
+                            API: {tpl.apiSlug}
+                          </Badge>
+                        )}
                         <Badge variant="outline">{tpl.locale.toUpperCase()}</Badge>
                         {tpl.aiDrafted && tpl.publishedVersion === null && !tpl.archivedAt && <Badge variant="outline">{t('aiDraftBadge')}</Badge>}
                         {tpl.archivedAt ? (
@@ -627,23 +667,55 @@ export function EmailTemplatesPanel() {
                   )}
                 </Field>
                 {kind === 'transactional' && (
-                  <Field label={t('slotLabel')} id="email-tpl-slot">
-                    {(control) => (
-                      <NativeSelect
-                        {...control}
-                        className="min-h-11"
-                        disabled={editingId !== null}
-                        value={slot}
-                        onChange={(e) => setSlot(e.target.value as EmailTemplateSlot)}
-                      >
-                        {EMAIL_TEMPLATE_SLOTS.map((s) => (
-                          <NativeSelectOption key={s} value={s}>
-                            {s}
-                          </NativeSelectOption>
-                        ))}
-                      </NativeSelect>
+                  <>
+                    <Field label={t('transactionalTargetLabel')} id="email-tpl-tx-mode">
+                      {(control) => (
+                        <NativeSelect
+                          {...control}
+                          className="min-h-11"
+                          disabled={editingId !== null}
+                          value={transactionalMode}
+                          onChange={(e) => setTransactionalMode(e.target.value as 'slot' | 'api')}
+                          data-testid="email-tpl-tx-mode"
+                        >
+                          <NativeSelectOption value="slot">{t('transactionalModeSlot')}</NativeSelectOption>
+                          <NativeSelectOption value="api">{t('transactionalModeApi')}</NativeSelectOption>
+                        </NativeSelect>
+                      )}
+                    </Field>
+                    {transactionalMode === 'slot' ? (
+                      <Field label={t('slotLabel')} id="email-tpl-slot">
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            className="min-h-11"
+                            disabled={editingId !== null}
+                            value={slot}
+                            onChange={(e) => setSlot(e.target.value as EmailTemplateSlot)}
+                          >
+                            {EMAIL_TEMPLATE_SLOTS.map((s) => (
+                              <NativeSelectOption key={s} value={s}>
+                                {s}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        )}
+                      </Field>
+                    ) : (
+                      <Field label={t('apiSlugLabel')} id="email-tpl-api-slug">
+                        {(control) => (
+                          <Input
+                            {...control}
+                            className="min-h-11 font-mono"
+                            value={apiSlug}
+                            placeholder={t('apiSlugPlaceholder')}
+                            onChange={(e) => setApiSlug(e.target.value)}
+                            data-testid="email-tpl-api-slug"
+                          />
+                        )}
+                      </Field>
                     )}
-                  </Field>
+                  </>
                 )}
                 <Field label={t('localeLabel')} id="email-tpl-locale">
                   {(control) => (
@@ -685,7 +757,7 @@ export function EmailTemplatesPanel() {
               <EmailLintChecklist
                 issues={lintEmailContent({
                   kind,
-                  slot: kind === 'transactional' ? slot : null,
+                  slot: kind === 'transactional' && transactionalMode === 'slot' ? slot : null,
                   subject,
                   preheader,
                   blocks,

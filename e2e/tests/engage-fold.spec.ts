@@ -20,7 +20,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     for (const name of ['Hộp thư', 'CRM']) {
       await expect(nav.getByRole('region', { name, exact: true }), name).toBeVisible();
     }
-    for (const name of ['Hội thoại', 'Liên hệ', 'Cơ hội', 'Lịch hẹn']) {
+    for (const name of ['Hội thoại', 'Liên hệ', 'Deals', 'Lịch hẹn']) {
       await expect(nav.getByRole('link', { name, exact: true }), name).toBeVisible();
     }
     for (const name of ['Mới', 'Đang chờ', 'Đã xong', 'Người liên hệ', 'Công ty']) {
@@ -34,7 +34,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     for (const [name, path] of [
       ['Hội thoại', 'social/inbox'],
       ['Liên hệ', 'contacts'],
-      ['Cơ hội', 'deals'],
+      ['Deals', 'deals'],
       ['Lịch hẹn', 'bookings'],
     ] as const) {
       await nav.getByRole('link', { name, exact: true }).click();
@@ -91,7 +91,7 @@ test('CRM and Marketing hold their split groups, an old CRM link opens in CRM, a
     await expect(tabs.getByRole('tab')).toHaveText(['Hội thoại', 'Bán hàng', 'Báo giá', 'Bài đăng', 'Quảng cáo']);
     await expect(page.getByRole('region', { name: 'Hội thoại hiện tại' })).toBeVisible();
     for (const [tab, area, panel] of [
-      ['Bán hàng', 'sales', 'Cơ hội theo giai đoạn'],
+      ['Bán hàng', 'sales', 'Deals theo giai đoạn'],
       ['Bài đăng', 'posts', 'Kết quả bài đăng'],
       ['Quảng cáo', 'ads', 'Quảng cáo tháng này'],
     ] as const) {

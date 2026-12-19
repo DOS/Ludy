@@ -326,6 +326,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    documentRequestAssist: async () => ({
+      output: {
+        sentence:
+          'Có dấu hiệu chứng từ lệch nhẹ và đang chờ xác nhận đúng dòng cho tệp tải lên chung.',
+      },
+      usage: zeroUsage,
+    }),
     vatLate: async () => ({ output: { sentence: 'Hóa đơn HD001 lập muộn cho kỳ 2026-08.' }, usage: zeroUsage }),
     stockMatch: async () => ({ output: { answers: [{ line: 1, item: 1, reason: 'Trung ten Ca phe Arabica' }] }, usage: zeroUsage }),
     reorder: async () => ({ output: { text: 'De nghi dat them 10 kg Ca phe tu Nha cung cap X.' }, usage: zeroUsage }),
@@ -587,6 +594,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPortalDocReminderDraft: async () => ({
+      output: {
+        zaloMessage:
+          'Chao anh/chi, du an Du an Web Ban Hang hien con 2 tai lieu can bo sung tren cong khach hang da chia se (trong do co 1 muc qua han ngay 10/12/2026 va 1 muc can tai lai). Anh/chi sap xep tai len giup nhom nhe.',
+        emailSubject: 'Nhac bo sung 2 tai lieu cho du an Du an Web Ban Hang',
+        emailBody:
+          'Kinh gui anh/chi,\n\nNhom xin gui loi nhac bo sung 2 tai lieu cho du an Du an Web Ban Hang tren cong khach hang da chia se:\n1. Giay phep kinh doanh ban scan (han 10/12/2026)\n2. Logo vector dinh dang PDF (can tai lai, han 18/12/2026)\n\nTran trong,',
+      },
+      usage: zeroUsage,
+    }),
     projectScheduleRiskAssist: async () => ({
       output: {
         summary: 'Du an co 1 cong viec qua han can dieu chinh han chot sang ngay lam viec tiep theo.',
@@ -714,6 +731,50 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCrmKickoffPlan: async ({ prompt }) => {
+      const hasPlaybook = prompt.includes('00000000-0000-4000-8000-000000000901');
+      return {
+        output: {
+          summary: 'Ke hoach khoi dong cho bao gia BG-2026-001 gom 1 cot moc va 2 cong viec ban dau de doi ngu ra soat.',
+          milestones: [
+            {
+              name: 'Thiet ke website doanh nghiep',
+              description: 'Trien khai pham vi tu dong 1 cua bao gia BG-2026-001.',
+              targetOffsetDays: 14,
+              sourceLineNos: [1],
+              tasks: [
+                {
+                  title: 'Chot yeu cau va tieu chi nghiem thu',
+                  description: 'Thong nhat danh muc trang va tai lieu dau vao.',
+                  priority: 'high',
+                  dueOffsetDays: 3,
+                },
+                {
+                  title: 'Hoan thien thiet ke giao dien va ban giao',
+                  description: 'Gui ban mau de khach hang ra soat.',
+                  priority: 'medium',
+                  dueOffsetDays: 14,
+                },
+              ],
+            },
+          ],
+          kickoffRisks: [
+            {
+              title: 'Rui ro cham phan hoi noi dung dau vao',
+              severity: 'medium',
+              mitigation: 'Thong nhat lich cung cap tai lieu voi dau moi khach hang ngay trong buoi khoi dong.',
+            },
+          ],
+          onboardingChecklist: [
+            'Xac nhan dau moi khach hang va lich hop khoi dong.',
+            'Doi chieu tieu chi nghiem thu tung cot moc.',
+          ],
+          recommendedPlaybookId: hasPlaybook ? '00000000-0000-4000-8000-000000000901' : null,
+          recommendedPlaybookReason: hasPlaybook ? 'Phu hop voi goi thiet ke website gom 3 buoc chuan.' : null,
+        },
+        usage: zeroUsage,
+      };
+    },
     projectCycleSummary: async () => ({
       output: {
         sentences: [

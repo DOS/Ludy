@@ -200,6 +200,9 @@ export const QUEUES = {
   // Created by the eSign hash anchor receipt migration (20270526170000): two-stage post-seal Merkle hash anchoring sweep ('none') and submit (['tenant_url']) (ADR-0069, #9230).
   signAnchorSweep: 'sign-anchor-sweep',
   signAnchorSubmit: 'sign-anchor-submit',
+  // Created by the eSign Wave 35B messaging migration (20270602110000): opt-in Zalo ZNS (CHANNELS) and BYO SMS webhook (['tenant_url']) delivery with retryLimit: 0 (#10247).
+  signZnsDeliver: 'sign-zns-deliver',
+  signSmsDeliver: 'sign-sms-deliver',
   // Projects GitHub Integration (#5158/#5159, ADR-0060): webhook claim ('none'), inbound hydrate ('provider:github'), outbound sweep ('none'), outbound PATCH ('provider:github').
   projectsGithubWebhook: 'projects-github-webhook',
   projectsGithubHydrate: 'projects-github-hydrate',
@@ -417,6 +420,9 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // eSign post-seal independent hash anchoring (ADR-0069, #9230): sweep reads Postgres and builds Merkle roots only ('none'); submit posts opaque Merkle roots via egressFetch (['tenant_url']).
   [QUEUES.signAnchorSweep]: 'none',
   [QUEUES.signAnchorSubmit]: ['tenant_url'],
+  // eSign opt-in Zalo ZNS (CHANNELS via channels.publishers.zalo_oa.sendZnsTemplate) and BYO SMS HTTP webhook (['tenant_url'] via postSigned) (#10247, Gap A10).
+  [QUEUES.signZnsDeliver]: CHANNELS,
+  [QUEUES.signSmsDeliver]: ['tenant_url'],
   // Projects GitHub integration (#5158/#5159, ADR-0060): webhook/sweep read/write Postgres only ('none'); hydrate and outbound PATCH call api.github.com via guarded transport ('provider:github').
   [QUEUES.projectsGithubWebhook]: 'none',
   [QUEUES.projectsGithubHydrate]: ['provider:github', 'provider:gitlab', 'provider:bitbucket'],
@@ -462,6 +468,8 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.signBulkDispatch]: 'exclusive',
   [QUEUES.signHookDeliver]: 'stately',
   [QUEUES.signAnchorSubmit]: 'stately',
+  [QUEUES.signZnsDeliver]: 'stately',
+  [QUEUES.signSmsDeliver]: 'stately',
   [QUEUES.projectsGithubHydrate]: 'stately',
   [QUEUES.projectsGithubOutbound]: 'stately',
   [QUEUES.crmEnrichmentBatchScan]: 'stately',

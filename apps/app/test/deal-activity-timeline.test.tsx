@@ -302,7 +302,7 @@ describe('DealActivityTimeline & LinkedMeetings (#9550)', () => {
     );
     expect(html).toContain('data-testid="open-party-activity-composer"');
     expect(html).toContain('data-testid="party-activity-load-more"');
-    expect(html).toContain('Cơ hội: Gói kế toán SME');
+    expect(html).toContain('Deal: Gói kế toán SME');
   });
 
   it('renders link-existing picker toggle and pre-tagged /meetings/record action on LinkedMeetings for deals', () => {

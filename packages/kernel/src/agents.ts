@@ -884,8 +884,9 @@ export const createTaskFromNote = defineCommand({
 export const createTaskFromSource = defineCommand({
   name: 'kernel.task.create_from_source',
   input: z.strictObject({
-    sourceType: z.enum(['notes.note', 'meetings.meeting', 'kernel.conversation']),
+    sourceType: z.enum(['notes.note', 'meetings.meeting', 'kernel.conversation', 'messenger.message']),
     sourceId: zId,
+    channelId: zId.optional(),
     title: zTaskTitle,
     // Optional text for the task's description (the CRM deal update keeps its meeting note here, #6037); absent or null leaves it empty.
     description: z.string().max(10000).nullable().optional(),
@@ -910,6 +911,7 @@ export const createTaskFromSource = defineCommand({
     }
     const hasSourceNote = typeof input.description === 'string' && input.description.length > 0;
     const hasSourceTitle = input.titleFromSource === true;
+    const isMessengerMessage = input.sourceType === 'messenger.message';
     const created = await insertHumanTask(ctx, {
       title: input.title,
       description: input.description ?? null,
@@ -918,12 +920,20 @@ export const createTaskFromSource = defineCommand({
       sourceRef: {
         type: input.sourceType,
         id: input.sourceId,
+        ...(isMessengerMessage && input.channelId !== undefined ? { channelId: input.channelId } : {}),
+        ...(isMessengerMessage ? { ref: `messenger_message:${input.sourceId}` } : {}),
         ...(hasSourceNote ? { noteFromSource: true } : {}),
         ...(hasSourceTitle ? { titleFromSource: true } : {}),
       },
       tainted: true,
     });
-    ctx.audit({ taskId: created.taskId, sourceType: input.sourceType, sourceId: input.sourceId, positionId: input.positionId });
+    ctx.audit({
+      taskId: created.taskId,
+      sourceType: input.sourceType,
+      sourceId: input.sourceId,
+      ...(isMessengerMessage && input.channelId !== undefined ? { channelId: input.channelId } : {}),
+      positionId: input.positionId,
+    });
     return created;
   },
 });

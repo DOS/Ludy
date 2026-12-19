@@ -2,6 +2,8 @@
 // Inline draft transcript line correction modal (issue #9695, Refs #4889, Slice 3p):
 // strictly recorder-only, non-viewer, online, draft-stage segments; edits text and/or speaker label
 // and sends only changed fields to `meetings.transcript.correct`.
+// Hardening (#10424): strict bound-user check, draft wipe on revocation or close, fenced
+// save callbacks with caught rejections, a synchronous close guard and read-only quick picks.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -67,6 +69,11 @@ function lineValidationMessage(reason: TranscriptCorrectValidationError): string
   }
 }
 
+/** A session with no bound user, or bound to another user, never counts as this user's tenant. */
+export function isStrictBoundUser(userId: string | null, bound: string | null): boolean {
+  return userId !== null && bound !== null && bound === userId;
+}
+
 function formatLineCorrectionError(outcome: {
   reason: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
@@ -125,6 +132,8 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actingRef.current = false;
+      requestSeqRef.current += 1;
     };
   }, []);
 
@@ -140,15 +149,23 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
   const segmentText = segment?.text ?? '';
   const segmentSpeaker = segment?.speakerLabel ?? '';
 
+  const hasSegment = segment !== null;
+
   useEffect(() => {
     actingRef.current = false;
     requestSeqRef.current += 1;
-    setDraftText(segmentText);
-    setDraftSpeakerLabel(segmentSpeaker);
+    // A closed modal or a missing segment keeps no draft transcript text in state.
+    if (!visible || !hasSegment) {
+      setDraftText('');
+      setDraftSpeakerLabel('');
+    } else {
+      setDraftText(segmentText);
+      setDraftSpeakerLabel(segmentSpeaker);
+    }
     setSubmitting(false);
     setValidationError(null);
     setSubmitError(null);
-  }, [visible, segmentId, segmentText, segmentSpeaker, currentScope, isReadOnly]);
+  }, [visible, hasSegment, segmentId, segmentText, segmentSpeaker, currentScope, isReadOnly]);
 
   useEffect(() => {
     return session.subscribe(() => {
@@ -159,10 +176,12 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
+        isStrictBoundUser(userId, bound);
       if (!stillValid && mountedRef.current) {
         actingRef.current = false;
         requestSeqRef.current += 1;
+        setDraftText('');
+        setDraftSpeakerLabel('');
         setSubmitting(false);
         setValidationError(null);
         setSubmitError(null);
@@ -202,7 +221,7 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
       cur.status === 'active' &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isStrictBoundUser(userId, bound)
     );
   }
 
@@ -224,13 +243,19 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
     );
   }
 
+  function isCurrentRequest(activeScope: string, startEpoch: number, seq: number): boolean {
+    return isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq;
+  }
+
   function handleRequestClose() {
-    if (submitting) return;
-    actingRef.current = false;
+    // The ref is set in the same tick as Save, unlike the `submitting` state.
+    if (actingRef.current) return;
     requestSeqRef.current += 1;
+    setDraftText('');
+    setDraftSpeakerLabel('');
     setValidationError(null);
     setSubmitError(null);
-    onClose();
+    onCloseRef.current();
   }
 
   async function handleSave() {
@@ -238,6 +263,8 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
       !mountedRef.current ||
       actingRef.current ||
       !segment ||
+      // Same active tenant, strictly bound user and not read-only before any write.
+      !isSameTenantSessionEpoch(meetingsCache.epoch()) ||
       !canCorrectDraftTranscriptSegment({
         role,
         isRecorder,
@@ -290,21 +317,21 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
         },
       );
 
+      if (!isCurrentRequest(activeScope, startEpoch, seq)) return;
+
       if (!outcome.ok) {
-        if (outcome.reason === 'transcript-segment-not-found' && isSameActiveTenant()) {
-          void onSegmentGone();
-        }
-        if (!isSameTenantSessionEpoch(startEpoch)) return;
-        if (!isSameTenantEpoch(activeScope, startEpoch) || requestSeqRef.current !== seq) {
-          return;
+        if (outcome.reason === 'transcript-segment-not-found') {
+          void Promise.resolve()
+            .then(() => onSegmentGone())
+            .catch(() => undefined);
         }
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onClose();
+          onCloseRef.current();
           onScopeRevoked();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onClose();
+          onCloseRef.current();
           onMeetingNotFound();
           return;
         }
@@ -312,20 +339,26 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
         return;
       }
 
-      if (isSameTenantSessionEpoch(startEpoch)) {
-        await onCorrected({
-          segmentId: segment.id,
-          startSeconds: segment.startSeconds,
-          ...(built.payload.text !== undefined ? { text: built.payload.text } : {}),
-          ...(built.payload.speakerLabel !== undefined
-            ? { speakerLabel: built.payload.speakerLabel }
-            : {}),
-        });
-      }
-      if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
+      await onCorrected({
+        segmentId: segment.id,
+        startSeconds: segment.startSeconds,
+        ...(built.payload.text !== undefined ? { text: built.payload.text } : {}),
+        ...(built.payload.speakerLabel !== undefined
+          ? { speakerLabel: built.payload.speakerLabel }
+          : {}),
+      });
+      if (isCurrentRequest(activeScope, startEpoch, seq)) {
+        setDraftText('');
+        setDraftSpeakerLabel('');
         setValidationError(null);
         setSubmitError(null);
-        onClose();
+        onCloseRef.current();
+      }
+    } catch {
+      // An unexpected throw from the action or the parent's refresh never escapes as an
+      // unhandled rejection; the still-current request shows an inline error instead.
+      if (isCurrentRequest(activeScope, startEpoch, seq)) {
+        setSubmitError(t('meetings.detail.transcriptEdit.error.unexpected'));
       }
     } finally {
       if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
@@ -400,8 +433,8 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
                         key={label}
                         accessibilityRole="button"
                         accessibilityLabel={label}
-                        accessibilityState={{ selected, disabled: submitting }}
-                        disabled={submitting}
+                        accessibilityState={{ selected, disabled: submitting || isReadOnly }}
+                        disabled={submitting || isReadOnly}
                         onPress={() => {
                           setDraftSpeakerLabel(label);
                           if (validationError) setValidationError(null);
@@ -418,7 +451,7 @@ export function MeetingTranscriptEditModal(props: MeetingTranscriptEditModalProp
                           paddingVertical: 8,
                           alignItems: 'center',
                           justifyContent: 'center',
-                          opacity: submitting ? 0.55 : 1,
+                          opacity: submitting || isReadOnly ? 0.55 : 1,
                         }}
                       >
                         <Text

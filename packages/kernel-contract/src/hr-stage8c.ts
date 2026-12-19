@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { zHrWage } from './hr.ts';
 import { zHrDays, zHrMonth, zHrRuleRef } from './hr-payroll.ts';
+import { HR_RECURRING_ALLOWANCE_CALC_BASES, zHrProrateCapDays } from './hr-stage39a.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\u0000');
@@ -70,6 +71,8 @@ export const zHrRecurringAllowanceCreate = z
     amount: zPositiveAllowanceAmount,
     taxExemptAmount: zHrWage.optional(),
     namedInContract: z.boolean().default(true),
+    calcBasis: z.enum(HR_RECURRING_ALLOWANCE_CALC_BASES).default('flat_monthly'),
+    prorateCapDays: zHrProrateCapDays.nullable().optional(),
     effectiveFrom: zLocalDate.nullable().optional(),
     effectiveTo: zLocalDate.nullable().optional(),
     note: zStage8cNote.nullable().optional(),
@@ -82,6 +85,10 @@ export const zHrRecurringAllowanceCreate = z
       v.effectiveTo === null ||
       v.effectiveTo >= v.effectiveFrom,
     { message: 'effectiveTo must be on or after effectiveFrom', path: ['effectiveTo'] },
+  )
+  .refine(
+    (v) => v.calcBasis === 'per_worked_day' || v.prorateCapDays === undefined || v.prorateCapDays === null,
+    { message: 'prorateCapDays is only valid when calcBasis is per_worked_day', path: ['prorateCapDays'] },
   );
 export type HrRecurringAllowanceCreate = z.input<typeof zHrRecurringAllowanceCreate>;
 
@@ -92,6 +99,8 @@ export const zHrRecurringAllowanceUpdate = z
     amount: zPositiveAllowanceAmount.optional(),
     taxExemptAmount: zHrWage.optional(),
     namedInContract: z.boolean().optional(),
+    calcBasis: z.enum(HR_RECURRING_ALLOWANCE_CALC_BASES).optional(),
+    prorateCapDays: zHrProrateCapDays.nullable().optional(),
     active: z.boolean().optional(),
     effectiveFrom: zLocalDate.nullable().optional(),
     effectiveTo: zLocalDate.nullable().optional(),
@@ -105,6 +114,10 @@ export const zHrRecurringAllowanceUpdate = z
       v.effectiveTo === null ||
       v.effectiveTo >= v.effectiveFrom,
     { message: 'effectiveTo must be on or after effectiveFrom', path: ['effectiveTo'] },
+  )
+  .refine(
+    (v) => v.calcBasis !== 'flat_monthly' || v.prorateCapDays === undefined || v.prorateCapDays === null,
+    { message: 'prorateCapDays must be cleared when calcBasis is flat_monthly', path: ['prorateCapDays'] },
   );
 export type HrRecurringAllowanceUpdate = z.input<typeof zHrRecurringAllowanceUpdate>;
 
@@ -125,6 +138,8 @@ export const zHrRecurringAllowanceView = z.object({
   capExceeded: z.boolean(),
   capRuleId: z.string().nullable(),
   namedInContract: z.boolean(),
+  calcBasis: z.enum(HR_RECURRING_ALLOWANCE_CALC_BASES),
+  prorateCapDays: z.string().nullable(),
   active: z.boolean(),
   effectiveFrom: z.string().nullable(),
   effectiveTo: z.string().nullable(),
@@ -419,6 +434,8 @@ export const zHrSelfRecurringAllowanceView = z.object({
   taxExemptAmount: z.string(),
   taxableAmount: z.string(),
   namedInContract: z.boolean(),
+  calcBasis: z.enum(HR_RECURRING_ALLOWANCE_CALC_BASES),
+  prorateCapDays: z.string().nullable(),
   active: z.boolean(),
   effectiveFrom: z.string().nullable(),
   effectiveTo: z.string().nullable(),

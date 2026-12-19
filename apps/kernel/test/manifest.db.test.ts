@@ -66,7 +66,7 @@ const CONTROL_PLANE: ModuleManifest = {
       // Resumable storage GC cursor for prefixes with permanent live sets such as org/ (#5009): prefix name, key cursor, timestamp.
       storage_gc_cursor: columns(['prefix', 'after_key', 'updated_at']),
       stream_ticket: columns(['ticket_hash', 'user_id', 'stream_org_id', 'session_id', 'aal', 'mfa_at', 'token_expires_at', 'expires_at', 'created_at']),
-      user_account: columns(['id', 'issuer', 'created_at', 'last_seen_at', 'disabled_at'], { subject: 'pii', email: 'contact', display_name: 'pii', status_reason: 'pii' }),
+      user_account: columns(['id', 'issuer', 'created_at', 'last_seen_at', 'disabled_at', 'welcome_mail_sent_at'], { subject: 'pii', email: 'contact', display_name: 'pii', status_reason: 'pii' }),
     },
   },
   permissions: [],
