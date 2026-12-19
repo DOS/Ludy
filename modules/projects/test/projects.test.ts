@@ -62,6 +62,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'roadmap_signal',
       'roadmap_subscriber',
       'roadmap_vote',
+      'sop_playbook',
+      'sop_playbook_run',
       'task_attachment',
       'task_attachment_blob_cleanup',
       'task_dependency',
@@ -163,6 +165,11 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_comms_attachment.storage_key).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.user_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.message_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.steps).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.cadence).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook_run.run_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook_run.status).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
@@ -193,12 +200,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.roadmap_board', table: 'roadmap_board', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_item', table: 'roadmap_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_signal', table: 'roadmap_signal', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.sop_playbook', table: 'sop_playbook', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.sop_playbook_run', table: 'sop_playbook_run', legalEntityScoped: false, audit: 'command' },
     ]);
     expect(projectsManifest.routes).toEqual(MODULE_SCREENS.projects.routes);
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 175 commands and 102 queries with consistent module prefix', () => {
+  it('exports all 179 commands and 105 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -345,6 +354,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.saved_view.save',
       'projects.saved_view.set_shared',
       'projects.settings.goals_toggle',
+      'projects.sop_playbook.archive',
+      'projects.sop_playbook.create',
+      'projects.sop_playbook.run_now',
+      'projects.sop_playbook.update',
       'projects.task.add',
       'projects.task.attachment.create',
       'projects.task.attachment.delete',
@@ -478,6 +491,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.rollup',
       'projects.saved_view.list',
       'projects.settings.get',
+      'projects.sop_playbook.list',
+      'projects.sop_playbook.preview_from_note',
+      'projects.sop_playbook.runs',
       'projects.task.attachment.download_meta',
       'projects.task.attachment.list',
       'projects.task.goal_alignment',
@@ -544,6 +560,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.retainer.rollover_cycle' ||
+        command.name === 'projects.sop_playbook.run_now' ||
         command.name === 'projects.roadmap.item.convert_to_task' ||
         command.name === 'projects.comms.message.convert_to_task' ||
         command.name === 'projects.portal.feedback.convert_to_task' ||

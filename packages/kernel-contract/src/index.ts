@@ -123,6 +123,7 @@ export * from './projects-schedule.ts';
 export * from './projects-roadmap.ts';
 export * from './projects-triage.ts';
 export * from './projects-github.ts';
+export * from './projects-sop-playbooks.ts';
 export * from './notes-share.ts';
 
 export const ORG_HEADER = 'x-ludy-org';

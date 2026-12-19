@@ -4532,3 +4532,6 @@ export const zProjectRetainerAdvisorResult = z.object({
   truncated: z.boolean(),
 });
 export type ProjectRetainerAdvisorResult = z.infer<typeof zProjectRetainerAdvisorResult>;
+
+// Wave 31B Slice 1 (#10092): SOP Playbooks re-export.
+export * from './projects-sop-playbooks.ts';

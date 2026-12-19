@@ -486,6 +486,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
   'ludy_projects.roadmap_vote': ProjectsRoadmapVoteTable;
+  'ludy_projects.sop_playbook': ProjectsSopPlaybookTable;
+  'ludy_projects.sop_playbook_run': ProjectsSopPlaybookRunTable;
   'ludy_projects.task_attachment': ProjectsTaskAttachmentTable;
   'ludy_projects.task_dependency': ProjectsTaskDependencyTable;
   'ludy_projects.time_entry': ProjectsTimeEntryTable;
@@ -8610,6 +8612,41 @@ export interface ProjectsRoadmapVoteTable {
   voter_email_hash: string;
   notify_on_ship: Generated<boolean>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.sop_playbook */
+export interface ProjectsSopPlaybookTable {
+  org_id: string;
+  id: Generated<string>;
+  source_note_id: string | null;
+  source_note_revision: number | null;
+  project_id: string | null;
+  name: string;
+  cadence: Generated<string>;
+  schedule_config: ColumnType<unknown, string | undefined, string>;
+  steps: ColumnType<unknown, string | undefined, string>;
+  active: Generated<boolean>;
+  next_run_on: string | null;
+  last_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.sop_playbook_run */
+export interface ProjectsSopPlaybookRunTable {
+  org_id: string;
+  id: Generated<string>;
+  playbook_id: string;
+  run_key: string;
+  target_project_id: string;
+  milestone_id: string | null;
+  status: Generated<string>;
+  started_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  task_count: Generated<number>;
+  done_task_count: Generated<number>;
+  late_task_count: Generated<number>;
 }
 
 /** ludy_projects.task_attachment */

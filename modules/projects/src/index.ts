@@ -68,6 +68,26 @@ import {
 } from './retainer.ts';
 export { projectRetainerAdvisorInputs, type ProjectRetainerAdvisorInputs };
 import {
+  projectSopPlaybookCommands,
+  projectSopPlaybookQueries,
+  sopPlaybookArchive,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+} from './sop-playbooks.ts';
+export {
+  sopPlaybookArchive,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+};
+import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
   projectTaskRecurrenceGet,
@@ -819,6 +839,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCalendarFeedCommands,
   ...projectExpenseCommands,
   ...projectRetainerCommands,
+  ...projectSopPlaybookCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -879,4 +900,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
   ...projectRetainerQueries,
+  ...projectSopPlaybookQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

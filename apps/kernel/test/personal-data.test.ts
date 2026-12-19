@@ -253,6 +253,8 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project.name',
         'ludy_projects.project.description',
         'ludy_projects.project.template_tasks',
+        'ludy_projects.sop_playbook.name',
+        'ludy_projects.sop_playbook.steps',
         'ludy_projects.project_intake_form.title',
         'ludy_projects.project_intake_form.description',
         'ludy_projects.project_intake_form.custom_questions',

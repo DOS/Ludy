@@ -483,6 +483,8 @@ export const EXPORT_TABLES = {
   'projects.roadmap_signal': { from: 'ludy_projects.roadmap_signal', omit: [] },
   'projects.roadmap_announcement': { from: 'ludy_projects.roadmap_announcement', omit: [] },
   'projects.roadmap_vote': { from: 'ludy_projects.roadmap_vote', omit: ['voter_email_hash'] },
+  'projects.sop_playbook': { from: 'ludy_projects.sop_playbook', omit: [] },
+  'projects.sop_playbook_run': { from: 'ludy_projects.sop_playbook_run', omit: [] },
   'projects.task_dependency': { from: 'ludy_projects.task_dependency', omit: [] },
   'projects.time_entry': { from: 'ludy_projects.time_entry', omit: [] },
   // ADR-0047 points 2 and 7: exclude attendees-only or expired meeting triage rows because system export bypasses ludy_meetings RLS.

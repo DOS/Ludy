@@ -78,6 +78,10 @@ import {
   PROJECT_PORTAL_TASK_TITLE_MAX,
   PROJECT_PORTAL_UPDATE_BODY_MAX,
   PROJECT_PORTAL_UPDATE_TITLE_MAX,
+  SOP_PLAYBOOK_NAME_MAX,
+  SOP_PLAYBOOK_STEP_CHECKLIST_ITEM_MAX,
+  SOP_PLAYBOOK_STEP_DESCRIPTION_MAX,
+  SOP_PLAYBOOK_STEP_TITLE_MAX,
   PORTAL_OTP_MAIL_SOURCE,
   PROJECT_SAVED_VIEW_FILTERS_MAX_BYTES,
   PROJECT_SAVED_VIEW_NAME_MAX,
@@ -1273,6 +1277,16 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Template task titles and descriptions in a project template, which may mention a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.sop_playbook.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An SOP playbook's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.sop_playbook.steps': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Step titles, descriptions, and checklist items in an SOP playbook, which may mention a person: mentions are replaced with a redaction marker',
   },
   'ludy_projects.project_automation_rule.name': {
     kind: 'free_text',
@@ -2657,6 +2671,25 @@ const templateTasksMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuild
             AND ${freeTextMatch(probe, sql`item ->> 'description'`)})
   )`;
 
+const sopPlaybookStepsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  pg_catalog.jsonb_typeof(${column}) = 'array'
+  AND EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS item
+     WHERE (pg_catalog.jsonb_typeof(item -> 'title') = 'string'
+            AND ${freeTextMatch(probe, sql`item ->> 'title'`)})
+        OR (pg_catalog.jsonb_typeof(item -> 'description') = 'string'
+            AND ${freeTextMatch(probe, sql`item ->> 'description'`)})
+        OR (
+          pg_catalog.jsonb_typeof(item -> 'checklistItems') = 'array'
+          AND EXISTS (
+            SELECT 1
+              FROM pg_catalog.jsonb_array_elements_text(item -> 'checklistItems') AS ci(val)
+             WHERE ${freeTextMatch(probe, sql`ci.val`)}
+          )
+        )
+  )`;
+
 const recordMinutesDecisionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
@@ -2737,6 +2770,84 @@ const templateTasksRedact = (probe: Probe, column: RawBuilder<unknown>, mark: st
               ELSE NULL
             END
           )
+        )
+        ORDER BY elem.ord
+      )
+      FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS elem(item, ord)
+    ),
+    '[]'::jsonb
+  )`;
+
+const sopPlaybookStepsRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  COALESCE(
+    (
+      SELECT pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'title',
+          COALESCE(
+            NULLIF(pg_catalog.btrim(pg_catalog.left(
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem.item -> 'title') = 'string'
+                     AND ${freeTextMatch(probe, sql`elem.item ->> 'title'`)}
+                  THEN ${freeTextRedact(probe, sql`elem.item ->> 'title'`, mark)}
+                ELSE elem.item ->> 'title'
+              END,
+              ${SOP_PLAYBOOK_STEP_TITLE_MAX}::int
+            )), ''),
+            ${mark}
+          ),
+          'description',
+          CASE
+            WHEN pg_catalog.jsonb_typeof(elem.item -> 'description') = 'string' THEN
+              pg_catalog.left(
+                CASE
+                  WHEN ${freeTextMatch(probe, sql`elem.item ->> 'description'`)}
+                    THEN ${freeTextRedact(probe, sql`elem.item ->> 'description'`, mark)}
+                  ELSE elem.item ->> 'description'
+                END,
+                ${SOP_PLAYBOOK_STEP_DESCRIPTION_MAX}::int
+              )
+            ELSE NULL
+          END,
+          'relativeWorkingDays',
+          CASE
+            WHEN pg_catalog.jsonb_typeof(elem.item -> 'relativeWorkingDays') = 'number'
+              THEN elem.item -> 'relativeWorkingDays'
+            ELSE pg_catalog.to_jsonb(0)
+          END,
+          'checklistItems',
+          CASE
+            WHEN pg_catalog.jsonb_typeof(elem.item -> 'checklistItems') = 'array' THEN
+              COALESCE(
+                (
+                  SELECT pg_catalog.jsonb_agg(
+                    pg_catalog.to_jsonb(
+                      COALESCE(
+                        NULLIF(pg_catalog.btrim(pg_catalog.left(
+                          CASE
+                            WHEN ${freeTextMatch(probe, sql`ci.val`)}
+                              THEN ${freeTextRedact(probe, sql`ci.val`, mark)}
+                            ELSE ci.val
+                          END,
+                          ${SOP_PLAYBOOK_STEP_CHECKLIST_ITEM_MAX}::int
+                        )), ''),
+                        ${mark}
+                      )
+                    )
+                    ORDER BY ci.ord
+                  )
+                  FROM pg_catalog.jsonb_array_elements_text(elem.item -> 'checklistItems') WITH ORDINALITY AS ci(val, ord)
+                ),
+                '[]'::jsonb
+              )
+            ELSE '[]'::jsonb
+          END,
+          'defaultAssigneePositionId',
+          CASE
+            WHEN pg_catalog.jsonb_typeof(elem.item -> 'defaultAssigneePositionId') = 'string'
+              THEN elem.item -> 'defaultAssigneePositionId'
+            ELSE NULL
+          END
         )
         ORDER BY elem.ord
       )
@@ -3754,7 +3865,9 @@ async function findPersonalData(
         ? cpMatchExpr
         : key === 'ludy_projects.project.template_tasks'
           ? templateTasksMatch(probe, ref)
-          : key === 'ludy_crm.dy_action_bundle.items'
+          : key === 'ludy_projects.sop_playbook.steps'
+            ? sopPlaybookStepsMatch(probe, ref)
+            : key === 'ludy_crm.dy_action_bundle.items'
             ? dyBundleItemsMatch(probe, ref)
             : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
               ? projectSavedViewFiltersMatch(probe, ref)
@@ -4556,6 +4669,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project.name',
   'ludy_projects.project.description',
   'ludy_projects.project.template_tasks',
+  'ludy_projects.sop_playbook.name',
+  'ludy_projects.sop_playbook.steps',
   'ludy_projects.project_column.name',
   'ludy_projects.project_cycle.name',
   'ludy_projects.project_cycle.goal',
@@ -6932,6 +7047,33 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project.name', projects.filter((p) => p.name).length);
       add('ludy_projects.project.description', projects.filter((p) => p.description).length);
       add('ludy_projects.project.template_tasks', projects.filter((p) => p.template_tasks).length);
+
+      // SOP playbooks (#10092): replace mentions in name and steps JSONB (titles, descriptions, checklist items).
+      const sopPlaybookNameMatch = freeTextMatch(probe, sql.ref('sp.name'));
+      const sopPlaybookStepsMatchExpr = sopPlaybookStepsMatch(probe, sql.ref('sp.steps'));
+      const { rows: sopPlaybooks } = await sql<{ name: boolean; steps: boolean }>`
+        UPDATE ludy_projects.sop_playbook sp
+           SET name = CASE
+                        WHEN ${sopPlaybookNameMatch}
+                          THEN COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('sp.name'), REDACTED_MARK)}, ${SOP_PLAYBOOK_NAME_MAX}::int)), ''),
+                            ${REDACTED_MARK}
+                          )
+                        ELSE sp.name
+                      END,
+               steps = CASE
+                         WHEN ${sopPlaybookStepsMatchExpr}
+                           THEN ${sopPlaybookStepsRedact(probe, sql.ref('sp.steps'), REDACTED_MARK)}
+                         ELSE sp.steps
+                       END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.sop_playbook o
+         WHERE o.org_id = sp.org_id AND o.id = sp.id AND sp.org_id = ${ctx.orgId}::uuid
+           AND (${sopPlaybookNameMatch} OR ${sopPlaybookStepsMatchExpr})
+         RETURNING ${freeTextMatch(probe, sql.ref('o.name'))} AS name,
+                   ${sopPlaybookStepsMatch(probe, sql.ref('o.steps'))} AS steps`.execute(ctx.trx);
+      add('ludy_projects.sop_playbook.name', sopPlaybooks.filter((r) => r.name).length);
+      add('ludy_projects.sop_playbook.steps', sopPlaybooks.filter((r) => r.steps).length);
 
       // Project custom board columns that quote the person (#2605): replace mentions in name, bounded to column limit.
       const projectColumnName = freeTextMatch(probe, sql.ref('pc.name'));
