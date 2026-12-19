@@ -27694,6 +27694,7 @@ export const vi = {
       social_ideas: 'Gợi ý ý tưởng bài',
       social_summary: 'Tóm tắt kỳ báo cáo',
       social_listening_triage: 'Phân loại phản hồi và soạn gợi ý trả lời',
+      social_label_suggest: 'Gợi ý nhãn và chiến dịch',
       email_draft: 'Soạn nháp chiến dịch email',
       email_rewrite: 'Viết lại nội dung và gợi ý tiêu đề email',
       email_campaign_summary: 'Tóm tắt hiệu quả chiến dịch email sau gửi',
@@ -34918,6 +34919,11 @@ export const vi = {
       composeHint: 'Không bắt buộc. Chọn chiến dịch để tự điền UTM cho liên kết, hoặc gắn nhãn chủ đề để lọc lại trên Lịch và danh sách.',
       prefilledCompose: 'Đã tự điền UTM theo chiến dịch "{name}".',
       moreLabels: '+{count} nhãn nữa: {names}',
+      suggestBtn: '{name} gợi ý nhãn',
+      suggestEmpty: '{name} chưa tìm thấy nhãn phù hợp cho bài này.',
+      suggestApply: 'Gắn nhãn {name}',
+      suggestDismiss: 'Bỏ qua',
+      suggestHint: 'Bấm vào nhãn gợi ý để gắn cho bài. Bài chưa thay đổi cho đến khi bạn chọn.',
     },
     goals: {
       title: 'Mục tiêu tháng',
@@ -45179,6 +45185,7 @@ export const vi = {
         create: 'Tạo nhãn bài đăng',
         delete: 'Xóa nhãn bài đăng',
         list: 'Xem danh sách nhãn',
+        suggest_context: 'Đọc danh sách nhãn và nội dung bài để AI gợi ý nhãn',
         update: 'Sửa nhãn bài đăng',
       },
       late_id: {

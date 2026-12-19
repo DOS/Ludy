@@ -3436,6 +3436,8 @@ export function SocialComposePage() {
           <ComposeLabelPicker
             slug={slug}
             labelIds={labelIds}
+            postText={base.body}
+            postTitle={base.title}
             disabled={create.isPending}
             onChange={(next) => {
               setLabelIds(next);

@@ -34,9 +34,13 @@ const state = vi.hoisted(() => ({
   qc: null as unknown as import('@tanstack/react-query').QueryClient,
   search: {} as Record<string, unknown>,
   labels: [] as typeof LABELS,
+  aiEnabled: false,
+  aiMeter: { aiOn: false, state: 'none', percent: null as number | null, resetAt: null as string | null },
   setLabelsCalls: [] as Array<{ postId: string; labelIds: string[] }>,
   labelCreateCalls: [] as Array<{ name: string }>,
   postCreateCalls: [] as Array<Record<string, unknown>>,
+  suggestLabelsCalls: [] as Array<Record<string, unknown>>,
+  suggestLabelsImpl: null as ((input: Record<string, unknown>) => Promise<{ suggestions: Array<{ labelId: string; reason: string | null }> }>) | null,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -65,7 +69,8 @@ vi.mock('../src/lib/api.ts', async () => {
             if (key === 'social.channelSets.list') return { queryKey: path, queryFn: async () => [] };
             if (key === 'social.queues.get') return { queryKey: [...path, opts.input?.connectionId ?? ''], queryFn: async () => ({ nextFree: [], paused: false }) };
             if (key === 'social.posts.aiPhotos') return { queryKey: path, queryFn: async () => ({ enabled: false }) };
-            if (key === 'ai.meter') return { queryKey: path, queryFn: async () => ({ aiOn: false, state: 'none', percent: null }) };
+            if (key === 'social.metrics.insights') return { queryKey: path, queryFn: async () => ({ channels: [], truncated: false }) };
+            if (key === 'ai.meter') return { queryKey: path, queryFn: async () => state.aiMeter };
             if (key === 'chart.get') return { queryKey: path, queryFn: async () => ({ agents: [] }) };
             if (key === 'chart.templates') return { queryKey: path, queryFn: async () => [] };
             if (key === 'me.get') {
@@ -96,6 +101,11 @@ vi.mock('../src/lib/api.ts', async () => {
             return { postId: POST_ID, revision: 1, variants: [] };
           }),
           submit: vi.fn(async () => ({})),
+          suggestLabels: vi.fn(async (input: Record<string, unknown>) => {
+            state.suggestLabelsCalls.push(input);
+            if (state.suggestLabelsImpl) return state.suggestLabelsImpl(input);
+            return { suggestions: [] };
+          }),
         },
         labels: {
           create: vi.fn(async (input: { name: string }) => {
@@ -120,7 +130,7 @@ vi.mock('../src/lib/org-modules.ts', async (importOriginal) => ({
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
-  getConfig: () => ({ aiEnabled: false, modules: ['kernel', 'social'], channels: { oauth: [], sandbox: false } }),
+  getConfig: () => ({ aiEnabled: state.aiEnabled, modules: ['kernel', 'social'], channels: { oauth: [], sandbox: false } }),
 }));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -198,7 +208,7 @@ await bootstrapDom.teardownScopedDom();
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
-const { CampaignAndTagFilters, ComposeLabelPicker, QuickTagPopover } = await import('../src/components/social-labels.tsx');
+const { CampaignAndTagFilters, ComposeLabelPicker, LabelPicker, QuickTagPopover } = await import('../src/components/social-labels.tsx');
 const { Chip, DayDialog, SocialCalendar } = await import('../src/components/social-calendar.tsx');
 const { Agenda, PostRow } = await import('../src/routes/social.tsx');
 const { SocialComposePage } = await import('../src/routes/social-post.tsx');
@@ -271,9 +281,13 @@ describe('Social campaign & content tag workflows (#10271)', () => {
     state.qc.clear();
     state.search = {};
     state.labels = [...LABELS];
+    state.aiEnabled = false;
+    state.aiMeter = { aiOn: false, state: 'none', percent: null, resetAt: null };
     state.setLabelsCalls = [];
     state.labelCreateCalls = [];
     state.postCreateCalls = [];
+    state.suggestLabelsCalls = [];
+    state.suggestLabelsImpl = null;
     setActiveLocale('vi');
     hadLocation = 'location' in globalThis;
     prevLocation = (globalThis as Record<string, unknown>).location;
@@ -560,5 +574,147 @@ describe('Social campaign & content tag workflows (#10271)', () => {
         }),
       ],
     });
+  });
+
+  it('hides Uy label suggestion triggers completely when AI is off across Composer, QuickTagPopover, and LabelPicker (#10318)', () => {
+    state.aiEnabled = false;
+    state.qc.setQueryData(['social', 'labels', 'list'], LABELS);
+
+    const composeHtml = renderSsr(
+      <ComposeLabelPicker slug="hoa-mai" labelIds={[]} postText="Ưu đãi Tết 2027" onChange={() => undefined} />,
+      'vi',
+    );
+    const popoverHtml = renderSsr(
+      <QuickTagPopover postId={POST_ID} labelIds={[]} labels={LABELS} canWrite />,
+      'vi',
+    );
+    const detailHtml = renderSsr(
+      <LabelPicker slug="hoa-mai" postId={POST_ID} labelIds={[]} canWrite />,
+      'vi',
+    );
+
+    expect(composeHtml).not.toContain('uy-label-suggest-btn');
+    expect(popoverHtml).not.toContain('uy-label-suggest-btn');
+    expect(detailHtml).not.toContain('uy-label-suggest-btn');
+  });
+
+  it('renders operational Uy suggestions inside ProposalSurface in SocialComposePage, prefills UTM on 1-click accept, and dismisses cleanly (#10318)', async () => {
+    state.aiEnabled = true;
+    state.aiMeter = { aiOn: true, state: 'ok', percent: 12, resetAt: null };
+    state.suggestLabelsImpl = async () => ({
+      suggestions: [
+        { labelId: CAMP_TET, reason: 'Bài viết nói về ưu đãi dịp Tết.' },
+        { labelId: TAG_PROMO, reason: 'Có giảm giá trực tiếp.' },
+      ],
+    });
+
+    const container = await mountNode(<SocialComposePage />);
+    const picker = container.querySelector('[data-testid="compose-label-picker"]')!;
+    const trigger = picker.querySelector('[data-testid="uy-label-suggest-btn"]')!;
+    expect(trigger).toBeTruthy();
+    expect(trigger.textContent).toContain('Uy gợi ý nhãn');
+    expect(trigger.textContent).not.toContain('Hỏi Uy');
+    expect(trigger.getAttribute('class')).toContain('max-md:min-h-11');
+    // Disabled until the composer has text or title.
+    expect(trigger.getAttribute('disabled')).not.toBeNull();
+
+    const bodyInput = container.querySelector('#social-body')!;
+    const linkInput = container.querySelector('#social-link')!;
+    await act(async () => {
+      setInputValue(bodyInput, 'Ưu đãi Tết 2027 giảm 20%');
+      setInputValue(linkInput, 'https://hoamai.vn/tet-2027');
+      await flushMicrotasks();
+    });
+    expect(trigger.getAttribute('disabled')).toBeNull();
+
+    // Clicking trigger calls social.posts.suggestLabels and shows ProposalSurface + CoworkerAttribution.
+    await act(async () => {
+      clickNode(trigger);
+      await flushMicrotasks();
+    });
+    expect(state.suggestLabelsCalls).toEqual([
+      { text: 'Ưu đãi Tết 2027 giảm 20%', excludeIds: [], language: 'vi' },
+    ]);
+    const surface = picker.querySelector('[data-testid="uy-label-suggest-surface"]')!;
+    expect(surface).toBeTruthy();
+    expect(surface.querySelector('[data-testid="coworker-attribution"]')).toBeTruthy();
+    expect(surface.textContent).toContain('Bài viết nói về ưu đãi dịp Tết.');
+
+    // Mobile 44px touch targets on accept chips and dismiss button.
+    const acceptChips = surface.querySelectorAll('[data-testid="uy-label-accept"]');
+    expect(acceptChips).toHaveLength(2);
+    expect(acceptChips[0]!.getAttribute('class')).toContain('max-md:min-h-11');
+    const dismissBtn = surface.querySelector('[data-testid="uy-label-suggest-dismiss"]')!;
+    expect(dismissBtn.getAttribute('class')).toContain('max-md:min-h-11');
+
+    // 1-click accept on campaign Tết 2027 applies label and triggers prefillUtm().
+    await act(async () => {
+      clickNode(acceptChips[0]!);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="compose-utm-prefilled"]')?.textContent).toContain('Tết 2027');
+    expect(picker.querySelector(`[data-label-id="${CAMP_TET}"]`)?.getAttribute('aria-pressed')).toBe('true');
+
+    // Dismissing remaining suggestion closes surface without applying TAG_PROMO.
+    await act(async () => {
+      clickNode(picker.querySelector('[data-testid="uy-label-suggest-dismiss"]')!);
+      await flushMicrotasks();
+    });
+    expect(picker.querySelector('[data-testid="uy-label-suggest-surface"]')).toBeNull();
+    expect(picker.querySelector(`[data-label-id="${TAG_PROMO}"]`)?.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('supports Uy label suggestions in QuickTagPopover and LabelPicker with 1-click apply, dismiss, empty state, and postId reset (#10318)', async () => {
+    state.aiEnabled = true;
+    state.aiMeter = { aiOn: true, state: 'ok', percent: 25, resetAt: null };
+    state.suggestLabelsImpl = async () => ({
+      suggestions: [{ labelId: TAG_PROMO, reason: 'Nhãn phù hợp bài viết.' }],
+    });
+
+    // QuickTagPopover: suggest -> accept calls setLabels.
+    const popoverContainer = await mountNode(
+      <QuickTagPopover postId={POST_ID} labelIds={[CAMP_TET]} labels={LABELS} canWrite />,
+    );
+    const popoverTrigger = popoverContainer.querySelector('[data-testid="uy-label-suggest-btn"]')!;
+    await act(async () => {
+      clickNode(popoverTrigger);
+      await flushMicrotasks();
+    });
+    expect(state.suggestLabelsCalls).toEqual([{ postId: POST_ID, excludeIds: [CAMP_TET], language: 'vi' }]);
+    const popoverAccept = popoverContainer.querySelector('[data-testid="uy-label-accept"]')!;
+    await act(async () => {
+      clickNode(popoverAccept);
+      await flushMicrotasks();
+    });
+    expect(state.setLabelsCalls).toEqual([{ postId: POST_ID, labelIds: [CAMP_TET, TAG_PROMO] }]);
+
+    // LabelPicker: empty suggestions state renders cleanly without mutating labels.
+    state.suggestLabelsCalls = [];
+    state.setLabelsCalls = [];
+    state.suggestLabelsImpl = async () => ({ suggestions: [] });
+    const detailContainer = await mountNode(
+      <LabelPicker slug="hoa-mai" postId={POST_ID} labelIds={[CAMP_TET]} canWrite />,
+    );
+    await act(async () => {
+      clickNode(detailContainer.querySelector('[data-testid="uy-label-suggest-btn"]')!);
+      await flushMicrotasks();
+    });
+    expect(detailContainer.querySelector('[data-testid="uy-label-suggest-empty"]')?.textContent).toContain('Uy');
+    expect(state.setLabelsCalls).toEqual([]);
+
+    // Budget exhaustion blocks AiActionButton pre-click with aria-disabled="true".
+    state.qc.clear();
+    state.aiMeter = { aiOn: true, state: 'stop', percent: 100, resetAt: '2027-02-01T00:00:00.000Z' };
+    state.suggestLabelsCalls = [];
+    const stoppedContainer = await mountNode(
+      <QuickTagPopover postId={POST_ID} labelIds={[CAMP_TET]} labels={LABELS} canWrite />,
+    );
+    const stoppedBtn = stoppedContainer.querySelector('[data-testid="uy-label-suggest-btn"]')!;
+    expect(stoppedBtn.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => {
+      clickNode(stoppedBtn);
+      await flushMicrotasks();
+    });
+    expect(state.suggestLabelsCalls).toEqual([]);
   });
 });

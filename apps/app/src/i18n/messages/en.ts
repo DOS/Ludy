@@ -27671,6 +27671,7 @@ export const en = {
       social_ideas: 'Post idea suggestions',
       social_summary: 'Report period summaries',
       social_listening_triage: 'Listening mention triage and reply drafts',
+      social_label_suggest: 'Label and campaign suggestions',
       email_draft: 'Drafting email campaigns',
       email_rewrite: 'Rewriting email drafts and subject variants',
       email_campaign_summary: 'Summarizing post-send email campaign results',
@@ -34894,6 +34895,11 @@ export const en = {
       composeHint: 'Optional. Pick a campaign to prefill UTM tags on your link, or add content tags to filter on the calendar and lists.',
       prefilledCompose: 'UTM tags prefilled from the "{name}" campaign.',
       moreLabels: '+{count} more labels: {names}',
+      suggestBtn: 'Suggest labels with {name}',
+      suggestEmpty: '{name} found no matching labels for this post yet.',
+      suggestApply: 'Apply label {name}',
+      suggestDismiss: 'Dismiss',
+      suggestHint: 'Click a suggested label to apply it. Nothing changes until you click.',
     },
     goals: {
       title: 'Monthly goals',
@@ -45155,6 +45161,7 @@ export const en = {
         create: 'Create a post label',
         delete: 'Delete a post label',
         list: 'List post labels',
+        suggest_context: 'Read labels and post context for AI label suggestions',
         update: 'Edit a post label',
       },
       late_id: {

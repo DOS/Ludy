@@ -254,7 +254,7 @@ export interface KernelAdapters {
   // The AI invoice reader; null runs without AI (e-invoice XML still works, PDF and images do not).
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
-  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening'>>) | null;
+  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, and dynamic segment filters (Email plan E9, #546, #8770, #8944, #8946); null runs without AI drafting.
   emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
@@ -1978,6 +1978,7 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.ideas ? { ideas: writer.ideas.bind(writer) } : {}),
     ...(writer.summary ? { summary: writer.summary.bind(writer) } : {}),
     ...(writer.triageListening ? { triageListening: writer.triageListening.bind(writer) } : {}),
+    ...(writer.suggestLabels ? { suggestLabels: writer.suggestLabels.bind(writer) } : {}),
     ...(store && describe
       ? { describeStored: async (file, mime, language, maxChars) => describe({ image: await readVerified(store, file, file.sizeBytes), mime, language, maxChars: maxChars ?? null }) }
       : {}),

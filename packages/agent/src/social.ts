@@ -19,6 +19,12 @@ import { EMPTY_TOOLSET_HASH, hashPrompt, metered } from './meter.ts';
 import { ProofreadChangedError, proofreadChanges } from './proofread.ts';
 import { SUMMARY_MAX, SummaryFigureError, summaryAsk, summaryNumbersOutside, type SummaryRequest } from './summary.ts';
 import { triageSocialListeningWithUy, type SocialListeningAiTriageCheckResult, type SocialListeningAiTriageInput } from './social-listening.ts';
+import {
+  suggestSocialLabels,
+  type SocialLabelSuggestGenerator,
+  type SocialLabelSuggestInput,
+  type SocialLabelSuggestResult,
+} from './social-labels.ts';
 
 function withoutTrustedTexts(text: string, trusted: readonly string[]): string {
   return trusted.reduce((acc, item) => (item ? acc.split(item).join(' ') : acc), text);
@@ -195,6 +201,7 @@ export class SocialWriter {
   private readonly generateDescription: DescribeGenerator;
   private readonly generateIdeas: IdeasGenerator;
   private readonly generateSummary: SummaryGenerator;
+  private readonly generateLabelSuggestions?: SocialLabelSuggestGenerator;
   private readonly aiConfig: AiConfig;
   private readonly timeoutMs: number;
 
@@ -208,9 +215,11 @@ export class SocialWriter {
     generateDescription?: DescribeGenerator,
     generateIdeas?: IdeasGenerator,
     generateSummary?: SummaryGenerator,
+    generateLabelSuggestions?: SocialLabelSuggestGenerator,
   ) {
     this.aiConfig = config;
     this.timeoutMs = config.timeoutMs ?? 60_000;
+    this.generateLabelSuggestions = generateLabelSuggestions;
     this.generateSummary =
       generateSummary ??
       (async ({ system, prompt }) => {
@@ -508,6 +517,16 @@ export class SocialWriter {
   // social.listening_triage, fail-closed on prompt injection or unsafe outputs.
   triageListening(input: SocialListeningAiTriageInput): Promise<SocialListeningAiTriageCheckResult> {
     return triageSocialListeningWithUy(this.aiConfig, input);
+  }
+
+  // Uy's optional label suggestions for a draft or existing post (#10318): strictly outside DB transactions, metered
+  // under social.label_suggest, fail-closed candidate ID intersection.
+  suggestLabels(input: SocialLabelSuggestInput): Promise<SocialLabelSuggestResult> {
+    return suggestSocialLabels(
+      this.aiConfig,
+      input,
+      this.generateLabelSuggestions ? { generator: this.generateLabelSuggestions } : undefined,
+    );
   }
 
   // A rewrite of one text (#583); null when the model gave nothing usable or nothing new.
