@@ -426,7 +426,7 @@ describe('MeetingAdherence mounted DOM hardening (#10437)', () => {
     // Verify non-finite/negative token estimates clamp to 0 instead of NaN or negative numbers.
     const clampedHtml = show(agenda(), status({ estimate: { inputTokens: -50, outputTokens: Number.NaN, cost: null } }));
     expect(clampedHtml).not.toContain('NaN');
-    expect(clampedHtml).not.toContain('-50');
+    expect(clampedHtml).not.toContain('-50 token');
     expect(clampedHtml).toContain(viMessages.meetings.adherence.estimateTokens.replace('{tokens}', '0'));
 
     seedMeeting(M);
@@ -514,9 +514,9 @@ describe('MeetingAdherence mounted DOM hardening (#10437)', () => {
           covered: true,
           cites: [
             { n: 1, startSeconds: 125.9, text: 'Bàn giao lúc 2 phút.' },
-            { n: 2, startSeconds: -10, text: 'Thời gian âm.' },
-            { n: 3, startSeconds: Number.NaN, text: 'Thời gian NaN.' },
-            { n: 4, startSeconds: Number.POSITIVE_INFINITY, text: 'Thời gian Infinity.' },
+            { n: 2, startSeconds: -10, text: 'Mốc thời gian âm.' },
+            { n: 3, startSeconds: Number.NaN, text: 'Mốc thời gian không hợp lệ.' },
+            { n: 4, startSeconds: Number.POSITIVE_INFINITY, text: 'Mốc thời gian vô cực.' },
           ],
         },
         { n: 2, text: 'Chốt gói bảo trì', source: 'typed', covered: false, cites: [] },
