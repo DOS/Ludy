@@ -215,6 +215,14 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/v1/email/contacts/upsert':
+    'external Email API v1 contact upsert (#10369, Slice 2 Step 0): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, optional Idempotency-Key, per-IP + per-key rate limits, 64 KB cap, and upserts CRM party + normalized email contact_point via ludy_email.api_v1_contact_upsert',
+  '/api/v1/email/subscriptions':
+    'external Email API v1 consent and subscription sync (#10369, Slice 2 Step 0): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, strict refusal of PDPL erasure and spam complaint suppressions on opt_in, attested api or double_opt_in / opt_out via ludy_email.api_v1_subscription_record',
+  '/api/v1/email/audiences/:id/members':
+    'external Email API v1 static audience member add/remove (#10369, Slice 2 Step 0): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, static list-only validation and org-scoped contact ownership via ludy_email.api_v1_audience_members_mutate',
+  '/api/v1/email/sequences/:id/enroll':
+    'external Email API v1 sequence enrollment (#10369, Slice 2 Step 0): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, requires approved active sequence and subscribed non-suppressed contact via ludy_email.api_v1_sequence_enroll',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

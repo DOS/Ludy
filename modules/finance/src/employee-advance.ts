@@ -845,6 +845,16 @@ async function resolvePurchaseDocsForClaim(
     )`)
     .where(sql<boolean>`NOT EXISTS (
       SELECT 1
+      FROM ludy_kernel.proposal q
+      WHERE q.org_id = d.org_id
+        AND q.kind = ${VOUCHER_KIND}
+        AND q.command = ${VOUCHER_COMMAND}
+        AND q.status IN ('pending', 'executed')
+        AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
+        AND pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}') = d.id::text
+    )`)
+    .where(sql<boolean>`NOT EXISTS (
+      SELECT 1
       FROM ludy_finance.expense_claim_line ecl
       JOIN ludy_finance.expense_claim ec ON ec.org_id = ecl.org_id AND ec.id = ecl.claim_id
       WHERE ecl.org_id = d.org_id

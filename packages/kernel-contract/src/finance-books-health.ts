@@ -29,6 +29,8 @@ export const zFinanceBooksHealthResult = z.object({
     text: z.string(),
     topKey: z.string().nullable(),
   }),
+  receivedPendingReview: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
 });
 
 export type FinanceBooksHealthResult = z.infer<typeof zFinanceBooksHealthResult>;

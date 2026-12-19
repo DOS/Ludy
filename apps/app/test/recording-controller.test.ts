@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   create: vi.fn(async (..._args: unknown[]) => ({ meetingId: 'm1' })),
   heartbeat: vi.fn(async (..._args: unknown[]) => ({ open: true })),
   linkAdd: vi.fn(async (..._args: unknown[]) => ({})),
+  agendaLink: vi.fn(async (..._args: unknown[]) => ({})),
   upload: vi.fn(async (..._args: unknown[]) => undefined),
   invalidate: vi.fn(async () => undefined),
 }));
@@ -21,7 +22,7 @@ vi.mock('../src/lib/api.ts', () => ({
       create: { call: api.create },
       captureHeartbeat: { call: api.heartbeat },
       links: { add: { call: api.linkAdd } },
-      agenda: { link: { call: vi.fn() } },
+      agenda: { link: { call: api.agendaLink } },
     },
   },
   queryClient: { invalidateQueries: api.invalidate },
@@ -33,7 +34,7 @@ vi.mock('../src/lib/api.ts', () => ({
 const toasts = vi.hoisted(() => [] as Array<{ message: string; tone: string }>);
 vi.mock('../src/lib/toast.ts', () => ({ toast: (message: string, tone: string) => void toasts.push({ message, tone }) }));
 
-const { getRecorderSnapshot, pauseOrResume, recordingLeftItsOrg, resetRecorderForTests, setRecorderNavigator, setRecorderTranslator, startRecording, stop, stopAndSave, subscribeRecorder, uploadRecording } = await import('../src/lib/recording-controller.ts');
+const { getRecorderSnapshot, isOwnRecording, pauseOrResume, recordingLeftItsOrg, resetRecorderForTests, setRecorderNavigator, setRecorderTranslator, startRecording, stop, stopAndSave, subscribeRecorder, uploadRecording } = await import('../src/lib/recording-controller.ts');
 const { getLocalRecording } = await import('../src/lib/recording-indicator.ts');
 
 function memoryStore(): ChunkStore {
@@ -100,6 +101,8 @@ beforeEach(() => {
   api.upload.mockClear();
   api.heartbeat.mockClear();
   api.linkAdd.mockClear();
+  api.agendaLink.mockClear();
+  api.invalidate.mockClear();
   api.create.mockClear();
 });
 afterEach(() => {
@@ -649,5 +652,374 @@ describe('teardown and recovery', () => {
     expect(locks).toHaveLength(3);
     expect(locks.slice(0, 2).map((l) => l.released)).toEqual([true, true]);
     expect(locks[2]?.released).toBe(false);
+  });
+});
+
+// Hardening (#10426): stop-reason ordering, live stopFallback, all-tracks-ended auto-stop, post-upload isolation,
+// cross-org navigation guard, abortStart and start-throw cleanup, concurrent busyId, throwing subscribers, and wake-lock/document guards.
+describe('controller hardening (#10426)', () => {
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+  };
+
+  it('awaits pending markStopped("user") before onStopped fallback so unknown never clobbers user', async () => {
+    const base = memoryStore();
+    const stopReasonsWritten: Array<RecordingMeta['stopped']> = [];
+    let releaseUserStop: () => void = () => undefined;
+    let held = false;
+    const store: ChunkStore = {
+      ...base,
+      put: async (meta) => {
+        if (meta.stopped !== undefined) stopReasonsWritten.push(meta.stopped);
+        if (meta.stopped === 'user' && !held) {
+          held = true;
+          await new Promise<void>((resolve) => void (releaseUserStop = resolve));
+        }
+        return base.put(meta);
+      },
+    };
+    await startRecording(input(store));
+    stop();
+    await settle();
+    expect(api.upload).not.toHaveBeenCalled();
+    releaseUserStop();
+    await settle();
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(api.upload.mock.calls[0]?.[4]).toBeUndefined();
+    expect(stopReasonsWritten).toContain('user');
+    expect(stopReasonsWritten).not.toContain('unknown');
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('awaits pending markStopped("mic_lost") and auto-stops when all tracks end without recorder.onstop', async () => {
+    const base = memoryStore();
+    const stopReasonsWritten: Array<RecordingMeta['stopped']> = [];
+    let releaseMicLost: () => void = () => undefined;
+    let held = false;
+    const store: ChunkStore = {
+      ...base,
+      put: async (meta) => {
+        if (meta.stopped !== undefined) stopReasonsWritten.push(meta.stopped);
+        if (meta.stopped === 'mic_lost' && !held) {
+          held = true;
+          await new Promise<void>((resolve) => void (releaseMicLost = resolve));
+        }
+        return base.put(meta);
+      },
+    };
+    const micTrack = Object.assign(new EventTarget(), {
+      readyState: 'live' as 'live' | 'ended',
+      stopped: false,
+      stop() {
+        this.stopped = true;
+      },
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [micTrack], getAudioTracks: () => [micTrack] }) } });
+    await startRecording(input(store));
+    micTrack.readyState = 'ended';
+    micTrack.dispatchEvent(new Event('ended'));
+    await settle();
+    expect(api.upload).not.toHaveBeenCalled();
+    releaseMicLost();
+    await settle();
+    expect(micTrack.stopped).toBe(true);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(api.upload.mock.calls[0]?.[4]).toBe('mic_lost');
+    expect(stopReasonsWritten).toContain('mic_lost');
+    expect(stopReasonsWritten).not.toContain('unknown');
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('finishes a live recorder whose stop() never emits onstop via stopFallback and releases tracks', async () => {
+    await startRecording(input(memoryStore()));
+    const recorder = FakeRecorder.last!;
+    recorder.ondataavailable?.({ data: new Blob(['audio']) });
+    recorder.stop = () => {
+      // Stuck browser/hardware stream: stays active and never fires onstop.
+    };
+    stop();
+    await settle();
+    expect(getRecorderSnapshot().phase).toBe('uploading');
+    expect(api.upload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5000);
+    await flush();
+    expect(track.stopped).toBe(true);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(api.upload.mock.calls[0]?.[4]).toBeUndefined();
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('ignores stale track ended events from superseded sessions and does not auto-stop tracks lacking readyState', async () => {
+    const staleTrack = Object.assign(new EventTarget(), {
+      readyState: 'live' as 'live' | 'ended',
+      stopped: false,
+      stop() {
+        this.stopped = true;
+      },
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [staleTrack], getAudioTracks: () => [staleTrack] }) } });
+    await startRecording(input(memoryStore()));
+    stop();
+    await settle();
+    expect(api.upload).toHaveBeenCalledTimes(1);
+
+    const mockTrackWithoutReadyState = Object.assign(new EventTarget(), {
+      stopped: false,
+      stop() {
+        this.stopped = true;
+      },
+    });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [mockTrackWithoutReadyState], getAudioTracks: () => [mockTrackWithoutReadyState] }) } });
+    await startRecording(input(memoryStore()));
+
+    staleTrack.readyState = 'ended';
+    staleTrack.dispatchEvent(new Event('ended'));
+    mockTrackWithoutReadyState.dispatchEvent(new Event('ended'));
+    await vi.advanceTimersByTimeAsync(1500);
+    await flush();
+
+    expect(getRecorderSnapshot().phase).toBe('recording');
+    expect(mockTrackWithoutReadyState.stopped).toBe(false);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates post-upload store.remove and invalidateQueries failures and removes deleted IDs from ownIds', async () => {
+    const base = memoryStore();
+    const meta: RecordingMeta = {
+      id: 'r-remove-fail', scope: 'acme:u1', meetingId: 'm9', title: 'Họp', kind: 'audio', mimeType: 'audio/webm', startedAt: 0, chunkCount: 1, elapsedMs: 5000, updatedAt: 0,
+    };
+    await base.put(meta);
+    await base.append(meta.id, 0, new Blob(['audio']));
+    const failingRemoveStore: ChunkStore = {
+      ...base,
+      remove: vi.fn(async () => Promise.reject(new Error('idb locked'))),
+    };
+    const open = vi.fn();
+    setRecorderNavigator(open);
+    const ok = await uploadRecording(failingRemoveStore, 'acme', meta, false, true);
+    expect(ok).toBe(true);
+    expect(api.invalidate).toHaveBeenCalledWith({ queryKey: ['meetings'] });
+    expect(getRecorderSnapshot().error).toBeNull();
+    expect(toasts.at(-1)?.tone).toBe('success');
+    expect(toasts.some((t) => t.message.includes('record.uploadFailed'))).toBe(false);
+    expect(open).toHaveBeenCalledWith('acme', 'm9');
+
+    // Now verify invalidateQueries failure still returns true and cleans ownIds after store.remove succeeds.
+    const store2 = memoryStore();
+    api.invalidate.mockImplementationOnce(async () => Promise.reject(new Error('query cache failed')));
+    await startRecording(input(store2));
+    const liveId = (await store2.list('acme:u1'))[0]!.id;
+    expect(isOwnRecording(liveId)).toBe(true);
+    stop();
+    await settle();
+    expect(await store2.list('acme:u1')).toHaveLength(0);
+    expect(isOwnRecording(liveId)).toBe(false);
+    expect(getRecorderSnapshot().error).toBeNull();
+    expect(getRecorderSnapshot().phase).toBe('idle');
+    expect(toasts.at(-1)?.tone).toBe('success');
+    expect(toasts.some((t) => t.message.includes('record.uploadFailed'))).toBe(false);
+  });
+
+  it('does not navigate back to the old org when pathname switches to another org mid-upload', async () => {
+    const open = vi.fn();
+    setRecorderNavigator(open);
+    let finishUpload: () => void = () => undefined;
+    api.upload.mockImplementationOnce(() => new Promise<undefined>((resolve) => void (finishUpload = () => resolve(undefined))));
+    await startRecording(input(memoryStore()));
+    stop();
+    await settle();
+    (window as unknown as { location: { pathname: string } }).location.pathname = '/beta/meetings/record';
+    finishUpload();
+    await settle();
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    expect(toasts.at(-1)?.tone).toBe('success');
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('skips prefill links when abortStart is set during meetings.create and suppresses quiet prefillFailed toasts', async () => {
+    let finishCreate: (v: { meetingId: string }) => void = () => undefined;
+    api.create.mockImplementationOnce(() => new Promise<{ meetingId: string }>((resolve) => void (finishCreate = resolve)));
+    const starting = startRecording({
+      ...input(memoryStore()),
+      prefill: { partyId: 'p1', calendarEventId: 'c1', agendaId: 'a1' },
+    });
+    await flush();
+    const leaving = stopAndSave({ quiet: true });
+    finishCreate({ meetingId: 'm1' });
+    await starting;
+    await leaving;
+    expect(api.linkAdd).not.toHaveBeenCalled();
+    expect(api.agendaLink).not.toHaveBeenCalled();
+    expect(toasts).toHaveLength(0);
+    expect(getRecorderSnapshot().phase).toBe('idle');
+
+    // Also verify a prefill rejection while quiet/abortStart is active emits no links.prefillFailed toast.
+    let failLink: (err: Error) => void = () => undefined;
+    api.linkAdd.mockImplementationOnce(() => new Promise((_, reject) => void (failLink = reject)));
+    const starting2 = startRecording({
+      ...input(memoryStore()),
+      prefill: { calendarEventId: 'c2' },
+    });
+    await flush();
+    const leaving2 = stopAndSave({ quiet: true });
+    failLink(new Error('link down'));
+    await starting2;
+    await leaving2;
+    expect(toasts).toHaveLength(0);
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('cleans up the 0-chunk IDB orphan, ownIds, and quiet state when recorder.start() throws', async () => {
+    const store = memoryStore();
+    const createdIds: string[] = [];
+    const trackedStore: ChunkStore = {
+      ...store,
+      put: async (meta) => {
+        createdIds.push(meta.id);
+        return store.put(meta);
+      },
+    };
+    let leaving: Promise<void> | null = null;
+    class FailingStartRecorder extends FakeRecorder {
+      override start() {
+        leaving = stopAndSave({ quiet: true });
+        throw new Error('encoder init failed');
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FailingStartRecorder);
+    await startRecording(input(trackedStore));
+    await leaving;
+    expect(createdIds).toHaveLength(1);
+    expect(await store.list('acme:u1')).toHaveLength(0);
+    expect(isOwnRecording(createdIds[0]!)).toBe(false);
+    expect(getRecorderSnapshot()).toMatchObject({ phase: 'idle', meetingId: null, slug: null });
+    expect(getRecorderSnapshot().error).toContain('encoder init failed');
+    expect(track.stopped).toBe(true);
+    expect(api.heartbeat).toHaveBeenLastCalledWith({ meetingId: 'm1', end: true });
+
+    // A subsequent recording still announces success (quiet was reset).
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    await startRecording(input(store));
+    stop();
+    await settle();
+    expect(toasts.at(-1)?.tone).toBe('success');
+  });
+
+  it('preserves concurrent inFlight busyId when onStopped exits in finally', async () => {
+    const sharedId = '00000000-0000-0000-0000-000000000001' as const;
+    const store = memoryStore();
+    const recovered: RecordingMeta = {
+      id: sharedId, scope: 'acme:u1', meetingId: 'm-rec', title: 'Họp cũ', kind: 'audio', mimeType: 'audio/webm', startedAt: 0, chunkCount: 1, elapsedMs: 5000, updatedAt: 0,
+    };
+    await store.put(recovered);
+    await store.append(sharedId, 0, new Blob(['old']));
+    let finishRecovery: () => void = () => undefined;
+    api.upload.mockImplementationOnce(() => new Promise<undefined>((resolve) => void (finishRecovery = () => resolve(undefined))));
+    const recoveryPromise = uploadRecording(store, 'acme', recovered);
+    await flush();
+    expect(getRecorderSnapshot().busyId).toBe(sharedId);
+
+    const uuidSpy = vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(sharedId);
+    try {
+      await startRecording(input(memoryStore()));
+    } finally {
+      uuidSpy.mockRestore();
+    }
+    stop();
+    await settle();
+    expect(getRecorderSnapshot().phase).toBe('idle');
+    expect(getRecorderSnapshot().busyId).toBe(sharedId);
+
+    finishRecovery();
+    await expect(recoveryPromise).resolves.toBe(true);
+    expect(getRecorderSnapshot().busyId).toBeNull();
+  });
+
+  it('isolates throwing subscribers in patch() so later listeners and stopAndSave still run', async () => {
+    const seen: string[] = [];
+    const offBad = subscribeRecorder(() => {
+      throw new Error('broken listener');
+    });
+    const offGood = subscribeRecorder(() => {
+      seen.push(getRecorderSnapshot().phase);
+    });
+    try {
+      await startRecording(input(memoryStore()));
+      const leaving = stopAndSave({ quiet: true });
+      await settle();
+      await expect(leaving).resolves.toBeUndefined();
+      // stop() sets phase='uploading', uploadRecording() sets busyId while still uploading, then finally returns to 'idle'.
+      expect(seen).toEqual(['starting', 'recording', 'uploading', 'uploading', 'idle']);
+    } finally {
+      offBad();
+      offGood();
+    }
+  });
+
+  it('does not re-acquire or leak wake lock once stoppedHandled is true', async () => {
+    const locks: Array<{ released: boolean; release(): Promise<void> }> = [];
+    let resolvePendingLock: (lock: { released: boolean; release(): Promise<void> }) => void = () => undefined;
+    const wakeRequest = vi.fn(async () => {
+      if (locks.length === 0) {
+        const first = { released: false, release: async () => void (first.released = true) };
+        locks.push(first);
+        return first;
+      }
+      return await new Promise<{ released: boolean; release(): Promise<void> }>((resolve) => {
+        resolvePendingLock = resolve;
+      });
+    });
+    vi.stubGlobal('navigator', { wakeLock: { request: wakeRequest }, mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } });
+
+    const base = memoryStore();
+    let releaseChunk: () => void = () => undefined;
+    let held = false;
+    const store: ChunkStore = {
+      ...base,
+      append: async (id, seq, chunk) => {
+        if (!held) {
+          held = true;
+          await new Promise<void>((resolve) => void (releaseChunk = resolve));
+        }
+        return base.append(id, seq, chunk);
+      },
+    };
+    await startRecording(input(store));
+    expect(wakeRequest).toHaveBeenCalledTimes(1);
+
+    // Start an in-flight wake-lock re-acquisition before stop.
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(wakeRequest).toHaveBeenCalledTimes(2);
+
+    // Trigger stop so onStopped sets stoppedHandled = true while awaiting the held chunk write.
+    stop();
+    await flush();
+
+    // Even if the recorder still reports active, visibilitychange after stoppedHandled must not request a new wake lock.
+    FakeRecorder.last!.state = 'recording';
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(wakeRequest).toHaveBeenCalledTimes(2);
+
+    // The in-flight lock that resolves after stoppedHandled must be released immediately.
+    const lateLock = { released: false, release: async () => void (lateLock.released = true) };
+    resolvePendingLock(lateLock);
+    await flush();
+    expect(lateLock.released).toBe(true);
+
+    releaseChunk();
+    await settle();
+    expect(locks[0]?.released).toBe(true);
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('guards syncSideEffects when window exists but document is undefined', async () => {
+    vi.stubGlobal('document', undefined);
+    await startRecording(input(memoryStore()));
+    expect(getRecorderSnapshot().phase).toBe('recording');
+    stop();
+    await settle();
+    expect(getRecorderSnapshot().phase).toBe('idle');
   });
 });
