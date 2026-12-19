@@ -2381,6 +2381,12 @@ export const zSocialPostCreate = z.strictObject({
   aiAssisted: z.literal(true).optional(),
   // The idea the post is made from (#701): linked to it, its labels copied, moved to drafted.
   ideaId: zId.optional(),
+  // Optional campaign and content tags attached on creation (#10271).
+  labelIds: z
+    .array(zId)
+    .max(10)
+    .refine((ids) => new Set(ids).size === ids.length, 'labels repeat')
+    .optional(),
 });
 
 export const zSocialPostUpdate = z.strictObject({
@@ -2554,6 +2560,8 @@ export const zSocialVariant = z.object({
   // The platform's own id of the published post, which the conversation core's comment threads are under (#2303).
   externalPostId: z.string().nullable(),
   publishedAt: z.string().nullable(),
+  // Reached the deterministic >=2x channel median threshold (#1132, #10272).
+  outperforming: z.boolean(),
   // Taken down from its platform (#860): when, who asked and why; removal: where an ask on a published channel stands.
   removedAt: z.string().nullable(),
   removedBy: zId.nullable(),
@@ -2804,6 +2812,12 @@ export const zSocialViewFilters = z.strictObject({
   tab: z.enum(SOCIAL_VIEW_TABS).optional(),
   channel: zId.optional(),
   label: zId.optional(),
+  campaign: zId.optional(),
+  tags: z
+    .array(zId)
+    .max(5)
+    .refine((ids) => new Set(ids).size === ids.length, 'tags repeat')
+    .optional(),
   q: z.string().trim().min(1).max(200).optional(),
   from: zLocalDate.optional(),
   to: zLocalDate.optional(),
@@ -3238,6 +3252,41 @@ export const zSocialMetricsRow = z.object({
   // Clicks on its short link (#706); null when it went out without one.
   clicks: z.number().int().nullable(),
 });
+
+// Maximum posts per batched social.metrics.forPosts read (#10272).
+export const SOCIAL_POST_METRICS_MAX = 200;
+
+export const zSocialPostPerformanceVariant = z.object({
+  variantId: zId,
+  connectionId: zId,
+  provider: z.string(),
+  channelName: z.string(),
+  outperforming: z.boolean(),
+  metrics: z.record(z.string(), z.number()),
+  shortLinkClicks: z.number().int().nullable(),
+  capturedAt: z.string().nullable(),
+});
+
+export const zSocialPostPerformance = z.object({
+  postId: zId,
+  impressions: z.number().int().nullable(),
+  reach: z.number().int().nullable(),
+  views: z.number().int().nullable(),
+  reactions: z.number().int().nullable(),
+  comments: z.number().int().nullable(),
+  shares: z.number().int().nullable(),
+  saves: z.number().int().nullable(),
+  clicks: z.number().int().nullable(),
+  shortLinkClicks: z.number().int().nullable(),
+  engagement: z.number().int().nullable(),
+  engagementRate: zEngagementRate.nullable(),
+  outperforming: z.boolean(),
+  capturedAt: z.string().nullable(),
+  hasMetrics: z.boolean(),
+  variants: z.array(zSocialPostPerformanceVariant),
+});
+export type SocialPostPerformanceVariant = z.infer<typeof zSocialPostPerformanceVariant>;
+export type SocialPostPerformance = z.infer<typeof zSocialPostPerformance>;
 
 // A post a channel published outside Ludy (#1054), brought in for its counts; url is its https page on the platform.
 export const zSocialExternalPost = z.object({

@@ -20,11 +20,13 @@ import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
   computeBriefSha256,
+  computeLedgerEntriesFingerprint,
   computeLedgerFingerprint,
   computeTotalTaxPayable,
   computeVatPayable,
   positivePayable,
   quarterOfMonth,
+  relevantReceiptPeriodsForMonth,
   requiredConfirmationRiskLevel,
   resolveConfirmationStatus,
   type OwnerTaxBriefCitSummary,
@@ -59,6 +61,12 @@ export const zTaxBriefConfirmInput = z.object({
     .transform((v) => v.trim().toLowerCase())
     .refine((v) => SHA256_HEX_RE.test(v), {
       message: 'Mã vân tay sổ kế toán phải gồm đúng 64 ký tự thập lục phân',
+    }),
+  briefSha256: z
+    .string()
+    .transform((v) => v.trim().toLowerCase())
+    .refine((v) => SHA256_HEX_RE.test(v), {
+      message: 'Mã băm SHA-256 tờ trình thuế phải gồm đúng 64 ký tự thập lục phân',
     }),
 });
 export type TaxBriefConfirmInput = z.infer<typeof zTaxBriefConfirmInput>;
@@ -145,7 +153,7 @@ async function readLedgerFingerprint(
   legalEntityId: string,
   period: string,
   upToDate: string,
-): Promise<string> {
+): Promise<{ ledgerFingerprint: string; ledgerEntriesFingerprint: string }> {
   const { rows: entryRows } = await sql<{
     entry_count: string;
     max_entry_id: string | null;
@@ -176,6 +184,7 @@ async function readLedgerFingerprint(
       AND l.legal_entity_id = ${legalEntityId}::uuid
       AND e.entry_date <= ${upToDate}::date`.execute(ctx.trx);
 
+  const relevantPeriods = [...relevantReceiptPeriodsForMonth(period)];
   const { rows: receiptRows } = await sql<{
     receipt_count: string;
     latest_receipt_id: string | null;
@@ -188,19 +197,21 @@ async function readLedgerFingerprint(
         FROM ludy_finance.tax_filing_receipt r2
         WHERE r2.org_id = ${ctx.orgId}::uuid
           AND r2.legal_entity_id = ${legalEntityId}::uuid
+          AND r2.period = ANY(${relevantPeriods}::text[])
         ORDER BY r2.created_at DESC, r2.id DESC
         LIMIT 1
       ) AS latest_receipt_id,
       pg_catalog.max(r.created_at)::text AS latest_receipt_created_at
     FROM ludy_finance.tax_filing_receipt r
     WHERE r.org_id = ${ctx.orgId}::uuid
-      AND r.legal_entity_id = ${legalEntityId}::uuid`.execute(ctx.trx);
+      AND r.legal_entity_id = ${legalEntityId}::uuid
+      AND r.period = ANY(${relevantPeriods}::text[])`.execute(ctx.trx);
 
   const e = entryRows[0];
   const l = lineRows[0];
   const r = receiptRows[0];
 
-  return computeLedgerFingerprint({
+  const entriesInput = {
     period,
     legalEntityId,
     entryCount: e?.entry_count ?? '0',
@@ -209,10 +220,17 @@ async function readLedgerFingerprint(
     lineCount: l?.line_count ?? '0',
     sumDebit: l?.sum_debit ?? '0',
     sumCredit: l?.sum_credit ?? '0',
-    receiptCount: r?.receipt_count ?? '0',
-    latestReceiptId: r?.latest_receipt_id ?? null,
-    latestReceiptCreatedAt: r?.latest_receipt_created_at ?? null,
-  });
+  };
+
+  return {
+    ledgerEntriesFingerprint: computeLedgerEntriesFingerprint(entriesInput),
+    ledgerFingerprint: computeLedgerFingerprint({
+      ...entriesInput,
+      receiptCount: r?.receipt_count ?? '0',
+      latestReceiptId: r?.latest_receipt_id ?? null,
+      latestReceiptCreatedAt: r?.latest_receipt_created_at ?? null,
+    }),
+  };
 }
 
 async function computeOwnerTaxBriefSnapshot(
@@ -232,7 +250,7 @@ async function computeOwnerTaxBriefSnapshot(
   const ledgerBalances = await readLedgerTaxBalances(ctx, legalEntityId, b.last);
   const vatReport = await loadVatReport(ctx, period, legalEntityId);
   const audit = await financeTaxRiskAuditPeriod(ctx, { month: period, legalEntityId });
-  const ledgerFingerprint = await readLedgerFingerprint(ctx, legalEntityId, period, b.last);
+  const { ledgerFingerprint, ledgerEntriesFingerprint } = await readLedgerFingerprint(ctx, legalEntityId, period, b.last);
 
   const hasReturnActivity =
     vatReport.output.documents.length > 0 ||
@@ -355,6 +373,7 @@ async function computeOwnerTaxBriefSnapshot(
     totalTaxPayable,
     risk,
     ledgerFingerprint,
+    ledgerEntriesFingerprint,
   };
   const briefSha256 = computeBriefSha256(snapshot);
   return { snapshot, briefSha256 };
@@ -370,7 +389,15 @@ export const taxBriefPeriod = defineQuery({
 
     const latest = await ctx.trx
       .selectFrom('ludy_finance.owner_tax_confirmation')
-      .select(['id', 'confirmed_by', 'confirmed_at', 'risk_level', 'ledger_fingerprint', 'brief_sha256'])
+      .select([
+        'id',
+        'confirmed_by',
+        'confirmed_at',
+        'risk_level',
+        'ledger_fingerprint',
+        'brief_sha256',
+        sql<string | null>`brief_snapshot ->> 'ledgerEntriesFingerprint'`.as('ledger_entries_fingerprint'),
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('period', '=', input.period)
@@ -399,8 +426,18 @@ export const taxBriefPeriod = defineQuery({
     }
 
     const { confirmationStatus, invalidatedReason } = resolveConfirmationStatus(
-      snapshot.ledgerFingerprint,
-      latest?.ledger_fingerprint ?? null,
+      {
+        ledgerFingerprint: snapshot.ledgerFingerprint,
+        briefSha256,
+        ledgerEntriesFingerprint: snapshot.ledgerEntriesFingerprint ?? null,
+      },
+      latest
+        ? {
+            ledgerFingerprint: latest.ledger_fingerprint,
+            briefSha256: latest.brief_sha256,
+            ledgerEntriesFingerprint: latest.ledger_entries_fingerprint,
+          }
+        : null,
     );
 
     return {
@@ -431,14 +468,16 @@ export const taxBriefConfirm = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
 
     const { snapshot, briefSha256 } = await computeOwnerTaxBriefSnapshot(ctx, input.period, legalEntityId);
-    if (snapshot.ledgerFingerprint !== input.ledgerFingerprint) {
+    if (snapshot.ledgerFingerprint !== input.ledgerFingerprint || briefSha256 !== input.briefSha256) {
       throw new DomainError(
         'TAX_BRIEF_STALE',
         409,
-        'Sổ kế toán đã thay đổi sau khi tạo tờ trình thuế; hãy tải lại tờ trình trước khi xác nhận',
+        'Dữ liệu tờ trình thuế đã thay đổi sau khi tải; hãy tải lại tờ trình trước khi xác nhận',
         {
           expectedFingerprint: snapshot.ledgerFingerprint,
           providedFingerprint: input.ledgerFingerprint,
+          expectedBriefSha256: briefSha256,
+          providedBriefSha256: input.briefSha256,
         },
       );
     }

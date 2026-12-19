@@ -118,6 +118,7 @@ describe('@Vy client portal feedback & revision digest (#8704)', () => {
       FB_APPROVED,
     ]);
     expect(out.summary).toContain('4 phản hồi');
+    expect(out.summary).toContain('tối đa 60 mục gần nhất');
     expect(out.items[0]?.taskTitle).toBe('Thiết kế trang chủ');
     expect(out.items[0]?.suggestedTaskTitle).toContain('Chỉnh sửa');
     expect(out.items[0]?.draftReply).toContain('Chào Anh Tuấn');
@@ -132,6 +133,7 @@ describe('@Vy client portal feedback & revision digest (#8704)', () => {
     expect(det.tainted).toBe(true);
     expect(det.counts.total).toBe(4);
     expect(det.summary).toContain('4 client feedback item(s)');
+    expect(det.summary).toContain('latest up to 60 reviewed');
     expect(det.summary).toContain('2 unreplied');
     expect(det.items[0]?.suggestedTaskTitle).toContain('Revise');
     expect(det.items[0]?.draftReply).toContain('Hi Anh Tuấn');
@@ -343,5 +345,231 @@ describe('@Vy client portal feedback & revision digest (#8704)', () => {
     expect(serialized).not.toContain('100 million');
     expect(det.items[0]?.authorName).toBe('Khách hàng');
     expect(det.items[0]?.taskTitle).toBeNull();
+  });
+
+  it('uses scope-bounded all-replied wording for the latest 60 reviewed feedback items in VI and EN (#8722 Req #5)', () => {
+    const allRepliedFeedback = SAMPLE_INPUT.feedback.map((item) => ({
+      ...item,
+      replyBody: item.replyBody ?? 'Nhóm đã phản hồi đầy đủ.',
+    }));
+
+    const detVi = buildDeterministicPortalFeedbackDigest({
+      ...SAMPLE_INPUT,
+      locale: 'vi',
+      feedback: allRepliedFeedback,
+    });
+    expect(detVi.summary).toContain('tối đa 60 mục gần nhất');
+    expect(detVi.summary).toContain('các mục đã rà soát đều đã được phản hồi');
+    expect(detVi.summary).not.toContain('tất cả đều đã được phản hồi');
+
+    const detEn = buildDeterministicPortalFeedbackDigest({
+      ...SAMPLE_INPUT,
+      locale: 'en',
+      feedback: allRepliedFeedback,
+    });
+    expect(detEn.summary).toContain('latest up to 60 reviewed');
+    expect(detEn.summary).toContain('all reviewed items already replied');
+    expect(detEn.summary).not.toContain('all already replied');
+  });
+
+  it('refuses AI prose that contradicts source feedback verdicts or summary counts (#8722 Req #2)', async () => {
+    // 1) Claiming approval on a changes_requested item -> refused (EN + VI)
+    const approvedClaimOnChanges = await summarizeProjectPortalFeedback(
+      { ...SAMPLE_INPUT, locale: 'en' },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'There are 2 revision requests and 1 approval.',
+            items: [
+              {
+                sourceFeedbackId: FB_UNREPLIED_CHANGES,
+                issueSummary: 'The client approved the design with no issues.',
+                suggestedTaskTitle: 'Confirm homepage sign-off',
+                draftReply: 'Thank you for approving the homepage design.',
+              },
+            ],
+          },
+        }),
+      },
+    );
+    expect(approvedClaimOnChanges.source).toBe('deterministic');
+    expect(approvedClaimOnChanges.fallbackReason).toBe('leak_refused');
+
+    const viApprovedClaimOnComment = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'Có 2 yêu cầu chỉnh sửa và 1 nhận xét.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_COMMENT,
+            issueSummary: 'Chị Hương đã duyệt hạng mục này.',
+            suggestedTaskTitle: 'Xác nhận hoàn tất',
+            draftReply: 'Cảm ơn chị đã xác nhận duyệt.',
+          },
+        ],
+      },
+      SAMPLE_INPUT,
+    );
+    expect(viApprovedClaimOnComment).toBeNull();
+
+    // 2) Claiming revision request on an approved item -> refused
+    const revisionClaimOnApproved = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'Có 2 yêu cầu chỉnh sửa và 1 đã duyệt.',
+        items: [
+          {
+            sourceFeedbackId: FB_APPROVED,
+            issueSummary: 'Chị Mai yêu cầu chỉnh sửa bố cục trang chủ.',
+            suggestedTaskTitle: 'Chỉnh sửa trang chủ theo góp ý',
+            draftReply: 'Nhóm đã nhận yêu cầu chỉnh sửa của chị.',
+          },
+        ],
+      },
+      SAMPLE_INPUT,
+    );
+    expect(revisionClaimOnApproved).toBeNull();
+
+    // 3) Misstated summary counts or false "all replied" claim -> refused
+    const wrongCountSummary = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'Portal has 5 revision requests and 3 approvals.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Client asked to brighten mobile subtitle contrast.',
+            suggestedTaskTitle: 'Improve mobile subtitle contrast',
+            draftReply: 'Thanks for the note. We will adjust the subtitle contrast soon.',
+          },
+        ],
+      },
+      { ...SAMPLE_INPUT, locale: 'en' },
+    );
+    expect(wrongCountSummary).toBeNull();
+
+    const falseAllRepliedSummary = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'All feedback items are already replied on this portal.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Client asked to brighten mobile subtitle contrast.',
+            suggestedTaskTitle: 'Improve mobile subtitle contrast',
+            draftReply: 'Thanks for the note. We will share an updated build for your approval soon.',
+          },
+        ],
+      },
+      { ...SAMPLE_INPUT, locale: 'en' },
+    );
+    expect(falseAllRepliedSummary).toBeNull();
+
+    // 4) Claiming approval in summary when counts.approved === 0 -> refused
+    const noApprovedInput: ProjectPortalFeedbackDigestInput = {
+      ...SAMPLE_INPUT,
+      locale: 'en',
+      feedback: SAMPLE_INPUT.feedback.filter((fb) => fb.verdict !== 'approved'),
+    };
+    const phantomApprovalSummary = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'The client approved the homepage layout.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Client asked to adjust mobile subtitle color.',
+            suggestedTaskTitle: 'Adjust mobile subtitle color',
+            draftReply: 'Thanks for the feedback, we will update it soon.',
+          },
+        ],
+      },
+      noApprovedInput,
+    );
+    expect(phantomApprovalSummary).toBeNull();
+
+    // 5) Negated or future-purpose approval language on changes_requested MUST remain valid
+    const validFutureApprovalDraft = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'There are 2 revision requests and 2 unreplied items in the latest up to 60 feedback items.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Client has not approved the subtitle contrast on mobile yet.',
+            suggestedTaskTitle: 'Adjust homepage subtitle contrast for mobile',
+            draftReply: 'Hi Anh Tuan, we will update the subtitle color and share a revised build for your approval soon.',
+          },
+        ],
+      },
+      { ...SAMPLE_INPUT, locale: 'en' },
+    );
+    expect(validFutureApprovalDraft).not.toBeNull();
+    expect(validFutureApprovalDraft?.items).toHaveLength(1);
+
+    // 6) Zero-count summaries, verdict-qualified total phrases, and polite VI future-approval drafts MUST remain valid
+    const validZeroCountEn = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'Portal has 0 approved items and 2 feedback items requesting changes in the latest up to 60 feedback items.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Client asked to adjust mobile subtitle contrast.',
+            suggestedTaskTitle: 'Adjust mobile subtitle contrast',
+            draftReply: 'Thanks for the note, we will share a revised build soon.',
+          },
+        ],
+      },
+      noApprovedInput,
+    );
+    expect(validZeroCountEn).not.toBeNull();
+
+    const validZeroCountAndPoliteVi = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'Cổng có 0 mục đã duyệt, 2 phản hồi yêu cầu chỉnh sửa và 2 phản hồi chưa được trả lời.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Anh Tuấn cần đổi màu chữ tiêu đề phụ trên điện thoại.',
+            suggestedTaskTitle: 'Điều chỉnh màu chữ tiêu đề phụ trên di động',
+            draftReply: 'Chào Anh Tuấn, nhóm sẽ sửa màu chữ và gửi lại để anh xác nhận duyệt sớm nhé.',
+          },
+        ],
+      },
+      { ...noApprovedInput, locale: 'vi' },
+    );
+    expect(validZeroCountAndPoliteVi).not.toBeNull();
+
+    const onlyApprovedInput: ProjectPortalFeedbackDigestInput = {
+      ...SAMPLE_INPUT,
+      locale: 'vi',
+      feedback: SAMPLE_INPUT.feedback.filter((fb) => fb.verdict === 'approved'),
+    };
+    const validZeroRevisionVi = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'Có 0 yêu cầu chỉnh sửa và 1 phản hồi đã duyệt.',
+        items: [
+          {
+            sourceFeedbackId: FB_APPROVED,
+            issueSummary: 'Chị Mai đã duyệt bố cục trang chủ.',
+            suggestedTaskTitle: 'Chốt bàn giao trang chủ',
+            draftReply: 'Cảm ơn Chị Mai đã xác nhận duyệt bố cục.',
+          },
+        ],
+      },
+      onlyApprovedInput,
+    );
+    expect(validZeroRevisionVi).not.toBeNull();
+
+    // 7) 4+ digit hallucinated counts MUST also be caught and refused
+    const fourDigitHallucination = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'There are 1000 revision requests awaiting review.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Client asked to brighten mobile subtitle contrast.',
+            suggestedTaskTitle: 'Improve mobile subtitle contrast',
+            draftReply: 'Thanks for the feedback, we will update it soon.',
+          },
+        ],
+      },
+      { ...SAMPLE_INPUT, locale: 'en' },
+    );
+    expect(fourDigitHallucination).toBeNull();
   });
 });

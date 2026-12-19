@@ -8648,6 +8648,9 @@ export interface ProjectsProjectTable {
   retainer_next_cycle_on: string | null;
   retainer_renewal_on: string | null;
   retainer_template_ids: string[] | null;
+  crm_quote_id: string | null;
+  crm_deal_id: string | null;
+  crm_sales_order_id: string | null;
 }
 
 /** ludy_projects.project_task_field_value */

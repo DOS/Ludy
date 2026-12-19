@@ -14,6 +14,7 @@ import {
   getCollapsedBoardColumns,
   getProjectDisplayPrefs,
   isDefaultProjectDisplayPrefs,
+  parseProjectDisplayPrefs,
   type ProjectDisplayPrefs,
 } from '../src/lib/project-display-prefs.ts';
 
@@ -35,7 +36,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
 
 const { ProjectActiveFilterChips } = await import('../src/components/project-active-filters.tsx');
 const { ProjectBoardView } = await import('../src/components/project-board.tsx');
-const { ProjectDisplayPopover } = await import('../src/components/project-display-popover.tsx');
+const { ProjectDisplayPanel, ProjectDisplayPopover } = await import('../src/components/project-display-popover.tsx');
 
 const qc = new QueryClient();
 
@@ -134,6 +135,9 @@ describe('Wave 14B Slice 2: Display preferences, Filter chips, and Collapsible K
     expect(isDefaultProjectDisplayPrefs(custom)).toBe(false);
     expect(isDefaultProjectDisplayPrefs({ ...DEFAULT_PROJECT_DISPLAY_PREFS, showEmptyCols: false })).toBe(false);
     expect(isDefaultProjectDisplayPrefs({ ...DEFAULT_PROJECT_DISPLAY_PREFS, showSubIssues: false })).toBe(false);
+    expect(isDefaultProjectDisplayPrefs({ ...DEFAULT_PROJECT_DISPLAY_PREFS, density: 'compact' })).toBe(false);
+    expect(parseProjectDisplayPrefs(JSON.stringify({ density: 'compact' })).density).toBe('compact');
+    expect(parseProjectDisplayPrefs(JSON.stringify({ density: 'bogus' })).density).toBe('comfortable');
   });
 
   it('renders ProjectDisplayPopover trigger with localized label and active indicator when customized', () => {
@@ -231,6 +235,7 @@ describe('Wave 14B Slice 2: Display preferences, Filter chips, and Collapsible K
     const minimalPrefs: ProjectDisplayPrefs = {
       groupBy: 'status',
       swimlaneBy: 'none',
+      density: 'comfortable',
       showEmptyCols: true,
       showSubIssues: false,
       showCompleted: true,
@@ -318,5 +323,65 @@ describe('Wave 14B Slice 2: Display preferences, Filter chips, and Collapsible K
     expect(allEmptyBoardHtml).toContain('data-testid="project-board-all-columns-empty"');
     expect(allEmptyBoardHtml).toContain('data-testid="board-show-empty-cols-btn"');
     expect(allEmptyBoardHtml).toContain(catalog('vi').projects.board.showEmptyColsBtn);
+  });
+
+  it('renders Display density toggle and applies compact desktop density while keeping 44px mobile targets (#10253)', () => {
+    const actions = {
+      setGroupBy: () => undefined,
+      setSwimlaneBy: () => undefined,
+      setDensity: () => undefined,
+      setShowEmptyCols: () => undefined,
+      setShowSubIssues: () => undefined,
+      setShowCompleted: () => undefined,
+      toggleProperty: () => undefined,
+      reset: () => undefined,
+    };
+
+    const panelViHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectDisplayPanel
+          prefs={{ ...DEFAULT_PROJECT_DISPLAY_PREFS, density: 'compact' }}
+          actions={actions}
+          view="board"
+        />,
+      ),
+    );
+    expect(panelViHtml).toContain('data-testid="display-density-group"');
+    expect(panelViHtml).toContain('data-testid="display-density-comfortable"');
+    expect(panelViHtml).toContain('data-testid="display-density-compact"');
+    expect(panelViHtml).toContain(catalog('vi').projects.display.density);
+    expect(panelViHtml).toContain(catalog('vi').projects.display.densityOptions.compact);
+    expect(panelViHtml).toContain('min-h-11');
+
+    const compactBoardHtml = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectBoardView
+          {...noopBoardProps}
+          view="board"
+          tasks={[sampleTask()]}
+          displayPrefs={{ ...DEFAULT_PROJECT_DISPLAY_PREFS, density: 'compact' }}
+        />,
+      ),
+    );
+    expect(compactBoardHtml).toContain('data-density="compact"');
+    expect(compactBoardHtml).toContain('md:p-2');
+
+    const compactListHtml = renderToStaticMarkup(
+      wrap(
+        'en',
+        <ProjectBoardView
+          {...noopBoardProps}
+          view="list"
+          tasks={[sampleTask()]}
+          displayPrefs={{ ...DEFAULT_PROJECT_DISPLAY_PREFS, density: 'compact' }}
+        />,
+      ),
+    );
+    expect(compactListHtml).toContain('project-list-row');
+    expect(compactListHtml).toContain('data-density="compact"');
+    expect(compactListHtml).toContain('min-h-11');
+    expect(compactListHtml).toContain('md:min-h-9');
   });
 });

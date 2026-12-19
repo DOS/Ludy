@@ -31,7 +31,9 @@ import {
   zSocialSharedQueue,
   zSocialQueueOpenSlots,
   zSocialQueueOpenSlotsInput,
+  SOCIAL_POST_METRICS_MAX,
   zSocialMetricsRow,
+  zSocialPostPerformance,
   zSocialExternalPost,
   zSocialPlanRow,
   zSocialMediaResolve,
@@ -132,6 +134,8 @@ export const socialContract = {
           connectionId: zId.optional(),
           // Posts with this label (#639).
           labelId: zId.optional(),
+          // Posts carrying all of these campaign/content labels (#10271, AND semantics, max 5).
+          labelIds: z.array(zId).max(5).optional(),
           // Posts assigned to the viewer (#640) or to a member (#1300).
           assignee: zSocialMemberFilter.optional(),
           // Posts written by the viewer or a member (#1300).
@@ -332,6 +336,8 @@ export const socialContract = {
     // postId: that post's published channels, whenever they went out.
     // labelId: only posts with that label (#639).
     summary: oc.input(z.object({ days: z.number().int().min(1).max(365).optional(), postId: zId.optional(), labelId: zId.optional() })).output(z.array(zSocialMetricsRow)),
+    // Batched latest metrics and short-link clicks for up to 200 posts (#10272), strictly scoped to org_id and channelScope.
+    forPosts: oc.input(z.strictObject({ postIds: z.array(zId).min(1).max(SOCIAL_POST_METRICS_MAX) })).output(z.array(zSocialPostPerformance)),
     // The window's totals over every published channel (#397), summed by the server, and per channel; previous: the
     // same for the window of the same length just before (#947).
     // includeExternal (#1054): with the posts each channel published outside Ludy (none under a label filter).

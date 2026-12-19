@@ -138,6 +138,12 @@ import {
   projectTemplateCreate,
   projectTemplateList,
 } from './templates.ts';
+import {
+  projectByCrmSource,
+  projectCreateFromCrmQuote,
+  projectCrmKickoffCommands,
+  projectCrmKickoffQueries,
+} from './crm-kickoff.ts';
 import { projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 import { projectTaskSetDates, projectTimeline } from './timeline.ts';
 import { projectCycleCommands, projectCycleQueries } from './cycles.ts';
@@ -816,6 +822,8 @@ export {
   projectHandoverPackUpdate,
   projectHandoverPackVyClientSummarySource,
   projectHandoverPackVyRetrospectiveSource,
+  projectByCrmSource,
+  projectCreateFromCrmQuote,
   type ProjectHandoverVyClientSummarySource,
   type ProjectHandoverVyRetrospectiveSource,
   type MonthlyTimeBucket,
@@ -901,6 +909,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectRetainerCommands,
   ...projectSopPlaybookCommands,
   ...projectHandoverPackCommands,
+  ...projectCrmKickoffCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -965,4 +974,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectRetainerQueries,
   ...projectSopPlaybookQueries,
   ...projectHandoverPackQueries,
+  ...projectCrmKickoffQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

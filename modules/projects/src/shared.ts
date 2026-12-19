@@ -81,6 +81,9 @@ export interface ProjectRow {
   retainer_next_cycle_on: string | null;
   retainer_renewal_on: string | null;
   retainer_template_ids: string[] | null;
+  crm_quote_id: string | null;
+  crm_deal_id: string | null;
+  crm_sales_order_id: string | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -993,6 +996,9 @@ export async function loadProject(
       'retainer_next_cycle_on',
       'retainer_renewal_on',
       'retainer_template_ids',
+      'crm_quote_id',
+      'crm_deal_id',
+      'crm_sales_order_id',
       'created_by',
       'created_at',
       'updated_at',

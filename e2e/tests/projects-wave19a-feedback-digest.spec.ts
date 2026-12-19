@@ -172,7 +172,7 @@ test('Wave 19A Slice 4 @Vy Client Feedback Digest, draft reply prefill, and huma
   // 3) Verify deterministic AI-off digest card & counts
   const digestPanel = page.getByTestId('portal-feedback-digest-panel');
   await expect(digestPanel).toBeVisible();
-  await expect(page.getByTestId('portal-feedback-digest-source-badge')).toContainText('Chế độ không AI');
+  await expect(page.getByTestId('portal-feedback-digest-source-badge')).toContainText('Tổng hợp theo quy tắc');
   await expect(page.getByTestId('portal-feedback-digest-stats')).toContainText('1 cần chỉnh sửa');
   await expect(page.getByTestId('portal-feedback-digest-stats')).toContainText('1 đã duyệt');
   await expect(page.getByTestId('portal-feedback-digest-stats')).toContainText('2 chưa phản hồi');
