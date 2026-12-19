@@ -37,6 +37,7 @@ import {
   createMeetingRecordingController,
   type MeetingRecordingController,
 } from './screens/meetings/recording-uploader.ts';
+import { createTeamworkBriefCache, type TeamworkBriefCache } from './screens/teamwork/brief-cache.ts';
 import { createTeamworkCache, type TeamworkCache } from './screens/teamwork/cache.ts';
 import { createTeamworkCaptureQueue, type TeamworkCaptureQueue } from './screens/teamwork/offline-queue.ts';
 
@@ -47,6 +48,7 @@ export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
 export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const teamworkCache: TeamworkCache = createTeamworkCache(secureKeyValue);
+export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(secureKeyValue);
 export const teamworkCaptureQueue: TeamworkCaptureQueue = createTeamworkCaptureQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
 export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();

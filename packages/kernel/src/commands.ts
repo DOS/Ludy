@@ -147,6 +147,9 @@ const PROPOSAL_COMMANDS = new Set([
   'finance.supplier_payment.record',
   // The settlement of an approved supplier payment (#3700 S3c): records a bank voucher that names the payment and moves it to paid.
   'finance.supplier_payment.settle.record',
+  // Standalone TK 141 employee advance disbursement and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks.
+  'finance.advance_request.approve',
+  'finance.expense_claim.approve',
   // What an AI coworker proposes in the Engage lines (E4 #3863): the proposal-only twins of a reply, a quote, a booking change, a post and the ads that only reduce spend. Each runs its original as the approver.
   ...ENGAGE_PROPOSALS.map((p) => p.command),
   // Campaign reply opt-out suppression proposed by Uy (#9834): runs kernel.mail.suppression.add as the approving owner or admin.

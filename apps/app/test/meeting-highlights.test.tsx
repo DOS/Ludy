@@ -115,9 +115,13 @@ describe('the highlights card', () => {
     const asReader = items(card(list));
     expect(textOf(asReader[0] ?? '')).not.toContain('Remove highlight');
     expect(textOf(asReader[1] ?? '')).toContain('Remove highlight');
+    expect(asReader[1]).toContain('data-testid="highlight-remove"');
+    expect(asReader[1]).toContain('max-md:min-h-11');
+    expect(asReader[1]).not.toContain('disabled=""');
     client.current.clear();
     const asRecorder = items(card(list, TRANSCRIPT, true));
     expect(asRecorder.every((i) => textOf(i).includes('Remove highlight'))).toBe(true);
+    expect(asRecorder.every((i) => i.includes('data-testid="highlight-remove"'))).toBe(true);
   });
 
   it('is absent with no marks and when the list cannot be read', () => {

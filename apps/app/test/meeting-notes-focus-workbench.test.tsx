@@ -14,6 +14,7 @@ import {
   type NotesPreview,
   type OpenFocusAnswer,
   type OpenFocusPick,
+  type Summarized,
   type TranscriptExtractReady,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
@@ -40,6 +41,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const MEETING_1 = '00000000-0000-4000-8000-000000009881';
 const MEETING_2 = '00000000-0000-4000-8000-000000009882';
 const RUN_1 = '11111111-1111-4111-8111-111111111111';
+const RUN_2 = '11111111-1111-4111-8111-111111111112';
 const PICK_1 = '22222222-2222-4222-8222-222222222221';
 const PICK_2 = '22222222-2222-4222-8222-222222222222';
 const PICK_3 = '22222222-2222-4222-8222-222222222223';
@@ -66,6 +68,10 @@ const mocks = vi.hoisted(() => ({
   copyShouldSucceed: true,
   notesSaveCalls: [] as Array<{ meetingId: string; body: string; basedOn: string | null }>,
   notesSaveHandler: null as ((input: { meetingId: string; body: string; basedOn: string | null }) => Promise<{ meetingId: string; saved: boolean; updatedAt: string | null }>) | null,
+  enhanceCalls: [] as Array<{ meetingId: string }>,
+  enhanceHandler: null as ((input: { meetingId: string }) => Promise<Summarized>) | null,
+  copySummaryCalls: [] as Array<{ meetingId: string; runId: string }>,
+  copySummaryHandler: null as ((input: { meetingId: string; runId: string }) => Promise<{ meetingId: string; decisions: number; items: number; dropped: number }>) | null,
   notesMinutesWriteCalls: [] as Array<{ meetingId: string }>,
   notesMinutesWriteHandler: null as ((input: { meetingId: string }) => Promise<NotesMinutesAnswer>) | null,
   notesMinutesApplyCalls: [] as Array<Record<string, unknown>>,
@@ -114,6 +120,18 @@ vi.mock('../src/lib/api.ts', async () => {
               mocks.notesSaveCalls.push(payload);
               if (mocks.notesSaveHandler) return mocks.notesSaveHandler(payload);
               return { meetingId: payload.meetingId, saved: payload.body !== '', updatedAt: '2026-12-18T10:00:00.000Z' };
+            }
+            if (route === 'meetings.results.enhance') {
+              const payload = input as { meetingId: string };
+              mocks.enhanceCalls.push(payload);
+              if (mocks.enhanceHandler) return mocks.enhanceHandler(payload);
+              return { meetingId: payload.meetingId, runId: RUN_1, state: 'ready', errorCode: null };
+            }
+            if (route === 'meetings.results.copySummary') {
+              const payload = input as { meetingId: string; runId: string };
+              mocks.copySummaryCalls.push(payload);
+              if (mocks.copySummaryHandler) return mocks.copySummaryHandler(payload);
+              return { meetingId: payload.meetingId, decisions: 1, items: 1, dropped: 0 };
             }
             if (route === 'meetings.notesMinutes.write') {
               const payload = input as { meetingId: string };
@@ -454,6 +472,10 @@ describe('mounted component cross-meeting isolation and workbench flows (#9880)'
     mocks.copyShouldSucceed = true;
     mocks.notesSaveCalls.length = 0;
     mocks.notesSaveHandler = null;
+    mocks.enhanceCalls.length = 0;
+    mocks.enhanceHandler = null;
+    mocks.copySummaryCalls.length = 0;
+    mocks.copySummaryHandler = null;
     mocks.notesMinutesWriteCalls.length = 0;
     mocks.notesMinutesWriteHandler = null;
     mocks.notesMinutesApplyCalls.length = 0;
@@ -609,6 +631,389 @@ describe('mounted component cross-meeting isolation and workbench flows (#9880)'
     expect(mocks.copiedTexts[0]).toContain('Expanded line B');
     expect(mocks.copiedTexts[0]).not.toContain('Own line A');
     expect(container.querySelector('[data-testid="notes-preview-copy-status"]')?.textContent).toBe(en.meetings.notes.workbench.copied);
+  });
+
+  it('MeetingNotes: blocks synchronous double-click and double Ctrl+S saves, scopes invalidations to active meetingId, and resets lock on settle/switch (#10162)', async () => {
+    mocks.client.setQueryData(['meetings', 'results', 'notesGet', { meetingId: MEETING_1 }], {
+      meetingId: MEETING_1,
+      body: 'Saved M1',
+      updatedAt: '2026-12-18T08:00:00.000Z',
+    });
+    mocks.client.setQueryData(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_1 }], {
+      meetingId: MEETING_1,
+      enabled: false,
+      reason: 'off',
+    });
+    mocks.client.setQueryData(['meetings', 'notesMinutes', 'status', { meetingId: MEETING_1 }], {
+      meetingId: MEETING_1,
+      available: true,
+      reason: null,
+      estimate: null,
+    });
+    mocks.client.setQueryData(['meetings', 'results', 'notesGet', { meetingId: MEETING_2 }], {
+      meetingId: MEETING_2,
+      body: 'Saved M2',
+      updatedAt: '2026-12-18T09:00:00.000Z',
+    });
+    mocks.client.setQueryData(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_2 }], {
+      meetingId: MEETING_2,
+      enabled: false,
+      reason: 'off',
+    });
+    mocks.client.setQueryData(['meetings', 'notesMinutes', 'status', { meetingId: MEETING_2 }], {
+      meetingId: MEETING_2,
+      available: true,
+      reason: null,
+      estimate: null,
+    });
+
+    const invalidateSpy = vi.spyOn(mocks.client, 'invalidateQueries');
+    try {
+      const pendingSave1 = deferred<{ meetingId: string; saved: boolean; updatedAt: string | null }>();
+      mocks.notesSaveHandler = () => pendingSave1.promise;
+
+      const { container, render } = await mountNode(<MeetingNotes meetingId={MEETING_1} />, 'en');
+      const textarea = container.querySelector('textarea')!;
+
+      await act(async () => {
+        setFieldValue(textarea, 'Updated note M1');
+        await flushMicrotasks();
+      });
+
+      // Fire two Ctrl+S shortcuts and a Save button click synchronously before React re-renders.
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'keydown', key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+        textarea.dispatchEvent({ type: 'keydown', key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+        clickNode(container.querySelector('[data-testid="meeting-notes-save"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.notesSaveCalls).toHaveLength(1);
+      expect(container.querySelector('[data-testid="meeting-notes-save"]')?.hasAttribute('disabled')).toBe(true);
+
+      // Resolving save invalidates only MEETING_1 queries and releases the lock.
+      await act(async () => {
+        pendingSave1.resolve({ meetingId: MEETING_1, saved: true, updatedAt: '2026-12-18T10:01:00.000Z' });
+        await flushMicrotasks();
+      });
+      const saveInvKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(saveInvKeys).toContainEqual(['meetings', 'results', 'notesGet', { meetingId: MEETING_1 }]);
+      expect(saveInvKeys).toContainEqual(['meetings', 'notesMinutes', 'status', { meetingId: MEETING_1 }]);
+      expect(saveInvKeys).not.toContainEqual(['meetings', 'results', 'notesGet']);
+      expect(saveInvKeys).not.toContainEqual(['meetings', 'notesMinutes', 'status']);
+      expect(mocks.client.getQueryState(['meetings', 'results', 'notesGet', { meetingId: MEETING_1 }])?.isInvalidated).toBe(true);
+      expect(mocks.client.getQueryState(['meetings', 'results', 'notesGet', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
+      expect(mocks.client.getQueryState(['meetings', 'notesMinutes', 'status', { meetingId: MEETING_1 }])?.isInvalidated).toBe(true);
+      expect(mocks.client.getQueryState(['meetings', 'notesMinutes', 'status', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
+
+      // Lock is released on settle so a subsequent edit saves cleanly.
+      mocks.notesSaveHandler = null;
+      await act(async () => {
+        setFieldValue(textarea, 'Second edit M1');
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-save"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.notesSaveCalls).toHaveLength(2);
+
+      // Stale reload invalidates notesGet scoped strictly to MEETING_1.
+      mocks.client.setQueryData(['meetings', 'results', 'notesGet', { meetingId: MEETING_1 }], {
+        meetingId: MEETING_1,
+        body: 'Second edit M1',
+        updatedAt: '2026-12-18T10:02:00.000Z',
+      });
+      mocks.notesSaveHandler = async () => {
+        throw Object.assign(new Error('NOTES_STALE'), { code: 'NOTES_STALE' });
+      };
+      await act(async () => {
+        setFieldValue(textarea, 'Stale edit M1');
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-save"]'));
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="meeting-notes-reload"]')).not.toBeNull();
+
+      invalidateSpy.mockClear();
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-reload"]'));
+        await flushMicrotasks();
+      });
+      const reloadInvKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(reloadInvKeys).toEqual([['meetings', 'results', 'notesGet', { meetingId: MEETING_1 }]]);
+      expect(mocks.client.getQueryState(['meetings', 'results', 'notesGet', { meetingId: MEETING_1 }])?.isInvalidated).toBe(true);
+      expect(mocks.client.getQueryState(['meetings', 'results', 'notesGet', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
+
+      // Switching meetingId while M1 save is in flight releases the lock for M2, and M1 settling does not unlock M2's active save.
+      const pendingM1Switch = deferred<{ meetingId: string; saved: boolean; updatedAt: string | null }>();
+      const pendingM2Switch = deferred<{ meetingId: string; saved: boolean; updatedAt: string | null }>();
+      mocks.notesSaveHandler = (input) => (input.meetingId === MEETING_1 ? pendingM1Switch.promise : pendingM2Switch.promise);
+
+      await act(async () => {
+        setFieldValue(container.querySelector('textarea')!, 'M1 in-flight before switch');
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-save"]'));
+        await flushMicrotasks();
+      });
+      const callsBeforeSwitch = mocks.notesSaveCalls.length;
+
+      await render(<MeetingNotes meetingId={MEETING_2} />);
+      const m2Textarea = container.querySelector('textarea')!;
+      await act(async () => {
+        setFieldValue(m2Textarea, 'M2 edit while M1 in flight');
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-save"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.notesSaveCalls).toHaveLength(callsBeforeSwitch + 1);
+
+      // M1 settles while M2 save is still pending: M2's synchronous lock must remain held.
+      await act(async () => {
+        pendingM1Switch.resolve({ meetingId: MEETING_1, saved: true, updatedAt: '2026-12-18T10:05:00.000Z' });
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        m2Textarea.dispatchEvent({ type: 'keydown', key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+        await flushMicrotasks();
+      });
+      expect(mocks.notesSaveCalls).toHaveLength(callsBeforeSwitch + 1);
+
+      await act(async () => {
+        pendingM2Switch.resolve({ meetingId: MEETING_2, saved: true, updatedAt: '2026-12-18T10:06:00.000Z' });
+        await flushMicrotasks();
+      });
+    } finally {
+      invalidateSpy.mockRestore();
+    }
+  });
+
+  it('MeetingNotes: blocks duplicate Vy enhance clicks, drops stale in-flight enhance after redactedEpoch increment, clears preview on note save, and invalidates scoped summaryStatus on settle (#10162)', async () => {
+    mocks.client.setQueryData(['meetings', 'results', 'notesGet', { meetingId: MEETING_1 }], {
+      meetingId: MEETING_1,
+      body: 'Saved M1 for Vy',
+      updatedAt: '2026-12-18T08:00:00.000Z',
+    });
+    mocks.client.setQueryData(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_1 }], {
+      meetingId: MEETING_1,
+      enabled: true,
+      reason: null,
+    });
+    mocks.client.setQueryData(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_2 }], {
+      meetingId: MEETING_2,
+      enabled: true,
+      reason: null,
+    });
+    const previewRun1: NotesPreview = {
+      meetingId: MEETING_1,
+      runId: RUN_1,
+      template: 'general',
+      dropped: 0,
+      enhanced: { sections: [{ key: null, lines: [{ own: false, text: 'Pre-redaction Vy line', seconds: 10 }] }] },
+    };
+    const previewRun2: NotesPreview = {
+      meetingId: MEETING_1,
+      runId: RUN_2,
+      template: 'general',
+      dropped: 0,
+      enhanced: { sections: [{ key: null, lines: [{ own: false, text: 'Post-redaction Vy line', seconds: 20 }] }] },
+    };
+    mocks.client.setQueryData(['meetings', 'results', 'enhancePreview', { meetingId: MEETING_1, runId: RUN_1 }], previewRun1);
+    mocks.client.setQueryData(['meetings', 'results', 'enhancePreview', { meetingId: MEETING_1, runId: RUN_2 }], previewRun2);
+
+    const invalidateSpy = vi.spyOn(mocks.client, 'invalidateQueries');
+    try {
+      const pendingEnhance1 = deferred<Summarized>();
+      const pendingEnhance2 = deferred<Summarized>();
+      const pendingEnhance3 = deferred<Summarized>();
+      let enhanceIdx = 0;
+      mocks.enhanceHandler = () => {
+        enhanceIdx += 1;
+        if (enhanceIdx === 1) return pendingEnhance1.promise;
+        if (enhanceIdx === 2) return pendingEnhance2.promise;
+        return pendingEnhance3.promise;
+      };
+
+      const { container, render } = await mountNode(<MeetingNotes meetingId={MEETING_1} redactedEpoch={0} />, 'en');
+
+      // Synchronous double-click on Enhance sends only one metered AI call.
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-enhance"]'));
+        clickNode(container.querySelector('[data-testid="meeting-notes-enhance"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.enhanceCalls).toHaveLength(1);
+      expect(container.querySelector('[data-testid="meeting-notes-enhance"]')?.hasAttribute('disabled')).toBe(true);
+
+      // Incrementing redactedEpoch while enhance #1 is in flight invalidates the run and unlocks Enhance.
+      await render(<MeetingNotes meetingId={MEETING_1} redactedEpoch={1} />);
+      expect(container.querySelector('[data-testid="meeting-notes-enhance"]')?.hasAttribute('disabled')).toBe(false);
+
+      // Resolving stale pre-redaction enhance #1 must NEVER render NotesPreviewPanel, and still refreshes scoped summaryStatus.
+      await act(async () => {
+        pendingEnhance1.resolve({ meetingId: MEETING_1, runId: RUN_1, state: 'ready', errorCode: null });
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="notes-preview"]')).toBeNull();
+      expect(container.textContent).not.toContain('Pre-redaction Vy line');
+      expect(invalidateSpy.mock.calls.map((c) => c[0]?.queryKey)).toContainEqual([
+        'meetings',
+        'results',
+        'summaryStatus',
+        { meetingId: MEETING_1 },
+      ]);
+      expect(mocks.client.getQueryState(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_1 }])?.isInvalidated).toBe(true);
+      expect(mocks.client.getQueryState(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
+
+      // Overlapping redaction: stale enhance #2 settling while enhance #3 is in flight must not unlock enhance #3 or render #2.
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-enhance"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.enhanceCalls).toHaveLength(2);
+      await render(<MeetingNotes meetingId={MEETING_1} redactedEpoch={2} />);
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-enhance"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.enhanceCalls).toHaveLength(3);
+
+      await act(async () => {
+        pendingEnhance2.resolve({ meetingId: MEETING_1, runId: RUN_1, state: 'ready', errorCode: null });
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="notes-preview"]')).toBeNull();
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-enhance"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.enhanceCalls).toHaveLength(3);
+
+      // Resolving active post-redaction enhance #3 renders RUN_2 preview.
+      await act(async () => {
+        pendingEnhance3.resolve({ meetingId: MEETING_1, runId: RUN_2, state: 'ready', errorCode: null });
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="notes-preview"]')).not.toBeNull();
+      expect(container.textContent).toContain('Post-redaction Vy line');
+
+      // Saving updated notes immediately clears the stale Vy preview so it cannot be copied over new notes.
+      const textarea = container.querySelector('textarea')!;
+      await act(async () => {
+        setFieldValue(textarea, 'Updated notes after enhance');
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        textarea.dispatchEvent({ type: 'keydown', key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="notes-preview"]')).toBeNull();
+
+      // Enhance failure also invalidates scoped summaryStatus and releases lock.
+      mocks.client.setQueryData(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_1 }], {
+        meetingId: MEETING_1,
+        enabled: true,
+        reason: null,
+      });
+      invalidateSpy.mockClear();
+      mocks.enhanceHandler = async () => {
+        throw new Error('AI_BUDGET_EXHAUSTED');
+      };
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-enhance"]'));
+        await flushMicrotasks();
+      });
+      expect(container.textContent).toContain('AI_BUDGET_EXHAUSTED');
+      expect(invalidateSpy.mock.calls.map((c) => c[0]?.queryKey)).toEqual([
+        ['meetings', 'results', 'summaryStatus', { meetingId: MEETING_1 }],
+      ]);
+      expect(mocks.client.getQueryState(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_1 }])?.isInvalidated).toBe(true);
+      expect(mocks.client.getQueryState(['meetings', 'results', 'summaryStatus', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
+
+      // Lock was released on error settle so a retry click immediately triggers enhance.
+      mocks.enhanceHandler = async () => ({ meetingId: MEETING_1, runId: RUN_2, state: 'ready', errorCode: null });
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="meeting-notes-enhance"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.enhanceCalls).toHaveLength(5);
+      expect(container.querySelector('[data-testid="notes-preview"]')).not.toBeNull();
+    } finally {
+      invalidateSpy.mockRestore();
+    }
+  });
+
+  it('NotesPreviewPanel: locks copySummary against rapid double-click, disables button while pending, and scopes invalidations to active meetingId (#10162)', async () => {
+    const preview: NotesPreview = {
+      meetingId: MEETING_1,
+      runId: RUN_1,
+      template: 'briefing',
+      dropped: 0,
+      enhanced: {
+        sections: [{ key: 'progress', lines: [{ own: true, text: 'Own line A', seconds: null }] }],
+      },
+    };
+    mocks.client.setQueryData(['meetings', 'results', 'enhancePreview', { meetingId: MEETING_1, runId: RUN_1 }], preview);
+    mocks.client.setQueryData(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_1 }], { candidates: [] });
+    mocks.client.setQueryData(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_2 }], { candidates: [] });
+
+    const onCopied = vi.fn();
+    const invalidateSpy = vi.spyOn(mocks.client, 'invalidateQueries');
+    try {
+      const pendingCopy1 = deferred<{ meetingId: string; decisions: number; items: number; dropped: number }>();
+      mocks.copySummaryHandler = () => pendingCopy1.promise;
+
+      const { container } = await mountNode(
+        <NotesPreviewPanel meetingId={MEETING_1} runId={RUN_1} onCopied={onCopied} />,
+        'en',
+      );
+
+      // Synchronous double-click triggers only one copySummary mutation and disables the button while pending.
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="notes-preview-copy-summary"]'));
+        clickNode(container.querySelector('[data-testid="notes-preview-copy-summary"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.copySummaryCalls).toHaveLength(1);
+      expect(container.querySelector('[data-testid="notes-preview-copy-summary"]')?.hasAttribute('disabled')).toBe(true);
+
+      // Error settle unlocks copyInFlightRef so retry works.
+      await act(async () => {
+        pendingCopy1.reject(new Error('Copy failed'));
+        await flushMicrotasks();
+      });
+      expect(container.textContent).toContain('Copy failed');
+      expect(container.querySelector('[data-testid="notes-preview-copy-summary"]')?.hasAttribute('disabled')).toBe(false);
+
+      const pendingCopy2 = deferred<{ meetingId: string; decisions: number; items: number; dropped: number }>();
+      mocks.copySummaryHandler = () => pendingCopy2.promise;
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="notes-preview-copy-summary"]'));
+        await flushMicrotasks();
+      });
+      expect(mocks.copySummaryCalls).toHaveLength(2);
+
+      await act(async () => {
+        pendingCopy2.resolve({ meetingId: MEETING_1, decisions: 1, items: 1, dropped: 0 });
+        await flushMicrotasks();
+      });
+      expect(onCopied).toHaveBeenCalledTimes(1);
+
+      const copyInvKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(copyInvKeys).toContainEqual(['meetings', 'results', { meetingId: MEETING_1 }]);
+      expect(copyInvKeys).toContainEqual(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_1 }]);
+      expect(copyInvKeys).not.toContainEqual(['meetings', 'results']);
+      expect(copyInvKeys).not.toContainEqual(['meetings', 'transcript', 'redactCandidates']);
+      expect(mocks.client.getQueryState(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_1 }])?.isInvalidated).toBe(true);
+      expect(mocks.client.getQueryState(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_2 }])?.isInvalidated).toBe(false);
+    } finally {
+      invalidateSpy.mockRestore();
+    }
   });
 
   it('MeetingNotesMinutes: resets preview on meetingId change, guards null runId apply, and supports copy & clear', async () => {

@@ -13,6 +13,7 @@ export const MEETING_REMINDER_LATE_GRACE_MS = 2 * 60 * 1000;
 export const MEETING_REMINDER_POLL_MS = 60_000;
 export const MAX_REMINDERS_PER_POLL = 2;
 export const MAX_REMINDED_EVENTS = 200;
+const MAX_TIMER_INTERVAL_MS = 2_147_483_647;
 
 export interface MeetingReminderSession {
   ludyUrl: string;
@@ -44,19 +45,53 @@ export interface MeetingReminderPoller {
   stop(): void;
 }
 
-/** True when a calendar event starts within [-2 min, +5 min] of `nowMs`. */
-export function isEventStartingSoon(startsAt: string, nowMs: number): boolean {
-  if (typeof startsAt !== 'string' || startsAt.length === 0) return false;
-  const startsAtMs = Date.parse(startsAt);
-  if (Number.isNaN(startsAtMs)) return false;
+function parseEventStartMs(startsAt: unknown): number {
+  if (typeof startsAt !== 'string' || startsAt.length === 0) return Number.NaN;
+  return Date.parse(startsAt);
+}
+
+function isStartMsStartingSoon(startsAtMs: number, nowMs: number): boolean {
+  if (!Number.isFinite(startsAtMs) || !Number.isFinite(nowMs)) return false;
   const deltaMs = startsAtMs - nowMs;
   return deltaMs <= MEETING_REMINDER_WINDOW_MS && deltaMs >= -MEETING_REMINDER_LATE_GRACE_MS;
 }
 
+function formatReminderEventKey(id: string, startsAt: string, parsedMs: number): string {
+  const canonicalStartsAt = Number.isFinite(parsedMs) ? String(parsedMs) : startsAt;
+  return `${id}|${canonicalStartsAt}`;
+}
+
+/** True when a calendar event starts within [-2 min, +5 min] of `nowMs`. */
+export function isEventStartingSoon(startsAt: string, nowMs: number): boolean {
+  if (!Number.isFinite(nowMs)) return false;
+  return isStartMsStartingSoon(parseEventStartMs(startsAt), nowMs);
+}
+
 export function reminderEventKey(event: Pick<AgendaEvent, 'id' | 'startsAt'>): string {
-  const parsedMs = typeof event.startsAt === 'string' && event.startsAt.length > 0 ? Date.parse(event.startsAt) : Number.NaN;
-  const canonicalStartsAt = Number.isNaN(parsedMs) ? event.startsAt : String(parsedMs);
-  return `${event.id}|${canonicalStartsAt}`;
+  const parsedMs = parseEventStartMs(event.startsAt);
+  return formatReminderEventKey(event.id, event.startsAt, parsedMs);
+}
+
+function selectDueMeetingReminderEntries(
+  events: readonly AgendaEvent[],
+  nowMs: number,
+  remindedKeys: ReadonlySet<string>,
+): Array<{ event: AgendaEvent; key: string; startsAtMs: number }> {
+  if (!Array.isArray(events) || !Number.isFinite(nowMs)) return [];
+  const due: Array<{ event: AgendaEvent; key: string; startsAtMs: number }> = [];
+  const seenKeys = new Set<string>();
+  for (const event of events) {
+    if (event === null || typeof event !== 'object') continue;
+    if (typeof event.id !== 'string' || event.id.trim().length === 0) continue;
+    const startsAtMs = parseEventStartMs(event.startsAt);
+    if (!isStartMsStartingSoon(startsAtMs, nowMs)) continue;
+    const key = formatReminderEventKey(event.id, event.startsAt, startsAtMs);
+    if (remindedKeys.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    due.push({ event, key, startsAtMs });
+  }
+  due.sort((a, b) => a.startsAtMs - b.startsAtMs);
+  return due;
 }
 
 /** Filters events starting within [-2 min, +5 min] that have not been reminded yet, earliest first. */
@@ -65,28 +100,21 @@ export function selectDueMeetingReminders(
   nowMs: number,
   remindedKeys: ReadonlySet<string>,
 ): AgendaEvent[] {
-  const due: Array<{ event: AgendaEvent; startsAtMs: number }> = [];
-  const seenKeys = new Set<string>();
-  for (const event of events) {
-    if (typeof event.id !== 'string' || event.id.length === 0) continue;
-    if (!isEventStartingSoon(event.startsAt, nowMs)) continue;
-    const key = reminderEventKey(event);
-    if (remindedKeys.has(key) || seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    due.push({ event, startsAtMs: Date.parse(event.startsAt) });
-  }
-  due.sort((a, b) => a.startsAtMs - b.startsAtMs);
-  return due.map((entry) => entry.event);
+  return selectDueMeetingReminderEntries(events, nowMs, remindedKeys).map((entry) => entry.event);
 }
 
 export function meetingReminderSessionKey(sess: MeetingReminderSession | null): string | null {
   if (!sess || !sess.meetingsEnabled || !sess.agendaEnabled) return null;
   const apiUrl = sess.apiUrl ?? sess.ludyUrl;
-  return `${sess.ludyUrl}|${apiUrl}|${sess.orgId ?? ''}|${sess.userId ?? ''}`;
+  return JSON.stringify([sess.ludyUrl, apiUrl, sess.orgId ?? '', sess.userId ?? '']);
 }
 
 export function createMeetingReminderPoller(deps: MeetingReminderPollerDeps): MeetingReminderPoller {
-  const intervalMs = deps.pollIntervalMs ?? MEETING_REMINDER_POLL_MS;
+  const rawIntervalMs = deps.pollIntervalMs;
+  const intervalMs =
+    typeof rawIntervalMs === 'number' && Number.isFinite(rawIntervalMs) && rawIntervalMs > 0
+      ? Math.min(rawIntervalMs, MAX_TIMER_INTERVAL_MS)
+      : MEETING_REMINDER_POLL_MS;
   const now = deps.now ?? (() => Date.now());
   const setTimer = deps.setInterval ?? ((cb: () => void, ms: number) => setInterval(cb, ms));
   const clearTimer = deps.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
@@ -120,19 +148,27 @@ export function createMeetingReminderPoller(deps: MeetingReminderPollerDeps): Me
     timer = undefined;
   };
 
+  const resetSessionState = (): void => {
+    pollSeq += 1;
+    inFlight = null;
+    activeKey = null;
+    clearReminded();
+    stopTimer();
+  };
+
   const configuredSessionKey = (): string | null => {
     if (!deps.isEnabled()) return null;
     return meetingReminderSessionKey(deps.getSession());
   };
 
-  const activeSessionKey = (): string | null => {
-    if (suspended) return null;
-    return configuredSessionKey();
-  };
-
   const pollNow = async (): Promise<void> => {
-    const key = activeSessionKey();
-    if (key === null || deps.isBusy()) return;
+    if (suspended) return;
+    const key = configuredSessionKey();
+    if (key === null) {
+      resetSessionState();
+      return;
+    }
+    if (deps.isBusy()) return;
     if (inFlight !== null && inFlight.key === key) return inFlight.promise;
     if (key !== activeKey) {
       activeKey = key;
@@ -143,14 +179,38 @@ export function createMeetingReminderPoller(deps: MeetingReminderPollerDeps): Me
     const run = (async (): Promise<void> => {
       try {
         const events = await deps.fetchEvents();
-        if (seq !== pollSeq || activeSessionKey() !== key || deps.isBusy()) return;
-        const due = selectDueMeetingReminders(events, now(), remindedSet);
+        if (seq !== pollSeq || suspended) return;
+        const currentKey = configuredSessionKey();
+        if (currentKey === null) {
+          resetSessionState();
+          return;
+        }
+        if (currentKey !== key || deps.isBusy()) return;
+        if (!Array.isArray(events)) {
+          log('meeting reminder poll ignored non-array events');
+          return;
+        }
+        const due = selectDueMeetingReminderEntries(events, now(), remindedSet);
         let fired = 0;
-        for (const event of due) {
+        for (const { event, key: eventKey } of due) {
           if (fired >= MAX_REMINDERS_PER_POLL) break;
-          rememberEvent(reminderEventKey(event));
+          if (seq !== pollSeq || suspended) break;
+          const loopKey = configuredSessionKey();
+          if (loopKey === null) {
+            resetSessionState();
+            break;
+          }
+          if (loopKey !== key || deps.isBusy()) break;
+          try {
+            deps.onReminder(event);
+          } catch (error: unknown) {
+            log(`meeting reminder callback failed: ${error instanceof Error ? error.message : String(error)}`);
+            continue;
+          }
+          if (seq === pollSeq && activeKey === key) {
+            rememberEvent(eventKey);
+          }
           fired += 1;
-          deps.onReminder(event);
         }
       } catch (error: unknown) {
         log(`meeting reminder poll failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -160,18 +220,14 @@ export function createMeetingReminderPoller(deps: MeetingReminderPollerDeps): Me
     const tracked = run.finally(() => {
       if (inFlight?.promise === tracked) inFlight = null;
     });
-    inFlight = { key, promise: tracked };
+    if (seq === pollSeq) inFlight = { key, promise: tracked };
     return tracked;
   };
 
   const refreshConfig = (): void => {
     const key = configuredSessionKey();
     if (key === null) {
-      if (activeKey !== null) pollSeq += 1;
-      inFlight = null;
-      activeKey = null;
-      clearReminded();
-      stopTimer();
+      resetSessionState();
       return;
     }
     const changed = key !== activeKey;
@@ -205,13 +261,9 @@ export function createMeetingReminderPoller(deps: MeetingReminderPollerDeps): Me
     },
     resume() {
       suspended = false;
-      const key = activeSessionKey();
+      const key = configuredSessionKey();
       if (key === null) {
-        if (activeKey !== null) pollSeq += 1;
-        inFlight = null;
-        activeKey = null;
-        clearReminded();
-        stopTimer();
+        resetSessionState();
         return;
       }
       if (key !== activeKey) {
@@ -225,11 +277,8 @@ export function createMeetingReminderPoller(deps: MeetingReminderPollerDeps): Me
       void pollNow();
     },
     stop() {
-      pollSeq += 1;
-      inFlight = null;
-      activeKey = null;
-      clearReminded();
-      stopTimer();
+      suspended = false;
+      resetSessionState();
     },
   };
 }

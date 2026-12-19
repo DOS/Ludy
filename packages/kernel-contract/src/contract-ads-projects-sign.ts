@@ -218,6 +218,8 @@ import {
   PROJECT_EXPENSE_UPDATE_ISSUE,
   zProjectRetainerAdvisorInput,
   zProjectRetainerAdvisorResult,
+  zTeamworkMobileDailyBriefInput,
+  zTeamworkMobileDailyBriefResult,
   zProjectRetainerRolloverCycleInput,
   zProjectRetainerRolloverCycleResult,
   zProjectRetainerRolloverInput,
@@ -1375,6 +1377,9 @@ export const projectsContract = {
       .input(zProjectRetainerRolloverCycleInput.extend({ idempotencyKey: zId }))
       .output(zProjectRetainerRolloverCycleResult),
     advisor: oc.input(zProjectRetainerAdvisorInput).output(zProjectRetainerAdvisorResult),
+  },
+  mobile: {
+    daily_brief: oc.input(zTeamworkMobileDailyBriefInput).output(zTeamworkMobileDailyBriefResult),
   },
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
   expenses: {

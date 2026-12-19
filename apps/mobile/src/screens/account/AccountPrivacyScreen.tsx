@@ -18,6 +18,7 @@ import {
   meetingsCache,
   session,
   t,
+  teamworkBriefCache,
   teamworkCache,
   teamworkCaptureQueue,
 } from '../../runtime.ts';
@@ -144,6 +145,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
           clearCaptureQueue: () => captureController.clearAll(),
           clearTeamworkCache: () => teamworkCache.clear(),
+          clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
           clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
           clearDeploymentAi: () => clearDeploymentAiCache(),
         });

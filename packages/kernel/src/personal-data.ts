@@ -484,6 +484,32 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_legal',
     reason: 'Name of the counterparty representative who confirmed or disputed an accounting balance confirmation letter (#9888); audit evidence kept with accounting records and deleted on org purge',
   },
+  // Standalone TK 141 employee advances and multi-line expense claims (#10102, Wave 5C-B1; Refs #10099).
+  'ludy_finance.employee_advance.purpose': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered business purpose on a TK 141 employee cash advance (#10102), which may name a person: mentions are replaced with a redaction marker on erasure',
+  },
+  'ludy_finance.expense_claim.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered title on an expense claim or advance settlement (#10102), which may name a person: mentions are replaced with a redaction marker on erasure',
+  },
+  'ludy_finance.expense_claim_line.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered line-item expense description on an expense claim (#10102), which may name a person: mentions are replaced with a redaction marker on erasure',
+  },
+  'ludy_finance.expense_claim_line.vendor_name': {
+    kind: 'name',
+    handling: 'keep_legal',
+    reason: 'Supplier name recorded on an expense claim line for VAT deductibility and accounting audit trail (#10102); kept with accounting records and deleted on org purge',
+  },
+  'ludy_finance.expense_claim_line.vendor_tax_code': {
+    kind: 'tax_code',
+    handling: 'keep_legal',
+    reason: 'Supplier tax code recorded on an expense claim line for 5M VND non-cash VAT grouping and accounting audit trail (#10102); kept with accounting records and deleted on org purge',
+  },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
   'ludy_kernel.channel_connection.display_name': {
@@ -4612,6 +4638,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_update.body_md',
   'ludy_finance.cash_forecast_item.label',
   'ludy_finance.recurring_expense_template.label',
+  'ludy_finance.employee_advance.purpose',
+  'ludy_finance.expense_claim.title',
+  'ludy_finance.expense_claim_line.description',
   'ludy_projects.roadmap_board.title',
   'ludy_projects.roadmap_board.description',
   'ludy_projects.roadmap_item.public_title',
@@ -7870,6 +7899,45 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = r.org_id AND o.id = r.id AND r.org_id = ${ctx.orgId}::uuid AND ${recurringLabel}
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_finance.recurring_expense_template.label', recurringTemplates.filter((r) => r.label).length);
+
+      // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1): redact mentions out of mutable free-text fields, bounded to column CHECK limits.
+      const advancePurpose = freeTextMatch(probe, sql.ref('a.purpose'));
+      const { rows: employeeAdvances } = await sql<{ purpose: boolean }>`
+        UPDATE ludy_finance.employee_advance a
+           SET purpose = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('a.purpose'), REDACTED_MARK)}, 500::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+          FROM ludy_finance.employee_advance o
+         WHERE o.org_id = a.org_id AND o.id = a.id AND a.org_id = ${ctx.orgId}::uuid AND ${advancePurpose}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.purpose'))} AS purpose`.execute(ctx.trx);
+      add('ludy_finance.employee_advance.purpose', employeeAdvances.filter((r) => r.purpose).length);
+
+      const claimTitle = freeTextMatch(probe, sql.ref('c.title'));
+      const { rows: expenseClaims } = await sql<{ title: boolean }>`
+        UPDATE ludy_finance.expense_claim c
+           SET title = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('c.title'), REDACTED_MARK)}, 300::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+          FROM ludy_finance.expense_claim o
+         WHERE o.org_id = c.org_id AND o.id = c.id AND c.org_id = ${ctx.orgId}::uuid AND ${claimTitle}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title`.execute(ctx.trx);
+      add('ludy_finance.expense_claim.title', expenseClaims.filter((r) => r.title).length);
+
+      const claimLineDesc = freeTextMatch(probe, sql.ref('l.description'));
+      const { rows: expenseClaimLines } = await sql<{ description: boolean }>`
+        UPDATE ludy_finance.expense_claim_line l
+           SET description = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('l.description'), REDACTED_MARK)}, 500::int)), ''),
+                 ${REDACTED_MARK}
+               )
+          FROM ludy_finance.expense_claim_line o
+         WHERE o.org_id = l.org_id AND o.id = l.id AND l.org_id = ${ctx.orgId}::uuid AND ${claimLineDesc}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.description'))} AS description`.execute(ctx.trx);
+      add('ludy_finance.expense_claim_line.description', expenseClaimLines.filter((r) => r.description).length);
 
       // Project cycles whose name or goal quotes the person (#4361): replace mentions bounded to column limits.
       const cycleName = freeTextMatch(probe, sql.ref('c.name'));
