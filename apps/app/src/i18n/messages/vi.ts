@@ -43941,6 +43941,11 @@ export const vi = {
         send: 'Gửi thư tóm tắt hằng ngày của một tổ chức',
         set: 'Bật hoặc tắt thư tóm tắt hằng ngày',
       },
+      onboarding: {
+        welcome: {
+          enqueue: 'Xếp hàng gửi email chào mừng một lần',
+        },
+      },
       usage: {
         defer: 'Hoãn việc vì vượt hạn mức',
         over: 'Kiểm tra hạn mức sử dụng',
@@ -44742,6 +44747,9 @@ export const vi = {
         unlink: 'Gỡ dự án hoặc cột mốc khỏi mục tiêu',
         update: 'Cập nhật mục tiêu dự án',
       },
+      handover: {
+        email_enroll_options: 'Xem tùy chọn đăng ký chuỗi email sau bàn giao',
+      },
       handover_pack: {
         approve: 'Duyệt gói bàn giao dự án',
         generate_draft: 'Tạo bản nháp gói bàn giao và tổng kết dự án',
@@ -44845,6 +44853,7 @@ export const vi = {
       project: {
         archive: 'Lưu trữ dự án',
         by_crm_source: 'Tra cứu dự án liên kết theo nguồn CRM',
+        by_party: 'Xem tóm tắt dự án theo đối tác khách hàng',
         create: 'Tạo dự án mới',
         create_from_crm_quote: 'Khởi tạo dự án từ báo giá CRM',
         create_from_template: 'Tạo dự án từ mẫu',

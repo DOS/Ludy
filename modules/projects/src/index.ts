@@ -176,6 +176,17 @@ import {
   type ProjectCrmKickoffPlanSourceLine,
   type ProjectCrmKickoffPlanSourcePlaybook,
 } from './crm-kickoff-advisor.ts';
+import {
+  classifyEmailSequenceEligibility,
+  computePartyProjectProgressPct,
+  pickEarliestIsoDate,
+  projectByParty,
+  projectHandoverEmailEnrollOptions,
+  projectPartySummaryQueries,
+  type EmailSequenceEligibilityInput,
+  type EmailSequenceEligibilityResult,
+  type PartyProjectProgressInput,
+} from './party-summary.ts';
 import { projectDependencyAdd, projectDependencyList, projectDependencyRemove } from './dependencies.ts';
 import { projectTaskSetDates, projectTimeline } from './timeline.ts';
 import { projectCycleCommands, projectCycleQueries } from './cycles.ts';
@@ -871,8 +882,16 @@ export {
   projectHandoverPackVyClientSummarySource,
   projectHandoverPackVyRetrospectiveSource,
   projectByCrmSource,
+  projectByParty,
   projectCreateFromCrmQuote,
   projectCrmKickoffPlanSource,
+  projectHandoverEmailEnrollOptions,
+  classifyEmailSequenceEligibility,
+  computePartyProjectProgressPct,
+  pickEarliestIsoDate,
+  type EmailSequenceEligibilityInput,
+  type EmailSequenceEligibilityResult,
+  type PartyProjectProgressInput,
   type ProjectCrmKickoffPlanSource,
   type ProjectCrmKickoffPlanSourceLine,
   type ProjectCrmKickoffPlanSourcePlaybook,
@@ -1057,4 +1076,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCrmKickoffQueries,
   ...projectCrmKickoffAdvisorQueries,
   ...projectMessengerBridgeQueries,
+  ...projectPartySummaryQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

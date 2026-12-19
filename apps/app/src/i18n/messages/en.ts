@@ -43917,6 +43917,11 @@ export const en = {
         send: 'Send the daily brief mails of an org',
         set: 'Turn the daily brief mail on or off',
       },
+      onboarding: {
+        welcome: {
+          enqueue: 'Queue one-time welcome email',
+        },
+      },
       usage: {
         defer: 'Defer an item over a usage limit',
         over: 'Check the usage limits',
@@ -44718,6 +44723,9 @@ export const en = {
         unlink: 'Unlink a project or milestone from a goal',
         update: 'Update a project goal',
       },
+      handover: {
+        email_enroll_options: 'Read post-handover email sequence enrollment options',
+      },
       handover_pack: {
         approve: 'Approve a project client handover pack',
         generate_draft: 'Generate a client handover pack and retrospective draft',
@@ -44821,6 +44829,7 @@ export const en = {
       project: {
         archive: 'Archive a project',
         by_crm_source: 'Find projects linked to a CRM source',
+        by_party: 'List projects summary for a customer party',
         create: 'Create a project',
         create_from_crm_quote: 'Create a project from a CRM quote',
         create_from_template: 'Create a project from a template',

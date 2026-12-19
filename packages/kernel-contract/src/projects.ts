@@ -2,6 +2,7 @@
 // Projects and a task board on kernel tasks (issue #2591, plan docs/plan/projects.md section 4, ADR-0048).
 import { z } from 'zod';
 import { DEFAULT_TIME_ZONE, zTimeZone } from './calendar.ts';
+import { EMAIL_SUBSCRIPTION_STATUSES } from './email.ts';
 import { NOTE_TITLE_MAX } from './notes.ts';
 import { zFilterAstShape, zSavedViewSortShape } from './saved-view.ts';
 import { zGitProvider, zGithubCiState, zGithubReviewState } from './projects-github.ts';
@@ -5954,3 +5955,169 @@ export const zProjectTimeUnmarkHrPayoutResult = z.object({
   unlinkedPayoutIds: z.array(zId),
 });
 export type ProjectTimeUnmarkHrPayoutResult = z.infer<typeof zProjectTimeUnmarkHrPayoutResult>;
+
+// Wave 33A Slice 1 (#10399, docs/plan/cross-app-deep-linking.md section 3 Gap 4 & section 6 Wave 2B):
+// Customer 360 Projects summary (projects.project.by_party) and Post-Handover Email sequence enrollment options.
+export const PROJECT_BY_PARTY_LIMIT_DEFAULT = 10;
+export const PROJECT_BY_PARTY_LIMIT_MAX = 20;
+
+export const PROJECT_PARTY_HANDOVER_STATUSES = [
+  'none',
+  'draft',
+  'approved',
+  'published_to_portal',
+] as const;
+export type ProjectPartyHandoverStatus = (typeof PROJECT_PARTY_HANDOVER_STATUSES)[number];
+export const zProjectPartyHandoverStatus = z.enum(PROJECT_PARTY_HANDOVER_STATUSES);
+
+export const zProjectByPartyInput = z.strictObject({
+  partyId: zId,
+  limit: z.number().int().min(1).max(PROJECT_BY_PARTY_LIMIT_MAX).default(PROJECT_BY_PARTY_LIMIT_DEFAULT),
+  includeArchived: z.boolean().default(false),
+});
+export type ProjectByPartyInput = z.input<typeof zProjectByPartyInput>;
+
+export const zProjectByPartyStatusCounts = z.strictObject({
+  active: z.number().int().nonnegative(),
+  onHold: z.number().int().nonnegative(),
+  done: z.number().int().nonnegative(),
+  archived: z.number().int().nonnegative(),
+});
+export type ProjectByPartyStatusCounts = z.infer<typeof zProjectByPartyStatusCounts>;
+
+// Zero-leak compact project card for Customer 360 panels (CS Inbox, CRM Contact/Company):
+// never includes budgetAmount, budgetHours, defaultHourlyCostRate, margin, description,
+// internal notes, allowedEmails, portalTokenHash, retro fields, or client contact PII.
+export const zProjectByPartyItem = z.strictObject({
+  id: zId,
+  name: z.string(),
+  status: zProjectStatus,
+  visibility: zProjectVisibility,
+  healthStatus: zProjectHealthStatus.nullable(),
+  startOn: zLocalDate.nullable(),
+  targetOn: zLocalDate.nullable(),
+  nextDueOn: zLocalDate.nullable(),
+  isOverdue: z.boolean(),
+  progressPct: z.number().int().min(0).max(100),
+  taskCount: z.number().int().nonnegative(),
+  openTaskCount: z.number().int().nonnegative(),
+  doneTaskCount: z.number().int().nonnegative(),
+  overdueTaskCount: z.number().int().nonnegative(),
+  milestoneCount: z.number().int().nonnegative(),
+  completedMilestoneCount: z.number().int().nonnegative(),
+  hasLivePortal: z.boolean(),
+  livePortalLinkCount: z.number().int().nonnegative(),
+  pendingPortalDocCount: z.number().int().nonnegative(),
+  awaitingReviewPortalDocCount: z.number().int().nonnegative(),
+  overduePortalDocCount: z.number().int().nonnegative(),
+  pendingDeliverableApprovalCount: z.number().int().nonnegative(),
+  changesRequestedDeliverableCount: z.number().int().nonnegative(),
+  handoverStatus: zProjectPartyHandoverStatus,
+  handoverCompleted: z.boolean(),
+  latestHandoverPackId: zId.nullable(),
+  updatedAt: z.string(),
+});
+export type ProjectByPartyItem = z.infer<typeof zProjectByPartyItem>;
+
+export const zProjectByPartyResult = z.strictObject({
+  partyId: zId,
+  totalVisible: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  counts: zProjectByPartyStatusCounts,
+  projects: z.array(zProjectByPartyItem).max(PROJECT_BY_PARTY_LIMIT_MAX),
+});
+export type ProjectByPartyResult = z.infer<typeof zProjectByPartyResult>;
+
+export const PROJECT_HANDOVER_EMAIL_INELIGIBLE_REASONS = [
+  'no_client_party',
+  'erased',
+  'no_email',
+  'suppressed',
+  'already_subscribed',
+  'pending_double_opt_in',
+] as const;
+export type ProjectHandoverEmailIneligibleReason =
+  (typeof PROJECT_HANDOVER_EMAIL_INELIGIBLE_REASONS)[number];
+export const zProjectHandoverEmailIneligibleReason = z.enum(PROJECT_HANDOVER_EMAIL_INELIGIBLE_REASONS);
+
+export const zProjectHandoverEmailEnrollOptionsInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectHandoverEmailEnrollOptionsInput = z.infer<typeof zProjectHandoverEmailEnrollOptionsInput>;
+
+export const zProjectHandoverEmailContact = z.strictObject({
+  partyId: zId,
+  partyName: z.string().nullable(),
+  contactPointId: zId.nullable(),
+  email: z.string().nullable(),
+  erased: z.boolean(),
+  suppressed: z.boolean(),
+  suppressionScope: z.enum(['all', 'marketing']).nullable(),
+  suppressionReason: z.string().nullable(),
+});
+export type ProjectHandoverEmailContact = z.infer<typeof zProjectHandoverEmailContact>;
+
+export const zProjectHandoverEmailDoiAction = z.strictObject({
+  command: z.literal('email.contact.invite'),
+  rpcProcedure: z.literal('email.contactInvite'),
+  mode: z.literal('double_opt_in'),
+  params: z.strictObject({
+    partyId: zId,
+    topicId: zId,
+  }),
+});
+export type ProjectHandoverEmailDoiAction = z.infer<typeof zProjectHandoverEmailDoiAction>;
+
+export const zProjectHandoverEmailAttestedOptInAction = z.discriminatedUnion('command', [
+  z.strictObject({
+    command: z.literal('email.subscription.change'),
+    rpcProcedure: z.literal('email.changeSubscription'),
+    mode: z.literal('human_attested_opt_in'),
+    params: z.strictObject({
+      contactPointId: zId,
+      topicId: zId,
+      action: z.literal('opt_in'),
+      basis: z.literal('in_person'),
+    }),
+  }),
+  z.strictObject({
+    command: z.literal('email.contact.create'),
+    rpcProcedure: z.literal('email.createContact'),
+    mode: z.literal('human_attested_opt_in'),
+    params: z.strictObject({
+      partyId: zId,
+      email: z.string(),
+      topicIds: z.array(zId).length(1),
+      consentBasis: z.literal('in_person'),
+    }),
+  }),
+]);
+export type ProjectHandoverEmailAttestedOptInAction = z.infer<
+  typeof zProjectHandoverEmailAttestedOptInAction
+>;
+
+export const zProjectHandoverEmailSequenceOption = z.strictObject({
+  sequenceId: zId,
+  sequenceName: z.string(),
+  topicId: zId,
+  topicName: z.string(),
+  stepCount: z.number().int().nonnegative(),
+  stopOnReply: z.boolean(),
+  stopOnUnsubscribe: z.boolean(),
+  subscriptionStatus: z.enum(EMAIL_SUBSCRIPTION_STATUSES).nullable(),
+  eligible: z.boolean(),
+  ineligibleReason: zProjectHandoverEmailIneligibleReason.nullable(),
+  recommendedAction: zProjectHandoverEmailDoiAction.nullable(),
+  attestedOptInAction: zProjectHandoverEmailAttestedOptInAction.nullable(),
+});
+export type ProjectHandoverEmailSequenceOption = z.infer<typeof zProjectHandoverEmailSequenceOption>;
+
+export const zProjectHandoverEmailEnrollOptionsResult = z.strictObject({
+  projectId: zId,
+  emailEnabled: z.boolean(),
+  contact: zProjectHandoverEmailContact.nullable(),
+  sequences: z.array(zProjectHandoverEmailSequenceOption),
+});
+export type ProjectHandoverEmailEnrollOptionsResult = z.infer<
+  typeof zProjectHandoverEmailEnrollOptionsResult
+>;

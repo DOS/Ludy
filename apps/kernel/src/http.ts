@@ -7212,7 +7212,7 @@ export function createHttpApp(deps: HttpDeps) {
     try {
       const { matched, response } = await rpc.handle(c.req.raw, {
         prefix: '/api/rpc',
-        context: { user: c.get('user'), orgSlug: readOrgHeader(c) },
+        context: { user: c.get('user'), orgSlug: readOrgHeader(c), acceptLanguage: c.req.header('accept-language') ?? null },
       });
       return matched ? response : c.json({ code: 'NOT_FOUND' }, 404);
     } catch (error) {
