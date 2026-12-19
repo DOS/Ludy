@@ -14,7 +14,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { buildKernelCommands, kernelQueries } from '@ludy/kernel';
+import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { SignEnvelopePushNoticeResult, SignMessagingSettingsView } from '@ludy/kernel-contract';
 import {
   CredentialVault,
@@ -63,21 +63,23 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
   const store = new MemoryStore();
   const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
 
-  const orgId = randomUUID();
-  const ownerId = randomUUID();
-  const memberId = randomUUID();
+  let orgId = '';
+  let ownerId = '';
+  let memberId = '';
   const zaloConnId = randomUUID();
 
   const ownerActor = (freshMfa: boolean): UserActor => ({
     type: 'user',
     userId: ownerId,
     sessionId: randomUUID(),
+    aal: freshMfa ? 'aal2' : 'aal1',
     mfaAt: freshMfa ? Math.floor(Date.now() / 1000) : null,
   });
   const memberActor = (): UserActor => ({
     type: 'user',
     userId: memberId,
     sessionId: randomUUID(),
+    aal: 'aal1',
     mfaAt: null,
   });
   const sysActor = { type: 'system' as const, component: 'sign.messaging.test' };
@@ -189,19 +191,23 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
       .register({ commands: kernelCmds, queries: kernelQrys })
       .register({ commands: signCommands, queries: signQueries });
 
+    ownerId = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'owner@msg.test',
+      name: 'Owner',
+    });
+    memberId = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'member@msg.test',
+      name: 'Member',
+    });
+    const created = await createOrg(runtime, ownerActor(false), 'Msg Org');
+    orgId = created.orgId;
     await adminSql(
-      `INSERT INTO ludy_kernel.user_account (id, auth_subject, email, display_name)
-       VALUES ($1, $2, 'owner@msg.test', 'Owner'), ($3, $4, 'member@msg.test', 'Member')`,
-      [ownerId, randomUUID(), memberId, randomUUID()],
-    );
-    await adminSql(
-      `INSERT INTO ludy_kernel.tenant (org_id, slug, name, status, created_by) VALUES ($1, 'msg-org', 'Msg Org', 'active', $2)`,
-      [orgId, ownerId],
-    );
-    await adminSql(
-      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-       VALUES ($1, $2, 'owner'), ($1, $3, 'member')`,
-      [orgId, ownerId, memberId],
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [orgId, memberId],
     );
     await adminSql(
       `INSERT INTO ludy_kernel.org_app (org_id, module, enabled, updated_by)
@@ -211,10 +217,9 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
     );
     await adminSql(
       `INSERT INTO ludy_kernel.channel_connection (
-         org_id, id, provider, external_account_id, display_name, status,
-         credential_key_id, credential_envelope, connected_by
-       ) VALUES ($1, $2, 'zalo_oa', 'oa-123', 'Ludy OA', 'active', 'k1', $3, $4)`,
-      [orgId, zaloConnId, Buffer.from('sealed-zalo-placeholder'), ownerId],
+         org_id, id, provider, external_account_id, display_name, connected_by
+       ) VALUES ($1, $2, 'zalo_oa', 'oa-123', 'Ludy OA', $3)`,
+      [orgId, zaloConnId, ownerId],
     );
   });
 
