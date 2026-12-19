@@ -1,5 +1,19 @@
-import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 // SPDX-License-Identifier: AGPL-3.0-only
+import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
+import {
+  zAdvanceRequestCancelInput,
+  zAdvanceRequestCreateInput,
+  zAdvanceRequestGetInput,
+  zAdvanceRequestListInput,
+  zAdvanceRequestListResult,
+  zEmployeeAdvanceView,
+  zExpenseClaimCancelInput,
+  zExpenseClaimCreateInput,
+  zExpenseClaimDetailView,
+  zExpenseClaimGetInput,
+  zExpenseClaimListInput,
+  zExpenseClaimListResult,
+} from './finance-employee-advances.ts';
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
@@ -353,6 +367,22 @@ import {
   zEInvoiceSuggestInput,
   zEInvoiceTestDraft,
 } from './einvoice.ts';
+import {
+  zRecurringSalesBriefExplanation,
+  zRecurringSalesInvoice,
+  zRecurringSalesInvoiceCreateInput,
+  zRecurringSalesInvoiceDeleteInput,
+  zRecurringSalesInvoiceDetail,
+  zRecurringSalesInvoiceGetInput,
+  zRecurringSalesInvoiceList,
+  zRecurringSalesInvoiceListInput,
+  zRecurringSalesInvoiceRunPeriodInput,
+  zRecurringSalesInvoiceRunResult,
+  zRecurringSalesInvoiceSetStatusInput,
+  zRecurringSalesInvoiceSummary,
+  zRecurringSalesInvoiceSummaryInput,
+  zRecurringSalesInvoiceUpdateInput,
+} from './finance-recurring-sales.ts';
 import {
   zCollectionSetting,
   zCustomerCollection,
@@ -951,6 +981,29 @@ export const financeContractParts = {
       // The previous issued invoice to a customer, to copy with no model (#2721): the buyer and the lines it held, each line marked with whether its VAT rate is still allowed on the date given.
       // `invoice: null` when the customer has none in the books the caller may see. Owners, admins and members.
       previousInvoice: oc.input(zEInvoicePreviousInput).output(zEInvoicePrevious),
+    },
+    // Recurring sales invoice schedules and idempotent draft generation (#10100, Wave 5C-A1; Refs #10099).
+    // Generates unissued e-invoice drafts (source_kind = NULL) so accountants review and approve before issuing.
+    recurringSales: {
+      list: oc.input(zRecurringSalesInvoiceListInput.optional()).output(zRecurringSalesInvoiceList),
+      get: oc.input(zRecurringSalesInvoiceGetInput).output(zRecurringSalesInvoiceDetail),
+      summary: oc.input(zRecurringSalesInvoiceSummaryInput.optional()).output(zRecurringSalesInvoiceSummary),
+      brief: oc
+        .input(
+          z
+            .object({
+              legalEntityId: zId.optional(),
+              horizonDays: z.number().int().min(1).max(90).optional(),
+              lang: z.enum(['vi', 'en']).optional(),
+            })
+            .optional(),
+        )
+        .output(zRecurringSalesBriefExplanation),
+      create: oc.input(zRecurringSalesInvoiceCreateInput).output(zRecurringSalesInvoice),
+      update: oc.input(zRecurringSalesInvoiceUpdateInput).output(zRecurringSalesInvoice),
+      setStatus: oc.input(zRecurringSalesInvoiceSetStatusInput).output(zRecurringSalesInvoice),
+      delete: oc.input(zRecurringSalesInvoiceDeleteInput).output(z.object({ deleted: z.literal(true) })),
+      runPeriod: oc.input(zRecurringSalesInvoiceRunPeriodInput).output(zRecurringSalesInvoiceRunResult),
     },
   },
   // Marketplace order reports (#2515, ADR-0045): a Shopee, TikTok Shop or Lazada report read from a file waits, staged, for a member; nothing is stored as an order until the member confirms.
@@ -1731,5 +1784,21 @@ export const financeContractParts = {
   // Reversed & Voided Voucher Recovery Hub (Wave 70c, #8127): read-only, scoped by org and legal entity.
   financeRecovery: {
     voidedList: oc.input(zFinanceRecoveryVoidedListInput.optional()).output(zFinanceRecoveryVoidedListResult),
+  },
+  // Standalone TK 141 Employee Advances (#10102, Wave 5C-B1; Refs #10099): zero ludy_hr dependency.
+  // Approval runs through inbox.request (command finance.advance_request.approve) -> R3 ledger posting.
+  advanceRequests: {
+    create: oc.input(zAdvanceRequestCreateInput).output(zEmployeeAdvanceView),
+    cancel: oc.input(zAdvanceRequestCancelInput).output(zEmployeeAdvanceView),
+    list: oc.input(zAdvanceRequestListInput.optional()).output(zAdvanceRequestListResult),
+    get: oc.input(zAdvanceRequestGetInput).output(zEmployeeAdvanceView.nullable()),
+  },
+  // Standalone Multi-line Expense Claims / Advance Settlements & Direct Reimbursements (#10102, Wave 5C-B1; Refs #10099).
+  // Approval runs through inbox.request (command finance.expense_claim.approve) -> R3 ledger posting + 5M VND non-cash VAT gate.
+  expenseClaims: {
+    create: oc.input(zExpenseClaimCreateInput).output(zExpenseClaimDetailView),
+    cancel: oc.input(zExpenseClaimCancelInput).output(zExpenseClaimDetailView),
+    list: oc.input(zExpenseClaimListInput.optional()).output(zExpenseClaimListResult),
+    get: oc.input(zExpenseClaimGetInput).output(zExpenseClaimDetailView.nullable()),
   },
 };

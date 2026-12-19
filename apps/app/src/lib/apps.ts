@@ -44,7 +44,7 @@ const item = (module: ModuleId, screens: ModuleScreens, nav: { path: string; lab
   return { to: `/$slug/${nav.path}` as NavItem['to'], label: nav.label as NavLabel, module, ...(modules ? { modules } : {}), ...(isMore(nav) ? { more: true as const } : {}) };
 };
 
-// The Apps in switcher order (#3225, #8777): Cộng tác, Tài chính, CRM, Marketing, Nhân sự, Ludy eSign, Ludy AI. The overview is not an App: it is the first entry of the switcher, notifications are
+// The Apps in switcher order (#3225, #8777, #10087): Tin nhắn, Cộng tác, Tài chính, CRM, Marketing, Nhân sự, Ludy eSign, Phân tích, Ludy AI. The overview is not an App: it is the first entry of the switcher, notifications are
 // the bell and Settings is at the foot.
 export const APP_ORDER: readonly AppId[] = APP_IDS satisfies readonly ContractAppId[];
 
@@ -58,7 +58,7 @@ export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {
 // The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the tasks, then the projects, notes and meetings; Tài chính: the overview and
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
-  teamwork: ['tasks', 'projects', 'notes', 'meetings', 'messenger'],
+  teamwork: ['tasks', 'projects', 'notes', 'meetings'],
   crm: ['social/inbox', 'contacts', 'deals', 'bookings'],
   marketing: ['social', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
@@ -180,10 +180,18 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'contacts', tabs: [{ path: 'contacts', label: 'contacts' }, { path: 'companies', label: 'companies' }] },
   // Bài đăng (lean nav F5, #4795): the posts, then their updates.
   { menu: 'social', tabs: [{ path: 'social', label: 'socialPosts' }, { path: 'social/notifications', label: 'socialNotifications' }] },
-  // Chứng từ (lean nav F3, #4793): the proposals waiting, every document, the cash and bank vouchers.
-  { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }] },
-  // Bán hàng (lean nav F2, #4792): the sales invoices first, then who owes, then the reminders.
-  { menu: 'sales-invoices', tabs: [{ path: 'sales-invoices', label: 'salesInvoices' }, { path: 'customers', label: 'customers' }, { path: 'payment-reminders', label: 'paymentReminders' }] },
+  // Chứng từ (lean nav F3, #4793; Wave 5C-B2, #10103): the proposals waiting, every document, the cash and bank vouchers, and standalone TK 141 advances & expense claims.
+  { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }, { path: 'accounting/advances', label: 'staffAdvances' }] },
+  // Bán hàng (lean nav F2, #4792; Wave 5C-A2, #10101): sales invoices, customers, payment reminders, and recurring invoice schedules.
+  {
+    menu: 'sales-invoices',
+    tabs: [
+      { path: 'sales-invoices', label: 'salesInvoices' },
+      { path: 'customers', label: 'customers' },
+      { path: 'payment-reminders', label: 'paymentReminders' },
+      { path: 'sales-invoices/recurring', label: 'recurringSalesInvoices' },
+    ],
+  },
   // Sổ sách, in "Thêm" (lean nav F2, #4792): the entries, the ledger, the fixed assets.
   { menu: 'journal', tabs: [{ path: 'journal', label: 'journal' }, { path: 'ledger', label: 'ledger' }, { path: 'fixed-assets', label: 'fixedAssets' }, { path: 'budgets', label: 'budgets' }] },
   { menu: 'stock', tabs: [{ path: 'stock', label: 'stockLevels' }, { path: 'marketplace', label: 'marketplace' }] },
@@ -268,6 +276,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   tax: 'thue vat gtgt tax to khai',
   // Tài chính (lean nav F2, #4792): the menu names the jobs (Bán hàng, Mua hàng, Ngân hàng, Sổ sách); what an owner typed before still finds the screen.
   salesInvoices: 'ban hang sell sales invoice hoa don ban ra',
+  recurringSalesInvoices: 'hoa don dinh ky dinh ky recurring sales invoice schedule lich xuat hoa don',
   vendors: 'mua hang buy purchases chi tra tien nha cung cap supplier pay',
   bank: 'ngan hang sao ke ngan hang bank statement statements',
   journal: 'so sach but toan books journal ledger',
@@ -275,6 +284,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   riskControl: 'kiem soat rui ro hoa don trung thieu mst de xuat treo doi chieu thue risk control',
   voucherRecovery: 'phuc hoi chung tu da huy but toan dao recovery voided reversed',
   financeCosting: 'gia thanh bien lai gop loi nhuan mat hang sku khach hang kenh ban costing profitability margin',
+  staffAdvances: 'tam ung hoan ung quyet toan chi phi 141 advances expense claims reimbursement',
   // Settings (lean nav F9, #4799): the account page took in the notification preferences and was named "Bảo mật tài khoản".
   settingsSecurity: 'bao mat tai khoan thong bao tai khoan cua toi account security notifications',
   // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.

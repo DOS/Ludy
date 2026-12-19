@@ -127,13 +127,15 @@ describe('the earlier-meetings search', () => {
   const list = [
     { id: 'a', title: 'Giao ban tuần 49', startedAt: '2026-12-03T02:00:00.000Z' },
     { id: 'b', title: 'Họp đối tác Đà Nẵng', startedAt: '2026-12-05T02:00:00.000Z' },
+    // 18:00Z on Dec 4 is 01:00 on Dec 5 in Vietnam (+07:00).
+    { id: 'c', title: 'Họp sáng sớm', startedAt: '2026-12-04T18:00:00.000Z' },
   ];
-  it('ignores marks, case and đ, and matches every word or the date', () => {
+  it('ignores marks, case and đ, and matches every word or the Vietnam date', () => {
     expect(foldSearchText('  Đà   Nẵng ')).toBe('da nang');
     expect(searchEarlierMeetings(list, 'giao ban').map((m) => m.id)).toEqual(['a']);
     expect(searchEarlierMeetings(list, 'DOI TAC da nang').map((m) => m.id)).toEqual(['b']);
-    expect(searchEarlierMeetings(list, '2026-12-05').map((m) => m.id)).toEqual(['b']);
-    expect(searchEarlierMeetings(list, '   ')).toHaveLength(2);
+    expect(searchEarlierMeetings(list, '2026-12-05').map((m) => m.id)).toEqual(['b', 'c']);
+    expect(searchEarlierMeetings(list, '   ')).toHaveLength(3);
     expect(searchEarlierMeetings(list, 'không có')).toEqual([]);
   });
 });
@@ -186,14 +188,17 @@ describe('the series card', () => {
     expect(html).not.toContain('data-testid="series-copy"');
   });
 
-  it('offers a search in the earlier-meetings picker when there is more than one', () => {
+  it('offers a search in the earlier-meetings picker when there is more than one, uses Vietnam dates, and enforces button types', () => {
     const meetings = [
       { id: 'a', title: 'Họp a', recorderUserId: ME, startedAt: '2026-12-01T02:00:00.000Z' },
-      { id: 'b', title: 'Họp b', recorderUserId: ME, startedAt: '2026-12-02T02:00:00.000Z' },
+      // 18:00Z on Dec 1 is 01:00 on Dec 2 in Vietnam (+07:00).
+      { id: 'b', title: 'Họp b', recorderUserId: ME, startedAt: '2026-12-01T18:00:00.000Z' },
     ];
     const html = render(series({ inSeries: false, previous: null, items: [] }), { isRecorder: true, meetings });
     expect(html).toContain('data-testid="series-follow-search"');
     expect(html).toContain(`aria-label="${en.meetings.series.followSearch}"`);
+    expect(html).toContain('Họp b (2026-12-02)');
+    expect(html).not.toMatch(/<button(?![^>]*type="button")[^>]*>/);
   });
 });
 

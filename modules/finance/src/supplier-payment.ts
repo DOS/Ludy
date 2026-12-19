@@ -103,6 +103,15 @@ async function refuseDuplicate(ctx: CommandContext, invoiceId: string): Promise<
     .where(sql<string>`pg_catalog.lower(payload->>'purchaseDocumentId')`, '=', invoiceId)
     .executeTakeFirst();
   if (open) throw new DomainError('SUPPLIER_PAYMENT_PENDING', 409, 'Hóa đơn này đã có đề xuất chi đang chờ duyệt', { proposalId: open.id });
+  const claimed = await ctx.trx
+    .selectFrom('ludy_finance.expense_claim_line as ecl')
+    .innerJoin('ludy_finance.expense_claim as ec', (join) => join.onRef('ec.org_id', '=', 'ecl.org_id').onRef('ec.id', '=', 'ecl.claim_id'))
+    .select('ec.id')
+    .where('ecl.org_id', '=', ctx.orgId)
+    .where('ecl.purchase_document_id', '=', invoiceId)
+    .where('ec.status', 'not in', ['cancelled', 'rejected'])
+    .executeTakeFirst();
+  if (claimed) throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được gắn với đề nghị quyết toán / hoàn chi nhân viên');
 }
 
 export const supplierPaymentPrepare = defineCommand({

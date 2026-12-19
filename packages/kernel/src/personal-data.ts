@@ -60,6 +60,10 @@ import {
   PROJECT_GOAL_CHECKIN_NOTE_MAX,
   PROJECT_GOAL_DESCRIPTION_MAX,
   PROJECT_GOAL_TITLE_MAX,
+  PROJECT_HANDOVER_PACK_ACTION_OWNER_MAX,
+  PROJECT_HANDOVER_PACK_ACTION_TITLE_MAX,
+  PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX,
+  PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX,
   PROJECT_ISSUE_TEMPLATE_BODY_MAX,
   PROJECT_ISSUE_TEMPLATE_NAME_MAX,
   PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX,
@@ -78,6 +82,12 @@ import {
   PROJECT_PORTAL_TASK_TITLE_MAX,
   PROJECT_PORTAL_UPDATE_BODY_MAX,
   PROJECT_PORTAL_UPDATE_TITLE_MAX,
+  SOP_PLAYBOOK_NAME_MAX,
+  SOP_PLAYBOOK_RUN_KEY_MAX,
+  SOP_PLAYBOOK_SCHEDULE_CONFIG_MAX_BYTES,
+  SOP_PLAYBOOK_STEP_CHECKLIST_ITEM_MAX,
+  SOP_PLAYBOOK_STEP_DESCRIPTION_MAX,
+  SOP_PLAYBOOK_STEP_TITLE_MAX,
   PORTAL_OTP_MAIL_SOURCE,
   PROJECT_SAVED_VIEW_FILTERS_MAX_BYTES,
   PROJECT_SAVED_VIEW_NAME_MAX,
@@ -484,6 +494,32 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_legal',
     reason: 'Name of the counterparty representative who confirmed or disputed an accounting balance confirmation letter (#9888); audit evidence kept with accounting records and deleted on org purge',
   },
+  // Standalone TK 141 employee advances and multi-line expense claims (#10102, Wave 5C-B1; Refs #10099).
+  'ludy_finance.employee_advance.purpose': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered business purpose on a TK 141 employee cash advance (#10102), which may name a person: mentions are replaced with a redaction marker on erasure',
+  },
+  'ludy_finance.expense_claim.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered title on an expense claim or advance settlement (#10102), which may name a person: mentions are replaced with a redaction marker on erasure',
+  },
+  'ludy_finance.expense_claim_line.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-entered line-item expense description on an expense claim (#10102), which may name a person: mentions are replaced with a redaction marker on erasure',
+  },
+  'ludy_finance.expense_claim_line.vendor_name': {
+    kind: 'name',
+    handling: 'keep_legal',
+    reason: 'Supplier name recorded on an expense claim line for VAT deductibility and accounting audit trail (#10102); kept with accounting records and deleted on org purge',
+  },
+  'ludy_finance.expense_claim_line.vendor_tax_code': {
+    kind: 'tax_code',
+    handling: 'keep_legal',
+    reason: 'Supplier tax code recorded on an expense claim line for 5M VND non-cash VAT grouping and accounting audit trail (#10102); kept with accounting records and deleted on org purge',
+  },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
   'ludy_kernel.channel_connection.display_name': {
@@ -608,6 +644,13 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_finance.einvoice_draft.buyer_email': { kind: 'email', handling: 'keep_legal', reason: 'Where the buyer asked for the invoice on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   // The reason a person typed for an invoice issued after the next working day (Decree 254 Art. 9): free text on the draft, which becomes the record of an invoice kept by law. Found by an email or a number it mentions.
   'ludy_finance.einvoice_draft.late_reason': { kind: 'free_text', handling: 'keep_legal', reason: 'The reason a person typed for issuing a sales e-invoice after the next working day (Decree 254 Art. 9), kept with the draft that becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41); free text, so it may mention a person' },
+  // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): mutable operational billing templates (not issued Accounting Law 88/2015 records) that support individual buyers; erasure redacts schedule name and nulls matched buyer fields and note so future sweeps never copy erased PII.
+  'ludy_finance.recurring_sales_invoice.name': { kind: 'free_text', handling: 'erase', reason: 'Schedule label entered by the org for a recurring sales invoice (#10100), which may mention a person; mentions are replaced with a redaction marker' },
+  'ludy_finance.recurring_sales_invoice.buyer_tax_code': { kind: 'tax_code', handling: 'erase', reason: 'Buyer tax code stored on a mutable recurring sales invoice schedule (#10100); cleared on erasure' },
+  'ludy_finance.recurring_sales_invoice.buyer_name': { kind: 'name', handling: 'erase', reason: 'Buyer name stored on a mutable recurring sales invoice schedule (#10100); cleared on erasure' },
+  'ludy_finance.recurring_sales_invoice.buyer_address': { kind: 'address', handling: 'erase', reason: 'Buyer address stored on a mutable recurring sales invoice schedule (#10100); cleared on erasure' },
+  'ludy_finance.recurring_sales_invoice.buyer_email': { kind: 'email', handling: 'erase', reason: 'Buyer email stored on a mutable recurring sales invoice schedule (#10100); cleared on erasure' },
+  'ludy_finance.recurring_sales_invoice.note': { kind: 'free_text', handling: 'erase', reason: 'Internal note entered on a mutable recurring sales invoice schedule (#10100), which may mention a person; cleared on erasure' },
   // The corrected text of a 04/SS notice (#6648): the buyer name or address as it should read on the issued invoice, or the amount in words. A notice is immutable for the tenant role (no update, no delete), so the erasure reports it as kept. A notice
   // carries no tax code, email or phone of its own, so the finder also returns the notices of every e-invoice draft it matched (see findPersonalData).
   'ludy_finance.einvoice_notice.correct_text': { kind: 'free_text', handling: 'keep_legal', reason: 'The corrected buyer name or address (or the amount in words) of a 04/SS notice about an issued e-invoice: part of the record of an invoice kept by law (Accounting Law 88/2015, Art. 41), immutable once written, so it is reported as kept and never erased' },
@@ -1217,6 +1260,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.pulse_participation.participant_hmac': { kind: 'other', handling: 'hashed', machinery: true, reason: 'Per-survey HMAC-SHA256 participation token preventing duplicate pulse eNPS submissions without linking respondents to answers; closed to tenant roles and deleted on org purge' },
   'ludy_hr.pulse_response.comment': { kind: 'other', handling: 'keep_record', machinery: true, reason: 'De-identified anonymous pulse eNPS comment stored with zero respondent link and zero timestamps; closed to tenant roles, released only in closed survey aggregates of >= 5 responses, and deleted on org purge' },
   'ludy_hr.pulse_survey_secret.hmac_key': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'Per-survey 256-bit random HMAC secret for anonymous pulse participation tokens; closed to tenant roles, holds no personal data, and deleted on org purge' },
+  'ludy_hr.branch_qr_secret.hmac_key': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'Per-branch 256-bit random HMAC secret for rotating anti-buddy-punch attendance QR tokens (#10094 Stage 38B); closed to tenant roles, holds no personal data, and deleted on org purge' },
+  'ludy_hr.employee_kiosk_pin.pin_salt': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'Random 16-byte scrypt salt for an employee kiosk PIN credential (#10094 Stage 38B); closed to tenant roles, cleared immediately by hr.payroll.employee.erase, and deleted on org purge' },
+  'ludy_hr.employee_kiosk_pin.pin_hash': { kind: 'other', handling: 'hashed', machinery: true, reason: 'Salted scrypt hash of an employee 4-6 digit kiosk attendance PIN (#10094 Stage 38B); closed to tenant roles, cleared immediately by hr.payroll.employee.erase, and deleted on org purge' },
+  'ludy_hr.kiosk_device.token_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of a paired branch kiosk device bearer token (#10094 Stage 38B); omitted from org exports, holds no personal data, and deleted on org purge' },
+  'ludy_hr.kiosk_offline_punch.review_note': { kind: 'other', handling: 'erase', reason: "An approver's review note on an offline kiosk attendance punch (#10094 Stage 38B); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.candidate.display_name': { kind: 'name', handling: 'erase', reason: 'A job applicant name; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.email': { kind: 'email', handling: 'erase', reason: 'A job applicant email; erased by personal-data erasure or hr.recruiting.candidate.erase' },
   'ludy_hr.candidate.phone': { kind: 'phone', handling: 'erase', reason: 'A job applicant phone number; erased by personal-data erasure or hr.recruiting.candidate.erase' },
@@ -1273,6 +1321,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Template task titles and descriptions in a project template, which may mention a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.sop_playbook.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An SOP playbook's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.sop_playbook.steps': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Step titles, descriptions, and checklist items in an SOP playbook, which may mention a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.sop_playbook.schedule_config': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional default milestone prefix in an SOP playbook schedule config, which may mention a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.sop_playbook_run.run_key': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-provided run key on an SOP playbook run, which may mention a person: matching run keys are replaced with a unique redaction marker',
   },
   'ludy_projects.project_automation_rule.name': {
     kind: 'free_text',
@@ -1655,6 +1723,31 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Optional project expense invoice reference written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handover_pack.snapshot_json': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Frozen handover pack snapshot JSONB (#10093) that may quote a person in project, milestone, or deliverable names: cleared to empty object on free-text match',
+  },
+  'ludy_projects.project_handover_pack.client_summary_md': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client-facing handover pack summary written by a member (#10093), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handover_pack.retro_what_went_well': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal project retrospective note (what went well, #10093), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handover_pack.retro_what_to_improve': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal project retrospective note (what to improve, #10093), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handover_pack.retro_action_items': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal project retrospective action items JSONB array (#10093) containing title and owner labels: matching text is replaced with a redaction marker while preserving valid array structure',
   },
   'ludy_projects.project_triage_item.title': {
     kind: 'free_text',
@@ -2657,6 +2750,30 @@ const templateTasksMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuild
             AND ${freeTextMatch(probe, sql`item ->> 'description'`)})
   )`;
 
+const sopPlaybookScheduleConfigMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  pg_catalog.jsonb_typeof(${column}) = 'object'
+  AND pg_catalog.jsonb_typeof(${column} -> 'defaultMilestonePrefix') = 'string'
+  AND ${freeTextMatch(probe, sql`(${column} ->> 'defaultMilestonePrefix')`)}`;
+
+const sopPlaybookStepsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  pg_catalog.jsonb_typeof(${column}) = 'array'
+  AND EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS item
+     WHERE (pg_catalog.jsonb_typeof(item -> 'title') = 'string'
+            AND ${freeTextMatch(probe, sql`item ->> 'title'`)})
+        OR (pg_catalog.jsonb_typeof(item -> 'description') = 'string'
+            AND ${freeTextMatch(probe, sql`item ->> 'description'`)})
+        OR (
+          pg_catalog.jsonb_typeof(item -> 'checklistItems') = 'array'
+          AND EXISTS (
+            SELECT 1
+              FROM pg_catalog.jsonb_array_elements_text(item -> 'checklistItems') AS ci(val)
+             WHERE ${freeTextMatch(probe, sql`ci.val`)}
+          )
+        )
+  )`;
+
 const recordMinutesDecisionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
@@ -2743,6 +2860,166 @@ const templateTasksRedact = (probe: Probe, column: RawBuilder<unknown>, mark: st
       FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS elem(item, ord)
     ),
     '[]'::jsonb
+  )`;
+
+const sopPlaybookScheduleConfigRedact = (
+  probe: Probe,
+  column: RawBuilder<unknown>,
+  mark: string,
+): RawBuilder<unknown> => sql`
+  (
+    WITH redacted_cfg AS (
+      SELECT CASE
+               WHEN pg_catalog.jsonb_typeof(${column}) = 'object'
+                    AND pg_catalog.jsonb_typeof(${column} -> 'defaultMilestonePrefix') = 'string'
+                    AND ${freeTextMatch(probe, sql`(${column} ->> 'defaultMilestonePrefix')`)}
+                 THEN pg_catalog.jsonb_set(
+                   ${column},
+                   '{defaultMilestonePrefix}'::text[],
+                   pg_catalog.to_jsonb(
+                     COALESCE(
+                       NULLIF(
+                         pg_catalog.btrim(
+                           pg_catalog.left(${freeTextRedact(probe, sql`(${column} ->> 'defaultMilestonePrefix')`, mark)}, 80)
+                         ),
+                         ''
+                       ),
+                       ${mark}
+                     )
+                   ),
+                   false
+                 )
+               ELSE ${column}
+             END AS next_cfg
+    )
+    SELECT CASE
+             WHEN pg_catalog.jsonb_typeof(next_cfg) = 'object'
+                  AND pg_catalog.octet_length(next_cfg::text) <= ${SOP_PLAYBOOK_SCHEDULE_CONFIG_MAX_BYTES}::int
+               THEN next_cfg
+             WHEN pg_catalog.jsonb_typeof(${column}) = 'object'
+                  AND pg_catalog.octet_length(
+                    pg_catalog.jsonb_set(
+                      ${column},
+                      '{defaultMilestonePrefix}'::text[],
+                      pg_catalog.to_jsonb(${mark}::text),
+                      false
+                    )::text
+                  ) <= ${SOP_PLAYBOOK_SCHEDULE_CONFIG_MAX_BYTES}::int
+               THEN pg_catalog.jsonb_set(
+                 ${column},
+                 '{defaultMilestonePrefix}'::text[],
+                 pg_catalog.to_jsonb(${mark}::text),
+                 false
+               )
+             ELSE '{}'::jsonb
+           END
+      FROM redacted_cfg
+  )`;
+
+const sopPlaybookStepsRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH redacted_steps AS (
+      SELECT COALESCE(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            pg_catalog.jsonb_build_object(
+              'title',
+              COALESCE(
+                NULLIF(pg_catalog.btrim(pg_catalog.left(
+                  CASE
+                    WHEN pg_catalog.jsonb_typeof(elem.item -> 'title') = 'string'
+                         AND ${freeTextMatch(probe, sql`elem.item ->> 'title'`)}
+                      THEN ${freeTextRedact(probe, sql`elem.item ->> 'title'`, mark)}
+                    ELSE elem.item ->> 'title'
+                  END,
+                  ${SOP_PLAYBOOK_STEP_TITLE_MAX}::int
+                )), ''),
+                ${mark}
+              ),
+              'description',
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem.item -> 'description') = 'string' THEN
+                  pg_catalog.left(
+                    CASE
+                      WHEN ${freeTextMatch(probe, sql`elem.item ->> 'description'`)}
+                        THEN ${freeTextRedact(probe, sql`elem.item ->> 'description'`, mark)}
+                      ELSE elem.item ->> 'description'
+                    END,
+                    ${SOP_PLAYBOOK_STEP_DESCRIPTION_MAX}::int
+                  )
+                ELSE NULL
+              END,
+              'relativeWorkingDays',
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem.item -> 'relativeWorkingDays') = 'number'
+                  THEN elem.item -> 'relativeWorkingDays'
+                ELSE pg_catalog.to_jsonb(0)
+              END,
+              'checklistItems',
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem.item -> 'checklistItems') = 'array' THEN
+                  COALESCE(
+                    (
+                      SELECT pg_catalog.jsonb_agg(
+                        pg_catalog.to_jsonb(
+                          COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(
+                              CASE
+                                WHEN ${freeTextMatch(probe, sql`ci.val`)}
+                                  THEN ${freeTextRedact(probe, sql`ci.val`, mark)}
+                                ELSE ci.val
+                              END,
+                              ${SOP_PLAYBOOK_STEP_CHECKLIST_ITEM_MAX}::int
+                            )), ''),
+                            ${mark}
+                          )
+                        )
+                        ORDER BY ci.ord
+                      )
+                      FROM pg_catalog.jsonb_array_elements_text(elem.item -> 'checklistItems') WITH ORDINALITY AS ci(val, ord)
+                    ),
+                    '[]'::jsonb
+                  )
+                ELSE '[]'::jsonb
+              END,
+              'defaultAssigneePositionId',
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem.item -> 'defaultAssigneePositionId') = 'string'
+                  THEN elem.item -> 'defaultAssigneePositionId'
+                ELSE NULL
+              END
+            )
+            ORDER BY elem.ord
+          )
+          FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS elem(item, ord)
+        ),
+        pg_catalog.jsonb_build_array(
+          pg_catalog.jsonb_build_object(
+            'title', pg_catalog.to_jsonb(${mark}::text),
+            'description', NULL,
+            'relativeWorkingDays', pg_catalog.to_jsonb(0),
+            'checklistItems', '[]'::jsonb,
+            'defaultAssigneePositionId', NULL
+          )
+        )
+      ) AS next_steps
+    )
+    SELECT CASE
+             WHEN pg_catalog.jsonb_typeof(next_steps) = 'array'
+                  AND pg_catalog.jsonb_array_length(next_steps) BETWEEN 1 AND 100
+                  AND pg_catalog.octet_length(next_steps::text) <= 131072
+               THEN next_steps
+             ELSE pg_catalog.jsonb_build_array(
+               pg_catalog.jsonb_build_object(
+                 'title', pg_catalog.to_jsonb(${mark}::text),
+                 'description', NULL,
+                 'relativeWorkingDays', pg_catalog.to_jsonb(0),
+                 'checklistItems', '[]'::jsonb,
+                 'defaultAssigneePositionId', NULL
+               )
+             )
+           END
+      FROM redacted_steps
   )`;
 
 const projectIntakeCustomQuestionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
@@ -3754,7 +4031,11 @@ async function findPersonalData(
         ? cpMatchExpr
         : key === 'ludy_projects.project.template_tasks'
           ? templateTasksMatch(probe, ref)
-          : key === 'ludy_crm.dy_action_bundle.items'
+          : key === 'ludy_projects.sop_playbook.steps'
+            ? sopPlaybookStepsMatch(probe, ref)
+            : key === 'ludy_projects.sop_playbook.schedule_config'
+              ? sopPlaybookScheduleConfigMatch(probe, ref)
+              : key === 'ludy_crm.dy_action_bundle.items'
             ? dyBundleItemsMatch(probe, ref)
             : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
               ? projectSavedViewFiltersMatch(probe, ref)
@@ -3778,7 +4059,9 @@ async function findPersonalData(
                     key === 'ludy_crm.company_dossier.public_verified' ||
                     key === 'ludy_crm.company_dossier.unverified_and_questions' ||
                     key === 'ludy_crm.pre_meeting_brief.points' ||
-                    key === 'ludy_crm.pre_meeting_brief.facts'
+                    key === 'ludy_crm.pre_meeting_brief.facts' ||
+                    key === 'ludy_projects.project_handover_pack.snapshot_json' ||
+                    key === 'ludy_projects.project_handover_pack.retro_action_items'
                   ? projectSavedViewFiltersMatch(probe, ref)
                   : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
@@ -4556,6 +4839,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project.name',
   'ludy_projects.project.description',
   'ludy_projects.project.template_tasks',
+  'ludy_projects.sop_playbook.name',
+  'ludy_projects.sop_playbook.steps',
+  'ludy_projects.sop_playbook.schedule_config',
+  'ludy_projects.sop_playbook_run.run_key',
   'ludy_projects.project_column.name',
   'ludy_projects.project_cycle.name',
   'ludy_projects.project_cycle.goal',
@@ -4607,6 +4894,11 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_update.body_md',
   'ludy_finance.cash_forecast_item.label',
   'ludy_finance.recurring_expense_template.label',
+  'ludy_finance.recurring_sales_invoice.name',
+  'ludy_finance.recurring_sales_invoice.note',
+  'ludy_finance.employee_advance.purpose',
+  'ludy_finance.expense_claim.title',
+  'ludy_finance.expense_claim_line.description',
   'ludy_projects.roadmap_board.title',
   'ludy_projects.roadmap_board.description',
   'ludy_projects.roadmap_item.public_title',
@@ -4622,6 +4914,11 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_expense.vendor_name',
   'ludy_projects.project_expense.note',
   'ludy_projects.project_expense.invoice_ref',
+  'ludy_projects.project_handover_pack.snapshot_json',
+  'ludy_projects.project_handover_pack.client_summary_md',
+  'ludy_projects.project_handover_pack.retro_what_went_well',
+  'ludy_projects.project_handover_pack.retro_what_to_improve',
+  'ludy_projects.project_handover_pack.retro_action_items',
   'ludy_projects.project_triage_item.title',
   'ludy_projects.project_triage_item.description',
   'ludy_projects.project_triage_item.decline_reason',
@@ -6907,6 +7204,52 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_intake_form.description', intakeForms.filter((r) => r.description).length);
       add('ludy_projects.project_intake_form.custom_questions', intakeForms.filter((r) => r.custom_questions).length);
 
+      // SOP playbook runs (#10092) lock before sop_playbook and project so child-before-parent ordering matches sopPlaybookRunNow.
+      const sopPlaybookRunKeyMatch = freeTextMatch(probe, sql.ref('spr.run_key'));
+      const { rows: sopPlaybookRuns } = await sql<{ id: string }>`
+        UPDATE ludy_projects.sop_playbook_run spr
+           SET run_key = pg_catalog.left(${REDACTED_MARK} || ':' || spr.id::text, ${SOP_PLAYBOOK_RUN_KEY_MAX}::int)
+         WHERE spr.org_id = ${ctx.orgId}::uuid
+           AND ${sopPlaybookRunKeyMatch}
+           AND spr.run_key IS DISTINCT FROM pg_catalog.left(${REDACTED_MARK} || ':' || spr.id::text, ${SOP_PLAYBOOK_RUN_KEY_MAX}::int)
+         RETURNING spr.id`.execute(ctx.trx);
+      add('ludy_projects.sop_playbook_run.run_key', sopPlaybookRuns.length);
+
+      // SOP playbooks (#10092) lock before ludy_projects.project so child-before-parent ordering matches sopPlaybookUpdate/runNow.
+      const sopPlaybookNameMatch = freeTextMatch(probe, sql.ref('sp.name'));
+      const sopPlaybookStepsMatchExpr = sopPlaybookStepsMatch(probe, sql.ref('sp.steps'));
+      const sopPlaybookScheduleConfigMatchExpr = sopPlaybookScheduleConfigMatch(probe, sql.ref('sp.schedule_config'));
+      const { rows: sopPlaybooks } = await sql<{ name: boolean; steps: boolean; schedule_config: boolean }>`
+        UPDATE ludy_projects.sop_playbook sp
+           SET name = CASE
+                        WHEN ${sopPlaybookNameMatch}
+                          THEN COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('sp.name'), REDACTED_MARK)}, ${SOP_PLAYBOOK_NAME_MAX}::int)), ''),
+                            ${REDACTED_MARK}
+                          )
+                        ELSE sp.name
+                      END,
+               steps = CASE
+                         WHEN ${sopPlaybookStepsMatchExpr}
+                           THEN ${sopPlaybookStepsRedact(probe, sql.ref('sp.steps'), REDACTED_MARK)}
+                         ELSE sp.steps
+                       END,
+               schedule_config = CASE
+                                   WHEN ${sopPlaybookScheduleConfigMatchExpr}
+                                     THEN ${sopPlaybookScheduleConfigRedact(probe, sql.ref('sp.schedule_config'), REDACTED_MARK)}
+                                   ELSE sp.schedule_config
+                                 END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.sop_playbook o
+         WHERE o.org_id = sp.org_id AND o.id = sp.id AND sp.org_id = ${ctx.orgId}::uuid
+           AND (${sopPlaybookNameMatch} OR ${sopPlaybookStepsMatchExpr} OR ${sopPlaybookScheduleConfigMatchExpr})
+         RETURNING ${freeTextMatch(probe, sql.ref('o.name'))} AS name,
+                   ${sopPlaybookStepsMatch(probe, sql.ref('o.steps'))} AS steps,
+                   ${sopPlaybookScheduleConfigMatch(probe, sql.ref('o.schedule_config'))} AS schedule_config`.execute(ctx.trx);
+      add('ludy_projects.sop_playbook.name', sopPlaybooks.filter((r) => r.name).length);
+      add('ludy_projects.sop_playbook.steps', sopPlaybooks.filter((r) => r.steps).length);
+      add('ludy_projects.sop_playbook.schedule_config', sopPlaybooks.filter((r) => r.schedule_config).length);
+
       // Projects and project templates that quote the person (#2591, #2607): replace mentions in name, description, and template_tasks, bounded to column limits.
       const projectName = freeTextMatch(probe, sql.ref('p.name'));
       const projectDescription = freeTextMatch(probe, sql.ref('p.description'));
@@ -7866,6 +8209,45 @@ export const personalDataErase = defineCommand({
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_finance.recurring_expense_template.label', recurringTemplates.filter((r) => r.label).length);
 
+      // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1): redact mentions out of mutable free-text fields, bounded to column CHECK limits.
+      const advancePurpose = freeTextMatch(probe, sql.ref('a.purpose'));
+      const { rows: employeeAdvances } = await sql<{ purpose: boolean }>`
+        UPDATE ludy_finance.employee_advance a
+           SET purpose = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('a.purpose'), REDACTED_MARK)}, 500::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+          FROM ludy_finance.employee_advance o
+         WHERE o.org_id = a.org_id AND o.id = a.id AND a.org_id = ${ctx.orgId}::uuid AND ${advancePurpose}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.purpose'))} AS purpose`.execute(ctx.trx);
+      add('ludy_finance.employee_advance.purpose', employeeAdvances.filter((r) => r.purpose).length);
+
+      const claimTitle = freeTextMatch(probe, sql.ref('c.title'));
+      const { rows: expenseClaims } = await sql<{ title: boolean }>`
+        UPDATE ludy_finance.expense_claim c
+           SET title = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('c.title'), REDACTED_MARK)}, 300::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+          FROM ludy_finance.expense_claim o
+         WHERE o.org_id = c.org_id AND o.id = c.id AND c.org_id = ${ctx.orgId}::uuid AND ${claimTitle}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title`.execute(ctx.trx);
+      add('ludy_finance.expense_claim.title', expenseClaims.filter((r) => r.title).length);
+
+      const claimLineDesc = freeTextMatch(probe, sql.ref('l.description'));
+      const { rows: expenseClaimLines } = await sql<{ description: boolean }>`
+        UPDATE ludy_finance.expense_claim_line l
+           SET description = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('l.description'), REDACTED_MARK)}, 500::int)), ''),
+                 ${REDACTED_MARK}
+               )
+          FROM ludy_finance.expense_claim_line o
+         WHERE o.org_id = l.org_id AND o.id = l.id AND l.org_id = ${ctx.orgId}::uuid AND ${claimLineDesc}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.description'))} AS description`.execute(ctx.trx);
+      add('ludy_finance.expense_claim_line.description', expenseClaimLines.filter((r) => r.description).length);
+
       // Project cycles whose name or goal quotes the person (#4361): replace mentions bounded to column limits.
       const cycleName = freeTextMatch(probe, sql.ref('c.name'));
       const cycleGoal = freeTextMatch(probe, sql.ref('c.goal'));
@@ -8048,6 +8430,102 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_expense.vendor_name', projectExpenses.filter((e) => e.vendor_name).length);
       add('ludy_projects.project_expense.note', projectExpenses.filter((e) => e.note).length);
       add('ludy_projects.project_expense.invoice_ref', projectExpenses.filter((e) => e.invoice_ref).length);
+
+      // Project handover pack & retrospective fields that quote the person (#10093): redact mentions in place while preserving CHECK constraints.
+      const handoverSnapshotMatch = projectSavedViewFiltersMatch(probe, sql.ref('hp.snapshot_json'));
+      const handoverSummaryMatch = freeTextMatch(probe, sql.ref('hp.client_summary_md'));
+      const handoverWellMatch = freeTextMatch(probe, sql.ref('hp.retro_what_went_well'));
+      const handoverImproveMatch = freeTextMatch(probe, sql.ref('hp.retro_what_to_improve'));
+      const handoverActionsMatch = projectSavedViewFiltersMatch(probe, sql.ref('hp.retro_action_items'));
+      const handoverActionTitle = sql`act.elem ->> 'title'`;
+      const handoverActionOwner = sql`act.elem ->> 'owner'`;
+      const handoverActionTitleMatch = freeTextMatch(probe, handoverActionTitle);
+      const handoverActionOwnerMatch = freeTextMatch(probe, handoverActionOwner);
+      const handoverActionTitleRedact = freeTextRedact(probe, handoverActionTitle, REDACTED_MARK);
+      const handoverActionOwnerRedact = freeTextRedact(probe, handoverActionOwner, REDACTED_MARK);
+      const { rows: handoverPacks } = await sql<{
+        snapshot_json: boolean;
+        client_summary_md: boolean;
+        retro_what_went_well: boolean;
+        retro_what_to_improve: boolean;
+        retro_action_items: boolean;
+      }>`
+        UPDATE ludy_projects.project_handover_pack hp
+           SET snapshot_json = CASE
+                 WHEN ${handoverSnapshotMatch} THEN '{}'::jsonb
+                 ELSE hp.snapshot_json
+               END,
+               client_summary_md = CASE
+                 WHEN hp.client_summary_md <> '' AND ${handoverSummaryMatch}
+                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.client_summary_md'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX}::int)
+                 ELSE hp.client_summary_md
+               END,
+               retro_what_went_well = CASE
+                 WHEN hp.retro_what_went_well <> '' AND ${handoverWellMatch}
+                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.retro_what_went_well'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX}::int)
+                 ELSE hp.retro_what_went_well
+               END,
+               retro_what_to_improve = CASE
+                 WHEN hp.retro_what_to_improve <> '' AND ${handoverImproveMatch}
+                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.retro_what_to_improve'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX}::int)
+                 ELSE hp.retro_what_to_improve
+               END,
+               retro_action_items = CASE
+                 WHEN ${handoverActionsMatch}
+                   THEN COALESCE(
+                     (
+                       SELECT pg_catalog.jsonb_agg(
+                         CASE
+                           WHEN pg_catalog.jsonb_typeof(act.elem) = 'object' THEN
+                             act.elem || pg_catalog.jsonb_build_object(
+                               'title',
+                               CASE
+                                 WHEN pg_catalog.jsonb_typeof(act.elem -> 'title') = 'string' AND ${handoverActionTitleMatch}
+                                   THEN COALESCE(
+                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${handoverActionTitleRedact}, ${PROJECT_HANDOVER_PACK_ACTION_TITLE_MAX}::int)), ''),
+                                     ${REDACTED_MARK}
+                                   )
+                                 ELSE act.elem ->> 'title'
+                               END,
+                               'owner',
+                               CASE
+                                 WHEN pg_catalog.jsonb_typeof(act.elem -> 'owner') = 'string' AND ${handoverActionOwnerMatch}
+                                   THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${handoverActionOwnerRedact}, ${PROJECT_HANDOVER_PACK_ACTION_OWNER_MAX}::int)), '')
+                                 ELSE act.elem ->> 'owner'
+                               END
+                             )
+                           ELSE act.elem
+                         END
+                         ORDER BY act.ord
+                       )
+                       FROM pg_catalog.jsonb_array_elements(hp.retro_action_items) WITH ORDINALITY AS act(elem, ord)
+                     ),
+                     '[]'::jsonb
+                   )
+                 ELSE hp.retro_action_items
+               END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_handover_pack o
+         WHERE o.org_id = hp.org_id
+           AND o.id = hp.id
+           AND hp.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${handoverSnapshotMatch}
+             OR (hp.client_summary_md <> '' AND ${handoverSummaryMatch})
+             OR (hp.retro_what_went_well <> '' AND ${handoverWellMatch})
+             OR (hp.retro_what_to_improve <> '' AND ${handoverImproveMatch})
+             OR ${handoverActionsMatch}
+           )
+         RETURNING ${projectSavedViewFiltersMatch(probe, sql.ref('o.snapshot_json'))} AS snapshot_json,
+                   (o.client_summary_md <> '' AND ${freeTextMatch(probe, sql.ref('o.client_summary_md'))}) AS client_summary_md,
+                   (o.retro_what_went_well <> '' AND ${freeTextMatch(probe, sql.ref('o.retro_what_went_well'))}) AS retro_what_went_well,
+                   (o.retro_what_to_improve <> '' AND ${freeTextMatch(probe, sql.ref('o.retro_what_to_improve'))}) AS retro_what_to_improve,
+                   ${projectSavedViewFiltersMatch(probe, sql.ref('o.retro_action_items'))} AS retro_action_items`.execute(ctx.trx);
+      add('ludy_projects.project_handover_pack.snapshot_json', handoverPacks.filter((r) => r.snapshot_json).length);
+      add('ludy_projects.project_handover_pack.client_summary_md', handoverPacks.filter((r) => r.client_summary_md).length);
+      add('ludy_projects.project_handover_pack.retro_what_went_well', handoverPacks.filter((r) => r.retro_what_went_well).length);
+      add('ludy_projects.project_handover_pack.retro_what_to_improve', handoverPacks.filter((r) => r.retro_what_to_improve).length);
+      add('ludy_projects.project_handover_pack.retro_action_items', handoverPacks.filter((r) => r.retro_action_items).length);
 
       // Manual CRM activity log text fields on remaining rows that quote the probe (#9550): redact mentions in place while preserving CHECK constraints.
       const actTitleMatch = freeTextMatch(probe, sql.ref('a.title'));
@@ -8483,6 +8961,70 @@ export const personalDataErase = defineCommand({
          RETURNING rsp.id`.execute(ctx.trx);
       add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
     }
+
+    // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): runs outside if (!shortNumber) so structured
+    // buyer fields and erased buyer_party_id references are cleared even for 8-9 digit probes; only free-text name & note
+    // are gated on !shortNumber. Matching a buyer by party, tax code, or email clears all 4 buyer fields on the template.
+    const recurringSalesPartyIds = parties.map((p) => p.id);
+    const rsName = !shortNumber ? freeTextMatch(probe, sql.ref('s.name')) : sql<boolean>`false`;
+    const rsTax = columnMatch('tax_code', probe, sql.ref('s.buyer_tax_code')) ?? sql<boolean>`false`;
+    const rsBuyerName = columnMatch('name', probe, sql.ref('s.buyer_name')) ?? sql<boolean>`false`;
+    const rsBuyerAddr = columnMatch('address', probe, sql.ref('s.buyer_address')) ?? sql<boolean>`false`;
+    const rsBuyerEmail = columnMatch('email', probe, sql.ref('s.buyer_email')) ?? sql<boolean>`false`;
+    const rsNote = !shortNumber ? freeTextMatch(probe, sql.ref('s.note')) : sql<boolean>`false`;
+    const rsParty =
+      recurringSalesPartyIds.length > 0
+        ? sql<boolean>`s.buyer_party_id = ANY(${recurringSalesPartyIds}::uuid[])`
+        : sql<boolean>`false`;
+    const rsBuyer = sql<boolean>`(${rsTax} OR ${rsBuyerEmail} OR ${rsParty})`;
+    const rsNameOld = !shortNumber ? freeTextMatch(probe, sql.ref('o.name')) : sql<boolean>`false`;
+    const rsTaxOld = columnMatch('tax_code', probe, sql.ref('o.buyer_tax_code')) ?? sql<boolean>`false`;
+    const rsBuyerNameOld = columnMatch('name', probe, sql.ref('o.buyer_name')) ?? sql<boolean>`false`;
+    const rsBuyerAddrOld = columnMatch('address', probe, sql.ref('o.buyer_address')) ?? sql<boolean>`false`;
+    const rsBuyerEmailOld = columnMatch('email', probe, sql.ref('o.buyer_email')) ?? sql<boolean>`false`;
+    const rsNoteOld = !shortNumber ? freeTextMatch(probe, sql.ref('o.note')) : sql<boolean>`false`;
+    const rsPartyOld =
+      recurringSalesPartyIds.length > 0
+        ? sql<boolean>`o.buyer_party_id = ANY(${recurringSalesPartyIds}::uuid[])`
+        : sql<boolean>`false`;
+    const rsBuyerOld = sql<boolean>`(${rsTaxOld} OR ${rsBuyerEmailOld} OR ${rsPartyOld})`;
+    const { rows: recurringSalesRows } = await sql<{
+      name: boolean;
+      buyer_tax_code: boolean;
+      buyer_name: boolean;
+      buyer_address: boolean;
+      buyer_email: boolean;
+      note: boolean;
+    }>`
+      UPDATE ludy_finance.recurring_sales_invoice s
+         SET name = CASE WHEN ${rsName} THEN COALESCE(
+               NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('s.name'), REDACTED_MARK)}, 200)), ''),
+               ${REDACTED_MARK}
+             ) ELSE s.name END,
+             buyer_tax_code = CASE WHEN ${rsBuyer} THEN NULL ELSE s.buyer_tax_code END,
+             buyer_name = CASE WHEN (${rsBuyerName} OR ${rsBuyer}) THEN NULL ELSE s.buyer_name END,
+             buyer_address = CASE WHEN (${rsBuyerAddr} OR ${rsBuyer}) THEN NULL ELSE s.buyer_address END,
+             buyer_email = CASE WHEN ${rsBuyer} THEN NULL ELSE s.buyer_email END,
+             note = CASE WHEN ${rsNote} THEN NULL ELSE s.note END,
+             updated_at = ${ctx.now}
+        FROM ludy_finance.recurring_sales_invoice o
+       WHERE o.org_id = s.org_id
+         AND o.id = s.id
+         AND s.org_id = ${ctx.orgId}::uuid
+         AND (${rsName} OR ${rsBuyer} OR ${rsBuyerName} OR ${rsBuyerAddr} OR ${rsNote})
+       RETURNING
+         ${rsNameOld} AS name,
+         (${rsBuyerOld} AND o.buyer_tax_code IS NOT NULL) AS buyer_tax_code,
+         ((${rsBuyerNameOld} OR ${rsBuyerOld}) AND o.buyer_name IS NOT NULL) AS buyer_name,
+         ((${rsBuyerAddrOld} OR ${rsBuyerOld}) AND o.buyer_address IS NOT NULL) AS buyer_address,
+         (${rsBuyerOld} AND o.buyer_email IS NOT NULL) AS buyer_email,
+         ${rsNoteOld} AS note`.execute(ctx.trx);
+    add('ludy_finance.recurring_sales_invoice.name', recurringSalesRows.filter((r) => r.name).length);
+    add('ludy_finance.recurring_sales_invoice.buyer_tax_code', recurringSalesRows.filter((r) => r.buyer_tax_code).length);
+    add('ludy_finance.recurring_sales_invoice.buyer_name', recurringSalesRows.filter((r) => r.buyer_name).length);
+    add('ludy_finance.recurring_sales_invoice.buyer_address', recurringSalesRows.filter((r) => r.buyer_address).length);
+    add('ludy_finance.recurring_sales_invoice.buyer_email', recurringSalesRows.filter((r) => r.buyer_email).length);
+    add('ludy_finance.recurring_sales_invoice.note', recurringSalesRows.filter((r) => r.note).length);
 
     // What stays, with its reason: the finder's answer after the erasure (the cleared values no longer match);
     // skip recounting pending note attachments here since erase already queried both pending and failed attachment queues.

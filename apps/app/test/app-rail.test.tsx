@@ -232,5 +232,54 @@ describe('AppRail', () => {
     
     const activeCount = (html.match(/aria-current="page"/g) || []).length;
     expect(activeCount).toBe(0);
+    expect(html).toContain('data-testid="rail-settings-link" aria-current="true"');
+  });
+
+  it('pins Settings in desktop footer, omits duplicate Settings in drawer, and shows Messenger unread badge (#10087)', () => {
+    mockCollapsed = false;
+    mockPathname = '/acme/overview';
+    const messengerApps: InstalledApp[] = [
+      {
+        id: 'messenger' as AppId,
+        home: '/$slug/messenger' as NavItem['to'],
+        groups: [
+          { id: 'messenger' as AppGroupId, items: [{ to: '/$slug/messenger', label: 'messenger' as any, module: 'messenger' } as NavItem] },
+        ],
+      },
+      ...mockApps,
+    ];
+    const desktopHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={messengerApps}
+        currentAppId={null}
+        badges={{ messenger: '4' }}
+        appDots={{}}
+        vyOpen={false}
+        onOpenVy={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />
+    );
+    expect(desktopHtml).toContain('aria-label="apps.messenger (4)"');
+    expect(desktopHtml).toContain('data-testid="rail-settings-link"');
+    expect(desktopHtml).toContain('href="/acme/settings"');
+
+    const drawerHtml = renderToStaticMarkup(
+      <AppRail
+        variant="drawer"
+        slug="acme"
+        apps={messengerApps}
+        currentAppId={null}
+        badges={{ messenger: '4' }}
+        appDots={{}}
+        vyOpen={false}
+        onOpenVy={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />
+    );
+    expect(drawerHtml).toContain('aria-label="apps.messenger (4)"');
+    expect(drawerHtml).not.toContain('data-testid="rail-settings-link"');
   });
 });

@@ -21,43 +21,73 @@ import {
   formatLinkedContextSummary,
   markLinkedParties,
 } from '../lib/meeting-organization-workbench.ts';
-import { installedModules } from '../lib/org-modules.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { ErrorText } from './ui.tsx';
 
-const crmInstalled = (): boolean => installedModules().includes('crm');
-const projectsInstalled = (): boolean => installedModules().includes('projects');
+function useModuleFlags(): { crmOn: boolean; projectsOn: boolean } {
+  useModulesVersion();
+  const modules = installedModules();
+  return {
+    crmOn: modules.includes('crm'),
+    projectsOn: modules.includes('projects'),
+  };
+}
+
+interface RefreshTarget {
+  kind: MeetingLink['kind'];
+  targetId: string;
+}
+
 const EMPTY_LINKS: readonly MeetingLink[] = [];
-const refresh = () => {
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.links.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.salesInsight.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.series.contextHistory.key() });
+const refresh = (targetMeetingId: string, target: RefreshTarget) => {
+  const input = { meetingId: targetMeetingId };
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.links.list.queryKey({ input }) });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.links.suggest.queryKey({ input }) });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.salesInsight.status.queryKey({ input }) });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.series.contextHistory.queryKey({ input }) });
+  void queryClient.invalidateQueries({
+    queryKey: orpc.meetings.links.byTarget.queryKey({ input: { kind: target.kind, targetId: target.targetId } }),
+  });
+  if (target.kind === 'project') {
+    void queryClient.invalidateQueries({
+      queryKey: orpc.meetings.links.projectCard.queryKey({ input: { projectId: target.targetId } }),
+    });
+  }
 };
 
 function DealName({ dealId, fallback }: { dealId: string; fallback: string }) {
-  const deal = useQuery({ ...orpc.crm.deals.get.queryOptions({ input: { dealId } }), enabled: crmInstalled(), retry: false });
-  return <>{deal.data ? `${deal.data.title} (${deal.data.partyName})` : fallback}</>;
+  const { crmOn } = useModuleFlags();
+  const deal = useQuery({ ...orpc.crm.deals.get.queryOptions({ input: { dealId } }), enabled: crmOn, retry: false });
+  return <>{crmOn && deal.data ? `${deal.data.title} (${deal.data.partyName})` : fallback}</>;
 }
 
 function ProjectName({ projectId, fallback }: { projectId: string; fallback: string }) {
-  const project = useQuery({ ...orpc.projects.get.queryOptions({ input: { id: projectId } }), enabled: projectsInstalled(), retry: false });
-  return <>{project.data ? project.data.name : fallback}</>;
+  const { projectsOn } = useModuleFlags();
+  const project = useQuery({ ...orpc.projects.get.queryOptions({ input: { id: projectId } }), enabled: projectsOn, retry: false });
+  return <>{projectsOn && project.data ? project.data.name : fallback}</>;
 }
 
 // A meeting belongs to at most one project (#5887): the recorder picks one of the projects they can open; the server checks it again through the Projects module.
 function AddProject({
   meetingId,
+  busy,
+  beginMutation,
   onError,
   onStatus,
 }: {
   meetingId: string;
+  busy: boolean;
+  beginMutation: () => (() => void) | null;
   onError: (message: string | null) => void;
-  onStatus: (message: string) => void;
+  onStatus: (message: string | null) => void;
 }) {
   const t = useTranslations('meetings');
   const tw = useTranslations('meetings.links.workbench');
+  const { projectsOn } = useModuleFlags();
   const [projectId, setProjectId] = useState('');
+  const submittingRef = useRef(false);
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
   const mountedRef = useRef(true);
@@ -67,13 +97,18 @@ function AddProject({
       mountedRef.current = false;
     };
   }, []);
-  const projects = useQuery({ ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'] } }), enabled: projectsInstalled() });
+  const projects = useQuery({ ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'] } }), enabled: projectsOn });
   const list = projects.data?.projects ?? [];
   const add = useMutation({
-    mutationFn: ({ targetMeetingId, targetId }: { targetMeetingId: string; targetId: string }) =>
+    mutationFn: ({ targetMeetingId, targetId }: { targetMeetingId: string; targetId: string; release: () => void }) =>
       orpc.meetings.links.add.call({ meetingId: targetMeetingId, kind: 'project', targetId }),
+    onMutate: (vars) => {
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
+      onError(null);
+      onStatus(null);
+    },
     onSuccess: (_done, vars) => {
-      void refresh();
+      refresh(vars.targetMeetingId, { kind: 'project', targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setProjectId('');
       onError(null);
@@ -83,17 +118,33 @@ function AddProject({
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       onError(errorMessage(e));
     },
+    onSettled: (_done, _err, vars) => {
+      submittingRef.current = false;
+      vars.release();
+    },
   });
-  if (!projectsInstalled() || list.length === 0) return null;
+  if (!projectsOn || list.length === 0) return null;
+  const selectedProjectId = list.some((p) => p.id === projectId) ? projectId : '';
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (projectId) add.mutate({ targetMeetingId: meetingId, targetId: projectId });
+    if (!projectsOn || !selectedProjectId || submittingRef.current || add.isPending) return;
+    const release = beginMutation();
+    if (!release) return;
+    submittingRef.current = true;
+    add.mutate({ targetMeetingId: meetingId, targetId: selectedProjectId, release });
   };
+  const locked = busy || add.isPending;
   return (
     <form onSubmit={submit} className="space-y-1">
       <Label htmlFor="link-project">{t('links.projectLabel')}</Label>
       <div className="flex flex-wrap gap-2">
-        <NativeSelect id="link-project" value={projectId} onChange={(e) => setProjectId(e.target.value)} className="text-xs max-md:min-h-11">
+        <NativeSelect
+          id="link-project"
+          value={selectedProjectId}
+          onChange={(e) => setProjectId(e.target.value)}
+          disabled={locked}
+          className="text-xs max-md:min-h-11"
+        >
           <option value="">{t('links.projectPlaceholder')}</option>
           {list.map((p) => (
             <option key={p.id} value={p.id}>
@@ -101,7 +152,7 @@ function AddProject({
             </option>
           ))}
         </NativeSelect>
-        <Button type="submit" size="sm" className="max-md:min-h-11" disabled={!projectId || add.isPending} loading={add.isPending}>
+        <Button type="submit" size="sm" className="max-md:min-h-11" disabled={!selectedProjectId || locked} loading={add.isPending}>
           {t('links.addProject')}
         </Button>
       </div>
@@ -112,17 +163,25 @@ function AddProject({
 function AddParty({
   meetingId,
   linkedPartyIds,
+  busy,
+  beginMutation,
   onError,
   onStatus,
 }: {
   meetingId: string;
   linkedPartyIds: ReadonlySet<string>;
+  busy: boolean;
+  beginMutation: () => (() => void) | null;
   onError: (message: string | null) => void;
-  onStatus: (message: string) => void;
+  onStatus: (message: string | null) => void;
 }) {
   const t = useTranslations('meetings');
   const tw = useTranslations('meetings.links.workbench');
+  const tc = useTranslations('common');
+  const { crmOn } = useModuleFlags();
   const [q, setQ] = useState('');
+  const submittingRef = useRef(false);
+  const retryingRef = useRef(false);
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
   const mountedRef = useRef(true);
@@ -132,13 +191,23 @@ function AddParty({
       mountedRef.current = false;
     };
   }, []);
-  const query = useDebounced(q.trim(), 300);
-  const found = useQuery({ ...orpc.crm.parties.search.queryOptions({ input: { q: query, limit: 5 } }), enabled: crmInstalled() && query.length >= 2 });
+  const trimmed = q.trim();
+  const query = useDebounced(trimmed, 300);
+  const found = useQuery({
+    ...orpc.crm.parties.search.queryOptions({ input: { q: query, limit: 5 } }),
+    enabled: crmOn && query.length >= 2,
+    retry: false,
+  });
   const add = useMutation({
-    mutationFn: ({ targetMeetingId, targetId }: { targetMeetingId: string; targetId: string; name: string }) =>
+    mutationFn: ({ targetMeetingId, targetId }: { targetMeetingId: string; targetId: string; name: string; release: () => void }) =>
       orpc.meetings.links.add.call({ meetingId: targetMeetingId, kind: 'party', targetId }),
+    onMutate: (vars) => {
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
+      onError(null);
+      onStatus(null);
+    },
     onSuccess: (_done, vars) => {
-      void refresh();
+      refresh(vars.targetMeetingId, { kind: 'party', targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setQ('');
       onError(null);
@@ -148,19 +217,44 @@ function AddParty({
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       onError(errorMessage(e));
     },
+    onSettled: (_done, _err, vars) => {
+      submittingRef.current = false;
+      vars.release();
+    },
   });
-  if (!crmInstalled()) return null;
-  const hasActiveQuery = q.trim().length >= 2 && query.length >= 2;
-  const markedParties = markLinkedParties(found.data ?? [], linkedPartyIds);
+  if (!crmOn) return null;
+  const isDebouncing = trimmed.length >= 2 && trimmed !== query;
+  const hasSettledQuery = trimmed.length >= 2 && query === trimmed;
+  const showSearchError = hasSettledQuery && found.isError;
+  const markedParties = hasSettledQuery && !found.isError ? markLinkedParties(found.data ?? [], linkedPartyIds) : [];
+  const locked = busy || add.isPending;
+  const searchErrorId = 'link-party-search-error';
+  const handleAddParty = (targetId: string, name: string) => {
+    if (!crmOn || submittingRef.current || add.isPending) return;
+    const release = beginMutation();
+    if (!release) return;
+    submittingRef.current = true;
+    add.mutate({ targetMeetingId: meetingId, targetId, name, release });
+  };
+  const handleRetrySearch = () => {
+    if (retryingRef.current || found.isFetching) return;
+    retryingRef.current = true;
+    void found.refetch().finally(() => {
+      retryingRef.current = false;
+    });
+  };
   return (
     <div className="space-y-1">
       <Label htmlFor="link-party-search">{t('links.searchLabel')}</Label>
       <Input
         id="link-party-search"
         value={q}
+        readOnly={add.isPending}
+        aria-invalid={showSearchError || undefined}
+        aria-describedby={showSearchError ? searchErrorId : undefined}
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Escape' && !isImeComposing(e) && q !== '') {
+          if (e.key === 'Escape' && !isImeComposing(e) && !add.isPending && q !== '') {
             e.preventDefault();
             setQ('');
           }
@@ -168,17 +262,34 @@ function AddParty({
         placeholder={t('links.searchPlaceholder')}
         className="text-xs max-md:min-h-11"
       />
-      {hasActiveQuery && found.isFetching && (
+      {(isDebouncing || (hasSettledQuery && found.isFetching && !found.isError)) && (
         <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="link-party-loading">
           {tw('searching')}
         </p>
       )}
-      {hasActiveQuery && !found.isFetching && !found.error && found.data !== undefined && markedParties.length === 0 && (
+      {showSearchError && (
+        <div className="space-y-2" data-testid="link-party-error">
+          <ErrorText id={searchErrorId}>{errorMessage(found.error)}</ErrorText>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            loading={found.isFetching}
+            disabled={found.isFetching}
+            onClick={handleRetrySearch}
+            data-testid="link-party-retry"
+          >
+            {tc('retry')}
+          </Button>
+        </div>
+      )}
+      {hasSettledQuery && !found.isFetching && !found.isError && found.data !== undefined && markedParties.length === 0 && (
         <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="link-party-empty">
           {tw('noContactsFound')}
         </p>
       )}
-      {hasActiveQuery && markedParties.length > 0 && (
+      {hasSettledQuery && !found.isError && markedParties.length > 0 && (
         <ul className="divide-y rounded border border-border text-xs">
           {markedParties.map(({ party: p, alreadyLinked }) => (
             <li key={p.id} className="flex items-center justify-between gap-2 px-2 py-1" data-testid="link-party-hit">
@@ -194,8 +305,8 @@ function AddParty({
                   variant="outline"
                   className="max-md:min-h-11"
                   loading={add.isPending && add.variables?.targetId === p.id}
-                  disabled={add.isPending}
-                  onClick={() => add.mutate({ targetMeetingId: meetingId, targetId: p.id, name: p.name })}
+                  disabled={locked}
+                  onClick={() => handleAddParty(p.id, p.name)}
                 >
                   {t('links.addParty')}
                 </Button>
@@ -212,18 +323,24 @@ function AddDeal({
   meetingId,
   partyIds,
   linkedDealIds,
+  busy,
+  beginMutation,
   onError,
   onStatus,
 }: {
   meetingId: string;
   partyIds: readonly string[];
   linkedDealIds: ReadonlySet<string>;
+  busy: boolean;
+  beginMutation: () => (() => void) | null;
   onError: (message: string | null) => void;
-  onStatus: (message: string) => void;
+  onStatus: (message: string | null) => void;
 }) {
   const t = useTranslations('meetings');
   const tw = useTranslations('meetings.links.workbench');
+  const { crmOn } = useModuleFlags();
   const [dealId, setDealId] = useState('');
+  const submittingRef = useRef(false);
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
   const mountedRef = useRef(true);
@@ -245,7 +362,7 @@ function AddDeal({
   const results = useQueries({
     queries: uniquePartyIds.map((partyId) => ({
       ...orpc.crm.deals.byParty.queryOptions({ input: { partyId } }),
-      enabled: crmInstalled(),
+      enabled: crmOn,
     })),
   });
   const deals = filterUnlinkedDeals(
@@ -253,10 +370,15 @@ function AddDeal({
     linkedDealIds,
   );
   const add = useMutation({
-    mutationFn: ({ targetMeetingId, targetId }: { targetMeetingId: string; targetId: string }) =>
+    mutationFn: ({ targetMeetingId, targetId }: { targetMeetingId: string; targetId: string; release: () => void }) =>
       orpc.meetings.links.add.call({ meetingId: targetMeetingId, kind: 'deal', targetId }),
+    onMutate: (vars) => {
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
+      onError(null);
+      onStatus(null);
+    },
     onSuccess: (_done, vars) => {
-      void refresh();
+      refresh(vars.targetMeetingId, { kind: 'deal', targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setDealId('');
       onError(null);
@@ -266,18 +388,33 @@ function AddDeal({
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       onError(errorMessage(e));
     },
+    onSettled: (_done, _err, vars) => {
+      submittingRef.current = false;
+      vars.release();
+    },
   });
-  if (!crmInstalled() || deals.length === 0) return null;
+  if (!crmOn || deals.length === 0) return null;
   const selectedDealId = deals.some((d) => d.id === dealId) ? dealId : '';
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (selectedDealId) add.mutate({ targetMeetingId: meetingId, targetId: selectedDealId });
+    if (!crmOn || !selectedDealId || submittingRef.current || add.isPending) return;
+    const release = beginMutation();
+    if (!release) return;
+    submittingRef.current = true;
+    add.mutate({ targetMeetingId: meetingId, targetId: selectedDealId, release });
   };
+  const locked = busy || add.isPending;
   return (
     <form onSubmit={submit} className="space-y-1">
       <Label htmlFor="link-deal">{t('links.dealLabel')}</Label>
       <div className="flex flex-wrap gap-2">
-        <NativeSelect id="link-deal" value={selectedDealId} onChange={(e) => setDealId(e.target.value)} className="text-xs max-md:min-h-11">
+        <NativeSelect
+          id="link-deal"
+          value={selectedDealId}
+          onChange={(e) => setDealId(e.target.value)}
+          disabled={locked}
+          className="text-xs max-md:min-h-11"
+        >
           <option value="">{t('links.dealPlaceholder')}</option>
           {deals.map((d) => (
             <option key={d.id} value={d.id}>
@@ -285,7 +422,7 @@ function AddDeal({
             </option>
           ))}
         </NativeSelect>
-        <Button type="submit" size="sm" className="max-md:min-h-11" disabled={!selectedDealId || add.isPending} loading={add.isPending}>
+        <Button type="submit" size="sm" className="max-md:min-h-11" disabled={!selectedDealId || locked} loading={add.isPending}>
           {t('links.addDeal')}
         </Button>
       </div>
@@ -298,17 +435,23 @@ function AddDeal({
 function Suggested({
   meetingId,
   links,
+  busy,
+  beginMutation,
   onError,
   onStatus,
 }: {
   meetingId: string;
   links: readonly MeetingLink[];
+  busy: boolean;
+  beginMutation: () => (() => void) | null;
   onError: (message: string | null) => void;
-  onStatus: (message: string) => void;
+  onStatus: (message: string | null) => void;
 }) {
   const t = useTranslations('meetings');
   const tw = useTranslations('meetings.links.workbench');
+  const { crmOn } = useModuleFlags();
   const [dismissed, setDismissed] = useState(false);
+  const submittingRef = useRef(false);
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
   const mountedRef = useRef(true);
@@ -318,12 +461,17 @@ function Suggested({
       mountedRef.current = false;
     };
   }, []);
-  const suggested = useQuery({ ...orpc.meetings.links.suggest.queryOptions({ input: { meetingId } }), enabled: crmInstalled(), retry: false });
+  const suggested = useQuery({ ...orpc.meetings.links.suggest.queryOptions({ input: { meetingId } }), enabled: crmOn, retry: false });
   const add = useMutation({
-    mutationFn: ({ targetMeetingId, kind, targetId }: { targetMeetingId: string; kind: 'party' | 'deal'; targetId: string; name?: string }) =>
+    mutationFn: ({ targetMeetingId, kind, targetId }: { targetMeetingId: string; kind: 'party' | 'deal'; targetId: string; name?: string; release: () => void }) =>
       orpc.meetings.links.add.call({ meetingId: targetMeetingId, kind, targetId }),
+    onMutate: (vars) => {
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
+      onError(null);
+      onStatus(null);
+    },
     onSuccess: (_done, vars) => {
-      void refresh();
+      refresh(vars.targetMeetingId, { kind: vars.kind, targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       onError(null);
       onStatus(vars.kind === 'party' ? tw('partyLinked', { name: vars.name ?? t('links.unnamed') }) : tw('dealLinked'));
@@ -332,9 +480,21 @@ function Suggested({
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       onError(errorMessage(e));
     },
+    onSettled: (_done, _err, vars) => {
+      submittingRef.current = false;
+      vars.release();
+    },
   });
   const { parties, deals } = filterUnlinkedSuggestions(suggested.data, links);
-  if (dismissed || parties.length + deals.length === 0) return null;
+  if (!crmOn || dismissed || parties.length + deals.length === 0) return null;
+  const locked = busy || add.isPending;
+  const handleAddSuggested = (kind: 'party' | 'deal', targetId: string, name?: string) => {
+    if (!crmOn || submittingRef.current || add.isPending) return;
+    const release = beginMutation();
+    if (!release) return;
+    submittingRef.current = true;
+    add.mutate({ targetMeetingId: meetingId, kind, targetId, ...(name !== undefined ? { name } : {}), release });
+  };
   return (
     <div className="space-y-2 rounded border border-dashed border-border p-3" data-testid="suggested-links">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -344,9 +504,11 @@ function Suggested({
           size="sm"
           variant="ghost"
           className="max-md:min-h-11"
-          disabled={add.isPending}
+          disabled={locked}
           onClick={() => {
+            if (locked) return;
             setDismissed(true);
+            onError(null);
             onStatus(tw('suggestionsDismissed'));
             requestAnimationFrame(() => {
               if (mountedRef.current) document.getElementById('link-party-search')?.focus();
@@ -373,8 +535,8 @@ function Suggested({
               variant="outline"
               className="max-md:min-h-11"
               loading={add.isPending && add.variables?.kind === 'party' && add.variables?.targetId === p.partyId}
-              disabled={add.isPending}
-              onClick={() => add.mutate({ targetMeetingId: meetingId, kind: 'party', targetId: p.partyId, name: p.name })}
+              disabled={locked}
+              onClick={() => handleAddSuggested('party', p.partyId, p.name)}
             >
               {t('links.addParty')}
             </Button>
@@ -391,8 +553,8 @@ function Suggested({
               variant="outline"
               className="max-md:min-h-11"
               loading={add.isPending && add.variables?.kind === 'deal' && add.variables?.targetId === d.dealId}
-              disabled={add.isPending}
-              onClick={() => add.mutate({ targetMeetingId: meetingId, kind: 'deal', targetId: d.dealId })}
+              disabled={locked}
+              onClick={() => handleAddSuggested('deal', d.dealId)}
             >
               {t('links.addDeal')}
             </Button>
@@ -410,8 +572,12 @@ export function MeetingLinks({ meetingId, isRecorder }: { meetingId: string; isR
 function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRecorder: boolean }) {
   const t = useTranslations('meetings');
   const tw = useTranslations('meetings.links.workbench');
+  const { crmOn, projectsOn } = useModuleFlags();
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const removingRef = useRef(false);
   const copy = useCopyFeedback(copyOrganizationText);
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
@@ -423,12 +589,40 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
     };
   }, []);
 
+  const beginMutation = (): (() => void) | null => {
+    if (busyRef.current) return null;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    setStatusMessage(null);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    };
+  };
+
   const links = useQuery(orpc.meetings.links.list.queryOptions({ input: { meetingId } }));
   const remove = useMutation({
-    mutationFn: ({ targetMeetingId, linkId }: { targetMeetingId: string; linkId: string }) =>
-      orpc.meetings.links.remove.call({ meetingId: targetMeetingId, linkId }),
+    mutationFn: ({
+      targetMeetingId,
+      linkId,
+    }: {
+      targetMeetingId: string;
+      linkId: string;
+      kind: MeetingLink['kind'];
+      targetId: string;
+      release: () => void;
+    }) => orpc.meetings.links.remove.call({ meetingId: targetMeetingId, linkId }),
+    onMutate: (vars) => {
+      if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
+      setError(null);
+      setStatusMessage(null);
+    },
     onSuccess: (_done, vars) => {
-      void refresh();
+      refresh(vars.targetMeetingId, { kind: vars.kind, targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setError(null);
       setStatusMessage(tw('removedStatus'));
@@ -437,7 +631,18 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setError(errorMessage(e));
     },
+    onSettled: (_done, _err, vars) => {
+      removingRef.current = false;
+      vars.release();
+    },
   });
+  const handleRemove = (link: MeetingLink) => {
+    if (removingRef.current || remove.isPending) return;
+    const release = beginMutation();
+    if (!release) return;
+    removingRef.current = true;
+    remove.mutate({ targetMeetingId: meetingId, linkId: link.id, kind: link.kind, targetId: link.targetId, release });
+  };
   const data: readonly MeetingLink[] = links.data ?? EMPTY_LINKS;
   const partyIds = useMemo(() => data.filter((l) => l.kind === 'party').map((l) => l.targetId), [data]);
   const linkedPartyIds = useMemo(() => new Set(partyIds), [partyIds]);
@@ -448,12 +653,12 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
   const handleCopyContext = () => {
     const items = data.map((l) => {
       let displayName = label(l);
-      if (l.kind === 'deal') {
+      if (l.kind === 'deal' && crmOn) {
         const dealData = queryClient.getQueryData<{ title: string; partyName: string }>(
           orpc.crm.deals.get.queryOptions({ input: { dealId: l.targetId } }).queryKey,
         );
         if (dealData) displayName = `${dealData.title} (${dealData.partyName})`;
-      } else if (l.kind === 'project') {
+      } else if (l.kind === 'project' && projectsOn) {
         const projectData = queryClient.getQueryData<{ name: string }>(
           orpc.projects.get.queryOptions({ input: { id: l.targetId } }).queryKey,
         );
@@ -473,6 +678,7 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
       : copy.state === 'failed'
         ? tw('copyFailed')
         : null);
+  const removeLocked = busy || remove.isPending;
 
   return (
     <Card data-testid="meeting-links">
@@ -509,8 +715,8 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
                   className="max-md:min-h-11 text-destructive hover:bg-destructive/10"
                   aria-label={t('links.removeOf', { name: l.kind === 'deal' ? t('links.kindDeal') : l.kind === 'project' ? t('links.kindProject') : label(l) })}
                   loading={remove.isPending && remove.variables?.linkId === l.id}
-                  disabled={remove.isPending}
-                  onClick={() => remove.mutate({ targetMeetingId: meetingId, linkId: l.id })}
+                  disabled={removeLocked}
+                  onClick={() => handleRemove(l)}
                 >
                   {t('links.remove')}
                 </Button>
@@ -523,12 +729,14 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
         </div>
         {isRecorder && (
           <>
-            <Suggested meetingId={meetingId} links={data} onError={setError} onStatus={setStatusMessage} />
-            <AddParty meetingId={meetingId} linkedPartyIds={linkedPartyIds} onError={setError} onStatus={setStatusMessage} />
+            <Suggested meetingId={meetingId} links={data} busy={busy} beginMutation={beginMutation} onError={setError} onStatus={setStatusMessage} />
+            <AddParty meetingId={meetingId} linkedPartyIds={linkedPartyIds} busy={busy} beginMutation={beginMutation} onError={setError} onStatus={setStatusMessage} />
             {!data.some((l) => l.kind === 'deal') && (
-              <AddDeal meetingId={meetingId} partyIds={partyIds} linkedDealIds={linkedDealIds} onError={setError} onStatus={setStatusMessage} />
+              <AddDeal meetingId={meetingId} partyIds={partyIds} linkedDealIds={linkedDealIds} busy={busy} beginMutation={beginMutation} onError={setError} onStatus={setStatusMessage} />
             )}
-            {!data.some((l) => l.kind === 'project') && <AddProject meetingId={meetingId} onError={setError} onStatus={setStatusMessage} />}
+            {!data.some((l) => l.kind === 'project') && (
+              <AddProject meetingId={meetingId} busy={busy} beginMutation={beginMutation} onError={setError} onStatus={setStatusMessage} />
+            )}
           </>
         )}
         {error && <ErrorText>{error}</ErrorText>}

@@ -319,6 +319,13 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    recurringSalesBrief: async () => ({
+      output: {
+        sentence:
+          'Có dấu hiệu tồn bản nháp hóa đơn định kỳ quá ngày lập đang chờ rà soát và phát hành sớm.',
+      },
+      usage: zeroUsage,
+    }),
     vatLate: async () => ({ output: { sentence: 'Hóa đơn HD001 lập muộn cho kỳ 2026-08.' }, usage: zeroUsage }),
     stockMatch: async () => ({ output: { answers: [{ line: 1, item: 1, reason: 'Trung ten Ca phe Arabica' }] }, usage: zeroUsage }),
     reorder: async () => ({ output: { text: 'De nghi dat them 10 kg Ca phe tu Nha cung cap X.' }, usage: zeroUsage }),
@@ -618,6 +625,57 @@ function createStubRuntime() {
           'Co 1 goi dich vu dinh ky dang hoat dong can ra soat voi 1 goi vuot 100% han muc gio.',
           'Du an Vận hành SME trong ky 2026-12 da dung 42 gio tren han muc 40 gio (105%, vuot 2 gio) voi phi 15.000.000 VND.',
         ],
+      },
+      usage: zeroUsage,
+    }),
+    teamworkMobileDailyBrief: async () => ({
+      output: {
+        bullets: [
+          'Ngay 15/12/2026 ban co 1 viec qua han, 2 viec hom nay va 3 viec trong 7 ngay toi.',
+          'Uu tien hang dau la Xac nhan don hang SME va theo doi 1 canh bao viec qua han.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectHandoverClientSummary: async () => ({
+      output: {
+        clientSummaryMd:
+          '## Tom tat ban giao Website Ban Hang SME\n\nTinh den 19/12/2026 da hoan thanh 1/1 moc tien do voi 40 gio thuc hien va tong hoa don 20.000.000 VND.',
+        highlights: ['Hoan thanh 1/1 moc tien do va 1/1 hang muc ban giao.', 'Tong hoa don 20.000.000 VND.'],
+      },
+      usage: zeroUsage,
+    }),
+    projectHandoverRetroDraft: async () => ({
+      output: {
+        retroWentWell: '- Hoan thanh 8/10 cong viec va 1/2 moc voi 36 gio tinh phi.',
+        retroImprove: '- Con 2 cong viec qua han va 4 gio khong tinh phi tren tong 40 gio.',
+        retroActionItems: [
+          {
+            title: 'Chuan hoa checklist ban giao giua moc',
+            owner: null,
+            dueDate: null,
+            createSop: true,
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectSopAdvisor: async () => ({
+      output: {
+        summary: 'Qua 3 luot chay, buoc Kiem tra phap ly la diem nghen chinh can dieu chinh moc han.',
+        findings: [
+          'Buoc Kiem tra phap ly ghi nhan 2 lan xong tre va 1 viec bi chan.',
+        ],
+        stepAdjustments: [
+          {
+            stepTitle: 'Kiem tra phap ly',
+            suggestedRelativeWorkingDays: 3,
+            action: 'extend_offset',
+            rationale: 'Chu ky thuc te trung binh 3 ngay, vuot moc T+1 ngay lam viec.',
+            checklistSuggestions: ['Chuan bi truoc bieu mau hop dong truoc khi chuyen duyet'],
+          },
+        ],
+        proposedSopMarkdown: '# SOP Onboarding SME\n- [ ] Kiem tra phap ly (Ngay +3)',
       },
       usage: zeroUsage,
     }),

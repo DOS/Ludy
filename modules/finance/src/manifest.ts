@@ -53,8 +53,20 @@ export const financeManifest = defineModule({
       einvoice_draft_line: columns(['org_id', 'id', 'legal_entity_id', 'draft_id', 'line_no', 'description', 'unit', 'quantity', 'unit_price', 'amount', 'vat_rate', 'vat_amount', 'source_kind', 'source_id', 'source_line_no']),
       einvoice_notice: columns(['org_id', 'id', 'legal_entity_id', 'draft_id', 'field', 'buyer_notice_state', 'buyer_notified_at', 'buyer_notice_mail_id', 'form_state', 'form_filed_at', 'created_by', 'created_at'], { correct_text: 'pii' }),
       einvoice_series: columns(['org_id', 'id', 'legal_entity_id', 'provider', 'template_no', 'symbol', 'description', 'is_default', 'created_by', 'created_at']),
+      employee_advance: columns(
+        ['org_id', 'id', 'legal_entity_id', 'party_id', 'advance_date', 'due_date', 'amount', 'settled_amount', 'currency', 'payout_account', 'status', 'proposal_id', 'payout_voucher_id', 'payout_journal_entry_id', 'created_by', 'created_at', 'updated_at'],
+        { purpose: 'pii' },
+      ),
       entry_review_mark: columns(['org_id', 'id', 'legal_entity_id', 'entry_id', 'rule', 'marked_by', 'created_at']),
       expense_budget: columns(['org_id', 'id', 'legal_entity_id', 'period_ym', 'category', 'budget_amount', 'created_by', 'created_at', 'updated_at']),
+      expense_claim: columns(
+        ['org_id', 'id', 'legal_entity_id', 'party_id', 'kind', 'advance_id', 'claim_date', 'total_net', 'total_vat', 'total_amount', 'delta_amount', 'delta_mode', 'payout_account', 'has_vat_non_cash_risk', 'has_missing_invoice', 'ly_flags', 'status', 'proposal_id', 'settlement_journal_entry_id', 'delta_voucher_id', 'created_by', 'created_at', 'updated_at'],
+        { title: 'pii' },
+      ),
+      expense_claim_line: columns(
+        ['org_id', 'id', 'legal_entity_id', 'claim_id', 'line_no', 'expense_date', 'expense_account', 'amount_net', 'vat_amount', 'vat_deductible', 'total', 'payment_method', 'invoice_series', 'invoice_number', 'invoice_date', 'purchase_document_id', 'receipt_file_id', 'vat_non_cash_risk', 'missing_vat_invoice'],
+        { description: 'pii', vendor_name: 'pii', vendor_tax_code: 'national_id_if_individual' },
+      ),
       export_template: columns(['org_id', 'id', 'legal_entity_id', 'name', 'voucher_kind', 'sheet_name', 'date_format', 'columns', 'updated_by', 'created_by', 'created_at', 'updated_at']),
       fct_assessment: columns(['org_id', 'id', 'legal_entity_id', 'period', 'purchase_document_id', 'party_id', 'contract_mode', 'service_category', 'currency', 'foreign_amount', 'exchange_rate', 'base_vnd', 'cit_rate', 'vat_rate', 'cit_taxable_vnd', 'cit_amount_vnd', 'vat_taxable_vnd', 'vat_amount_vnd', 'deductible_vat', 'status', 'journal_entry_id', 'created_by', 'created_at', 'updated_at']),
       fixed_asset: columns(['org_id', 'id', 'kind', 'name', 'cost', 'asset_account', 'accumulated_account', 'expense_account', 'start_month', 'months', 'source_document_id', 'source_line_no', 'ended_month', 'end_reason', 'ended_by', 'created_by', 'created_at', 'legal_entity_id', 'regime', 'chart_version', 'brought_forward_amount', 'brought_forward_months']),
@@ -126,6 +138,9 @@ export const financeManifest = defineModule({
       // Recurring fixed-expense voucher generation log and templates (#7929, Wave 65a; Refs #7892): label is the owner's own words and may name a person (landlord, contractor), so it is classified pii.
       recurring_expense_generation: columns(['org_id', 'id', 'legal_entity_id', 'template_id', 'period_ym', 'proposal_id', 'created_by', 'created_at']),
       recurring_expense_template: columns(['org_id', 'id', 'legal_entity_id', 'category', 'voucher_type', 'amount', 'party_id', 'expense_account', 'cash_account', 'day_of_month', 'active', 'created_by', 'created_at', 'updated_at'], { label: 'pii' }),
+      // Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099): name, buyer details, and note may name a person and are classified accordingly.
+      recurring_sales_invoice: columns(['org_id', 'id', 'legal_entity_id', 'status', 'cadence', 'day_of_month', 'start_date', 'end_date', 'next_run_on', 'last_run_on', 'series_id', 'currency', 'buyer_kind', 'buyer_party_id', 'lines', 'created_by', 'created_at', 'updated_at'], { name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_name: 'pii', buyer_address: 'contact', buyer_email: 'contact', note: 'pii' }),
+      recurring_sales_invoice_run: columns(['org_id', 'id', 'legal_entity_id', 'schedule_id', 'billing_period', 'run_date', 'trigger_kind', 'status', 'einvoice_draft_id', 'error_code', 'created_by', 'created_at']),
       stock_alias: columns(['org_id', 'id', 'legal_entity_id', 'item_id', 'source', 'alias_key', 'factor', 'source_unit', 'created_by', 'created_at']),
       stock_costing_policy: columns(['org_id', 'id', 'legal_entity_id', 'fiscal_year', 'method', 'set_by', 'created_at', 'updated_at']),
       stock_count: columns(['org_id', 'id', 'legal_entity_id', 'count_date', 'status', 'note', 'loss_norm_percent', 'created_by', 'created_at', 'confirmed_by', 'confirmed_at', 'voucher_id', 'warehouse_id']),
@@ -177,6 +192,8 @@ export const financeManifest = defineModule({
     { type: 'finance.einvoice_draft', table: 'einvoice_draft', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_notice', table: 'einvoice_notice', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_series', table: 'einvoice_series', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.employee_advance', table: 'employee_advance', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.expense_claim', table: 'expense_claim', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.export_template', table: 'export_template', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.fct_assessment', table: 'fct_assessment', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.fixed_asset', table: 'fixed_asset', legalEntityScoped: true, audit: 'command' },
@@ -195,6 +212,8 @@ export const financeManifest = defineModule({
     { type: 'finance.payment_reminder_log', table: 'payment_reminder_log', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.period_carry_forward', table: 'period_carry_forward', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.recurring_sales_invoice', table: 'recurring_sales_invoice', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.recurring_sales_invoice_run', table: 'recurring_sales_invoice_run', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_item', table: 'stock_item', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_lot', table: 'stock_lot', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_move', table: 'stock_move', legalEntityScoped: true, audit: 'append_only' },

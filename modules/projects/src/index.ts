@@ -11,7 +11,12 @@ import {
   projectTitles,
   projectUnassignedTasks,
 } from './projects.ts';
-import { projectsToday } from './today.ts';
+import {
+  projectsMobileDailyBriefStatus,
+  projectsToday,
+  type ProjectsMobileDailyBriefStatus,
+} from './today.ts';
+export { projectsMobileDailyBriefStatus, type ProjectsMobileDailyBriefStatus };
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
   projectsCashGapBriefInputs,
@@ -66,7 +71,48 @@ import {
   projectRetainerQueries,
   type ProjectRetainerAdvisorInputs,
 } from './retainer.ts';
+import {
+  projectHandoverPackApprove,
+  projectHandoverPackCommands,
+  projectHandoverPackGenerateDraft,
+  projectHandoverPackGet,
+  projectHandoverPackList,
+  projectHandoverPackPublishToPortal,
+  projectHandoverPackQueries,
+  projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackUpdate,
+  projectHandoverPackVyClientSummarySource,
+  projectHandoverPackVyRetrospectiveSource,
+  type ProjectHandoverVyClientSummarySource,
+  type ProjectHandoverVyRetrospectiveSource,
+} from './handover-pack.ts';
 export { projectRetainerAdvisorInputs, type ProjectRetainerAdvisorInputs };
+import {
+  projectSopPlaybookCommands,
+  projectSopPlaybookQueries,
+  sopPlaybookAdvisorInputs,
+  sopPlaybookArchive,
+  sopPlaybookBottlenecks,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+  type SopPlaybookAdvisorInputs,
+} from './sop-playbooks.ts';
+export {
+  sopPlaybookAdvisorInputs,
+  sopPlaybookArchive,
+  sopPlaybookBottlenecks,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+  type SopPlaybookAdvisorInputs,
+};
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
@@ -739,6 +785,17 @@ export {
   projectExpenseDelete,
   projectExpenseList,
   projectExpenseUpdate,
+  projectHandoverPackApprove,
+  projectHandoverPackGenerateDraft,
+  projectHandoverPackGet,
+  projectHandoverPackList,
+  projectHandoverPackPublishToPortal,
+  projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackUpdate,
+  projectHandoverPackVyClientSummarySource,
+  projectHandoverPackVyRetrospectiveSource,
+  type ProjectHandoverVyClientSummarySource,
+  type ProjectHandoverVyRetrospectiveSource,
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 };
@@ -819,6 +876,8 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCalendarFeedCommands,
   ...projectExpenseCommands,
   ...projectRetainerCommands,
+  ...projectSopPlaybookCommands,
+  ...projectHandoverPackCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -833,6 +892,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTaskProjects,
   ...projectEmbedQueries,
   projectsToday,
+  projectsMobileDailyBriefStatus,
   projectsOkrLinkedProjects,
   projectsOkrRiskBriefInputs,
   projectsCashGapBriefInputs,
@@ -879,4 +939,6 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
   ...projectRetainerQueries,
+  ...projectSopPlaybookQueries,
+  ...projectHandoverPackQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

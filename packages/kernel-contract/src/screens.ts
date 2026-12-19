@@ -80,6 +80,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting/fct', app: 'finance', find: 'fct' },
     // Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, #9887).
     { path: 'accounting/tax-calendar', app: 'finance', find: 'taxCalendarHub' },
+    // Standalone TK 141 Employee Advances & Expense Claims workspace (Wave 5C-B2, #10103).
+    { path: 'accounting/advances', app: 'finance', find: 'staffAdvances' },
     // Reversed & Voided Voucher Recovery Hub (Wave 70c): review voided invoices and reversed vouchers, recreate safe drafts.
     { path: 'accounting/recovery', app: 'finance', find: 'voucherRecovery' },
     // SME Costing & Profitability Hub (Wave 70b, Refs #8126): gross margin by SKU, customer, and channel with MoM delta.
@@ -97,6 +99,8 @@ const FINANCE_SCREENS = {
     { path: 'vouchers/$id/print', app: 'finance' },
     // The drafts of the sales e-invoices a business will issue (#2500).
     { path: 'sales-invoices' },
+    // Recurring sales invoice schedules & read-only Ly billing brief (Wave 5C-A2, #10101): 4th tab of Bán hàng, not a primary nav item.
+    { path: 'sales-invoices/recurring', app: 'finance', find: 'recurringSalesInvoices' },
     // The items of stock, their moves and the goods lines not yet assigned to an item (#2512).
     { path: 'stock' },
     // The books of a household business (#2517): reached from Settings (Pháp nhân) for an entity of kind household, and found with Ctrl K.
@@ -147,6 +151,7 @@ const SOCIAL_SCREENS = {
     { path: 'social/labels' },
     { path: 'social/ideas' },
     { path: 'social/feeds' },
+    { path: 'social/listening', app: 'marketing' },
     { path: 'social/bio' },
     // The updates of the posts: the second tab of Bài đăng (#3225), found with Ctrl K as "Cập nhật bài đăng" (lean nav F5, #4795).
     { path: 'social/notifications', app: 'marketing', find: 'socialNotifications' },
@@ -314,7 +319,7 @@ const ANALYTICS_SCREENS = {
 // Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
 const MESSENGER_SCREENS = {
   routes: [{ path: 'messenger' }],
-  nav: [{ app: 'teamwork', group: 'work', path: 'messenger', label: 'messenger' }],
+  nav: [{ app: 'messenger', group: 'messenger', path: 'messenger', label: 'messenger' }],
 } as const satisfies ModuleScreens;
 
 export const MODULE_SCREENS = {

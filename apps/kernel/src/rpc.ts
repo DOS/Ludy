@@ -35,7 +35,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, MyWork, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -153,7 +153,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, SopPlaybookAdvisorInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -411,6 +411,17 @@ import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from '
 import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr-risk-brief-ai.ts';
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
 import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
+import { prepareProjectSopAdvisor, projectSopAdvisorAi } from './project-sop-advisor-ai.ts';
+import {
+  buildTeamworkMobileDailyBriefSource,
+  prepareTeamworkMobileDailyBrief,
+  teamworkMobileDailyBriefAi,
+} from './teamwork-mobile-brief-ai.ts';
+import {
+  prepareHandoverClientSummaryDraft,
+  prepareHandoverRetrospectiveDraft,
+  projectHandoverAi,
+} from './project-handover-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
@@ -488,6 +499,7 @@ import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskB
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
+import { explainRecurringSalesBrief, recurringSalesBriefAi } from './finance-recurring-sales-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOrOff, withKillSwitchOff } from './finance-explain-guard.ts';
 import { MonthEndReportCache } from './finance-month-end-cache.ts';
@@ -509,7 +521,7 @@ import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -1306,6 +1318,10 @@ export function createRpcHandler(
     conversationReader?.taxCalendarBrief ? { taxCalendarBrief: conversationReader.taxCalendarBrief.bind(conversationReader) } : null,
     suggestionBudget(),
   );
+  const financeRecurringSalesBriefAi = recurringSalesBriefAi(
+    conversationReader?.recurringSalesBrief ? { recurringSalesBrief: conversationReader.recurringSalesBrief.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
   const financeTaxRiskExplanationDraftAi = taxRiskExplanationDraftAi(
     conversationReader?.draftTaxRiskExplanation
       ? { draftTaxRiskExplanation: conversationReader.draftTaxRiskExplanation.bind(conversationReader) }
@@ -1968,6 +1984,43 @@ export function createRpcHandler(
       ? {
           projectRetainerAdvisor:
             conversationReader.projectRetainerAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectSopAdvisorCoworker = projectSopAdvisorAi(
+    conversationReader?.projectSopAdvisor
+      ? {
+          projectSopAdvisor:
+            conversationReader.projectSopAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const teamworkMobileDailyBriefCoworker = teamworkMobileDailyBriefAi(
+    conversationReader?.teamworkMobileDailyBrief
+      ? {
+          teamworkMobileDailyBrief:
+            conversationReader.teamworkMobileDailyBrief.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectHandoverCoworker = projectHandoverAi(
+    conversationReader
+      ? {
+          ...(conversationReader.projectHandoverClientSummary
+            ? {
+                projectHandoverClientSummary:
+                  conversationReader.projectHandoverClientSummary.bind(conversationReader),
+              }
+            : {}),
+          ...(conversationReader.projectHandoverRetroDraft
+            ? {
+                projectHandoverRetroDraft:
+                  conversationReader.projectHandoverRetroDraft.bind(conversationReader),
+              }
+            : {}),
         }
       : null,
     suggestionBudget(),
@@ -3166,6 +3219,12 @@ export function createRpcHandler(
             cancel: os.hr.self.attendance.corrections.cancel.handler(hrCommand('hr.self.attendance.corrections.cancel')),
           },
         },
+        kiosk: {
+          pin: {
+            status: os.hr.self.kiosk.pin.status.handler(hrQuery('hr.self.kiosk.pin.status')),
+            set: os.hr.self.kiosk.pin.set.handler(hrCommand('hr.self.kiosk.pin.set')),
+          },
+        },
         compOff: {
           balance: os.hr.self.compOff.balance.handler(hrQuery('hr.self.comp_off.balance')),
         },
@@ -3484,6 +3543,10 @@ export function createRpcHandler(
         },
         qr: {
           rotate: os.hr.attendance.qr.rotate.handler(hrCommand('hr.attendance.qr.rotate')),
+          rotating: {
+            get: os.hr.attendance.qr.rotating.get.handler(hrCommand('hr.attendance.qr.rotating.get')),
+            rotate: os.hr.attendance.qr.rotating.rotate.handler(hrCommand('hr.attendance.qr.rotating.rotate')),
+          },
         },
         geofence: {
           list: os.hr.attendance.geofence.list.handler(hrQuery('hr.attendance.geofence.list')),
@@ -3523,6 +3586,20 @@ export function createRpcHandler(
               ),
             ),
           ),
+        },
+      },
+      kiosk: {
+        device: {
+          list: os.hr.kiosk.device.list.handler(hrQuery('hr.kiosk.device.list')),
+          pair: os.hr.kiosk.device.pair.handler(hrCommand('hr.kiosk.device.pair')),
+          rotateToken: os.hr.kiosk.device.rotateToken.handler(hrCommand('hr.kiosk.device.rotateToken')),
+          revoke: os.hr.kiosk.device.revoke.handler(hrCommand('hr.kiosk.device.revoke')),
+        },
+        pin: {
+          list: os.hr.kiosk.pin.list.handler(hrQuery('hr.kiosk.pin.list')),
+          set: os.hr.kiosk.pin.set.handler(hrCommand('hr.kiosk.pin.set')),
+          clear: os.hr.kiosk.pin.clear.handler(hrCommand('hr.kiosk.pin.clear')),
+          unlock: os.hr.kiosk.pin.unlock.handler(hrCommand('hr.kiosk.pin.unlock')),
         },
       },
       onboarding: {
@@ -6447,10 +6524,12 @@ export function createRpcHandler(
           ),
           remove: os.social.listening.sources.remove.handler(socialCommand('social.listening.source.remove')),
           testEvent: os.social.listening.sources.testEvent.handler(socialCommand('social.listening.source.test_event')),
+          scanNow: os.social.listening.sources.scanNow.handler(socialCommand('social.listening.source.request_scan')),
         },
         items: {
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
           summary: os.social.listening.items.summary.handler(socialQuery('social.listening.item.summary')),
+          trends: os.social.listening.items.trends.handler(socialQuery('social.listening.item.trends')),
           triage: os.social.listening.items.triage.handler(socialCommand('social.listening.item.triage')),
           triageAi: os.social.listening.items.triageAi.handler(({ context, input }) =>
             inSocial(context, async (orgId, actor) => {
@@ -8110,6 +8189,34 @@ export function createRpcHandler(
         ),
       ),
     },
+    advanceRequests: {
+      create: os.advanceRequests.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.advance_request.create', input, { actor, orgId })),
+      ),
+      cancel: os.advanceRequests.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.advance_request.cancel', input, { actor, orgId })),
+      ),
+      list: os.advanceRequests.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.advance_request.list', input ?? {}, { actor, orgId })),
+      ),
+      get: os.advanceRequests.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.advance_request.get', input, { actor, orgId })),
+      ),
+    },
+    expenseClaims: {
+      create: os.expenseClaims.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.expense_claim.create', input, { actor, orgId })),
+      ),
+      cancel: os.expenseClaims.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.expense_claim.cancel', input, { actor, orgId })),
+      ),
+      list: os.expenseClaims.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.expense_claim.list', input ?? {}, { actor, orgId })),
+      ),
+      get: os.expenseClaims.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.expense_claim.get', input, { actor, orgId })),
+      ),
+    },
     financeMonthClose: {
       get: os.financeMonthClose.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<MonthClose>('finance.month_close', input, { actor, orgId }))),
       // The note is asked of the model outside any transaction, from which items the checklist found open in the member's own one (their legal entities only).
@@ -9046,6 +9153,44 @@ export function createRpcHandler(
             const draftAi = await withKillSwitchOff(runtime, { actor, orgId }, einvoiceCoworker);
             return suggestEInvoiceDraft(draftAi, orgId, actor.userId, source, input);
           }),
+        ),
+      },
+      recurringSales: {
+        list: os.einvoice.recurringSales.list.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.recurring_sales_invoice.list', input ?? {}, { actor, orgId })),
+        ),
+        get: os.einvoice.recurringSales.get.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.recurring_sales_invoice.get', input, { actor, orgId })),
+        ),
+        summary: os.einvoice.recurringSales.summary.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.recurring_sales_invoice.summary', input ?? {}, { actor, orgId })),
+        ),
+        brief: os.einvoice.recurringSales.brief.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const { lang, ...summaryInput } = input ?? {};
+            const summary = await runtime.query<RecurringSalesInvoiceSummary>(
+              'finance.recurring_sales_invoice.summary',
+              summaryInput,
+              { actor, orgId },
+            );
+            const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeRecurringSalesBriefAi);
+            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi');
+          }),
+        ),
+        create: os.einvoice.recurringSales.create.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.create', input, { actor, orgId })),
+        ),
+        update: os.einvoice.recurringSales.update.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.update', input, { actor, orgId })),
+        ),
+        setStatus: os.einvoice.recurringSales.setStatus.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.set_status', input, { actor, orgId })),
+        ),
+        delete: os.einvoice.recurringSales.delete.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.delete', input, { actor, orgId })),
+        ),
+        runPeriod: os.einvoice.recurringSales.runPeriod.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.run_period', input, { actor, orgId })),
         ),
       },
     },
@@ -12161,11 +12306,142 @@ export function createRpcHandler(
           }),
         ),
       },
+      sopPlaybooks: {
+        previewFromNote: os.projects.sopPlaybooks.previewFromNote.handler(
+          projectsQuery('projects.sop_playbook.preview_from_note'),
+        ),
+        list: os.projects.sopPlaybooks.list.handler(projectsQuery('projects.sop_playbook.list')),
+        runs: os.projects.sopPlaybooks.runs.handler(projectsQuery('projects.sop_playbook.runs')),
+        create: os.projects.sopPlaybooks.create.handler(projectsCommand('projects.sop_playbook.create')),
+        update: os.projects.sopPlaybooks.update.handler(projectsCommand('projects.sop_playbook.update')),
+        archive: os.projects.sopPlaybooks.archive.handler(projectsCommand('projects.sop_playbook.archive')),
+        runNow: os.projects.sopPlaybooks.runNow.handler(projectsCommand('projects.sop_playbook.run_now')),
+        bottlenecks: os.projects.sopPlaybooks.bottlenecks.handler(
+          projectsQuery('projects.sop_playbook.bottlenecks'),
+        ),
+        vyAdviseImprovements: os.projects.sopPlaybooks.vyAdviseImprovements.handler(
+          ({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<SopPlaybookAdvisorInputs>(
+                'projects.sop_playbook.advisor_inputs',
+                input.maxRuns !== undefined
+                  ? { playbookId: input.playbookId, maxRuns: input.maxRuns }
+                  : { playbookId: input.playbookId },
+                { actor, orgId },
+              );
+              return prepareProjectSopAdvisor(
+                projectSopAdvisorCoworker,
+                orgId,
+                actor.userId,
+                source,
+                input.language ?? 'vi',
+              );
+            }),
+        ),
+      },
+      mobile: {
+        daily_brief: os.projects.mobile.daily_brief.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const timeZone = input.timeZone ?? DEFAULT_TIME_ZONE;
+            const language = input.language ?? 'vi';
+            const asOfDate = zonedDate(timeZone, Date.now());
+            const [status, todayItems] = await Promise.all([
+              runtime.query<ProjectsMobileDailyBriefStatus>(
+                'projects.mobile.daily_brief_status',
+                {},
+                { actor, orgId },
+              ),
+              runtime.query<TodayItem[]>('projects.today', {}, { actor, orgId }),
+            ]);
+            let myWork: MyWork | null = null;
+            let notesAvailable = false;
+            if (status.aiAllowed) {
+              try {
+                myWork = await runtime.query<MyWork>(
+                  'notes.my_work',
+                  { timeZone, sort: 'manual' },
+                  { actor, orgId },
+                );
+                notesAvailable = true;
+              } catch (err) {
+                if (!(err instanceof DomainError && (err.status === 403 || err.status === 404))) {
+                  throw err;
+                }
+              }
+            }
+            const source = buildTeamworkMobileDailyBriefSource({
+              asOfDate,
+              timeZone,
+              role: status.role,
+              aiAllowed: status.aiAllowed,
+              aiStopped: status.aiStopped,
+              aiBudgetSpent: status.aiBudgetSpent,
+              myWork,
+              todayItems,
+              notesAvailable,
+            });
+            return prepareTeamworkMobileDailyBrief(
+              teamworkMobileDailyBriefCoworker,
+              orgId,
+              actor.userId,
+              source,
+              language,
+            );
+          }),
+        ),
+      },
       expenses: {
         list: os.projects.expenses.list.handler(projectsQuery('projects.expense.list')),
         create: os.projects.expenses.create.handler(projectsCommand('projects.expense.create')),
         update: os.projects.expenses.update.handler(projectsCommand('projects.expense.update')),
         delete: os.projects.expenses.delete.handler(projectsCommand('projects.expense.delete')),
+      },
+      handoverPack: {
+        generateDraft: os.projects.handoverPack.generateDraft.handler(
+          projectsCommand('projects.handover_pack.generate_draft'),
+        ),
+        list: os.projects.handoverPack.list.handler(projectsQuery('projects.handover_pack.list')),
+        get: os.projects.handoverPack.get.handler(projectsQuery('projects.handover_pack.get')),
+        update: os.projects.handoverPack.update.handler(projectsCommand('projects.handover_pack.update')),
+        approve: os.projects.handoverPack.approve.handler(projectsCommand('projects.handover_pack.approve')),
+        publishToPortal: os.projects.handoverPack.publishToPortal.handler(
+          projectsCommand('projects.handover_pack.publish_to_portal'),
+        ),
+        saveRetroToWiki: os.projects.handoverPack.saveRetroToWiki.handler(
+          projectsCommand('projects.handover_pack.save_retro_to_wiki'),
+        ),
+        vyDraftClientSummary: os.projects.handoverPack.vyDraftClientSummary.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectHandoverVyClientSummarySource>(
+              'projects.handover_pack.vy_client_summary_source',
+              { projectId: input.projectId, packId: input.packId, locale: input.locale },
+              { actor, orgId },
+            );
+            return prepareHandoverClientSummaryDraft(
+              projectHandoverCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+        vyDraftRetrospective: os.projects.handoverPack.vyDraftRetrospective.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectHandoverVyRetrospectiveSource>(
+              'projects.handover_pack.vy_retrospective_source',
+              { projectId: input.projectId, packId: input.packId, locale: input.locale },
+              { actor, orgId },
+            );
+            return prepareHandoverRetrospectiveDraft(
+              projectHandoverCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
       },
       budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {

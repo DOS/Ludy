@@ -77,7 +77,14 @@ type FillCoworkers<S extends string> = S extends `${infer Head}{${infer Key}}${i
     ? `${Head}${(typeof COWORKERS)[Key]}${FillCoworkers<Tail>}`
     : `${Head}{${Key}}${FillCoworkers<Tail>}`
   : S;
-export type Branded<T> = { readonly [K in keyof T]: T[K] extends string ? FillCoworkers<FillSlug<FillBrand<T[K]>>> : Branded<T[K]> };
+type BrandedToken = 'brand' | 'brandSlug' | CoworkerKey;
+export type Branded<T> = {
+  readonly [K in keyof T]: T[K] extends string
+    ? T[K] extends `${string}{${BrandedToken}}${string}`
+      ? FillCoworkers<FillSlug<FillBrand<T[K]>>>
+      : T[K]
+    : Branded<T[K]>;
+};
 
 export function brandCatalog<T extends object>(messages: T, brand: string): Branded<T> {
   const literal = icuLiteral(brand);

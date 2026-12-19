@@ -30,6 +30,12 @@ function browserLocaleCatalogPlugin(): Plugin {
 }
 
 function manualChunks(id: string): string | undefined {
+  const normalized = id.split('?')[0]!.replaceAll('\\', '/');
+  // Keep zod and zod-jitless in the same leaf vendor chunk so config({ jitless: true }) always runs before any
+  // schema-defining chunk (such as @ludy/kernel-contract) executes under strict Trusted Types CSP (#681, #10089).
+  if (normalized.endsWith('/src/zod-jitless.ts') || /\/node_modules\/zod\//.test(normalized)) {
+    return 'vendor-zod';
+  }
   if (!id.includes('node_modules')) return undefined;
   if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'vendor-react';
   if (/[\\/]node_modules[\\/]@tanstack[\\/](react-router|router-core|react-query|query-core)[\\/]/.test(id)) return 'vendor-tanstack';

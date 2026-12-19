@@ -19,9 +19,10 @@ import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-resea
 import type { ExtractClient } from '@ludy/extract-contract';
 import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
-import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
+import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, LISTENING_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { runChannelAvatarSyncJob } from './channel-avatar-sync.ts';
 import { sweepFeeds } from './feeds.ts';
+import { sweepSocialListening } from './social-listening-worker.ts';
 import { SECURITY_SWEEP_MS, sweepSecuritySignals, type SecurityThresholds } from './security-signals.ts';
 import { BACK_PRESSURE_CHECK_MS, DEFAULT_OUTBOX_LAG_PAUSE_SECONDS, PausableWork, checkBackPressure, outboxLagSeconds } from './back-pressure.ts';
 import { DEAD_LETTER_WORK, pruneInboxItems, takeDeadLetter } from './dead-letter.ts';
@@ -31,6 +32,7 @@ import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.t
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
 import { PROJECTS_RETAINER_SWEEP_MS, sweepProjectsRetainerCycles } from './projects-retainer-worker.ts';
+import { PROJECTS_SOP_PLAYBOOK_SWEEP_MS, sweepProjectsSopPlaybooks } from './projects-playbook-worker.ts';
 import { PROJECTS_COMMS_SCHEDULED_SWEEP_MS, sweepProjectsCommsScheduled } from './projects-comms-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
 import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
@@ -86,6 +88,11 @@ import { NATIVE_PUSH_SWEEP_MS, enqueueNativePushes, runNativePushJob, type Nativ
 import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
 import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
+import {
+  FINANCE_RECURRING_SALES_CRON,
+  FINANCE_RECURRING_SALES_TZ,
+  sweepFinanceRecurringSales,
+} from './finance-recurring-sales-worker.ts';
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
 import { MAX_STOCK_PUSH_ROUNDS, runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
@@ -1866,8 +1873,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
     }));
     await boss.schedule(QUEUES.periodBalanceVerify, PERIOD_BALANCE_VERIFY_CRON, null, { tz: RETENTION_TZ, missed: 'once', retryLimit: 0, expireInSeconds: 3600 });
+    await background.add(QUEUES.financeRecurringSales, () =>
+      boss.work<null>(QUEUES.financeRecurringSales, { batchSize: 1 }, async () => {
+        const created = await sweepFinanceRecurringSales({ runtime: deps.runtime, workerDb: deps.workerDb });
+        if (created > 0) console.log(`[finance-recurring-sales] generated ${created} draft(s)`);
+      }),
+    );
+    await boss.schedule(QUEUES.financeRecurringSales, FINANCE_RECURRING_SALES_CRON, null, {
+      tz: FINANCE_RECURRING_SALES_TZ,
+      missed: 'once',
+      expireInSeconds: 1800,
+    });
   } else {
     await dropCron(QUEUES.periodBalanceVerify);
+    await dropCron(QUEUES.financeRecurringSales);
   }
 
   // Inbox triage: tasks for the agents whose template subscribes to the event. The command reads the event from the
@@ -4240,6 +4259,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     : null;
   void projectsRetainerSweep();
 
+  // Opt-in recurring SOP playbooks (Wave 31B Slice 2, Refs #10200): every 15 minutes, run due recurring SOP playbooks.
+  let projectsSopPlaybook = false;
+  const projectsSopPlaybookSweep = async () => {
+    if (projectsSopPlaybook || !deps.runtime.installed('projects')) return;
+    projectsSopPlaybook = true;
+    try {
+      const created = await sweepProjectsSopPlaybooks({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (created > 0) console.log(`[projects-sop-playbook] created ${created}`);
+    } catch (error) {
+      console.error('[projects-sop-playbook] sweep', error instanceof Error ? error.name : 'error');
+    } finally {
+      projectsSopPlaybook = false;
+    }
+  };
+  const projectsSopPlaybookTimer = deps.runtime.installed('projects')
+    ? setInterval(() => void projectsSopPlaybookSweep(), PROJECTS_SOP_PLAYBOOK_SWEEP_MS)
+    : null;
+  void projectsSopPlaybookSweep();
+
   // Scheduled project comms messages (Refs #8340): every minute, publish due async messages.
   let projectsCommsScheduled = false;
   const projectsCommsScheduledSweep = async () => {
@@ -4472,6 +4510,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
   const feedTimer = deps.runtime.installed('social') ? setInterval(() => void feedSweep(), FEED_SWEEP_MS) : null;
   if (feedTimer) void feedSweep();
+
+  // Social listening monitors (#9894 Slice 2): poll every 5 minutes (each source's 15-minute cooldown is enforced
+  // in SQL by listening_sources_due; admin scanNow resets last_checked_at to NULL for immediate pickup).
+  let sweepingListening = false;
+  const listeningSweep = async () => {
+    if (sweepingListening) return;
+    sweepingListening = true;
+    try {
+      const done = await sweepSocialListening({ runtime: deps.runtime, workerDb: deps.workerDb, extract: deps.extract });
+      if (done.rssInserted + done.ownedInserted > 0) {
+        console.log(`[social-listening] rss=${done.rssInserted} owned=${done.ownedInserted} urgent=${done.urgent}`);
+      }
+    } catch (error) {
+      console.error('[social-listening] sweep', error);
+    } finally {
+      sweepingListening = false;
+    }
+  };
+  const listeningTimer = deps.runtime.installed('social') ? setInterval(() => void listeningSweep(), LISTENING_SWEEP_MS) : null;
+  if (listeningTimer) void listeningSweep();
 
   // After a credential key rotation (#776), envelopes still sealed with the previous key are sealed again with the
   // current one, a batch at a time, until none is left; the log says how many remain.
@@ -6768,6 +6826,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);
     if (projectsRetainerTimer) clearInterval(projectsRetainerTimer);
+    if (projectsSopPlaybookTimer) clearInterval(projectsSopPlaybookTimer);
     if (projectsCommsScheduledTimer) clearInterval(projectsCommsScheduledTimer);
     if (reminderTimer) clearInterval(reminderTimer);
     if (queueLowTimer) clearInterval(queueLowTimer);
@@ -6782,6 +6841,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (closingTimer) clearInterval(closingTimer);
     if (reportTimer) clearInterval(reportTimer);
     if (feedTimer) clearInterval(feedTimer);
+    if (listeningTimer) clearInterval(listeningTimer);
     if (refreshTimer) clearInterval(refreshTimer);
     if (hubRevokeTimer) clearInterval(hubRevokeTimer);
     if (calendarTimer) clearInterval(calendarTimer);

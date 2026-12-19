@@ -1,0 +1,47 @@
+name: dev-ci
+
+# Runs ci.yml and e2e.yml in lockstep on `dev` under a single concurrency group (#10174) so both required
+# check runs ("Lint, typecheck, test" and "Playwright on docker compose") always execute on the exact same
+# commit SHA instead of drifting out of phase across separate queues.
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  e2e:
+    uses: ./.github/workflows/e2e.yml
+
+  ci-gate:
+    name: Lint, typecheck, test
+    needs: [ci]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require ci workflow to pass
+        env:
+          RESULT: ${{ needs.ci.result }}
+        run: test "$RESULT" = success
+
+  e2e-gate:
+    name: Playwright on docker compose
+    needs: [e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require e2e workflow to pass
+        env:
+          RESULT: ${{ needs.e2e.result }}
+        run: test "$RESULT" = success

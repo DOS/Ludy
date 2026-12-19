@@ -15,6 +15,7 @@ export interface DetectedMeeting {
 
 const TITLE_MAX = 200;
 const CONTROL_CHARS = /\p{Cc}+/gu;
+const FORMAT_CHARS = /\p{Cf}+/gu;
 const MEET_CODE_RE = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i;
 const ZOOM_PATH_RE = /^\/(?:wc|j|s)\/(?!home(?:\/|$))[^/]+/i;
 const ZOOM_NUMERIC_RE = /^\/(?:wc\/join|wc|j|s)\/(\d{5,15})(?:\/|$)/i;
@@ -106,8 +107,14 @@ export function detectActiveMeetingTab(tab: { url?: string } | null | undefined)
 
   if (host === 'teams.microsoft.com' || host === 'teams.live.com') {
     const hashMeet = TEAMS_HASH_RE.test(parsed.hash);
-    const queryMeet = parsed.searchParams.get('meetingjoin') === 'true';
-    if (!TEAMS_PATH_RE.test(trimmedPath) && !hashMeet && !(trimmedPath === '/v2' && queryMeet)) {
+    let queryMeet = false;
+    for (const [key, value] of parsed.searchParams) {
+      if (key.toLowerCase() === 'meetingjoin' && value.trim().toLowerCase() === 'true') {
+        queryMeet = true;
+        break;
+      }
+    }
+    if (!TEAMS_PATH_RE.test(trimmedPath) && !hashMeet && !(trimmedPath.toLowerCase() === '/v2' && queryMeet)) {
       return null;
     }
     const numMatch = TEAMS_MEET_RE.exec(trimmedPath);
@@ -117,10 +124,29 @@ export function detectActiveMeetingTab(tab: { url?: string } | null | undefined)
   return null;
 }
 
+const normalizeRoomText = (raw: string): string =>
+  raw.replace(FORMAT_CHARS, '').replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim();
+
+const truncateRoomText = (text: string, max: number): string => {
+  if (max <= 0) return '';
+  const safe = typeof text.toWellFormed === 'function' ? text.toWellFormed() : text;
+  if (safe.length <= max) return safe;
+  let end = max;
+  while (end > 0) {
+    const code = safe.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return safe.slice(0, end).trimEnd();
+};
+
 /** Sanitizes and validates an untrusted room title string extracted from a call tab. */
 export function cleanExtractedRoomTitle(platform: MeetingPlatform, raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  let text = raw.replace(CONTROL_CHARS, ' ').replace(/\s+/g, ' ').trim();
+  let text = normalizeRoomText(raw);
   if (text === '') return null;
 
   if (CLOCK_RANGE_RE.test(text)) return null;
@@ -136,20 +162,20 @@ export function cleanExtractedRoomTitle(platform: MeetingPlatform, raw: unknown)
     const innerSep = CLOCK_SEP_RE.exec(text);
     if (innerSep) text = innerSep[1]!.trim();
     if (text === '' || CLOCK_ONLY_RE.test(text) || CLOCK_RANGE_RE.test(text) || MEET_CODE_RE.test(text) || GENERIC_MEET_TITLES.test(text)) return null;
-    return text.slice(0, TITLE_MAX);
+    return truncateRoomText(text, TITLE_MAX) || null;
   }
 
   if (platform === 'zoom') {
     text = text.replace(/\s*[-\u2013\u2014|]\s*Zoom(?: Workplace| Meeting)?$/i, '').trim();
     if (text === '' || CLOCK_ONLY_RE.test(text) || CLOCK_RANGE_RE.test(text) || GENERIC_ZOOM_TITLES.test(text)) return null;
-    return text.slice(0, TITLE_MAX);
+    return truncateRoomText(text, TITLE_MAX) || null;
   }
 
   text = text.replace(/\s*[-\u2013\u2014|]\s*Microsoft Teams$/i, '').trim();
   if (text === '' || CLOCK_ONLY_RE.test(text) || CLOCK_RANGE_RE.test(text) || GENERIC_TEAMS_TITLES.test(text)) return null;
   text = text.replace(/^Meet\s*\|\s*/i, '').trim();
   if (text === '' || CLOCK_ONLY_RE.test(text) || CLOCK_RANGE_RE.test(text) || GENERIC_TEAMS_TITLES.test(text)) return null;
-  return text.slice(0, TITLE_MAX);
+  return truncateRoomText(text, TITLE_MAX) || null;
 }
 
 /**
@@ -176,11 +202,28 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
     '[role="log"], [aria-live], [role="dialog"], [role="alertdialog"], [role="complementary"], [role="menu"], [role="listbox"], [role="list"], [data-participant-id], [data-requested-participant-id], aside, nav, form, input, textarea, select';
   const HIDDEN_ANCESTOR = '[hidden], [aria-hidden="true"], [style*="display:none"], [style*="display: none"]';
 
-  const normalizeText = (raw: string): string => raw.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim();
+  const normalizeText = (raw: string): string =>
+    raw.replace(/\p{Cf}+/gu, '').replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim();
+
+  const truncateSafe = (text: string, max: number): string => {
+    if (max <= 0) return '';
+    const safe = typeof text.toWellFormed === 'function' ? text.toWellFormed() : text;
+    if (safe.length <= max) return safe;
+    let end = max;
+    while (end > 0) {
+      const code = safe.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        end -= 1;
+      } else {
+        break;
+      }
+    }
+    return safe.slice(0, end).trimEnd();
+  };
 
   const clean = (raw: string | null | undefined): string | null => {
     if (typeof raw !== 'string') return null;
-    // Strip ASCII/C1 control characters and normalize whitespace.
+    // Strip Unicode format/bidi/zero-width chars, replace control chars, and normalize whitespace.
     let text = normalizeText(raw);
     if (!text || CLOCK_RANGE.test(text)) return null;
     const sep = CLOCK_SEP.exec(text);
@@ -194,18 +237,18 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
       const innerSep = CLOCK_SEP.exec(text);
       if (innerSep) text = innerSep[1]!.trim();
       if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || MEET_CODE.test(text) || GENERIC_MEET.test(text)) return null;
-      return text.slice(0, MAX_LEN);
+      return truncateSafe(text, MAX_LEN) || null;
     }
     if (platform === 'zoom') {
       text = text.replace(/\s*[-\u2013\u2014|]\s*Zoom(?: Workplace| Meeting)?$/i, '').trim();
       if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || GENERIC_ZOOM.test(text)) return null;
-      return text.slice(0, MAX_LEN);
+      return truncateSafe(text, MAX_LEN) || null;
     }
     text = text.replace(/\s*[-\u2013\u2014|]\s*Microsoft Teams$/i, '').trim();
     if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || GENERIC_TEAMS.test(text)) return null;
     text = text.replace(/^Meet\s*\|\s*/i, '').trim();
     if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || GENERIC_TEAMS.test(text)) return null;
-    return text.slice(0, MAX_LEN);
+    return truncateSafe(text, MAX_LEN) || null;
   };
 
   const isVisibleSafe = (el: Element, allowHidden = false): boolean => {
@@ -297,7 +340,7 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
 
   const inspectClockCandidate = (el: Element): { title: string; exact: boolean } | null => {
     const childCount = el.children?.length ?? 0;
-    const shallowRaw = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const shallowRaw = normalizeText(el.textContent ?? '');
     if (shallowRaw.length > 240) return null;
 
     // 1. Compact bottom-bar container holding adjacent clock + (optional visible or aria-hidden divider) + title sibling nodes.
@@ -509,27 +552,76 @@ export interface LiveTitleExtractionApis {
   } | undefined;
 }
 
+/** Maps a detected meeting tab URL to its single pinned optional host permission pattern. */
+export function requiredHostOriginForDetected(detected: DetectedMeeting): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(detected.url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === '' || host.split('.').some((label) => label.length === 0)) return null;
+
+  let origin: string | null = null;
+  if (detected.platform === 'google_meet' && host === 'meet.google.com') {
+    origin = 'https://meet.google.com/*';
+  } else if (detected.platform === 'zoom' && (host === 'zoom.us' || host.endsWith('.zoom.us'))) {
+    origin = 'https://*.zoom.us/*';
+  } else if (detected.platform === 'teams' && host === 'teams.microsoft.com') {
+    origin = 'https://teams.microsoft.com/*';
+  } else if (detected.platform === 'teams' && host === 'teams.live.com') {
+    origin = 'https://teams.live.com/*';
+  }
+  if (!origin || !(MEETINGS_OPTIONAL_HOST_PERMISSIONS as readonly string[]).includes(origin)) {
+    return null;
+  }
+  return origin;
+}
+
 /** Extracts a bounded plain-text room title from an active call tab only when explicit host + scripting auto-detect opt-in is granted. */
 export async function extractLiveMeetingTitle(
   tab: { id?: number; url?: string } | null | undefined,
   apis: LiveTitleExtractionApis,
 ): Promise<string | null> {
   const detected = detectActiveMeetingTab(tab);
-  if (!detected || tab?.id === undefined || typeof apis.scripting?.executeScript !== 'function') return null;
+  const tabId = tab?.id;
+  if (
+    !detected ||
+    typeof tabId !== 'number' ||
+    !Number.isInteger(tabId) ||
+    tabId < 0 ||
+    typeof apis.scripting?.executeScript !== 'function'
+  ) {
+    return null;
+  }
 
-  const [hasScripting, hasOrigins] = await Promise.all([
-    apis.permissions.contains({ permissions: ['scripting'] }).catch(() => false),
-    apis.permissions.contains({ origins: [...MEETINGS_OPTIONAL_HOST_PERMISSIONS] }).catch(() => false),
-  ]);
-  if (!hasScripting || !hasOrigins) return null;
+  const requiredOrigin = requiredHostOriginForDetected(detected);
+  if (!requiredOrigin) return null;
+
+  let hasScripting = false;
+  let hasOrigin = false;
+  try {
+    [hasScripting, hasOrigin] = await Promise.all([
+      Promise.resolve(apis.permissions.contains({ permissions: ['scripting'] })).catch(() => false),
+      Promise.resolve(apis.permissions.contains({ origins: [requiredOrigin] })).catch(() => false),
+    ]);
+  } catch {
+    return null;
+  }
+  if (!hasScripting || !hasOrigin) return null;
 
   try {
     const results = await apis.scripting.executeScript({
-      target: { tabId: tab.id },
+      target: { tabId },
       func: scrapeLiveMeetingTitle,
       args: [detected.platform],
     });
-    return cleanExtractedRoomTitle(detected.platform, results?.[0]?.result);
+    if (!Array.isArray(results)) return null;
+    return cleanExtractedRoomTitle(detected.platform, results[0]?.result);
   } catch {
     return null;
   }
