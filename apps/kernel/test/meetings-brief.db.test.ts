@@ -1761,18 +1761,21 @@ suite("Vy's brief before a meeting (#3543)", () => {
     });
     expect(JSON.stringify(erasedOnly)).not.toContain('Đã xóa theo yêu cầu');
 
-    // Recurring series with a readable live customer on the previous meeting.
-    const series = randomUUID();
+    // Recurring series helper so each subcase's previousMeetingOf resolves cleanly to a meeting linked to pPrev.
     const pPrev = await party('Khách Buổi Trước 10161');
     const prevDeal = await deal(pPrev, 'Gói buổi trước', '7000000');
-    const mPrev = await meeting('rec', 'Chuỗi 10161 buổi trước', -7 * 24 * 60, ['lan'], series);
-    await publish(mPrev, ['Chốt kế hoạch chuỗi 10161']);
-    await linkParty(mPrev, pPrev);
+    async function seedPrevSeries(): Promise<string> {
+      const s = randomUUID();
+      const prev = await meeting('rec', 'Chuỗi 10161 buổi trước', -7 * 24 * 60, ['lan'], s);
+      await publish(prev, ['Chốt kế hoạch chuỗi 10161']);
+      await linkParty(prev, pPrev);
+      return s;
+    }
 
     // First party link is erased, second party link is live: resolves the second party without jumping to previousId.
     const pLiveSecond = await party('Khách Hợp Lệ Thứ Hai 10161');
     const liveSecondDeal = await deal(pLiveSecond, 'Gói khách thứ hai', '9000000');
-    const mMultiParty = await meeting('rec', 'Họp nhiều liên kết đối tác', -15, ['lan'], series);
+    const mMultiParty = await meeting('rec', 'Họp nhiều liên kết đối tác', -15, ['lan'], await seedPrevSeries());
     await linkParty(mMultiParty, pErased, -120);
     await linkParty(mMultiParty, pLiveSecond, -60);
     const multiPartyOut = await facts('lan', { meetingId: mMultiParty });
@@ -1782,7 +1785,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     // First party link is erased, deal link on the SAME meeting points to a live party: resolves the deal's party before previousId.
     const pDealFallback = await party('Khách Từ Deal Cùng Cuộc Họp 10161');
     const dealFallback = await deal(pDealFallback, 'Gói từ deal cùng cuộc họp', '13000000');
-    const mPartyThenDeal = await meeting('rec', 'Họp đối tác xóa kèm deal', -14, ['lan'], series);
+    const mPartyThenDeal = await meeting('rec', 'Họp đối tác xóa kèm deal', -14, ['lan'], await seedPrevSeries());
     await linkParty(mPartyThenDeal, pErased, -120);
     await linkDeal(mPartyThenDeal, dealFallback.id, -60);
     const partyThenDealOut = await facts('lan', { meetingId: mPartyThenDeal });
@@ -1790,7 +1793,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     expect(partyThenDealOut.deals.map((d) => d.id)).toEqual([dealFallback.id]);
 
     // Only erased party linked on current meeting: falls back cleanly to previousId's live party.
-    const mFallbackPrev = await meeting('rec', 'Họp lùi về buổi trước', -13, ['lan'], series);
+    const mFallbackPrev = await meeting('rec', 'Họp lùi về buổi trước', -13, ['lan'], await seedPrevSeries());
     await linkParty(mFallbackPrev, pErased);
     const fallbackPrevOut = await facts('lan', { meetingId: mFallbackPrev });
     expect(fallbackPrevOut.customer).toEqual({ partyId: pPrev, name: 'Khách Buổi Trước 10161' });
@@ -1800,7 +1803,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     const pErasedDealOwner = await party('Khách Deal Đã Xóa 10161');
     const dealOfErased = await deal(pErasedDealOwner, 'Gói của khách sắp xóa', '5000000');
     await eraseParty(pErasedDealOwner);
-    const mErasedDeal = await meeting('rec', 'Họp deal của khách đã xóa', -12, ['lan'], series);
+    const mErasedDeal = await meeting('rec', 'Họp deal của khách đã xóa', -12, ['lan'], await seedPrevSeries());
     await linkDeal(mErasedDeal, dealOfErased.id);
     const erasedDealOut = await facts('lan', { meetingId: mErasedDeal });
     expect(erasedDealOut.customer).toEqual({ partyId: pPrev, name: 'Khách Buổi Trước 10161' });
