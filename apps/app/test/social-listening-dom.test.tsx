@@ -139,6 +139,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
+const { orpc } = await import('../src/lib/api.ts');
 const { SocialListeningPage } = await import('../src/routes/social-listening.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
@@ -239,12 +240,26 @@ describe('Social Listening trends & webhook setup presets DOM interactions (#101
       user: { id: 'u1', email: 'owner@acme.test', name: 'Chủ shop' },
       orgs: [{ id: 'o1', slug: 'acme', name: 'Acme', role: 'owner' }],
     });
-    state.qc.setQueryData(['social', 'listening', 'items', 'summary'], state.summary);
-    state.qc.setQueryData(['social', 'listening', 'sources', 'list'], { sources: state.sources });
-    state.qc.setQueryData(['social', 'listening', 'items', 'list', ''], { items: state.items, nextCursor: null });
-    state.qc.setQueryData(['social', 'listening', 'items', 'trends', '7d'], state.trendsByRange['7d']);
-    state.qc.setQueryData(['social', 'listening', 'items', 'trends', '30d'], state.trendsByRange['30d']);
-    state.qc.setQueryData(['social', 'listening', 'items', 'trends', '90d'], state.trendsByRange['90d']);
+    state.qc.setQueryData(orpc.social.listening.items.summary.queryOptions({ input: {} }).queryKey, state.summary);
+    state.qc.setQueryData(orpc.social.listening.sources.list.queryOptions({ input: {} }).queryKey, { sources: state.sources });
+    state.qc.setQueryData(
+      orpc.social.listening.items.list.queryOptions({ input: { limit: 40 } }).queryKey,
+      { items: state.items, nextCursor: null },
+    );
+    state.qc.setQueryData(
+      orpc.social.listening.items.trends.queryOptions({ input: { range: '7d' } }).queryKey,
+      state.trendsByRange['7d'],
+    );
+    state.qc.setQueryData(
+      orpc.social.listening.items.trends.queryOptions({ input: { range: '30d' } }).queryKey,
+      state.trendsByRange['30d'],
+    );
+    state.qc.setQueryData(
+      orpc.social.listening.items.trends.queryOptions({ input: { range: '90d' } }).queryKey,
+      state.trendsByRange['90d'],
+    );
+    state.trendInputs = [];
+    state.listInputs = [];
 
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -330,6 +345,7 @@ describe('Social Listening trends & webhook setup presets DOM interactions (#101
 
     const toggle = container.querySelector('[data-testid="listening-webhook-presets-toggle"]')!;
     expect(toggle.attrs.get('aria-expanded')).toBe('false');
+    expect(toggle.attrs.get('aria-controls')).toBeUndefined();
     expect(container.querySelector('[data-testid="listening-guide-preset-code"]')).toBeNull();
 
     // Expand guide card.
@@ -338,8 +354,19 @@ describe('Social Listening trends & webhook setup presets DOM interactions (#101
       await Promise.resolve();
     });
     expect(toggle.attrs.get('aria-expanded')).toBe('true');
+    expect(toggle.attrs.get('aria-controls')).toBe('listening-webhook-presets-body');
 
-    // Default tab is n8n, using safe placeholders (never stored secret).
+    // Placeholder note formats ICU parameters cleanly without failing FormatJS rich-text parsing.
+    const noteEl = container.querySelector('[data-testid="listening-webhook-presets-note"]')!;
+    expect(noteEl.textContent).toContain('<WEBHOOK_URL>');
+    expect(noteEl.textContent).toContain('<WEBHOOK_SECRET>');
+    expect(noteEl.textContent).not.toContain('placeholderNote');
+
+    // Default tab is n8n, using safe placeholders (never stored secret), and tabs reference the live tabpanel id.
+    const n8nTab = container.querySelector('[data-testid="listening-guide-preset-tab-n8n"]')!;
+    const panelEl = container.querySelector('[data-testid="listening-guide-preset-panel"]')!;
+    expect(panelEl.attrs.get('id')).toBeTruthy();
+    expect(n8nTab.attrs.get('aria-controls')).toBe(panelEl.attrs.get('id'));
     const codeNode = () => container.querySelector('[data-testid="listening-guide-preset-code"]')!;
     expect(codeNode().textContent).toContain('n8n Code node');
     expect(codeNode().textContent).toContain('<WEBHOOK_URL>');

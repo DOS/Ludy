@@ -33843,7 +33843,7 @@ export const vi = {
           cardDescription: 'Sao chép mẫu cấu hình webhook chuẩn mở có ký HMAC-SHA256 cho công cụ tự động hóa và nguồn đánh giá bên ngoài.',
           showGuide: 'Xem mẫu cấu hình',
           hideGuide: 'Thu gọn mẫu',
-          placeholderNote: 'Thay <WEBHOOK_URL> và <WEBHOOK_SECRET> bằng thông tin đã lưu một lần khi tạo hoặc đổi khóa ký webhook.',
+          placeholderNote: 'Thay {url} và {secret} bằng thông tin đã lưu một lần khi tạo hoặc đổi khóa ký webhook.',
           tablistLabel: 'Danh sách mẫu cấu hình webhook',
           copiedAnnouncement: 'Đã sao chép mẫu cấu hình webhook vào bộ nhớ tạm.',
           tabs: {

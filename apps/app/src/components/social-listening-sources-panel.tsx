@@ -129,7 +129,7 @@ export function WebhookSetupPresets({
   };
 
   const tabId = `${idPrefix}-tab-${activePreset}`;
-  const panelId = `${idPrefix}-panel-${activePreset}`;
+  const panelId = `${idPrefix}-panel`;
 
   return (
     <div className="space-y-2.5" data-testid={`${testIdPrefix}-container`}>
@@ -150,7 +150,7 @@ export function WebhookSetupPresets({
                 size="sm"
                 variant={selected ? 'secondary' : 'outline'}
                 aria-selected={selected}
-                aria-controls={`${idPrefix}-panel-${presetId}`}
+                aria-controls={panelId}
                 tabIndex={selected ? 0 : -1}
                 className="max-md:min-h-11"
                 data-testid={`${testIdPrefix}-tab-${presetId}`}
@@ -623,7 +623,7 @@ export function SocialListeningSourcesPanel({
             size="sm"
             variant="outline"
             aria-expanded={presetsOpen}
-            aria-controls="listening-webhook-presets-body"
+            aria-controls={presetsOpen ? 'listening-webhook-presets-body' : undefined}
             className="max-md:min-h-11"
             data-testid="listening-webhook-presets-toggle"
             onClick={() => setPresetsOpen((prev) => !prev)}
@@ -635,7 +635,12 @@ export function SocialListeningSourcesPanel({
 
         {presetsOpen && (
           <div id="listening-webhook-presets-body" className="space-y-3 border-t border-border pt-3">
-            <p className="text-xs text-muted-foreground">{t('presets.placeholderNote')}</p>
+            <p className="text-xs text-muted-foreground" data-testid="listening-webhook-presets-note">
+              {t('presets.placeholderNote', {
+                url: WEBHOOK_URL_PLACEHOLDER,
+                secret: WEBHOOK_SECRET_PLACEHOLDER,
+              })}
+            </p>
             <WebhookSetupPresets
               webhookUrl={WEBHOOK_URL_PLACEHOLDER}
               signingSecret={WEBHOOK_SECRET_PLACEHOLDER}

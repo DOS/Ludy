@@ -644,6 +644,7 @@ export const listeningItemsList = defineQuery({
           eb('author_name', 'ilike', pattern),
           eb('author_handle', 'ilike', pattern),
           eb('source_label', 'ilike', pattern),
+          sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(matched_keywords) AS kw WHERE kw ILIKE ${pattern})`,
         ]),
       );
     }
@@ -759,6 +760,8 @@ export const listeningItemsTrends = defineQuery({
       negative: number;
       urgent_complaint: number;
       unclassified: number;
+      rated_count: number;
+      rating_sum: number;
     }>`
       SELECT
         pg_catalog.date_trunc(${truncUnit}, published_at, 'UTC') AS bucket_start,
@@ -767,7 +770,9 @@ export const listeningItemsTrends = defineQuery({
         count(*) FILTER (WHERE sentiment = 'neutral')::int AS neutral,
         count(*) FILTER (WHERE sentiment = 'negative')::int AS negative,
         count(*) FILTER (WHERE sentiment = 'urgent_complaint')::int AS urgent_complaint,
-        count(*) FILTER (WHERE sentiment = 'unclassified')::int AS unclassified
+        count(*) FILTER (WHERE sentiment = 'unclassified')::int AS unclassified,
+        count(rating)::int AS rated_count,
+        coalesce(sum(rating), 0)::int AS rating_sum
       FROM ludy_social.listening_item
       WHERE org_id = ${ctx.orgId}
         AND status = ANY(ARRAY['open', 'acknowledged', 'resolved', 'dismissed']::text[])
@@ -778,6 +783,8 @@ export const listeningItemsTrends = defineQuery({
       ORDER BY 1 ASC`.execute(ctx.trx);
 
     const byStart = new Map<string, SocialListeningTrendBucket>();
+    let ratingCount = 0;
+    let ratingSum = 0;
     for (const row of bucketRows) {
       const iso = row.bucket_start instanceof Date ? row.bucket_start.toISOString() : new Date(row.bucket_start).toISOString();
       byStart.set(iso, {
@@ -789,6 +796,8 @@ export const listeningItemsTrends = defineQuery({
         urgentComplaint: row.urgent_complaint,
         unclassified: row.unclassified,
       });
+      ratingCount += row.rated_count;
+      ratingSum += row.rating_sum;
     }
 
     const totals: SocialListeningTrendCounts = {
@@ -820,27 +829,7 @@ export const listeningItemsTrends = defineQuery({
       return bucket;
     });
 
-    const { rows: ratingRows } = await sql<{
-      rated_count: number;
-      avg_rating: number | string | null;
-    }>`
-      SELECT
-        count(*)::int AS rated_count,
-        pg_catalog.round(avg(rating)::numeric, 1)::float8 AS avg_rating
-      FROM ludy_social.listening_item
-      WHERE org_id = ${ctx.orgId}
-        AND status = ANY(ARRAY['open', 'acknowledged', 'resolved', 'dismissed']::text[])
-        AND published_at >= ${cutoff}::timestamptz
-        AND published_at < ${upperBound}::timestamptz
-        AND rating IS NOT NULL
-        ${sourceFilter}`.execute(ctx.trx);
-
-    const ratingRow = ratingRows[0];
-    const ratingCount = ratingRow?.rated_count ?? 0;
-    const ratingAverage =
-      ratingCount > 0 && ratingRow?.avg_rating !== null && ratingRow?.avg_rating !== undefined
-        ? Number(ratingRow.avg_rating)
-        : null;
+    const ratingAverage = ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null;
 
     const { rows: keywordRows } = await sql<{ keyword: string; count: number }>`
       SELECT

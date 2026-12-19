@@ -245,37 +245,31 @@ export function SocialListeningTrends({
                 className="flex h-36 items-end gap-1 rounded-lg border border-border bg-muted/20 px-2.5 pt-3 pb-2"
                 onMouseLeave={() => setHoveredIndex(null)}
               >
-                {buckets.map((bucket, idx) => {
-                  const label = trends
-                    ? formatBucketLabel(bucket, trends.granularity, f.date, t)
-                    : '';
-                  return (
-                    <div
-                      key={bucket.bucketStart}
-                      aria-label={label}
-                      data-testid="listening-trend-bar"
-                      onMouseEnter={() => setHoveredIndex(idx)}
-                      className="flex h-full min-w-0 flex-1 flex-col-reverse justify-start gap-px rounded-xs transition-opacity hover:opacity-85"
-                    >
-                      {bucket.total === 0 ? (
-                        <span className="block h-0.5 w-full rounded-full bg-border" />
-                      ) : (
-                        SEGMENTS.map((seg) => {
-                          const value = bucket[seg.key];
-                          if (value <= 0) return null;
-                          const heightPct = pct(value, maxBucketTotal);
-                          return (
-                            <span
-                              key={seg.key}
-                              className={cn('block w-full rounded-xs', seg.className)}
-                              style={{ height: `${heightPct}%`, minHeight: '3px' }}
-                            />
-                          );
-                        })
-                      )}
-                    </div>
-                  );
-                })}
+                {buckets.map((bucket, idx) => (
+                  <div
+                    key={bucket.bucketStart}
+                    data-testid="listening-trend-bar"
+                    onMouseEnter={() => setHoveredIndex(idx)}
+                    className="flex h-full min-w-0 flex-1 flex-col-reverse justify-start gap-px rounded-xs transition-opacity hover:opacity-85"
+                  >
+                    {bucket.total === 0 ? (
+                      <span className="block h-0.5 w-full rounded-full bg-border" />
+                    ) : (
+                      SEGMENTS.map((seg) => {
+                        const value = bucket[seg.key];
+                        if (value <= 0) return null;
+                        const heightPct = pct(value, maxBucketTotal);
+                        return (
+                          <span
+                            key={seg.key}
+                            className={cn('block w-full rounded-xs', seg.className)}
+                            style={{ height: `${heightPct}%`, minHeight: '3px' }}
+                          />
+                        );
+                      })
+                    )}
+                  </div>
+                ))}
               </div>
 
               {firstBucket && (

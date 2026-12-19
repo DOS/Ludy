@@ -551,5 +551,14 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
       { platform: 'facebook', count: 2, negativeCount: 1 },
       { platform: 'google_reviews', count: 2, negativeCount: 1 },
     ]);
+
+    // 7. Clicking a top-keyword chip filters social.listening.item.list by matched_keywords even when body text does not contain the keyword verbatim.
+    const byKeyword = await api.query<{ items: Array<{ matchedKeywords: string[] }> }>(
+      'social.listening.item.list',
+      { query: 'giao cham' },
+      { actor: asUser(viewerA), orgId: orgA },
+    );
+    expect(byKeyword.items).toHaveLength(3);
+    expect(byKeyword.items.every((item) => item.matchedKeywords.includes('giao cham'))).toBe(true);
   });
 });

@@ -33819,7 +33819,7 @@ export const en = {
           cardDescription: 'Copy open-standard HMAC-SHA256 webhook templates for external review connectors and automation tools.',
           showGuide: 'Show presets',
           hideGuide: 'Hide presets',
-          placeholderNote: 'Replace <WEBHOOK_URL> and <WEBHOOK_SECRET> with the credentials shown once when creating or rotating your webhook source.',
+          placeholderNote: 'Replace {url} and {secret} with the credentials shown once when creating or rotating your webhook source.',
           tablistLabel: 'Webhook setup preset templates',
           copiedAnnouncement: 'Copied webhook template to clipboard.',
           tabs: {
