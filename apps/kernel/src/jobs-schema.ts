@@ -92,7 +92,7 @@ export const QUEUES = {
   crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
   // Created by the period balance migration (20261101160000).
   periodBalanceVerify: 'finance-period-balance-verify',
-  // Created by the recurring sales invoices migration (20270602060000, #10100): daily 07:00 VN sweep creating unissued draft sales e-invoices.
+  // Created by the recurring sales invoices migration (20270602070000, #10100): daily 07:00 VN sweep creating unissued draft sales e-invoices.
   financeRecurringSales: 'finance-recurring-sales',
   // Created by the notes core migration (20261103130000).
   notesMemberPurge: 'notes-member-purge',
