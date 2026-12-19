@@ -110,12 +110,14 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
   const notFoundErrRef = useRef<Error | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
-  scopeRef.current = currentScope;
   const onScopeRevokedRef = useRef(onScopeRevoked);
-  onScopeRevokedRef.current = onScopeRevoked;
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
-  onMeetingNotFoundRef.current = onMeetingNotFound;
   const latestRef = useRef<LatestMeetingHighlightsContext | null>(null);
+
+  useEffect(() => {
+    onScopeRevokedRef.current = onScopeRevoked;
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+  }, [onScopeRevoked, onMeetingNotFound]);
 
   const canView = canViewMeetingHighlights({ role });
 
@@ -454,16 +456,18 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     }
   }
 
-  latestRef.current = {
-    role,
-    isRecorder,
-    isReadOnly,
-    canView,
-    hasLiveDetail,
-    hasTranscript,
-    isSameTenantEpoch,
-    handleExecuteRemove,
-  };
+  useEffect(() => {
+    latestRef.current = {
+      role,
+      isRecorder,
+      isReadOnly,
+      canView,
+      hasLiveDetail,
+      hasTranscript,
+      isSameTenantEpoch,
+      handleExecuteRemove,
+    };
+  });
 
   function handleConfirmRemove(item: MeetingHighlight) {
     const current = latestRef.current;
