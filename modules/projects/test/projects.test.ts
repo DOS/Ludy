@@ -3,7 +3,16 @@
 import { MODULE_SCREENS, buildProjectGitBranchName } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 import { describe, expect, it } from 'vitest';
-import { hasDependencyPath, projectsCommands, projectsManifest, projectsQueries, renderPortalOtpMail } from '../src/index.ts';
+import {
+  classifyEmailSequenceEligibility,
+  computePartyProjectProgressPct,
+  hasDependencyPath,
+  pickEarliestIsoDate,
+  projectsCommands,
+  projectsManifest,
+  projectsQueries,
+  renderPortalOtpMail,
+} from '../src/index.ts';
 import { assertCanSetPrivateVisibility, canManageProject, resolveCreateMemberIds } from '../src/shared.ts';
 
 describe('@ludy/mod-projects (#2591)', () => {
@@ -218,7 +227,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 185 commands and 110 queries with consistent module prefix', () => {
+  it('exports all 185 commands and 112 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -478,6 +487,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.ai_checkin_source',
       'projects.goal.checkins',
       'projects.goal.list',
+      'projects.handover.email_enroll_options',
       'projects.handover_pack.get',
       'projects.handover_pack.list',
       'projects.handover_pack.vy_client_summary_source',
@@ -510,6 +520,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portfolio.executive_brief_inputs',
       'projects.portfolio.overview',
       'projects.project.by_crm_source',
+      'projects.project.by_party',
       'projects.project.crm_kickoff_plan_source',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
@@ -721,5 +732,109 @@ describe('@ludy/mod-projects (#2591)', () => {
         title: '!!! @@@',
       }),
     ).toBe('chore/OPS-9-task');
+  });
+
+  it('computes Customer 360 progress, earliest due date, and Email enrollment eligibility deterministically (#10399)', () => {
+    // Progress prefers tasks when present, falls back to milestones, clamps out-of-range ratios.
+    expect(
+      computePartyProjectProgressPct({ taskCount: 4, doneTaskCount: 3, milestoneCount: 2, completedMilestoneCount: 0 }),
+    ).toBe(75);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 0, doneTaskCount: 0, milestoneCount: 3, completedMilestoneCount: 1 }),
+    ).toBe(33);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 0, doneTaskCount: 0, milestoneCount: 0, completedMilestoneCount: 0 }),
+    ).toBe(0);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 2, doneTaskCount: 5, milestoneCount: 0, completedMilestoneCount: 0 }),
+    ).toBe(100);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 2, doneTaskCount: -1, milestoneCount: 0, completedMilestoneCount: 0 }),
+    ).toBe(0);
+
+    // Earliest ISO date ignores nulls/blanks and compares lexicographically.
+    expect(pickEarliestIsoDate([null, undefined, '', '   '])).toBeNull();
+    expect(pickEarliestIsoDate(['2026-12-25', null, '2026-12-10', '2027-01-02'])).toBe('2026-12-10');
+
+    // Eligibility precedence: no_client_party > erased > no_email > suppressed > already_subscribed > pending_double_opt_in > eligible.
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: false,
+        erased: true,
+        email: null,
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'no_client_party' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: true,
+        email: null,
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'erased' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: '   ',
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'no_email' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'suppressed' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'already_subscribed' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: 'pending',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'pending_double_opt_in' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: null,
+      }),
+    ).toEqual({ eligible: true, ineligibleReason: null });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: 'unsubscribed',
+      }),
+    ).toEqual({ eligible: true, ineligibleReason: null });
   });
 });

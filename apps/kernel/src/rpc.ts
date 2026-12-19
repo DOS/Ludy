@@ -11993,6 +11993,7 @@ export function createRpcHandler(
         }),
       ),
       byCrmSource: os.projects.byCrmSource.handler(projectsQuery('projects.project.by_crm_source')),
+      byParty: os.projects.byParty.handler(projectsQuery('projects.project.by_party')),
       createFromCrmQuote: os.projects.createFromCrmQuote.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
@@ -12715,6 +12716,9 @@ export function createRpcHandler(
               input.locale ?? 'vi',
             );
           }),
+        ),
+        emailEnrollOptions: os.projects.handoverPack.emailEnrollOptions.handler(
+          projectsQuery('projects.handover.email_enroll_options'),
         ),
       },
       budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
