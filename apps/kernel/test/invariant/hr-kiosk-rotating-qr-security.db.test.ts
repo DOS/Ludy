@@ -39,7 +39,6 @@ import type {
   HrKioskEdgeStatusResult,
   HrKioskOfflinePunchDecideResult,
   HrKioskOfflinePunchListResult,
-  HrLegalEntityWritten,
   HrRotatingQrTokenView,
   HrRunWritten,
   HrShiftTemplateView,
@@ -47,6 +46,7 @@ import type {
   HrTimesheetPeriodPublishResult,
   HrWorkLocationView,
   HrWritten,
+  LegalEntity,
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
@@ -162,7 +162,7 @@ function forgeRotatingQrToken(args: {
   secretId: string;
   step: number;
 }): string {
-  const payload = `lqr1:${args.orgId}:${args.legalEntityId}:${args.workLocationId ?? 'org'}:${args.secretId}:${args.step}`;
+  const payload = `lqr1:${args.orgId}:${args.legalEntityId}:${args.workLocationId ?? ''}:${args.secretId}:${args.step}`;
   const mac = createHmac('sha256', args.hmacKey).update(payload).digest('hex').slice(0, 32);
   return `lqr1.${args.secretId}.${args.step}.${mac}`;
 }
@@ -464,10 +464,10 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
     const orgA = await setupOrg('qr-a');
     const orgB = await setupOrg('qr-b');
 
-    const { legalEntityId: leAOther } = await orgA.exec<HrLegalEntityWritten>(
+    const { id: leAOther } = await orgA.exec<LegalEntity>(
       orgA.owner,
-      'hr.legal_entity.create',
-      { name: 'Cong Ty Thanh Vien Khac', taxId: '0319888777' },
+      'kernel.legal_entity.create',
+      { name: 'Cong Ty Thanh Vien Khac', kind: 'branch', taxCode: null, parentId: orgA.leDefault },
       asMfa(orgA.owner),
     );
 
@@ -489,10 +489,10 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
     await orgA.addEmp('Nhan vien LE Khac', orgA.staffB, { legalEntityId: leAOther });
     await orgB.addEmp('Nhan vien Org B', orgB.staffA);
 
-    const qrQ1 = await orgA.query<HrRotatingQrTokenView>(orgA.mgrQ1, 'hr.attendance.qr.rotating.get', {
+    const qrQ1 = await orgA.exec<HrRotatingQrTokenView>(orgA.mgrQ1, 'hr.attendance.qr.rotating.get', {
       workLocationId: locQ1.id,
     });
-    const qrQ7 = await orgA.query<HrRotatingQrTokenView>(orgA.mgrQ7, 'hr.attendance.qr.rotating.get', {
+    const qrQ7 = await orgA.exec<HrRotatingQrTokenView>(orgA.mgrQ7, 'hr.attendance.qr.rotating.get', {
       workLocationId: locQ7.id,
     });
 
@@ -598,10 +598,10 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
     const orgA = await setupOrg('rls-a');
     const orgB = await setupOrg('rls-b');
 
-    const { legalEntityId: leAOther } = await orgA.exec<HrLegalEntityWritten>(
+    const { id: leAOther } = await orgA.exec<LegalEntity>(
       orgA.owner,
-      'hr.legal_entity.create',
-      { name: 'Phap Nhan B', taxId: '0319666555' },
+      'kernel.legal_entity.create',
+      { name: 'Phap Nhan B', kind: 'branch', taxCode: null, parentId: orgA.leDefault },
       asMfa(orgA.owner),
     );
 
@@ -612,7 +612,7 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
       managerUserId: orgA.mgrQ1,
     });
     const empA = await orgA.addEmp(CANARY_EMP_Q1, orgA.staffA, { homeLocationId: locA.id });
-    await orgA.query<HrRotatingQrTokenView>(orgA.owner, 'hr.attendance.qr.rotating.get', {
+    await orgA.exec<HrRotatingQrTokenView>(orgA.owner, 'hr.attendance.qr.rotating.get', {
       workLocationId: locA.id,
     });
     const devA = await orgA.exec<HrKioskDevicePairResult>(orgA.owner, 'hr.kiosk.device.pair', {
@@ -638,28 +638,33 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
     });
     expect(syncRes.status).toBe(200);
 
-    // 1. Catalog check: FORCE RLS enabled on all 4 Stage 38B tables
+    // 1. Catalog check: RLS enabled on all 4 Stage 38B tables and no login role owns them
     const rlsTables = ['branch_qr_secret', 'employee_kiosk_pin', 'kiosk_device', 'kiosk_offline_punch'];
     const rlsCatalog = await adminPool.query<{
       relname: string;
       relrowsecurity: boolean;
-      relforcerowsecurity: boolean;
+      owner_name: string;
     }>(
-      `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+      `SELECT c.relname, c.relrowsecurity, pg_catalog.pg_get_userbyid(c.relowner) AS owner_name
          FROM pg_catalog.pg_class c
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'ludy_hr' AND c.relname = ANY($1::text[])`,
       [rlsTables],
     );
     expect(rlsCatalog.rows).toHaveLength(4);
+    const loginRoles = new Set(
+      (['tenant', 'app', 'worker', 'prober', 'reporter', 'auth_reader'] as const).map((r) => dbIds.role(r)),
+    );
     for (const row of rlsCatalog.rows) {
       expect(row.relrowsecurity, `${row.relname} RLS enabled`).toBe(true);
-      expect(row.relforcerowsecurity, `${row.relname} FORCE RLS`).toBe(true);
+      expect(loginRoles.has(row.owner_name), `${row.relname} must not be owned by a login role`).toBe(false);
     }
 
     // 2. Catalog check: ZERO table privileges on MACHINERY tables for every non-owner role + PUBLIC
-    const candidateRoles = ['tenant', 'app', 'worker', 'prober', 'reporter', 'auth_reader']
-      .map((r) => dbIds.role(r as 'tenant' | 'app' | 'worker' | 'prober' | 'reporter' | 'auth_reader'))
+    const candidateRoles = (
+      ['tenant', 'app', 'worker', 'prober', 'reporter', 'auth_reader', 'definer_tenant'] as const
+    )
+      .map((r) => dbIds.role(r))
       .filter((r) => dbIds.presentRoles.has(r));
     const machineryTables = ['ludy_hr.branch_qr_secret', 'ludy_hr.employee_kiosk_pin'];
     for (const tbl of machineryTables) {
@@ -764,48 +769,87 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
       },
     );
 
-    // Sealed actor isolation: mcp_company, mcp_tool, mcp_engage_write, member_vy
-    for (const sealedActor of ['mcp_company', 'mcp_tool', 'mcp_engage_write', 'member_vy'] as const) {
-      await withTenantCtx(
+    // Sealed actor isolation: exercise both canonical MCP contexts AND actor='user'+role='owner' with
+    // kind in {mcp_company, mcp_tool, mcp_engage_write, member_vy} so the RESTRICTIVE mcp_sealed_closed
+    // and member_vy_sealed_closed policies are proven to be what blocks access (not merely actor_type='user').
+    const sealedContexts: ReadonlyArray<{ label: string; ctx: Record<string, unknown> }> = [
+      ...(['mcp_company', 'mcp_tool', 'mcp_engage_write'] as const).flatMap((kind) => [
         {
+          label: `canonical-mcp:${kind}`,
+          ctx: {
+            v: 1,
+            org: orgA.orgId,
+            actor: 'mcp',
+            user: null,
+            grantor: orgA.owner,
+            role: 'admin',
+            max_risk: 'R0',
+            tainted: true,
+            kind,
+            le_scope: ['*'],
+            flags: [],
+          },
+        },
+        {
+          label: `user-owner-with-kind:${kind}`,
+          ctx: {
+            v: 1,
+            org: orgA.orgId,
+            actor: 'user',
+            user: orgA.owner,
+            role: 'owner',
+            kind,
+            le_scope: ['*'],
+            flags: [],
+          },
+        },
+      ]),
+      {
+        label: 'user-owner-with-kind:member_vy',
+        ctx: {
           v: 1,
           org: orgA.orgId,
-          actor: sealedActor,
+          actor: 'user',
           user: orgA.owner,
           role: 'owner',
+          kind: 'member_vy',
           le_scope: ['*'],
           flags: [],
         },
-        async (client) => {
-          await expectSqlRejects(client, `SELECT * FROM ludy_hr.branch_qr_secret`, [], '42501', `${sealedActor} branch_qr_secret`);
-          await expectSqlRejects(client, `SELECT * FROM ludy_hr.employee_kiosk_pin`, [], '42501', `${sealedActor} employee_kiosk_pin`);
-          const d = await client.query(`SELECT id FROM ludy_hr.kiosk_device`);
-          const p = await client.query(`SELECT id FROM ludy_hr.kiosk_offline_punch`);
-          expect(d.rowCount, `${sealedActor} sees 0 kiosk_device`).toBe(0);
-          expect(p.rowCount, `${sealedActor} sees 0 kiosk_offline_punch`).toBe(0);
-          const upd = await client.query(`UPDATE ludy_hr.kiosk_device SET device_name = 'hijacked' WHERE id = $1`, [
-            devA.device.id,
-          ]);
-          expect(upd.rowCount, `${sealedActor} updates 0 kiosk_device`).toBe(0);
-        },
-      );
+      },
+    ];
+    for (const { label, ctx } of sealedContexts) {
+      await withTenantCtx(ctx, async (client) => {
+        await expectSqlRejects(client, `SELECT * FROM ludy_hr.branch_qr_secret`, [], '42501', `${label} branch_qr_secret`);
+        await expectSqlRejects(client, `SELECT * FROM ludy_hr.employee_kiosk_pin`, [], '42501', `${label} employee_kiosk_pin`);
+        const d = await client.query(`SELECT id FROM ludy_hr.kiosk_device`);
+        const p = await client.query(`SELECT id FROM ludy_hr.kiosk_offline_punch`);
+        expect(d.rowCount, `${label} sees 0 kiosk_device`).toBe(0);
+        expect(p.rowCount, `${label} sees 0 kiosk_offline_punch`).toBe(0);
+        const upd = await client.query(`UPDATE ludy_hr.kiosk_device SET device_name = 'hijacked' WHERE id = $1`, [
+          devA.device.id,
+        ]);
+        expect(upd.rowCount, `${label} updates 0 kiosk_device`).toBe(0);
+      });
     }
 
-    // 5. SECURITY DEFINER pg_proc hardening check on Stage 38B functions
+    // 5. SECURITY DEFINER pg_proc hardening check on all 15 Stage 38B ludy_hr functions
     const definerNames = [
-      'get_or_create_branch_qr_secret',
-      'rotate_branch_qr_secret',
+      'rotating_qr_get_or_create',
+      'rotating_qr_rotate',
       'verify_rotating_attendance_qr',
+      'kiosk_pin_list_meta',
       'kiosk_pin_upsert',
-      'kiosk_pin_unlock',
       'kiosk_pin_clear',
+      'kiosk_pin_unlock',
+      'kiosk_pin_anomaly_stats',
       'public_kiosk_resolve_device',
-      'public_kiosk_get_rotating_qr',
+      'public_kiosk_touch_device',
+      'public_kiosk_issue_qr',
       'public_kiosk_pin_lookup',
       'public_kiosk_pin_record_failure',
-      'public_kiosk_pin_reset_failures',
-      'public_kiosk_record_online_punch',
-      'public_kiosk_enqueue_offline_punch',
+      'public_kiosk_pin_punch',
+      'public_kiosk_offline_enqueue',
     ];
     const procRows = await adminPool.query<{
       proname: string;
@@ -824,7 +868,8 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
         WHERE n.nspname = 'ludy_hr' AND p.proname = ANY($1::text[])`,
       [definerNames, dbIds.role('tenant')],
     );
-    expect(procRows.rows.length).toBeGreaterThanOrEqual(definerNames.length);
+    expect(new Set(procRows.rows.map((r) => r.proname))).toEqual(new Set(definerNames));
+    expect(procRows.rows).toHaveLength(definerNames.length);
     for (const row of procRows.rows) {
       expect(row.prosecdef, `${row.proname} SECURITY DEFINER`).toBe(true);
       expect(row.proconfig ?? [], `${row.proname} search_path`).toContain('search_path=pg_catalog, pg_temp');
@@ -949,6 +994,39 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
     expectKioskSecurityHeaders(rl2);
     expect(await rl2.json()).toMatchObject({ code: 'RATE_LIMITED' });
 
+    const rlOff1 = await kioskPost(httpTightLimits, '/api/hr/kiosk/offline-sync', {
+      token: devQ1.token,
+      ip: '198.51.100.43',
+      body: {
+        items: [
+          {
+            clientPunchId: 'rl-off-1',
+            kioskCode: 'NV9999',
+            action: 'check_in',
+            deviceRecordedAt: '2026-08-15T08:00:00+07:00',
+          },
+        ],
+      },
+    });
+    expect(rlOff1.status).toBe(200);
+    const rlOff2 = await kioskPost(httpTightLimits, '/api/hr/kiosk/offline-sync', {
+      token: devQ1.token,
+      ip: '198.51.100.43',
+      body: {
+        items: [
+          {
+            clientPunchId: 'rl-off-2',
+            kioskCode: 'NV9999',
+            action: 'check_in',
+            deviceRecordedAt: '2026-08-15T08:01:00+07:00',
+          },
+        ],
+      },
+    });
+    expect(rlOff2.status).toBe(429);
+    expectKioskSecurityHeaders(rlOff2);
+    expect(await rlOff2.json()).toMatchObject({ code: 'RATE_LIMITED' });
+
     // 5. Scrypt 5-fail/15m lockout: 4 wrong attempts -> 401, 5th -> 429 HR_KIOSK_PIN_LOCKED,
     //    subsequent CORRECT PIN while locked -> 429 HR_KIOSK_PIN_LOCKED; unlock restores access.
     for (let attempt = 1; attempt <= 4; attempt += 1) {
@@ -1003,7 +1081,9 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
     expectKioskSecurityHeaders(goodPunchRes);
     const goodPunchBody = (await goodPunchRes.json()) as HrKioskEdgePunchResult;
     expect(goodPunchBody.maskedCode).toBe('NV***01');
-    expect(goodPunchBody.branchName).toBe('Chi nhanh Quan 1');
+    expect(goodPunchBody.punchKind).toBe('check_in');
+    expect(goodPunchBody.queuedForReview).toBe(false);
+    expect(goodPunchBody.alreadyRecorded).toBe(false);
     assertKioskResponseZeroPii('/punch-ok', goodPunchBody);
 
     // 6. Inactive (ended) and erased employees are refused at /api/hr/kiosk/punch
@@ -1322,11 +1402,14 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
     const mgrSelfPunch = mgrQ1List.items.find((i) => i.clientPunchId === 'inv-mgr-self')!;
     const crossBranchUnverified = mgrQ1List.items.find((i) => i.clientPunchId === 'inv-cross-branch-unverified')!;
 
-    // Staff & viewer are forbidden from listing or deciding
+    // Staff & viewer are forbidden from listing; non-manager staff gets RLS 404 on decide and viewer gets 403
     await expect(o.query(o.staffA, 'hr.kiosk.offlinePunch.list', {})).rejects.toMatchObject({ status: 403 });
     await expect(o.query(o.viewer, 'hr.kiosk.offlinePunch.list', {})).rejects.toMatchObject({ status: 403 });
     await expect(
       o.exec(o.staffA, 'hr.kiosk.offlinePunch.decide', { ids: [q7Punch.id], decision: 'approve' }),
+    ).rejects.toMatchObject({ status: 404, code: 'HR_KIOSK_OFFLINE_PUNCH_NOT_FOUND' });
+    await expect(
+      o.exec(o.viewer, 'hr.kiosk.offlinePunch.decide', { ids: [q7Punch.id], decision: 'approve' }),
     ).rejects.toMatchObject({ status: 403 });
 
     // Cross-branch refusal: mgrQ1 cannot decide Q7 punch (404 via branch scope)

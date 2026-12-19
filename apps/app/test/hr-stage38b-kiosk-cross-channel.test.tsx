@@ -180,7 +180,7 @@ vi.mock('../src/lib/api.ts', async () => {
                   });
                 }
                 if (key === 'tasks.list') {
-                  return Promise.resolve({ items: state.tasksList });
+                  return Promise.resolve(state.tasksList);
                 }
                 return Promise.reject(new Error(`unmocked query ${key}`));
               },
@@ -369,16 +369,18 @@ describe('HR Stage 38B S38B-5 Web cross-channel security & compliance verificati
     expect(hasForbiddenQueryToken('?lang=vi')).toBe(false);
   });
 
-  it('proves zero FaceID/biometric references and zero "Hoi Ly" / coworker chat drawers (#1210)', () => {
-    const forbiddenBiometricRe =
+  it('proves zero FaceID/biometric features and zero "Hoi Ly" / coworker chat drawers (#1210)', () => {
+    const forbiddenBiometricSourceRe =
       /FaceID|Face ID|TouchID|Touch ID|biometric|webauthn|navigator\.credentials|face-api|sinh trắc|nhận diện khuôn mặt/i;
+    const forbiddenBiometricFeatureRe =
+      /FaceID|Face ID|TouchID|Touch ID|webauthn|navigator\.credentials|face-api|nhận diện khuôn mặt|quét khuôn mặt|vân tay/i;
     const forbiddenCoworkerChatRe =
       /Hỏi Ly|Ask Ly|trợ lý Ly|assistant Ly|Cộng sự nhân sự Ly|chatbot|coworker-chat-drawer|coworkerChatSwitcher/i;
 
     for (const rel of STAGE_38B_WEB_FILES) {
       const raw = readFileSync(join(APP_ROOT, rel), 'utf8');
       const code = stripJsComments(raw);
-      expect(code, `${rel} forbidden FaceID/biometric reference`).not.toMatch(forbiddenBiometricRe);
+      expect(code, `${rel} forbidden FaceID/biometric reference`).not.toMatch(forbiddenBiometricSourceRe);
       expect(code, `${rel} forbidden coworker chat framing (#1210)`).not.toMatch(forbiddenCoworkerChatRe);
       expect(raw, `${rel} must not contain Unicode em/en dashes`).not.toMatch(/[\u2014\u2013]/);
     }
@@ -410,7 +412,8 @@ describe('HR Stage 38B S38B-5 Web cross-channel security & compliance verificati
           pinEnabled: true,
           qrEnabled: true,
           lastSeenAt: '2026-12-19T01:00:00Z',
-          pairedAt: '2026-12-18T00:00:00Z',
+          createdAt: '2026-12-18T00:00:00Z',
+          updatedAt: '2026-12-19T01:00:00Z',
           revokedAt: null,
         },
       ],
@@ -420,8 +423,9 @@ describe('HR Stage 38B S38B-5 Web cross-channel security & compliance verificati
       items: [
         {
           employeeId: EMP_1_ID,
-          employeeName: 'Nguyễn Văn An',
+          displayName: 'Nguyễn Văn An',
           homeLocationId: LOC_Q1_ID,
+          homeLocationCode: 'CN-Q1',
           homeLocationName: 'Chi nhánh Quận 1',
           kioskCode: 'NV001',
           hasPin: true,
@@ -435,6 +439,7 @@ describe('HR Stage 38B S38B-5 Web cross-channel security & compliance verificati
     const sampleOfflineQueue: HrKioskOfflinePunchListResult = {
       legalEntityId: LE_ID,
       pendingCount: 1,
+      hasMore: false,
       items: [
         {
           id: PUNCH_1_ID,
@@ -521,7 +526,7 @@ describe('HR Stage 38B S38B-5 Web cross-channel security & compliance verificati
       ];
       for (const view of renderedViews) {
         expect(view.html.length, `${view.name} (${locale}) rendered`).toBeGreaterThan(0);
-        expect(view.html, `${view.name} (${locale}) no FaceID/biometric`).not.toMatch(forbiddenBiometricRe);
+        expect(view.html, `${view.name} (${locale}) no FaceID/biometric feature`).not.toMatch(forbiddenBiometricFeatureRe);
         expect(view.html, `${view.name} (${locale}) no Hoi Ly/chatbot (#1210)`).not.toMatch(forbiddenCoworkerChatRe);
         expect(view.html, `${view.name} (${locale}) no em/en dash`).not.toMatch(/[\u2014\u2013]/);
       }
@@ -684,8 +689,24 @@ describe('HR Stage 38B S38B-5 Web cross-channel security & compliance verificati
         expect(viVal, `${g.name}.${key} vi full diacritics (no stripped ASCII Vietnamese)`).not.toMatch(
           ASCII_STRIPPED_VI_RE,
         );
-        expect(viVal, `${g.name}.${key} vi no FaceID/biometric`).not.toMatch(/FaceID|Face ID|TouchID|biometric|sinh trắc/i);
-        expect(enVal, `${g.name}.${key} en no FaceID/biometric`).not.toMatch(/FaceID|Face ID|TouchID|biometric/i);
+        expect(viVal, `${g.name}.${key} vi no FaceID/TouchID/facial-recognition`).not.toMatch(
+          /FaceID|Face ID|TouchID|Touch ID|webauthn|nhận diện khuôn mặt|quét khuôn mặt|vân tay/i,
+        );
+        expect(enVal, `${g.name}.${key} en no FaceID/TouchID/facial-recognition`).not.toMatch(
+          /FaceID|Face ID|TouchID|Touch ID|webauthn|facial recognition|fingerprint/i,
+        );
+        // Any mention of "sinh trắc" / "biometric" in Stage 38B copy is allowed ONLY inside negated PDPL privacy disclaimers
+        const fullKey = `${g.name}.${key}`;
+        if (/sinh trắc/i.test(viVal)) {
+          expect(viVal, `${fullKey} vi biometric mention must be negated PDPL disclaimer`).toMatch(
+            /không\s+(thu thập|cần dùng)[^.]{0,30}sinh trắc/i,
+          );
+        }
+        if (/biometric/i.test(enVal)) {
+          expect(enVal, `${fullKey} en biometric mention must be negated PDPL disclaimer`).toMatch(
+            /zero\s+(photos\s+or\s+|photos,\s+and\s+zero\s+)?biometric/i,
+          );
+        }
         expect(viVal, `${g.name}.${key} vi no Hoi Ly/chatbot (#1210)`).not.toMatch(/Hỏi Ly|Ask Ly|trợ lý Ly|chatbot/i);
         expect(enVal, `${g.name}.${key} en no Ask Ly/chatbot (#1210)`).not.toMatch(/Hỏi Ly|Ask Ly|assistant Ly|chatbot/i);
       }
