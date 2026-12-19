@@ -2933,8 +2933,14 @@ export const publicSignApi = {
     return new Uint8Array(buffer);
   },
 
-  requestOtp: (token: string) =>
-    postPublicJson<{ sent: boolean; expiresInMinutes?: number; maskedEmail?: string | null }>('/api/sign/otp/request', { token }),
+  requestOtp: (token: string, channel?: 'email' | 'sms' | 'zns') =>
+    postPublicJson<{
+      sent: boolean;
+      expiresInMinutes?: number;
+      maskedEmail?: string | null;
+      channel?: 'email' | 'sms' | 'zns';
+      maskedPhone?: string | null;
+    }>('/api/sign/otp/request', channel && channel !== 'email' ? { token, channel } : { token }),
 
   verifyOtp: (token: string, otpCode: string) =>
     postPublicJson<{ ok: boolean; locked: boolean; attemptsRemaining: number; expired?: boolean; notReady?: boolean }>('/api/sign/otp/verify', {

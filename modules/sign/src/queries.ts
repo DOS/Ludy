@@ -49,6 +49,7 @@ import { listEnvelopeApprovalStepsWithNames, signApprovalQueries } from './appro
 import { signBrandingQueries } from './branding.ts';
 import { signClauseSnippetQueries } from './clause-snippets.ts';
 import { computeRecipientInitials, signFolderQueries } from './folders.ts';
+import { signMessagingQueries } from './messaging.ts';
 import { signReminderQueries } from './reminders.ts';
 import { signSignalQueries } from './signals.ts';
 import { signApiKeyQueries } from './api-keys.ts';
@@ -3491,6 +3492,7 @@ export const signQueries: SignQueryList = [
   ...signBrandingQueries,
   ...signFolderQueries,
   ...signClauseSnippetQueries,
+  ...signMessagingQueries,
   ...signReminderQueries,
   ...signPartyBriefQueries,
   ...signPulseQueries,

@@ -192,6 +192,8 @@ import {
   runSignHookSweep,
   type SignHookJob,
 } from './sign-hook.ts';
+import { runSignSmsDelivery, type SignMessagingDeliverJob } from './sign-messaging.ts';
+import type { SignMessagingDeliveryReadResult } from '@ludy/mod-sign';
 import {
   SIGN_ANCHOR_JOB_EXPIRE_SECONDS,
   SIGN_ANCHOR_RETRY_DELAY_SECONDS,
@@ -2980,6 +2982,111 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.signHookSweep);
   }
 
+  // Opt-in BYO Zalo ZNS & SMS OTP / signer push delivery (eSign Wave 35B Slice 102, #10247, Gap A10):
+  // - sign-zns-deliver (QUEUE_EGRESS: CHANNELS) sends fixed Zalo-approved templates via channels.publishers.zalo_oa.sendZnsTemplate with retryLimit: 0.
+  // - sign-sms-deliver (QUEUE_EGRESS: ['tenant_url']) sends signed HTTPS webhooks via postSigned (egressFetch) + CredentialBroker with retryLimit: 0.
+  if (deps.runtime.installed('sign')) {
+    await boss.work<SignMessagingDeliverJob>(QUEUES.signZnsDeliver, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, deliveryId } = job.data;
+      const actor = { type: 'system' as const, component: 'sign.messaging.zns' };
+      const ctx = { actor, orgId };
+      if (!(await deps.runtime.appOn(orgId, 'sign', { fresh: true }))) {
+        await deps.runtime.execute(
+          'sign.messaging.delivery_settle',
+          { deliveryId, status: 'failed', errorCode: 'APP_OFF', onlyUnclaimed: true },
+          ctx,
+        );
+        return;
+      }
+      const payload = await deps.runtime.query<SignMessagingDeliveryReadResult | null>(
+        'sign.messaging.delivery_read',
+        { deliveryId },
+        ctx,
+      );
+      if (!payload || payload.channel !== 'zns' || !payload.znsChannelConnectionId || !payload.znsTemplateId) {
+        await deps.runtime.execute(
+          'sign.messaging.delivery_settle',
+          { deliveryId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND', onlyUnclaimed: true },
+          ctx,
+        );
+        return;
+      }
+      const broker = deps.channels?.broker;
+      const publisher = deps.channels?.publishers?.zalo_oa;
+      if (!broker || !publisher?.sendZnsTemplate) {
+        await deps.runtime.execute(
+          'sign.messaging.delivery_settle',
+          { deliveryId, status: 'failed', errorCode: 'ZALO_ZNS_NOT_CONFIGURED', onlyUnclaimed: true },
+          ctx,
+        );
+        return;
+      }
+      let secret: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>(
+          'kernel.channel.credential',
+          { connectionId: payload.znsChannelConnectionId },
+          ctx,
+        );
+        secret = broker.open(
+          { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+          { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+        );
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
+        await deps.runtime.execute(
+          'sign.messaging.delivery_settle',
+          { deliveryId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true },
+          ctx,
+        );
+        return;
+      }
+      const claim = await deps.runtime.execute<{ claimed: boolean; otpCode: string | null; otpExpiresAt: string | null }>(
+        'sign.messaging.delivery_claim',
+        { deliveryId },
+        ctx,
+      );
+      if (!claim.claimed) return;
+      const templateData: Record<string, string> =
+        payload.kind === 'otp' && claim.otpCode
+          ? {
+              otp: claim.otpCode,
+              doc_title: payload.docTitle,
+              org_name: payload.orgName,
+            }
+          : {
+              signer_name: payload.signerName,
+              doc_title: payload.docTitle,
+              org_name: payload.orgName,
+              notice_kind: payload.kind,
+            };
+      const result = await publisher.sendZnsTemplate({
+        secret,
+        phone: payload.phone,
+        templateId: payload.znsTemplateId,
+        templateData,
+        trackingId: payload.deliveryId,
+      });
+      await deps.runtime.execute(
+        'sign.messaging.delivery_settle',
+        {
+          deliveryId,
+          status: result.kind,
+          providerMsgId: result.kind === 'sent' ? result.msgId : null,
+          errorCode: result.kind === 'sent' ? null : result.code,
+        },
+        ctx,
+      );
+    });
+    if (wakeBroker && wakeBroker.id !== 'none') {
+      await boss.work<SignMessagingDeliverJob>(QUEUES.signSmsDeliver, { batchSize: 1 }, async ([job]) => {
+        if (!job) return;
+        await runSignSmsDelivery({ runtime: deps.runtime, broker: wakeBroker }, job.data);
+      });
+    }
+  }
+
   // Post-seal eSign independent hash anchoring (ADR-0069, #9230): two-stage worker mirroring sign-hook.
   // Default SIGN_HASH_ANCHOR_PROVIDER=none leaves the sweep unscheduled with zero network calls and zero DB writes.
   if (deps.runtime.installed('sign') && getSignHashAnchorProvider().kind !== 'none') {
@@ -5327,6 +5434,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   String(row.payload.envelopeId),
                   row.payload.outcome === 'passed' ? 'passed' : 'failed',
                 );
+              }
+              if (sign && row.type === 'sign.messaging.zns_queued') {
+                const deliveryId = String(row.payload.deliveryId ?? row.payload.delivery_id ?? '');
+                if (deliveryId) {
+                  await boss.send(
+                    QUEUES.signZnsDeliver,
+                    { orgId: row.org_id, deliveryId } satisfies SignMessagingDeliverJob,
+                    { singletonKey: jobKey(row.org_id, QUEUES.signZnsDeliver, deliveryId), retryLimit: 0 },
+                  );
+                }
+              }
+              if (sign && row.type === 'sign.messaging.sms_queued') {
+                const deliveryId = String(row.payload.deliveryId ?? row.payload.delivery_id ?? '');
+                if (deliveryId) {
+                  await boss.send(
+                    QUEUES.signSmsDeliver,
+                    { orgId: row.org_id, deliveryId } satisfies SignMessagingDeliverJob,
+                    { singletonKey: jobKey(row.org_id, QUEUES.signSmsDeliver, deliveryId), retryLimit: 0 },
+                  );
+                }
               }
               let signDocxRecoveryError: unknown;
               let signKycRecoveryError: unknown;

@@ -4432,6 +4432,8 @@ type Refined = Tables<{
   'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
+  'ludy_sign.messaging_delivery': G.SignMessagingDeliveryTable;
+  'ludy_sign.messaging_settings': G.SignMessagingSettingsTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;

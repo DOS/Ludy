@@ -60,6 +60,7 @@ import { adLaunchCapable } from './ads-launch-capable.ts';
 import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
+import { sealSignSmsWebhookSecret } from './sign-messaging.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
   parseGitItemUrl,
@@ -14898,6 +14899,52 @@ export function createRpcHandler(
         ),
         save: os.sign.reminderSettings.save.handler(signCommand('sign.reminder_settings.save')),
         reset: os.sign.reminderSettings.reset.handler(signCommand('sign.reminder_settings.reset')),
+      },
+      messagingSettings: {
+        get: os.sign.messagingSettings.get.handler(({ context }) =>
+          inSign(context, (orgId, actor) => runtime.query('sign.messaging_settings.get', {}, { actor, orgId })),
+        ),
+        save: os.sign.messagingSettings.save.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới thay đổi được cấu hình Zalo ZNS / SMS');
+            if (input.smsWebhookUrl) {
+              await assertWakeHostPublic(input.smsWebhookUrl, channels?.wakeResolve);
+            }
+            const { smsWebhookSecret, idempotencyKey, ...rest } = input;
+            let sealedPatch: {
+              smsCredentialKeyId?: string;
+              smsCredentialEnvelopeBase64?: string;
+              smsCredentialHint?: string;
+            } = {};
+            if (smsWebhookSecret) {
+              const broker = channels?.broker;
+              if (!broker || broker.id === 'none') {
+                throw new DomainError(
+                  'BROKER_NOT_CONFIGURED',
+                  503,
+                  'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)',
+                );
+              }
+              const sealed = sealSignSmsWebhookSecret(broker, orgId, smsWebhookSecret);
+              sealedPatch = {
+                smsCredentialKeyId: sealed.keyId,
+                smsCredentialEnvelopeBase64: sealed.envelopeBase64,
+                smsCredentialHint: sealed.hint,
+              };
+            }
+            return runtime.execute(
+              'sign.messaging_settings.save',
+              {
+                ...rest,
+                ...sealedPatch,
+              },
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+      },
+      messaging: {
+        push_notice: os.sign.messaging.push_notice.handler(signCommand('sign.envelope.push_notice')),
       },
       deposit: {
         set: os.sign.deposit.set.handler(signNoIdempotencyCommand('sign.envelope.deposit.set')),

@@ -33,6 +33,15 @@ export {
   type SigningEventHashInput,
   type VerifyEventChainResult,
 } from './events.ts';
+export {
+  SIGN_MESSAGING_EXCLUDED_SOURCE_KINDS,
+  SIGN_MESSAGING_SMS_QUEUED_EVENT,
+  SIGN_MESSAGING_ZNS_QUEUED_EVENT,
+  signMessagingCommands,
+  signMessagingMonthKey,
+  signMessagingQueries,
+  type SignMessagingDeliveryReadResult,
+} from './messaging.ts';
 export { signManifest } from './manifest.ts';
 export {
   applyEnvelopeVisibilityFilter,

@@ -95,6 +95,10 @@ import {
   zSignEnvelopeFieldResponsesResult,
   zSignEnvelopePrepPagesInput,
   zSignEnvelopePrepPagesResult,
+  zSignEnvelopePushNoticeInput,
+  zSignEnvelopePushNoticeResult,
+  zSignMessagingSettingsSaveInput,
+  zSignMessagingSettingsView,
   zSignPipelinePulseBriefInput,
   zSignPipelinePulseBriefResult,
   zSignEnvelopeRemindInput,
@@ -531,6 +535,13 @@ export const signContract = {
     get: oc.output(zSignReminderSettingsGetResult),
     save: oc.input(zSignReminderSettingsSaveInput).output(zSignReminderSettingsSaveResult),
     reset: oc.input(zSignReminderSettingsResetInput).output(zSignReminderSettingsResetResult),
+  },
+  messagingSettings: {
+    get: oc.output(zSignMessagingSettingsView),
+    save: oc.input(zSignMessagingSettingsSaveInput).output(zSignMessagingSettingsView),
+  },
+  messaging: {
+    push_notice: oc.input(zSignEnvelopePushNoticeInput).output(zSignEnvelopePushNoticeResult),
   },
   deposit: {
     set: oc.input(zSignEnvelopeDepositSetInput).output(zSignEnvelopeDepositRecord),

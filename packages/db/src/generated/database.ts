@@ -524,6 +524,8 @@ export interface LudySignSchema {
   'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
+  'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
+  'ludy_sign.messaging_settings': SignMessagingSettingsTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;
@@ -9447,6 +9449,49 @@ export interface SignPlaybookRuleTable {
   match_keywords: Generated<string[]>;
   active: Generated<boolean>;
   created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.messaging_delivery */
+export interface SignMessagingDeliveryTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  signer_id: string;
+  otp_id: string | null;
+  channel: string;
+  kind: string;
+  month_key: string;
+  cost_vnd: Generated<string>;
+  status: Generated<string>;
+  provider_msg_id: string | null;
+  error_code: string | null;
+  claimed_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  settled_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.messaging_settings */
+export interface SignMessagingSettingsTable {
+  org_id: string;
+  id: Generated<string>;
+  zns_enabled: Generated<boolean>;
+  sms_enabled: Generated<boolean>;
+  zns_channel_connection_id: string | null;
+  zns_otp_template_id: string | null;
+  zns_invite_template_id: string | null;
+  zns_reminder_template_id: string | null;
+  zns_unit_cost_vnd: Generated<string>;
+  zns_monthly_cap_vnd: Generated<string>;
+  sms_webhook_url: string | null;
+  sms_credential_key_id: string | null;
+  sms_credential_envelope: Buffer | null;
+  sms_credential_hint: string | null;
+  sms_monthly_cap: Generated<number>;
+  updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
