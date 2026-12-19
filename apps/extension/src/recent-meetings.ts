@@ -260,6 +260,7 @@ function readEnvelope(raw: unknown, nowMs: number): ReadEnvelopeResult {
     const cleaned = normalizeList(value, nowMs);
     if (listWasPruned(value, cleaned)) dirty = true;
     if (cleaned.length > 0) accounts[key] = cleaned;
+    else dirty = true;
   }
   const pruned = pruneAccounts(accounts);
   if (pruned !== accounts) dirty = true;
@@ -295,7 +296,13 @@ export async function loadRecentMeetings(
   return enqueueMutation(area, async () => {
     const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
     const { accounts, dirty } = readEnvelope(await readStored(area), effectiveNowMs);
-    if (dirty) await saveEnvelope(area, accounts);
+    if (dirty) {
+      try {
+        await saveEnvelope(area, accounts);
+      } catch {
+        // A failed write-back must not fail a read; the cleaned list below is still correct.
+      }
+    }
     return Object.hasOwn(accounts, accountKey) ? accounts[accountKey]!.map((entry) => ({ ...entry })) : [];
   });
 }
