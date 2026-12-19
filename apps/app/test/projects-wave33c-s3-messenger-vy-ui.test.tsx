@@ -89,7 +89,7 @@ vi.mock('../src/lib/stream-hook.ts', () => ({
 }));
 
 vi.mock('../src/lib/ai-availability.ts', () => ({
-  useAiAvailability: () => ({ status: 'on', loading: false }),
+  useAiAvailability: () => ({ status: 'ready' as const, resetAt: null, percent: null }),
 }));
 
 vi.mock('../src/lib/permissions.ts', () => ({
@@ -499,7 +499,7 @@ describe('Wave 33C Slice 3 MessengerThreadPanel trigger gating (#10474)', () => 
           canSend
           canUseVy
           permissionsLoaded
-          aiStatus="on"
+          aiStatus="ready"
           live
           projectsEnabled
           canCreateTask
