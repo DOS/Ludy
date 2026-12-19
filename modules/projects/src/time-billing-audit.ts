@@ -741,7 +741,8 @@ export const projectTimeBillingAuditSource = defineQuery({
 
       if (itemFlags.length > 0 && row.user_id !== null) {
         const profile = normalizedUserId !== null ? profiles.get(normalizedUserId) : undefined;
-        const userDisplayName = profile ? (profile.displayName ?? profile.email ?? null) : null;
+        // Never fall back to email so member emails are never forwarded into the LLM prompt.
+        const userDisplayName = profile?.displayName ?? null;
         flaggedCandidates.push({
           item: {
             entryId: row.id,

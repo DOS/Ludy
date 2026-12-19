@@ -1596,68 +1596,87 @@ export const projectsToday = defineQuery({
         hourly_rate: string | null;
         currency: string;
       }>`
-        SELECT
-          te.id AS entry_id,
-          te.project_id,
-          p.owner_user_id,
-          te.user_id,
-          te.approval_status,
-          te.started_at,
-          te.submitted_at,
-          te.approved_at,
-          te.billable,
-          te.billed_at,
-          te.finance_draft_id,
-          te.duration_minutes::int AS duration_minutes,
-          te.hourly_rate::text AS hourly_rate,
-          p.budget_currency AS currency
-        FROM ludy_projects.time_entry te
-        JOIN ludy_projects.project p
-          ON p.org_id = te.org_id
-         AND p.id = te.project_id
-        WHERE te.org_id = ${ctx.orgId}::uuid
-          AND p.org_id = ${ctx.orgId}::uuid
-          AND NOT p.is_template
-          AND p.status = 'active'
-          AND te.ended_at IS NOT NULL
-          AND te.duration_minutes IS NOT NULL
-          AND te.duration_minutes > 0
-          AND (
-            te.task_id IS NULL
-            OR EXISTS (
-              SELECT 1
-              FROM ludy_kernel.task t
-              WHERE t.org_id = te.org_id
-                AND t.id = te.task_id
-            )
-          )
-          AND (
-            (
-              te.user_id = ${userId}::uuid
-              AND te.approval_status = 'draft'
-              AND te.started_at < ${currentWeekStart}
-            )
-            OR (
-              ${isBudgetManagerExpr}
-              AND (
-                (
-                  te.approval_status = 'submitted'
-                  AND te.submitted_at IS NOT NULL
-                  AND te.submitted_at < ${pendingApprovalCutoff}
-                )
-                OR (
-                  te.approval_status = 'approved'
-                  AND te.billable IS TRUE
-                  AND te.billed_at IS NULL
-                  AND te.finance_draft_id IS NULL
-                  AND te.approved_at IS NOT NULL
-                  AND te.approved_at < ${unbilledStaleCutoff}
-                )
+        WITH eligible AS (
+          SELECT
+            te.id AS entry_id,
+            te.project_id,
+            p.owner_user_id,
+            te.user_id,
+            te.approval_status,
+            te.started_at,
+            te.submitted_at,
+            te.approved_at,
+            te.billable,
+            te.billed_at,
+            te.finance_draft_id,
+            te.duration_minutes::int AS duration_minutes,
+            te.hourly_rate::text AS hourly_rate,
+            p.budget_currency AS currency,
+            (${isBudgetManagerExpr}) AS is_manager
+          FROM ludy_projects.time_entry te
+          JOIN ludy_projects.project p
+            ON p.org_id = te.org_id
+           AND p.id = te.project_id
+          WHERE te.org_id = ${ctx.orgId}::uuid
+            AND p.org_id = ${ctx.orgId}::uuid
+            AND NOT p.is_template
+            AND p.status = 'active'
+            AND te.ended_at IS NOT NULL
+            AND te.duration_minutes IS NOT NULL
+            AND te.duration_minutes > 0
+            AND (
+              te.task_id IS NULL
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_kernel.task t
+                WHERE t.org_id = te.org_id
+                  AND t.id = te.task_id
               )
             )
-          )
-        ORDER BY te.started_at ASC, te.id ASC
-        LIMIT ${PROJECT_TODAY_TIMESHEET_LIMIT}`.execute(ctx.trx),
+        )
+        (
+          SELECT
+            entry_id, project_id, owner_user_id, user_id, approval_status,
+            started_at, submitted_at, approved_at, billable, billed_at,
+            finance_draft_id, duration_minutes, hourly_rate, currency
+          FROM eligible
+          WHERE user_id = ${userId}::uuid
+            AND approval_status = 'draft'
+            AND started_at < ${currentWeekStart}
+          ORDER BY started_at ASC, entry_id ASC
+          LIMIT ${PROJECT_TODAY_TIMESHEET_LIMIT}
+        )
+        UNION ALL
+        (
+          SELECT
+            entry_id, project_id, owner_user_id, user_id, approval_status,
+            started_at, submitted_at, approved_at, billable, billed_at,
+            finance_draft_id, duration_minutes, hourly_rate, currency
+          FROM eligible
+          WHERE is_manager
+            AND approval_status = 'submitted'
+            AND submitted_at IS NOT NULL
+            AND submitted_at < ${pendingApprovalCutoff}
+          ORDER BY submitted_at ASC, entry_id ASC
+          LIMIT ${PROJECT_TODAY_TIMESHEET_LIMIT}
+        )
+        UNION ALL
+        (
+          SELECT
+            entry_id, project_id, owner_user_id, user_id, approval_status,
+            started_at, submitted_at, approved_at, billable, billed_at,
+            finance_draft_id, duration_minutes, hourly_rate, currency
+          FROM eligible
+          WHERE is_manager
+            AND approval_status = 'approved'
+            AND billable IS TRUE
+            AND billed_at IS NULL
+            AND finance_draft_id IS NULL
+            AND approved_at IS NOT NULL
+            AND approved_at < ${unbilledStaleCutoff}
+          ORDER BY approved_at ASC, entry_id ASC
+          LIMIT ${PROJECT_TODAY_TIMESHEET_LIMIT}
+        )`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
