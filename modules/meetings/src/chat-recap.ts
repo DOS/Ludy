@@ -13,6 +13,7 @@ import {
   REDACTION_MARK_BY_KIND,
   chatRecapLines,
   holdsContactDetail,
+  raisesRedactionMarks,
   zChatRecapFacts,
   zChatRecapStarted,
   zChatRecapStatus,
@@ -25,14 +26,32 @@ import { vyReason } from './ask.ts';
 import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 const CHAT_RECAP_FEATURE = 'meetings.chat_recap';
-const REDACTION_MARKS = Object.values(REDACTION_MARK_BY_KIND);
+/** At most this many published action items are read for one recap (#10451). A meeting with more cannot be checked whole for redaction marks, so it is treated as redacted (fail closed). */
+export const ACTION_ITEM_READ_MAX = 500;
+
+/** A text folded for the mark match (#10451): every run of whitespace (NBSP, tabs, newlines) made one space, then format and control characters (zero-width, BOM, bidi) removed, NFC, lower case. */
+const foldForMark = (text: string): string =>
+  text
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .normalize('NFC')
+    .toLowerCase();
+const REDACTION_MARKS = Object.values(REDACTION_MARK_BY_KIND).map(foldForMark);
 
 /** Whether a text carries a phone number, an email address or a link: the shared rule of the contract package (`holdsContactDetail`), the one that flags an action item `contact_in_title`. */
 const carriesContact = (text: string): boolean => holdsContactDetail(text);
 
-/** Whether any published text holds a redaction mark (the minutes are then not recapped). */
+/**
+ * Whether any published text holds a redaction mark (the minutes are then not recapped). Matched on the folded text, so an NFD form, a zero-width or control character, a different space or a different
+ * case does not hide a mark (#10451), and on the contract's mark skeleton (`raisesRedactionMarks` against no source), which also sees tone-stripped and look-alike letters.
+ */
 export function recapRedacted(texts: readonly string[]): boolean {
-  return texts.some((text) => REDACTION_MARKS.some((mark) => text.includes(mark)));
+  return texts.some((text) => {
+    const folded = foldForMark(text);
+    return REDACTION_MARKS.some((mark) => folded.includes(mark)) || raisesRedactionMarks([], text);
+  });
 }
 
 /** The decisions and items the recap draws from: at most the cap of each, and none that carries a contact detail in any of its texts. */
@@ -69,13 +88,18 @@ async function readPublished(ctx: CommandContext | QueryContext, meetingId: stri
     .where('org_id', '=', ctx.orgId)
     .where('meeting_id', '=', meetingId)
     .where('stage', '=', 'published')
+    // A dismissed item is not a task of the meeting any more: it stays out of the recap and the prompt (#10451).
+    .where('status', '<>', 'dismissed')
     // An item whose title carries a phone number, an email or a link (flag contact_in_title) is left out, as in the org-wide minutes read. Not `flags = '[]'`: that would also drop asked_aloud,
     // which says only that the item was said in the meeting.
     .where(sql<boolean>`NOT pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
     .orderBy('transcript_seconds')
     .orderBy('created_at')
     .orderBy('id')
+    .limit(ACTION_ITEM_READ_MAX + 1)
     .execute();
+  // More items than are read: the rest cannot be checked for redaction marks, so the minutes are not recapped (fail closed, #10451).
+  if (rows.length > ACTION_ITEM_READ_MAX) return { kind: 'redacted' };
   const items = rows.map((row) => ({ id: row.id, title: row.title, who: row.who_drafted, when: row.when_drafted }));
   if (recapRedacted([...decisions, ...items.flatMap((i) => [i.title, i.who, i.when])])) return { kind: 'redacted' };
   const meeting = await ctx.trx
@@ -85,6 +109,17 @@ async function readPublished(ctx: CommandContext | QueryContext, meetingId: stri
     .where('id', '=', meetingId)
     .executeTakeFirstOrThrow();
   return { kind: 'ok', language: meeting.language === 'en' ? 'en' : 'vi', decisions, items };
+}
+
+type VyBlock = NonNullable<ChatRecapStatus['reason']>;
+const VY_BLOCKS: readonly string[] = ['off', 'forbidden', 'paused', 'budget'] satisfies VyBlock[];
+
+/** Throws the refusal for any reason Vy may not be asked (#10451): an unknown non-null reason is refused as not allowed, never let through. */
+function refuseVy(vy: string | null): void {
+  if (vy === null) return;
+  if (vy === 'off') throw new DomainError('CHAT_RECAP_OFF', 422, 'Vy writing the chat recap is turned off for this workspace');
+  if (vy === 'paused' || vy === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
 }
 
 const notReady = (meetingId: string, reason: 'not_published' | 'redacted' | 'empty'): ChatRecapStatus =>
@@ -108,7 +143,9 @@ const chatRecapStatus = defineQuery({
     if (full.lines.length === 0) return notReady(input.meetingId, 'empty');
     const short = chatRecapLines(source, true);
     const vy = await vyReason(ctx);
-    const blocked = vy === 'forbidden' || vy === 'budget' || vy === 'off' || vy === 'paused';
+    // Any non-null reason blocks Vy (#10451); one the contract does not name is shown as forbidden.
+    const blocked = vy !== null;
+    const reason: VyBlock | null = vy === null ? null : VY_BLOCKS.includes(vy) ? (vy as VyBlock) : 'forbidden';
     return zChatRecapStatus.parse({
       meetingId: input.meetingId,
       ready: true,
@@ -117,7 +154,7 @@ const chatRecapStatus = defineQuery({
       shortLines: short.lines,
       total: full.total,
       available: !blocked,
-      reason: blocked ? vy : null,
+      reason,
       estimate: null,
     });
   },
@@ -137,7 +174,11 @@ const chatRecapFacts = defineQuery({
     const data = await readPublished(ctx, input.meetingId);
     if (data.kind === 'not_published') throw new DomainError('CHAT_RECAP_NOT_PUBLISHED', 422, 'Meeting minutes are not published yet');
     if (data.kind === 'redacted') throw new DomainError('CHAT_RECAP_REDACTED', 422, 'Meeting minutes contain redacted content');
-    return zChatRecapFacts.parse({ meetingId: input.meetingId, language: data.language, ...recapSource(data.decisions, data.items) });
+    const source = recapSource(data.decisions, data.items);
+    if (chatRecapLines(source, false).lines.length === 0) throw new DomainError('CHAT_RECAP_EMPTY', 422, 'There is nothing to recap in these minutes');
+    // The facts feed only the Vy prompt: the same AI-off, permission, pause and budget gates as the start, so a direct read cannot get round them (#10451).
+    refuseVy(await vyReason(ctx));
+    return zChatRecapFacts.parse({ meetingId: input.meetingId, language: data.language, ...source });
   },
 });
 
@@ -150,17 +191,17 @@ const chatRecapStart = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    // One start at a time per caller and meeting, and a FOR SHARE hold on the meeting so an unpublish or a redaction waits for this start to commit (#10451).
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`meetings.chat_recap:${ctx.orgId.toLowerCase()}:${userId.toLowerCase()}:${input.meetingId.toLowerCase()}`}, 0))`.execute(ctx.trx);
+    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forShare().execute();
     const data = await readPublished(ctx, input.meetingId);
     if (data.kind === 'not_published') throw new DomainError('CHAT_RECAP_NOT_PUBLISHED', 422, 'Meeting minutes are not published yet');
     if (data.kind === 'redacted') throw new DomainError('CHAT_RECAP_REDACTED', 422, 'Meeting minutes contain redacted content');
     // Nothing left to recap after the contact rule: no run is opened (the status says so too).
     if (chatRecapLines(recapSource(data.decisions, data.items), false).lines.length === 0) throw new DomainError('CHAT_RECAP_EMPTY', 422, 'There is nothing to recap in these minutes');
-    const vy = await vyReason(ctx);
-    if (vy === 'off') throw new DomainError('CHAT_RECAP_OFF', 422, 'Vy writing the chat recap is turned off for this workspace');
-    if (vy === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
-    if (vy === 'paused' || vy === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    refuseVy(await vyReason(ctx));
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
       feature: CHAT_RECAP_FEATURE,
       subjectType: CHAT_RECAP_FEATURE,
