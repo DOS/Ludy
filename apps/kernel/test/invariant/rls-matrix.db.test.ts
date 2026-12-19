@@ -210,6 +210,9 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
+  // Stage 39A HR (#10359, Step 0): attendance bonus ("Chuyen can") policies and per-run multi-branch payroll cost allocations. Land before their tables.
+  'ludy_hr.attendance_bonus_policy',
+  'ludy_hr.payroll_branch_allocation',
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -310,6 +313,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_hr.approval_delegation', () => 'false'], // HR (#6671): closed to agent and sealed contexts; owner/admin management and delegator/delegate reads run only in a user context.
+  ['ludy_hr.attendance_bonus_policy', () => 'false'], // HR Stage 39A (#10359): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin policy management and linked active employee reads run only in a user context.
   ['ludy_hr.attendance_correction_request', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
   ['ludy_hr.attendance_import_batch', () => 'false'], // HR (#6673): closed to agent and sealed contexts; owner/admin import batches run only in a user context.
   ['ludy_hr.attendance_log', () => 'false'], // HR is for owners and admins or linked self employees in a user context (ADR-0046); an agent context reads none.
@@ -354,6 +358,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.overtime_request', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_adjustment_item', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_bank_template', () => 'false'], // HR is for owners and admins in a user context (ADR-0046); an agent context reads none.
+  ['ludy_hr.payroll_branch_allocation', () => 'false'], // HR Stage 39A (#10359): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); strict owner/admin-only branch payroll cost allocations run only in a user context.
   ['ludy_hr.payroll_dependent', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_employee', () => 'false'], // HR, as above.
   ['ludy_hr.payroll_employment', () => 'false'], // HR, as above.
@@ -589,6 +594,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   // Payroll (ADR-0046 point 4, #2530) is read and written by an owner or admin of the org alone, in a user context: the system context sees and changes none of it. This entry proves only that; that no other person reaches it is the "is for owners and admins only" case for every ludy_hr table (#2715).
   // Departments and lightweight recruiting (#3403), Stage 5C attendance (#4447), Stage 6 HR (#4527, #4528, #4529), and Stage 7A shifts (#5216): user-context only; system and agent contexts read and write none.
   ['ludy_hr.approval_delegation', 'false'],
+  ['ludy_hr.attendance_bonus_policy', 'false'],
   ['ludy_hr.attendance_correction_request', 'false'],
   ['ludy_hr.attendance_import_batch', 'false'],
   ['ludy_hr.attendance_log', 'false'],
@@ -634,6 +640,7 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.payroll_adjustment_item', 'false'],
   // The bank bulk-salary layout an org sets once (#2532): owners and admins alone, like the pay it exports.
   ['ludy_hr.payroll_bank_template', 'false'],
+  ['ludy_hr.payroll_branch_allocation', 'false'],
   ['ludy_hr.payroll_dependent', 'false'],
   ['ludy_hr.payroll_employee', 'false'],
   ['ludy_hr.payroll_employment', 'false'],
@@ -5298,6 +5305,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #10359 (Stage 39A, Step 0): attendance ("Chuyen can") bonus policy per legal entity and optional work location/department (owner/admin write and owner/admin or matching active linked-member read in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). active='false' avoids partial active unique index collisions across multiple matrix rows. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.attendance_bonus_policy': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix bonus ${tag()}`,
+        bonus_amount: '500000',
+        active: 'false',
+        effective_from: '2026-11-01',
+      },
+    }),
+  },
   // #6009 (Stage 9A): self-service employee missed-punch or client-visit attendance correction request with L1/admin approval
   // (owner/admin, linked self employee, and L1 department manager in a user context; system and agent contexts read and write none).
   // Lands in PENDING_TABLES before its Stage 9A migration.
@@ -6109,6 +6130,40 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         }),
       },
     }),
+  },
+  // #10359 (Stage 39A, Step 0): actual multi-branch payroll cost and cross-branch floater allocation per payroll run and optional work location (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Each row seeds a fresh draft payroll_run so UNIQUE NULLS NOT DISTINCT (org_id, run_id, work_location_id) never collides and frozen_at stays NULL. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.payroll_branch_allocation': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const run = randomUUID();
+      const month = payrollMonth();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_run', values: { org_id: o.id, id: run, month, working_days: '26' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          run_id: run,
+          month,
+          employee_count: 1,
+          gross_vnd: '10000000',
+          employer_bhxh_vnd: '1750000',
+          employer_bhyt_vnd: '300000',
+          employer_bhtn_vnd: '100000',
+          employer_union_vnd: '200000',
+          overtime_vnd: '0',
+          attendance_bonus_vnd: '0',
+          per_day_allowance_vnd: '0',
+          net_vnd: '8950000',
+          employer_cost_vnd: '12350000',
+          floater_hours_lent: '0',
+          floater_hours_borrowed: '0',
+          floater_cost_lent_vnd: '0',
+          floater_cost_borrowed_vnd: '0',
+          allocation_method: 'home_location',
+          computed_at: new Date().toISOString(),
+        },
+      };
+    },
   },
   // position is an SQL keyword, so the catalog prints the name quoted.
   // #2530: a person on a payroll (ADR-0046), per legal entity (the org's default, by its trigger). Owners and admins alone read and write payroll: AUTHOR_ONLY keeps the system context out, and the "is for owners and
