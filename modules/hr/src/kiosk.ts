@@ -169,6 +169,13 @@ function mapKioskDefinerError(error: unknown): never {
     if (pg.message?.includes('HR_ROTATING_QR_INVALID_ROTATION')) {
       throw new DomainError('HR_ROTATING_QR_INVALID_ROTATION', 422, 'Chu kỳ xoay mã QR chỉ chấp nhận 30, 45 hoặc 60 giây');
     }
+    if (pg.message?.includes('HR_ROTATING_QR_INTERVAL_MISMATCH')) {
+      throw new DomainError(
+        'HR_ROTATING_QR_INTERVAL_MISMATCH',
+        409,
+        'Chu kỳ xoay mã QR đang khác giá trị yêu cầu; hãy dùng lệnh xoay lại mã QR để đổi chu kỳ',
+      );
+    }
   }
   throw error;
 }
@@ -298,7 +305,7 @@ export const rotatingQrGet = defineCommand({
       : null;
     await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, workLocationId);
 
-    const rotationSeconds = parsed.rotationSeconds ?? 30;
+    const rotationSeconds = parsed.rotationSeconds ?? null;
     let row:
       | {
           secret_id: string;
@@ -385,7 +392,7 @@ export const rotatingQrRotate = defineCommand({
       : null;
     await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, workLocationId);
 
-    const rotationSeconds = parsed.rotationSeconds ?? 30;
+    const rotationSeconds = parsed.rotationSeconds ?? null;
     let row:
       | {
           secret_id: string;

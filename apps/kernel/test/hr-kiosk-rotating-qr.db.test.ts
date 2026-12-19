@@ -625,7 +625,7 @@ suite('HR Stage 38B S38B-1 rotating QR, kiosk pairing, PINs & RLS foundation (#1
     expect(afterUnlock.rows[0]!.is_locked).toBe(false);
     expect(afterUnlock.rows[0]!.pin_hash).not.toBeNull();
 
-    // Atomic concurrency cap: 4 more lookups (total 5 in-flight) succeed, 6th locks and hides hash
+    // Atomic concurrency cap: 4 more lookups (total 5 in-flight) succeed, 6th is throttled without fabricating permanent failures
     for (let i = 0; i < 4; i += 1) {
       const claim = await appPool.query<{ is_locked: boolean; pin_hash: string | null }>(
         `SELECT is_locked, pin_hash FROM ludy_hr.public_kiosk_pin_lookup($1::uuid, $2::uuid, $3::text)`,
@@ -642,7 +642,7 @@ suite('HR Stage 38B S38B-1 rotating QR, kiosk pairing, PINs & RLS foundation (#1
     expect(sixthClaim.rows[0]!.pin_hash).toBeNull();
     await o.exec<HrKioskPinUnlockResult>(o.mgrQ1, 'hr.kiosk.pin.unlock', { employeeId: empA });
 
-    // Online kiosk PIN punch refused for employee without a PIN row, then succeeds once PIN is set
+    // Online kiosk PIN punch refused for employee without a PIN row or without an active lookup claim
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     await expect(
@@ -653,6 +653,36 @@ suite('HR Stage 38B S38B-1 rotating QR, kiosk pairing, PINs & RLS foundation (#1
     ).rejects.toThrow(/HR_KIOSK_PIN_NOT_SET/);
 
     await o.exec(o.owner, 'hr.kiosk.pin.set', { employeeId: empC, kioskCode: 'NV03', pin: '4321' });
+    await expect(
+      appPool.query(
+        `SELECT * FROM ludy_hr.public_kiosk_pin_punch($1::uuid, $2::uuid, $3::uuid, 'check_in', 'no-lookup-1', $4::timestamptz)`,
+        [o.orgId, pairedQ1.device.id, empC, nowIso],
+      ),
+    ).rejects.toThrow(/HR_KIOSK_PIN_NOT_VERIFIED/);
+
+    // 5 valid check-outs when not checked in return status='not_checked_in' and NEVER lock out the employee
+    for (let i = 0; i < 5; i += 1) {
+      const preOut = await appPool.query<{ is_locked: boolean; pin_hash: string | null }>(
+        `SELECT is_locked, pin_hash FROM ludy_hr.public_kiosk_pin_lookup($1::uuid, $2::uuid, 'NV03')`,
+        [o.orgId, pairedQ1.device.id],
+      );
+      expect(preOut.rows[0]!.is_locked).toBe(false);
+      expect(preOut.rows[0]!.pin_hash).not.toBeNull();
+      const notCheckedIn = await appPool.query<{ attendance_log_id: string | null; status: string }>(
+        `SELECT attendance_log_id, status
+           FROM ludy_hr.public_kiosk_pin_punch($1::uuid, $2::uuid, $3::uuid, 'check_out', $4::text, $5::timestamptz)`,
+        [o.orgId, pairedQ1.device.id, empC, `premature-out-${i}`, nowIso],
+      );
+      expect(notCheckedIn.rows[0]!.attendance_log_id).toBeNull();
+      expect(notCheckedIn.rows[0]!.status).toBe('not_checked_in');
+    }
+
+    // Lookup + valid check-in + lookup + valid check-out for empC
+    const lookupCIn = await appPool.query<{ is_locked: boolean }>(
+      `SELECT is_locked FROM ludy_hr.public_kiosk_pin_lookup($1::uuid, $2::uuid, 'NV03')`,
+      [o.orgId, pairedQ1.device.id],
+    );
+    expect(lookupCIn.rows[0]!.is_locked).toBe(false);
     const punchIn = await appPool.query<{
       attendance_log_id: string;
       punch_kind: string;
@@ -666,6 +696,11 @@ suite('HR Stage 38B S38B-1 rotating QR, kiosk pairing, PINs & RLS foundation (#1
     expect(punchIn.rows[0]!.status).toBe('missing_checkout');
     expect(punchIn.rows[0]!.already_recorded).toBe(false);
 
+    const lookupCOut = await appPool.query<{ is_locked: boolean }>(
+      `SELECT is_locked FROM ludy_hr.public_kiosk_pin_lookup($1::uuid, $2::uuid, 'NV03')`,
+      [o.orgId, pairedQ1.device.id],
+    );
+    expect(lookupCOut.rows[0]!.is_locked).toBe(false);
     const punchOut = await appPool.query<{
       attendance_log_id: string;
       punch_kind: string;
@@ -678,7 +713,7 @@ suite('HR Stage 38B S38B-1 rotating QR, kiosk pairing, PINs & RLS foundation (#1
     expect(punchOut.rows[0]!.attendance_log_id).toBe(punchIn.rows[0]!.attendance_log_id);
     expect(punchOut.rows[0]!.status).toBe('half_day');
 
-    // Offline enqueue refuses QR-only devices (pin_enabled = false), and is idempotent on PIN-enabled devices
+    // Offline enqueue refuses QR-only devices (pin_enabled = false), releases lookup slot on pin_verified=true, and is idempotent
     const qrOnlyDev = await o.exec<HrKioskDevicePairResult>(o.mgrQ1, 'hr.kiosk.device.pair', {
       workLocationId: locQ1.id,
       deviceName: 'Man hinh QR Q1',
@@ -691,6 +726,10 @@ suite('HR Stage 38B S38B-1 rotating QR, kiosk pairing, PINs & RLS foundation (#1
     );
     expect(enqBlockedQrOnly.rows.length).toBe(0);
 
+    await appPool.query(`SELECT * FROM ludy_hr.public_kiosk_pin_lookup($1::uuid, $2::uuid, 'NV03')`, [
+      o.orgId,
+      pairedQ1.device.id,
+    ]);
     const enq1 = await appPool.query<{ id: string; review_status: string; duplicate: boolean }>(
       `SELECT id, review_status, duplicate
          FROM ludy_hr.public_kiosk_offline_enqueue($1::uuid, $2::uuid, $3::uuid, 'offline-1', 'check_in', $4::timestamptz, true)`,
@@ -699,6 +738,10 @@ suite('HR Stage 38B S38B-1 rotating QR, kiosk pairing, PINs & RLS foundation (#1
     expect(enq1.rows[0]!.review_status).toBe('pending');
     expect(enq1.rows[0]!.duplicate).toBe(false);
 
+    await appPool.query(`SELECT * FROM ludy_hr.public_kiosk_pin_lookup($1::uuid, $2::uuid, 'NV03')`, [
+      o.orgId,
+      pairedQ1.device.id,
+    ]);
     const enqDup = await appPool.query<{ id: string; duplicate: boolean }>(
       `SELECT id, duplicate
          FROM ludy_hr.public_kiosk_offline_enqueue($1::uuid, $2::uuid, $3::uuid, 'offline-1', 'check_in', $4::timestamptz, true)`,
@@ -768,6 +811,9 @@ suite('HR Stage 38B S38B-1 rotating QR, kiosk pairing, PINs & RLS foundation (#1
       await expect(
         client.query(`DELETE FROM ludy_hr.kiosk_device WHERE id = $1`, [pairedQ7.device.id]),
       ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        client.query(`UPDATE ludy_hr.kiosk_device SET status = 'active' WHERE id = $1`, [pairedQ1.device.id]),
+      ).rejects.toThrow(/HR_KIOSK_DEVICE_REVOKED/);
       await expect(
         client.query(
           `INSERT INTO ludy_hr.kiosk_offline_punch (org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id, punch_kind, device_recorded_at)
