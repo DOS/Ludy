@@ -3,7 +3,7 @@
 // A campaign label (#1169) shows its dates and tags, and the post screen says where its channels do not follow them.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { campaignFindings, isCampaign, type CampaignChannel, type CampaignFinding } from '@ludy/mod-social/contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -269,13 +269,16 @@ function UyLabelSuggestions({
   const marketingName = useCoworkerNames().marketing;
   const [panelState, setPanelState] = useState<'idle' | 'empty' | 'ready'>('idle');
   const [suggestions, setSuggestions] = useState<readonly LabelSuggestionItem[]>([]);
+  const activePostIdRef = useRef(postId);
+  activePostIdRef.current = postId;
   const suggest = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      const requestedPostId = postId;
       const trimmedText = (postText ?? '').trim().slice(0, 20_000);
       const trimmedTitle = (postTitle ?? '').trim().slice(0, 500);
-      return client.social.posts.suggestLabels({
-        ...(postId
-          ? { postId }
+      const data = await client.social.posts.suggestLabels({
+        ...(requestedPostId
+          ? { postId: requestedPostId }
           : {
               ...(trimmedText ? { text: trimmedText } : {}),
               ...(trimmedTitle ? { title: trimmedTitle } : {}),
@@ -283,8 +286,10 @@ function UyLabelSuggestions({
         excludeIds: current.slice(0, MAX_LABELS_PER_POST),
         language: locale === 'en' ? 'en' : 'vi',
       });
+      return { requestedPostId, data };
     },
-    onSuccess: (data) => {
+    onSuccess: ({ requestedPostId, data }) => {
+      if (requestedPostId !== activePostIdRef.current) return;
       setSuggestions(data.suggestions);
       setPanelState(data.suggestions.length > 0 ? 'ready' : 'empty');
     },
@@ -297,9 +302,10 @@ function UyLabelSuggestions({
   }, [postId, resetSuggest]);
 
   if (getConfig().aiEnabled !== true) return null;
-  const labelById = new Map(all.map((label) => [label.id, label]));
+  if (all.length === 0 || current.length >= MAX_LABELS_PER_POST) return null;
   const hasRemaining = all.some((label) => !current.includes(label.id));
-  if (all.length === 0 || current.length >= MAX_LABELS_PER_POST || !hasRemaining) return null;
+  if (!hasRemaining) return null;
+  const labelById = new Map(all.map((label) => [label.id, label]));
 
   const hasContent = Boolean((postText ?? '').trim() || (postTitle ?? '').trim());
   const resolved = suggestions.flatMap((item) => {

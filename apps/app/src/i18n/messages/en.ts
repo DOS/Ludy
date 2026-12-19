@@ -39849,6 +39849,8 @@ export const en = {
       ALT_TEXT_IMAGE_TOO_LARGE: 'The image is larger than 10 MB, too large for {marketing} to read',
       AI_ALT_TEXT_EMPTY: '{marketing} could not describe this image; write the description yourself',
       AI_ALT_TEXT_FAILED: '{marketing} could not suggest an image description right now; try again later',
+      AI_LABEL_SUGGEST_FAILED: '{marketing} could not suggest labels right now; try again later',
+      AI_STOPPED: 'AI is currently paused by an administrator',
       AI_DRAFT_IMAGE_ONLY: '{marketing} drafts from JPG, PNG or WEBP images only, not from videos or PDF files',
       AI_DRAFT_IMAGE_TOO_LARGE: 'An image is larger than 10 MB, too large for {marketing} to read',
       AI_DRAFT_VISION_FAILED: '{marketing} could not read the photos to draft a post right now; try again later',

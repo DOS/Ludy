@@ -145,7 +145,6 @@ export function validateSocialLabelSuggestions(
   raw: SocialLabelSuggestOut | null | undefined,
   candidateIds: ReadonlySet<string>,
 ): SocialLabelSuggestResult {
-  if (!raw || !Array.isArray(raw.suggestions)) return { suggestions: [] };
   const parsed = zSocialLabelSuggestOut.safeParse(raw);
   if (!parsed.success) return { suggestions: [] };
 

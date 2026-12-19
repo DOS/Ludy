@@ -39873,6 +39873,8 @@ export const vi = {
       ALT_TEXT_IMAGE_TOO_LARGE: 'Ảnh lớn hơn 10 MB nên {marketing} không đọc được',
       AI_ALT_TEXT_EMPTY: '{marketing} không mô tả được ảnh này, bạn hãy tự viết mô tả',
       AI_ALT_TEXT_FAILED: '{marketing} chưa gợi ý được mô tả ảnh lúc này, hãy thử lại sau',
+      AI_LABEL_SUGGEST_FAILED: '{marketing} chưa gợi ý được nhãn lúc này, hãy thử lại sau',
+      AI_STOPPED: 'Tính năng AI đang tạm dừng bởi quản trị viên',
       AI_DRAFT_IMAGE_ONLY: '{marketing} chỉ soạn bài từ ảnh JPG, PNG hoặc WEBP, không từ video hay tệp PDF',
       AI_DRAFT_IMAGE_TOO_LARGE: 'Có ảnh lớn hơn 10 MB nên {marketing} không đọc được',
       AI_DRAFT_VISION_FAILED: '{marketing} chưa đọc được ảnh để soạn bài lúc này, hãy thử lại sau',

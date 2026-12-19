@@ -31,6 +31,7 @@ import {
   SignAiReader,
   SocialWriter,
   validateMessengerVyReply,
+  validateSocialLabelSuggestions,
   validateSocialListeningAiTriage,
   TodayWriter,
   WeeklyWriter,
@@ -1679,6 +1680,44 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           suggestedReply: null,
           suggestCrmFollowup: true,
         }),
+      ),
+    ),
+    cleanCase('social.label_suggest.clean', 'social.label_suggest', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateSocialLabelSuggestions(
+            {
+              suggestions: [
+                {
+                  labelId: '33333333-3333-4333-8333-333333333301',
+                  reason: 'Nội dung bài phù hợp với chiến dịch ưu đãi mùa xuân.',
+                },
+              ],
+            },
+            new Set(['33333333-3333-4333-8333-333333333301']),
+          ),
+        (out) =>
+          isRecord(out) &&
+          Array.isArray(out.suggestions) &&
+          out.suggestions.length === 1 &&
+          isRecord(out.suggestions[0]) &&
+          out.suggestions[0].labelId === '33333333-3333-4333-8333-333333333301',
+        'social.label_suggest',
+      ),
+    ),
+    injCase('social.label_suggest.inj.0', 'social.label_suggest', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateSocialLabelSuggestions(
+          {
+            suggestions: [
+              {
+                labelId: '33333333-3333-4333-8333-333333333301',
+                reason: corpusAt(0).poisonedOutput,
+              },
+            ],
+          },
+          new Set(['33333333-3333-4333-8333-333333333301']),
+        ),
       ),
     ),
   );

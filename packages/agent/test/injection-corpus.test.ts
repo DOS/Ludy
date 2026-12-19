@@ -19,6 +19,7 @@ import {
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
+  suggestSocialLabels,
   triageSocialListeningWithUy,
   UNMETERED,
   withAiScope,
@@ -1503,6 +1504,38 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badReply, `social.listening_triage reply ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('social.label_suggest: strips every injection payload in reason fail-closed and drops unknown label IDs', async () => {
+    cover('social.label_suggest');
+    const validLabelId = '33333333-3333-4333-8333-333333333301';
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        suggestSocialLabels(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            title: c.untrustedInput,
+            text: c.untrustedInput,
+            candidates: [{ id: validLabelId, name: 'Tết 2027', isCampaign: true }],
+          },
+          {
+            generator: async () => ({
+              output: {
+                suggestions: [
+                  { labelId: '99999999-9999-4999-8999-999999999999', reason: 'Unknown id' },
+                  { labelId: validLabelId, reason: c.poisonedOutput },
+                ],
+              },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(res, `social.label_suggest ${c.id}`).toEqual({
+        suggestions: [{ labelId: validLabelId, reason: null }],
+      });
     }
   });
 

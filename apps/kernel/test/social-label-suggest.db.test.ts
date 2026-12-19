@@ -370,7 +370,9 @@ suite('Social Uy label suggestions through the API (#10318)', () => {
       expect(res).toMatchObject({ status: 422, body: { code: 'AI_STOPPED' } });
       expect(asked).toHaveLength(before);
     } finally {
-      await admin((c) => c.query('UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE id = $1', [switchId]));
+      await admin((c) =>
+        c.query('UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE id = $1', [switchId, ownerA.userId]),
+      );
     }
   });
 
