@@ -80,6 +80,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting/fct', app: 'finance', find: 'fct' },
     // Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, #9887).
     { path: 'accounting/tax-calendar', app: 'finance', find: 'taxCalendarHub' },
+    // Standalone TK 141 Employee Advances & Expense Claims workspace (Wave 5C-B2, #10103).
+    { path: 'accounting/advances', app: 'finance', find: 'staffAdvances' },
     // Reversed & Voided Voucher Recovery Hub (Wave 70c): review voided invoices and reversed vouchers, recreate safe drafts.
     { path: 'accounting/recovery', app: 'finance', find: 'voucherRecovery' },
     // SME Costing & Profitability Hub (Wave 70b, Refs #8126): gross margin by SKU, customer, and channel with MoM delta.

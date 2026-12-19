@@ -2,7 +2,7 @@
 // a proposal. The server decides every approval; these only shape the requests and the keys.
 
 import { z } from 'zod';
-import { ADS_PROPOSAL_KIND_PREFIX, EINVOICE_ISSUE_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageCardKind, isEngageProposalKind, type ConfidenceTier } from '@ludy/kernel-contract';
+import { ADS_PROPOSAL_KIND_PREFIX, ADVANCE_REQUEST_KIND, EINVOICE_ISSUE_KIND, EXPENSE_CLAIM_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageCardKind, isEngageProposalKind, type ConfidenceTier } from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
 
 // A request to open the way to spend on an ad platform (ADR-0043 point 1, #2294): the org switch, an account's flag, a cap set
@@ -63,7 +63,15 @@ export function bulkExclusion(
   item: { failedChecks: number; kind: string; duplicateOf: string | null; unclassifiedLines?: number; anomalyChecks?: number | undefined },
   reversalKind: string,
 ): BulkExclusion | null {
-  if (isAdsProposalKind(item.kind) || isEInvoiceIssueKind(item.kind) || isEngageKind(item.kind)) return 'own_page';
+  if (
+    isAdsProposalKind(item.kind) ||
+    isEInvoiceIssueKind(item.kind) ||
+    isEngageKind(item.kind) ||
+    item.kind === ADVANCE_REQUEST_KIND ||
+    item.kind === EXPENSE_CLAIM_KIND
+  ) {
+    return 'own_page';
+  }
   if (item.failedChecks > 0) return 'checks';
   if (item.duplicateOf !== null) return 'duplicate';
   if (item.kind === reversalKind) return 'reversal';
