@@ -136,6 +136,7 @@ describe('extension linkTargets (#8723)', () => {
     expect(parsed?.projects[1]?.name.isWellFormed()).toBe(true);
     expect(parsed?.parties[0]?.name.isWellFormed()).toBe(true);
     expect(sanitizeLinkTargetName('🚀'.repeat(205))).toBe('🚀'.repeat(200));
-    expect(sanitizeLinkTargetName('\u202e\u0000')).toBe('');
+    expect(sanitizeLinkTargetName('Dự\nán\tAlpha\u2028Beta')).toBe('Dự án Alpha Beta');
+    expect(sanitizeLinkTargetName('\u202e\u0000\t\n')).toBe('');
   });
 });

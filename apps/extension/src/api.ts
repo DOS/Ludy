@@ -144,6 +144,17 @@ export interface ExchangeCodeResponse {
   expiresAt: string;
 }
 
+function readScopes(raw: unknown): string[] {
+  if (!Array.isArray(raw)) throw badResponse();
+  const scopes: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const scope = raw[i];
+    if (!isNonEmptyString(scope)) throw badResponse();
+    scopes.push(scope);
+  }
+  return scopes;
+}
+
 export function readExchangeCodeResponse(raw: unknown): ExchangeCodeResponse {
   if (!isPlainRecord(raw)) throw badResponse();
   const { token, tokenId, orgId, scopes, expiresAt } = raw;
@@ -151,9 +162,7 @@ export function readExchangeCodeResponse(raw: unknown): ExchangeCodeResponse {
     !isNonEmptyString(token) ||
     !isNonEmptyString(orgId) ||
     !isNonEmptyString(expiresAt) ||
-    (tokenId !== undefined && !isNonEmptyString(tokenId)) ||
-    !Array.isArray(scopes) ||
-    !scopes.every((scope): scope is string => isNonEmptyString(scope))
+    (tokenId !== undefined && !isNonEmptyString(tokenId))
   ) {
     throw badResponse();
   }
@@ -161,7 +170,7 @@ export function readExchangeCodeResponse(raw: unknown): ExchangeCodeResponse {
     token,
     ...(tokenId !== undefined ? { tokenId } : {}),
     orgId,
-    scopes: [...scopes],
+    scopes: readScopes(scopes),
     expiresAt,
   };
 }
@@ -174,12 +183,11 @@ export function readMeResponse(raw: unknown): Me {
     !isNonEmptyString(orgId) ||
     !isNonEmptyString(expiresAt) ||
     (orgName !== undefined && orgName !== null && typeof orgName !== 'string') ||
-    !Array.isArray(scopes) ||
-    !scopes.every((scope): scope is string => isNonEmptyString(scope)) ||
     !isPlainRecord(features)
   ) {
     throw badResponse();
   }
+  const validatedScopes = readScopes(scopes);
   const validatedFeatures: Record<string, boolean> = {};
   for (const [key, value] of Object.entries(features)) {
     if (typeof value !== 'boolean') throw badResponse();
@@ -194,7 +202,7 @@ export function readMeResponse(raw: unknown): Me {
     tokenId,
     orgId,
     ...(orgName !== undefined ? { orgName } : {}),
-    scopes: [...scopes],
+    scopes: validatedScopes,
     expiresAt,
     features: validatedFeatures,
   };
@@ -305,12 +313,13 @@ export interface MeetingLinkTargets {
 const MAX_LINK_TARGETS = 20;
 const LINK_TARGET_NAME_MAX_CODE_POINTS = 200;
 const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Strip ASCII/C1 controls and Unicode bidi override/isolate/direction controls (ALM, LRM, RLM, LRE..RLO, LRI..PDI).
+// Replace tab/newline/Unicode line separators with a space before stripping other C0/C1 controls and bidi controls.
+const LINK_TARGET_BREAK_RE = /[\t\n\r\u2028\u2029]+/gu;
 const LINK_TARGET_DISALLOWED_RE = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu;
 
 export function sanitizeLinkTargetName(raw: string): string {
   const wellFormed = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
-  const cleaned = wellFormed.replace(LINK_TARGET_DISALLOWED_RE, '').trim();
+  const cleaned = wellFormed.replace(LINK_TARGET_BREAK_RE, ' ').replace(LINK_TARGET_DISALLOWED_RE, '').trim();
   if (cleaned === '') return '';
   let out = '';
   let count = 0;
@@ -725,12 +734,12 @@ export function createClient(
             composed.cleanup();
           }
           if (stored?.ok) {
-            await stored.body?.cancel().catch(() => undefined);
+            await stored.body?.cancel?.().catch(() => undefined);
             break;
           }
           const status = stored?.status ?? 0;
           const retryAfterMs = stored ? parseRetryAfterMs(stored.headers?.get?.('retry-after') ?? null) : undefined;
-          await stored?.body?.cancel().catch(() => undefined);
+          await stored?.body?.cancel?.().catch(() => undefined);
           const transient = status === 0 || status === 429 || status >= 500;
           if (!transient || attempt >= STORAGE_UPLOAD_RETRIES) break;
           await sleepWithSignal(Math.max(1000 * 2 ** attempt, retryAfterMs ?? 0), signal);
