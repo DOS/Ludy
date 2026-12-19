@@ -115,7 +115,7 @@ suite('owner tax confirmation brief and period carry-forward product flows (#873
       await a.query(
         `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by)
          VALUES ($1, $2, $3, $4, 'receipt.pdf', 'application/pdf', '128', 'upload', $5)`,
-        [orgId, fileId, sha, `test/${fileId}.pdf`, owner],
+        [orgId, fileId, sha, `org/${orgId}/${sha}`, owner],
       );
       await a.query(
         `INSERT INTO ludy_finance.tax_filing_receipt (

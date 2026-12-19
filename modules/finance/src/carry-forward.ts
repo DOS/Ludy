@@ -89,7 +89,7 @@ export function portalInvoiceCarryForwardSourceRef(
   portal: Pick<PortalRow, 'sellerTaxCode' | 'template' | 'series' | 'number'>,
 ): string {
   const symbol = invoiceSymbol(portal.template, portal.series);
-  const normalizedTaxCode = portal.sellerTaxCode.trim().toUpperCase();
+  const normalizedTaxCode = typeof portal.sellerTaxCode === 'string' ? portal.sellerTaxCode.trim().toUpperCase() : '';
   const normalizedNum = normalizeNumber(portal.number);
   const payload = JSON.stringify({
     v: 1,
@@ -115,12 +115,18 @@ export interface CarryForwardSnapshotResult {
   incompleteStages: string[];
 }
 
+async function lockCarryForwardEntity(ctx: CommandContext, legalEntityId: string): Promise<void> {
+  const lockKey = `finance.period_carry_forward:${ctx.orgId}:${legalEntityId}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
+}
+
 export async function snapshotPeriodCarryForward(
   ctx: CommandContext,
   legalEntityId: string,
   fromMonth: string,
   deps?: CarryForwardSnapshotDeps,
 ): Promise<CarryForwardSnapshotResult> {
+  await lockCarryForwardEntity(ctx, legalEntityId);
   const auditPeriod = deps?.auditPeriod ?? financeTaxRiskAuditPeriod;
   const reconcile = deps?.reconcile ?? reconcilePeriod;
   const toMonth = nextMonthOf(fromMonth);
@@ -346,6 +352,7 @@ export async function dismissPeriodCarryForward(
   legalEntityId: string,
   fromMonth: string,
 ): Promise<number> {
+  await lockCarryForwardEntity(ctx, legalEntityId);
   const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   const rows = await ctx.trx
     .updateTable('ludy_finance.period_carry_forward')
@@ -639,12 +646,12 @@ export const carryForwardRetry = defineCommand({
     }
 
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    await lockCarryForwardEntity(ctx, legalEntityId);
     const lockRow = await ctx.trx
       .selectFrom('ludy_finance.period_lock')
       .select('locked_through')
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
-      .forShare()
       .executeTakeFirst();
 
     const bounds = monthBounds(input.fromMonth);
