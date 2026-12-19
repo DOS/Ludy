@@ -35,13 +35,26 @@ function useModuleFlags(): { crmOn: boolean; projectsOn: boolean } {
   };
 }
 
+interface RefreshTarget {
+  kind: MeetingLink['kind'];
+  targetId: string;
+}
+
 const EMPTY_LINKS: readonly MeetingLink[] = [];
-const refresh = (targetMeetingId: string) => {
+const refresh = (targetMeetingId: string, target: RefreshTarget) => {
   const input = { meetingId: targetMeetingId };
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.links.list.queryKey({ input }) });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.links.suggest.queryKey({ input }) });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.salesInsight.status.queryKey({ input }) });
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.series.contextHistory.queryKey({ input }) });
+  void queryClient.invalidateQueries({
+    queryKey: orpc.meetings.links.byTarget.queryKey({ input: { kind: target.kind, targetId: target.targetId } }),
+  });
+  if (target.kind === 'project') {
+    void queryClient.invalidateQueries({
+      queryKey: orpc.meetings.links.projectCard.queryKey({ input: { projectId: target.targetId } }),
+    });
+  }
 };
 
 function DealName({ dealId, fallback }: { dealId: string; fallback: string }) {
@@ -95,7 +108,7 @@ function AddProject({
       onStatus(null);
     },
     onSuccess: (_done, vars) => {
-      refresh(vars.targetMeetingId);
+      refresh(vars.targetMeetingId, { kind: 'project', targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setProjectId('');
       onError(null);
@@ -194,7 +207,7 @@ function AddParty({
       onStatus(null);
     },
     onSuccess: (_done, vars) => {
-      refresh(vars.targetMeetingId);
+      refresh(vars.targetMeetingId, { kind: 'party', targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setQ('');
       onError(null);
@@ -365,7 +378,7 @@ function AddDeal({
       onStatus(null);
     },
     onSuccess: (_done, vars) => {
-      refresh(vars.targetMeetingId);
+      refresh(vars.targetMeetingId, { kind: 'deal', targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setDealId('');
       onError(null);
@@ -458,7 +471,7 @@ function Suggested({
       onStatus(null);
     },
     onSuccess: (_done, vars) => {
-      refresh(vars.targetMeetingId);
+      refresh(vars.targetMeetingId, { kind: vars.kind, targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       onError(null);
       onStatus(vars.kind === 'party' ? tw('partyLinked', { name: vars.name ?? t('links.unnamed') }) : tw('dealLinked'));
@@ -593,15 +606,23 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
 
   const links = useQuery(orpc.meetings.links.list.queryOptions({ input: { meetingId } }));
   const remove = useMutation({
-    mutationFn: ({ targetMeetingId, linkId }: { targetMeetingId: string; linkId: string; release: () => void }) =>
-      orpc.meetings.links.remove.call({ meetingId: targetMeetingId, linkId }),
+    mutationFn: ({
+      targetMeetingId,
+      linkId,
+    }: {
+      targetMeetingId: string;
+      linkId: string;
+      kind: MeetingLink['kind'];
+      targetId: string;
+      release: () => void;
+    }) => orpc.meetings.links.remove.call({ meetingId: targetMeetingId, linkId }),
     onMutate: (vars) => {
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setError(null);
       setStatusMessage(null);
     },
     onSuccess: (_done, vars) => {
-      refresh(vars.targetMeetingId);
+      refresh(vars.targetMeetingId, { kind: vars.kind, targetId: vars.targetId });
       if (!mountedRef.current || vars.targetMeetingId !== meetingIdRef.current) return;
       setError(null);
       setStatusMessage(tw('removedStatus'));
@@ -615,12 +636,12 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
       vars.release();
     },
   });
-  const handleRemove = (linkId: string) => {
+  const handleRemove = (link: MeetingLink) => {
     if (removingRef.current || remove.isPending) return;
     const release = beginMutation();
     if (!release) return;
     removingRef.current = true;
-    remove.mutate({ targetMeetingId: meetingId, linkId, release });
+    remove.mutate({ targetMeetingId: meetingId, linkId: link.id, kind: link.kind, targetId: link.targetId, release });
   };
   const data: readonly MeetingLink[] = links.data ?? EMPTY_LINKS;
   const partyIds = useMemo(() => data.filter((l) => l.kind === 'party').map((l) => l.targetId), [data]);
@@ -695,7 +716,7 @@ function MeetingLinksInner({ meetingId, isRecorder }: { meetingId: string; isRec
                   aria-label={t('links.removeOf', { name: l.kind === 'deal' ? t('links.kindDeal') : l.kind === 'project' ? t('links.kindProject') : label(l) })}
                   loading={remove.isPending && remove.variables?.linkId === l.id}
                   disabled={removeLocked}
-                  onClick={() => handleRemove(l.id)}
+                  onClick={() => handleRemove(l)}
                 >
                   {t('links.remove')}
                 </Button>

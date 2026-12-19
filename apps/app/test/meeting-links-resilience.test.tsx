@@ -141,6 +141,8 @@ vi.mock('../src/lib/api.ts', async () => {
             };
           };
         }
+        // Test proxy aligns queryOptions().queryKey and queryKey()/key() to the same `[...path, input]` shape
+        // so invalidateQueries assertions verify exact scoped arguments passed to oRPC queryKey helpers.
         if (prop === 'queryKey' || prop === 'key') {
           return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
         }
@@ -326,9 +328,13 @@ describe('MeetingLinks interactive resilience (#10119)', () => {
     return { container, rerender: renderNode };
   }
 
-  it('scopes cache invalidations strictly to targetMeetingId and preserves other meetings even when switching mid-flight', async () => {
+  it('scopes cache invalidations strictly to targetMeetingId and target record, preserving other meetings even when switching mid-flight', async () => {
     seedMeetingScopedCaches(MEETING_1, [makeLink({ id: LINK_1, meetingId: MEETING_1, kind: 'party', targetId: PARTY_1, label: 'Acme Corp' })]);
     seedMeetingScopedCaches(MEETING_2, [makeLink({ id: LINK_2, meetingId: MEETING_2, kind: 'party', targetId: PARTY_2, label: 'Beta Ltd' })]);
+    state.queryClient.setQueryData(['meetings', 'links', 'byTarget', { kind: 'project', targetId: PROJECT_1 }], []);
+    state.queryClient.setQueryData(['meetings', 'links', 'byTarget', { kind: 'project', targetId: PROJECT_2 }], []);
+    state.queryClient.setQueryData(['meetings', 'links', 'projectCard', { projectId: PROJECT_1 }], []);
+    state.queryClient.setQueryData(['meetings', 'links', 'projectCard', { projectId: PROJECT_2 }], []);
 
     const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
     const { container, rerender } = await mountNode(<MeetingLinks meetingId={MEETING_1} isRecorder />);
@@ -353,7 +359,7 @@ describe('MeetingLinks interactive resilience (#10119)', () => {
       state.addGate!.resolve();
     });
     state.addGate = null;
-    await waitUntil(() => invalidateSpy.mock.calls.length === 4, 'scoped invalidations fired');
+    await waitUntil(() => invalidateSpy.mock.calls.length === 6, 'scoped invalidations fired');
 
     const invalidatedKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
     expect(invalidatedKeys).toEqual([
@@ -361,14 +367,20 @@ describe('MeetingLinks interactive resilience (#10119)', () => {
       ['meetings', 'links', 'suggest', { meetingId: MEETING_1 }],
       ['meetings', 'salesInsight', 'status', { meetingId: MEETING_1 }],
       ['meetings', 'series', 'contextHistory', { meetingId: MEETING_1 }],
+      ['meetings', 'links', 'byTarget', { kind: 'project', targetId: PROJECT_1 }],
+      ['meetings', 'links', 'projectCard', { projectId: PROJECT_1 }],
     ]);
 
-    // Zero unscoped root keys invalidated and MEETING_2 caches stay valid.
+    // Mutated target reverse-lookup caches were invalidated; unrelated meeting and project caches stay valid.
+    expect(state.queryClient.getQueryState(['meetings', 'links', 'byTarget', { kind: 'project', targetId: PROJECT_1 }])?.isInvalidated).toBe(true);
+    expect(state.queryClient.getQueryState(['meetings', 'links', 'projectCard', { projectId: PROJECT_1 }])?.isInvalidated).toBe(true);
     for (const key of [
       ['meetings', 'links', 'list', { meetingId: MEETING_2 }],
       ['meetings', 'links', 'suggest', { meetingId: MEETING_2 }],
       ['meetings', 'salesInsight', 'status', { meetingId: MEETING_2 }],
       ['meetings', 'series', 'contextHistory', { meetingId: MEETING_2 }],
+      ['meetings', 'links', 'byTarget', { kind: 'project', targetId: PROJECT_2 }],
+      ['meetings', 'links', 'projectCard', { projectId: PROJECT_2 }],
     ]) {
       expect(state.queryClient.getQueryState(key)?.isInvalidated).toBe(false);
     }
