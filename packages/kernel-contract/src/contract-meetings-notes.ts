@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zNoteFromMessengerThreadCall,
+  zNoteFromMessengerThreadResult,
+} from './projects-messenger.ts';
+import {
   zMeetingBriefDraftListInput,
   zMeetingBriefDraftListOutput,
   zMeetingBriefDraftPutToNotesInput,
@@ -517,6 +521,7 @@ export const notesContract = {
   panel: oc.input(zNoteLinkTarget).output(zNoteRecordPanelView),
   create: oc.input(zNoteCreateCall).output(zNoteWritten),
   clip: oc.input(zNoteClip).output(zNoteWritten),
+  fromMessengerThread: oc.input(zNoteFromMessengerThreadCall).output(zNoteFromMessengerThreadResult),
   fromMeetingSummary: oc.input(zNoteFromMeetingSummary).output(zNoteWritten),
   refreshFromMeetingSummary: oc.input(zNoteRefreshFromMeetingSummary).output(zNoteWritten),
   meetingHandoffState: oc.input(zNoteMeetingHandoffStateInput).output(zNoteMeetingHandoffState),

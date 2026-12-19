@@ -19,6 +19,18 @@ import {
 export { projectsMobileDailyBriefStatus, type ProjectsMobileDailyBriefStatus };
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
+  projectMessengerBridgeCommands,
+  projectMessengerBridgeQueries,
+  projectsMessengerCardPreview,
+  projectsTaskFromMessengerMessage,
+} from './messenger-bridge.ts';
+export {
+  projectMessengerBridgeCommands,
+  projectMessengerBridgeQueries,
+  projectsMessengerCardPreview,
+  projectsTaskFromMessengerMessage,
+};
+import {
   projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
@@ -950,6 +962,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectSopPlaybookCommands,
   ...projectHandoverPackCommands,
   ...projectCrmKickoffCommands,
+  ...projectMessengerBridgeCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1018,4 +1031,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectHandoverPackQueries,
   ...projectCrmKickoffQueries,
   ...projectCrmKickoffAdvisorQueries,
+  ...projectMessengerBridgeQueries,
 ] as unknown as QueryDef<unknown, unknown>[];
