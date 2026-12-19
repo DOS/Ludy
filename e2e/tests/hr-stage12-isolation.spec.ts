@@ -502,7 +502,7 @@ test('Phase 7 non-admin salary isolation blocks a chief accountant member across
       }
 
       await memberPage.goto(`/${slug}/overview`);
-      await expect(memberPage.getByRole('navigation', { name: 'Menu chính' })).toBeVisible();
+      await expect(memberPage.getByRole('navigation', { name: 'Ứng dụng' })).toBeVisible();
       await memberPage.keyboard.press('Control+k');
       const palette = memberPage.getByRole('dialog', { name: 'Bảng lệnh' });
       await expect(palette).toBeVisible();

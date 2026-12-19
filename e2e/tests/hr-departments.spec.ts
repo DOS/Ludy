@@ -475,7 +475,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
       }
 
       await memberPage.goto(`/${slug}/overview`);
-      await expect(memberPage.getByRole('navigation', { name: 'Menu chính' })).toBeVisible();
+      await expect(memberPage.getByRole('navigation', { name: 'Ứng dụng' })).toBeVisible();
       await memberPage.keyboard.press('Control+k');
       const palette = memberPage.getByRole('dialog', { name: 'Bảng lệnh' });
       await expect(palette).toBeVisible();
