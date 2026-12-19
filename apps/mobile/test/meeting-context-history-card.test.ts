@@ -665,15 +665,19 @@ describe('MeetingContextHistoryCard pure helpers (#10373)', () => {
   it('identifies stale-session sentinel errors and fail-closed query reasons', () => {
     expect(isStaleSessionQueryError(new Error('stale-session'))).toBe(true);
     expect(isStaleSessionQueryError(makeStaleSessionError())).toBe(true);
-    expect(isStaleSessionQueryError(Object.assign(new Error('stale-session'), { reason: 'network' }))).toBe(false);
-    expect(isStaleSessionQueryError(makeReasonError('network'))).toBe(false);
+    expect(
+      isStaleSessionQueryError(
+        Object.assign(new Error('stale-session'), { reason: 'refused' as const }),
+      ),
+    ).toBe(false);
+    expect(isStaleSessionQueryError(makeReasonError('refused'))).toBe(false);
     expect(isStaleSessionQueryError(null)).toBe(false);
     expect(isStaleSessionQueryError(undefined)).toBe(false);
 
     expect(isFailClosedContextHistoryReason('module-disabled')).toBe(true);
     expect(isFailClosedContextHistoryReason('auth')).toBe(true);
     expect(isFailClosedContextHistoryReason('not-found')).toBe(true);
-    expect(isFailClosedContextHistoryReason('network')).toBe(false);
+    expect(isFailClosedContextHistoryReason('stale')).toBe(false);
     expect(isFailClosedContextHistoryReason('rate-limited')).toBe(false);
     expect(isFailClosedContextHistoryReason('refused')).toBe(false);
     expect(isFailClosedContextHistoryReason(null)).toBe(false);
@@ -998,7 +1002,7 @@ describe('MeetingContextHistoryCard monotonic action lock across append and retr
       isPending: false,
       isFetching: false,
       isError: true,
-      error: makeReasonError('network', { epoch: 1, scope: scopeA }),
+      error: makeReasonError('refused', { epoch: 1, scope: scopeA }),
       refetch: refetchMock,
     };
 
