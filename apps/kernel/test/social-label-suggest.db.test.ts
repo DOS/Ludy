@@ -14,6 +14,7 @@ import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { CredentialVault, Runtime, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, SocialWriter, type SocialLabelSuggestGenerator } from '@ludy/agent';
+import { memberMeter } from '../src/ai-meter.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -173,6 +174,7 @@ suite('Social Uy label suggestions through the API (#10318)', () => {
         authenticate: createAuthenticator(config, db),
         pool,
         aiEnabled: true,
+        aiMeter: (actor) => memberMeter(runtime, actor, { price: { inputPerMTok: '1.00', outputPerMTok: '2.00' } }),
         channels: { broker: vault, sandbox: true },
         ...(socialWriter ? { socialWriter } : {}),
       });

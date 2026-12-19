@@ -15,7 +15,7 @@ import {
   hasUngroundedMoneyOrIdToken,
   hasUngroundedMoneyOrScaleWords,
 } from './injection-guards.ts';
-import { EMPTY_TOOLSET_HASH, hashPrompt, metered } from './meter.ts';
+import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsageSink } from './meter.ts';
 import { ProofreadChangedError, proofreadChanges } from './proofread.ts';
 import { SUMMARY_MAX, SummaryFigureError, summaryAsk, summaryNumbersOutside, type SummaryRequest } from './summary.ts';
 import { triageSocialListeningWithUy, type SocialListeningAiTriageCheckResult, type SocialListeningAiTriageInput } from './social-listening.ts';
@@ -201,7 +201,7 @@ export class SocialWriter {
   private readonly generateDescription: DescribeGenerator;
   private readonly generateIdeas: IdeasGenerator;
   private readonly generateSummary: SummaryGenerator;
-  private readonly generateLabelSuggestions?: SocialLabelSuggestGenerator;
+  private readonly generateLabelSuggestions: SocialLabelSuggestGenerator | undefined;
   private readonly aiConfig: AiConfig;
   private readonly timeoutMs: number;
 
@@ -521,12 +521,11 @@ export class SocialWriter {
 
   // Uy's optional label suggestions for a draft or existing post (#10318): strictly outside DB transactions, metered
   // under social.label_suggest, fail-closed candidate ID intersection.
-  suggestLabels(input: SocialLabelSuggestInput): Promise<SocialLabelSuggestResult> {
-    return suggestSocialLabels(
-      this.aiConfig,
-      input,
-      this.generateLabelSuggestions ? { generator: this.generateLabelSuggestions } : undefined,
-    );
+  suggestLabels(input: SocialLabelSuggestInput, onUsage?: AiUsageSink): Promise<SocialLabelSuggestResult> {
+    return suggestSocialLabels(this.aiConfig, input, {
+      generator: this.generateLabelSuggestions,
+      onUsage,
+    });
   }
 
   // A rewrite of one text (#583); null when the model gave nothing usable or nothing new.

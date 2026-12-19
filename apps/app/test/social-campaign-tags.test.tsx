@@ -2,7 +2,7 @@
 // Mounted DOM and static render tests for Social campaign & content tag filters, calendar tag pills,
 // QuickTagPopover, PostRow quick tagging, and SocialComposePage tag picker + UTM prefill (#10271).
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, cloneElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { act, cloneElement, isValidElement, useState, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -671,22 +671,46 @@ describe('Social campaign & content tag workflows (#10271)', () => {
       suggestions: [{ labelId: TAG_PROMO, reason: 'Nhãn phù hợp bài viết.' }],
     });
 
-    // QuickTagPopover: suggest -> accept calls setLabels.
-    const popoverContainer = await mountNode(
-      <QuickTagPopover postId={POST_ID} labelIds={[CAMP_TET]} labels={LABELS} canWrite />,
-    );
-    const popoverTrigger = popoverContainer.querySelector('[data-testid="uy-label-suggest-btn"]')!;
+    // QuickTagPopover: suggest -> postId change resets suggestions cleanly, then suggest -> accept calls setLabels.
+    const POST_ID_2 = '22222222-2222-4222-8222-222222222299';
+    function SwitchablePopover() {
+      const [pid, setPid] = useState(POST_ID);
+      return (
+        <div>
+          <button type="button" data-testid="switch-post" onClick={() => setPid(POST_ID_2)}>
+            Switch
+          </button>
+          <QuickTagPopover postId={pid} labelIds={[CAMP_TET]} labels={LABELS} canWrite />
+        </div>
+      );
+    }
+    const popoverContainer = await mountNode(<SwitchablePopover />);
     await act(async () => {
-      clickNode(popoverTrigger);
+      clickNode(popoverContainer.querySelector('[data-testid="uy-label-suggest-btn"]')!);
       await flushMicrotasks();
     });
     expect(state.suggestLabelsCalls).toEqual([{ postId: POST_ID, excludeIds: [CAMP_TET], language: 'vi' }]);
+    expect(popoverContainer.querySelector('[data-testid="uy-label-suggest-surface"]')).toBeTruthy();
+
+    // Switching postId resets the suggestion panel cleanly.
+    await act(async () => {
+      clickNode(popoverContainer.querySelector('[data-testid="switch-post"]')!);
+      await flushMicrotasks();
+    });
+    expect(popoverContainer.querySelector('[data-testid="uy-label-suggest-surface"]')).toBeNull();
+
+    // Re-suggesting on POST_ID_2 and accepting calls setLabels for POST_ID_2.
+    await act(async () => {
+      clickNode(popoverContainer.querySelector('[data-testid="uy-label-suggest-btn"]')!);
+      await flushMicrotasks();
+    });
+    expect(state.suggestLabelsCalls.at(-1)).toEqual({ postId: POST_ID_2, excludeIds: [CAMP_TET], language: 'vi' });
     const popoverAccept = popoverContainer.querySelector('[data-testid="uy-label-accept"]')!;
     await act(async () => {
       clickNode(popoverAccept);
       await flushMicrotasks();
     });
-    expect(state.setLabelsCalls).toEqual([{ postId: POST_ID, labelIds: [CAMP_TET, TAG_PROMO] }]);
+    expect(state.setLabelsCalls).toEqual([{ postId: POST_ID_2, labelIds: [CAMP_TET, TAG_PROMO] }]);
 
     // LabelPicker: empty suggestions state renders cleanly without mutating labels.
     state.suggestLabelsCalls = [];

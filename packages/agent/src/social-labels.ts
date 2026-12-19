@@ -42,16 +42,16 @@ export interface SocialLabelCandidate {
   id: string;
   name: string;
   isCampaign: boolean;
-  startsOn?: string | null;
-  endsOn?: string | null;
-  utmCampaign?: string | null;
+  startsOn?: string | null | undefined;
+  endsOn?: string | null | undefined;
+  utmCampaign?: string | null | undefined;
 }
 
 export interface SocialLabelSuggestInput {
-  title?: string | null;
+  title?: string | null | undefined;
   text: string;
   candidates: readonly SocialLabelCandidate[];
-  language?: 'vi' | 'en';
+  language?: 'vi' | 'en' | undefined;
 }
 
 export interface SocialLabelSuggestion {
@@ -168,8 +168,8 @@ export async function suggestSocialLabels(
   config: AiConfig,
   input: SocialLabelSuggestInput,
   options?: {
-    onUsage?: AiUsageSink;
-    generator?: SocialLabelSuggestGenerator;
+    onUsage?: AiUsageSink | undefined;
+    generator?: SocialLabelSuggestGenerator | undefined;
   },
 ): Promise<SocialLabelSuggestResult> {
   const candidates = input.candidates.slice(0, SOCIAL_LABEL_CANDIDATES_MAX);
@@ -185,8 +185,25 @@ export async function suggestSocialLabels(
     promptHash: hashPrompt({ system: built.system, prompt: built.prompt }),
     toolsetHash: EMPTY_TOOLSET_HASH,
   };
-  const result = options?.generator
-    ? await metered('social.label_suggest', () => options.generator!(built), options.onUsage, undefined, undefined, meta)
+  const generator = options?.generator;
+  const result = generator
+    ? await metered(
+        'social.label_suggest',
+        async () => {
+          const res = await generator(built);
+          return {
+            output: res.output,
+            usage: {
+              inputTokens: res.usage?.inputTokens,
+              outputTokens: res.usage?.outputTokens,
+            },
+          };
+        },
+        options?.onUsage,
+        undefined,
+        undefined,
+        meta,
+      )
     : await metered(
         'social.label_suggest',
         () =>

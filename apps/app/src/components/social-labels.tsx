@@ -316,11 +316,9 @@ function UyLabelSuggestions({
 
   const accept = (labelId: string) => {
     onAccept(labelId);
-    setSuggestions((prev) => {
-      const next = prev.filter((item) => item.labelId !== labelId);
-      if (next.length === 0) setPanelState('idle');
-      return next;
-    });
+    const next = suggestions.filter((item) => item.labelId !== labelId);
+    setSuggestions(next);
+    if (next.length === 0) setPanelState('idle');
   };
 
   return (
