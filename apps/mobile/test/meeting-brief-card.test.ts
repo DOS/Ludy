@@ -691,7 +691,7 @@ describe('MeetingBriefCard hardening (#10289)', () => {
 
       actionsMock.writeMeetingBrief
         .mockResolvedValueOnce({ ok: true, value: firstAnswer })
-        .mockResolvedValueOnce({ ok: false, reason: 'network' });
+        .mockResolvedValueOnce({ ok: false, reason: 'refused' });
 
       let tree = renderCard(props);
 
@@ -880,10 +880,10 @@ describe('MeetingBriefCard hardening (#10289)', () => {
   });
 
   describe('3. Independent factsQuery.error and statusQuery.error handling', () => {
-    it('does not let a transient network error on factsQuery shadow auth or module-disabled on statusQuery', () => {
+    it('does not let a transient refused/rate-limited error on factsQuery shadow auth or module-disabled on statusQuery', () => {
       const facts = makeFacts();
       queryHarness.facts.data = facts;
-      queryHarness.facts.error = makeReasonError('network');
+      queryHarness.facts.error = makeReasonError('refused');
       queryHarness.status.error = makeReasonError('auth');
 
       const onScopeRevoked = vi.fn();
@@ -905,10 +905,10 @@ describe('MeetingBriefCard hardening (#10289)', () => {
       expect(onScopeRevoked).toHaveBeenCalledTimes(2);
     });
 
-    it('does not let a transient network error on factsQuery shadow not-found on statusQuery', () => {
+    it('does not let a transient refused error on factsQuery shadow not-found on statusQuery', () => {
       const facts = makeFacts();
       queryHarness.facts.data = facts;
-      queryHarness.facts.error = makeReasonError('network');
+      queryHarness.facts.error = makeReasonError('refused');
       queryHarness.status.error = makeReasonError('not-found');
 
       const onScopeRevoked = vi.fn();

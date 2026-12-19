@@ -551,7 +551,7 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
         requestSeqRef.current === seq &&
         isSameOnlineTenantEpoch(startEpoch)
       ) {
-        setVyError(t(safeMeetingErrorKey('network')));
+        setVyError(t(safeMeetingErrorKey('refused')));
       }
     } finally {
       if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
