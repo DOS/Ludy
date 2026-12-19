@@ -179,7 +179,8 @@ export function computeLedgerFingerprint(input: OwnerTaxBriefLedgerFingerprintIn
 }
 
 export function computeBriefSha256(snapshot: OwnerTaxBriefSnapshot): string {
-  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+  const { ledgerEntriesFingerprint: _ignored, ...canonicalSnapshot } = snapshot;
+  return createHash('sha256').update(JSON.stringify(canonicalSnapshot)).digest('hex');
 }
 
 export interface ConfirmationStatusSubject {

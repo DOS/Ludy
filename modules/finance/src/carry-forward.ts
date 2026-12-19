@@ -329,7 +329,7 @@ export async function snapshotPeriodCarryForward(
           resolved_by: null,
         })
         .where(
-          sql<boolean>`ludy_finance.period_carry_forward.status = 'open' OR (ludy_finance.period_carry_forward.status = 'dismissed' AND (COALESCE((ludy_finance.period_carry_forward.metadata ->> 'supersededByUnlock')::boolean, false) = true OR COALESCE((ludy_finance.period_carry_forward.metadata ->> 'resolvedByRetry')::boolean, false) = true))`,
+          sql<boolean>`ludy_finance.period_carry_forward.status = 'open' OR (ludy_finance.period_carry_forward.status = 'dismissed' AND (COALESCE((ludy_finance.period_carry_forward.metadata ->> 'supersededByUnlock')::boolean, false) = true OR (COALESCE((ludy_finance.period_carry_forward.metadata ->> 'resolvedByRetry')::boolean, false) = true AND ludy_finance.period_carry_forward.source_ref LIKE 'snapshot\\_incomplete:%' ESCAPE '\\')))`,
         ),
     )
     .execute();
@@ -411,17 +411,14 @@ export const carryForwardList = defineQuery({
     const pageLimit = input.limit ?? CARRY_FORWARD_CAP;
 
     if (input.after !== undefined) {
-      let cursorCheck = ctx.trx
+      const found = await ctx.trx
         .selectFrom('ludy_finance.period_carry_forward')
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', legalEntityId)
         .where('to_month', '=', input.toMonth)
-        .where('id', '=', input.after);
-      if (input.status !== undefined) {
-        cursorCheck = cursorCheck.where('status', '=', input.status);
-      }
-      const found = await cursorCheck.executeTakeFirst();
+        .where('id', '=', input.after)
+        .executeTakeFirst();
       if (!found) {
         throw new DomainError('CARRY_FORWARD_CURSOR_NOT_FOUND', 404, 'Không tìm thấy mục chuyển tiếp để đọc tiếp');
       }

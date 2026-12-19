@@ -244,8 +244,10 @@ describe('owner tax brief domain math and fingerprinting (#8732)', () => {
     const h1 = computeBriefSha256(snapshot);
     const h2 = computeBriefSha256({ ...snapshot });
     const h3 = computeBriefSha256({ ...snapshot, totalTaxPayable: '14000001' });
+    const hWithEntriesFp = computeBriefSha256({ ...snapshot, ledgerEntriesFingerprint: 'e'.repeat(64) });
     expect(h1).toMatch(/^[0-9a-f]{64}$/);
     expect(h1).toBe(h2);
+    expect(hWithEntriesFp).toBe(h1);
     expect(h3).not.toBe(h1);
   });
 });
