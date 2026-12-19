@@ -1082,7 +1082,6 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       durationMinutes: 60,
       billable: true,
       hourlyRate: '500000.00',
-      costRate: '250000.00',
     });
     await execFull(env.orgId, env.member.userId, 'projects.time.batch_submit', {
       entryIds: [hiddenEntry.entry.id],
@@ -1164,10 +1163,10 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       {
         projectId: proj.projectId,
         entryId: m2.entry.id,
-        description: 'Đã sửa sau khi hủy phiếu chi CTV',
+        note: 'Đã sửa sau khi hủy phiếu chi CTV',
       },
     );
-    expect(editedM2.entry.description).toBe('Đã sửa sau khi hủy phiếu chi CTV');
+    expect(editedM2.entry.note).toBe('Đã sửa sau khi hủy phiếu chi CTV');
 
     const replacementPayout = await execFull<ProjectTimeHandoffHrContractorPayoutResult>(
       env.orgId,

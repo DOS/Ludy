@@ -421,6 +421,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.time.stop',
       'projects.time.unmark_billed',
       'projects.time.unmark_finance_draft',
+      'projects.time.unmark_hr_payout',
       'projects.time.update',
       'projects.triage.accept',
       'projects.triage.create',
