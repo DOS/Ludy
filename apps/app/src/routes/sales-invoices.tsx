@@ -9,7 +9,8 @@ import { useTranslations } from 'use-intl';
 import { agreementRequirement, BUYER_IDENTITY_KINDS, BUYER_KINDS, EINVOICE_DRAFT_MAX_LINES, EINVOICE_RATE_NATURES, EINVOICE_SUGGEST_TEXT_MAX, isEInvoiceEodOverdue, vietnamToday, type BuyerIdentityKind, type BuyerKind, type DraftIssueCode, EINVOICE_NOTICE_FIELDS, einvoiceNoticeSubject, einvoiceNoticeText, type EInvoiceCorrection, type EInvoiceCorrectionKind, type EInvoiceNotice, type EInvoiceNoticeField, type EInvoiceNoticeList, type EInvoiceNoticeMailStatus, type EInvoiceNoticeStep, type EInvoiceRateNature, type EInvoiceReasonSuggested, type EInvoiceDraft, type EInvoiceDraftForm, type EInvoiceDraftSummary, type EInvoicePrevious, type EInvoiceSuggested } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { cn } from '@ludy/ui/lib/utils';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Card, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
@@ -1554,16 +1555,26 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          canWrite ? (
-            <>
-              <Button variant="outline" className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={openQuickRetail} data-testid="invoice-quick-retail">
-                {t('quickRetail')}
-              </Button>
-              <Button className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={() => void open(null)} data-testid="invoice-new">
-                {t('new')}
-              </Button>
-            </>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/$slug/sales-invoices/recurring"
+              params={{ slug }}
+              className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 min-w-11')}
+              data-testid="invoice-recurring-link"
+            >
+              {t('recurringLink')}
+            </Link>
+            {canWrite && (
+              <>
+                <Button variant="outline" className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={openQuickRetail} data-testid="invoice-quick-retail">
+                  {t('quickRetail')}
+                </Button>
+                <Button className="min-h-11 min-w-11" disabled={activeForm !== null} onClick={() => void open(null)} data-testid="invoice-new">
+                  {t('new')}
+                </Button>
+              </>
+            )}
+          </div>
         }
       />
       {series.length === 0 && !seriesQuery.isPending && (

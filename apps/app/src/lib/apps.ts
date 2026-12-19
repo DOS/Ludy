@@ -182,8 +182,16 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'social', tabs: [{ path: 'social', label: 'socialPosts' }, { path: 'social/notifications', label: 'socialNotifications' }] },
   // Chứng từ (lean nav F3, #4793; Wave 5C-B2, #10103): the proposals waiting, every document, the cash and bank vouchers, and standalone TK 141 advances & expense claims.
   { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }, { path: 'accounting/advances', label: 'staffAdvances' }] },
-  // Bán hàng (lean nav F2, #4792): the sales invoices first, then who owes, then the reminders.
-  { menu: 'sales-invoices', tabs: [{ path: 'sales-invoices', label: 'salesInvoices' }, { path: 'customers', label: 'customers' }, { path: 'payment-reminders', label: 'paymentReminders' }] },
+  // Bán hàng (lean nav F2, #4792; Wave 5C-A2, #10101): sales invoices, customers, payment reminders, and recurring invoice schedules.
+  {
+    menu: 'sales-invoices',
+    tabs: [
+      { path: 'sales-invoices', label: 'salesInvoices' },
+      { path: 'customers', label: 'customers' },
+      { path: 'payment-reminders', label: 'paymentReminders' },
+      { path: 'sales-invoices/recurring', label: 'recurringSalesInvoices' },
+    ],
+  },
   // Sổ sách, in "Thêm" (lean nav F2, #4792): the entries, the ledger, the fixed assets.
   { menu: 'journal', tabs: [{ path: 'journal', label: 'journal' }, { path: 'ledger', label: 'ledger' }, { path: 'fixed-assets', label: 'fixedAssets' }, { path: 'budgets', label: 'budgets' }] },
   { menu: 'stock', tabs: [{ path: 'stock', label: 'stockLevels' }, { path: 'marketplace', label: 'marketplace' }] },
@@ -268,6 +276,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   tax: 'thue vat gtgt tax to khai',
   // Tài chính (lean nav F2, #4792): the menu names the jobs (Bán hàng, Mua hàng, Ngân hàng, Sổ sách); what an owner typed before still finds the screen.
   salesInvoices: 'ban hang sell sales invoice hoa don ban ra',
+  recurringSalesInvoices: 'hoa don dinh ky dinh ky recurring sales invoice schedule lich xuat hoa don',
   vendors: 'mua hang buy purchases chi tra tien nha cung cap supplier pay',
   bank: 'ngan hang sao ke ngan hang bank statement statements',
   journal: 'so sach but toan books journal ledger',

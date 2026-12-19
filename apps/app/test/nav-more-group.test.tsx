@@ -278,7 +278,7 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
     expect(menu('vendors')).toBe('/$slug/vendors');
     expect(menu('bank')).toBe('/$slug/bank');
     expect(menu('bank/matched')).toBe('/$slug/bank');
-    for (const [group, tabs] of [['sales-invoices', ['sales-invoices', 'customers', 'payment-reminders']], ['journal', ['journal', 'ledger', 'fixed-assets', 'budgets']]] as const) {
+    for (const [group, tabs] of [['sales-invoices', ['sales-invoices', 'customers', 'payment-reminders', 'sales-invoices/recurring']], ['journal', ['journal', 'ledger', 'fixed-assets', 'budgets']]] as const) {
       expect(TAB_GROUPS.find((g) => g.menu === group)?.tabs.map((tab) => tab.path)).toEqual(tabs);
       for (const tab of tabs) expect(tabGroupOfPath(`/acme/${tab}`)?.menu, tab).toBe(group);
     }
