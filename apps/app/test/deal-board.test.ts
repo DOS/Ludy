@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { Board, Deal, PipelineStage } from '@ludy/kernel-contract';
 import { dealFilterToAst } from '../src/lib/deal-filter.ts';
 import { vietnamToday } from '@ludy/kernel-contract';
-import { boardForecast, columnForecast, isDealOverdue, isEmptyBoard, moveCard, readDealView, showAllClosed, withDealView } from '../src/lib/deal-board.ts';
+import { boardForecast, columnForecast, dealCloseDeltaDays, isDealOverdue, isEmptyBoard, moveCard, readDealView, showAllClosed, withDealView } from '../src/lib/deal-board.ts';
 
 const stage = (id: string, kind: PipelineStage['kind'], position: number): PipelineStage => ({ id, name: id, kind, position, winProbability: kind === 'won' ? 100 : 0 });
 const deal = (id: string, stageId: string, stageKind: Deal['stageKind'] = 'open'): Deal => ({
@@ -93,17 +93,33 @@ describe('"Xem tất cả" in a closed column (docs/plan/crm.md section 6)', () 
   });
 });
 
-describe('the view in the address (#3647)', () => {
-  it('reads the view `?tab=` names, and nothing for another value', () => {
+describe('the view in the address (#3647, #10328)', () => {
+  it('reads the view `?tab=` names, including reports, and nothing for another value', () => {
     expect(readDealView('?tab=next')).toBe('next');
     expect(readDealView('?x=1&tab=list')).toBe('list');
+    expect(readDealView('?tab=reports')).toBe('reports');
     expect(readDealView('?tab=archived')).toBeUndefined();
     expect(readDealView('')).toBeUndefined();
   });
 
   it('sets the view and keeps the rest of the address', () => {
     expect(withDealView('', 'list')).toBe('?tab=list');
+    expect(withDealView('', 'reports')).toBe('?tab=reports');
     expect(withDealView('?q=abc&tab=board', 'next')).toBe('?q=abc&tab=next');
+  });
+});
+
+describe('dealCloseDeltaDays (#10328)', () => {
+  it('computes signed whole-day deltas relative to Vietnam today', () => {
+    expect(dealCloseDeltaDays('2026-11-23', '2026-11-18')).toBe(5);
+    expect(dealCloseDeltaDays('2026-11-18', '2026-11-18')).toBe(0);
+    expect(dealCloseDeltaDays('2026-11-15', '2026-11-18')).toBe(-3);
+  });
+
+  it('returns null for missing or malformed dates', () => {
+    expect(dealCloseDeltaDays(null, '2026-11-18')).toBeNull();
+    expect(dealCloseDeltaDays('', '2026-11-18')).toBeNull();
+    expect(dealCloseDeltaDays('not-a-date', '2026-11-18')).toBeNull();
   });
 });
 

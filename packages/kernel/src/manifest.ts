@@ -18,6 +18,7 @@ export const kernelManifest = defineModule({
       ai_budget_reservation: columns(['org_id', 'id', 'module', 'agent_id', 'actor_user_id', 'feature', 'amount', 'expires_at', 'created_at']),
       ai_run: columns(['org_id', 'id', 'agent_id', 'module', 'status', 'tainted', 'request_depth', 'cost', 'started_at', 'expires_at', 'finished_at', 'error', 'private_read', 'feature']),
       ai_step: columns(['org_id', 'id', 'feature', 'module', 'agent_id', 'member_run_id', 'outcome', 'input_tokens', 'output_tokens', 'audio_seconds', 'cost', 'model_id', 'gateway_request_id', 'created_at', 'prompt_hash', 'toolset_hash']),
+      api_key: columns(['org_id', 'id', 'name', 'key_prefix', 'scopes', 'created_by', 'expires_at', 'revoked_at', 'last_used_at', 'created_at', 'updated_at'], { key_sha256: 'sensitive' }),
       approval_preset: columns(['key', 'ledger_chief_accountant_only']),
       archive_batch: columns(['seq', 'window_from', 'window_to', 'row_count', 'batch_sha256', 'chain_sha256', 'object_key', 'written_at']),
       archive_verification: columns(['id', 'ok', 'batches', 'rows_checked', 'problems', 'verified_at', 'excused', 'restore_ack']),
@@ -221,6 +222,7 @@ export const kernelManifest = defineModule({
   entities: [
     { type: 'kernel.agent', table: 'agent', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.ai_run', table: 'ai_run', legalEntityScoped: false, audit: 'command' },
+    { type: 'kernel.api_key', table: 'api_key', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.calendar_connection', table: 'calendar_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.channel_connection', table: 'channel_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.contact_point', table: 'contact_point', legalEntityScoped: false, audit: 'command' },

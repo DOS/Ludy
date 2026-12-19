@@ -179,8 +179,7 @@ const PENDING_TABLES = new Set<string>([
   // #9751 Step 0 (#9754) -> Step 1: ludy_crm.pre_meeting_brief graduated to active RLS checks.
   // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
   // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
-  // #10368 (External Email API v1 Slice 1, Step 0): atomic per-org daily API send counter (MACHINERY).
-  'ludy_email.api_daily_usage',
+  // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_daily_usage graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -216,9 +215,7 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
-  // Stage 39A HR (#10359, Step 0): attendance bonus ("Chuyen can") policies and per-run multi-branch payroll cost allocations. Land before their tables.
-  'ludy_hr.attendance_bonus_policy',
-  'ludy_hr.payroll_branch_allocation',
+  // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -229,8 +226,7 @@ const PENDING_TABLES = new Set<string>([
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
-  // #10368 (Unified org API keys, Step 0): definer-only MACHINERY storing SHA-256 hashes only.
-  'ludy_kernel.api_key',
+  // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
@@ -256,12 +252,12 @@ const PENDING_TABLES = new Set<string>([
   // #10093 Step 0 (#10112) -> Slice 1 (Wave 31C): ludy_projects.project_handover_pack graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #10092 Step 0 (#10110) -> Slice 1: ludy_projects.sop_playbook and ludy_projects.sop_playbook_run graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
   // #10250 Step 0 (#10264) -> Slice 1 (Wave 32B): ludy_projects.portal_document_request graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true.
+  // #10401 (Projects Wave 33B Slice 1, Step 0): scope change orders (Phat sinh du an) under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed + tainted = true. Lands before its table.
+  'ludy_projects.project_change_order',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #10246 Step 0 -> #10247 (eSign Wave 35B Slice 102, Gap A10): opt-in BYO Zalo ZNS & SMS messaging delivery/monthly-cap ledger and settings. Land before their tables.
-  'ludy_sign.messaging_delivery',
-  'ludy_sign.messaging_settings',
+  // #10246 Step 0 -> #10247 (eSign Wave 35B Slice 102, Gap A10): ludy_sign.messaging_delivery and ludy_sign.messaging_settings graduated to active RLS checks.
   // #9180 Step 0 -> #9230 (eSign Slice 95d, ADR-0069): ludy_sign.envelope_anchor_receipt graduated to active RLS checks.
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
@@ -493,6 +489,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_automation_rule', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_run', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_calendar_feed', () => 'false'], // Per-project member ICS feed (#9409, ADR-0037); owner-only in user context, agent contexts read none.
+  ['ludy_projects.project_change_order', () => 'false'], // Projects Scope Change Orders (#10401, Wave 33B Slice 1 Step 0); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_attachment', () => 'false'], // Projects Comms v2 Wave 17D (#8340); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_bookmark', () => 'false'], // Author-only personal Comms message bookmarks (#8340); owner-only in user context, agent contexts read none.
   ['ludy_projects.project_comms_channel', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
@@ -904,6 +901,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
   'ludy_projects.portal_document_request',
   'ludy_projects.project_automation_rule',
+  'ludy_projects.project_change_order',
   'ludy_projects.project_comms_attachment',
   'ludy_projects.project_comms_channel',
   'ludy_projects.project_comms_message',
@@ -930,6 +928,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
 // to the project owner / org owner / org admin; invariant write controls use a project owned by the test member while reads stay tested on a plain project_member.
 const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_automation_rule',
+  'ludy_projects.project_change_order',
   'ludy_projects.project_custom_field',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
@@ -955,6 +954,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_document_request', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_change_order', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_attachment', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_comms_channel', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_message', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -5329,7 +5329,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #10359 (Stage 39A, Step 0): attendance ("Chuyen can") bonus policy per legal entity and optional work location/department (owner/admin write and owner/admin or matching active linked-member read in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). active='false' avoids partial active unique index collisions across multiple matrix rows. Lands in PENDING_TABLES before its migration.
+  // #10359 (Stage 39A, Step 0 #10367 -> S39A-1): attendance ("Chuyen can") bonus policy per legal entity and optional work location/department (owner/admin write and owner/admin or matching active linked-member read in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). active='false' avoids partial active unique index collisions across multiple matrix rows. Graduated to active RLS checks in S39A-1.
   'ludy_hr.attendance_bonus_policy': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
@@ -6155,7 +6155,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #10359 (Stage 39A, Step 0): actual multi-branch payroll cost and cross-branch floater allocation per payroll run and optional work location (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Each row seeds a fresh draft payroll_run so UNIQUE NULLS NOT DISTINCT (org_id, run_id, work_location_id) never collides and frozen_at stays NULL. Lands in PENDING_TABLES before its migration.
+  // #10359 (Stage 39A, Step 0 #10367 -> S39A-1): actual multi-branch payroll cost and cross-branch floater allocation per payroll run and optional work location (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Each row seeds a fresh draft payroll_run so UNIQUE NULLS NOT DISTINCT (org_id, run_id, work_location_id) never collides and frozen_at stays NULL. Graduated to active RLS checks in S39A-1.
   'ludy_hr.payroll_branch_allocation': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {
@@ -8844,6 +8844,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           project_id: project.id,
           member_id: o.owner,
           token_sha256: hex64(),
+        },
+      };
+    },
+  },
+  // Projects Wave 33B Slice 1 (#10401, Step 0): scope change orders under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed + tainted = true; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_change_order': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix change order'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          seq_no: 1,
+          code: 'CO-001',
+          title: 'RLS matrix change order',
+          amount_delta: '1500000.00',
+          hours_delta_minutes: 120,
+          schedule_delta_days: 3,
+          status: 'draft',
+          tainted: 'true',
+          created_by: o.owner,
         },
       };
     },
@@ -12827,6 +12851,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               .rows.map((r) => r.org)
               .sort();
 
+          let freshSeqNo = 1;
           const freshRowValues = (
             baseRow: Values,
             actorUserId: string,
@@ -12846,6 +12871,15 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('key' in baseRow ? { key: `cf_${tag()}` } : {}),
               ...('slug' in baseRow ? { slug: `ch-${tag()}` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
+              ...('seq_no' in baseRow
+                ? (() => {
+                    const nextSeq = ++freshSeqNo;
+                    return {
+                      seq_no: nextSeq,
+                      ...('code' in baseRow ? { code: `CO-${String(nextSeq).padStart(3, '0')}` } : {}),
+                    };
+                  })()
+                : {}),
               ...('hook_key_hash' in baseRow ? { hook_key_hash: hex64() } : {}),
               ...('user_id' in baseRow ? { user_id: actorUserId } : {}),
               ...('author_user_id' in baseRow ? { author_user_id: actorUserId } : {}),

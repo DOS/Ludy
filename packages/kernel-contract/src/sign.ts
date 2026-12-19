@@ -165,11 +165,16 @@ export const zSignPublicPdfInput = z
     message: 'Cannot specify both documentId and artifact',
   });
 
+export const SIGN_OTP_CHANNELS = ['email', 'sms', 'zns'] as const;
+export type SignOtpChannel = (typeof SIGN_OTP_CHANNELS)[number];
+
 export type ZSignPublicOtpRequestInputShape = {
     token: string;
+    channel?: SignOtpChannel | undefined;
   };
 export const zSignPublicOtpRequestInput: z.ZodType<ZSignPublicOtpRequestInputShape, ZSignPublicOtpRequestInputShape> = z.strictObject({
   token: zSignToken,
+  channel: z.enum(SIGN_OTP_CHANNELS).optional(),
 });
 
 export type ZSignPublicOtpVerifyInputShape = {
@@ -527,6 +532,9 @@ export type SignPublicView =
       branding?: SignPublicBranding | null;
       title: string;
       maskedEmail: string | null;
+      maskedPhone?: string | null;
+      smsOtpAvailable?: boolean;
+      znsOtpAvailable?: boolean;
       inPerson?: boolean;
     }
   | {
@@ -603,6 +611,8 @@ export interface SignPublicOtpRequestResult {
   sent: boolean;
   expiresInMinutes: number;
   maskedEmail: string | null;
+  channel?: SignOtpChannel;
+  maskedPhone?: string | null;
 }
 
 export interface SignPublicOtpVerifyResult {
@@ -8811,6 +8821,102 @@ export const zSignEnvelopePrepPagesResult = z.strictObject({
   remappedFieldCount: z.number().int().min(0),
 });
 export type SignEnvelopePrepPagesResult = z.infer<typeof zSignEnvelopePrepPagesResult>;
+
+// Opt-in BYO Zalo ZNS & SMS OTP / signer push delivery with monthly caps (Wave 35B Slice 102, #10247, Gap A10).
+export const SIGN_MESSAGING_CHANNELS = ['zns', 'sms'] as const;
+export type SignMessagingChannel = (typeof SIGN_MESSAGING_CHANNELS)[number];
+
+export const SIGN_MESSAGING_KINDS = ['otp', 'invite', 'reminder'] as const;
+export type SignMessagingKind = (typeof SIGN_MESSAGING_KINDS)[number];
+
+export const SIGN_MESSAGING_STATUSES = ['queued', 'claimed', 'sent', 'failed', 'unknown'] as const;
+export type SignMessagingStatus = (typeof SIGN_MESSAGING_STATUSES)[number];
+
+export const SIGN_MESSAGING_TEMPLATE_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+
+const zSignMessagingVnd = z
+  .string()
+  .trim()
+  .regex(/^\d{1,11}(\.\d{1,4})?$/, 'Invalid VND amount');
+
+const zSignMessagingTemplateId = z
+  .string()
+  .trim()
+  .regex(SIGN_MESSAGING_TEMPLATE_ID_PATTERN, 'Invalid Zalo ZNS template ID')
+  .nullable();
+
+export const zSignMessagingZaloConnectionOption = z.strictObject({
+  id: zId,
+  displayName: z.string(),
+  status: z.string(),
+});
+export type SignMessagingZaloConnectionOption = z.infer<typeof zSignMessagingZaloConnectionOption>;
+
+export const zSignMessagingSettingsView = z.strictObject({
+  configured: z.boolean(),
+  znsEnabled: z.boolean(),
+  smsEnabled: z.boolean(),
+  znsChannelConnectionId: zId.nullable(),
+  znsChannelActive: z.boolean(),
+  znsOtpTemplateId: z.string().nullable(),
+  znsInviteTemplateId: z.string().nullable(),
+  znsReminderTemplateId: z.string().nullable(),
+  znsUnitCostVnd: z.string(),
+  znsMonthlyCapVnd: z.string(),
+  smsWebhookUrl: z.string().nullable(),
+  smsCredentialConfigured: z.boolean(),
+  smsCredentialHint: z.string().nullable(),
+  smsMonthlyCap: z.number().int().min(0),
+  monthKey: z.string(),
+  monthZnsSpentVnd: z.string(),
+  monthZnsSent: z.number().int().min(0),
+  monthZnsQueued: z.number().int().min(0),
+  monthSmsCount: z.number().int().min(0),
+  monthSmsSent: z.number().int().min(0),
+  monthSmsQueued: z.number().int().min(0),
+  zaloConnections: z.array(zSignMessagingZaloConnectionOption),
+  updatedAt: z.string().nullable(),
+});
+export type SignMessagingSettingsView = z.infer<typeof zSignMessagingSettingsView>;
+
+export const zSignMessagingSettingsSaveInput = z.strictObject({
+  znsEnabled: z.boolean(),
+  smsEnabled: z.boolean(),
+  znsChannelConnectionId: zId.nullable().optional(),
+  znsOtpTemplateId: zSignMessagingTemplateId.optional(),
+  znsInviteTemplateId: zSignMessagingTemplateId.optional(),
+  znsReminderTemplateId: zSignMessagingTemplateId.optional(),
+  znsUnitCostVnd: zSignMessagingVnd,
+  znsMonthlyCapVnd: zSignMessagingVnd,
+  smsWebhookUrl: z.string().trim().min(8).max(2048).nullable().optional(),
+  smsWebhookSecret: z.string().trim().min(8).max(256).optional(),
+  clearSmsWebhookSecret: z.boolean().optional(),
+  smsMonthlyCap: z.number().int().min(0).max(1_000_000),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type SignMessagingSettingsSaveInput = z.infer<typeof zSignMessagingSettingsSaveInput>;
+
+export const zSignEnvelopePushNoticeInput = z.strictObject({
+  envelopeId: zId,
+  signerId: zId,
+  channel: z.enum(SIGN_MESSAGING_CHANNELS),
+  kind: z.enum(['invite', 'reminder']),
+  pdplConsentConfirmed: z.boolean().optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type SignEnvelopePushNoticeInput = z.infer<typeof zSignEnvelopePushNoticeInput>;
+
+export const zSignEnvelopePushNoticeResult = z.strictObject({
+  deliveryId: zId,
+  envelopeId: zId,
+  signerId: zId,
+  channel: z.enum(SIGN_MESSAGING_CHANNELS),
+  kind: z.enum(['invite', 'reminder']),
+  monthKey: z.string(),
+  costVnd: z.string(),
+  status: z.literal('queued'),
+});
+export type SignEnvelopePushNoticeResult = z.infer<typeof zSignEnvelopePushNoticeResult>;
 
 // Wave 35A (Slice 101, #10245): Google Drive PDF/DOCX/Docs import via ADR-0025 drive.file Picker.
 export const SIGN_GOOGLE_DRIVE_FILE_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;

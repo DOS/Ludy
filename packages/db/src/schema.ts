@@ -2953,10 +2953,30 @@ export const HR_RECURRING_ALLOWANCE_CODES = [
   'other',
 ] as const;
 export type HrRecurringAllowanceCode = (typeof HR_RECURRING_ALLOWANCE_CODES)[number];
+export const HR_RECURRING_ALLOWANCE_CALC_BASES = ['flat_monthly', 'per_worked_day'] as const;
+export type HrRecurringAllowanceCalcBasis = (typeof HR_RECURRING_ALLOWANCE_CALC_BASES)[number];
 export type HrRecurringAllowanceTable = Refine<
   G.HrRecurringAllowanceTable,
   {
     code: ColumnType<HrRecurringAllowanceCode, HrRecurringAllowanceCode, never>;
+    calc_basis: Generated<HrRecurringAllowanceCalcBasis>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrAttendanceBonusPolicyTable = Refine<
+  G.HrAttendanceBonusPolicyTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_BRANCH_ALLOCATION_METHODS = ['hours_weighted', 'home_location'] as const;
+export type HrBranchAllocationMethod = (typeof HR_BRANCH_ALLOCATION_METHODS)[number];
+export type HrPayrollBranchAllocationTable = Refine<
+  G.HrPayrollBranchAllocationTable,
+  {
+    allocation_method: Generated<HrBranchAllocationMethod>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -3377,6 +3397,16 @@ export type ProjectsProjectExpenseTable = Refine<
     category: ProjectExpenseCategory;
     currency: Generated<ProjectBudgetCurrency>;
     voucher_handoff_status: Generated<ProjectExpenseVoucherHandoffStatus>;
+  }
+>;
+
+export const PROJECT_TIME_APPROVAL_STATUSES = ['draft', 'submitted', 'approved'] as const;
+export type ProjectTimeApprovalStatus = (typeof PROJECT_TIME_APPROVAL_STATUSES)[number];
+
+export type ProjectsTimeEntryTable = Refine<
+  G.ProjectsTimeEntryTable,
+  {
+    approval_status: Generated<ProjectTimeApprovalStatus>;
   }
 >;
 
@@ -4058,6 +4088,24 @@ export type SignAnchorProviderKind = (typeof SIGN_ANCHOR_PROVIDER_KINDS)[number]
 export const SIGN_ANCHOR_STATUSES = ['pending', 'anchored', 'failed', 'skipped'] as const;
 export type SignAnchorStatus = (typeof SIGN_ANCHOR_STATUSES)[number];
 
+export const SIGN_MESSAGING_CHANNELS = ['zns', 'sms'] as const;
+export type SignMessagingChannel = (typeof SIGN_MESSAGING_CHANNELS)[number];
+
+export const SIGN_MESSAGING_KINDS = ['otp', 'invite', 'reminder'] as const;
+export type SignMessagingKind = (typeof SIGN_MESSAGING_KINDS)[number];
+
+export const SIGN_MESSAGING_STATUSES = ['queued', 'claimed', 'sent', 'failed', 'unknown'] as const;
+export type SignMessagingStatus = (typeof SIGN_MESSAGING_STATUSES)[number];
+
+export type SignMessagingDeliveryTable = Refine<
+  G.SignMessagingDeliveryTable,
+  {
+    channel: SignMessagingChannel;
+    kind: SignMessagingKind;
+    status: Generated<SignMessagingStatus>;
+  }
+>;
+
 export type SignEnvelopeAnchorReceiptTable = Refine<
   G.SignEnvelopeAnchorReceiptTable,
   {
@@ -4290,6 +4338,7 @@ type Refined = Tables<{
   'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
   'ludy_crm.whatsapp_template_send': CrmWhatsappTemplateSendTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
+  'ludy_hr.attendance_bonus_policy': HrAttendanceBonusPolicyTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
@@ -4334,6 +4383,7 @@ type Refined = Tables<{
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
+  'ludy_hr.payroll_branch_allocation': HrPayrollBranchAllocationTable;
   'ludy_hr.payroll_employee': HrPayrollEmployeeTable;
   'ludy_hr.payroll_employment': HrPayrollEmploymentTable;
   'ludy_hr.payroll_leave_entry': HrPayrollLeaveEntryTable;
@@ -4425,6 +4475,7 @@ type Refined = Tables<{
   'ludy_projects.sop_playbook': ProjectsSopPlaybookTable;
   'ludy_projects.sop_playbook_run': ProjectsSopPlaybookRunTable;
   'ludy_projects.task_attachment': G.ProjectsTaskAttachmentTable;
+  'ludy_projects.time_entry': ProjectsTimeEntryTable;
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
   'ludy_sign.brand_settings': G.SignBrandSettingsTable;
   'ludy_sign.bulk_send': SignBulkSendTable;
@@ -4447,6 +4498,8 @@ type Refined = Tables<{
   'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
+  'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
+  'ludy_sign.messaging_settings': G.SignMessagingSettingsTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;
   'ludy_sign.playbook_rule': SignPlaybookRuleTable;

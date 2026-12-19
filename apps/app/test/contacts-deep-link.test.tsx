@@ -164,7 +164,7 @@ describe('Contacts & Companies ?c=<partyId> deep-link (#4994 SG2)', () => {
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain('data-testid="contact-sheet"');
     expect(html).toContain('Tổng quan');
-    expect(html).toContain('Cơ hội &amp; Hội thoại');
+    expect(html).toContain('Deals &amp; Hội thoại');
     expect(html).toContain('Ghi chú &amp; Lịch sử');
     expect(html).toContain(`data-testid="contact-attention-stub" data-party="${PERSON_ID}"`);
     expect(html).toContain('max-md:min-h-11');

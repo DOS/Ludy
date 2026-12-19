@@ -96,6 +96,7 @@ export const AI_FEATURES = {
   'finance.budget_alert': 'finance',
   // Ly's PII-free upcoming recurring sales billing & overdue draft brief (#10100, Wave 5C-A1; Refs #10099): aggregate counts/VND totals only, deterministic AI-off fallback.
   'finance.recurring_sales_brief': 'finance',
+  'finance.document_request_assist': 'finance',
   // The accounting coworker's words on an original (XML) that arrived after its invoice was posted and differs from it or is not verified (#2376): code compared them and the card shows every figure; the model is told closed codes only (which totals differ and which way, whether the lines line up, the signature state), never an amount or a word of the original, and its text is refused as a whole when it holds a digit, a link, a promise, a claim that something was done, advice or a verdict.
   'finance.original_difference_note': 'finance',
   // The accounting coworker's reading of a question about the books on the Kế toán screen (#5181): it chooses one entry of a closed catalogue of existing reads and a period kind (never a date or a figure), and may add one short sentence that holds no
@@ -275,6 +276,8 @@ export const AI_FEATURES = {
   'projects.sop_advisor': 'projects',
   // Vy's on-demand Project Expense Cost & Receipt Auditor (#10308, Wave 32C Slice 3): read-only, manager-gated, <<< >>> fenced expense titles/vendors/notes, deterministic decimal.js metrics & flags, fail-closed verifier + 100% deterministic AI-off fallback.
   'projects.expense_cost_audit': 'projects',
+  // Vy's on-demand CRM Quote Scope-to-Plan Kickoff Advisor (#10315, Wave 32A Slice 3): proposal-only, caller-scoped crm.quote.get + PII-stripped quote lines + active SOP playbooks (no Wiki markdown per ADR-0037), <<< >>> fenced text, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.crm_kickoff_plan': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.
@@ -287,6 +290,8 @@ export const AI_FEATURES = {
   'projects.portal_feedback_digest': 'projects',
   // Vy's client-safe status reply drafter for portal feedback (#9788, Wave 29B Slice 3): <<< >>> fenced untrusted feedback, strict internal cost/margin/expense redaction, summaryNumbersOutside + link/contact/injection guards, 100% deterministic VI/EN fallback across 3 verdicts x 2 tones; zero DB writes.
   'projects.portal_reply_draft': 'projects',
+  // Vy's client-safe missing-docs reminder drafter for client portal document requests (#10331, Wave 32B Slice 3): zero tools, <<< >>> fenced untrusted text, link-free Zalo + Email drafts, fail-closed verifier, 100% deterministic VI/EN fallback across polite/firm/empty; zero DB writes and zero auto-send.
+  'projects.portal_doc_reminder_draft': 'projects',
   // Vy's schedule & deadline risk helper (#8918, Wave 19C Slice 4): <<< >>> fenced board tasks/milestones/seats, strict taskId & weekday YYYY-MM-DD grounding, deterministic AI-off fallback, strictly read-only.
   'projects.schedule_risk_assist': 'projects',
   // Vy's omnichannel roadmap signal match suggestions (#4492): suggests up to 3 existing items or 1 tainted new-idea draft, never writes signals.

@@ -79,16 +79,36 @@ function fxDiffMemo(fx: VoucherFxSettlement): string {
 
 export interface VoucherJournalEntryLine extends JournalLineDraft {
   isFxDiff?: boolean;
+  isFeeLine?: boolean;
   voucherLineNo?: number;
 }
 
-// The journal of a voucher, keeping track of auto-generated 515/635 FX difference lines so party_id stays null on P&L lines.
+// The journal of a voucher, keeping track of auto-generated 515/635 FX difference lines and net-of-fee bank
+// settlement expense lines so party_id stays null on P&L lines.
 export function buildVoucherJournalEntries(
-  voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description'>,
+  voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description' | 'feeSettlement'>,
 ): VoucherJournalEntryLine[] {
   const total = voucherTotal(voucher.lines);
   const cash = { accountCode: voucher.cashAccount, memo: voucher.description };
   const inflow = isInflow(voucher.type);
+  if (voucher.feeSettlement && voucher.lines.length === 1) {
+    const fee = voucher.feeSettlement;
+    const only = voucher.lines[0]!;
+    const feeMemo = `Phí ngân hàng / cổng thanh toán`.slice(0, 300);
+    const controlMemo = lineMemo(only, voucher.description);
+    const lines: Array<Omit<VoucherJournalEntryLine, 'lineNo'>> = inflow
+      ? [
+          { ...cash, debit: total, credit: '0' },
+          { accountCode: fee.feeAccount, debit: toMoney(money(fee.feeAmount)), credit: '0', memo: feeMemo, isFeeLine: true, voucherLineNo: 1 },
+          { accountCode: only.account, debit: '0', credit: toMoney(money(fee.invoiceOpenAmount)), memo: controlMemo, voucherLineNo: 1 },
+        ]
+      : [
+          { accountCode: only.account, debit: toMoney(money(fee.invoiceOpenAmount)), credit: '0', memo: controlMemo, voucherLineNo: 1 },
+          { accountCode: fee.feeAccount, debit: toMoney(money(fee.feeAmount)), credit: '0', memo: feeMemo, isFeeLine: true, voucherLineNo: 1 },
+          { ...cash, debit: '0', credit: total },
+        ];
+    return lines.map((l, i) => ({ lineNo: i + 1, ...l }));
+  }
   const lineEntries = (line: VoucherProposalLine, idx: number): Array<Omit<VoucherJournalEntryLine, 'lineNo'>> => {
     const voucherLineNo = idx + 1;
     const fx = line.fxSettlement;
@@ -127,8 +147,8 @@ export function buildVoucherJournalEntries(
 // The journal of a voucher. The cash or bank line carries the total; each voucher line is its own journal line, in the
 // order entered, so a voucher settling two invoices of one vendor shows both. Money in is written debit first (the
 // cash line), money out debit first too (the lines, then the cash line), as accountants write them.
-export function buildVoucherJournal(voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description'>): JournalLineDraft[] {
-  return buildVoucherJournalEntries(voucher).map(({ isFxDiff: _isFxDiff, voucherLineNo: _voucherLineNo, ...line }) => line);
+export function buildVoucherJournal(voucher: Pick<CashVoucherProposal, 'type' | 'cashAccount' | 'lines' | 'description' | 'feeSettlement'>): JournalLineDraft[] {
+  return buildVoucherJournalEntries(voucher).map(({ isFxDiff: _isFxDiff, isFeeLine: _isFeeLine, voucherLineNo: _voucherLineNo, ...line }) => line);
 }
 
 // The journal entry's description: the voucher's code and reason, and the party when there is one.

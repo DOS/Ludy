@@ -2,7 +2,14 @@
 // Client-side helpers for Ludy Messenger Phase 2B (#9639, Refs #9274):
 // channel partitioning, unread aggregation, @Vy mention detection (Vy-only, DESIGN.md 1.1),
 // optimistic message construction, date grouping, and object-linked record routes.
-import type { MessengerChannelView, MessengerMessageView, MessengerObjectType } from '@ludy/kernel-contract';
+import {
+  PROJECTS_MESSENGER_CARD_PREVIEW_MAX,
+  type MessengerChannelView,
+  type MessengerMessageView,
+  type MessengerObjectType,
+  type ProjectMessengerCardPreviewKind,
+  type ProjectMessengerCardPreviewRequestItem,
+} from '@ludy/kernel-contract';
 import type { AiAvailabilityStatus } from './ai-availability.ts';
 
 export const MESSENGER_QUICK_REACTIONS = ['👍', '❤️', '🎉', '👀', '✅'] as const;
@@ -192,4 +199,181 @@ export function messengerObjectThreadPath(
   objectId: string,
 ): string {
   return `/${encodeURIComponent(slug)}/messenger?objectType=${encodeURIComponent(objectType)}&objectId=${encodeURIComponent(objectId)}`;
+}
+
+/** Builds a Ludy Messenger deep link back to a channel and optional thread message. */
+export function messengerMessageThreadPath(
+  slug: string,
+  channelId: string | null | undefined,
+  messageId?: string | null | undefined,
+): string {
+  const base = `/${encodeURIComponent(slug)}/messenger`;
+  if (!channelId) return base;
+  const params = new URLSearchParams({ channel: channelId });
+  if (messageId) params.set('thread', messageId);
+  return `${base}?${params.toString()}`;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const URL_TOKEN_RE = /https?:\/\/[^\s<>()[\]"']+|(?:^|[\s([{"',;])(\/[^\s<>()[\]"']+)/gi;
+
+/** Stable composite lookup key for a project or task preview card. */
+export function cardPreviewKey(kind: ProjectMessengerCardPreviewKind, id: string): string {
+  return `${kind}:${id.toLowerCase()}`;
+}
+
+function parseProjectTaskUrlCandidate(
+  rawToken: string,
+  resolvedOrigin: string | null,
+  currentSlug?: string | null,
+): ProjectMessengerCardPreviewRequestItem | null {
+  const cleaned = rawToken.replace(/[.,;:!?)'"]+$/, '');
+  if (cleaned.length === 0) return null;
+
+  let parsed: URL;
+  try {
+    if (/^https?:\/\//i.test(cleaned)) {
+      if (!resolvedOrigin) return null;
+      parsed = new URL(cleaned);
+      if (parsed.origin !== resolvedOrigin) return null;
+    } else if (cleaned.startsWith('/') && !cleaned.startsWith('//')) {
+      parsed = new URL(cleaned, 'https://ludy.invalid');
+    } else {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  let urlSlug: string | undefined;
+  let resourceSegment: string | undefined;
+  let idSegment: string | undefined;
+
+  if (segments.length === 2) {
+    [resourceSegment, idSegment] = segments;
+  } else if (segments.length === 3 && segments[0] !== 'o') {
+    [urlSlug, resourceSegment, idSegment] = segments;
+  } else if (segments.length === 4 && segments[0] === 'o') {
+    [, urlSlug, resourceSegment, idSegment] = segments;
+  } else {
+    return null;
+  }
+
+  if (
+    urlSlug &&
+    typeof currentSlug === 'string' &&
+    currentSlug.length > 0 &&
+    urlSlug.toLowerCase() !== currentSlug.toLowerCase()
+  ) {
+    return null;
+  }
+
+  if (!idSegment || !UUID_RE.test(idSegment)) return null;
+
+  if (resourceSegment === 'projects') {
+    const taskParam = parsed.searchParams.get('task');
+    if (taskParam && UUID_RE.test(taskParam)) {
+      return { kind: 'task', id: taskParam.toLowerCase() };
+    }
+    return { kind: 'project', id: idSegment.toLowerCase() };
+  }
+  if (resourceSegment === 'tasks') {
+    return { kind: 'task', id: idSegment.toLowerCase() };
+  }
+  return null;
+}
+
+/** Extracts deduplicated project/task card preview refs from a single non-deleted Messenger message. */
+export function extractProjectTaskRefsFromMessage(
+  message: Pick<MessengerMessageView, 'body' | 'deletedAt' | 'objectType' | 'objectId'>,
+  currentOrigin?: string | null,
+  currentSlug?: string | null,
+): ProjectMessengerCardPreviewRequestItem[] {
+  if (message.deletedAt !== null) return [];
+
+  const resolvedOrigin =
+    currentOrigin !== undefined
+      ? currentOrigin
+      : typeof window !== 'undefined' && typeof window.location?.origin === 'string' && window.location.origin !== 'null'
+        ? window.location.origin
+        : null;
+
+  const seen = new Set<string>();
+  const refs: ProjectMessengerCardPreviewRequestItem[] = [];
+  const pushRef = (item: ProjectMessengerCardPreviewRequestItem) => {
+    const key = cardPreviewKey(item.kind, item.id);
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push(item);
+  };
+
+  if (
+    (message.objectType === 'project' || message.objectType === 'task') &&
+    typeof message.objectId === 'string' &&
+    UUID_RE.test(message.objectId)
+  ) {
+    pushRef({ kind: message.objectType, id: message.objectId.toLowerCase() });
+  }
+
+  if (message.body.length > 0) {
+    URL_TOKEN_RE.lastIndex = 0;
+    let match: RegExpExecArray | null = URL_TOKEN_RE.exec(message.body);
+    while (match !== null) {
+      const candidate = match[1] ?? match[0];
+      const extracted = parseProjectTaskUrlCandidate(candidate, resolvedOrigin, currentSlug);
+      if (extracted) pushRef(extracted);
+      match = URL_TOKEN_RE.exec(message.body);
+    }
+  }
+
+  return refs;
+}
+
+/** Extracts deduplicated project/task refs across messages and the active channel for a single batched cardPreview fetch. */
+export function extractProjectTaskRefsFromMessages(
+  messages: ReadonlyArray<Pick<MessengerMessageView, 'body' | 'deletedAt' | 'objectType' | 'objectId'>>,
+  activeChannel?: Pick<MessengerChannelView, 'objectType' | 'objectId'> | null,
+  currentOrigin?: string | null,
+  currentSlug?: string | null,
+): ProjectMessengerCardPreviewRequestItem[] {
+  const seen = new Set<string>();
+  const refs: ProjectMessengerCardPreviewRequestItem[] = [];
+  const pushRef = (item: ProjectMessengerCardPreviewRequestItem) => {
+    const key = cardPreviewKey(item.kind, item.id);
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push(item);
+  };
+
+  if (
+    activeChannel &&
+    (activeChannel.objectType === 'project' || activeChannel.objectType === 'task') &&
+    typeof activeChannel.objectId === 'string' &&
+    UUID_RE.test(activeChannel.objectId)
+  ) {
+    pushRef({ kind: activeChannel.objectType, id: activeChannel.objectId.toLowerCase() });
+  }
+
+  for (const msg of messages) {
+    for (const item of extractProjectTaskRefsFromMessage(msg, currentOrigin, currentSlug)) {
+      pushRef(item);
+    }
+  }
+
+  return refs;
+}
+
+/** Splits card preview request items into chunks of at most PROJECTS_MESSENGER_CARD_PREVIEW_MAX (20). */
+export function chunkCardPreviewRefs(
+  refs: readonly ProjectMessengerCardPreviewRequestItem[],
+  chunkSize = PROJECTS_MESSENGER_CARD_PREVIEW_MAX,
+): ProjectMessengerCardPreviewRequestItem[][] {
+  if (refs.length === 0) return [];
+  const size = Math.max(1, Math.min(PROJECTS_MESSENGER_CARD_PREVIEW_MAX, Math.floor(chunkSize)));
+  const chunks: ProjectMessengerCardPreviewRequestItem[][] = [];
+  for (let i = 0; i < refs.length; i += size) {
+    chunks.push(refs.slice(i, i + size));
+  }
+  return chunks;
 }

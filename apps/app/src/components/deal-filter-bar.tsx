@@ -113,7 +113,7 @@ export function DealFilterBar({
   return (
     <FilterBar
       variant="embedded"
-      className="mb-4 rounded-xl border border-border"
+      className="mb-2.5 shrink-0 rounded-xl border border-border"
       role="search"
       aria-label={t('filters.label')}
       hasActiveFilters={filtered}

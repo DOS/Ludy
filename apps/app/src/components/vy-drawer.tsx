@@ -2,7 +2,7 @@
 // Global Top Bar Vy quick drawer (#4926, #7940): renders a non-modal docked right rail on desktop (>= 1024px)
 // so main content reflows side-by-side without a dimmed backdrop, and falls back to a slide-over Sheet on
 // mobile/tablet (< 1024px). Grounded in `vy.use` and AI meter state, with deterministic shortcuts when AI is off.
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { type AiMeter as AiMeterData, type TodayItem } from '@ludy/kernel-contract';
@@ -15,6 +15,7 @@ import type { Role } from '../lib/members.ts';
 import { matchHomeVyTargets } from '../lib/home-vy.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { resolveVyDrawerStatus } from '../lib/vy.ts';
+import type { VyBackgroundRunStatus } from '../lib/vy-floating-dock.ts';
 import { CoworkerChatPanel } from './coworker-chat-drawer.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 
@@ -92,6 +93,8 @@ export function VyDrawerBody({
   modules,
   prompt = null,
   canApproveFinance = false,
+  keepStreamAliveWhenClosed = false,
+  onBackgroundStatusChange,
 }: {
   orgId?: string | undefined;
   slug: string;
@@ -108,6 +111,8 @@ export function VyDrawerBody({
   modules: readonly string[];
   prompt?: string | null | undefined;
   canApproveFinance?: boolean | undefined;
+  keepStreamAliveWhenClosed?: boolean | undefined;
+  onBackgroundStatusChange?: ((status: VyBackgroundRunStatus) => void) | undefined;
 }) {
   const t = useTranslations('nav.vyDrawer');
   const tChat = useTranslations('coworkerChat');
@@ -129,17 +134,21 @@ export function VyDrawerBody({
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
 
   useEffect(() => {
-    if (prompt && prompt !== submittedPrompt) {
+    if (!prompt) {
+      if (submittedPrompt !== null) setSubmittedPrompt(null);
+      return;
+    }
+    if (prompt !== submittedPrompt) {
       setDraftText(prompt);
       composerRef.current?.focus();
-      // Auto-submit the initial prompt if ready and it hasn't been submitted yet
+      // Auto-submit the initial prompt as soon as CoworkerChatPanel finishes loading coworkersQuery
       if (status === 'ready' && chatPanelRef.current && chatIsReady && !chatIsStreaming) {
         chatPanelRef.current.submitMessage(prompt);
         setSubmittedPrompt(prompt);
         setDraftText('');
       }
     }
-  }, [prompt, status, submittedPrompt]);
+  }, [prompt, status, submittedPrompt, chatIsReady, chatIsStreaming]);
   const effectivePrompt = selectedQuickPrompt ?? (draftText.trim() ? draftText : null);
   const matchedTargets = effectivePrompt ? matchHomeVyTargets(effectivePrompt, { modules, role, canApproveFinance }) : [];
 
@@ -292,6 +301,8 @@ export function VyDrawerBody({
                 hideComposer
                 onReadyChange={setChatIsReady}
                 onStreamingChange={setChatIsStreaming}
+                keepStreamAliveWhenClosed={keepStreamAliveWhenClosed}
+                onBackgroundStatusChange={onBackgroundStatusChange}
               />
             )}
           </div>
@@ -413,6 +424,7 @@ export function VyDrawer({
   modules,
   prompt = null,
   canApproveFinance = false,
+  onBackgroundStatusChange,
 }: {
   orgId?: string | undefined;
   slug: string;
@@ -427,23 +439,37 @@ export function VyDrawer({
   modules: readonly string[];
   prompt?: string | null | undefined;
   canApproveFinance?: boolean | undefined;
+  onBackgroundStatusChange?: ((status: VyBackgroundRunStatus) => void) | undefined;
 }) {
   const t = useTranslations('nav.vyDrawer');
   const tc = useTranslations('common');
   
   const isDesktop = useIsDesktopLg();
   const [renderContent, setRenderContent] = useState(open);
+  const [isBackgroundRunning, setIsBackgroundRunning] = useState(false);
   const showContent = open || renderContent;
   const asideRef = useRef<HTMLElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const close = () => onOpenChange(false);
+
+  const handleBackgroundStatusChange = useCallback(
+    (next: VyBackgroundRunStatus) => {
+      setIsBackgroundRunning(next.running);
+      onBackgroundStatusChange?.(next);
+    },
+    [onBackgroundStatusChange],
+  );
+
+  useEffect(() => {
+    setIsBackgroundRunning(false);
+  }, [orgId]);
 
   useEffect(() => {
     if (!isDesktop) {
       setRenderContent(open);
       return;
     }
-    if (open) {
+    if (open || isBackgroundRunning) {
       setRenderContent(true);
       return;
     }
@@ -452,7 +478,7 @@ export function VyDrawer({
       setRenderContent(false);
     }, 250);
     return () => globalThis.clearTimeout(timer);
-  }, [open, isDesktop, renderContent]);
+  }, [open, isDesktop, renderContent, isBackgroundRunning]);
 
   useEffect(() => {
     if (open && isDesktop && typeof document !== 'undefined') {
@@ -497,7 +523,7 @@ export function VyDrawer({
           }
         }}
         onTransitionEnd={(event) => {
-          if (!open && event.target === asideRef.current && event.propertyName === 'width') {
+          if (!open && !isBackgroundRunning && event.target === asideRef.current && event.propertyName === 'width') {
             setRenderContent(false);
           }
         }}
@@ -538,6 +564,8 @@ export function VyDrawer({
               modules={modules}
               prompt={prompt}
               canApproveFinance={canApproveFinance}
+              keepStreamAliveWhenClosed
+              onBackgroundStatusChange={handleBackgroundStatusChange}
             />
           </div>
         ) : null}
@@ -566,6 +594,7 @@ export function VyDrawer({
           modules={modules}
           prompt={prompt}
           canApproveFinance={canApproveFinance}
+          onBackgroundStatusChange={handleBackgroundStatusChange}
         />
       </SheetContent>
     </Sheet>

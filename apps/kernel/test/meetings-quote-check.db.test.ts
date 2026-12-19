@@ -14,7 +14,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { Deal, Quote, QuoteCheckAnswer, QuoteCheckFacts, QuoteCheckStatus } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type QueryContext } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -39,6 +39,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let orgId = '';
+  let db: ReturnType<typeof createDb>;
   let runtime: Runtime;
   let noCrm: Runtime;
   const users: Record<string, string> = {};
@@ -51,6 +52,14 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     runtime.execute<O>(name, input, { actor: asUser(who, aal), orgId });
   const refuses = (promise: Promise<unknown>) =>
     promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
+  const refusesWithStatus = (promise: Promise<unknown>) =>
+    promise.then(
+      () => null,
+      (error: unknown) => {
+        const err = error as { code?: string; status?: number };
+        return { code: err.code ?? 'ERR', status: err.status ?? 0 };
+      },
+    );
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = new pg.Client({ connectionString: adminUrl });
@@ -136,6 +145,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     dealId?: string;
     recorder?: string;
     visibility?: 'org' | 'attendees';
+    language?: 'vi' | 'en';
     publish?: boolean;
     startedAt?: string;
     retentionDays?: number;
@@ -154,7 +164,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
          recorder_user_id, visibility, status, consent_method, consent_confirmed_by,
          consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date
        )
-       VALUES ($1, $2, $3, 'vi', $4::timestamptz, $4::timestamptz + interval '30 minutes', 1800,
+       VALUES ($1, $2, $3, $7, $4::timestamptz, $4::timestamptz + interval '30 minutes', 1800,
                $5, $6, 'ready', 'told_at_start', $5, now(), '1.0', current_date + 30, current_date + 365)`,
       [
         orgId,
@@ -163,6 +173,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
         opts.startedAt ?? '2026-11-20T03:00:00Z',
         users[recorderKey],
         opts.visibility ?? 'org',
+        opts.language ?? 'vi',
       ],
     );
     await sqlAdmin(
@@ -230,7 +241,7 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     url.password = 'test-app-pw';
     const pool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(pool);
-    const db = createDb(pool);
+    db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries],
@@ -662,5 +673,384 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     expect(
       await refuses(runMeetingQuoteCheck(deps(), orgId, asUser('seller'), quote.id, { quoteVersion: quote.version + 1 })),
     ).toBe('STALE_VERSION');
+  });
+
+  type CrmQuoteOverride = (ctx: QueryContext, input: unknown, orig: (ctx: QueryContext, input: unknown) => Promise<unknown>) => Promise<unknown>;
+
+  const runtimeWithCrmQuoteOverride = (override: CrmQuoteOverride): Runtime =>
+    new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...meetingsCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...crmQueries.map((q) => {
+          if (q.name !== 'crm.quote.get') return q;
+          const orig = q.handler as (ctx: QueryContext, input: unknown) => Promise<unknown>;
+          return {
+            ...q,
+            handler: (ctx: QueryContext, input: unknown) => override(ctx, input, orig),
+          } as (typeof crmQueries)[number];
+        }),
+        ...meetingsQueries,
+      ],
+    });
+
+  async function waitForBlockedOnPid(holdPid: number): Promise<void> {
+    await admin(async (c) => {
+      for (let i = 0; i < 400; i += 1) {
+        const blocked = await c.query<{ pid: number }>(
+          `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
+          [holdPid],
+        );
+        if (blocked.rows.length > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      throw new Error(`Timed out waiting for a transaction to block on pid ${holdPid}`);
+    });
+  }
+
+  it('refuses direct meetings.quote_check.facts before loading quote financials when summary is off, vy.use is revoked, kill switch is engaged, or budget is spent (#10299)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách Facts Gate 10299');
+    await seedMeeting({ dealId: deal.id, visibility: 'org' });
+
+    let quoteLookupCalls = 0;
+    const trackedRuntime = runtimeWithCrmQuoteOverride((ctx, input, orig) => {
+      quoteLookupCalls += 1;
+      return orig(ctx, input);
+    });
+    const directFacts = () =>
+      trackedRuntime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+
+    // Wrap state toggles in try/finally so an early assertion failure never leaks state into subsequent tests.
+    try {
+      // Summary switch off -> SUMMARY_OFF (422) without loading CRM quote financials
+      setSummaryEnabled(false);
+      expect(await refusesWithStatus(directFacts())).toEqual({ code: 'SUMMARY_OFF', status: 422 });
+      expect(quoteLookupCalls).toBe(0);
+      setSummaryEnabled(true);
+
+      // vy.use revoked -> VY_NOT_ALLOWED (403) without loading CRM quote financials
+      await exec('owner', 'kernel.member.permission.set', { userId: users.seller, permission: 'vy.use', allowed: false }, 'aal2');
+      expect(await refusesWithStatus(directFacts())).toEqual({ code: 'VY_NOT_ALLOWED', status: 403 });
+      expect(quoteLookupCalls).toBe(0);
+      await exec('owner', 'kernel.member.permission.set', { userId: users.seller, permission: 'vy.use', allowed: null }, 'aal2');
+
+      // Kill switch engaged -> AI_BUDGET_EXHAUSTED (422) without loading CRM quote financials
+      await sqlAdmin(
+        "INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)",
+        [orgId, users.owner],
+      );
+      expect(await refusesWithStatus(directFacts())).toEqual({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
+      expect(quoteLookupCalls).toBe(0);
+      await sqlAdmin('DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1', [orgId]);
+
+      // Monthly AI budget exhausted -> AI_BUDGET_EXHAUSTED (422) without loading CRM quote financials
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, hard_stop, updated_by)
+         VALUES ($1, 'module', 'meetings', ludy_kernel.ai_budget_spent($1::uuid, 'module', 'meetings'), true, $2)`,
+        [orgId, users.owner],
+      );
+      expect(await refusesWithStatus(directFacts())).toEqual({ code: 'AI_BUDGET_EXHAUSTED', status: 422 });
+      expect(quoteLookupCalls).toBe(0);
+      await sqlAdmin('DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1', [orgId]);
+
+      // auto_draft off -> QUOTE_CHECK_AUTO_DRAFT_OFF (422) without loading CRM quote financials
+      await exec('owner', 'kernel.conversation.auto_draft_set', { autoDraft: false });
+      expect(await refusesWithStatus(directFacts())).toEqual({ code: 'QUOTE_CHECK_AUTO_DRAFT_OFF', status: 422 });
+      expect(quoteLookupCalls).toBe(0);
+      await exec('owner', 'kernel.conversation.auto_draft_set', { autoDraft: true });
+
+      // Once all gates are open, direct facts succeeds and loads the quote once.
+      const ok = await directFacts();
+      expect(quoteLookupCalls).toBe(1);
+      expect(ok.meetings).toHaveLength(1);
+    } finally {
+      setSummaryEnabled(true);
+      await exec('owner', 'kernel.conversation.auto_draft_set', { autoDraft: true });
+      await exec('owner', 'kernel.member.permission.set', { userId: users.seller, permission: 'vy.use', allowed: null }, 'aal2');
+      await sqlAdmin('DELETE FROM ludy_kernel.kill_switch WHERE org_id = $1', [orgId]);
+      await sqlAdmin('DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1', [orgId]);
+    }
+  });
+
+  it('recovers 4th+ older eligible published meetings past newer unflagged contact-detail and control-char-only meetings (#10299)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách Chống Đói 10299');
+
+    // Seed 3 eligible older meetings (newest of the 3 is English so language should resolve to 'en').
+    const old1 = await seedMeeting({
+      dealId: deal.id,
+      visibility: 'org',
+      language: 'vi',
+      startedAt: '2026-10-01T03:00:00Z',
+      decisions: ['Chốt thời hạn triển khai 30 ngày.'],
+      items: [],
+    });
+    const old2 = await seedMeeting({
+      dealId: deal.id,
+      visibility: 'org',
+      language: 'vi',
+      startedAt: '2026-10-02T03:00:00Z',
+      decisions: ['Chốt chiết khấu 5% cho hợp đồng năm.'],
+      items: [],
+    });
+    const old3 = await seedMeeting({
+      dealId: deal.id,
+      visibility: 'org',
+      language: 'en',
+      startedAt: '2026-10-03T03:00:00Z',
+      decisions: ['Agreed 10% volume discount for standard plan.'],
+      items: [],
+    });
+
+    // Seed 13 newer meetings (crossing CANDIDATE_MEETINGS_BATCH_SIZE = 12) whose published content is only
+    // unflagged contact-detail items or control/format-char-only decisions.
+    for (let i = 1; i <= 13; i += 1) {
+      const day = String(i).padStart(2, '0');
+      // In DESC order, i = 13..3 are rows 1..11, while i = 2 and i = 1 share 2026-11-02 so they straddle
+      // the 12-row batch boundary (12th row of batch 1 and 1st row of batch 2) and exercise keyset tie-breaking on m.id.
+      const startedAt = i <= 2 ? '2026-11-02T03:00:00Z' : `2026-11-${day}T03:00:00Z`;
+      if (i % 2 === 1) {
+        const contactOnlyId = await seedMeeting({
+          dealId: deal.id,
+          visibility: 'org',
+          language: 'vi',
+          startedAt,
+          decisions: ['Quyết định tạm'],
+          items: [{ title: `CANARY_STARVE_PHONE_${i} gọi 0912345678`, contactInTitle: false }],
+        });
+        await sqlAdmin(
+          `UPDATE ludy_meetings.meeting_result SET decisions = '[]'::jsonb
+           WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+          [orgId, contactOnlyId],
+        );
+      } else {
+        const controlOnlyId = await seedMeeting({
+          dealId: deal.id,
+          visibility: 'org',
+          language: 'vi',
+          startedAt,
+          decisions: ['Quyết định tạm'],
+          items: [],
+        });
+        await sqlAdmin(
+          `UPDATE ludy_meetings.meeting_result SET decisions = $3::jsonb
+           WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+          [orgId, controlOnlyId, JSON.stringify(['\u200b\u0007', '\u200c\ufeff'])],
+        );
+      }
+    }
+
+    const status = await quoteCheckStatusOf(deps(), orgId, asUser('seller'), quote.id);
+    expect(status.available).toBe(true);
+    expect(status.enabled).toBe(true);
+    expect(status.meetingCount).toBe(3);
+
+    const facts = await runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+    expect(facts.language).toBe('en');
+    expect(facts.meetings.map((m) => m.meetingId)).toEqual([old3, old2, old1]);
+    expect(JSON.stringify(facts)).not.toContain('CANARY_STARVE_PHONE_');
+    expect(JSON.stringify(facts)).not.toContain('0912345678');
+  });
+
+  it('bounds action_item reads per meeting while preserving exact cut accounting across overflow rows (#10299)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách Bounded Cut 10299');
+    const decisions = Array.from({ length: 32 }, (_, i) => `Quyết định ${i + 1}`);
+    const meetingId = await seedMeeting({
+      dealId: deal.id,
+      visibility: 'org',
+      decisions,
+      items: [],
+    });
+
+    // Seed 225 clean published action items (exceeding ACTION_ITEMS_FETCH_PER_MEETING = 200) plus unflagged contact items
+    // BOTH inside the initial 200 window (1, 2) and in the overflow tail (500, 501); all must be dropped without inflating cut.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, flags, transcript_seconds)
+       SELECT $1, $2, 'Mục việc sạch ' || g::text, 'Lan', 'tuần sau', 'published', '[]'::jsonb, g + 10
+       FROM generate_series(1, 225) AS g`,
+      [orgId, meetingId],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, flags, transcript_seconds)
+       VALUES
+         ($1, $2, 'CANARY_CUT_PHONE_1 gọi 0912345678', 'Lan', 'tuần sau', 'published', '[]'::jsonb, 1),
+         ($1, $2, 'CANARY_CUT_PHONE_2 mail test@example.com', 'Lan', 'tuần sau', 'published', '[]'::jsonb, 2),
+         ($1, $2, 'CANARY_CUT_PHONE_3 gọi 0987654321', 'Lan', 'tuần sau', 'published', '[]'::jsonb, 500),
+         ($1, $2, 'CANARY_CUT_PHONE_4 mail tail@example.com', 'Lan', 'tuần sau', 'published', '[]'::jsonb, 501)`,
+      [orgId, meetingId],
+    );
+
+    const facts = await runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+    expect(facts.meetings).toHaveLength(1);
+    expect(facts.meetings[0]?.decisions).toHaveLength(30);
+    expect(facts.meetings[0]?.items).toHaveLength(30);
+    expect(facts.meetings[0]?.items[0]?.title).toBe('Mục việc sạch 1');
+    expect(facts.meetings[0]?.items[29]?.title).toBe('Mục việc sạch 30');
+    // 2 decisions cut (32 - 30) + 195 clean action items cut (225 - 30) = 197; all 4 unflagged contact items (head + overflow tail) are dropped, not cut.
+    expect(facts.cut).toBe(197);
+    expect(JSON.stringify(facts)).not.toContain('CANARY_CUT_PHONE_');
+
+    // Also verify clean items placed past row 200 behind 205 unflagged contact-detail items are recovered (no clean-item starvation).
+    const { deal: dealTail, quote: quoteTail } = await seedDealAndQuote('Khách Overflow Clean 10299');
+    const tailMeetingId = await seedMeeting({
+      dealId: dealTail.id,
+      visibility: 'org',
+      decisions: ['Quyết định tạm'],
+      items: [],
+    });
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting_result SET decisions = '[]'::jsonb
+       WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+      [orgId, tailMeetingId],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, flags, transcript_seconds)
+       SELECT $1, $2, 'CANARY_HEAD_CONTACT_' || g::text || ' 0912345678', 'Lan', 'tuần sau', 'published', '[]'::jsonb, g
+       FROM generate_series(1, 205) AS g`,
+      [orgId, tailMeetingId],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, flags, transcript_seconds)
+       VALUES
+         ($1, $2, 'Mục việc sạch sau dòng 200 A', 'Lan', 'tuần sau', 'published', '[]'::jsonb, 206),
+         ($1, $2, 'Mục việc sạch sau dòng 200 B', 'Lan', 'tuần sau', 'published', '[]'::jsonb, NULL)`,
+      [orgId, tailMeetingId],
+    );
+    const tailFacts = await runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quoteTail.id }, { actor: asUser('seller'), orgId });
+    expect(tailFacts.meetings).toHaveLength(1);
+    expect(tailFacts.meetings[0]?.meetingId).toBe(tailMeetingId);
+    expect(tailFacts.meetings[0]?.items.map((i) => i.title)).toEqual([
+      'Mục việc sạch sau dòng 200 A',
+      'Mục việc sạch sau dòng 200 B',
+    ]);
+    expect(tailFacts.cut).toBeUndefined();
+    expect(JSON.stringify(tailFacts)).not.toContain('CANARY_HEAD_CONTACT_');
+  });
+
+  it('uses deterministic ctx.now Vietnam midnight cutoffs for text_retention_date across status, facts, and start (#10299)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách Mốc Giờ VN 10299');
+    const meetingId = await seedMeeting({
+      dealId: deal.id,
+      visibility: 'org',
+      decisions: ['Chốt điều khoản thanh toán trong 15 ngày.'],
+    });
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting SET text_retention_date = '2028-06-15'::date WHERE org_id = $1 AND id = $2`,
+      [orgId, meetingId],
+    );
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 2028-06-14 23:59:59+07:00 -> Vietnam day is 2028-06-14 (< 2028-06-15), still readable.
+      vi.setSystemTime(new Date('2028-06-14T16:59:59.000Z'));
+      const beforeStatus = await runtime.query<QuoteCheckStatus>('meetings.quote_check.status', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+      expect(beforeStatus).toMatchObject({ available: true, enabled: true, meetingCount: 1 });
+      const beforeFacts = await runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+      expect(beforeFacts.meetings.map((m) => m.meetingId)).toEqual([meetingId]);
+      const beforeStart = await exec<{ quoteId: string; runId: string }>('seller', 'meetings.quote_check.start', { quoteId: quote.id });
+      expect(beforeStart.quoteId).toBe(quote.id);
+
+      // 2028-06-15 00:00:00+07:00 -> Vietnam day is 2028-06-15 (not > text_retention_date), excluded deterministically.
+      vi.setSystemTime(new Date('2028-06-14T17:00:00.000Z'));
+      const atMidnightStatus = await runtime.query<QuoteCheckStatus>('meetings.quote_check.status', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+      expect(atMidnightStatus).toEqual({
+        quoteId: quote.id,
+        available: false,
+        enabled: false,
+        reason: 'no_minutes',
+        meetingCount: 0,
+        estimate: null,
+      });
+      const atMidnightFacts = await runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+      expect(atMidnightFacts.meetings).toEqual([]);
+      expect(await refuses(exec('seller', 'meetings.quote_check.start', { quoteId: quote.id }))).toBe('QUOTE_CHECK_NO_MINUTES');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('degrades CRM FORBIDDEN to no_crm on status and MODULE_OFF on facts and start without leaking quote existence (#10299)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách CRM Forbidden 10299');
+    await seedMeeting({ dealId: deal.id, visibility: 'org' });
+
+    const forbiddenCrm = runtimeWithCrmQuoteOverride(async () => {
+      throw new DomainError('FORBIDDEN', 403, 'Không có quyền đọc báo giá CRM');
+    });
+
+    expect(
+      await forbiddenCrm.query<QuoteCheckStatus>('meetings.quote_check.status', { quoteId: quote.id }, { actor: asUser('seller'), orgId }),
+    ).toEqual({
+      quoteId: quote.id,
+      available: false,
+      enabled: false,
+      reason: 'no_crm',
+      meetingCount: 0,
+      estimate: null,
+    });
+    expect(
+      await refusesWithStatus(forbiddenCrm.query('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId })),
+    ).toEqual({ code: 'MODULE_OFF', status: 404 });
+    expect(
+      await refusesWithStatus(forbiddenCrm.execute('meetings.quote_check.start', { quoteId: quote.id }, { actor: asUser('seller'), orgId })),
+    ).toEqual({ code: 'MODULE_OFF', status: 404 });
+  });
+
+  it('serializes concurrent meetings.quote_check.start calls per (orgId, quoteId) via pg_advisory_xact_lock (#10299)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách Lock Start 10299');
+    await seedMeeting({ dealId: deal.id, visibility: 'org' });
+
+    // 1. Holding the exact (orgId, quoteId) advisory lock blocks quote_check.start before creating any ai_run.
+    const beforeRunCount = Number(
+      (
+        await sqlAdmin<{ n: string }>(
+          "SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.quote_check'",
+          [orgId],
+        )
+      ).rows[0]!.n,
+    );
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    let pending: Promise<{ quoteId: string; runId: string }> = Promise.resolve({ quoteId: '', runId: '' });
+    try {
+      await holder.query('BEGIN');
+      const holdPid = (await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+      await holder.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
+        `meetings.quote_check.start:${orgId.toLowerCase()}:${quote.id.toLowerCase()}`,
+      ]);
+      pending = exec<{ quoteId: string; runId: string }>('seller', 'meetings.quote_check.start', { quoteId: quote.id });
+      await waitForBlockedOnPid(holdPid);
+      const blockedRunCount = Number(
+        (
+          await sqlAdmin<{ n: string }>(
+            "SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.quote_check'",
+            [orgId],
+          )
+        ).rows[0]!.n,
+      );
+      expect(blockedRunCount).toBe(beforeRunCount);
+      await holder.query('COMMIT');
+      const started = await pending;
+      expect(started.quoteId).toBe(quote.id);
+      expect(started.runId).toMatch(/^[0-9a-f-]{36}$/i);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      await holder.end();
+      await pending.catch(() => undefined);
+    }
+
+    // 2. Two concurrent quote_check.start calls on the same quote serialize cleanly (one supersedes the other, never leaving two live runs).
+    const [first, second] = await Promise.all([
+      exec<{ quoteId: string; runId: string }>('seller', 'meetings.quote_check.start', { quoteId: quote.id }),
+      exec<{ quoteId: string; runId: string }>('seller', 'meetings.quote_check.start', { quoteId: quote.id }),
+    ]);
+    expect(first.runId).not.toBe(second.runId);
+    const pairRows = (
+      await sqlAdmin<{ id: string; status: string; error: string | null }>(
+        'SELECT id, status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = ANY($2::uuid[])',
+        [orgId, [first.runId, second.runId]],
+      )
+    ).rows;
+    expect(pairRows).toHaveLength(2);
+    expect(pairRows.filter((r) => r.status === 'running')).toHaveLength(1);
+    expect(pairRows.filter((r) => r.status === 'cancelled' && r.error === 'RUN_SUPERSEDED')).toHaveLength(1);
   });
 });

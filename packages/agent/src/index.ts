@@ -32,6 +32,7 @@ export * from './household-qtt.ts';
 export * from './cash-forecast.ts';
 export * from './budget-alert.ts';
 export * from './recurring-sales-brief.ts';
+export * from './document-request-assist.ts';
 export * from './overview.ts';
 // The text checks expense-variance.ts exports for unusual-entries.ts are internal to the package: only the feature's own surface is public.
 export {
@@ -97,6 +98,7 @@ export * from './project-cash-gap-brief.ts';
 export * from './project-retainer-advisor.ts';
 export * from './project-sop-advisor.ts';
 export * from './project-expense-cost-audit.ts';
+export * from './project-crm-kickoff.ts';
 export * from './teamwork-mobile-brief.ts';
 export * from './project-handover.ts';
 export * from './project-bulk-triage.ts';
@@ -201,6 +203,7 @@ export * from './project-cycle-summary.ts';
 export * from './project-portal.ts';
 export * from './project-portal-feedback-digest.ts';
 export * from './project-portal-reply-draft.ts';
+export * from './project-portal-doc-reminder.ts';
 export * from './project-schedule-assist.ts';
 export * from './meeting-portal-update.ts';
 export * from './project-roadmap.ts';

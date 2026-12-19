@@ -17,7 +17,7 @@ import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
 import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } from './hr-notification-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
+import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, LISTENING_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { runChannelAvatarSyncJob } from './channel-avatar-sync.ts';
@@ -198,6 +198,8 @@ import {
   runSignHookSweep,
   type SignHookJob,
 } from './sign-hook.ts';
+import { runSignSmsDelivery, type SignMessagingDeliverJob } from './sign-messaging.ts';
+import type { SignMessagingDeliveryReadResult } from '@ludy/mod-sign';
 import {
   SIGN_ANCHOR_JOB_EXPIRE_SECONDS,
   SIGN_ANCHOR_RETRY_DELAY_SECONDS,
@@ -3003,6 +3005,138 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.signHookSweep);
   }
 
+  // Opt-in BYO Zalo ZNS & SMS OTP / signer push delivery (eSign Wave 35B Slice 102, #10247, Gap A10):
+  // - sign-zns-deliver (QUEUE_EGRESS: CHANNELS) sends fixed Zalo-approved templates via channels.publishers.zalo_oa.sendZnsTemplate with retryLimit: 0.
+  // - sign-sms-deliver (QUEUE_EGRESS: ['tenant_url']) sends signed HTTPS webhooks via postSigned (egressFetch) + CredentialBroker with retryLimit: 0.
+  if (deps.runtime.installed('sign')) {
+    await boss.work<SignMessagingDeliverJob>(QUEUES.signZnsDeliver, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, deliveryId } = job.data;
+      const actor = { type: 'system' as const, component: 'sign.messaging.zns' };
+      const ctx = { actor, orgId };
+      if (!(await deps.runtime.appOn(orgId, 'sign', { fresh: true }))) {
+        return;
+      }
+      const payload = await deps.runtime.query<SignMessagingDeliveryReadResult | null>(
+        'sign.messaging.delivery_read',
+        { deliveryId },
+        ctx,
+      );
+      if (!payload || payload.channel !== 'zns' || !payload.znsChannelConnectionId || !payload.znsTemplateId) {
+        await deps.runtime.execute(
+          'sign.messaging.delivery_settle',
+          { deliveryId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND', onlyUnclaimed: true },
+          ctx,
+        );
+        return;
+      }
+      const broker = deps.channels?.broker;
+      const publisher = deps.channels?.publishers?.zalo_oa;
+      if (!broker || !publisher?.sendZnsTemplate) {
+        await deps.runtime.execute(
+          'sign.messaging.delivery_settle',
+          { deliveryId, status: 'failed', errorCode: 'ZALO_ZNS_NOT_CONFIGURED', onlyUnclaimed: true },
+          ctx,
+        );
+        return;
+      }
+      let secret: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>(
+          'kernel.channel.credential',
+          { connectionId: payload.znsChannelConnectionId },
+          ctx,
+        );
+        secret = broker.open(
+          { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+          { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+        );
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
+        await deps.runtime.execute(
+          'sign.messaging.delivery_settle',
+          { deliveryId, status: 'failed', errorCode: code.slice(0, 64), onlyUnclaimed: true },
+          ctx,
+        );
+        return;
+      }
+      const claim = await deps.runtime.execute<{ claimed: boolean }>(
+        'sign.messaging.delivery_claim',
+        { deliveryId },
+        ctx,
+      );
+      if (!claim.claimed) return;
+      let otpCode: string | null = null;
+      if (payload.kind === 'otp') {
+        const minted = payload.otpId
+          ? await deps.runtime.execute<{ code: string; expiresAt: string } | null>(
+              'sign.public.otp_mail_data',
+              { signerId: payload.signerId, otpId: payload.otpId },
+              ctx,
+            )
+          : null;
+        if (!minted?.code) {
+          await deps.runtime.execute(
+            'sign.messaging.delivery_settle',
+            { deliveryId, status: 'failed', errorCode: 'OTP_EXPIRED_BEFORE_SEND' },
+            ctx,
+          );
+          return;
+        }
+        otpCode = minted.code;
+      }
+      const templateData: Record<string, string> =
+        payload.kind === 'otp' && otpCode
+          ? {
+              otp: otpCode,
+              doc_title: payload.docTitle,
+              org_name: payload.orgName,
+            }
+          : {
+              signer_name: payload.signerName,
+              doc_title: payload.docTitle,
+              org_name: payload.orgName,
+              notice_kind: payload.kind,
+            };
+      let result: { kind: 'sent'; msgId: string } | { kind: 'failed' | 'unknown'; code: string };
+      try {
+        result = await publisher.sendZnsTemplate({
+          secret,
+          phone: payload.phone,
+          templateId: payload.znsTemplateId,
+          templateData,
+          trackingId: payload.deliveryId,
+        });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'ZALO_ZNS_ERROR';
+        result = { kind: 'unknown', code: code.slice(0, 64) };
+      }
+      await deps.runtime.execute(
+        'sign.messaging.delivery_settle',
+        {
+          deliveryId,
+          status: result.kind,
+          providerMsgId: result.kind === 'sent' ? result.msgId : null,
+          errorCode: result.kind === 'sent' ? null : result.code,
+        },
+        ctx,
+      );
+    });
+    await boss.work<SignMessagingDeliverJob>(QUEUES.signSmsDeliver, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      if (!wakeBroker || wakeBroker.id === 'none') {
+        if (!(await deps.runtime.appOn(job.data.orgId, 'sign', { fresh: true }))) return;
+        await deps.runtime.execute(
+          'sign.messaging.delivery_settle',
+          { deliveryId: job.data.deliveryId, status: 'failed', errorCode: 'SMS_NOT_CONFIGURED', onlyUnclaimed: true },
+          { actor: { type: 'system', component: 'sign.messaging.sms' }, orgId: job.data.orgId },
+        );
+        return;
+      }
+      await runSignSmsDelivery({ runtime: deps.runtime, broker: wakeBroker }, job.data);
+    });
+  }
+
   // Post-seal eSign independent hash anchoring (ADR-0069, #9230): two-stage worker mirroring sign-hook.
   // Default SIGN_HASH_ANCHOR_PROVIDER=none leaves the sweep unscheduled with zero network calls and zero DB writes.
   if (deps.runtime.installed('sign') && getSignHashAnchorProvider().kind !== 'none') {
@@ -4518,6 +4652,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const closingTimer = deps.runtime.installed('finance') ? setInterval(() => void closingSweep(), PERIOD_CLOSING_SWEEP_MS) : null;
   if (closingTimer) void closingSweep();
 
+  // Document-request 3-day reminder proposals (Wave 6A-1; Refs #10430): hourly internal sweep (zero egress)
+  // queueing human-approved reminder cards for due next_remind_at requests without sending outbound email.
+  let remindingDocRequests = false;
+  const documentRequestReminderSweep = async () => {
+    if (remindingDocRequests) return;
+    remindingDocRequests = true;
+    try {
+      const done = await sweepFinanceDocumentRequestReminders({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (done.queued > 0) console.log(`[finance-document-request-reminders] queued ${done.queued} reminder(s) across ${done.orgs} org(s)`);
+    } catch (error) {
+      console.error('[finance-document-request-reminders] sweep', error instanceof Error ? error.name : 'error');
+    } finally {
+      remindingDocRequests = false;
+    }
+  };
+  const documentRequestReminderTimer = deps.runtime.installed('finance')
+    ? setInterval(() => void documentRequestReminderSweep(), DOCUMENT_REQUEST_REMINDER_SWEEP_MS)
+    : null;
+  if (documentRequestReminderTimer) void documentRequestReminderSweep();
+
   // Scheduled client report mail (#704): every 5 minutes, the schedules due queue their mails (sent by the mail queue).
   let reporting = false;
   const reportSweep = async () => {
@@ -5375,6 +5529,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   String(row.payload.envelopeId),
                   row.payload.outcome === 'passed' ? 'passed' : 'failed',
                 );
+              }
+              if (sign && row.type === 'sign.messaging.zns_queued') {
+                const deliveryId = String(row.payload.deliveryId ?? row.payload.delivery_id ?? '');
+                if (deliveryId) {
+                  await boss.send(
+                    QUEUES.signZnsDeliver,
+                    { orgId: row.org_id, deliveryId } satisfies SignMessagingDeliverJob,
+                    { singletonKey: jobKey(row.org_id, QUEUES.signZnsDeliver, deliveryId), retryLimit: 0 },
+                  );
+                }
+              }
+              if (sign && row.type === 'sign.messaging.sms_queued') {
+                const deliveryId = String(row.payload.deliveryId ?? row.payload.delivery_id ?? '');
+                if (deliveryId) {
+                  await boss.send(
+                    QUEUES.signSmsDeliver,
+                    { orgId: row.org_id, deliveryId } satisfies SignMessagingDeliverJob,
+                    { singletonKey: jobKey(row.org_id, QUEUES.signSmsDeliver, deliveryId), retryLimit: 0 },
+                  );
+                }
               }
               let signDocxRecoveryError: unknown;
               let signKycRecoveryError: unknown;
@@ -6887,6 +7061,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     clearInterval(mcpEngageReadsNoticeTimer);
     clearInterval(securityTimer);
     if (closingTimer) clearInterval(closingTimer);
+    if (documentRequestReminderTimer) clearInterval(documentRequestReminderTimer);
     if (reportTimer) clearInterval(reportTimer);
     if (feedTimer) clearInterval(feedTimer);
     if (listeningTimer) clearInterval(listeningTimer);

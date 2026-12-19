@@ -502,6 +502,8 @@ export const EXPORT_TABLES = {
   },
   // eSign (#3323, #3526, #3554, #3811, #3821): envelopes, post-signature obligations, signers (omitting deployment-keyed signer_ip_hash), fields, AI analysis summaries, hash-chained signing events, reusable templates, and CA PAdES signing requests (omitting idempotency_key); credential-bearing ca_connection, signing_token, signing_otp, and template_direct_link tables stay out, and attendees-only meeting_minutes envelopes stay out under ADR-0047 point 7.
   'sign.brand_settings': { from: 'ludy_sign.brand_settings', omit: [] },
+  'sign.messaging_delivery': { from: 'ludy_sign.messaging_delivery', omit: [] },
+  'sign.messaging_settings': { from: 'ludy_sign.messaging_settings', omit: ['sms_credential_ciphertext'] },
   'sign.reminder_settings': { from: 'ludy_sign.reminder_settings', omit: [] },
   'sign.deposit_profile': { from: 'ludy_sign.deposit_profile', omit: [] },
   'sign.envelope': {
@@ -912,6 +914,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.workplace_geofence': { from: 'ludy_hr.workplace_geofence', omit: [] },
   'hr.org_holiday_override': { from: 'ludy_hr.org_holiday_override', omit: [] },
   'hr.recurring_allowance': { from: 'ludy_hr.recurring_allowance', omit: [] },
+  'hr.attendance_bonus_policy': { from: 'ludy_hr.attendance_bonus_policy', omit: [] },
+  'hr.payroll_branch_allocation': { from: 'ludy_hr.payroll_branch_allocation', omit: [] },
   'hr.kpi_commission_entry': { from: 'ludy_hr.kpi_commission_entry', omit: [] },
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },

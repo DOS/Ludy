@@ -1199,6 +1199,7 @@ describe('capture controller start/cancel/stop races and saveMeta drop window (#
           if (seq === 0) chunkWritten.resolve();
         };
 
+        const logs: string[] = [];
         const controller = createCaptureController({
           capture: {
             async start() {
@@ -1236,6 +1237,7 @@ describe('capture controller start/cancel/stop races and saveMeta drop window (#
               throw new Error('onUploadFailed callback exploded');
             }
           },
+          log: (msg) => logs.push(msg),
           setInterval: () => 0,
           clearInterval: () => undefined,
           ui: {
@@ -1255,11 +1257,10 @@ describe('capture controller start/cancel/stop races and saveMeta drop window (#
         await controller.startCapture(makeDraft({ title: `Throw ${mode}` }));
         await chunkWritten.promise;
 
+        await controller.stopCapture('user');
         if (mode === 'onUploadFailed') {
-          await expect(controller.stopCapture('user')).rejects.toThrow('onUploadFailed callback exploded');
           expect(stoppedPayloads).toHaveLength(1);
-        } else {
-          await controller.stopCapture('user');
+          expect(logs.some((m) => m.includes('onUploadFailed callback failed') && m.includes('onUploadFailed callback exploded'))).toBe(true);
         }
 
         expect(stopCalls).toBe(1);
@@ -1278,6 +1279,839 @@ describe('capture controller start/cancel/stop races and saveMeta drop window (#
 
       await makeScenario('hidePill');
       await makeScenario('onUploadFailed');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('capture controller tenancy fencing, post-activation isolation, cancelConsent races, quit heartbeat, and IPC guards (#10390)', () => {
+  it('resets agenda state on org switch and prevents prior org eventTitle from leaking into a new recording pill', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-org-agenda-fence-'));
+    try {
+      let currentSession: CaptureSessionInfo | null = makeSession({ orgId: 'org-a', userId: 'usr-a', token: 'crx_org_a_token' });
+      const consentViews: ConsentWindowViewState[] = [];
+      const pills: PillViewState[] = [];
+      let orgBAgendaGate: ReturnType<typeof deferred<Response>> | null = null;
+      let createSeq = 0;
+
+      const controller = createCaptureController({
+        capture: {
+          async probe() {},
+          async start() {},
+          async stop() {},
+          get pieces() {
+            return (async function* () {})();
+          },
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/captureSuggest')) {
+            if (currentSession?.orgId === 'org-a') {
+              return json(200, {
+                json: {
+                  enabled: true,
+                  events: [
+                    {
+                      id: 'evt-shared-id',
+                      title: 'Confidential Org A Board Review',
+                      startsAt: '2026-12-19T10:00:00.000Z',
+                      endsAt: '2026-12-19T10:30:00.000Z',
+                      joinHost: 'meet.google.com',
+                    },
+                  ],
+                  suggestedId: 'evt-shared-id',
+                },
+              });
+            }
+            if (orgBAgendaGate) return orgBAgendaGate.promise;
+            return json(200, { json: { enabled: true, events: [], suggestedId: null } });
+          }
+          if (u.endsWith('/api/rpc/meetings/create')) {
+            createSeq += 1;
+            return json(200, { json: { meetingId: `mtg-org-${createSeq}` } });
+          }
+          return json(200, { json: { open: true, projects: [], parties: [] } });
+        },
+        listWindows: async () => [],
+        getSession: () => currentSession,
+        onTrayState: () => undefined,
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: (view) => consentViews.push(view),
+          showPill: (pill) => pills.push(pill),
+          updatePill: (pill) => pills.push(pill),
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      // Org A populates agenda cache with a confidential event title.
+      const viewA = await controller.openConsent({ preselectedEventId: 'evt-shared-id' });
+      expect(viewA.agendaEvents.map((e) => e.title)).toEqual(['Confidential Org A Board Review']);
+      expect(viewA.suggestedEventId).toBe('evt-shared-id');
+      expect(viewA.preselectedEventId).toBe('evt-shared-id');
+      controller.cancelConsent();
+
+      // Switch to Org B without calling openConsent yet -> startCapture with Org A's event id must NOT leak Org A's title.
+      currentSession = makeSession({ orgId: 'org-b', userId: 'usr-b', token: 'crx_org_b_token', agendaEnabled: true });
+      const startedBDirect = await controller.startCapture(makeDraft({ title: 'Org B Meeting', agendaId: 'evt-shared-id' }));
+      expect(startedBDirect).toEqual({ ok: true, meetingId: 'mtg-org-1' });
+      expect(pills.at(-1)?.eventTitle).toBe('Sự kiện lịch');
+      expect(pills.at(-1)?.eventTitle).not.toContain('Confidential Org A');
+      await controller.stopCapture('user');
+
+      // Re-seed Org A, then openConsent on Org B while Org B's agenda fetch is still pending -> stale Org A agenda is cleared immediately.
+      currentSession = makeSession({ orgId: 'org-a', userId: 'usr-a', token: 'crx_org_a_token' });
+      await controller.openConsent();
+      controller.cancelConsent();
+
+      currentSession = makeSession({ orgId: 'org-b', userId: 'usr-b', token: 'crx_org_b_token' });
+      orgBAgendaGate = deferred<Response>();
+      const openBPromise = controller.openConsent({ preselectedEventId: 'evt-shared-id' });
+      // Even before Org B agenda resolves, reportConsentError (which reads currentView) sees zero Org A events.
+      controller.reportConsentError('check-org-b');
+      expect(consentViews.at(-1)?.agendaEvents).toEqual([]);
+      expect(consentViews.at(-1)?.suggestedEventId).toBeNull();
+
+      orgBAgendaGate.resolve(json(500, { code: 'INTERNAL_ERROR' }));
+      const viewB = await openBPromise;
+      expect(viewB.agendaEvents).toEqual([]);
+      expect(viewB.suggestedEventId).toBeNull();
+      expect(viewB.preselectedEventId).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts and cleans up cleanly when the user switches org or signs out across startCapture async awaits', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-mid-start-session-'));
+    try {
+      type PauseStep = 'probe' | 'create' | 'prepareDir' | 'captureStart' | 'saveMeta';
+      for (const step of ['probe', 'create', 'prepareDir', 'captureStart', 'saveMeta'] as const satisfies readonly PauseStep[]) {
+        let currentSession: CaptureSessionInfo | null = makeSession({ orgId: 'org-1', userId: 'usr-1', token: 'crx_org1_token', agendaEnabled: false });
+        const entered = deferred<void>();
+        const gate = deferred<void>();
+        let createCalls = 0;
+        let captureStartCalls = 0;
+        let captureStopCalls = 0;
+        let closeConsentCalls = 0;
+        let showPillCalls = 0;
+        const removedIds: string[] = [];
+        const orphanCalls: Array<{ url: string; auth: string | null }> = [];
+
+        const innerStore = createDiskRecordingStore(root, testBox());
+        const store = {
+          ...innerStore,
+          async prepareDir(id: string) {
+            if (step === 'prepareDir') {
+              entered.resolve();
+              await gate.promise;
+            }
+            return innerStore.prepareDir(id);
+          },
+          async writeMeta(id: string, meta: Parameters<typeof innerStore.writeMeta>[1]) {
+            if (step === 'saveMeta') {
+              entered.resolve();
+              await gate.promise;
+            }
+            return innerStore.writeMeta(id, meta);
+          },
+          async remove(id: string) {
+            removedIds.push(id);
+            return innerStore.remove(id);
+          },
+        };
+
+        const controller = createCaptureController({
+          capture: {
+            async probe() {
+              if (step === 'probe') {
+                entered.resolve();
+                await gate.promise;
+              }
+            },
+            async start() {
+              captureStartCalls += 1;
+              if (step === 'captureStart') {
+                entered.resolve();
+                await gate.promise;
+              }
+            },
+            async stop() {
+              captureStopCalls += 1;
+            },
+            get pieces() {
+              return (async function* () {})();
+            },
+          },
+          recordingStore: store,
+          fetch: async (url, init) => {
+            const u = String(url);
+            const headers = new Headers(init?.headers);
+            if (u.endsWith('/api/rpc/meetings/create')) {
+              createCalls += 1;
+              if (step === 'create') {
+                entered.resolve();
+                await gate.promise;
+              }
+              return json(200, { json: { meetingId: `mtg-mid-${step}` } });
+            }
+            if (u.endsWith('/api/rpc/meetings/captureHeartbeat') || u.endsWith('/api/rpc/meetings/recordingStopped')) {
+              orphanCalls.push({ url: u, auth: headers.get('authorization') });
+            }
+            return json(200, { json: { open: true } });
+          },
+          listWindows: async () => [],
+          getSession: () => currentSession,
+          onTrayState: () => undefined,
+          setInterval: () => 0,
+          clearInterval: () => undefined,
+          ui: {
+            updateConsentState: () => undefined,
+            showPill: () => {
+              showPillCalls += 1;
+            },
+            updatePill: () => undefined,
+            hidePill: () => undefined,
+            closeConsent: () => {
+              closeConsentCalls += 1;
+            },
+          },
+        });
+
+        const startPromise = controller.startCapture(makeDraft({ title: `Mid-start ${step}` }));
+        await entered.promise;
+
+        // Switch org on odd steps, sign out completely on even steps.
+        currentSession = step === 'saveMeta' || step === 'probe'
+          ? null
+          : makeSession({ orgId: 'org-2', userId: 'usr-2', token: 'crx_org2_token', agendaEnabled: false });
+        gate.resolve();
+
+        const outcome = await startPromise;
+        expect(outcome.ok).toBe(false);
+        expect(showPillCalls).toBe(0);
+        expect(closeConsentCalls).toBe(1);
+        expect(controller.phase()).toBe('idle');
+        expect(controller.activeMeetingId()).toBeNull();
+        expect(removedIds.length).toBeGreaterThanOrEqual(1);
+
+        if (step === 'probe') {
+          expect(createCalls).toBe(0);
+          expect(captureStartCalls).toBe(0);
+        } else {
+          expect(createCalls).toBe(1);
+          expect(orphanCalls.some((c) => c.url.endsWith('/captureHeartbeat') && c.auth === 'Bearer crx_org1_token')).toBe(true);
+          expect(orphanCalls.some((c) => c.url.endsWith('/recordingStopped') && c.auth === 'Bearer crx_org1_token')).toBe(true);
+        }
+        if (step === 'captureStart' || step === 'saveMeta') {
+          expect(captureStopCalls).toBe(1);
+        } else {
+          expect(captureStartCalls).toBe(0);
+          expect(captureStopCalls).toBe(0);
+        }
+      }
+      // Also cover session change while awaiting prevCleanup from a prior cancelled start.
+      let prevCleanupSession: CaptureSessionInfo | null = makeSession({ orgId: 'org-1', userId: 'usr-1', token: 'crx_org1_token', agendaEnabled: false });
+      const prevRemoveEntered = deferred<void>();
+      const prevRemoveGate = deferred<void>();
+      let prevProbeCalls = 0;
+      let prevRemoveCalls = 0;
+      const prevInnerStore = createDiskRecordingStore(root, testBox());
+      const prevCtrl = createCaptureController({
+        capture: {
+          async probe() {
+            prevProbeCalls += 1;
+            if (prevProbeCalls === 1) throw new Error('probe fail 1');
+          },
+          async start() {},
+          async stop() {},
+          get pieces() {
+            return (async function* () {})();
+          },
+        },
+        recordingStore: {
+          ...prevInnerStore,
+          async remove(id: string) {
+            prevRemoveCalls += 1;
+            if (prevRemoveCalls === 1) {
+              prevRemoveEntered.resolve();
+              await prevRemoveGate.promise;
+            }
+            return prevInnerStore.remove(id);
+          },
+        },
+        fetch: async () => json(200, { json: { open: true } }),
+        listWindows: async () => [],
+        getSession: () => prevCleanupSession,
+        onTrayState: () => undefined,
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+      const firstFailed = prevCtrl.startCapture(makeDraft({ title: 'First Failing Start' }));
+      await prevRemoveEntered.promise;
+      prevCtrl.cancelConsent();
+      const secondStart = prevCtrl.startCapture(makeDraft({ title: 'Second Waiting PrevCleanup' }));
+      prevCleanupSession = makeSession({ orgId: 'org-2', userId: 'usr-2', token: 'crx_org2_token', agendaEnabled: false });
+      prevRemoveGate.resolve();
+      await firstFailed;
+      const secondRes = await secondStart;
+      expect(secondRes.ok).toBe(false);
+      expect(prevProbeCalls).toBe(1);
+      expect(prevCtrl.phase()).toBe('idle');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates synchronous throws in post-activation UI/template callbacks so active recording stays healthy', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-post-activation-iso-'));
+    try {
+      const logs: string[] = [];
+      const called: string[] = [];
+      let releasePieces: (() => void) | null = null;
+      let piecesEnded = false;
+
+      const controller = createCaptureController({
+        capture: {
+          async probe() {},
+          async start() {
+            piecesEnded = false;
+            releasePieces = null;
+          },
+          async stop() {
+            piecesEnded = true;
+            releasePieces?.();
+          },
+          get pieces() {
+            return (async function* () {
+              yield { sequence: 0, offsetMs: 0, mimeType: 'audio/webm', data: new Uint8Array([1, 2, 3, 4]) };
+              if (!piecesEnded) {
+                await new Promise<void>((resolve) => {
+                  releasePieces = resolve;
+                });
+              }
+            })();
+          },
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: MEETING_ID } });
+          if (u.includes('/media')) return json(200, { fileId: 'file-iso' });
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ agendaEnabled: false }),
+        onSummaryTemplateUsed: () => {
+          called.push('onSummaryTemplateUsed');
+          throw new Error('template store sync boom');
+        },
+        onTrayState: (patch) => {
+          if (patch.phase === 'recording') {
+            called.push('onTrayState');
+            throw new Error('tray update boom');
+          }
+        },
+        log: (msg) => logs.push(msg),
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          closeConsent: () => {
+            called.push('closeConsent');
+            throw new Error('closeConsent boom');
+          },
+          showPill: () => {
+            called.push('showPill');
+            throw new Error('showPill boom');
+          },
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+        },
+      });
+
+      const started = await controller.startCapture(makeDraft({ title: 'Isolated Post-Activation' }));
+      expect(started).toEqual({ ok: true, meetingId: MEETING_ID });
+      expect(controller.phase()).toBe('recording');
+      expect(controller.activeMeetingId()).toBe(MEETING_ID);
+      expect(called).toEqual(['onSummaryTemplateUsed', 'onTrayState', 'closeConsent', 'showPill']);
+      expect(logs.some((m) => m.includes('onSummaryTemplateUsed failed'))).toBe(true);
+      expect(logs.some((m) => m.includes('onTrayState(recording) failed'))).toBe(true);
+      expect(logs.some((m) => m.includes('closeConsent failed'))).toBe(true);
+      expect(logs.some((m) => m.includes('showPill failed'))).toBe(true);
+
+      await controller.stopCapture('user');
+      expect(controller.phase()).toBe('idle');
+      expect(controller.activeMeetingId()).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fences cancelConsent during earlyUnexpectedEnd stop and during CAPTURE_EVENT_NOT_NEAR / LINK_TARGET_NOT_FOUND refresh recovery', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-cancel-fence-'));
+    try {
+      // Case 1: cancelConsent during earlyUnexpectedEnd stopCapture prevents resurrecting consent phase/window.
+      const innerStore = createDiskRecordingStore(root, testBox());
+      const metaGate = deferred<void>();
+      const metaEntered = deferred<void>();
+      const stopEntered = deferred<void>();
+      const stopGate = deferred<void>();
+      let captureOpts: CaptureStartOptions | undefined;
+      const earlyConsentViews: ConsentWindowViewState[] = [];
+
+      const earlyCtrl = createCaptureController({
+        capture: {
+          async probe() {},
+          async start(_source, _key, opts) {
+            captureOpts = opts;
+          },
+          async stop() {
+            stopEntered.resolve();
+            await stopGate.promise;
+          },
+          get pieces() {
+            return (async function* () {})();
+          },
+        },
+        recordingStore: {
+          ...innerStore,
+          async writeMeta(id, meta) {
+            metaEntered.resolve();
+            await metaGate.promise;
+            return innerStore.writeMeta(id, meta);
+          },
+        },
+        fetch: async (url) => {
+          if (String(url).endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-early-cancel' } });
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ agendaEnabled: false }),
+        onTrayState: () => undefined,
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: (view) => earlyConsentViews.push(view),
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      const earlyStart = earlyCtrl.startCapture(makeDraft({ title: 'Early Cancel' }));
+      await metaEntered.promise;
+      captureOpts?.onUnexpectedEnd?.('device_lost');
+      metaGate.resolve();
+      await stopEntered.promise;
+
+      const viewsBeforeCancel = earlyConsentViews.length;
+      earlyCtrl.cancelConsent();
+      stopGate.resolve();
+      const earlyRes = await earlyStart;
+      expect(earlyRes).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
+      expect(earlyCtrl.phase()).toBe('idle');
+      expect(earlyConsentViews).toHaveLength(viewsBeforeCancel);
+
+      // Case 2: cancelConsent during CAPTURE_EVENT_NOT_NEAR refreshAgenda and LINK_TARGET_NOT_FOUND refreshLinkTargets
+      // (both plain cancel -> idle AND cancel + new openConsent epoch) never pushes stale error to consent UI.
+      for (const errCode of ['CAPTURE_EVENT_NOT_NEAR', 'LINK_TARGET_NOT_FOUND'] as const) {
+        const refreshEntered = deferred<void>();
+        const refreshGate = deferred<Response>();
+        const views: ConsentWindowViewState[] = [];
+        let refreshCalls = 0;
+
+        const ctrl = createCaptureController({
+          capture: {
+            async probe() {},
+            async start() {},
+            async stop() {},
+            pieces: (async function* () {})(),
+          },
+          recordingStore: createDiskRecordingStore(root, testBox()),
+          fetch: async (url) => {
+            const u = String(url);
+            if (u.endsWith('/api/rpc/meetings/create')) {
+              return json(422, { code: errCode, message: 'Stale target' });
+            }
+            if (
+              (errCode === 'CAPTURE_EVENT_NOT_NEAR' && u.endsWith('/api/rpc/meetings/captureSuggest')) ||
+              (errCode === 'LINK_TARGET_NOT_FOUND' && u.endsWith('/api/rpc/meetings/linkTargets'))
+            ) {
+              refreshCalls += 1;
+              if (refreshCalls === 1) {
+                refreshEntered.resolve();
+                return refreshGate.promise;
+              }
+            }
+            return json(200, { json: { enabled: true, events: [], suggestedId: null, projects: [], parties: [], open: true } });
+          },
+          listWindows: async () => [],
+          getSession: () => makeSession({ agendaEnabled: true }),
+          onTrayState: () => undefined,
+          setInterval: () => 0,
+          clearInterval: () => undefined,
+          ui: {
+            updateConsentState: (view) => views.push(view),
+            showPill: () => undefined,
+            updatePill: () => undefined,
+            hidePill: () => undefined,
+            closeConsent: () => undefined,
+          },
+        });
+
+        const startP = ctrl.startCapture(makeDraft({ title: `Recovery ${errCode}` }));
+        await refreshEntered.promise;
+        const countBeforeCancel = views.length;
+        ctrl.cancelConsent();
+        expect(ctrl.phase()).toBe('idle');
+
+        refreshGate.resolve(json(200, { json: { enabled: true, events: [], suggestedId: null, projects: [], parties: [] } }));
+        const res = await startP;
+        expect(res).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
+        expect(ctrl.phase()).toBe('idle');
+        expect(views).toHaveLength(countBeforeCancel);
+
+        // Also test cancelConsent + immediate new openConsent epoch before recovery refresh finishes.
+        const epochEntered = deferred<void>();
+        const epochGate = deferred<Response>();
+        const epochViews: ConsentWindowViewState[] = [];
+        let epochCalls = 0;
+        const epochCtrl = createCaptureController({
+          capture: {
+            async probe() {},
+            async start() {},
+            async stop() {},
+            pieces: (async function* () {})(),
+          },
+          recordingStore: createDiskRecordingStore(root, testBox()),
+          fetch: async (url) => {
+            const u = String(url);
+            if (u.endsWith('/api/rpc/meetings/create')) {
+              return json(422, { code: errCode, message: 'Stale target' });
+            }
+            if (
+              (errCode === 'CAPTURE_EVENT_NOT_NEAR' && u.endsWith('/api/rpc/meetings/captureSuggest')) ||
+              (errCode === 'LINK_TARGET_NOT_FOUND' && u.endsWith('/api/rpc/meetings/linkTargets'))
+            ) {
+              epochCalls += 1;
+              if (epochCalls === 1) {
+                epochEntered.resolve();
+                return epochGate.promise;
+              }
+            }
+            return json(200, { json: { enabled: true, events: [], suggestedId: null, projects: [], parties: [], open: true } });
+          },
+          listWindows: async () => [],
+          getSession: () => makeSession({ agendaEnabled: true }),
+          onTrayState: () => undefined,
+          setInterval: () => 0,
+          clearInterval: () => undefined,
+          ui: {
+            updateConsentState: (view) => epochViews.push(view),
+            showPill: () => undefined,
+            updatePill: () => undefined,
+            hidePill: () => undefined,
+            closeConsent: () => undefined,
+          },
+        });
+
+        const epochStartP = epochCtrl.startCapture(makeDraft({ title: `Epoch ${errCode}` }));
+        await epochEntered.promise;
+        epochCtrl.cancelConsent();
+        const reopened = await epochCtrl.openConsent();
+        expect(reopened.error).toBeNull();
+        const viewsAfterReopen = epochViews.length;
+
+        epochGate.resolve(json(200, { json: { enabled: true, events: [], suggestedId: null, projects: [], parties: [] } }));
+        const epochRes = await epochStartP;
+        expect(epochRes).toEqual({ ok: false, error: 'Đã hủy ghi cuộc họp.' });
+        expect(epochViews).toHaveLength(viewsAfterReopen);
+        expect(epochViews.at(-1)?.error).toBeNull();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds-awaits end heartbeat during prepareForQuit and catches onUploadFailed throws on unreadable recordings', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-quit-heartbeat-'));
+    try {
+      // Part 1: Fast-enough end heartbeat completes before prepareForQuit resolves.
+      const hbStarted = deferred<void>();
+      const hbGate = deferred<Response>();
+      let hbCompleted = false;
+
+      const ctrl1 = createCaptureController({
+        capture: {
+          async start() {},
+          async stop() {},
+          get pieces() {
+            return (async function* () {})();
+          },
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url, init) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-hb-wait' } });
+          if (u.endsWith('/api/rpc/meetings/captureHeartbeat')) {
+            const body = JSON.parse(String(init?.body ?? '{}')) as { json?: { end?: boolean } };
+            if (body.json?.end === true) {
+              hbStarted.resolve();
+              const res = await hbGate.promise;
+              hbCompleted = true;
+              return res;
+            }
+          }
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ agendaEnabled: false }),
+        onTrayState: () => undefined,
+        endHeartbeatTimeoutMs: 1_000,
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      await ctrl1.startCapture(makeDraft({ title: 'Wait End Heartbeat' }));
+      let quit1Done = false;
+      const quit1 = ctrl1.prepareForQuit().then(() => {
+        quit1Done = true;
+      });
+      await hbStarted.promise;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(quit1Done).toBe(false);
+      expect(hbCompleted).toBe(false);
+
+      hbGate.resolve(json(200, { json: { open: false } }));
+      await quit1;
+      expect(hbCompleted).toBe(true);
+      expect(quit1Done).toBe(true);
+      expect(ctrl1.phase()).toBe('idle');
+
+      // Part 2: Hanging end heartbeat is bounded by endHeartbeatTimeoutMs so quit never hangs.
+      const hungHb = deferred<Response>();
+      const ctrl2 = createCaptureController({
+        capture: {
+          async start() {},
+          async stop() {},
+          get pieces() {
+            return (async function* () {})();
+          },
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url, init) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-hb-timeout' } });
+          if (u.endsWith('/api/rpc/meetings/captureHeartbeat')) {
+            const body = JSON.parse(String(init?.body ?? '{}')) as { json?: { end?: boolean } };
+            if (body.json?.end === true) return hungHb.promise;
+          }
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ agendaEnabled: false }),
+        onTrayState: () => undefined,
+        endHeartbeatTimeoutMs: 25,
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      await ctrl2.startCapture(makeDraft({ title: 'Bounded Hanging Heartbeat' }));
+      await ctrl2.prepareForQuit();
+      expect(ctrl2.phase()).toBe('idle');
+      hungHb.resolve(json(200, { json: { open: false } }));
+
+      // Part 3: Unreadable recording path catches onUploadFailed throws without rejecting stopCapture.
+      const unreadableLogs: string[] = [];
+      const innerStore = createDiskRecordingStore(root, testBox());
+      const ctrl3 = createCaptureController({
+        capture: {
+          async start() {},
+          async stop() {},
+          get pieces() {
+            return (async function* () {})();
+          },
+        },
+        recordingStore: {
+          ...innerStore,
+          async assemble() {
+            throw new Error('corrupt sealed chunk');
+          },
+        },
+        fetch: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/create')) return json(200, { json: { meetingId: 'mtg-unreadable-cb' } });
+          if (u.endsWith('/api/rpc/meetings/captureHeartbeat')) throw new Error('network down');
+          return json(200, { json: { open: true } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ agendaEnabled: false }),
+        onTrayState: () => undefined,
+        onUploadFailed: () => {
+          throw new Error('unreadable callback boom');
+        },
+        log: (msg) => unreadableLogs.push(msg),
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: () => undefined,
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      await ctrl3.startCapture(makeDraft({ title: 'Unreadable Callback Throw' }));
+      await expect(ctrl3.stopCapture('user')).resolves.toBeUndefined();
+      expect(ctrl3.phase()).toBe('idle');
+      expect(unreadableLogs.some((m) => m.includes('onUploadFailed callback failed') && m.includes('unreadable callback boom'))).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('validates malformed IPC draft/rawText inputs cleanly and serializes concurrent detachEvent clicks', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ludy-ipc-guards-'));
+    try {
+      let createCalls = 0;
+      let detachCalls = 0;
+      let detachGate: ReturnType<typeof deferred<Response>> | null = null;
+      const pillUpdates: PillViewState[] = [];
+
+      const controller = createCaptureController({
+        capture: {
+          async probe() {},
+          async start() {},
+          async stop() {},
+          get pieces() {
+            return (async function* () {})();
+          },
+        },
+        recordingStore: createDiskRecordingStore(root, testBox()),
+        fetch: async (url) => {
+          const u = String(url);
+          if (u.endsWith('/api/rpc/meetings/captureSuggest')) {
+            return json(200, {
+              json: {
+                enabled: true,
+                events: [
+                  {
+                    id: 'evt-detach',
+                    title: 'Detachable Event',
+                    startsAt: '2026-12-19T10:00:00.000Z',
+                    endsAt: '2026-12-19T10:30:00.000Z',
+                    joinHost: 'meet.google.com',
+                  },
+                ],
+                suggestedId: 'evt-detach',
+              },
+            });
+          }
+          if (u.endsWith('/api/rpc/meetings/create')) {
+            createCalls += 1;
+            return json(200, { json: { meetingId: `mtg-ipc-${createCalls}` } });
+          }
+          if (u.endsWith('/api/rpc/meetings/captureDetachEvent')) {
+            detachCalls += 1;
+            if (detachGate) return detachGate.promise;
+            return json(200, { json: { detached: true } });
+          }
+          return json(200, { json: { open: true, projects: [], parties: [] } });
+        },
+        listWindows: async () => [],
+        getSession: () => makeSession({ agendaEnabled: true }),
+        onTrayState: () => undefined,
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+        ui: {
+          updateConsentState: () => undefined,
+          showPill: () => undefined,
+          updatePill: (p) => pillUpdates.push(p),
+          hidePill: () => undefined,
+          closeConsent: () => undefined,
+        },
+      });
+
+      // Malformed drafts never throw uncaught TypeError.
+      for (const badDraft of [
+        null,
+        undefined,
+        'not-an-object',
+        [],
+        { title: 123, consentMethod: 'in_call_chat', consentAgreed: true, source: 'microphone' },
+        { title: 'Valid', consentMethod: 'in_call_chat', consentAgreed: true, source: 'invalid-source' },
+      ]) {
+        const res = await controller.startCapture(badDraft as unknown as CaptureDraft);
+        expect(res.ok).toBe(false);
+        expect(typeof res.error).toBe('string');
+      }
+      expect(createCalls).toBe(0);
+      expect(controller.phase()).toBe('idle');
+
+      // Start with a real event and malformed optional fields -> succeeds without TypeError.
+      await controller.openConsent();
+      const started = await controller.startCapture({
+        ...makeDraft({ title: 'Valid Meeting', agendaId: 'evt-detach' }),
+        joinUrl: 12345 as unknown as string,
+        targetPid: 'not-a-pid' as unknown as number,
+      });
+      expect(started).toEqual({ ok: true, meetingId: 'mtg-ipc-1' });
+
+      // Non-string rawText in appendQuickNote returns EMPTY_NOTE cleanly.
+      for (const badText of [null, undefined, 42, {}, []]) {
+        const noteRes = await controller.appendQuickNote(badText as unknown as string);
+        expect(noteRes).toEqual({ ok: false, code: 'EMPTY_NOTE' });
+      }
+
+      // Concurrent detachEvent double-click fires ONE RPC; failed RPC clears the lock so retry succeeds.
+      detachGate = deferred<Response>();
+      const failClick1 = controller.detachEvent();
+      const failClick2 = controller.detachEvent();
+      expect(detachCalls).toBe(1);
+      detachGate.resolve(json(500, { code: 'INTERNAL_ERROR' }));
+      expect(await Promise.all([failClick1, failClick2])).toEqual([{ ok: false }, { ok: false }]);
+      expect(pillUpdates).toHaveLength(0);
+
+      // Retry with concurrent double-click -> fires ONE fresh RPC and updates pill once.
+      detachGate = deferred<Response>();
+      const okClick1 = controller.detachEvent();
+      const okClick2 = controller.detachEvent();
+      expect(detachCalls).toBe(2);
+      detachGate.resolve(json(200, { json: { detached: true } }));
+      expect(await Promise.all([okClick1, okClick2])).toEqual([{ ok: true }, { ok: true }]);
+      expect(pillUpdates).toHaveLength(1);
+      expect(pillUpdates[0]?.eventDetached).toBe(true);
+
+      await controller.stopCapture('user');
+      expect(controller.phase()).toBe('idle');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

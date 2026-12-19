@@ -4,7 +4,7 @@
 // store that keeps a recording on the device as it goes, so a reload or a closed tab does not lose it. The screen
 // (routes/meeting-record.tsx) owns the browser APIs; nothing here calls a model, and nothing leaves the device.
 
-import type { RecordingStopReason } from './stop-reason.ts';
+import { isRecordingStopReason, type RecordingStopReason } from './stop-reason.ts';
 
 export type RecordingKind = 'audio' | 'video';
 
@@ -41,10 +41,19 @@ export function recordingExtension(mimeType: string): string {
 // Why a recording cannot start yet, or null. The same facts the server records on the meeting row; the screen checks them
 // before it creates the meeting, and creating the meeting is what stores the consent, so no capture precedes it.
 export function startBlocker(input: { title: string; consentMethod: string; consentAgreed: boolean }): 'title' | 'consentMethod' | 'consentAgreed' | null {
-  if (input.title.trim().length === 0) return 'title';
-  if (input.consentMethod === '') return 'consentMethod';
-  if (!input.consentAgreed) return 'consentAgreed';
+  if (typeof input !== 'object' || input === null) return 'title';
+  if (typeof input.title !== 'string' || input.title.trim().length === 0) return 'title';
+  if (typeof input.consentMethod !== 'string' || input.consentMethod.trim().length === 0) return 'consentMethod';
+  if (input.consentAgreed !== true) return 'consentAgreed';
   return null;
+}
+
+function finiteNonNegative(value: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function compareFiniteNumbers(a: number, b: number): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 // A stopwatch that does not run while paused. `now` is injected so it tests without timers.
@@ -60,31 +69,43 @@ export interface Clock {
 export function createClock(): Clock {
   let banked = 0;
   let runningSince: number | null = null;
+  const isValidNow = (now: number): boolean => typeof now === 'number' && Number.isFinite(now) && now >= 0;
   return {
     start(now) {
       banked = 0;
-      runningSince = now;
+      runningSince = isValidNow(now) ? now : null;
     },
     pause(now) {
       if (runningSince === null) return;
-      banked += Math.max(0, now - runningSince);
+      if (isValidNow(now)) {
+        const delta = now - runningSince;
+        if (Number.isFinite(delta) && delta > 0) {
+          const next = banked + delta;
+          if (Number.isFinite(next)) banked = next;
+        }
+      }
       runningSince = null;
     },
     resume(now) {
-      if (runningSince === null) runningSince = now;
+      if (runningSince === null && isValidNow(now)) runningSince = now;
     },
     elapsedMs(now) {
-      return banked + (runningSince === null ? 0 : Math.max(0, now - runningSince));
+      if (runningSince === null || !isValidNow(now)) return banked;
+      const delta = now - runningSince;
+      if (!Number.isFinite(delta) || delta <= 0) return banked;
+      const next = banked + delta;
+      return Number.isFinite(next) ? next : banked;
     },
     restore(elapsedMs) {
-      banked = elapsedMs;
+      banked = finiteNonNegative(elapsedMs);
       runningSince = null;
     },
   };
 }
 
 export function formatClock(elapsedMs: number): string {
-  const total = Math.floor(Math.max(0, elapsedMs) / 1000);
+  if (typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return '00:00';
+  const total = Math.floor(elapsedMs / 1000);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
@@ -147,16 +168,39 @@ async function hasLegacyDb(factory: IDBFactory): Promise<boolean> {
   if (typeof factory.databases !== 'function') return true;
   try {
     const entries = await factory.databases();
-    return entries.some((entry) => entry.name === LEGACY_RECORDINGS_DB_NAME);
+    return Array.isArray(entries) ? entries.some((entry) => entry?.name === LEGACY_RECORDINGS_DB_NAME) : true;
   } catch {
     return true;
   }
 }
 
-async function openLegacyDb(factory: IDBFactory): Promise<IDBDatabase> {
-  return new Promise<IDBDatabase>((resolve, reject) => {
+async function openLegacyDb(factory: IDBFactory): Promise<IDBDatabase | null> {
+  return new Promise<IDBDatabase | null>((resolve, reject) => {
     let settled = false;
-    const open = factory.open(LEGACY_RECORDINGS_DB_NAME);
+    let open: IDBOpenDBRequest;
+    try {
+      open = factory.open(LEGACY_RECORDINGS_DB_NAME);
+    } catch (error) {
+      settled = true;
+      reject(error);
+      return;
+    }
+    open.onupgradeneeded = (event: IDBVersionChangeEvent | undefined) => {
+      if (settled) return;
+      const db = open.result as IDBDatabase | undefined;
+      const oldVersion = typeof event?.oldVersion === 'number' ? event.oldVersion : undefined;
+      const hasStores = Boolean(db?.objectStoreNames?.contains('recordings') || db?.objectStoreNames?.contains('chunks'));
+      // If the legacy DB did not exist yet, abort the upgrade so no empty database is created on disk.
+      if ((oldVersion === undefined || oldVersion === 0) && !hasStores) {
+        settled = true;
+        try {
+          open.transaction?.abort();
+        } catch {
+          // Ignore abort errors on a newly created legacy database.
+        }
+        resolve(null);
+      }
+    };
     open.onsuccess = () => {
       if (settled) {
         try {
@@ -187,6 +231,7 @@ async function openLegacyDb(factory: IDBFactory): Promise<IDBDatabase> {
 async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase): Promise<void> {
   if (!(await hasLegacyDb(factory))) return;
   const legacyDb = await openLegacyDb(factory);
+  if (!legacyDb) return;
   let shouldDeleteLegacy = false;
   try {
     if (!legacyDb.objectStoreNames.contains('recordings') || !legacyDb.objectStoreNames.contains('chunks')) {
@@ -195,27 +240,104 @@ async function migrateLegacyRecordings(factory: IDBFactory, newDb: IDBDatabase):
     }
     const readTx = legacyDb.transaction(['recordings', 'chunks'], 'readonly');
     const readDone = done(readTx);
-    const recordingsReq = request(readTx.objectStore('recordings').getAll()) as Promise<RecordingMeta[]>;
-    const chunksReq = request(readTx.objectStore('chunks').getAll()) as Promise<Array<{ id: string; seq: number; chunk: Blob }>>;
-    const [recordings, chunks] = await Promise.all([recordingsReq, chunksReq, readDone]);
+    let recordingsReq: Promise<unknown> | undefined;
+    let chunksReq: Promise<unknown>;
+    try {
+      recordingsReq = request(readTx.objectStore('recordings').getAll()) as Promise<unknown>;
+      chunksReq = request(readTx.objectStore('chunks').getAll()) as Promise<unknown>;
+    } catch (error) {
+      void recordingsReq?.catch(() => undefined);
+      void readDone.catch(() => undefined);
+      try {
+        if (typeof readTx.abort === 'function') readTx.abort();
+      } catch {
+        // Ignore abort errors when transaction is already inactive.
+      }
+      throw error;
+    }
+    const [rawRecordings, rawChunks] = await Promise.all([recordingsReq, chunksReq, readDone]);
+    if (!Array.isArray(rawRecordings) || !Array.isArray(rawChunks)) {
+      throw new Error('Failed to read legacy IndexedDB recordings');
+    }
+    const recordings = rawRecordings.filter(
+      (r): r is RecordingMeta => typeof r === 'object' && r !== null && typeof (r as { id?: unknown }).id === 'string',
+    );
+    const chunks = rawChunks.filter(
+      (row): row is { id: string; seq: number; chunk: Blob } =>
+        typeof row === 'object' &&
+        row !== null &&
+        typeof (row as { id?: unknown }).id === 'string' &&
+        typeof (row as { seq?: unknown }).seq === 'number' &&
+        Number.isFinite((row as { seq: number }).seq) &&
+        (row as { chunk?: unknown }).chunk instanceof Blob,
+    );
 
     if (recordings.length > 0) {
-      const existingTx = newDb.transaction(['recordings'], 'readonly');
-      const existingDone = done(existingTx);
-      const existingReq = request(existingTx.objectStore('recordings').getAll()) as Promise<RecordingMeta[]>;
-      const [existing] = await Promise.all([existingReq, existingDone]);
-      const existingIds = new Set(existing.map((r) => r.id));
-      const toCopy = recordings.filter((r) => !existingIds.has(r.id));
-      if (toCopy.length > 0) {
-        const copiedIds = new Set(toCopy.map((r) => r.id));
-        const writeTx = newDb.transaction(['recordings', 'chunks'], 'readwrite');
-        const writeDone = done(writeTx);
-        for (const meta of toCopy) writeTx.objectStore('recordings').put(meta);
-        for (const row of chunks) {
-          if (copiedIds.has(row.id)) writeTx.objectStore('chunks').put(row);
+      // Check existing IDs and copy missing legacy rows inside one atomic readwrite transaction to prevent TOCTOU overwrites.
+      const writeTx = newDb.transaction(['recordings', 'chunks'], 'readwrite');
+      const writeDone = done(writeTx);
+      let recordingsStore: IDBObjectStore;
+      let chunksStore: IDBObjectStore;
+      let existingReq: ReturnType<IDBObjectStore['getAll']>;
+      try {
+        recordingsStore = writeTx.objectStore('recordings');
+        chunksStore = writeTx.objectStore('chunks');
+        existingReq = recordingsStore.getAll();
+      } catch (error) {
+        void writeDone.catch(() => undefined);
+        try {
+          if (typeof writeTx.abort === 'function') writeTx.abort();
+        } catch {
+          // Ignore abort errors when transaction is already inactive.
         }
-        await writeDone;
+        throw error;
       }
+      const writeApplied = new Promise<void>((resolve, reject) => {
+        existingReq.onsuccess = () => {
+          const writes: Array<Promise<unknown>> = [];
+          try {
+            const rawExisting: unknown = existingReq.result;
+            if (!Array.isArray(rawExisting)) {
+              try {
+                if (typeof writeTx.abort === 'function') writeTx.abort();
+              } catch {
+                // Ignore abort errors when transaction is already finishing.
+              }
+              reject(new Error('Failed to read existing recordings'));
+              return;
+            }
+            const existingIds = new Set(
+              rawExisting
+                .filter((r): r is RecordingMeta => typeof r === 'object' && r !== null && typeof (r as { id?: unknown }).id === 'string')
+                .map((r) => r.id),
+            );
+            const toCopy = recordings.filter((r) => !existingIds.has(r.id));
+            if (toCopy.length === 0) {
+              resolve();
+              return;
+            }
+            const copiedIds = new Set(toCopy.map((r) => r.id));
+            for (const meta of toCopy) writes.push(request(recordingsStore.put(meta)));
+            for (const row of chunks) {
+              if (copiedIds.has(row.id)) writes.push(request(chunksStore.put(row)));
+            }
+            void Promise.all(writes).then(
+              () => resolve(),
+              (err) => reject(err),
+            );
+          } catch (error) {
+            for (const w of writes) void w.catch(() => undefined);
+            try {
+              if (typeof writeTx.abort === 'function') writeTx.abort();
+            } catch {
+              // Ignore abort errors when transaction is already finishing.
+            }
+            reject(error);
+          }
+        };
+        existingReq.onerror = () => reject(existingReq.error ?? new Error('IndexedDB request failed'));
+      });
+      await Promise.all([writeApplied, writeDone]);
     }
     shouldDeleteLegacy = true;
   } finally {
@@ -334,23 +456,75 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
       return (await getDb()).transaction(stores, mode);
     }
   };
+  const abortQuietly = (tx: IDBTransaction): void => {
+    try {
+      if (typeof tx.abort === 'function') tx.abort();
+    } catch {
+      // Ignore abort errors if the transaction is already inactive.
+    }
+  };
+  // Real IndexedDB transactions always expose standard lifecycle properties (`mode` / `abort`) and fire `tx.oncomplete`
+  // after readonly reads. Minimal test doubles that omit them only fire `req.onsuccess` on `getAll()`.
+  const awaitsTxCompletion = (tx: IDBTransaction): boolean =>
+    typeof tx.abort === 'function' || typeof (tx as { mode?: unknown }).mode === 'string';
+  const readTx = async (storeName: string, runReq: (store: IDBObjectStore) => ReturnType<IDBObjectStore['getAll']>): Promise<unknown> => {
+    const tx = await openTx([storeName], 'readonly');
+    const completion = done(tx);
+    let req: Promise<unknown>;
+    try {
+      req = request(runReq(tx.objectStore(storeName)));
+    } catch (error) {
+      void completion.catch(() => undefined);
+      abortQuietly(tx);
+      throw error;
+    }
+    if (awaitsTxCompletion(tx)) {
+      const [raw] = await Promise.all([req, completion]);
+      return raw;
+    }
+    const txFailed = completion.then(
+      () => new Promise<never>(() => undefined),
+      (error: unknown) => Promise.reject(error),
+    );
+    void txFailed.catch(() => undefined);
+    return await Promise.race([req, txFailed]);
+  };
   const run = async (stores: string[], mode: IDBTransactionMode, work: (tx: IDBTransaction) => void): Promise<void> => {
     const tx = await openTx(stores, mode);
-    work(tx);
-    await done(tx);
+    const completion = done(tx);
+    try {
+      work(tx);
+    } catch (error) {
+      void completion.catch(() => undefined);
+      abortQuietly(tx);
+      throw error;
+    }
+    await completion;
   };
   return {
     put: (meta) => run(['recordings'], 'readwrite', (tx) => void tx.objectStore('recordings').put(meta)),
     append: (id, seq, chunk) => run(['chunks'], 'readwrite', (tx) => void tx.objectStore('chunks').put({ id, seq, chunk })),
     async list(scope) {
-      const tx = await openTx(['recordings'], 'readonly');
-      const all = (await request(tx.objectStore('recordings').getAll())) as RecordingMeta[];
-      return all.filter((m) => m.scope === scope).sort((a, b) => a.startedAt - b.startedAt);
+      const raw = await readTx('recordings', (store) => store.getAll());
+      if (!Array.isArray(raw)) return [];
+      const safeTime = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : Number.MAX_SAFE_INTEGER);
+      return raw
+        .filter((m): m is RecordingMeta => typeof m === 'object' && m !== null && (m as { scope?: unknown }).scope === scope && typeof (m as { id?: unknown }).id === 'string')
+        .sort((a, b) => compareFiniteNumbers(safeTime(a.startedAt), safeTime(b.startedAt)));
     },
     async chunks(id) {
-      const tx = await openTx(['chunks'], 'readonly');
-      const rows = (await request(tx.objectStore('chunks').getAll(IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER])))) as Array<{ chunk: Blob }>;
-      return rows.map((r) => r.chunk);
+      const raw = await readTx('chunks', (store) => store.getAll(IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER])));
+      if (!Array.isArray(raw)) return [];
+      const valid: Array<{ seq: number; chunk: Blob; index: number }> = [];
+      for (let index = 0; index < raw.length; index += 1) {
+        const row = raw[index] as { seq?: unknown; chunk?: unknown } | null | undefined;
+        if (row && row.chunk instanceof Blob) {
+          const seq = typeof row.seq === 'number' && Number.isFinite(row.seq) ? row.seq : Number.MAX_SAFE_INTEGER;
+          valid.push({ seq, chunk: row.chunk, index });
+        }
+      }
+      valid.sort((a, b) => compareFiniteNumbers(a.seq, b.seq) || compareFiniteNumbers(a.index, b.index));
+      return valid.map((row) => row.chunk);
     },
     remove: (id) =>
       run(['recordings', 'chunks'], 'readwrite', (tx) => {
@@ -390,8 +564,14 @@ export async function beginRecording(
       const next = queue.then(async () => {
         if (chunk.size === 0) return;
         await store.append(current.id, current.chunkCount, chunk);
+        const safeElapsed = finiteNonNegative(elapsedMs);
         // Commit in-memory metadata only after store.put succeeds so quota/storage failures never drift chunkCount ahead of persisted metadata (#9992).
-        const nextMeta: RecordingMeta = { ...current, chunkCount: current.chunkCount + 1, elapsedMs, updatedAt: Date.now() };
+        const nextMeta: RecordingMeta = {
+          ...current,
+          chunkCount: current.chunkCount + 1,
+          elapsedMs: Math.max(finiteNonNegative(current.elapsedMs), safeElapsed),
+          updatedAt: Date.now(),
+        };
         await store.put(nextMeta);
         current = current.stopped !== undefined && nextMeta.stopped === undefined ? { ...nextMeta, stopped: current.stopped } : nextMeta;
       });
@@ -400,7 +580,12 @@ export async function beginRecording(
     },
     touch(elapsedMs) {
       const next = queue.then(async () => {
-        const nextMeta: RecordingMeta = { ...current, elapsedMs: Math.max(current.elapsedMs, elapsedMs), updatedAt: Date.now() };
+        const safeElapsed = finiteNonNegative(elapsedMs);
+        const nextMeta: RecordingMeta = {
+          ...current,
+          elapsedMs: Math.max(finiteNonNegative(current.elapsedMs), safeElapsed),
+          updatedAt: Date.now(),
+        };
         await store.put(nextMeta);
         current = current.stopped !== undefined && nextMeta.stopped === undefined ? { ...nextMeta, stopped: current.stopped } : nextMeta;
       });
@@ -431,10 +616,17 @@ export async function beginRecording(
 
 // The whole recording as one file, read back from the device, for the upload. null when nothing was saved.
 export async function assembleRecording(store: ChunkStore, meta: RecordingMeta): Promise<{ file: File; lengthSeconds: number } | null> {
-  const parts = await store.chunks(meta.id);
+  const rawParts = await store.chunks(meta.id);
+  const parts = rawParts.filter((part): part is Blob => part instanceof Blob && part.size > 0);
   if (parts.length === 0) return null;
-  const type = meta.mimeType.split(';')[0]?.trim() || (meta.kind === 'video' ? 'video/webm' : 'audio/webm');
-  const file = new File(parts, `meeting-${meta.meetingId}.${recordingExtension(meta.mimeType)}`, { type });
+  const totalBytes = parts.reduce((sum, part) => sum + part.size, 0);
+  if (totalBytes <= 0) return null;
+  const rawMime = typeof meta.mimeType === 'string' ? meta.mimeType : '';
+  const type = rawMime.split(';')[0]?.trim() || (meta.kind === 'video' ? 'video/webm' : 'audio/webm');
+  const rawMeetingId = typeof meta.meetingId === 'string' ? meta.meetingId : '';
+  const safeMeetingId = rawMeetingId.replace(/[^a-zA-Z0-9._-]/g, '_') || 'unknown';
+  const file = new File(parts, `meeting-${safeMeetingId}.${recordingExtension(rawMime)}`, { type });
+  if (file.size <= 0) return null;
   return { file, lengthSeconds: lengthSecondsOf(meta.elapsedMs) };
 }
 
@@ -473,6 +665,7 @@ export async function prepareCapture<S extends CaptureStream, R extends CaptureR
   } catch {
     return { status: 'failed', reason: 'store' };
   }
+  if (deps.unmounted()) return { status: 'aborted' };
   let stream: S;
   try {
     stream = await deps.getStream();
@@ -480,7 +673,19 @@ export async function prepareCapture<S extends CaptureStream, R extends CaptureR
     return { status: 'failed', reason: 'device' };
   }
   const stopTracks = () => {
-    for (const track of stream.getTracks()) track.stop();
+    let tracks: Array<{ stop(): void }>;
+    try {
+      tracks = stream.getTracks();
+    } catch {
+      return;
+    }
+    for (const track of tracks) {
+      try {
+        track.stop();
+      } catch {
+        // Ignore individual track stop failures so every remaining track is still stopped.
+      }
+    }
   };
   let writer: RecordingWriter | null = null;
   let wakeLock: { release(): Promise<void> } | null = null;
@@ -489,7 +694,7 @@ export async function prepareCapture<S extends CaptureStream, R extends CaptureR
     wakeLock = null;
     if (!target) return;
     try {
-      void target.release().catch(() => undefined);
+      void Promise.resolve(target.release()).catch(() => undefined);
     } catch {
       // Ignore synchronous wakeLock.release() failures during abort or setup cleanup.
     }
@@ -510,6 +715,11 @@ export async function prepareCapture<S extends CaptureStream, R extends CaptureR
     if (deps.unmounted()) return (stopTracks(), { status: 'aborted' });
     const recorder = deps.makeRecorder(stream);
     writer = await deps.begin(meetingId, recorder);
+    if (deps.unmounted()) {
+      stopTracks();
+      await cleanupBegin();
+      return { status: 'aborted' };
+    }
     wakeLock = await deps.wakeLock();
     if (deps.unmounted()) {
       stopTracks();
@@ -534,5 +744,6 @@ export * from './stop-reason.ts';
 // The reason code an upload of this recording carries (A1, #3159): none when the recorder stopped it, the code when it ended by itself,
 // 'unknown' when nobody saw it end (a closed tab, a crash) and it is being recovered.
 export function stopReasonForUpload(meta: Pick<RecordingMeta, 'stopped'>): RecordingStopReason | undefined {
-  return meta.stopped === 'user' ? undefined : (meta.stopped ?? 'unknown');
+  if (meta.stopped === 'user') return undefined;
+  return isRecordingStopReason(meta.stopped) ? meta.stopped : 'unknown';
 }

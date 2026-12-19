@@ -31,7 +31,7 @@ import { Suspense, lazy, type ReactNode, useEffect, useRef, useState } from 'rea
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import {
@@ -208,6 +208,11 @@ const LazyProjectPortalPanel = lazy(() =>
     default: m.ProjectPortalPanel,
   })),
 );
+const LazyProjectPortalDocReminderVyCard = lazy(() =>
+  import('../components/projects/project-portal-doc-reminder-vy-card.tsx').then((m) => ({
+    default: m.ProjectPortalDocReminderVyCard,
+  })),
+);
 const LazyProjectRoadmapPanel = lazy(() =>
   import('../components/project-roadmap-panel.tsx').then((m) => ({
     default: m.ProjectRoadmapPanel,
@@ -268,11 +273,17 @@ const LazyProjectHandoverPackDrawer = lazy(() =>
     default: m.ProjectHandoverPackDrawer,
   })),
 );
+const LazyProjectCrmKickoffVyCard = lazy(() =>
+  import('../components/projects/project-crm-kickoff-vy-card.tsx').then((m) => ({
+    default: m.ProjectCrmKickoffVyCard,
+  })),
+);
 import { useFormat } from '../i18n/provider.tsx';
 import type { TaskStatus } from '../lib/agents.ts';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
-import { useCrmAppEnabled } from '../lib/cross-app-modules.ts';
+import { useCrmAppEnabled, useMessengerAppEnabled } from '../lib/cross-app-modules.ts';
+import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import {
   ISSUE_TYPE_ICON_NAME,
   PRIORITY_ICON_NAME,
@@ -1442,6 +1453,7 @@ export function ProjectDetailView({
   const [projectNavMode] = useProjectNavMode();
   const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
   const signAppEnabled = useSignAppEnabled();
+  const messengerEnabled = useMessengerAppEnabled();
   const activeQueryClient = useQueryClient();
   const workViewContainerRef = useRef<HTMLDivElement>(null);
 
@@ -3698,6 +3710,21 @@ export function ProjectDetailView({
           )}
 
           <div className="order-2 flex shrink-0 items-center gap-1.5 md:order-3">
+            {messengerEnabled && (
+              <Link
+                to={messengerObjectThreadPath(slug, 'project', project.id) as never}
+                aria-label={t('messenger.discuss')}
+                data-testid="project-discuss-messenger-link"
+                className={cn(
+                  buttonVariants({ variant: 'outline', size: 'sm' }),
+                  'min-h-11 min-w-11 gap-1 px-2.5 text-xs md:h-7 md:min-h-0 md:min-w-0',
+                )}
+              >
+                <NavIcon name="messenger" className="size-3.5 shrink-0" />
+                <span className="hidden sm:inline">{t('messenger.discuss')}</span>
+              </Link>
+            )}
+
             <Button
               type="button"
               variant={handoverPackOpen ? 'secondary' : 'outline'}
@@ -4635,22 +4662,33 @@ export function ProjectDetailView({
           empty={tn('panel.emptyRecord')}
         />
       ) : view === 'portal' ? (
-        <Suspense fallback={<ListSkeleton rows={4} />}>
-          <LazyProjectPortalPanel
-          key={project.id}
-          projectId={project.id}
-          projectStatus={project.status}
-          slug={slug}
-          tasks={resolveTimeTabTasks({
-            boardFiltered,
-            boardTasks: board.tasks,
-            unfilteredTasks: timeTasksQuery.data?.tasks,
-          })}
-          onOpenTask={(taskId) => {
-            handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
-          }}
-        />
-        </Suspense>
+        <div className="space-y-4">
+          <Suspense fallback={null}>
+            <LazyProjectPortalDocReminderVyCard
+              key={`doc-reminder-${project.id}`}
+              slug={slug}
+              projectId={project.id}
+              projectStatus={project.status}
+              canWrite={project.canWrite}
+            />
+          </Suspense>
+          <Suspense fallback={<ListSkeleton rows={4} />}>
+            <LazyProjectPortalPanel
+              key={project.id}
+              projectId={project.id}
+              projectStatus={project.status}
+              slug={slug}
+              tasks={resolveTimeTabTasks({
+                boardFiltered,
+                boardTasks: board.tasks,
+                unfilteredTasks: timeTasksQuery.data?.tasks,
+              })}
+              onOpenTask={(taskId) => {
+                handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+              }}
+            />
+          </Suspense>
+        </div>
       ) : view === 'automations' ? (
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">
           <Suspense fallback={<ListSkeleton rows={4} />}>
@@ -5279,6 +5317,17 @@ export function ProjectDetailView({
             )}
 
             <ProjectMeetingsCard projectId={project.id} />
+
+            {Boolean(project.crmQuoteId) && (
+              <Suspense fallback={null}>
+                <LazyProjectCrmKickoffVyCard
+                  projectId={project.id}
+                  crmQuoteId={project.crmQuoteId!}
+                  slug={slug}
+                  canWrite={project.canWrite && project.status !== 'archived'}
+                />
+              </Suspense>
+            )}
 
             {githubEnabled && (
               <section className="space-y-2" aria-labelledby="project-inspector-links-heading">

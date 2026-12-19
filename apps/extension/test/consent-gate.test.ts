@@ -12,6 +12,7 @@ import {
   resolveStartConsent,
   startFormBlocker,
   WRITTEN_CONSENT_METHODS,
+  type ConsentInput,
 } from '../src/consent.ts';
 import { startCapture, type CaptureDeps } from '../src/capture-run.ts';
 
@@ -75,6 +76,98 @@ describe('consent gate', () => {
     expect(startFormBlocker({ title: 'Họp tuần', consentMethod: 'told_at_start', consentAgreed: true }, true)).toBe('consentMethod');
     expect(startFormBlocker({ title: 'Họp tuần', consentMethod: 'in_call_chat', consentAgreed: false }, true)).toBe('consentAgreed');
     expect(startFormBlocker({ title: 'Họp tuần', consentMethod: 'in_call_chat', consentAgreed: true }, true)).toBeNull();
+  });
+
+  it('fails closed to strict written consent when strictOrg is not explicitly false (#10337)', () => {
+    const nonFalseStrictFlags: unknown[] = [true, undefined, null, 0, '', Number.NaN, {}];
+    for (const flag of nonFalseStrictFlags) {
+      const strictFlag = flag as boolean;
+      expect(resolveStartConsent({ title: 'Họp tuần', consentMethod: '', consentAgreed: false }, strictFlag)).toEqual({
+        title: 'Họp tuần',
+        consentMethod: '',
+        consentAgreed: false,
+      });
+      expect(startFormBlocker({ title: 'Họp tuần', consentMethod: '', consentAgreed: false }, strictFlag)).toBe('consentMethod');
+      expect(resolveStartConsent({ title: 'Họp tuần', consentMethod: 'told_at_start', consentAgreed: true }, strictFlag)).toEqual({
+        title: 'Họp tuần',
+        consentMethod: '',
+        consentAgreed: true,
+      });
+      expect(startFormBlocker({ title: 'Họp tuần', consentMethod: 'told_at_start', consentAgreed: true }, strictFlag)).toBe('consentMethod');
+      expect(startFormBlocker({ title: 'Họp tuần', consentMethod: 'in_call_chat', consentAgreed: true }, strictFlag)).toBeNull();
+    }
+  });
+
+  it('rejects truthy non-boolean consentAgreed values in consentBlocker and resolveStartConsent (#10337)', () => {
+    const truthyNonBooleans: unknown[] = ['false', 'true', 1, {}, ['true']];
+    for (const badAgreed of truthyNonBooleans) {
+      const agreed = badAgreed as boolean;
+      expect(consentBlocker({ title: 'Họp tuần', consentMethod: 'told_at_start', consentAgreed: agreed })).toBe('consentAgreed');
+      expect(resolveStartConsent({ title: 'Họp tuần', consentMethod: 'in_call_chat', consentAgreed: agreed }, true)).toEqual({
+        title: 'Họp tuần',
+        consentMethod: 'in_call_chat',
+        consentAgreed: false,
+      });
+      expect(startFormBlocker({ title: 'Họp tuần', consentMethod: 'in_call_chat', consentAgreed: agreed }, true)).toBe('consentAgreed');
+      expect(startFormBlocker({ title: 'Họp tuần', consentMethod: 'in_call_chat', consentAgreed: agreed }, undefined as unknown as boolean)).toBe('consentAgreed');
+    }
+  });
+
+  it('rejects invisible, zero-width, bidi, and control-only meeting titles (#10337)', () => {
+    const blankTitles = [
+      '\u200B',
+      '\u200C\u200D',
+      '\u202E\uFEFF',
+      '\u0000',
+      '\u200B\u202E\u0000\uFEFF',
+      '\u001F\u007F\u0085\u009F',
+      ' \u200B \t\u2066\u2069\r\n ',
+    ];
+    for (const title of blankTitles) {
+      expect(consentBlocker({ ...ok, title })).toBe('title');
+      expect(startFormBlocker({ title, consentMethod: '', consentAgreed: false }, false)).toBe('title');
+      expect(startFormBlocker({ title, consentMethod: 'in_call_chat', consentAgreed: true }, true)).toBe('title');
+    }
+    expect(consentBlocker({ ...ok, title: '  Họp giao ban tuần 12  ' })).toBeNull();
+  });
+
+  it('guards null, non-object, prototype-inherited, and non-string runtime inputs without throwing (#10337)', () => {
+    const malformedInputs: unknown[] = [null, undefined, 'Họp tuần', 123, true, []];
+    for (const raw of malformedInputs) {
+      const badInput = raw as ConsentInput;
+      expect(consentBlocker(badInput)).toBe('title');
+      expect(resolveStartConsent(badInput, false)).toEqual({ title: '', consentMethod: '', consentAgreed: false });
+      expect(resolveStartConsent(badInput, true)).toEqual({ title: '', consentMethod: '', consentAgreed: false });
+      expect(startFormBlocker(badInput, false)).toBe('title');
+      expect(startFormBlocker(badInput, true)).toBe('title');
+    }
+
+    const nonStrings: unknown[] = [null, undefined, 123, {}, ['in_call_chat']];
+    for (const badField of nonStrings) {
+      expect(consentBlocker({ title: badField as string, consentMethod: 'told_at_start', consentAgreed: true })).toBe('title');
+      expect(resolveStartConsent({ title: badField as string, consentMethod: 'in_call_chat', consentAgreed: true }, true)).toEqual({
+        title: '',
+        consentMethod: 'in_call_chat',
+        consentAgreed: true,
+      });
+      expect(startFormBlocker({ title: badField as string, consentMethod: 'in_call_chat', consentAgreed: true }, false)).toBe('title');
+      expect(startFormBlocker({ title: badField as string, consentMethod: 'in_call_chat', consentAgreed: true }, true)).toBe('title');
+
+      expect(consentBlocker({ title: 'Họp tuần', consentMethod: badField as string, consentAgreed: true })).toBe('consentMethod');
+      expect(resolveStartConsent({ title: 'Họp tuần', consentMethod: badField as string, consentAgreed: true }, true)).toEqual({
+        title: 'Họp tuần',
+        consentMethod: '',
+        consentAgreed: true,
+      });
+      expect(startFormBlocker({ title: 'Họp tuần', consentMethod: badField as string, consentAgreed: true }, true)).toBe('consentMethod');
+    }
+
+    const inherited = Object.create(ok) as ConsentInput;
+    expect(consentBlocker(inherited)).toBe('title');
+    expect(startFormBlocker(inherited, true)).toBe('title');
+
+    const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, ok) as unknown as ConsentInput;
+    expect(consentBlocker(nullProto)).toBeNull();
   });
 
   it('startCapture sends consentNoticeVersion and fails closed with consentPolicy on 422 CONSENT_METHOD_NOT_ALLOWED (#9906)', async () => {

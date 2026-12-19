@@ -3,7 +3,16 @@
 import { MODULE_SCREENS, buildProjectGitBranchName } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
 import { describe, expect, it } from 'vitest';
-import { hasDependencyPath, projectsCommands, projectsManifest, projectsQueries, renderPortalOtpMail } from '../src/index.ts';
+import {
+  classifyEmailSequenceEligibility,
+  computePartyProjectProgressPct,
+  hasDependencyPath,
+  pickEarliestIsoDate,
+  projectsCommands,
+  projectsManifest,
+  projectsQueries,
+  renderPortalOtpMail,
+} from '../src/index.ts';
 import { assertCanSetPrivateVisibility, canManageProject, resolveCreateMemberIds } from '../src/shared.ts';
 
 describe('@ludy/mod-projects (#2591)', () => {
@@ -135,6 +144,10 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.task_dependency.blocker_task_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.task_dependency.blocked_task_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.time_entry.rejection_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.time_entry.approval_status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.finance_draft_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.hr_contractor_payout_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.hourly_rate).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.cost_rate).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.billable).toBe('internal');
@@ -218,7 +231,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 184 commands and 108 queries with consistent module prefix', () => {
+  it('exports all 185 commands and 112 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -388,6 +401,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.task.bulk_update',
       'projects.task.create',
       'projects.task.create_sub_issue',
+      'projects.task.from_messenger_message',
       'projects.task.move_column',
       'projects.task.recurrence.clear',
       'projects.task.recurrence.set',
@@ -406,12 +420,18 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.tasks_from_source.start',
       'projects.template.archive',
       'projects.template.create',
+      'projects.time.batch_approve',
+      'projects.time.batch_submit',
+      'projects.time.create_finance_invoice_draft',
       'projects.time.delete',
+      'projects.time.handoff_hr_contractor_payout',
       'projects.time.log',
       'projects.time.mark_billed',
       'projects.time.start',
       'projects.time.stop',
       'projects.time.unmark_billed',
+      'projects.time.unmark_finance_draft',
+      'projects.time.unmark_hr_payout',
       'projects.time.update',
       'projects.triage.accept',
       'projects.triage.create',
@@ -477,6 +497,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.ai_checkin_source',
       'projects.goal.checkins',
       'projects.goal.list',
+      'projects.handover.email_enroll_options',
       'projects.handover_pack.get',
       'projects.handover_pack.list',
       'projects.handover_pack.vy_client_summary_source',
@@ -490,6 +511,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
       'projects.member_completed_tasks',
+      'projects.messenger.card_preview',
       'projects.meta_field.ai_schema_source',
       'projects.meta_field.list',
       'projects.milestone.list',
@@ -499,6 +521,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.okr.risk_brief_inputs',
       'projects.portal.doc_request.download_meta',
       'projects.portal.doc_request.list',
+      'projects.portal.doc_request.reminder_source',
       'projects.portal.feedback.digest_source',
       'projects.portal.feedback.list',
       'projects.portal.feedback.reply_draft_source',
@@ -507,6 +530,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portfolio.executive_brief_inputs',
       'projects.portfolio.overview',
       'projects.project.by_crm_source',
+      'projects.project.by_party',
+      'projects.project.crm_kickoff_plan_source',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
       'projects.project.extension_link_targets',
@@ -546,6 +571,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.time.export_csv',
       'projects.time.invoice_handoff',
       'projects.time.summary',
+      'projects.time.weekly_grid',
       'projects.timeline',
       'projects.today',
       'projects.triage.list',
@@ -593,6 +619,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.automation.run.retry' ||
         command.name === 'projects.task.create' ||
         command.name === 'projects.task.create_sub_issue' ||
+        command.name === 'projects.task.from_messenger_message' ||
         command.name === 'projects.task.move_column' ||
         command.name === 'projects.task.bulk_update' ||
         command.name === 'projects.column.delete' ||
@@ -617,7 +644,8 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name.startsWith('projects.weekly_status.') ||
         command.name === 'projects.handover_pack.save_retro_to_wiki' ||
         command.name === 'projects.expense.propose_finance_voucher' ||
-        command.name === 'projects.expense.create_passthrough_invoice_draft'
+        command.name === 'projects.expense.create_passthrough_invoice_draft' ||
+        command.name === 'projects.time.create_finance_invoice_draft'
       ) {
         expect(command.writes).toBeUndefined();
       } else {
@@ -716,5 +744,109 @@ describe('@ludy/mod-projects (#2591)', () => {
         title: '!!! @@@',
       }),
     ).toBe('chore/OPS-9-task');
+  });
+
+  it('computes Customer 360 progress, earliest due date, and Email enrollment eligibility deterministically (#10399)', () => {
+    // Progress prefers tasks when present, falls back to milestones, clamps out-of-range ratios.
+    expect(
+      computePartyProjectProgressPct({ taskCount: 4, doneTaskCount: 3, milestoneCount: 2, completedMilestoneCount: 0 }),
+    ).toBe(75);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 0, doneTaskCount: 0, milestoneCount: 3, completedMilestoneCount: 1 }),
+    ).toBe(33);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 0, doneTaskCount: 0, milestoneCount: 0, completedMilestoneCount: 0 }),
+    ).toBe(0);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 2, doneTaskCount: 5, milestoneCount: 0, completedMilestoneCount: 0 }),
+    ).toBe(100);
+    expect(
+      computePartyProjectProgressPct({ taskCount: 2, doneTaskCount: -1, milestoneCount: 0, completedMilestoneCount: 0 }),
+    ).toBe(0);
+
+    // Earliest ISO date ignores nulls/blanks and compares lexicographically.
+    expect(pickEarliestIsoDate([null, undefined, '', '   '])).toBeNull();
+    expect(pickEarliestIsoDate(['2026-12-25', null, '2026-12-10', '2027-01-02'])).toBe('2026-12-10');
+
+    // Eligibility precedence: no_client_party > erased > no_email > suppressed > already_subscribed > pending_double_opt_in > eligible.
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: false,
+        erased: true,
+        email: null,
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'no_client_party' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: true,
+        email: null,
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'erased' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: '   ',
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'no_email' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: true,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'suppressed' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: 'subscribed',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'already_subscribed' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: 'pending',
+      }),
+    ).toEqual({ eligible: false, ineligibleReason: 'pending_double_opt_in' });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: null,
+      }),
+    ).toEqual({ eligible: true, ineligibleReason: null });
+
+    expect(
+      classifyEmailSequenceEligibility({
+        hasClientParty: true,
+        erased: false,
+        email: 'client@example.com',
+        suppressed: false,
+        subscriptionStatus: 'unsubscribed',
+      }),
+    ).toEqual({ eligible: true, ineligibleReason: null });
   });
 });

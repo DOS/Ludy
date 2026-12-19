@@ -203,16 +203,26 @@ const PUBLIC: Record<string, string> = {
     'paired shared-device HR kiosk offline punch batch sync (POST only, #10095 Stage 38B S38B-2): authenticated solely by x-ludy-kiosk-token header or POST JSON body, gated via ludy_hr.public_kiosk_resolve_device + isHrAllowedForOrg -> opaque 404, 10/min per-IP and per-device-hash rate limits, 32 KiB cap, <= 50 items, optional scrypt PIN verification in tab memory, idempotent enqueue into ludy_hr.kiosk_offline_punch (review_status = pending) via public_kiosk_offline_enqueue without direct attendance_log writes',
   '/api/projects/portal/document-request/upload':
     'public Projects client portal document-request tainted file upload (#10250, Wave 32B Slice 1, graduated from Step 0 #10264): POST multipart/form-data with 43-char 256-bit capability token in x-portal-token header or multipart form field (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP (10/min) + per-token (10/min) rate limits and concurrency caps (16 global / 2 per IP) before bodyLimit, <= 10 MiB magic-byte allowlist rejecting SVG/HTML/XHTML/XML/binaries, and writes exclusively via ludy_projects.portal_document_request_preflight and portal_document_request_record_upload with tainted = true',
+  '/api/v1/email/send':
+    'external Email API v1 transactional send (#10368, Slice 1 graduated from Step 0 #10378): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, Idempotency-Key, verified sender domain policy, atomic daily cap, and suppression check',
+  '/api/v1/email/messages/:id':
+    'external Email API v1 message status lookup (#10368, Slice 1 graduated from Step 0 #10378): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, and restricts reads strictly to source = email.api_v1 rows in the key org without raw payload or PII',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/v1/email/send':
-    'external Email API v1 transactional send (#10368, Step 0 pre-registration): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, Idempotency-Key, verified sender domain policy, atomic daily cap, and suppression check',
-  '/api/v1/email/messages/:id':
-    'external Email API v1 message status lookup (#10368, Step 0 pre-registration): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, and restricts reads strictly to source = email.api_v1 rows in the key org without raw payload or PII',
+  '/api/projects/portal/change-order/decide':
+    'public Projects client portal scope change order decision (#10401, Wave 33B Slice 1 Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional x-ludy-portal-session or cookie OTP verification when allowed_emails is set, per-IP (10/min) + per-token-hash (10/min) rate limits, 8 KiB body cap, writes exclusively via ludy_projects.portal_change_order_decide with tainted = true, and never mutates project budget, hours, target dates, or milestones directly',
+  '/api/v1/email/contacts/upsert':
+    'external Email API v1 contact upsert (#10369, Slice 2 Step 0): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, optional Idempotency-Key, per-IP + per-key rate limits, 64 KB cap, and upserts CRM party + normalized email contact_point via ludy_email.api_v1_contact_upsert',
+  '/api/v1/email/subscriptions':
+    'external Email API v1 consent and subscription sync (#10369, Slice 2 Step 0): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, strict refusal of PDPL erasure and spam complaint suppressions on opt_in, attested api or double_opt_in / opt_out via ludy_email.api_v1_subscription_record',
+  '/api/v1/email/audiences/:id/members':
+    'external Email API v1 static audience member add/remove (#10369, Slice 2 Step 0): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, static list-only validation and org-scoped contact ownership via ludy_email.api_v1_audience_members_mutate',
+  '/api/v1/email/sequences/:id/enroll':
+    'external Email API v1 sequence enrollment (#10369, Slice 2 Step 0): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, requires approved active sequence and subscribed non-suppressed contact via ludy_email.api_v1_sequence_enroll',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

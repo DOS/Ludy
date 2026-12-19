@@ -96,58 +96,60 @@ describe('the closed columns of the deal board', () => {
     const html = render(() => undefined);
     expect(html.match(/>Xem tất cả</g)).toHaveLength(2);
     // The accessible name starts with the visible words (a voice-control user says "Xem tất cả").
-    expect(html).toContain('aria-label="Xem tất cả cơ hội ở giai đoạn Thắng trong danh sách"');
-    expect(html).toContain('aria-label="Xem tất cả cơ hội ở giai đoạn Thua trong danh sách"');
+    expect(html).toContain('aria-label="Xem tất cả deal ở giai đoạn Thắng trong danh sách"');
+    expect(html).toContain('aria-label="Xem tất cả deal ở giai đoạn Thua trong danh sách"');
     expect(column(html, 'Mới')).not.toContain('Xem tất cả');
     expect(column(html, 'Thắng')).toContain('>Xem tất cả<');
     expect(column(html, 'Thua')).toContain('>Xem tất cả<');
-    // The control sits beside the caption of the last days, and is a button a keyboard reaches.
-    expect(html).toMatch(/Các cơ hội đóng trong 30 ngày qua<\/span><button type="button"/);
+    // The closed column footer holds the 30-day label and the button.
+    expect(column(html, 'Thắng')).toContain('30 ngày qua');
+    expect(column(html, 'Thắng')).toContain('data-testid="deal-column-footer"');
   });
 
   it('says the same in English', () => {
     const html = render(() => undefined, 'en');
     expect(html.match(/>Show all</g)).toHaveLength(2);
     expect(html).toContain('aria-label="Show all deals of the stage Thắng in the list"');
+    expect(column(html, 'Thắng')).toContain('Last 30 days');
   });
 
   it('offers nothing where the page gives no way to open the list', () => {
     const html = render(undefined);
     expect(html).not.toContain('Xem tất cả');
-    expect(html).toContain('Các cơ hội đóng trong 30 ngày qua');
+    expect(column(html, 'Thắng')).toContain('30 ngày qua');
   });
 });
 
-describe('the layout and the empty state of the deal board (#3647)', () => {
-  it('fits the columns in the content width: a grid of at least 10rem, so the six default stages fit, not 18rem columns that push Thắng and Thua off-screen', () => {
-    const html = render(undefined);
-    expect(html).toContain('auto-cols-[minmax(10rem,1fr)]');
-    expect(html).not.toContain('w-72');
-  });
-
-  it('stacks Thắng and Thua in one cell, so six stages take five columns and fit a 1280 px laptop', () => {
-    const html = render(undefined);
-    expect(html.match(/data-testid="deal-closed-cell"/g)).toHaveLength(1);
-    const cell = html.split('data-testid="deal-closed-cell"')[1] as string;
-    expect(cell).toContain('aria-label="Thắng"');
-    expect(cell).toContain('aria-label="Thua"');
-    // The open stage is a cell of its own, before the closed one.
-    expect(html.indexOf('aria-label="Mới"')).toBeLessThan(html.indexOf('data-testid="deal-closed-cell"'));
-    // Each closed stage keeps its own "Xem tất cả".
-    expect(render(() => undefined).match(/>Xem tất cả</g)).toHaveLength(2);
+describe('the layout and the empty state of the deal board (#3647, #10328)', () => {
+  it('gives each stage its own side-by-side column with sticky footers, inline + on open stages, and no top forecast prose (#10328)', () => {
+    const html = render(() => undefined);
+    expect(html).not.toContain('data-testid="deal-board-forecast"');
+    expect(html).not.toContain('data-testid="deal-closed-cell"');
+    expect(html.indexOf('aria-label="Mới"')).toBeLessThan(html.indexOf('aria-label="Thắng"'));
+    expect(html.indexOf('aria-label="Thắng"')).toBeLessThan(html.indexOf('aria-label="Thua"'));
+    // Open stage has + quick-add button and weighted forecast footer; closed stages do not have +.
+    const openCol = column(html, 'Mới');
+    expect(openCol).toContain('data-testid="deal-column-add"');
+    expect(openCol).toContain('aria-label="Thêm vào giai đoạn Mới"');
+    expect(openCol).toContain('data-testid="deal-column-forecast"');
+    expect(openCol).toContain('Tổng');
+    expect(openCol).toContain('Dự báo (0%)');
+    expect(column(html, 'Thắng')).not.toContain('data-testid="deal-column-add"');
+    expect(column(html, 'Thua')).not.toContain('data-testid="deal-column-add"');
+    expect(html.match(/>Xem tất cả</g)).toHaveLength(2);
   });
 
   it('names each column by its heading, under the screen title, and does not repeat the name on its list', () => {
     const html = render(undefined);
-    expect(html).toContain('<h2 class="text-sm font-semibold text-foreground">Thắng</h2>');
+    expect(html).toMatch(/<h2[^>]*>.*?Thắng.*?<\/h2>/);
     expect(html).not.toContain('<h3');
     expect(column(html, 'Mới')).not.toMatch(/<ul[^>]*aria-label/);
   });
 
   it('with no deal and no filter says so and offers the one action and the customer import, instead of empty columns', () => {
     const html = render(undefined, 'vi', emptyBoard);
-    expect(html).toContain('Bảng chưa có cơ hội nào.');
-    expect(html).toContain('>Thêm cơ hội<');
+    expect(html).toContain('Bảng chưa có deal nào.');
+    expect(html).toContain('>Thêm deal<');
     expect(html).toContain('>Nhập khách hàng từ tệp<');
     expect(html).not.toContain('data-testid="deal-board"');
   });
@@ -161,24 +163,26 @@ describe('the layout and the empty state of the deal board (#3647)', () => {
 
   it('offers a viewer no action', () => {
     const html = render(undefined, 'vi', emptyBoard, false);
-    expect(html).toContain('Bảng chưa có cơ hội nào.');
-    expect(html).not.toContain('Thêm cơ hội');
+    expect(html).toContain('Bảng chưa có deal nào.');
+    expect(html).not.toContain('Thêm deal');
     expect(html).not.toContain('Nhập khách hàng');
   });
 });
 
-describe('the card of the deal board (#3648)', () => {
+describe('the card of the deal board (#3648, #10328)', () => {
   const withCard = (over: Partial<Deal>): Board => ({ columns: board.columns.map((c, i) => (i === 0 ? { ...c, cards: [{ ...card, ...over }] } : c)) });
 
-  it('is one click target that opens the deal, and holds no Sửa, Báo giá or Lịch hẹn buttons', () => {
+  it('is one click target that opens the deal, removes raw <select>, and exposes the stage action menu button', () => {
     const html = render(undefined);
     expect(html).toContain('data-testid="deal-card-open"');
     expect(html).toContain('role="button"');
     // Named by its content, which holds the customer and the amount too.
-    expect(html).not.toContain('aria-label="Mở cơ hội');
+    expect(html).not.toContain('aria-label="Mở deal');
     for (const word of ['>Sửa<', '>Báo giá<', '>Lịch hẹn<']) expect(html).not.toContain(word);
-    // The stage menu stays.
-    expect(html).toContain('aria-label="Giai đoạn của cơ hội Gói kế toán năm"');
+    // No inline <select>; stage moves use the accessible ... action menu button.
+    expect(html).not.toContain('<select');
+    expect(html).toContain('data-testid="deal-card-actions"');
+    expect(html).toContain('aria-label="Chuyển giai đoạn cho deal Gói kế toán năm"');
   });
 
   it('keeps the AI mark\'s long hint out of the card\'s name and gives it as the card\'s description (#4163)', () => {
@@ -211,14 +215,18 @@ describe('the card of the deal board (#3648)', () => {
     expect(render(undefined)).not.toContain('deal-card-next');
   });
 
-  it('writes the expected close as dd/mm/yyyy, and says "Quá hạn" in words when it is past (#3649)', () => {
+  it('writes relative close wording with full dd/mm/yyyy in aria-label, and says "Quá hạn" in words when past (#3649, #10328)', () => {
     const late = render(undefined, 'vi', withCard({ expectedClose: '2020-01-31' }));
-    expect(late).toContain('Quá hạn, dự kiến chốt 31/01/2020');
-    expect(late).not.toContain('2020-01-31');
+    expect(late).toContain('aria-label="Quá hạn, dự kiến chốt 31/01/2020"');
+    expect(late).toMatch(/Quá hạn \d+ ngày/);
+    expect(late).not.toContain('>2020-01-31<');
     const later = render(undefined, 'vi', withCard({ expectedClose: '2999-01-31' }));
-    expect(later).toContain('Dự kiến chốt 31/01/2999');
+    expect(later).toContain('aria-label="Dự kiến chốt 31/01/2999"');
+    expect(later).toMatch(/Còn \d+ ngày/);
     expect(later).not.toContain('Quá hạn');
-    expect(render(undefined, 'en', withCard({ expectedClose: '2020-01-31' }))).toContain('Overdue, expected to close 31/01/2020');
+    const enLate = render(undefined, 'en', withCard({ expectedClose: '2020-01-31' }));
+    expect(enLate).toContain('aria-label="Overdue, expected to close 31/01/2020"');
+    expect(enLate).toMatch(/\d+d overdue/);
   });
 });
 

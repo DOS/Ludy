@@ -3,7 +3,7 @@
 // shows up to three possible conflicts, each with both lines as written, the date of the earlier meeting (a link to it, to a meeting they read) and one line of why. It is a card beside the publish button and
 // nothing else: it never blocks the publish, nothing is sent to anyone, and the answer lives only in this component's state (it can be dismissed). It shows for the recorder alone, only where the system lets Vy work, and
 // only on a click: nothing runs by itself.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { DecisionConflict, DecisionConflictAnswer } from '@ludy/kernel-contract';
@@ -29,28 +29,191 @@ export const decisionConflictRunCodeOf = (code: string | null): (typeof RUN_CODE
 // What the card says for an answer with no conflict: "none found" only when Vy itself found none; when it proposed something that did not pass the checks it says it could not check.
 export const decisionConflictNoneKey = (dropped: number): 'none' | 'unchecked' => (dropped > 0 ? 'unchecked' : 'none');
 
+const SAFE_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+/** Trims and validates an org slug before interpolating it into a meeting link href. */
+export function normalizeSafeOrgSlug(slug: string | undefined): string | null {
+  if (typeof slug !== 'string') return null;
+  const trimmed = slug.trim();
+  if (!SAFE_ORG_SLUG_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+/** Builds a safe, URI-encoded link to an earlier meeting, or returns null when slug or meetingId is invalid/blank. */
+export function buildEarlierMeetingHref(slug: string | undefined, earlierMeetingId: string): string | null {
+  const safeSlug = normalizeSafeOrgSlug(slug);
+  const trimmedMeetingId = earlierMeetingId.trim();
+  if (safeSlug === null || trimmedMeetingId === '' || trimmedMeetingId === '.' || trimmedMeetingId === '..') {
+    return null;
+  }
+  return `/${encodeURIComponent(safeSlug)}/meetings/${encodeURIComponent(trimmedMeetingId)}`;
+}
+
+const scopeKeyOf = (slug: string | undefined, meetingId: string): string =>
+  `${slug === undefined ? 'u' : `s:${slug}`}\0${meetingId}`;
+
+interface DecisionConflictRunVars {
+  meetingId: string;
+  slug: string | undefined;
+  scopeKey: string;
+  epoch: number;
+}
+
+interface DecisionConflictRunState {
+  scopeKey: string;
+  epoch: number;
+  pending: boolean;
+  data: DecisionConflictAnswer | undefined;
+  error: unknown;
+}
+
 export function MeetingDecisionConflict({ meetingId, isRecorder, slug }: { meetingId: string; isRecorder: boolean; slug?: string | undefined }) {
   const t = useTranslations('meetings.decisionConflict');
+  const queryClient = useQueryClient();
+  const scopeKey = scopeKeyOf(slug, meetingId);
+  const mountedRef = useRef(true);
+  const activeScopeRef = useRef(scopeKey);
+  const epochRef = useRef(0);
+  const runningRef = useRef(false);
+  const [runState, setRunState] = useState<DecisionConflictRunState | null>(null);
+
   const status = useQuery({ ...orpc.meetings.decisionConflict.status.queryOptions({ input: { meetingId } }), enabled: isRecorder });
-  const run = useMutation({ mutationFn: (targetMeetingId: string) => orpc.meetings.decisionConflict.check.call({ meetingId: targetMeetingId }) });
-  const [dismissed, setDismissed] = useState(false);
-  const prevMeetingIdRef = useRef(meetingId);
+  const statusData = status.data && status.data.meetingId === meetingId ? status.data : undefined;
+  const canShow = isRecorder && statusData?.enabled === true;
+  const prevCanShowRef = useRef(canShow);
+  const run = useMutation<DecisionConflictAnswer, unknown, DecisionConflictRunVars>({
+    mutationFn: (vars) => orpc.meetings.decisionConflict.check.call({ meetingId: vars.meetingId }),
+    onSuccess: (data, vars) => {
+      if (!mountedRef.current || activeScopeRef.current !== vars.scopeKey || epochRef.current !== vars.epoch) {
+        return;
+      }
+      setRunState({
+        scopeKey: vars.scopeKey,
+        epoch: vars.epoch,
+        pending: false,
+        data,
+        error: null,
+      });
+    },
+    onError: (error, vars) => {
+      if (!mountedRef.current || activeScopeRef.current !== vars.scopeKey || epochRef.current !== vars.epoch) {
+        return;
+      }
+      setRunState({
+        scopeKey: vars.scopeKey,
+        epoch: vars.epoch,
+        pending: false,
+        data: undefined,
+        error,
+      });
+    },
+    onSettled: (_data, _error, vars) => {
+      if (activeScopeRef.current !== vars.scopeKey || epochRef.current !== vars.epoch) {
+        return;
+      }
+      runningRef.current = false;
+      if (!mountedRef.current) return;
+      setRunState((prev) =>
+        prev && prev.scopeKey === vars.scopeKey && prev.epoch === vars.epoch && prev.pending
+          ? { ...prev, pending: false }
+          : prev,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: orpc.meetings.decisionConflict.status.queryOptions({ input: { meetingId: vars.meetingId } }).queryKey,
+        exact: true,
+      });
+    },
+  });
+
   const resetRunRef = useRef(run.reset);
-  resetRunRef.current = run.reset;
+  useEffect(() => {
+    resetRunRef.current = run.reset;
+  }, [run.reset]);
 
   useEffect(() => {
-    if (prevMeetingIdRef.current === meetingId) return;
-    prevMeetingIdRef.current = meetingId;
-    setDismissed(false);
-    resetRunRef.current();
-  }, [meetingId]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      runningRef.current = false;
+    };
+  }, []);
 
-  // The recorder alone, and only when this system lets Vy work: otherwise no card and no word about it.
-  if (!isRecorder || !status.data?.enabled) return null;
-  const scoped = run.variables === meetingId;
-  const isPending = scoped && run.isPending;
-  const runError = scoped ? run.error : null;
-  const answer = !dismissed && scoped ? run.data : undefined;
+  useEffect(() => {
+    if (activeScopeRef.current === scopeKey) return;
+    activeScopeRef.current = scopeKey;
+    epochRef.current += 1;
+    runningRef.current = false;
+    setRunState(null);
+    resetRunRef.current();
+  }, [scopeKey]);
+
+  useEffect(() => {
+    const couldShow = prevCanShowRef.current;
+    prevCanShowRef.current = canShow;
+    if (couldShow && !canShow) {
+      epochRef.current += 1;
+      runningRef.current = false;
+      setRunState(null);
+      resetRunRef.current();
+    }
+  }, [canShow]);
+
+  // The recorder alone, and only when this system lets Vy work for this meeting: otherwise no card and no word about it.
+  if (!canShow) return null;
+
+  const matchesScope = runState !== null && runState.scopeKey === scopeKey;
+  const isPending = matchesScope && runState.pending;
+  const runError = matchesScope ? runState.error : null;
+  const answer = matchesScope && !isPending ? runState.data : undefined;
+
+  const handleRun = () => {
+    const reqScopeKey = scopeKeyOf(slug, meetingId);
+    if (activeScopeRef.current !== reqScopeKey) {
+      activeScopeRef.current = reqScopeKey;
+      epochRef.current += 1;
+      runningRef.current = false;
+    }
+    const scopedMutationPending =
+      run.isPending &&
+      run.variables?.scopeKey === reqScopeKey &&
+      run.variables?.epoch === epochRef.current;
+    if (!mountedRef.current || runningRef.current || isPending || scopedMutationPending) return;
+    const reqEpoch = epochRef.current + 1;
+    epochRef.current = reqEpoch;
+    runningRef.current = true;
+    setRunState({
+      scopeKey: reqScopeKey,
+      epoch: reqEpoch,
+      pending: true,
+      data: undefined,
+      error: null,
+    });
+    try {
+      run.mutate({ meetingId, slug, scopeKey: reqScopeKey, epoch: reqEpoch });
+    } catch (error) {
+      if (activeScopeRef.current === reqScopeKey && epochRef.current === reqEpoch) {
+        runningRef.current = false;
+        if (mountedRef.current) {
+          setRunState({
+            scopeKey: reqScopeKey,
+            epoch: reqEpoch,
+            pending: false,
+            data: undefined,
+            error,
+          });
+        }
+      }
+    }
+  };
+
+  const handleDismiss = () => {
+    epochRef.current += 1;
+    runningRef.current = false;
+    setRunState(null);
+    resetRunRef.current();
+  };
+
   return (
     <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-sm" data-testid="decision-conflict">
       <div className="space-y-1">
@@ -58,15 +221,14 @@ export function MeetingDecisionConflict({ meetingId, isRecorder, slug }: { meeti
         <p className="text-xs text-muted-foreground">{t('desc')}</p>
       </div>
       <Button
+        type="button"
         size="sm"
         variant="outline"
         className="max-md:min-h-11"
         loading={isPending}
         disabled={isPending}
-        onClick={() => {
-          setDismissed(false);
-          run.mutate(meetingId);
-        }}
+        aria-busy={isPending}
+        onClick={handleRun}
         data-testid="decision-conflict-run"
       >
         {answer ? t('restart') : t('button')}
@@ -77,8 +239,10 @@ export function MeetingDecisionConflict({ meetingId, isRecorder, slug }: { meeti
         {answer?.state === 'listed' && !isPending && <p className="sr-only">{t('found', { count: answer.conflicts.length })}</p>}
         {answer?.state === 'none' && !isPending && <p className="text-xs text-muted-foreground">{t(decisionConflictNoneKey(answer.dropped))}</p>}
       </div>
-      {runError && <ErrorText>{errorMessage(runError)}</ErrorText>}
-      {answer && !isPending && <DecisionConflictResult key={`${meetingId}-${run.submittedAt}`} answer={answer} slug={slug} onDismiss={() => setDismissed(true)} />}
+      {runError != null && <ErrorText>{errorMessage(runError)}</ErrorText>}
+      {answer && !isPending && runState !== null && (
+        <DecisionConflictResult key={`${scopeKey}-${runState.epoch}`} answer={answer} slug={slug} onDismiss={handleDismiss} />
+      )}
     </div>
   );
 }
@@ -88,15 +252,17 @@ export function DecisionConflictResult({ answer, slug, onDismiss }: { answer: De
   const t = useTranslations('meetings.decisionConflict');
   const [checkedIndices, setCheckedIndices] = useState<Set<number>>(() => new Set());
   const [filterMode, setFilterMode] = useState<ConflictFilterMode>('all');
-  const prevAnswerRef = useRef(answer);
+  const prevScopeRef = useRef({ answer, slug });
   const copy = useCopyFeedback(copyHandoffText);
+  const resetCopy = copy.reset;
 
   useEffect(() => {
-    if (prevAnswerRef.current === answer) return;
-    prevAnswerRef.current = answer;
+    if (prevScopeRef.current.answer === answer && prevScopeRef.current.slug === slug) return;
+    prevScopeRef.current = { answer, slug };
     setCheckedIndices(new Set());
     setFilterMode('all');
-  }, [answer]);
+    resetCopy();
+  }, [answer, slug, resetCopy]);
 
   if (answer.state === 'none') return null;
   if (answer.state === 'failed') {
@@ -192,7 +358,7 @@ export function DecisionConflictResult({ answer, slug, onDismiss }: { answer: De
       )}
       {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
       <p className="text-xs text-muted-foreground">{t('private')}</p>
-      <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={onDismiss} data-testid="decision-conflict-dismiss">
+      <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={onDismiss} data-testid="decision-conflict-dismiss">
         {t('dismiss')}
       </Button>
     </div>
@@ -213,6 +379,7 @@ function Conflict({
   onToggle: (checked: boolean) => void;
 }) {
   const t = useTranslations('meetings.decisionConflict');
+  const meetingHref = buildEarlierMeetingHref(slug, conflict.earlierMeetingId);
   return (
     <li className="space-y-1 rounded-md border border-border bg-card p-2" data-testid="decision-conflict-line" data-reviewed={reviewed ? 'true' : 'false'}>
       <p>
@@ -220,10 +387,10 @@ function Conflict({
       </p>
       <p>
         <span className="font-medium">{t('before', { date: conflict.earlierHeldOn })}</span> {conflict.earlier}
-        {slug && (
+        {meetingHref !== null && (
           <>
             {' '}
-            <a href={`/${slug}/meetings/${conflict.earlierMeetingId}`} target="_blank" rel="noopener noreferrer" className={`text-link underline ${PHONE_TARGET}`} data-testid="decision-conflict-open">
+            <a href={meetingHref} target="_blank" rel="noopener noreferrer" className={`text-link underline ${PHONE_TARGET}`} data-testid="decision-conflict-open">
               {t('open')}
             </a>
           </>

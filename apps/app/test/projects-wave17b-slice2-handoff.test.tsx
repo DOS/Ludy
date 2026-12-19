@@ -229,7 +229,7 @@ describe('CRM Won Deal -> DealProjectKickoffModal prefill & rendering (Refs #834
       ),
     );
 
-    expect(html).toContain('Khởi tạo Dự án từ cơ hội');
+    expect(html).toContain('Khởi tạo Dự án từ deal');
     expect(html).toContain('Thiết kế hệ thống nhận diện thương hiệu');
     expect(html).toContain('Công ty TNHH Sao Mai');
     expect(html).toContain('45000000.50');

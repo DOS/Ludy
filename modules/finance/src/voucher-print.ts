@@ -3,6 +3,7 @@ import { defineQuery, DomainError } from '@ludy/kernel-runtime';
 import { z } from 'zod';
 import {
   zFinanceVoucherPrintPayloadInput,
+  zVoucherBankFeeSettlement,
   zVoucherFxSettlement,
   type FinanceVoucherPrintPayloadResult,
   type FinanceVoucherPrintPayloadLine,
@@ -421,6 +422,7 @@ export const printPayload = defineQuery({
         personName: z.string().nullable().optional(),
         description: z.string().nullable(),
         total: z.string(),
+        feeSettlement: zVoucherBankFeeSettlement.optional(),
         lines: z.array(z.object({
           account: z.string(),
           amount: z.string(),
@@ -435,6 +437,7 @@ export const printPayload = defineQuery({
         type: payload.type,
         cashAccount: payload.cashAccount,
         description: payload.description ?? '',
+        ...(payload.feeSettlement ? { feeSettlement: payload.feeSettlement } : {}),
         lines: payload.lines.map((line) => ({
           account: line.account,
           amount: line.amount,

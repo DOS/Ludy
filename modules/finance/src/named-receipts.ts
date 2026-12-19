@@ -120,7 +120,42 @@ async function allocatedVoucherRows(
         ON td.legal_entity_id = av.legal_entity_id
        AND td.party_group_id = av.party_group_id
        AND td.id::text = pg_catalog.lower(elem ->> 'documentId')
-     WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}$'`.execute(ctx.trx);
+     WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}$'
+    UNION ALL
+    -- Proposal-backed net-of-fee bank settlements (#10432): q.payload.feeSettlement names the settled invoice.
+    SELECT td.id::text AS document_id,
+           cv.id::text AS voucher_id,
+           GREATEST(0, LEAST((q.payload #>> '{feeSettlement,invoiceOpenAmount}')::numeric, x.settled))::text AS applied,
+           td.total::text AS doc_total
+      FROM group_parties gp
+      JOIN ludy_finance.cash_voucher cv
+        ON cv.org_id = ${ctx.orgId}::uuid
+       AND cv.legal_entity_id = gp.legal_entity_id
+       AND cv.party_id = gp.party_id
+       AND cv.voucher_type IN ${voucherTypes}
+       AND cv.fx_settlements IS NULL
+       AND cv.proposal_id IS NOT NULL
+      JOIN ludy_kernel.proposal q
+        ON q.org_id = cv.org_id
+       AND q.id = cv.proposal_id
+       AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
+       AND (q.payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}$'
+      JOIN target_docs td
+        ON td.legal_entity_id = gp.legal_entity_id
+       AND td.party_group_id = gp.party_group_id
+       AND td.id::text = pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}')
+      CROSS JOIN LATERAL (
+        SELECT ${netControl} AS settled
+          FROM ludy_finance.journal_entry e
+          JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
+         WHERE e.org_id = cv.org_id
+           AND e.source_type = ${VOUCHER_SOURCE}
+           AND e.source_id = cv.id
+           AND e.reverses_entry_id IS NULL
+           AND ${latestRevision('e')}
+           AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
+      ) x
+     WHERE ${voucherActiveAsOfSql('cv', beforeEntryDate)}`.execute(ctx.trx);
   return rows;
 }
 
@@ -199,6 +234,7 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
           ON q.org_id = cv.org_id
          AND q.id = cv.proposal_id
          AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') IS DISTINCT FROM 'array'
+         AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') IS DISTINCT FROM 'object'
          AND q.payload #>> '{matchedBy,invoice,number}' IS NOT NULL
         CROSS JOIN LATERAL (
           SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0) AS credited
@@ -284,6 +320,7 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
               AND (
                 q.payload #>> '{matchedBy,invoice,number}' IS NOT NULL
                 OR pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
+                OR pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
               )
          )
         JOIN ludy_finance.bank_line bl

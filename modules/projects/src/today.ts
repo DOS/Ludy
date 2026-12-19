@@ -46,6 +46,7 @@ const PROJECT_TODAY_OKR_LIMIT = 200;
 const PROJECT_TODAY_MILESTONE_BILLING_LIMIT = 500;
 const PROJECT_TODAY_RETAINER_LIMIT = 200;
 const PROJECT_TODAY_EXPENSE_ALERT_LIMIT = 500;
+const PROJECT_TODAY_PORTAL_DOC_LIMIT = 500;
 const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 export const EXPENSE_MISSING_VOUCHER_STALE_DAYS = 7;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
@@ -57,6 +58,15 @@ export interface ProjectTodayRetainerRow {
   ownerUserId: string | null;
   burnStatus: ProjectRetainerBurnStatus;
   renewalStatus: ProjectRetainerRenewalStatus;
+}
+
+export interface ProjectTodayPortalDocRequestRow {
+  requestId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  linkCreatedBy: string | null;
+  status: 'requested' | 'reupload_requested';
+  dueOn: string;
 }
 
 export interface ProjectTodayExpenseRow {
@@ -180,6 +190,7 @@ export function projectsTodayItemsOf(
     milestoneBillingRows?: readonly ProjectTodayMilestoneBillingRow[] | undefined;
     retainerRows?: readonly ProjectTodayRetainerRow[] | undefined;
     expenseRows?: readonly ProjectTodayExpenseRow[] | undefined;
+    portalDocRequestRows?: readonly ProjectTodayPortalDocRequestRow[] | undefined;
     financeActive?: boolean | undefined;
   },
 ): TodayItem[] {
@@ -657,6 +668,46 @@ export function projectsTodayItemsOf(
     }
   }
 
+  // Deterministic 0-LLM PII-free overdue client portal document request alerts (Wave 32B Slice 3, #10331).
+  // Emits counts only (never client names, filenames, or document titles):
+  // owner/admin see all visible; member sees projects they own or live portal links they created; viewer sees none.
+  {
+    const isManager = role === 'owner' || role === 'admin';
+    const seenRequestIds = new Set<string>();
+    const overdueProjectIds = new Set<string>();
+    for (const docRow of options.portalDocRequestRows ?? []) {
+      if (docRow.status !== 'requested' && docRow.status !== 'reupload_requested') continue;
+      if (!docRow.dueOn || docRow.dueOn >= todayVn) continue;
+      const actorCanSee =
+        isManager || docRow.ownerUserId === userId || docRow.linkCreatedBy === userId;
+      if (!actorCanSee) continue;
+      if (seenRequestIds.has(docRow.requestId)) continue;
+      seenRequestIds.add(docRow.requestId);
+      overdueProjectIds.add(docRow.projectId);
+    }
+
+    if (seenRequestIds.size > 0) {
+      const singleProjectId =
+        overdueProjectIds.size === 1 ? ([...overdueProjectIds][0] ?? null) : null;
+      prioritized.push({
+        priority: 1,
+        sortMs: -seenRequestIds.size,
+        dedupeKey: 'portal-doc-requests-overdue',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'portal-doc-requests-overdue',
+          title: { key: 'projects.portalDocRequestsOverdue', params: { count: seenRequestIds.size } },
+          count: seenRequestIds.size,
+          severity: 'warn',
+          href: singleProjectId ? `/projects/${singleProjectId}?view=portal` : '/projects?view=portfolio',
+        },
+      });
+    }
+  }
+
   for (const row of rows) {
     if (row.status === 'done' || row.status === 'cancelled') continue;
 
@@ -914,7 +965,20 @@ export const projectsToday = defineQuery({
         )`
       : sql<boolean>`(pe.billable IS TRUE AND pe.billed_at IS NULL AND pe.finance_invoice_draft_id IS NULL)`;
 
-    const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes, retainerRows, expenseAlertRes] = await Promise.all([
+    const isPortalDocScopedExpr =
+      ctx.role === 'owner' || ctx.role === 'admin'
+        ? sql<boolean>`TRUE`
+        : sql<boolean>`(p.owner_user_id = ${userId}::uuid OR pl.created_by = ${userId}::uuid)`;
+
+    const [
+      rows,
+      budgetAggRes,
+      okrSlipRes,
+      milestoneBillingRes,
+      retainerRows,
+      expenseAlertRes,
+      portalDocRequestRes,
+    ] = await Promise.all([
       base
         .select([
           't.id as taskId',
@@ -1296,6 +1360,41 @@ export const projectsToday = defineQuery({
           AND ${expenseConditionExpr}
         ORDER BY pe.incurred_on ASC, pe.id ASC
         LIMIT ${PROJECT_TODAY_EXPENSE_ALERT_LIMIT}`.execute(ctx.trx),
+      sql<{
+        request_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        link_created_by: string | null;
+        status: string;
+        due_on: string;
+      }>`
+        SELECT
+          pdr.id AS request_id,
+          pdr.project_id,
+          p.owner_user_id,
+          pl.created_by AS link_created_by,
+          pdr.status,
+          pdr.due_on::text AS due_on
+        FROM ludy_projects.portal_document_request pdr
+        JOIN ludy_projects.project p
+          ON p.org_id = pdr.org_id
+         AND p.id = pdr.project_id
+        JOIN ludy_projects.portal_link pl
+          ON pl.org_id = pdr.org_id
+         AND pl.id = pdr.portal_link_id
+        WHERE pdr.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND pl.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND pl.revoked_at IS NULL
+          AND pl.expires_at > ${now.toISOString()}::timestamptz
+          AND pdr.status IN ('requested', 'reupload_requested')
+          AND pdr.due_on IS NOT NULL
+          AND pdr.due_on < ${todayVn}::date
+          AND ${isPortalDocScopedExpr}
+        ORDER BY pdr.due_on ASC, pdr.id ASC
+        LIMIT ${PROJECT_TODAY_PORTAL_DOC_LIMIT}`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -1384,6 +1483,17 @@ export const projectsToday = defineQuery({
       financeInvoiceDraftId: r.finance_invoice_draft_id,
     }));
 
+    const portalDocRequestRows: ProjectTodayPortalDocRequestRow[] = portalDocRequestRes.rows
+      .filter((r) => r.status === 'requested' || r.status === 'reupload_requested')
+      .map((r) => ({
+        requestId: r.request_id,
+        projectId: r.project_id,
+        ownerUserId: r.owner_user_id,
+        linkCreatedBy: r.link_created_by,
+        status: r.status as 'requested' | 'reupload_requested',
+        dueOn: r.due_on,
+      }));
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
@@ -1393,6 +1503,7 @@ export const projectsToday = defineQuery({
       milestoneBillingRows,
       retainerRows,
       expenseRows,
+      portalDocRequestRows,
       financeActive,
       ...(totalCount === undefined ? {} : { totalCount }),
     });

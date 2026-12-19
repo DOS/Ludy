@@ -74,6 +74,7 @@ import { nativePushCommands } from './native-push.ts';
 import { FILE_INGEST_WRITES, INBOUND_RECEIVE_WRITES, inboxItemCommands, raiseOriginalNeeded } from './inbox-items.ts';
 import { savedViewCommands } from './saved-views.ts';
 import { todayMailCommands } from './today-mail.ts';
+import { onboardingWelcomeMailCommands } from './onboarding-welcome-mail.ts';
 import { offboardingCommands } from './offboarding.ts';
 import { memberProfiles } from './profiles.ts';
 import { setAddress, setContactEmail } from './org-address.ts';
@@ -98,6 +99,7 @@ import { DEFAULT_UPLOAD_BYTES_PER_DAY, admitUpload, admitUploadCommand, assertUp
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
 import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
+import { orgApiKeyCommands } from './api-keys.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
 import { coworkerChatCommands } from './coworker-chat.ts';
@@ -1406,6 +1408,7 @@ const otherKernelCommands = [
   ...inboxItemCommands,
   ...savedViewCommands,
   ...todayMailCommands,
+  ...onboardingWelcomeMailCommands,
   requestProposal,
   requestSystemProposal,
   editProposal,
@@ -1448,6 +1451,7 @@ const otherKernelCommands = [
   ...personalDataCommands,
   ...subjectKeyCommands,
   ...hrMinutesAttachCommands,
+  ...orgApiKeyCommands,
   ...coworkerChatCommands,
   syncExternalOrgCommand,
   syncExternalOrgSystemCommand,

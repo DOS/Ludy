@@ -66,6 +66,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
+import { useEmailAppEnabled } from '../../lib/cross-app-modules.ts';
 import { usePrintInLight } from '../../lib/print.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import {
@@ -77,6 +78,7 @@ import { toast } from '../../lib/toast.ts';
 import { notesInstalled } from '../notes-panel.tsx';
 import { SafeRoadmapMarkdown } from '../roadmap-markdown.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../ui.tsx';
+import { ProjectHandoverEmailEnrollCard } from './project-handover-email-enroll-card.tsx';
 import { ProjectHandoverVyBar } from './project-handover-vy-bar.tsx';
 
 const ZERO = money('0');
@@ -122,6 +124,7 @@ export interface ProjectHandoverPackDrawerProps {
   initialTab?: 'client' | 'retro' | undefined;
   initialPrintOpen?: boolean | undefined;
   notesEnabled?: boolean | undefined;
+  emailEnabled?: boolean | undefined;
   onUpdated?: (() => Promise<void> | void) | undefined;
 }
 
@@ -600,8 +603,10 @@ function InternalMarginKpiCard({
 function ClientHandoverTabPanel({
   pack,
   project,
+  slug,
   canManage,
   canWrite,
+  emailEnabled,
   livePortalLinks,
   clientVySlot,
   pendingClientDraft,
@@ -612,8 +617,10 @@ function ClientHandoverTabPanel({
 }: {
   pack: ProjectHandoverPack;
   project: HandoverPackDrawerProject;
+  slug: string;
   canManage: boolean;
   canWrite: boolean;
+  emailEnabled: boolean;
   livePortalLinks: readonly ProjectPortalLinkItem[];
   clientVySlot?: HandoverPackVySlot | undefined;
   pendingClientDraft: { markdown: string; title?: string } | null;
@@ -1130,6 +1137,18 @@ function ClientHandoverTabPanel({
           )}
         </CardContent>
       </Card>
+
+      {/* Post-Handover Email Sequence Enrollment (Wave 33A Slice 2) */}
+      {canWrite && !isArchived && emailEnabled && (
+        <ProjectHandoverEmailEnrollCard
+          key={`handover-email-enroll:${slug}:${project.id}`}
+          projectId={project.id}
+          slug={slug}
+          canWrite={canWrite}
+          isArchived={isArchived}
+          emailEnabled={emailEnabled}
+        />
+      )}
 
       {/* Human confirmation dialog before publishing to Client Portal */}
       <Dialog open={publishConfirmOpen} onOpenChange={setPublishConfirmOpen}>
@@ -1724,6 +1743,7 @@ function ProjectHandoverPackDrawerContent({
   initialTab = 'client',
   initialPrintOpen = false,
   notesEnabled,
+  emailEnabled,
   onUpdated,
 }: Omit<ProjectHandoverPackDrawerProps, 'open'>) {
   const t = useTranslations('projects.handoverPack');
@@ -1759,6 +1779,10 @@ function ProjectHandoverPackDrawerContent({
   const effectiveCanManage = listData?.canManage ?? project.canManage;
   const effectiveCanWrite = project.canWrite;
   const effectiveNotesEnabled = notesEnabled ?? notesInstalled();
+  const autoEmailEnabled = useEmailAppEnabled(
+    emailEnabled === undefined && effectiveCanWrite && project.status !== 'archived',
+  );
+  const effectiveEmailEnabled = emailEnabled ?? autoEmailEnabled;
 
   const portalLinks = initialPortalLinks ?? portalQuery.data?.links ?? [];
   const livePortalLinks = useMemo(
@@ -1997,8 +2021,10 @@ function ProjectHandoverPackDrawerContent({
                   key={activePack.id}
                   pack={activePack}
                   project={project}
+                  slug={slug}
                   canManage={effectiveCanManage}
                   canWrite={effectiveCanWrite}
+                  emailEnabled={effectiveEmailEnabled}
                   livePortalLinks={livePortalLinks}
                   clientVySlot={resolvedClientVySlot}
                   pendingClientDraft={pendingClientDraft}

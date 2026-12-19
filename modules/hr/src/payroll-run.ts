@@ -12,7 +12,7 @@
 // could be confirmed by guessing after the person is erased. The fingerprint lives in the run's own approval record, which the org purge deletes.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import { money, ruleInForce, sum, toMoney, calculatePayroll, calculateThirteenthMonthSalary, countCompletedCalendarMonths, listRulesUsed, PAYROLL_RULES, PayrollRefusedError, type LeaveEntry, type PayrollBreakdown, type PayrollCalculation, type PayrollEmployment, type PayrollMonthInputs, type RuleRef } from '@ludy/l10n-vn';
+import { money, ruleInForce, sum, toMoney, calculatePayroll, calculatePerWorkedDayAllowance, calculateThirteenthMonthSalary, countCompletedCalendarMonths, listRulesUsed, PAYROLL_RULES, PayrollRefusedError, type LeaveEntry, type PayrollBreakdown, type PayrollCalculation, type PayrollEmployment, type PayrollMonthInputs, type RuleRef } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import {
   HR_DEFAULT_WORKING_DAYS,
@@ -147,6 +147,11 @@ function calculationOf(person: Person, inputs: HrPayrollInputs, month: string, w
       namedInContract: a.namedInContract,
       ...(a.code !== undefined ? { code: a.code } : {}),
       ...(a.exemptAmount !== undefined ? { exemptAmount: a.exemptAmount } : {}),
+      ...(a.prorateWithBase !== undefined
+        ? { prorateWithBase: a.prorateWithBase }
+        : a.calcBasis === 'per_worked_day'
+          ? { prorateWithBase: false }
+          : {}),
     })),
     otherRegularPay: inputs.otherRegularPay,
     commitment: inputs.commitment,
@@ -165,7 +170,12 @@ function calculationOf(person: Person, inputs: HrPayrollInputs, month: string, w
     daysNotEmployed: inputs.daysNotEmployed,
     overtime: inputs.overtime,
     nightHours: inputs.nightHours,
-    bonus: toMoney(money(inputs.bonus).plus(inputs.retroPay).plus(inputs.kpiCommission ?? '0')),
+    bonus: toMoney(
+      money(inputs.bonus)
+        .plus(inputs.retroPay)
+        .plus(inputs.kpiCommission ?? '0')
+        .plus(inputs.attendanceBonus ?? '0'),
+    ),
     ...(inputs.offboardingLeavePayout !== undefined ? { offboardingLeavePayout: inputs.offboardingLeavePayout } : {}),
     ...(inputs.offboardingSeverance !== undefined ? { offboardingSeverance: inputs.offboardingSeverance } : {}),
     expenseReimbursement: inputs.expenseReimbursement,
@@ -198,15 +208,22 @@ export function figuresOf(person: Person, inputs: HrPayrollInputs, month: string
           { id: capRule.id, kind: capRule.kind, key: capRule.key, effectiveFrom: capRule.effectiveFrom, status: capRule.status },
         ].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       : c.rulesUsed;
-    // Keep statutory BHXH/PIT calculation untouched (retroPay and KPI/commission fold into PIT-taxable bonus outside BHXH base until accountant #61/#2535 confirms),
-    // while storing dedicated retroPay and kpiCommission breakdown lines rounded to integer VND matching calculator.ts so payslips display them separately.
+    // Keep statutory BHXH/PIT calculation untouched (retroPay, KPI/commission, and Chuyen can attendance bonus fold into PIT-taxable bonus outside BHXH base until accountant #61/#2535 confirms),
+    // while storing dedicated retroPay, kpiCommission, and attendanceBonus breakdown lines rounded to integer VND matching calculator.ts so payslips and branch cost reports display them separately.
     const regularBonus = toMoney(money(inputs.bonus).toDecimalPlaces(0));
     const kpiCommissionBreakdown = toMoney(money(inputs.kpiCommission ?? '0').toDecimalPlaces(0));
-    const retroPayBreakdown = toMoney(money(c.breakdown.pay.bonus).minus(money(regularBonus)).minus(money(kpiCommissionBreakdown)));
+    const attendanceBonusBreakdown = toMoney(money(inputs.attendanceBonus ?? '0').toDecimalPlaces(0));
+    const retroPayBreakdown = toMoney(
+      money(c.breakdown.pay.bonus)
+        .minus(money(regularBonus))
+        .minus(money(kpiCommissionBreakdown))
+        .minus(money(attendanceBonusBreakdown)),
+    );
     const hasRetroPay = money(retroPayBreakdown).greaterThan(0);
     const hasKpiCommission = money(kpiCommissionBreakdown).greaterThan(0);
+    const hasAttendanceBonus = money(attendanceBonusBreakdown).greaterThan(0);
     const storedBreakdown: PayrollBreakdown =
-      hasRetroPay || hasKpiCommission
+      hasRetroPay || hasKpiCommission || hasAttendanceBonus
         ? {
             ...c.breakdown,
             pay: {
@@ -214,6 +231,7 @@ export function figuresOf(person: Person, inputs: HrPayrollInputs, month: string
               bonus: regularBonus,
               ...(hasRetroPay ? { retroPay: retroPayBreakdown } : {}),
               ...(hasKpiCommission ? { kpiCommission: kpiCommissionBreakdown } : {}),
+              ...(hasAttendanceBonus ? { attendanceBonus: attendanceBonusBreakdown } : {}),
             },
           }
         : c.breakdown;
@@ -884,10 +902,29 @@ export function sameAllowanceEntries(
       item.type === other.type &&
       item.namedInContract === other.namedInContract &&
       item.code === other.code &&
+      (item.calcBasis ?? 'flat_monthly') === (other.calcBasis ?? 'flat_monthly') &&
+      (item.prorateWithBase ?? true) === (other.prorateWithBase ?? true) &&
       money(item.amount).equals(money(other.amount)) &&
       sameExempt
     );
   });
+}
+
+export function effectiveWorkedDaysForAllowances(
+  standardWorkingDays: string,
+  inputs: {
+    unpaidLeaveDays?: string | undefined;
+    daysNotEmployed?: string | undefined;
+    sicknessBhxhDays?: string | undefined;
+    maternityBhxhDays?: string | undefined;
+  },
+): string {
+  const worked = money(standardWorkingDays)
+    .minus(inputs.unpaidLeaveDays ?? '0')
+    .minus(inputs.daysNotEmployed ?? '0')
+    .minus(inputs.sicknessBhxhDays ?? '0')
+    .minus(inputs.maternityBhxhDays ?? '0');
+  return worked.isNegative() ? '0' : worked.toFixed();
 }
 
 export async function loadActiveRecurringAllowancesByEmployee(
@@ -895,14 +932,31 @@ export async function loadActiveRecurringAllowancesByEmployee(
   employeeIds: readonly string[],
   legalEntityId: string,
   month: string,
+  options: {
+    defaultWorkingDays?: string;
+    workedDaysByEmployee?: ReadonlyMap<string, string>;
+  } = {},
 ): Promise<Map<string, HrPayrollInputs['allowances']>> {
   const result = new Map<string, HrPayrollInputs['allowances']>();
   if (employeeIds.length === 0) return result;
   const start = monthStart(month);
   const end = monthEnd(month);
+  const defaultWorkingDays = options.defaultWorkingDays ?? HR_DEFAULT_WORKING_DAYS;
   const rows = await ctx.trx
     .selectFrom('ludy_hr.recurring_allowance')
-    .select(['id', 'employee_id', 'code', 'label', 'amount', 'tax_exempt_amount', 'named_in_contract', 'effective_from', 'effective_to'])
+    .select([
+      'id',
+      'employee_id',
+      'code',
+      'label',
+      'amount',
+      'tax_exempt_amount',
+      'calc_basis',
+      'prorate_cap_days',
+      'named_in_contract',
+      'effective_from',
+      'effective_to',
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('employee_id', 'in', [...employeeIds])
@@ -915,14 +969,36 @@ export async function loadActiveRecurringAllowancesByEmployee(
     if (row.effective_to !== null && iso(row.effective_to) < start) continue;
     const list = result.get(row.employee_id) ?? [];
     if (list.length >= 20) continue;
-    list.push({
-      label: row.label,
-      amount: normalizeStage8cInputMoney(row.amount),
-      type: row.code === 'lunch' ? 'meal_cash' : 'other',
-      namedInContract: row.named_in_contract,
-      code: row.code,
-      exemptAmount: normalizeStage8cInputMoney(row.tax_exempt_amount),
-    });
+    if (row.calc_basis === 'per_worked_day') {
+      const workedDays = options.workedDaysByEmployee?.get(row.employee_id) ?? defaultWorkingDays;
+      const calc = calculatePerWorkedDayAllowance({
+        code: row.code,
+        dailyRate: row.amount,
+        dailyTaxExemptRate: row.tax_exempt_amount,
+        workedDays,
+        prorateCapDays: row.prorate_cap_days,
+        month,
+      });
+      list.push({
+        label: row.label,
+        amount: calc.amount,
+        type: row.code === 'lunch' ? 'meal_cash' : 'other',
+        namedInContract: row.named_in_contract,
+        code: row.code,
+        exemptAmount: calc.taxExemptAmount,
+        calcBasis: 'per_worked_day',
+        prorateWithBase: false,
+      });
+    } else {
+      list.push({
+        label: row.label,
+        amount: normalizeStage8cInputMoney(row.amount),
+        type: row.code === 'lunch' ? 'meal_cash' : 'other',
+        namedInContract: row.named_in_contract,
+        code: row.code,
+        exemptAmount: normalizeStage8cInputMoney(row.tax_exempt_amount),
+      });
+    }
     result.set(row.employee_id, list);
   }
   return result;
@@ -1210,7 +1286,22 @@ export const runOpen = defineCommand({
     const bhxhByEmployee = await loadBhxhLeaveByEmployee(ctx, personIds, input.month);
     const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, input.month);
     const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, entity.id, input.month);
-    const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, entity.id, input.month);
+    const openWorkedDaysByEmployee = new Map<string, string>(
+      personIds.map((empId) => {
+        const bhxh = bhxhByEmployee.get(empId);
+        return [
+          empId,
+          effectiveWorkedDaysForAllowances(workingDays, {
+            sicknessBhxhDays: bhxh?.sicknessBhxhDays,
+            maternityBhxhDays: bhxh?.maternityBhxhDays,
+          }),
+        ];
+      }),
+    );
+    const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, entity.id, input.month, {
+      defaultWorkingDays: workingDays,
+      workedDaysByEmployee: openWorkedDaysByEmployee,
+    });
     const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, entity.id, input.month);
     const linkedAdvIds: string[] = [];
     const linkedAdvInstIds: string[] = [];
@@ -1307,7 +1398,26 @@ export const runRecalculate = defineCommand({
     const bhxhByEmployee = await loadBhxhLeaveByEmployee(ctx, newlyPaidIds, run.month);
     const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, run.month);
     const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, run.legal_entity_id, run.month);
-    const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, run.legal_entity_id, run.month);
+    const recalcWorkedDaysByEmployee = new Map<string, string>(
+      personIds.map((empId) => {
+        const existingLine = byEmployee.get(empId);
+        if (existingLine) {
+          return [empId, effectiveWorkedDaysForAllowances(workingDays, parseInputs(existingLine.inputs))];
+        }
+        const bhxh = bhxhByEmployee.get(empId);
+        return [
+          empId,
+          effectiveWorkedDaysForAllowances(workingDays, {
+            sicknessBhxhDays: bhxh?.sicknessBhxhDays,
+            maternityBhxhDays: bhxh?.maternityBhxhDays,
+          }),
+        ];
+      }),
+    );
+    const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
+      defaultWorkingDays: workingDays,
+      workedDaysByEmployee: recalcWorkedDaysByEmployee,
+    });
     const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, run.legal_entity_id, run.month);
     const linkedAdvIds: string[] = [];
     const linkedAdvInstIds: string[] = [];
@@ -1551,6 +1661,11 @@ export const lineInputsSet = defineCommand({
       input.inputs.kpiCommission === undefined || money(input.inputs.kpiCommission).equals(existing.kpiCommission ?? '0')
         ? (input.inputs.kpiCommissionFromEntries === undefined ? existing.kpiCommissionFromEntries : input.inputs.kpiCommissionFromEntries)
         : false;
+    const attendanceBonus = input.inputs.attendanceBonus === undefined ? existing.attendanceBonus : input.inputs.attendanceBonus;
+    const attendanceBonusFromPolicy =
+      input.inputs.attendanceBonus === undefined || money(input.inputs.attendanceBonus).equals(existing.attendanceBonus ?? '0')
+        ? (input.inputs.attendanceBonusFromPolicy === undefined ? existing.attendanceBonusFromPolicy : input.inputs.attendanceBonusFromPolicy)
+        : false;
     const offboardingLeavePayout =
       input.inputs.offboardingLeavePayout === undefined
         ? existing.offboardingLeavePayout
@@ -1559,8 +1674,38 @@ export const lineInputsSet = defineCommand({
       input.inputs.offboardingSeverance === undefined
         ? existing.offboardingSeverance
         : input.inputs.offboardingSeverance;
+    let nextAllowances = input.inputs.allowances;
+    const leaveDaysChanged =
+      input.inputs.unpaidLeaveDays !== existing.unpaidLeaveDays ||
+      input.inputs.daysNotEmployed !== existing.daysNotEmployed ||
+      sicknessBhxhDays !== existing.sicknessBhxhDays ||
+      maternityBhxhDays !== existing.maternityBhxhDays;
+    if (
+      allowancesFromCatalog === true &&
+      leaveDaysChanged &&
+      existing.allowances.some((a) => a.calcBasis === 'per_worked_day')
+    ) {
+      const workedDays = effectiveWorkedDaysForAllowances(run.working_days, {
+        unpaidLeaveDays: input.inputs.unpaidLeaveDays,
+        daysNotEmployed: input.inputs.daysNotEmployed,
+        sicknessBhxhDays,
+        maternityBhxhDays,
+      });
+      const refreshed = await loadActiveRecurringAllowancesByEmployee(
+        ctx,
+        [line.employee_id],
+        run.legal_entity_id,
+        run.month,
+        {
+          defaultWorkingDays: run.working_days,
+          workedDaysByEmployee: new Map([[line.employee_id, workedDays]]),
+        },
+      );
+      nextAllowances = refreshed.get(line.employee_id) ?? [];
+    }
     const nextInputs = zHrPayrollInputs.parse({
       ...input.inputs,
+      allowances: nextAllowances,
       overtime,
       contractTermMonths,
       leaveCategory,
@@ -1584,6 +1729,8 @@ export const lineInputsSet = defineCommand({
       ...(allowancesFromCatalog !== undefined ? { allowancesFromCatalog } : {}),
       ...(kpiCommission !== undefined ? { kpiCommission } : {}),
       ...(kpiCommissionFromEntries !== undefined ? { kpiCommissionFromEntries } : {}),
+      ...(attendanceBonus !== undefined ? { attendanceBonus } : {}),
+      ...(attendanceBonusFromPolicy !== undefined ? { attendanceBonusFromPolicy } : {}),
       ...(offboardingLeavePayout !== undefined ? { offboardingLeavePayout } : {}),
       ...(offboardingSeverance !== undefined ? { offboardingSeverance } : {}),
     });
@@ -1919,8 +2066,32 @@ export const runSyncLeave = defineCommand({
         }
         continue;
       }
+      let syncedAllowances = existing.allowances;
+      if (
+        existing.allowancesFromCatalog === true &&
+        existing.allowances.some((a) => a.calcBasis === 'per_worked_day')
+      ) {
+        const workedDays = effectiveWorkedDaysForAllowances(payRun.working_days, {
+          unpaidLeaveDays: nextUnpaidDays,
+          daysNotEmployed: existing.daysNotEmployed,
+          sicknessBhxhDays: nextSickness.days,
+          maternityBhxhDays: nextMaternity.days,
+        });
+        const refreshed = await loadActiveRecurringAllowancesByEmployee(
+          ctx,
+          [line.employee_id],
+          payRun.legal_entity_id,
+          payRun.month,
+          {
+            defaultWorkingDays: payRun.working_days,
+            workedDaysByEmployee: new Map([[line.employee_id, workedDays]]),
+          },
+        );
+        syncedAllowances = refreshed.get(line.employee_id) ?? [];
+      }
       const merged = zHrPayrollInputs.parse({
         ...existing,
+        allowances: syncedAllowances,
         unpaidLeaveDays: nextUnpaidDays,
         unpaidLeaveFromLedger: nextFromLedger,
         sicknessBhxhDays: nextSickness.days,
@@ -2157,9 +2328,33 @@ export async function syncEmployeeDraftPayrollLeave(
     person.terms.termMonths !== null && line.employment_id !== person.terms.id
       ? { contractTermMonths: person.terms.termMonths }
       : {};
+  let syncedAllowances = existing.allowances;
+  if (
+    existing.allowancesFromCatalog === true &&
+    existing.allowances.some((a) => a.calcBasis === 'per_worked_day')
+  ) {
+    const workedDays = effectiveWorkedDaysForAllowances(payRun.working_days, {
+      unpaidLeaveDays: nextUnpaid.days,
+      daysNotEmployed: existing.daysNotEmployed,
+      sicknessBhxhDays: nextSickness.days,
+      maternityBhxhDays: nextMaternity.days,
+    });
+    const refreshed = await loadActiveRecurringAllowancesByEmployee(
+      ctx,
+      [employeeId],
+      legalEntityId,
+      month,
+      {
+        defaultWorkingDays: payRun.working_days,
+        workedDaysByEmployee: new Map([[employeeId, workedDays]]),
+      },
+    );
+    syncedAllowances = refreshed.get(employeeId) ?? [];
+  }
   const merged = zHrPayrollInputs.parse({
     ...existing,
     ...contractTermPatch,
+    allowances: syncedAllowances,
     unpaidLeaveDays: nextUnpaid.days,
     unpaidLeaveFromLedger: nextUnpaid.fromLedger,
     sicknessBhxhDays: nextSickness.days,
@@ -2343,7 +2538,15 @@ export const runSyncStage8c = defineCommand({
       }
     }
     const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
-    const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month);
+    const syncWorkedDaysByEmployee = new Map<string, string>(
+      locked
+        .filter((l) => people.has(l.employee_id))
+        .map((l) => [l.employee_id, effectiveWorkedDaysForAllowances(payRun.working_days, parseInputs(l.inputs))]),
+    );
+    const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
+      defaultWorkingDays: payRun.working_days,
+      workedDaysByEmployee: syncWorkedDaysByEmployee,
+    });
     const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month);
     const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
     const linkedKpiIds: string[] = [];
@@ -2431,7 +2634,10 @@ export async function syncEmployeeDraftPayrollStage8c(
   const person = people.find((p) => p.employeeId === employeeId);
   if (!person) return { synced: false, syncedAllowances: false, syncedKpi: false, skippedManualOverride: false };
   const parsed = parseInputs(line.inputs);
-  const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, [employeeId], legalEntityId, month);
+  const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, [employeeId], legalEntityId, month, {
+    defaultWorkingDays: payRun.working_days,
+    workedDaysByEmployee: new Map([[employeeId, effectiveWorkedDaysForAllowances(payRun.working_days, parsed)]]),
+  });
   const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, [employeeId], legalEntityId, month);
   const s8c = syncStage8cInputs(parsed, catalogByEmployee.get(employeeId), kpiByEmployee.get(employeeId));
   await linkSyncedStage8cRun(ctx, payRun.id, s8c.kpiEntryIds);

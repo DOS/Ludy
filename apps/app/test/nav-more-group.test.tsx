@@ -373,7 +373,7 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
       'Liên hệ',
       'Người liên hệ',
       'Công ty',
-      'Cơ hội',
+      'Deals',
       'Lịch hẹn',
     ]);
     expect(menuNames(mktHtml)).toEqual([

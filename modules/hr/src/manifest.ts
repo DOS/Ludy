@@ -31,6 +31,29 @@ export const hrManifest = defineModule({
         ],
         { note: 'pii' },
       ),
+      // Attendance bonus (Chuyen can) qualification policies per legal entity / optional branch / optional department (#10359 Stage 39A S39A-1).
+      attendance_bonus_policy: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'name',
+          'max_late_count',
+          'max_early_leave_count',
+          'max_unpaid_leave_days',
+          'min_worked_days',
+          'allow_missing_checkout',
+          'work_location_id',
+          'department_id',
+          'active',
+          'effective_from',
+          'effective_to',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { bonus_amount: 'sensitive' },
+      ),
       // Self-service missed-punch or client-visit attendance correction requests with L1 -> final approval (#6009 Stage 9A).
       attendance_correction_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'attendance_log_id', 'kind', 'attendance_date', 'requested_check_in', 'requested_check_out', 'status', 'l1_approver_user_id', 'l1_acted_at', 'final_acted_by', 'final_acted_at', 'created_by', 'created_at', 'updated_at'],
@@ -551,6 +574,39 @@ export const hrManifest = defineModule({
       ),
       // The layout of one bank's bulk-salary file (#2532): the columns, their headers and the content text. Configuration, no person's data: internal.
       payroll_bank_template: columns(['org_id', 'id', 'legal_entity_id', 'name', 'layout', 'created_by', 'created_at', 'updated_at']),
+      // Actual multi-branch payroll cost & cross-branch floater allocation per payroll run and optional branch (#10359 Stage 39A S39A-1): owner/admin only, zero individual PII.
+      payroll_branch_allocation: columns(
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'run_id',
+          'month',
+          'work_location_id',
+          'employee_count',
+          'floater_hours_lent',
+          'floater_hours_borrowed',
+          'allocation_method',
+          'computed_at',
+          'frozen_at',
+          'created_at',
+          'updated_at',
+        ],
+        {
+          gross_vnd: 'sensitive',
+          employer_bhxh_vnd: 'sensitive',
+          employer_bhyt_vnd: 'sensitive',
+          employer_bhtn_vnd: 'sensitive',
+          employer_union_vnd: 'sensitive',
+          overtime_vnd: 'sensitive',
+          attendance_bonus_vnd: 'sensitive',
+          per_day_allowance_vnd: 'sensitive',
+          net_vnd: 'sensitive',
+          employer_cost_vnd: 'sensitive',
+          floater_cost_lent_vnd: 'sensitive',
+          floater_cost_borrowed_vnd: 'sensitive',
+        },
+      ),
       payroll_dependent: columns(['org_id', 'id', 'legal_entity_id', 'employee_id', 'relation', 'registered_on', 'ended_on', 'created_by', 'created_at'], {
         display_name: 'pii',
         birth_date: 'pii',
@@ -688,10 +744,10 @@ export const hrManifest = defineModule({
           consent_subject_name: 'pii',
         },
       ),
-      // Recurring monthly contract allowances split between PIT-exempt and taxable parts (#5424 Stage 8C).
+      // Recurring monthly or per-worked-day contract allowances split between PIT-exempt and taxable parts (#5424 Stage 8C, #10359 Stage 39A).
       // `amount` and `tax_exempt_amount` stay out of `ctx.audit` so monetary figures never enter WORM `audit_event`; custom `label` and `note` are redacted on PDPL employee erase.
       recurring_allowance: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'code', 'amount', 'tax_exempt_amount', 'named_in_contract', 'active', 'effective_from', 'effective_to', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'code', 'amount', 'tax_exempt_amount', 'calc_basis', 'prorate_cap_days', 'named_in_contract', 'active', 'effective_from', 'effective_to', 'created_by', 'created_at', 'updated_at'],
         { label: 'pii', note: 'pii' },
       ),
       // Lightweight 3-step SME performance appraisal cycles (#6740 Stage 13A).
@@ -778,6 +834,8 @@ export const hrManifest = defineModule({
   entities: [
     // Out-of-office L1 operational approval delegations (#6671 Stage 12B).
     { type: 'hr.approval_delegation', table: 'approval_delegation', legalEntityScoped: true, audit: 'command' },
+    // Attendance bonus (Chuyen can) qualification policies (#10359 Stage 39A).
+    { type: 'hr.attendance_bonus_policy', table: 'attendance_bonus_policy', legalEntityScoped: true, audit: 'command' },
     // Daily attendance logs, correction requests, and office QR config (#4447 Stage 5C, #6009 Stage 9A).
     { type: 'hr.attendance_correction_request', table: 'attendance_correction_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_import_batch', table: 'attendance_import_batch', legalEntityScoped: true, audit: 'command' },
@@ -829,6 +887,8 @@ export const hrManifest = defineModule({
     { type: 'hr.payroll_adjustment_item', table: 'payroll_adjustment_item', legalEntityScoped: true, audit: 'command' },
     // The saved layout of a bank's bulk-salary file (#2893): edited and deleted by commands, so it is their audit target.
     { type: 'hr.payroll_bank_template', table: 'payroll_bank_template', legalEntityScoped: true, audit: 'command' },
+    // Multi-branch payroll cost & cross-branch floater allocations (#10359 Stage 39A).
+    { type: 'hr.payroll_branch_allocation', table: 'payroll_branch_allocation', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_dependent', table: 'payroll_dependent', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_employee', table: 'payroll_employee', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.payroll_leave_entry', table: 'payroll_leave_entry', legalEntityScoped: true, audit: 'command' },

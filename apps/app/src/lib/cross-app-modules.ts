@@ -32,3 +32,15 @@ export function useProjectsAppEnabled(active = true): boolean {
 export function useCrmAppEnabled(active = true): boolean {
   return useCrossAppModuleEnabled('crm', active);
 }
+
+export function useEmailAppEnabled(active = true): boolean {
+  return useCrossAppModuleEnabled('email', active);
+}
+
+export function useNotesAppEnabled(active = true): boolean {
+  return useCrossAppModuleEnabled('notes', active);
+}
+
+export function useMessengerAppEnabled(active = true): boolean {
+  return useCrossAppModuleEnabled('messenger', active);
+}
