@@ -585,4 +585,70 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
     );
     expect(afterApproval.lines.find((l) => l.id === bankLineId)?.state.status).toBe('matched');
   });
+
+  it('attributes net-of-fee settlement to the exact invoice when a party has two open invoices (older A + newer B)', async () => {
+    const custE = randomUUID();
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Khach Hai Hoa Don', '0344444444')`, [o.orgId, custE]),
+    );
+    const invA = await seedInvoice({
+      orgId: o.orgId,
+      legalEntityId: entity,
+      partyId: custE,
+      direction: 'sale',
+      series: '1C26TAA',
+      number: '00000501',
+      date: '2026-10-01',
+      total: '10000000',
+    });
+    const invB = await seedInvoice({
+      orgId: o.orgId,
+      legalEntityId: entity,
+      partyId: custE,
+      direction: 'sale',
+      series: '1C26TAA',
+      number: '00000502',
+      date: '2026-10-10',
+      total: '10000000',
+    });
+    const lineB = await importBankLine({
+      date: '22/10/2026',
+      moneyIn: '9.989.000',
+      moneyOut: '',
+      reference: 'VNPAY-502',
+      description: 'VNPAY HD 00000502',
+    });
+    const lineA = await importBankLine({
+      date: '23/10/2026',
+      moneyIn: '9.989.000',
+      moneyOut: '',
+      reference: 'VNPAY-501',
+      description: 'VNPAY HD 00000501',
+    });
+
+    // Settle the NEWER invoice B with fee first.
+    await rt.execute<BankMatchWithFeeResult>(
+      'finance.bank.match_with_fee',
+      { bankLineId: lineB, documentId: invB, feeAccount: '6425', legalEntityId: entity },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(await partyLedgerBalance(custE, '131')).toBe('10000000');
+
+    // Invoice B is now settled (attempting to settle B again is refused with INVOICE_ALREADY_SETTLED),
+    // while older invoice A stays open for 10,000,000 and settles cleanly!
+    await expect(
+      rt.execute(
+        'finance.bank.match_with_fee',
+        { bankLineId: lineA, documentId: invB, feeAccount: '6425', legalEntityId: entity },
+        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'INVOICE_ALREADY_SETTLED', status: 409 });
+
+    await rt.execute<BankMatchWithFeeResult>(
+      'finance.bank.match_with_fee',
+      { bankLineId: lineA, documentId: invA, feeAccount: '6425', legalEntityId: entity },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(await partyLedgerBalance(custE, '131')).toBe('0');
+  });
 });

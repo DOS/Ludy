@@ -120,7 +120,75 @@ async function allocatedVoucherRows(
         ON td.legal_entity_id = av.legal_entity_id
        AND td.party_group_id = av.party_group_id
        AND td.id::text = pg_catalog.lower(elem ->> 'documentId')
-     WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}$'`.execute(ctx.trx);
+     WHERE (elem ->> 'amount') ~ '^[0-9]{1,15}$'
+    UNION ALL
+    -- Proposal-backed net-of-fee bank settlements (#10432): q.payload.feeSettlement names the settled invoice.
+    SELECT td.id::text AS document_id,
+           cv.id::text AS voucher_id,
+           GREATEST(0, LEAST((q.payload #>> '{feeSettlement,invoiceOpenAmount}')::numeric, x.settled))::text AS applied,
+           td.total::text AS doc_total
+      FROM group_parties gp
+      JOIN ludy_finance.cash_voucher cv
+        ON cv.org_id = ${ctx.orgId}::uuid
+       AND cv.legal_entity_id = gp.legal_entity_id
+       AND cv.party_id = gp.party_id
+       AND cv.voucher_type IN ${voucherTypes}
+       AND cv.fx_settlements IS NULL
+       AND cv.proposal_id IS NOT NULL
+      JOIN ludy_kernel.proposal q
+        ON q.org_id = cv.org_id
+       AND q.id = cv.proposal_id
+       AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
+       AND (q.payload #>> '{feeSettlement,invoiceOpenAmount}') ~ '^[0-9]{1,15}$'
+      JOIN target_docs td
+        ON td.legal_entity_id = gp.legal_entity_id
+       AND td.party_group_id = gp.party_group_id
+       AND td.id::text = pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}')
+      CROSS JOIN LATERAL (
+        SELECT ${netControl} AS settled
+          FROM ludy_finance.journal_entry e
+          JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
+         WHERE e.org_id = cv.org_id
+           AND e.source_type = ${VOUCHER_SOURCE}
+           AND e.source_id = cv.id
+           AND e.reverses_entry_id IS NULL
+           AND ${latestRevision('e')}
+           AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
+      ) x
+     WHERE ${voucherActiveAsOfSql('cv', beforeEntryDate)}
+    UNION ALL
+    -- Direct R3 net-of-fee bank settlements (finance.bank.match_with_fee, #10432): proposal_id IS NULL,
+    -- control line memo carries deterministic [fee-doc:<documentId>] tag written by the command.
+    SELECT td.id::text AS document_id,
+           cv.id::text AS voucher_id,
+           GREATEST(0, x.settled)::text AS applied,
+           td.total::text AS doc_total
+      FROM group_parties gp
+      JOIN ludy_finance.cash_voucher cv
+        ON cv.org_id = ${ctx.orgId}::uuid
+       AND cv.legal_entity_id = gp.legal_entity_id
+       AND cv.party_id = gp.party_id
+       AND cv.voucher_type IN ${voucherTypes}
+       AND cv.bank_line_id IS NOT NULL
+       AND cv.fx_settlements IS NULL
+       AND cv.proposal_id IS NULL
+      JOIN target_docs td
+        ON td.legal_entity_id = gp.legal_entity_id
+       AND td.party_group_id = gp.party_group_id
+      CROSS JOIN LATERAL (
+        SELECT ${netControl} AS settled,
+               pg_catalog.bool_or(coalesce(l.memo, '') LIKE ('%[fee-doc:' || td.id::text || ']%')) AS has_doc_tag
+          FROM ludy_finance.journal_entry e
+          JOIN ludy_finance.journal_line l ON l.org_id = e.org_id AND l.entry_id = e.id
+         WHERE e.org_id = cv.org_id
+           AND e.source_type = ${VOUCHER_SOURCE}
+           AND e.source_id = cv.id
+           AND e.reverses_entry_id IS NULL
+           AND ${latestRevision('e')}
+           AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
+      ) x
+     WHERE x.has_doc_tag = true
+       AND ${voucherActiveAsOfSql('cv', beforeEntryDate)}`.execute(ctx.trx);
   return rows;
 }
 

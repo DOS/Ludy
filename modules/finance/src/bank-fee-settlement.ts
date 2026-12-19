@@ -171,6 +171,9 @@ export async function learnedBankFeeAccount(
   const { rows } = await sql<{ account_code: string }>`
     SELECT l.account_code
       FROM ludy_finance.cash_voucher v
+      LEFT JOIN ludy_kernel.proposal q
+        ON q.org_id = v.org_id
+       AND q.id = v.proposal_id
       JOIN ludy_finance.journal_entry e
         ON e.org_id = v.org_id
        AND e.source_type = ${VOUCHER_SOURCE}
@@ -185,6 +188,20 @@ export async function learnedBankFeeAccount(
      WHERE v.org_id = ${ctx.orgId}::uuid
        AND v.legal_entity_id = ${legalEntityId}::uuid
        AND v.voucher_type IN ('bank_credit', 'bank_debit')
+       AND v.bank_line_id IS NOT NULL
+       AND v.fx_settlements IS NULL
+       AND (
+         pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
+         OR (
+           v.proposal_id IS NULL
+           AND EXISTS (
+             SELECT 1 FROM ludy_finance.journal_line cl
+              WHERE cl.org_id = e.org_id
+                AND cl.entry_id = e.id
+                AND coalesce(cl.memo, '') LIKE '%[fee-doc:%'
+           )
+         )
+       )
        AND NOT EXISTS (
          SELECT 1 FROM ludy_finance.journal_entry r
           WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
@@ -363,6 +380,8 @@ export async function validateVoucherFeeSettlement(
   }
 
   const fee = params.feeSettlement;
+  // Serialize concurrent fee-settlement proposals targeting the same invoice across different bank lines.
+  await lockFxDocument(ctx, fee.documentId.toLowerCase());
   await refusePendingFeeProposalForDocument(ctx, fee.documentId, params.excludeProposalId);
 
   const inflow = isInflow(params.type);
@@ -422,6 +441,7 @@ export async function validateVoucherFeeSettlement(
     feeAccount: fee.feeAccount,
     invoiceSeries: doc.invoice_series,
     invoiceNumber: doc.invoice_number,
+    documentId: doc.id,
   });
   if (!built.ok) {
     throwSettlementProblem(built.problems[0]!, {
@@ -528,8 +548,10 @@ async function validateSettlement(
   const partyGroupId = party.duplicate_of ?? party.id;
   if (options.lockForPost) {
     await lockFxPartyBalance(ctx, legalEntityId, doc.direction, partyGroupId);
-    await lockFxDocument(ctx, doc.id.toLowerCase());
   }
+  // Always lock the target document before checking pending fee proposals so concurrent proposes on
+  // different bank lines targeting the same invoice serialize cleanly.
+  await lockFxDocument(ctx, doc.id.toLowerCase());
 
   await refusePendingFeeProposalForDocument(ctx, doc.id);
 
@@ -585,6 +607,7 @@ async function validateSettlement(
     feeAccount,
     invoiceSeries: doc.invoice_series,
     invoiceNumber: doc.invoice_number,
+    documentId: doc.id,
     description: input.description,
   });
   if (!built.ok) {
@@ -864,6 +887,9 @@ export const bankFeeSettlementCandidates = defineQuery({
       return { legalEntityId, candidates: [], truncated: truncatedLines };
     }
 
+    // Batched candidate preview computes party open balances as of maxDate (the newest open bank line)
+    // to keep the query strictly O(1) round-trips; match_with_fee and fee_settlement_propose always
+    // re-validate exact per-line-date open amounts under advisory locks before posting or proposing.
     const maxDate = validLines.reduce((max, l) => (l.value_date > max ? l.value_date : max), validLines[0]!.value_date);
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
     const resolvedFee = await resolveFeeAccount(ctx, legalEntityId, maxDate);
@@ -1144,6 +1170,7 @@ export interface LyFeeProposalSweepResult {
   ai: 'off' | 'used' | 'budget' | 'failed';
   flagged: BankFeeSettlementCandidate[];
   queuedProposalIds: string[];
+  skipped: Array<{ bankLineId: string; documentId: string; reason: string }>;
 }
 
 /**
@@ -1209,14 +1236,25 @@ export async function proposeBankFeeSettlementsWithLy(options: {
   }
 
   const queuedProposalIds: string[] = [];
+  const skipped: Array<{ bankLineId: string; documentId: string; reason: string }> = [];
   if (options.queueProposal) {
     for (const candidate of flagged) {
-      const { proposalId } = await options.queueProposal(candidate);
-      queuedProposalIds.push(proposalId);
+      try {
+        const { proposalId } = await options.queueProposal(candidate);
+        queuedProposalIds.push(proposalId);
+      } catch (error: unknown) {
+        const reason =
+          error instanceof DomainError
+            ? error.code
+            : error instanceof Error
+              ? error.name
+              : 'UNKNOWN_ERROR';
+        skipped.push({ bankLineId: candidate.bankLineId, documentId: candidate.documentId, reason });
+      }
     }
   }
 
-  return { ai: aiState, flagged, queuedProposalIds };
+  return { ai: aiState, flagged, queuedProposalIds, skipped };
 }
 
 export const bankFeeSettlementCommands = [bankMatchWithFee, bankFeeSettlementPropose];

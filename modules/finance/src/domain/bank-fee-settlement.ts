@@ -51,6 +51,7 @@ export interface BankFeeSettlementInput {
   feeAccount?: string | undefined;
   invoiceSeries: string;
   invoiceNumber: string;
+  documentId?: string | undefined;
   description?: string | undefined;
 }
 
@@ -214,7 +215,9 @@ export function buildBankFeeSettlementPlan(input: BankFeeSettlementInput): BankF
     : `Chi thanh toán HĐ ${invoiceRef} (kèm phí ngân hàng ${feeAmount} đ)`;
   const description = (input.description?.trim() || defaultDesc).slice(0, 300);
   const feeMemo = `Phí ngân hàng / cổng thanh toán HĐ ${invoiceRef}`.slice(0, 300);
-  const invoiceMemo = (isSale ? `Tất toán công nợ phải thu HĐ ${invoiceRef}` : `Tất toán công nợ phải trả HĐ ${invoiceRef}`).slice(0, 300);
+  const docTag = input.documentId ? ` [fee-doc:${input.documentId.toLowerCase()}]` : '';
+  const baseInvoiceMemo = isSale ? `Tất toán công nợ phải thu HĐ ${invoiceRef}` : `Tất toán công nợ phải trả HĐ ${invoiceRef}`;
+  const invoiceMemo = `${baseInvoiceMemo.slice(0, 300 - docTag.length)}${docTag}`;
 
   const journalLines: BankFeeSettlementJournalLine[] = isSale
     ? [
