@@ -6,11 +6,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, DecisionRegister } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import type { Deal, DecisionAskLines, DecisionRegister } from '@ludy/kernel-contract';
+import { DomainError, Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
@@ -34,9 +35,15 @@ suite('the decision register (#6257)', () => {
   let otherOrgId = '';
   let runtime: Runtime;
   let runtimeWithModules: Runtime;
+  let appDb: ReturnType<typeof createDb>;
+  let auditKey: Buffer;
   const users: Record<string, string> = {};
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
   const list = (who: string, input: Record<string, unknown> = {}, org = orgId) => runtime.query<DecisionRegister>('meetings.decisions.list', input, { actor: asUser(who), orgId: org });
+  const listWithModules = (who: string, input: Record<string, unknown> = {}, org = orgId) =>
+    runtimeWithModules.query<DecisionRegister>('meetings.decisions.list', input, { actor: asUser(who), orgId: org });
+  const askLinesWithModules = (who: string, input: Record<string, unknown>, org = orgId) =>
+    runtimeWithModules.query<DecisionAskLines>('meetings.decisions.ask_lines', input, { actor: asUser(who), orgId: org });
   const refuses = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => (error as { code?: string }).code ?? 'ERR');
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = new pg.Client({ connectionString: adminUrl });
@@ -93,11 +100,12 @@ suite('the decision register (#6257)', () => {
     appUrl.password = 'test-app-pw';
     const appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
     pools.push(appPool);
+    appDb = createDb(appPool);
     const registry = { commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] };
     // The key a sensitive read is hashed under: without it the audit row holds no hash of the input.
-    const readAuditKey = randomBytes(32);
-    runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS, readAuditKey }).register(registry);
-    runtimeWithModules = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS, readAuditKey }).register({
+    auditKey = randomBytes(32);
+    runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS, readAuditKey: auditKey }).register(registry);
+    runtimeWithModules = new Runtime(appDb, { manifests: TEST_MANIFESTS, readAuditKey: auditKey }).register({
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
     });
@@ -470,5 +478,277 @@ suite('the decision register (#6257)', () => {
     expect(before.hasMore).toBe(true);
     expect(before.capped).toBeUndefined();
     expect((await list('lan')).capped).toBeUndefined();
+  });
+
+  // #10077: filtering by a private project or unreadable deal must not reveal links on org-visible meetings.
+  it('blocks link-existence probing on unreadable projectId and dealId filters in both list and ask_lines (#10077)', async () => {
+    const partyId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Công ty Bảo Mật', 'organization') RETURNING id`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const otherPartyId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Công ty Ngoài', 'organization') RETURNING id`,
+        [otherOrgId],
+      )
+    ).rows[0]!.id;
+    await runtimeWithModules.execute('crm.pipeline.setup', {}, { actor: asUser('rec'), orgId }).catch(() => undefined);
+    await runtimeWithModules.execute('crm.pipeline.setup', {}, { actor: asUser('out'), orgId: otherOrgId }).catch(() => undefined);
+
+    const readableDeal = (
+      await runtimeWithModules.execute<Deal>(
+        'crm.deal.create',
+        { partyId, title: 'Gói Hợp Lệ', amount: '1000000', expectedClose: '2026-12-31' },
+        { actor: asUser('rec'), orgId },
+      )
+    ).id;
+    const unreadableForeignDeal = (
+      await runtimeWithModules.execute<Deal>(
+        'crm.deal.create',
+        { partyId: otherPartyId, title: 'Gói Công Ty Khác', amount: '2000000', expectedClose: '2026-12-31' },
+        { actor: asUser('out'), orgId: otherOrgId },
+      )
+    ).id;
+
+    const privateProject = (
+      await runtimeWithModules.execute<{ projectId: string }>(
+        'projects.project.create',
+        { name: 'Dự án Riêng Tư', visibility: 'private' },
+        { actor: asUser('rec'), orgId },
+      )
+    ).projectId;
+    const publicProject = (
+      await runtimeWithModules.execute<{ projectId: string }>(
+        'projects.project.create',
+        { name: 'Dự án Công Khai', visibility: 'org' },
+        { actor: asUser('rec'), orgId },
+      )
+    ).projectId;
+
+    const mPriv = await meeting({ daysAgo: 2, visibility: 'org', title: 'Họp công khai gắn dự án kín', decisions: ['Quyết định dự án kín'] });
+    const mForeignDeal = await meeting({ daysAgo: 1, visibility: 'org', title: 'Họp công khai gắn deal lạ', decisions: ['Quyết định deal không đọc được'] });
+    const mPublic = await meeting({ daysAgo: 3, visibility: 'org', title: 'Họp công khai gắn mục đọc được', decisions: ['Quyết định đọc được bình thường'] });
+    await link(mPriv, 'project_id', privateProject);
+    await link(mForeignDeal, 'deal_id', unreadableForeignDeal);
+    await link(mPublic, 'deal_id', readableDeal);
+    await link(mPublic, 'project_id', publicProject);
+
+    // Non-member `lan` cannot probe privateProject or unreadableForeignDeal (lowercase or uppercase UUID) via list or ask_lines.
+    for (const id of [privateProject, privateProject.toUpperCase()]) {
+      const probedList = await listWithModules('lan', { projectId: id });
+      expect(probedList.rows).toEqual([]);
+      expect(probedList.hasMore).toBe(false);
+      expect(probedList.projectOptions).toEqual([{ id: publicProject, name: 'Dự án Công Khai' }]);
+
+      const probedAskKeywords = await askLinesWithModules('lan', { question: 'Quyết định dự án kín là gì?', projectId: id });
+      expect(probedAskKeywords.lines).toEqual([]);
+      const probedAskGeneral = await askLinesWithModules('lan', { question: 'Có gì?', projectId: id });
+      expect(probedAskGeneral.lines).toEqual([]);
+    }
+
+    for (const id of [unreadableForeignDeal, unreadableForeignDeal.toUpperCase()]) {
+      const probedList = await listWithModules('lan', { dealId: id });
+      expect(probedList.rows).toEqual([]);
+      expect(probedList.hasMore).toBe(false);
+
+      const probedAskKeywords = await askLinesWithModules('lan', { question: 'Quyết định deal không đọc được là gì?', dealId: id });
+      expect(probedAskKeywords.lines).toEqual([]);
+      const probedAskGeneral = await askLinesWithModules('lan', { question: 'Có gì?', dealId: id });
+      expect(probedAskGeneral.lines).toEqual([]);
+    }
+
+    // Owner/member `rec` of privateProject and reader `lan` of publicProject/readableDeal still get matching rows (including uppercase UUIDs).
+    expect(texts(await listWithModules('rec', { projectId: privateProject.toUpperCase() }))).toEqual(['Quyết định dự án kín']);
+    expect((await askLinesWithModules('rec', { question: 'Quyết định dự án kín?', projectId: privateProject })).lines.map((r) => r.text)).toEqual([
+      'Quyết định dự án kín',
+    ]);
+    expect(texts(await listWithModules('lan', { dealId: readableDeal.toUpperCase() }))).toEqual(['Quyết định đọc được bình thường']);
+    expect((await askLinesWithModules('lan', { question: 'Quyết định đọc được?', dealId: readableDeal })).lines.map((r) => r.text)).toEqual([
+      'Quyết định đọc được bình thường',
+    ]);
+  });
+
+  // #10077: FORBIDDEN from CRM or Projects must not crash meetings.decisions.list and must clear that module's filter ids/options.
+  it('handles FORBIDDEN from cross-module title lookups gracefully without crashing list or ask_lines (#10077)', async () => {
+    const dealId = randomUUID();
+    const projectId = randomUUID();
+    const m = await meeting({ daysAgo: 1, title: 'Họp có liên kết', decisions: ['Quyết định vẫn phải hiển thị'] });
+    await link(m, 'deal_id', dealId);
+    await link(m, 'project_id', projectId);
+
+    const forbiddenCrmTitles = defineQuery({
+      name: 'crm.deal.titles',
+      input: z.strictObject({ dealIds: z.array(z.string()).max(50) }),
+      access: ['owner', 'admin', 'member'],
+      handler: async () => {
+        throw new DomainError('FORBIDDEN', 403, 'CRM access denied');
+      },
+    });
+    const forbiddenProjectTitles = defineQuery({
+      name: 'projects.project.titles',
+      input: z.strictObject({ projectIds: z.array(z.string()).max(50) }),
+      access: ['owner', 'admin', 'member'],
+      handler: async () => {
+        throw new DomainError('FORBIDDEN', 403, 'Projects access denied');
+      },
+    });
+    const okProjectTitles = defineQuery({
+      name: 'projects.project.titles',
+      input: z.strictObject({ projectIds: z.array(z.string()).max(50) }),
+      access: ['owner', 'admin', 'member'],
+      handler: async (_ctx, input) => input.projectIds.map((id) => ({ id, name: 'Dự án Cho Phép' })),
+    });
+
+    const rtBothForbidden = new Runtime(appDb, { manifests: TEST_MANIFESTS, readAuditKey: auditKey }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, forbiddenCrmTitles, forbiddenProjectTitles],
+    });
+    const resBoth = await rtBothForbidden.query<DecisionRegister>('meetings.decisions.list', {}, { actor: asUser('lan'), orgId });
+    expect(texts(resBoth)).toEqual(['Quyết định vẫn phải hiển thị']);
+    expect(resBoth.deals).toEqual([]);
+    expect(resBoth.dealOptions).toEqual([]);
+    expect(resBoth.projects).toEqual([]);
+    expect(resBoth.projectOptions).toEqual([]);
+    expect((await rtBothForbidden.query<DecisionRegister>('meetings.decisions.list', { dealId }, { actor: asUser('lan'), orgId })).rows).toEqual([]);
+    expect((await rtBothForbidden.query<DecisionRegister>('meetings.decisions.list', { projectId }, { actor: asUser('lan'), orgId })).rows).toEqual([]);
+    expect(
+      (
+        await rtBothForbidden.query<DecisionAskLines>(
+          'meetings.decisions.ask_lines',
+          { question: 'Quyết định vẫn phải hiển thị?', dealId },
+          { actor: asUser('lan'), orgId },
+        )
+      ).lines,
+    ).toEqual([]);
+    expect(
+      (
+        await rtBothForbidden.query<DecisionAskLines>(
+          'meetings.decisions.ask_lines',
+          { question: 'Quyết định vẫn phải hiển thị?', projectId },
+          { actor: asUser('lan'), orgId },
+        )
+      ).lines,
+    ).toEqual([]);
+
+    // Partial FORBIDDEN: CRM forbidden clears deals/dealOptions while Projects still resolves normally.
+    const rtCrmForbidden = new Runtime(appDb, { manifests: TEST_MANIFESTS, readAuditKey: auditKey }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries, forbiddenCrmTitles, okProjectTitles],
+    });
+    const resPartial = await rtCrmForbidden.query<DecisionRegister>('meetings.decisions.list', {}, { actor: asUser('lan'), orgId });
+    expect(texts(resPartial)).toEqual(['Quyết định vẫn phải hiển thị']);
+    expect(resPartial.deals).toEqual([]);
+    expect(resPartial.dealOptions).toEqual([]);
+    expect(resPartial.projects).toEqual([projectId]);
+    expect(resPartial.projectOptions).toEqual([{ id: projectId, name: 'Dự án Cho Phép' }]);
+  });
+
+  // #10077: non-Latin / CJK / Cyrillic / emoji searches isolate matching decisions instead of matching everything.
+  it('isolates non-Latin, CJK, Cyrillic, and emoji search terms while keeping punctuation tokens as no-ops (#10077)', async () => {
+    await meeting({ daysAgo: 4, decisions: ['Mở chi nhánh 東京 trong quý 3', 'Triển khai đối tác Москва tuần tới'] });
+    await meeting({ daysAgo: 2, decisions: ['Phát hành bản 🚀 cho khách hàng', 'Chốt chiết khấu 10% cho đại lý'] });
+
+    expect(texts(await list('lan', { q: '東京' }))).toEqual(['Mở chi nhánh 東京 trong quý 3']);
+    expect(texts(await list('lan', { q: '大阪' }))).toEqual([]);
+    // Case-insensitive Cyrillic matching.
+    expect(texts(await list('lan', { q: 'москва' }))).toEqual(['Triển khai đối tác Москва tuần tới']);
+    expect(texts(await list('lan', { q: 'МОСКВА' }))).toEqual(['Triển khai đối tác Москва tuần tới']);
+    expect(texts(await list('lan', { q: '🚀' }))).toEqual(['Phát hành bản 🚀 cho khách hàng']);
+    // Mixed Latin + non-Latin requires both parts.
+    expect(texts(await list('lan', { q: 'chi東京' }))).toEqual(['Mở chi nhánh 東京 trong quý 3']);
+    expect(texts(await list('lan', { q: 'dai東京' }))).toEqual([]);
+    // Non-Latin keyword ask_lines also isolates matching decisions.
+    const askCyrillic = await runtime.query<DecisionAskLines>(
+      'meetings.decisions.ask_lines',
+      { question: 'Quyết định về Москва là gì?' },
+      { actor: asUser('lan'), orgId },
+    );
+    expect(askCyrillic.lines.map((r) => r.text)).toEqual(['Triển khai đối tác Москва tuần tới']);
+    // Pinned punctuation-only tokens remain no-ops.
+    expect(texts(await list('lan', { q: '%' }))).toHaveLength(4);
+    expect(texts(await list('lan', { q: '_' }))).toHaveLength(4);
+  });
+
+  // #10077: meetings whose decisions array has only blank strings or non-strings must not appear in series, rowSeries, or linkedTargets.
+  it('excludes blank-only and non-string decision arrays from series, rowSeries, deals, and projects (#10077)', async () => {
+    const phantomSeries = randomUUID();
+    const mixedSeries = randomUUID();
+    const phantomDeal = randomUUID();
+    const phantomProject = randomUUID();
+    const realDeal = randomUUID();
+    const realProject = randomUUID();
+
+    const mBlankOnly = await meeting({ daysAgo: 1, title: 'Họp chỉ có dòng trống', seriesId: phantomSeries, decisions: ['   ', '\t\n'] });
+    const mNonString = await meeting({ daysAgo: 2, title: 'Họp chỉ có số', seriesId: mixedSeries, decisions: [123, null, true] });
+    const mReal = await meeting({ daysAgo: 5, title: 'Họp có quyết định thật', seriesId: mixedSeries, decisions: ['Quyết định thật duy nhất'] });
+    await link(mBlankOnly, 'deal_id', phantomDeal);
+    await link(mNonString, 'project_id', phantomProject);
+    await link(mReal, 'deal_id', realDeal);
+    await link(mReal, 'project_id', realProject);
+
+    const r = await list('lan');
+    expect(texts(r)).toEqual(['Quyết định thật duy nhất']);
+    // phantomSeries is omitted; mixedSeries counts only mReal and takes mReal's title (not the newer blank/non-string mNonString).
+    expect(r.series).toEqual([{ seriesId: mixedSeries, title: 'Họp có quyết định thật', meetings: 1 }]);
+    expect(r.deals).toEqual([realDeal]);
+    expect(r.projects).toEqual([realProject]);
+
+    // Also verify rowSeries past the newest 30 series excludes blank/non-string meetings from count and title.
+    // mixedSeries + 29 new series fill DECISIONS_SERIES_MAX (30), pushing olderSeries into rowSeries.
+    const olderSeries = randomUUID();
+    await meeting({ daysAgo: 90, title: 'Chuỗi cũ thật', seriesId: olderSeries, decisions: ['Quyết định chuỗi cũ'] });
+    await meeting({ daysAgo: 85, title: 'Chuỗi cũ rỗng', seriesId: olderSeries, decisions: ['   ', 456] });
+    for (let i = 0; i < 29; i += 1) {
+      await meeting({ daysAgo: 60 - i, title: `Chuỗi mới ${i}`, seriesId: randomUUID(), decisions: [`Quyết định mới ${i}`] });
+    }
+    const wide = await list('lan', { limit: 50 });
+    expect(wide.series.map((s) => s.seriesId)).not.toContain(olderSeries);
+    expect(wide.series.map((s) => s.seriesId)).not.toContain(phantomSeries);
+    expect(wide.rowSeries).toEqual([{ seriesId: olderSeries, title: 'Chuỗi cũ thật', meetings: 1 }]);
+  });
+
+  // #10077: blank or whitespace-only partyName renders deal.title without trailing "()".
+  it('formats dealOptions without empty parentheses when partyName is blank (#10077)', async () => {
+    const blankPartyId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, '   ', 'organization') RETURNING id`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const namedPartyId = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, '  Công ty Sao Mai  ', 'organization') RETURNING id`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    await runtimeWithModules.execute('crm.pipeline.setup', {}, { actor: asUser('rec'), orgId }).catch(() => undefined);
+
+    const blankPartyDeal = (
+      await runtimeWithModules.execute<Deal>(
+        'crm.deal.create',
+        { partyId: blankPartyId, title: 'Gói Không Tên Khách', amount: '1000000', expectedClose: '2026-12-31' },
+        { actor: asUser('rec'), orgId },
+      )
+    ).id;
+    const namedPartyDeal = (
+      await runtimeWithModules.execute<Deal>(
+        'crm.deal.create',
+        { partyId: namedPartyId, title: 'Gói Có Khách', amount: '2000000', expectedClose: '2026-12-31' },
+        { actor: asUser('rec'), orgId },
+      )
+    ).id;
+
+    const m1 = await meeting({ daysAgo: 2, decisions: ['Quyết định gói 1'] });
+    const m2 = await meeting({ daysAgo: 1, decisions: ['Quyết định gói 2'] });
+    await link(m1, 'deal_id', blankPartyDeal);
+    await link(m2, 'deal_id', namedPartyDeal);
+
+    const out = await listWithModules('rec');
+    expect(out.dealOptions).toEqual([
+      { id: namedPartyDeal, name: 'Gói Có Khách (Công ty Sao Mai)' },
+      { id: blankPartyDeal, name: 'Gói Không Tên Khách' },
+    ]);
   });
 });

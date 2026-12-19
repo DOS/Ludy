@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The terms the SQL search fold drops (modules/meetings/src/search-fold.ts), shared by the meeting list and the open action items search (#8815).
 import { describe, expect, it } from 'vitest';
-import { unfoldedSearchTerms } from '../src/search-fold.ts';
+import { unfoldedMeaningfulRuns, unfoldedSearchTerms } from '../src/search-fold.ts';
+
+describe('unfoldedMeaningfulRuns', () => {
+  it('returns non-Latin and emoji runs while ignoring ASCII punctuation tokens', () => {
+    expect(unfoldedMeaningfulRuns('bao gia 2027')).toEqual([]);
+    expect(unfoldedMeaningfulRuns('%')).toEqual([]);
+    expect(unfoldedMeaningfulRuns('_')).toEqual([]);
+    expect(unfoldedMeaningfulRuns('- 10%')).toEqual([]);
+    expect(unfoldedMeaningfulRuns('tri_toi')).toEqual([]);
+    expect(unfoldedMeaningfulRuns('東京')).toEqual(['東京']);
+    expect(unfoldedMeaningfulRuns('Москва')).toEqual(['Москва']);
+    expect(unfoldedMeaningfulRuns('🚀')).toEqual(['🚀']);
+    expect(unfoldedMeaningfulRuns('gia会议')).toEqual(['会议']);
+  });
+});
 
 describe('unfoldedSearchTerms', () => {
   it('finds nothing in Latin text, which the fold keeps', () => {
