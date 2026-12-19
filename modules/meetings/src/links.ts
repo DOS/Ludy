@@ -289,7 +289,7 @@ export const meetingLinkAdd = defineCommand({
       if (input.kind === 'project') {
         throw new DomainError('MEETING_HAS_PROJECT', 409, 'This meeting is already linked to a project; remove that link first');
       }
-      throw new DomainError('LINK_CONFLICT', 409, 'This meeting link was updated concurrently; retry');
+      throw new DomainError('CONFLICT', 409, 'This meeting link was updated concurrently; retry');
     }
     // Ids only: the audit row names no title.
     ctx.audit({ meetingId: input.meetingId, linkId: row.id, kind: input.kind, targetId: input.targetId });

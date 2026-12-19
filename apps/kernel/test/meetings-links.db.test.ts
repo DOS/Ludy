@@ -1044,7 +1044,7 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     }
 
     // Simulated thrown FORBIDDEN and MODULE_OFF from Projects and CRM subqueries.
-    const makeRefusingRuntime = (code: 'FORBIDDEN' | 'MODULE_OFF', status: number) =>
+    const makeRefusingRuntime = (code: 'FORBIDDEN' | 'MODULE_OFF', status: 403 | 404) =>
       new Runtime(db, { manifests: TEST_MANIFESTS }).register({
         commands: [...kernelCommands, ...meetingsCommands],
         queries: [
