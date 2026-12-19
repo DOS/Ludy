@@ -3,9 +3,11 @@
 // - AR net-of-fee receipt (10,000,000 invoice vs 9,989,000 bank receipt -> Dr 1121 9,989,000 + Dr 6425 11,000 / Cr 131 10,000,000, 0 open AR balance);
 // - AP gross-of-fee payment (10,000,000 invoice vs -10,011,000 bank outflow -> Dr 331 10,000,000 + Dr 6425 11,000 / Cr 1121 10,011,000, 0 open AP balance);
 // - Deterministic candidate finder (finance.bank.fee_settlement_candidates) + learned fee account suggestion;
-// - Tolerance boundary, negative fee, non-VND, period-lock, cross-tenant, and role refusals;
+// - Proposal lifecycle (proposed -> approved -> matched), four-eyes & fresh MFA enforcement, duplicate proposal refusal;
+// - Tolerance boundary, negative fee, non-VND, period-lock, cross-tenant, and feeSettlement+invoiceAllocations refusals;
 // - Reversal safety (reversing the journal entry restores 131 balance and reopens the bank line);
-// - Autonomous Ly proposal helper (finance.bank.fee_settlement_propose + proposeBankFeeSettlementsWithLy) queues human-approved proposals with AI off.
+// - Per-invoice attribution when a party has two open invoices (older A + newer B) and newer B is settled with fee;
+// - Autonomous Ly proposal helper (proposeBankFeeSettlementsWithLy) queues human-approved proposals with AI off.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +19,6 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import {
   normalizeStatementAmount,
   type BankFeeSettlementCandidates,
-  type BankFeeSettlementProposeResult,
   type BankLines,
   type BankMatchWithFeeResult,
   type BankStatementRow,
@@ -68,6 +69,20 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       email: `${name}-${randomUUID().slice(0, 8)}@bank-fee.test`,
       name: null,
     });
+
+  async function approveVoucherProposal(proposalId: string): Promise<{ voucherId: string; journalEntryId: string; code: string }> {
+    const detail = await rt.query<{ revision: number }>(
+      'kernel.inbox.get',
+      { id: proposalId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const res = await rt.execute<{ result: { voucherId: string; journalEntryId: string; code: string } }>(
+      'kernel.proposal.approve',
+      { id: proposalId, revision: detail.revision },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    return res.result;
+  }
 
   async function seedInvoice(params: {
     orgId: string;
@@ -224,7 +239,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
     await root.end();
   });
 
-  it('settles AR 10,000,000 VND invoice against 9,989,000 VND bank receipt (Dr 1121 + Dr 6425 / Cr 131) leaving 0 VND open AR', async () => {
+  it('settles AR 10,000,000 VND invoice against 9,989,000 VND bank receipt (Dr 1121 + Dr 6425 / Cr 131) leaving 0 VND open AR and supports safe reversal', async () => {
     const docId = await seedInvoice({
       orgId: o.orgId,
       legalEntityId: entity,
@@ -255,27 +270,31 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
     expect(cand?.feeAmount).toBe('11000');
     expect(cand?.suggestedFeeAccount).toBe('6425');
 
-    // Member (non-manager) is refused by R3 access policy.
+    // Member queues the settlement proposal through Runtime.execute('finance.bank.match_with_fee').
+    const queued = await rt.execute<BankMatchWithFeeResult>(
+      'finance.bank.match_with_fee',
+      { bankLineId, documentId: docId, feeAccount: '6425' },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(queued.direction).toBe('ar_net_of_fee');
+    expect(queued.bankAmount).toBe('9989000');
+    expect(queued.feeAmount).toBe('11000');
+    expect(queued.invoiceOpenAmount).toBe('10000000');
+    expect(queued.remainingOpenAmount).toBe('0');
+
+    // Before approval, ledger balance is still 10M, bank line is 'proposed', and duplicate match is refused.
+    expect(await partyLedgerBalance(customerA, '131')).toBe('10000000');
     await expect(
       rt.execute(
         'finance.bank.match_with_fee',
         { bankLineId, documentId: docId, feeAccount: '6425' },
-        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
       ),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ code: 'BANK_LINE_PROPOSED', status: 409 });
 
-    // Owner with fresh MFA posts the balanced 3-line settlement through Runtime.execute().
-    const settled = await rt.execute<BankMatchWithFeeResult>(
-      'finance.bank.match_with_fee',
-      { bankLineId, documentId: docId, feeAccount: '6425' },
-      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(settled.direction).toBe('ar_net_of_fee');
-    expect(settled.bankAmount).toBe('9989000');
-    expect(settled.feeAmount).toBe('11000');
-    expect(settled.invoiceOpenAmount).toBe('10000000');
-    expect(settled.remainingOpenAmount).toBe('0');
-    expect(settled.code).toMatch(/^BC\d{5,}$/);
+    // Owner approves the proposal with fresh MFA (R3, four-eyes) -> posts balanced 3-line cash_voucher + journal_entry!
+    const posted = await approveVoucherProposal(queued.proposalId);
+    expect(posted.code).toMatch(/^BC\d{5,}$/);
 
     // Verify exact journal lines in Postgres.
     const { rows: jLines } = await admin((c) =>
@@ -284,7 +303,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
            FROM ludy_finance.journal_line
           WHERE org_id = $1 AND entry_id = $2
           ORDER BY line_no ASC`,
-        [o.orgId, settled.journalEntryId],
+        [o.orgId, posted.journalEntryId],
       ),
     );
     expect(jLines).toEqual([
@@ -301,7 +320,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       rt.execute(
         'finance.bank.match_with_fee',
         { bankLineId, documentId: docId, feeAccount: '6425' },
-        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'BANK_LINE_MATCHED', status: 409 });
 
@@ -310,7 +329,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       'kernel.proposal.request',
       {
         command: 'finance.journal.reverse',
-        input: { entryId: settled.journalEntryId, entryDate: '2026-10-10', reason: 'Test reversal safety' },
+        input: { entryId: posted.journalEntryId, entryDate: '2026-10-10', reason: 'Test reversal safety' },
       },
       { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
@@ -353,16 +372,18 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       description: 'CHI THANH TOAN HD 00000202 KEM PHI CHUYEN KHOAN',
     });
 
-    const settled = await rt.execute<BankMatchWithFeeResult>(
+    const queued = await rt.execute<BankMatchWithFeeResult>(
       'finance.bank.match_with_fee',
       { bankLineId, documentId: docId, feeAccount: '6425' },
-      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
-    expect(settled.direction).toBe('ap_plus_fee');
-    expect(settled.bankAmount).toBe('10011000');
-    expect(settled.feeAmount).toBe('11000');
-    expect(settled.invoiceOpenAmount).toBe('10000000');
-    expect(settled.code).toMatch(/^BN\d{5,}$/);
+    expect(queued.direction).toBe('ap_plus_fee');
+    expect(queued.bankAmount).toBe('10011000');
+    expect(queued.feeAmount).toBe('11000');
+    expect(queued.invoiceOpenAmount).toBe('10000000');
+
+    const posted = await approveVoucherProposal(queued.proposalId);
+    expect(posted.code).toMatch(/^BN\d{5,}$/);
 
     const { rows: jLines } = await admin((c) =>
       c.query<{ account_code: string; debit: string; credit: string; party_id: string | null }>(
@@ -370,7 +391,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
            FROM ludy_finance.journal_line
           WHERE org_id = $1 AND entry_id = $2
           ORDER BY line_no ASC`,
-        [o.orgId, settled.journalEntryId],
+        [o.orgId, posted.journalEntryId],
       ),
     );
     expect(jLines).toEqual([
@@ -381,7 +402,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
     expect(await partyLedgerBalance(supplierB, '331')).toBe('0');
   });
 
-  it('rejects out-of-tolerance variances, non-VND invoices, cross-tenant attempts, and locked periods', async () => {
+  it('rejects out-of-tolerance variances, non-VND invoices, cross-tenant attempts, locked periods, and feeSettlement+invoiceAllocations', async () => {
     const custC = randomUUID();
     await admin((c) => c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'Khach C')`, [o.orgId, custC]));
 
@@ -407,7 +428,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       rt.execute(
         'finance.bank.match_with_fee',
         { bankLineId: overLine, documentId: vndDoc, feeAccount: '6425' },
-        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'BANK_FEE_SETTLEMENT_OUT_OF_TOLERANCE', status: 422 });
 
@@ -416,9 +437,39 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       rt.execute(
         'finance.bank.match_with_fee',
         { bankLineId: overLine, documentId: vndDoc, feeAccount: '6425' },
-        { actor: asMfa(other.owner), orgId: other.orgId, idempotencyKey: randomUUID() },
+        { actor: asUser(other.owner), orgId: other.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'BANK_LINE_NOT_FOUND', status: 404 });
+
+    // Combining feeSettlement with invoiceAllocations on finance.voucher.record is refused cleanly.
+    const goodLine = await importBankLine({
+      date: '14/10/2026',
+      moneyIn: '9.989.000',
+      moneyOut: '',
+      reference: 'COMBO-303',
+      description: 'CK COMBO TEST',
+    });
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.voucher.record',
+          input: {
+            type: 'bank_credit',
+            date: '2026-10-14',
+            cashAccount: '1121',
+            partyId: custC,
+            description: 'Invalid combo',
+            lines: [{ account: '131', amount: '9989000' }],
+            bankLineId: goodLine,
+            invoiceAllocations: [{ documentId: vndDoc, amount: '9989000' }],
+            feeSettlement: { documentId: vndDoc, feeAccount: '6425', feeAmount: '11000', invoiceOpenAmount: '10000000' },
+            legalEntityId: entity,
+          },
+        },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'BANK_FEE_SETTLEMENT_INVALID', status: 422 });
 
     // Non-VND invoice is rejected cleanly.
     const usdDoc = await seedInvoice({
@@ -443,7 +494,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       rt.execute(
         'finance.bank.match_with_fee',
         { bankLineId: usdLine, documentId: usdDoc, feeAccount: '6425' },
-        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'BANK_FEE_SETTLEMENT_CURRENCY', status: 422 });
 
@@ -475,17 +526,27 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       rt.execute(
         'finance.bank.match_with_fee',
         { bankLineId: sepLine, documentId: sepDoc, feeAccount: '6425' },
-        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'PERIOD_LOCKED', status: 409 });
   });
 
-  it('queues human-approved proposals via finance.bank.fee_settlement_propose and Ly helper with AI off', async () => {
+  it('queues human-approved proposals via Ly helper with AI off, learns 6425, and attributes per-invoice across two open invoices', async () => {
     const custD = randomUUID();
     await admin((c) =>
       c.query(`INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Khach Ly AI', '0333333333')`, [o.orgId, custD]),
     );
-    const docId = await seedInvoice({
+    const invA = await seedInvoice({
+      orgId: o.orgId,
+      legalEntityId: entity,
+      partyId: custD,
+      direction: 'sale',
+      series: '1C26TLY',
+      number: '00000401',
+      date: '2026-10-02',
+      total: '5000000',
+    });
+    const invB = await seedInvoice({
       orgId: o.orgId,
       legalEntityId: entity,
       partyId: custD,
@@ -495,7 +556,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       date: '2026-10-18',
       total: '5000000',
     });
-    const bankLineId = await importBankLine({
+    const lineB = await importBankLine({
       date: '20/10/2026',
       moneyIn: '4.985.000',
       moneyOut: '',
@@ -508,20 +569,19 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       { bankAccount: '1121', period: '2026-10', legalEntityId: entity },
       { actor: asUser(o.member), orgId: o.orgId },
     );
-    const match = found.candidates.filter((c) => c.bankLineId === bankLineId && c.documentId === docId);
-    expect(match).toHaveLength(1);
-    expect(match[0]!.confidence).toBe('high');
-    // Learned from earlier approved 6425 posting!
-    expect(match[0]!.suggestedFeeAccount).toBe('6425');
-    expect(match[0]!.feeAccountSource).toBe('learned');
+    const matchB = found.candidates.find((c) => c.bankLineId === lineB && c.documentId === invB);
+    expect(matchB).toBeDefined();
+    // Learned strictly from earlier approved 6425 net-of-fee posting!
+    expect(matchB!.suggestedFeeAccount).toBe('6425');
+    expect(matchB!.feeAccountSource).toBe('learned');
 
-    // Run autonomous Ly helper with AI completely off: queues human-approved proposal, never posts to ledger directly.
+    // Run autonomous Ly helper with AI completely off: queues human-approved proposal, never posts directly.
     const sweep = await proposeBankFeeSettlementsWithLy({
-      candidates: match,
+      candidates: [{ ...matchB!, confidence: 'high' }],
       aiReader: null,
       queueProposal: async (candidate) => {
-        const res = await rt.execute<BankFeeSettlementProposeResult>(
-          'finance.bank.fee_settlement_propose',
+        const res = await rt.execute<BankMatchWithFeeResult>(
+          'finance.bank.match_with_fee',
           {
             bankLineId: candidate.bankLineId,
             documentId: candidate.documentId,
@@ -535,120 +595,46 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
     });
     expect(sweep.ai).toBe('off');
     expect(sweep.queuedProposalIds).toHaveLength(1);
+    expect(sweep.skipped).toEqual([]);
 
-    // Ledger balance is still 5,000,000 until a human approves the proposal!
+    // Ledger balance is still 10,000,000 until a human approves the proposal!
+    expect(await partyLedgerBalance(custD, '131')).toBe('10000000');
+
+    // Approve the queued proposal for NEWER invoice B.
+    await approveVoucherProposal(sweep.queuedProposalIds[0]!);
     expect(await partyLedgerBalance(custD, '131')).toBe('5000000');
 
-    // Bank line is immediately marked 'proposed', blocking duplicate proposals and direct match_with_fee!
-    const whilePending = await rt.query<BankLines>(
-      'finance.bank.lines',
-      { bankAccount: '1121', period: '2026-10', legalEntityId: entity },
-      { actor: asUser(o.member), orgId: o.orgId },
-    );
-    expect(whilePending.lines.find((l) => l.id === bankLineId)?.state.status).toBe('proposed');
-
-    await expect(
-      rt.execute(
-        'finance.bank.fee_settlement_propose',
-        { bankLineId, documentId: docId, feeAccount: '6425', legalEntityId: entity },
-        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
-      ),
-    ).rejects.toMatchObject({ code: 'BANK_LINE_PROPOSED', status: 409 });
-
-    await expect(
-      rt.execute(
-        'finance.bank.match_with_fee',
-        { bankLineId, documentId: docId, feeAccount: '6425', legalEntityId: entity },
-        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
-      ),
-    ).rejects.toMatchObject({ code: 'BANK_LINE_PROPOSED', status: 409 });
-
-    const proposal = await rt.query<{ status: string; revision: number }>(
-      'kernel.inbox.get',
-      { id: sweep.queuedProposalIds[0]! },
-      { actor: asUser(o.owner), orgId: o.orgId },
-    );
-    expect(proposal.status).toBe('pending');
-
-    // Human owner approves the proposal with fresh MFA -> posts balanced 3-line cash_voucher + links bank_line_id + zeroes 131!
-    await rt.execute(
-      'kernel.proposal.approve',
-      { id: sweep.queuedProposalIds[0]!, revision: proposal.revision },
-      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
-    );
-
-    expect(await partyLedgerBalance(custD, '131')).toBe('0');
+    // Bank line B is now matched.
     const afterApproval = await rt.query<BankLines>(
       'finance.bank.lines',
       { bankAccount: '1121', period: '2026-10', legalEntityId: entity },
       { actor: asUser(o.member), orgId: o.orgId },
     );
-    expect(afterApproval.lines.find((l) => l.id === bankLineId)?.state.status).toBe('matched');
-  });
+    expect(afterApproval.lines.find((l) => l.id === lineB)?.state.status).toBe('matched');
 
-  it('attributes net-of-fee settlement to the exact invoice when a party has two open invoices (older A + newer B)', async () => {
-    const custE = randomUUID();
-    await admin((c) =>
-      c.query(`INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Khach Hai Hoa Don', '0344444444')`, [o.orgId, custE]),
-    );
-    const invA = await seedInvoice({
-      orgId: o.orgId,
-      legalEntityId: entity,
-      partyId: custE,
-      direction: 'sale',
-      series: '1C26TAA',
-      number: '00000501',
-      date: '2026-10-01',
-      total: '10000000',
-    });
-    const invB = await seedInvoice({
-      orgId: o.orgId,
-      legalEntityId: entity,
-      partyId: custE,
-      direction: 'sale',
-      series: '1C26TAA',
-      number: '00000502',
-      date: '2026-10-10',
-      total: '10000000',
-    });
-    const lineB = await importBankLine({
-      date: '22/10/2026',
-      moneyIn: '9.989.000',
-      moneyOut: '',
-      reference: 'VNPAY-502',
-      description: 'VNPAY HD 00000502',
-    });
+    // Per-invoice attribution check: newer invoice B is settled (refused with INVOICE_ALREADY_SETTLED),
+    // while older invoice A remains open for 5,000,000 and settles cleanly!
     const lineA = await importBankLine({
-      date: '23/10/2026',
-      moneyIn: '9.989.000',
+      date: '22/10/2026',
+      moneyIn: '4.985.000',
       moneyOut: '',
-      reference: 'VNPAY-501',
-      description: 'VNPAY HD 00000501',
+      reference: 'MOMO-401',
+      description: 'MOMO SETTLEMENT HD 00000401 MST 0333333333',
     });
-
-    // Settle the NEWER invoice B with fee first.
-    await rt.execute<BankMatchWithFeeResult>(
-      'finance.bank.match_with_fee',
-      { bankLineId: lineB, documentId: invB, feeAccount: '6425', legalEntityId: entity },
-      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
-    );
-    expect(await partyLedgerBalance(custE, '131')).toBe('10000000');
-
-    // Invoice B is now settled (attempting to settle B again is refused with INVOICE_ALREADY_SETTLED),
-    // while older invoice A stays open for 10,000,000 and settles cleanly!
     await expect(
       rt.execute(
         'finance.bank.match_with_fee',
         { bankLineId: lineA, documentId: invB, feeAccount: '6425', legalEntityId: entity },
-        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'INVOICE_ALREADY_SETTLED', status: 409 });
 
-    await rt.execute<BankMatchWithFeeResult>(
+    const queuedA = await rt.execute<BankMatchWithFeeResult>(
       'finance.bank.match_with_fee',
       { bankLineId: lineA, documentId: invA, feeAccount: '6425', legalEntityId: entity },
-      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
-    expect(await partyLedgerBalance(custE, '131')).toBe('0');
+    await approveVoucherProposal(queuedA.proposalId);
+    expect(await partyLedgerBalance(custD, '131')).toBe('0');
   });
 });

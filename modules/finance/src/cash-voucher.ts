@@ -400,6 +400,7 @@ export async function buildVoucherProposal(
       bankLineId: input.bankLineId,
       counterBankLineId: input.counterBankLineId,
       lines: proposalLines,
+      hasInvoiceAllocations: Boolean(invoiceAllocations && invoiceAllocations.length > 0),
       feeSettlement: input.feeSettlement,
     });
   }
@@ -564,6 +565,7 @@ export async function recordVoucherPayload(
       bankLineId: payload.bankLineId,
       counterBankLineId: payload.counterBankLineId,
       lines: payload.lines,
+      hasInvoiceAllocations: Boolean(payload.invoiceAllocations && payload.invoiceAllocations.length > 0),
       feeSettlement: payload.feeSettlement,
       excludeProposalId: ctx.proposalId,
     });

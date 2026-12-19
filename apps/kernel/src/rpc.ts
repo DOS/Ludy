@@ -10424,12 +10424,6 @@ export function createRpcHandler(
           return runtime.execute('finance.bank.match_with_fee', rest, { actor, orgId, idempotencyKey });
         }),
       ),
-      feeSettlementPropose: os.bank.feeSettlementPropose.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => {
-          const { idempotencyKey, ...rest } = input;
-          return runtime.execute('finance.bank.fee_settlement_propose', rest, { actor, orgId, idempotencyKey });
-        }),
-      ),
       unlinkVoucher: os.bank.unlinkVoucher.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.bank.unlink_voucher', input, { actor, orgId })),
       ),

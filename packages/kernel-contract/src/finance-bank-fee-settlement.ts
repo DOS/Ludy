@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Net-of-fee bank settlement contracts (issue #10432, Wave 6B-1):
-// - finance.bank.match_with_fee: R3 financial command posting a balanced 3-line cash_voucher + journal_entry
-//   (AR: Dr 112x net + Dr feeAccount = Cr 131 full open; AP: Dr 331 full open + Dr feeAccount = Cr 112x gross).
+// - finance.bank.match_with_fee: R1 command validating and queuing a human-approved finance.voucher.record
+//   proposal carrying bankLineId + feeSettlement (R3, four-eyes, fresh MFA on approval -> posts balanced
+//   3-line cash_voucher + journal_entry and links cash_voucher.bank_line_id natively).
 // - finance.bank.fee_settlement_candidates: deterministic candidate finder within default fee tolerance.
-// - finance.bank.fee_settlement_propose: R1 helper queuing a human-approved proposal in the approval queue.
 import { z } from 'zod';
-import { zVoucherCode } from './cash-voucher.ts';
 import { zAccountCode, zId, zJournalAmount, zLedgerPeriod, zLocalDate, zMoney } from './schemas.ts';
 
 export const BANK_FEE_SETTLEMENT_CANDIDATES_MAX = 200;
@@ -45,9 +44,7 @@ export const zBankMatchWithFeeInput = z.object({
 export type BankMatchWithFeeInput = z.infer<typeof zBankMatchWithFeeInput>;
 
 export const zBankMatchWithFeeResult = z.object({
-  voucherId: zId,
-  journalEntryId: zId,
-  code: zVoucherCode,
+  proposalId: zId,
   direction: zBankFeeSettlementDirection,
   bankLineId: zId,
   documentId: zId,
@@ -55,28 +52,13 @@ export const zBankMatchWithFeeResult = z.object({
   cashAccount: zAccountCode,
   controlAccount: zAccountCode,
   feeAccount: zAccountCode,
+  feeAccountSource: z.enum(['explicit', 'learned', 'default']),
   bankAmount: zMoney,
   invoiceOpenAmount: zMoney,
   feeAmount: zMoney,
   remainingOpenAmount: zMoney,
 });
 export type BankMatchWithFeeResult = z.infer<typeof zBankMatchWithFeeResult>;
-
-export const zBankFeeSettlementProposeInput = zBankMatchWithFeeInput;
-export type BankFeeSettlementProposeInput = z.infer<typeof zBankFeeSettlementProposeInput>;
-
-export const zBankFeeSettlementProposeResult = z.object({
-  proposalId: zId,
-  direction: zBankFeeSettlementDirection,
-  bankLineId: zId,
-  documentId: zId,
-  feeAccount: zAccountCode,
-  feeAccountSource: z.enum(['explicit', 'learned', 'default']),
-  bankAmount: zMoney,
-  invoiceOpenAmount: zMoney,
-  feeAmount: zMoney,
-});
-export type BankFeeSettlementProposeResult = z.infer<typeof zBankFeeSettlementProposeResult>;
 
 export const zBankFeeSettlementCandidatesInput = z.object({
   bankAccount: zAccountCode.optional(),
