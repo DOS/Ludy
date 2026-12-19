@@ -1,0 +1,1304 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Recurring Sales Invoices tab (/$slug/sales-invoices/recurring; Wave 5C-A2, #10101; Refs #10099).
+// Works 100% with AI off; with AI on, Ly surfaces an inline read-only billing brief via ProposalSurface +
+// CoworkerAttribution (zero conversational chat drawer or "Ask Ly" buttons per #1210 / DESIGN.md 1.1).
+// Schedules generate UNISSUED sales e-invoice drafts so accountants review and approve before issuing.
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  BUYER_KINDS,
+  RECURRING_SALES_INVOICE_CADENCES,
+  RECURRING_SALES_LINES_MAX,
+  type BuyerKind,
+  type RecurringSalesInvoice,
+  type RecurringSalesInvoiceCadence,
+  type RecurringSalesInvoiceRun,
+  type RecurringSalesInvoiceStatus,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { DateInput } from '../components/date-input.tsx';
+import { DecimalInput } from '../components/decimal-input.tsx';
+import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import {
+  DataTable,
+  Empty,
+  ErrorText,
+  FieldError,
+  LoadError,
+  MoneyText,
+  Notice,
+  PageCanvas,
+  PageHeader,
+  PeekSheet,
+  TableSkeleton,
+} from '../components/ui.tsx';
+import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  RECURRING_SALES_FILTERS,
+  RECURRING_SALES_VAT_RATES,
+  blankRecurringForm,
+  blankRecurringLine,
+  buildCreateSchedulePayload,
+  buildUpdateSchedulePayload,
+  computeLineDraftTotals,
+  computeMonthlyEstimatedVnd,
+  filterRecurringSchedules,
+  recurringFormFromSchedule,
+  recurringRunStatusBadgeVariant,
+  recurringStatusBadgeVariant,
+  validateRecurringScheduleForm,
+  type RecurringSalesFilter,
+  type RecurringScheduleFormErrors,
+  type RecurringScheduleFormState,
+  type RecurringScheduleLineForm,
+} from '../lib/recurring-sales-invoices.ts';
+
+const NUM = 'text-right tabular-nums';
+
+function vatRateOptionsFor(current: string): readonly string[] {
+  return current === '' || (RECURRING_SALES_VAT_RATES as readonly string[]).includes(current)
+    ? RECURRING_SALES_VAT_RATES
+    : [...RECURRING_SALES_VAT_RATES, current];
+}
+
+export function RecurringSalesInvoicesPage() {
+  const t = useTranslations('recurringSalesInvoices');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const { locale: localeSetting } = useLocaleSetting();
+  const f = useFormat();
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const entity = useChosenEntity();
+
+  const org = useQuery(orpc.org.get.queryOptions());
+  const canWrite = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
+
+  const [statusFilter, setStatusFilter] = useState<RecurringSalesFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Create / Edit PeekSheet state
+  const [formOpen, setFormOpen] = useState(false);
+  const [formState, setFormState] = useState<RecurringScheduleFormState>(() => blankRecurringForm());
+  const [formErrors, setFormErrors] = useState<RecurringScheduleFormErrors>({});
+
+  // Run History PeekSheet state
+  const [historyScheduleId, setHistoryScheduleId] = useState<string | null>(null);
+
+  // Delete ConfirmDialog state
+  const [deleteTarget, setDeleteTarget] = useState<RecurringSalesInvoice | null>(null);
+
+  // Action feedback banners (with scroll + focus)
+  const [feedbackNotice, setFeedbackNotice] = useState<{ text: string; showDraftsLink?: boolean } | null>(null);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [busyScheduleId, setBusyScheduleId] = useState<string | null>(null);
+
+  const topFocusRef = useRef<HTMLDivElement | null>(null);
+  const noticeRef = useRef<HTMLDivElement | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
+
+  // Accessible IDs
+  const filterGroupId = useId();
+  const searchInputId = useId();
+  const formId = useId();
+  const nameId = useId();
+  const nameErrId = useId();
+  const cadenceId = useId();
+  const dayOfMonthId = useId();
+  const dayOfMonthErrId = useId();
+  const startDateId = useId();
+  const startDateErrId = useId();
+  const endDateId = useId();
+  const endDateErrId = useId();
+  const seriesId = useId();
+  const customerPickId = useId();
+  const buyerKindId = useId();
+  const buyerNameId = useId();
+  const buyerNameErrId = useId();
+  const buyerTaxCodeId = useId();
+  const buyerAddressId = useId();
+  const buyerEmailId = useId();
+  const buyerEmailErrId = useId();
+  const linesErrId = useId();
+  const noteId = useId();
+
+  const entityScopeInput = useMemo(
+    () => (entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+    [entity.legalEntityId],
+  );
+
+  const listQuery = useQuery({
+    ...orpc.einvoice.recurringSales.list.queryOptions({ input: entityScopeInput }),
+    enabled: entity.ready,
+    staleTime: 60_000,
+  });
+
+  const summaryQuery = useQuery({
+    ...orpc.einvoice.recurringSales.summary.queryOptions({
+      input: { horizonDays: 7, ...entityScopeInput },
+    }),
+    enabled: entity.ready,
+    staleTime: 60_000,
+  });
+
+  const briefQuery = useQuery({
+    ...orpc.einvoice.recurringSales.brief.queryOptions({
+      input: { horizonDays: 7, lang: locale, ...entityScopeInput },
+    }),
+    enabled: entity.ready && summaryQuery.isSuccess,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const seriesQuery = useQuery({
+    ...orpc.einvoice.series.list.queryOptions(),
+    staleTime: 60_000,
+  });
+
+  const customersQuery = useQuery({
+    ...orpc.parties.customers.queryOptions({ input: {} }),
+    enabled: formOpen,
+    staleTime: 60_000,
+  });
+
+  const detailQuery = useQuery({
+    ...orpc.einvoice.recurringSales.get.queryOptions({
+      input: { id: historyScheduleId ?? '', ...entityScopeInput },
+    }),
+    enabled: Boolean(historyScheduleId) && entity.ready,
+    staleTime: 60_000,
+  });
+
+  const invalidateAll = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.einvoice.recurringSales.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() }),
+    ]);
+  };
+
+  const saveMutation = useMutation({
+    mutationFn: async (state: RecurringScheduleFormState) => {
+      if (state.id) {
+        return client.einvoice.recurringSales.update(
+          buildUpdateSchedulePayload(state.id, state, localeSetting, entity.legalEntityId),
+        );
+      }
+      return client.einvoice.recurringSales.create(
+        buildCreateSchedulePayload(state, localeSetting, entity.legalEntityId),
+      );
+    },
+    onSuccess: async (_saved, vars) => {
+      setFormOpen(false);
+      setFormErrors({});
+      setFeedbackError(null);
+      setFeedbackNotice({ text: vars.id ? t('feedback.updated') : t('feedback.created') });
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setFeedbackError(errorMessage(err));
+    },
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: async (vars: { id: string; status: RecurringSalesInvoiceStatus }) => {
+      setBusyScheduleId(vars.id);
+      return client.einvoice.recurringSales.setStatus({
+        id: vars.id,
+        status: vars.status,
+        ...entityScopeInput,
+      });
+    },
+    onSuccess: async (_res, vars) => {
+      setFeedbackError(null);
+      setFeedbackNotice({
+        text: vars.status === 'paused' ? t('feedback.paused') : t('feedback.resumed'),
+      });
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setFeedbackError(errorMessage(err));
+    },
+    onSettled: () => {
+      setBusyScheduleId(null);
+    },
+  });
+
+  const runNowMutation = useMutation({
+    mutationFn: async (schedule: RecurringSalesInvoice) => {
+      setBusyScheduleId(schedule.id);
+      return client.einvoice.recurringSales.runPeriod({
+        id: schedule.id,
+        ...entityScopeInput,
+      });
+    },
+    onSuccess: async (result) => {
+      setFeedbackError(null);
+      setFeedbackNotice({
+        text: result.created
+          ? t('feedback.runCreated', { period: result.run.billingPeriod })
+          : t('feedback.runAlreadyExists', { period: result.run.billingPeriod }),
+        showDraftsLink: Boolean(result.einvoiceDraftId),
+      });
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setFeedbackError(errorMessage(err));
+    },
+    onSettled: () => {
+      setBusyScheduleId(null);
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (schedule: RecurringSalesInvoice) => {
+      setBusyScheduleId(schedule.id);
+      return client.einvoice.recurringSales.delete({
+        id: schedule.id,
+        ...entityScopeInput,
+      });
+    },
+    onSuccess: async (_res, schedule) => {
+      setDeleteTarget(null);
+      if (historyScheduleId === schedule.id) setHistoryScheduleId(null);
+      setFeedbackError(null);
+      setFeedbackNotice({ text: t('feedback.deleted') });
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setFeedbackError(errorMessage(err));
+    },
+    onSettled: () => {
+      setBusyScheduleId(null);
+    },
+  });
+
+  const resetMutationsRef = useRef(() => {
+    saveMutation.reset();
+    statusMutation.reset();
+    runNowMutation.reset();
+    deleteMutation.reset();
+  });
+  resetMutationsRef.current = () => {
+    saveMutation.reset();
+    statusMutation.reset();
+    runNowMutation.reset();
+    deleteMutation.reset();
+  };
+
+  // Clean state reset whenever the chosen legal entity changes.
+  useEffect(() => {
+    setFormOpen(false);
+    setFormErrors({});
+    setHistoryScheduleId(null);
+    setDeleteTarget(null);
+    setFeedbackNotice(null);
+    setFeedbackError(null);
+    setStatusFilter('all');
+    setSearchQuery('');
+    resetMutationsRef.current();
+  }, [entity.legalEntityId]);
+
+  useEffect(() => {
+    if (feedbackNotice && noticeRef.current) {
+      noticeRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      noticeRef.current.focus?.({ preventScroll: true });
+    }
+  }, [feedbackNotice]);
+
+  useEffect(() => {
+    if (feedbackError && errorRef.current) {
+      errorRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      errorRef.current.focus?.({ preventScroll: true });
+    }
+  }, [feedbackError]);
+
+  const seriesList = seriesQuery.data ?? [];
+  const defaultSeriesId = seriesList.find((s) => s.isDefault)?.id ?? seriesList[0]?.id ?? '';
+  const items = listQuery.data?.items ?? [];
+  const summary = summaryQuery.data;
+
+  const monthlyEstimatedVnd = useMemo(() => computeMonthlyEstimatedVnd(items), [items]);
+  const visibleItems = useMemo(
+    () => filterRecurringSchedules(items, statusFilter, searchQuery),
+    [items, statusFilter, searchQuery],
+  );
+  const draftTotals = useMemo(
+    () => computeLineDraftTotals(formState.lines, localeSetting),
+    [formState.lines, localeSetting],
+  );
+
+  const brief = briefQuery.data;
+  const briefAiUsed = brief?.ai === 'used' && Boolean(brief.text);
+  const briefBodyText = briefAiUsed ? (brief?.text ?? '') : (brief?.fallbackText ?? t('brief.quietText'));
+
+  const openCreateSheet = () => {
+    setFormState(blankRecurringForm(defaultSeriesId));
+    setFormErrors({});
+    setFeedbackError(null);
+    saveMutation.reset();
+    setFormOpen(true);
+  };
+
+  const openEditSheet = (schedule: RecurringSalesInvoice) => {
+    setFormState(recurringFormFromSchedule(schedule, localeSetting));
+    setFormErrors({});
+    setFeedbackError(null);
+    saveMutation.reset();
+    setFormOpen(true);
+  };
+
+  const updateLine = (index: number, patch: Partial<RecurringScheduleLineForm>) => {
+    setFormState((prev) => ({
+      ...prev,
+      lines: prev.lines.map((line, i) => (i === index ? { ...line, ...patch } : line)),
+    }));
+  };
+
+  const handleSubmitForm = (event: React.FormEvent) => {
+    event.preventDefault();
+    const errors = validateRecurringScheduleForm(formState, localeSetting);
+    setFormErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+    saveMutation.mutate(formState);
+  };
+
+  const seriesSymbolById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of seriesList) map.set(s.id, s.symbol);
+    return map;
+  }, [seriesList]);
+
+  const customers = customersQuery.data?.items ?? [];
+
+  return (
+    <PageCanvas>
+      <div ref={topFocusRef} tabIndex={-1} className="outline-none">
+        <PageHeader
+          title={t('title')}
+          subtitle={t('subtitle')}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                to="/$slug/sales-invoices"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="recurring-sales-open-drafts"
+              >
+                {t('actions.openDrafts')}
+              </Link>
+              {canWrite && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={openCreateSheet}
+                  data-testid="recurring-sales-new"
+                >
+                  {t('actions.newSchedule')}
+                </Button>
+              )}
+            </div>
+          }
+        />
+      </div>
+
+      {feedbackNotice && (
+        <div ref={noticeRef} tabIndex={-1} className="mb-4 outline-none" role="status" data-testid="recurring-sales-notice">
+          <Notice>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{feedbackNotice.text}</span>
+              {feedbackNotice.showDraftsLink && (
+                <Link
+                  to="/$slug/sales-invoices"
+                  params={{ slug }}
+                  className="text-link underline underline-offset-2"
+                  data-testid="recurring-sales-notice-drafts-link"
+                >
+                  {t('actions.viewGeneratedDraft')}
+                </Link>
+              )}
+            </div>
+          </Notice>
+        </div>
+      )}
+
+      {feedbackError && (
+        <div ref={errorRef} tabIndex={-1} className="mb-4 outline-none" role="alert" data-testid="recurring-sales-error">
+          <ErrorText>{feedbackError}</ErrorText>
+        </div>
+      )}
+
+      {listQuery.isError ? (
+        <LoadError
+          error={listQuery.error}
+          refetch={() => void listQuery.refetch()}
+          isFetching={listQuery.isFetching}
+        />
+      ) : listQuery.isPending || summaryQuery.isPending ? (
+        <TableSkeleton rows={5} columns={5} />
+      ) : (
+        <>
+          {/* Top 4 StatStrip KPIs (responsive 360px typography & min-w-0 per Audit R8) */}
+          <StatStrip columns={4} className="mb-6" data-testid="recurring-sales-kpis">
+            <StatCard
+              label={t('kpi.activeSchedules')}
+              value={
+                <span className="tabular-nums">
+                  {String(summary?.activeScheduleCount ?? items.filter((i) => i.status === 'active').length)}
+                </span>
+              }
+              hint={t('kpi.activeSchedulesHint', {
+                paused: String(summary?.pausedScheduleCount ?? 0),
+                ended: String(summary?.endedScheduleCount ?? 0),
+              })}
+              active={statusFilter === 'active'}
+              onClick={() => setStatusFilter((cur) => (cur === 'active' ? 'all' : 'active'))}
+              className="min-w-0"
+              data-testid="recurring-sales-kpi-active"
+            />
+            <StatCard
+              label={t('kpi.dueIn7d')}
+              value={
+                <span
+                  className={cn(
+                    'tabular-nums',
+                    (summary?.dueTodayCount ?? 0) > 0 && 'text-warning',
+                  )}
+                >
+                  {String(summary?.dueWithinHorizonCount ?? 0)}
+                </span>
+              }
+              hint={t('kpi.dueIn7dHint', {
+                today: String(summary?.dueTodayCount ?? 0),
+                total: f.money(summary?.dueWithinHorizonTotal ?? '0', 'VND'),
+              })}
+              className="min-w-0"
+              data-testid="recurring-sales-kpi-due7d"
+            />
+            <StatCard
+              label={t('kpi.unissuedDrafts')}
+              value={
+                <span
+                  className={cn(
+                    'tabular-nums',
+                    (summary?.overdueUnissuedDraftCount ?? 0) > 0 && 'text-destructive',
+                  )}
+                >
+                  {String(summary?.unissuedDraftCount ?? 0)}
+                </span>
+              }
+              hint={t('kpi.unissuedDraftsHint', {
+                overdue: String(summary?.overdueUnissuedDraftCount ?? 0),
+                total: f.money(summary?.unissuedDraftTotal ?? '0', 'VND'),
+              })}
+              className="min-w-0"
+              data-testid="recurring-sales-kpi-unissued"
+            />
+            <StatCard
+              label={t('kpi.monthlyEstimated')}
+              value={
+                <MoneyText className="text-base sm:text-xl lg:text-2xl">
+                  {f.money(monthlyEstimatedVnd, 'VND')}
+                </MoneyText>
+              }
+              hint={t('kpi.monthlyEstimatedHint')}
+              className="min-w-0"
+              data-testid="recurring-sales-kpi-monthly"
+            />
+          </StatStrip>
+
+          {/* Inline Read-Only Ly Billing Brief (ProposalSurface + CoworkerAttribution ONLY; zero chat buttons per #1210) */}
+          {brief && (
+            <ProposalSurface
+              as="section"
+              proposed={briefAiUsed}
+              className="mb-6"
+              data-testid="recurring-sales-ly-brief"
+              data-ai-mode={briefAiUsed ? 'ai' : 'fallback'}
+            >
+              <CoworkerAttribution
+                coworker="finance"
+                title={t('brief.title')}
+                titleAs="h2"
+                badgeLabel={briefAiUsed ? t('brief.aiBadge') : t('brief.fallbackBadge')}
+                badgeVariant={briefAiUsed ? 'proposal' : 'secondary'}
+                source={briefAiUsed ? t('brief.sourceAi') : t('brief.sourceFallback')}
+                tag={briefAiUsed ? 'ai' : 'rule'}
+              />
+              <p
+                className="mt-2.5 text-sm leading-relaxed text-foreground"
+                data-testid="recurring-sales-brief-text"
+              >
+                {briefBodyText}
+              </p>
+              {summary && (summary.unissuedDraftCount > 0 || summary.failedRunCount > 0) && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/70 pt-3">
+                  {summary.unissuedDraftCount > 0 && (
+                    <Link
+                      to="/$slug/sales-invoices"
+                      params={{ slug }}
+                      className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                      data-testid="recurring-sales-brief-drafts-link"
+                    >
+                      {t('brief.reviewDraftsLink', { count: String(summary.unissuedDraftCount) })}
+                    </Link>
+                  )}
+                  {summary.failedRunCount > 0 && (
+                    <Badge variant="destructive" data-testid="recurring-sales-brief-failed-badge">
+                      {t('brief.failedRunsBadge', { count: String(summary.failedRunCount) })}
+                    </Badge>
+                  )}
+                </div>
+              )}
+            </ProposalSurface>
+          )}
+
+          {/* Filter Strip & Search */}
+          <Card className="mb-4 p-3 sm:p-4" data-testid="recurring-sales-filters">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div role="group" aria-labelledby={filterGroupId} className="flex flex-wrap items-center gap-1.5">
+                <span id={filterGroupId} className="sr-only">
+                  {t('filters.groupLabel')}
+                </span>
+                {RECURRING_SALES_FILTERS.map((key) => (
+                  <Button
+                    key={key}
+                    type="button"
+                    size="sm"
+                    variant={statusFilter === key ? 'default' : 'outline'}
+                    aria-pressed={statusFilter === key}
+                    className="min-h-11"
+                    onClick={() => setStatusFilter(key)}
+                    data-testid={`recurring-sales-filter-${key}`}
+                  >
+                    {t(`filters.${key}`)}
+                  </Button>
+                ))}
+              </div>
+              <div className="w-full sm:w-64">
+                <Label htmlFor={searchInputId} className="sr-only">
+                  {t('filters.searchLabel')}
+                </Label>
+                <Input
+                  id={searchInputId}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t('filters.searchPlaceholder')}
+                  className="min-h-11"
+                  data-testid="recurring-sales-search"
+                />
+              </div>
+            </div>
+          </Card>
+
+          {/* Schedule Table (DataTable stacked for 360-390px mobile cards, >= 44px touch targets) */}
+          {items.length === 0 ? (
+            <Empty
+              title={t('empty.title')}
+              hint={t('empty.hint')}
+              action={
+                canWrite ? (
+                  <Button
+                    type="button"
+                    className="min-h-11"
+                    onClick={openCreateSheet}
+                    data-testid="recurring-sales-empty-new"
+                  >
+                    {t('actions.newSchedule')}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : visibleItems.length === 0 ? (
+            <Empty
+              title={t('empty.noMatchTitle')}
+              hint={t('empty.noMatchHint')}
+              compact
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setSearchQuery('');
+                  }}
+                >
+                  {t('filters.clear')}
+                </Button>
+              }
+            />
+          ) : (
+            <DataTable
+              stacked
+              head={[
+                t('table.scheduleBuyer'),
+                t('table.cadenceNextRun'),
+                t('table.amount'),
+                t('table.status'),
+                t('table.actions'),
+              ]}
+              numeric={[2]}
+            >
+              {visibleItems.map((schedule) => {
+                const isBusy = busyScheduleId === schedule.id;
+                const seriesSymbol = schedule.seriesId ? seriesSymbolById.get(schedule.seriesId) : null;
+                return (
+                  <TableRow key={schedule.id} data-testid={`recurring-sales-row-${schedule.id}`}>
+                    <TableCell data-label={t('table.scheduleBuyer')}>
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground">{schedule.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {schedule.buyer.name ?? t('buyer.consumerFallback')}
+                          {schedule.buyer.taxCode ? ` · ${schedule.buyer.taxCode}` : ''}
+                          {seriesSymbol ? ` · ${seriesSymbol}` : ''}
+                        </p>
+                      </div>
+                    </TableCell>
+                    <TableCell data-label={t('table.cadenceNextRun')}>
+                      <div className="text-sm text-foreground">
+                        {t(`cadence.${schedule.cadence}`)} · {t('table.dayOfMonth', { day: String(schedule.dayOfMonth) })}
+                      </div>
+                      <div className="text-xs text-muted-foreground tabular-nums">
+                        {schedule.nextRunOn
+                          ? t('table.nextRun', { date: f.date(schedule.nextRunOn) })
+                          : t('table.noNextRun')}
+                        {schedule.lastRunOn ? ` · ${t('table.lastRun', { date: f.date(schedule.lastRunOn) })}` : ''}
+                      </div>
+                    </TableCell>
+                    <TableCell data-label={t('table.amount')} className={NUM}>
+                      <MoneyText>{f.money(schedule.total, 'VND')}</MoneyText>
+                    </TableCell>
+                    <TableCell data-label={t('table.status')}>
+                      <Badge variant={recurringStatusBadgeVariant(schedule.status)}>
+                        {t(`status.${schedule.status}`)}
+                      </Badge>
+                    </TableCell>
+                    <TableCell data-label={t('table.actions')}>
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11"
+                          onClick={() => setHistoryScheduleId(schedule.id)}
+                          data-testid={`recurring-sales-history-${schedule.id}`}
+                        >
+                          {t('actions.history')}
+                        </Button>
+                        {canWrite && schedule.status !== 'ended' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11"
+                            disabled={isBusy}
+                            loading={runNowMutation.isPending && busyScheduleId === schedule.id}
+                            onClick={() => runNowMutation.mutate(schedule)}
+                            data-testid={`recurring-sales-run-${schedule.id}`}
+                          >
+                            {t('actions.runNow')}
+                          </Button>
+                        )}
+                        {canWrite && schedule.status !== 'ended' && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-11"
+                            disabled={isBusy}
+                            loading={statusMutation.isPending && busyScheduleId === schedule.id}
+                            onClick={() =>
+                              statusMutation.mutate({
+                                id: schedule.id,
+                                status: schedule.status === 'active' ? 'paused' : 'active',
+                              })
+                            }
+                            data-testid={`recurring-sales-toggle-${schedule.id}`}
+                          >
+                            {schedule.status === 'active' ? t('actions.pause') : t('actions.resume')}
+                          </Button>
+                        )}
+                        {canWrite && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-11"
+                            disabled={isBusy}
+                            onClick={() => openEditSheet(schedule)}
+                            data-testid={`recurring-sales-edit-${schedule.id}`}
+                          >
+                            {t('actions.edit')}
+                          </Button>
+                        )}
+                        {canWrite && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-11 text-destructive hover:text-destructive"
+                            disabled={isBusy}
+                            onClick={() => setDeleteTarget(schedule)}
+                            data-testid={`recurring-sales-delete-${schedule.id}`}
+                          >
+                            {t('actions.delete')}
+                          </Button>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </DataTable>
+          )}
+        </>
+      )}
+
+      {/* Create / Edit Schedule PeekSheet (uses SheetBody & SheetFooter / PhoneActionBar internally) */}
+      <PeekSheet
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        peekId="recurring-sales-form"
+        size="wide"
+        title={formState.id ? t('form.editTitle') : t('form.createTitle')}
+        description={t('form.description')}
+        data-testid="recurring-sales-form-sheet"
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setFormOpen(false)}
+              disabled={saveMutation.isPending}
+            >
+              {t('actions.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              form={formId}
+              className="min-h-11"
+              loading={saveMutation.isPending}
+              data-testid="recurring-sales-form-submit"
+            >
+              {formState.id ? t('actions.saveChanges') : t('actions.createSchedule')}
+            </Button>
+          </>
+        }
+      >
+        <form id={formId} onSubmit={handleSubmitForm} className="space-y-5" noValidate>
+          {/* Schedule Basics */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-medium text-foreground">{t('form.sectionSchedule')}</h3>
+            <div className="space-y-1.5">
+              <Label htmlFor={nameId}>{t('form.nameLabel')}</Label>
+              <Input
+                id={nameId}
+                value={formState.name}
+                onChange={(e) => setFormState((prev) => ({ ...prev, name: e.target.value }))}
+                placeholder={t('form.namePlaceholder')}
+                aria-invalid={Boolean(formErrors.name)}
+                aria-describedby={formErrors.name ? nameErrId : undefined}
+                className="min-h-11"
+                data-testid="recurring-sales-input-name"
+              />
+              {formErrors.name && (
+                <FieldError id={nameErrId}>{t('form.errors.nameRequired')}</FieldError>
+              )}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor={cadenceId}>{t('form.cadenceLabel')}</Label>
+                <NativeSelect
+                  id={cadenceId}
+                  value={formState.cadence}
+                  onChange={(e) =>
+                    setFormState((prev) => ({
+                      ...prev,
+                      cadence: e.target.value as RecurringSalesInvoiceCadence,
+                    }))
+                  }
+                  className="min-h-11"
+                  data-testid="recurring-sales-input-cadence"
+                >
+                  {RECURRING_SALES_INVOICE_CADENCES.map((c) => (
+                    <NativeSelectOption key={c} value={c}>
+                      {t(`cadence.${c}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={dayOfMonthId}>{t('form.dayOfMonthLabel')}</Label>
+                <Input
+                  id={dayOfMonthId}
+                  type="number"
+                  min={1}
+                  max={31}
+                  value={formState.dayOfMonth}
+                  onChange={(e) => setFormState((prev) => ({ ...prev, dayOfMonth: e.target.value }))}
+                  aria-invalid={Boolean(formErrors.dayOfMonth)}
+                  aria-describedby={formErrors.dayOfMonth ? dayOfMonthErrId : undefined}
+                  className="min-h-11 tabular-nums"
+                  data-testid="recurring-sales-input-day"
+                />
+                {formErrors.dayOfMonth && (
+                  <FieldError id={dayOfMonthErrId}>{t('form.errors.dayOfMonthInvalid')}</FieldError>
+                )}
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor={startDateId}>{t('form.startDateLabel')}</Label>
+                <DateInput
+                  id={startDateId}
+                  value={formState.startDate}
+                  onChange={(val) => setFormState((prev) => ({ ...prev, startDate: val }))}
+                  aria-invalid={Boolean(formErrors.startDate)}
+                  aria-describedby={formErrors.startDate ? startDateErrId : undefined}
+                  inputClassName="min-h-11"
+                  data-testid="recurring-sales-input-start-date"
+                />
+                {formErrors.startDate && (
+                  <FieldError id={startDateErrId}>{t('form.errors.startDateRequired')}</FieldError>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={endDateId}>{t('form.endDateLabel')}</Label>
+                <DateInput
+                  id={endDateId}
+                  value={formState.endDate}
+                  onChange={(val) => setFormState((prev) => ({ ...prev, endDate: val }))}
+                  aria-invalid={Boolean(formErrors.endDate)}
+                  aria-describedby={formErrors.endDate ? endDateErrId : undefined}
+                  inputClassName="min-h-11"
+                  data-testid="recurring-sales-input-end-date"
+                />
+                {formErrors.endDate && (
+                  <FieldError id={endDateErrId}>{t('form.errors.endDateBeforeStart')}</FieldError>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor={seriesId}>{t('form.seriesLabel')}</Label>
+              <NativeSelect
+                id={seriesId}
+                value={formState.seriesId}
+                onChange={(e) => setFormState((prev) => ({ ...prev, seriesId: e.target.value }))}
+                className="min-h-11"
+                data-testid="recurring-sales-input-series"
+              >
+                <NativeSelectOption value="">{t('form.seriesDefaultOption')}</NativeSelectOption>
+                {seriesList.map((s) => (
+                  <NativeSelectOption key={s.id} value={s.id}>
+                    {s.symbol}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+
+          {/* Buyer Details */}
+          <div className="space-y-3 border-t border-border pt-4">
+            <h3 className="text-sm font-medium text-foreground">{t('form.sectionBuyer')}</h3>
+            {customers.length > 0 && (
+              <div className="space-y-1.5">
+                <Label htmlFor={customerPickId}>{t('form.pickCustomerLabel')}</Label>
+                <NativeSelect
+                  id={customerPickId}
+                  value={formState.buyerPartyId ?? ''}
+                  onChange={(e) => {
+                    const picked = customers.find((c) => c.id === e.target.value);
+                    if (!picked) {
+                      setFormState((prev) => ({ ...prev, buyerPartyId: null }));
+                      return;
+                    }
+                    setFormState((prev) => ({
+                      ...prev,
+                      buyerKind: picked.taxCode ? 'business' : prev.buyerKind,
+                      buyerPartyId: picked.id,
+                      buyerName: picked.name,
+                      buyerTaxCode: picked.taxCode ?? '',
+                      buyerAddress: picked.address ?? '',
+                      buyerEmail: picked.email ?? '',
+                    }));
+                  }}
+                  className="min-h-11"
+                  data-testid="recurring-sales-pick-customer"
+                >
+                  <NativeSelectOption value="">{t('form.pickCustomerPlaceholder')}</NativeSelectOption>
+                  {customers.map((c) => (
+                    <NativeSelectOption key={c.id} value={c.id}>
+                      {c.name}
+                      {c.taxCode ? ` (${c.taxCode})` : ''}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor={buyerKindId}>{t('form.buyerKindLabel')}</Label>
+              <NativeSelect
+                id={buyerKindId}
+                value={formState.buyerKind}
+                onChange={(e) =>
+                  setFormState((prev) => ({
+                    ...prev,
+                    buyerKind: e.target.value as BuyerKind,
+                  }))
+                }
+                className="min-h-11"
+                data-testid="recurring-sales-input-buyer-kind"
+              >
+                {BUYER_KINDS.map((kind) => (
+                  <NativeSelectOption key={kind} value={kind}>
+                    {t(`buyer.kind.${kind}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+
+            {formState.buyerKind !== 'consumer' && (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor={buyerNameId}>{t('form.buyerNameLabel')}</Label>
+                    <Input
+                      id={buyerNameId}
+                      value={formState.buyerName}
+                      onChange={(e) => setFormState((prev) => ({ ...prev, buyerName: e.target.value }))}
+                      aria-invalid={Boolean(formErrors.buyerName)}
+                      aria-describedby={formErrors.buyerName ? buyerNameErrId : undefined}
+                      className="min-h-11"
+                      data-testid="recurring-sales-input-buyer-name"
+                    />
+                    {formErrors.buyerName && (
+                      <FieldError id={buyerNameErrId}>{t('form.errors.buyerNameRequired')}</FieldError>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={buyerTaxCodeId}>{t('form.buyerTaxCodeLabel')}</Label>
+                    <Input
+                      id={buyerTaxCodeId}
+                      value={formState.buyerTaxCode}
+                      onChange={(e) => setFormState((prev) => ({ ...prev, buyerTaxCode: e.target.value }))}
+                      className="min-h-11 tabular-nums"
+                      data-testid="recurring-sales-input-buyer-taxcode"
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor={buyerAddressId}>{t('form.buyerAddressLabel')}</Label>
+                    <Input
+                      id={buyerAddressId}
+                      value={formState.buyerAddress}
+                      onChange={(e) => setFormState((prev) => ({ ...prev, buyerAddress: e.target.value }))}
+                      className="min-h-11"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={buyerEmailId}>{t('form.buyerEmailLabel')}</Label>
+                    <Input
+                      id={buyerEmailId}
+                      type="email"
+                      value={formState.buyerEmail}
+                      onChange={(e) => setFormState((prev) => ({ ...prev, buyerEmail: e.target.value }))}
+                      aria-invalid={Boolean(formErrors.buyerEmail)}
+                      aria-describedby={formErrors.buyerEmail ? buyerEmailErrId : undefined}
+                      className="min-h-11"
+                    />
+                    {formErrors.buyerEmail && (
+                      <FieldError id={buyerEmailErrId}>{t('form.errors.buyerEmailTooShort')}</FieldError>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Line Items */}
+          <div className="space-y-3 border-t border-border pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-medium text-foreground">{t('form.sectionLines')}</h3>
+              {formState.lines.length < RECURRING_SALES_LINES_MAX && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() =>
+                    setFormState((prev) => ({ ...prev, lines: [...prev.lines, blankRecurringLine()] }))
+                  }
+                  data-testid="recurring-sales-add-line"
+                >
+                  {t('form.addLine')}
+                </Button>
+              )}
+            </div>
+
+            {formErrors.lines && (
+              <FieldError id={linesErrId}>{t('form.errors.linesInvalid')}</FieldError>
+            )}
+
+            <div className="space-y-3">
+              {formState.lines.map((line, index) => {
+                const descId = `${formId}-line-desc-${line.id}`;
+                const unitId = `${formId}-line-unit-${line.id}`;
+                const qtyId = `${formId}-line-qty-${line.id}`;
+                const priceId = `${formId}-line-price-${line.id}`;
+                const vatId = `${formId}-line-vat-${line.id}`;
+                return (
+                  <div
+                    key={line.id}
+                    className="space-y-2.5 rounded-lg border border-border p-3"
+                    data-testid={`recurring-sales-line-${index}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {t('form.lineTitle', { index: String(index + 1) })}
+                      </span>
+                      {formState.lines.length > 1 && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 text-destructive hover:text-destructive"
+                          onClick={() =>
+                            setFormState((prev) => ({
+                              ...prev,
+                              lines: prev.lines.filter((_, i) => i !== index),
+                            }))
+                          }
+                          data-testid={`recurring-sales-remove-line-${index}`}
+                        >
+                          {t('form.removeLine')}
+                        </Button>
+                      )}
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor={descId}>{t('form.lineDescription')}</Label>
+                      <Input
+                        id={descId}
+                        value={line.description}
+                        onChange={(e) => updateLine(index, { description: e.target.value })}
+                        placeholder={t('form.lineDescriptionPlaceholder')}
+                        aria-invalid={Boolean(formErrors.lines && line.description.trim() === '')}
+                        aria-describedby={formErrors.lines ? linesErrId : undefined}
+                        className="min-h-11"
+                      />
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-4">
+                      <div className="space-y-1.5">
+                        <Label htmlFor={unitId}>{t('form.lineUnit')}</Label>
+                        <Input
+                          id={unitId}
+                          value={line.unit}
+                          onChange={(e) => updateLine(index, { unit: e.target.value })}
+                          placeholder={t('form.lineUnitPlaceholder')}
+                          className="min-h-11"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor={qtyId}>{t('form.lineQuantity')}</Label>
+                        <DecimalInput
+                          id={qtyId}
+                          value={line.quantity}
+                          onChange={(val) => updateLine(index, { quantity: val })}
+                          className="min-h-11 tabular-nums"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor={priceId}>{t('form.lineUnitPrice')}</Label>
+                        <DecimalInput
+                          id={priceId}
+                          value={line.unitPrice}
+                          onChange={(val) => updateLine(index, { unitPrice: val })}
+                          className="min-h-11 tabular-nums"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor={vatId}>{t('form.lineVatRate')}</Label>
+                        <NativeSelect
+                          id={vatId}
+                          value={line.vatRate}
+                          onChange={(e) => updateLine(index, { vatRate: e.target.value })}
+                          className="min-h-11"
+                        >
+                          {vatRateOptionsFor(line.vatRate).map((rate) => (
+                            <NativeSelectOption key={rate} value={rate}>
+                              {rate}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Live Decimal Preview Totals */}
+            <div
+              className="rounded-lg bg-muted/40 p-3 text-sm"
+              data-testid="recurring-sales-form-totals"
+            >
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span>{t('form.subtotal')}</span>
+                <MoneyText>{f.money(draftTotals.subtotal, 'VND')}</MoneyText>
+              </div>
+              <div className="mt-1 flex items-center justify-between text-muted-foreground">
+                <span>{t('form.vatAmount')}</span>
+                <MoneyText>{f.money(draftTotals.vatAmount, 'VND')}</MoneyText>
+              </div>
+              <div className="mt-1.5 flex items-center justify-between border-t border-border/70 pt-1.5 font-medium text-foreground">
+                <span>{t('form.total')}</span>
+                <MoneyText>{f.money(draftTotals.total, 'VND')}</MoneyText>
+              </div>
+            </div>
+          </div>
+
+          {/* Note */}
+          <div className="space-y-1.5 border-t border-border pt-4">
+            <Label htmlFor={noteId}>{t('form.noteLabel')}</Label>
+            <Textarea
+              id={noteId}
+              rows={2}
+              value={formState.note}
+              onChange={(e) => setFormState((prev) => ({ ...prev, note: e.target.value }))}
+              placeholder={t('form.notePlaceholder')}
+            />
+          </div>
+        </form>
+      </PeekSheet>
+
+      {/* Run History PeekSheet */}
+      <PeekSheet
+        open={Boolean(historyScheduleId)}
+        onClose={() => setHistoryScheduleId(null)}
+        peekId="recurring-sales-history"
+        size="default"
+        title={detailQuery.data ? detailQuery.data.name : t('history.title')}
+        description={t('history.description')}
+        data-testid="recurring-sales-history-sheet"
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setHistoryScheduleId(null)}
+            >
+              {t('actions.close')}
+            </Button>
+            {canWrite && detailQuery.data && detailQuery.data.status !== 'ended' && (
+              <Button
+                type="button"
+                className="min-h-11"
+                loading={runNowMutation.isPending && busyScheduleId === detailQuery.data.id}
+                onClick={() => {
+                  if (detailQuery.data) runNowMutation.mutate(detailQuery.data);
+                }}
+                data-testid="recurring-sales-history-run-now"
+              >
+                {t('actions.runNow')}
+              </Button>
+            )}
+          </>
+        }
+      >
+        {detailQuery.isError ? (
+          <LoadError
+            error={detailQuery.error}
+            refetch={() => void detailQuery.refetch()}
+            isFetching={detailQuery.isFetching}
+          />
+        ) : detailQuery.isPending || !detailQuery.data ? (
+          <TableSkeleton rows={3} columns={2} />
+        ) : detailQuery.data.runs.length === 0 ? (
+          <Empty title={t('history.emptyTitle')} hint={t('history.emptyHint')} compact />
+        ) : (
+          <ul className="space-y-2.5" data-testid="recurring-sales-history-list">
+            {detailQuery.data.runs.map((run: RecurringSalesInvoiceRun) => (
+              <li
+                key={run.id}
+                className="rounded-lg border border-border p-3 text-sm"
+                data-testid={`recurring-sales-run-item-${run.id}`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground tabular-nums">
+                    {run.billingPeriod}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant={recurringRunStatusBadgeVariant(run.status)}>
+                      {t(`history.runStatus.${run.status}`)}
+                    </Badge>
+                    {run.einvoiceDraftState && (
+                      <Badge variant="secondary">
+                        {t('history.draftState', { state: run.einvoiceDraftState })}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                  {f.date(run.runDate)} · {t(`history.trigger.${run.triggerKind}`)}
+                </p>
+                {run.errorCode && (
+                  <p className="mt-1 text-xs text-destructive" role="alert">
+                    {t('history.errorCode', { code: run.errorCode })}
+                  </p>
+                )}
+                {run.einvoiceDraftId && (
+                  <div className="mt-2">
+                    <Link
+                      to="/$slug/sales-invoices"
+                      params={{ slug }}
+                      className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                      data-testid={`recurring-sales-run-draft-link-${run.id}`}
+                    >
+                      {t('actions.viewGeneratedDraft')}
+                    </Link>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </PeekSheet>
+
+      {/* Delete ConfirmDialog with finalFocus */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(next) => {
+          if (!next) setDeleteTarget(null);
+        }}
+        finalFocus={topFocusRef}
+        title={t('deleteDialog.title')}
+        description={t('deleteDialog.description', { name: deleteTarget?.name ?? '' })}
+        confirm={t('deleteDialog.confirm')}
+        cancel={t('actions.cancel')}
+        destructive
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget);
+        }}
+      />
+    </PageCanvas>
+  );
+}

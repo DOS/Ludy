@@ -99,6 +99,8 @@ const FINANCE_SCREENS = {
     { path: 'vouchers/$id/print', app: 'finance' },
     // The drafts of the sales e-invoices a business will issue (#2500).
     { path: 'sales-invoices' },
+    // Recurring sales invoice schedules & read-only Ly billing brief (Wave 5C-A2, #10101): 4th tab of Bán hàng, not a primary nav item.
+    { path: 'sales-invoices/recurring', app: 'finance', find: 'recurringSalesInvoices' },
     // The items of stock, their moves and the goods lines not yet assigned to an item (#2512).
     { path: 'stock' },
     // The books of a household business (#2517): reached from Settings (Pháp nhân) for an entity of kind household, and found with Ctrl K.
