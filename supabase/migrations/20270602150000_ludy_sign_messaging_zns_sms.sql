@@ -1564,7 +1564,7 @@ SELECT ludy_jobs.create_queue('sign-zns-deliver', '{"policy":"stately","deadLett
 SELECT ludy_jobs.create_queue('sign-sms-deliver', '{"policy":"stately","deadLetter":"kernel-job.dlq"}'::jsonb);
 
 -- ============================================================================
--- migration-lint: cross-module #10247 org_purge restates the full cross-module table list from 20270602100000_ludy_hr_stage38b_kiosk_rotating_qr.sql to include ludy_sign.messaging_delivery and ludy_sign.messaging_settings ahead of ludy_sign.signer and ludy_sign.envelope
+-- migration-lint: cross-module #10247 org_purge restates the full cross-module table list from 20270602140000_ludy_projects_portal_document_requests.sql to include ludy_sign.messaging_delivery and ludy_sign.messaging_settings ahead of ludy_sign.signer and ludy_sign.envelope
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1626,7 +1626,7 @@ DECLARE
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_intake_form',
-    'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_task', 'ludy_projects.portal_link',
+    'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
     'ludy_projects.project_comms_read', 'ludy_projects.project_comms_attachment', 'ludy_projects.project_comms_bookmark', 'ludy_projects.project_comms_message', 'ludy_projects.project_comms_thread', 'ludy_projects.project_comms_channel',
@@ -1981,6 +1981,9 @@ BEGIN
       UNION
       SELECT d.storage_key AS k FROM ludy_projects.task_attachment_blob_cleanup d
       WHERE d.org_id = v_org AND d.storage_key LIKE 'projects/' || v_org::text || '/%'
+      UNION
+      SELECT d.storage_key AS k FROM ludy_projects.portal_document_request d
+      WHERE d.org_id = v_org AND d.storage_key IS NOT NULL AND d.storage_key LIKE 'projects/' || v_org::text || '/%'
     ) s ORDER BY 1);
   v_hr_cv_keys := ARRAY(
     SELECT DISTINCT c.cv_storage_key FROM ludy_hr.candidate c
@@ -2123,4 +2126,3 @@ BEGIN
 END $$;
 -- migration-lint: cross-module #10247 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
-
