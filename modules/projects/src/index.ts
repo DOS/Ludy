@@ -877,6 +877,8 @@ export {
   computeContractorPayoutGrossVnd,
   computeEntryLaborCost,
   computeTimesheetInvoiceLineVnd,
+  projectTimesheetBridgeCommands,
+  projectTimesheetBridgeQueries,
   projectTimeBatchApprove,
   projectTimeBatchSubmit,
   projectTimeCreateFinanceInvoiceDraft,

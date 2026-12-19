@@ -1225,7 +1225,6 @@ export const projectTimeBatchApprove = defineCommand({
       'updated_at',
     ]),
   ],
-  target: () => null,
   handler: async (ctx, input): Promise<ProjectTimeBatchApproveResult> => {
     const callerUserId = userOf(ctx.actor);
 
@@ -1849,6 +1848,9 @@ export const projectTimeUnmarkFinanceDraft = defineCommand({
               'Bản nháp hóa đơn điện tử liên kết vẫn đang tồn tại trong Tài chính; hãy xóa bản nháp đó trong Tài chính trước khi gỡ đánh dấu',
             );
           }
+          // Note: `finance.einvoice_draft.delete` hard-deletes the row (causing 404 caught below),
+          // and `EINVOICE_DRAFT_STATES` has no soft-deleted/void state; any surviving non-draft row
+          // has already left draft (submitting/pending/issued/rejected/failed) and cannot be unmarked.
           throw new DomainError(
             'TIME_ENTRY_INVOICE_ISSUED',
             409,

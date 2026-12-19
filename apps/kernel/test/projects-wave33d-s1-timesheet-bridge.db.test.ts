@@ -945,7 +945,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
         entryIds: [m1.entry.id, m2.entry.id],
         contractorId: residentCtv.contractorId,
         payoutDate: '2026-06-20',
-        costFunction: 'direct',
+        costFunction: 'production',
         rateSource: 'cost_rate',
       },
     );

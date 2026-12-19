@@ -5665,7 +5665,7 @@ export const PROJECT_TIME_HR_RATE_SOURCES = ['cost_rate', 'hourly_rate', 'overri
 export type ProjectTimeHrRateSource = (typeof PROJECT_TIME_HR_RATE_SOURCES)[number];
 export const zProjectTimeHrRateSource = z.enum(PROJECT_TIME_HR_RATE_SOURCES);
 
-export const PROJECT_TIME_HR_COST_FUNCTIONS = ['direct', 'sales', 'admin'] as const;
+export const PROJECT_TIME_HR_COST_FUNCTIONS = ['admin', 'sales', 'production', 'overhead', 'construction'] as const;
 export type ProjectTimeHrCostFunction = (typeof PROJECT_TIME_HR_COST_FUNCTIONS)[number];
 export const zProjectTimeHrCostFunction = z.enum(PROJECT_TIME_HR_COST_FUNCTIONS);
 
@@ -5890,7 +5890,7 @@ export const zProjectTimeHandoffHrContractorPayoutInput = z.strictObject({
   entryIds: z.array(zId).min(1).max(PROJECT_TIMESHEET_BATCH_MAX),
   contractorId: zId,
   payoutDate: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
-  costFunction: zProjectTimeHrCostFunction.default('direct'),
+  costFunction: zProjectTimeHrCostFunction.default('production'),
   paymentMethod: zProjectTimeHrPaymentMethod.default('bank'),
   rateSource: zProjectTimeHrRateSource.default('cost_rate'),
   overrideHourlyRate: zProjectCostRate.nullable().optional(),
