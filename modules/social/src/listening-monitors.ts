@@ -12,7 +12,7 @@ import { zFeedResult } from './feeds.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 
-export const LISTENING_SWEEP_MS = 15 * 60_000;
+export const LISTENING_SWEEP_MS = 5 * 60_000;
 export const LISTENING_PAUSE_AFTER_FAILURES = 5;
 export const LISTENING_ITEMS_PER_RUN = 50;
 const OWNED_SCAN_INITIAL_LOOKBACK_HOURS = 48;
@@ -105,20 +105,26 @@ export const listeningSourceLoadForWorker = defineQuery({
   },
 });
 
-// Admin-gated load of a source for on-demand scanNow (verifies org membership & owner/admin RBAC).
-export const listeningSourceLoadForScan = defineQuery({
-  name: 'social.listening.source.load_for_scan',
+// Admin-gated on-demand scan request: marks an RSS or owned_mentions source immediately due for the background
+// worker (last_checked_at = NULL, unpaused, failures reset) and emits social.listening.scan_requested.
+// Runs under authenticated user context on ludy_app (zero system-context calls from API, zero XML parsing in API).
+export const listeningSourceRequestScan = defineCommand({
+  name: 'social.listening.source.request_scan',
   input: z.strictObject({ id: zId }),
+  risk: 'R1',
+  sideEffect: 'none',
   access: ADMINS,
-  handler: async (ctx, input): Promise<ListeningMonitorSource> => {
+  target: (input) => ({ type: 'social.listening_source', id: input.id }),
+  handler: async (ctx, input): Promise<{ queued: true; paused: boolean }> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
     }
     const row = await ctx.trx
       .selectFrom('ludy_social.listening_source')
-      .select(['id', 'kind', 'name', 'feed_url', 'connection_ids', 'enabled', 'paused'])
+      .select(['id', 'kind', 'feed_url'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!row) throw new DomainError('LISTENING_SOURCE_NOT_FOUND', 404, 'Không tìm thấy nguồn theo dõi này');
     if (row.kind !== 'rss' && row.kind !== 'owned_mentions') {
@@ -127,15 +133,23 @@ export const listeningSourceLoadForScan = defineQuery({
     if (row.kind === 'rss' && !row.feed_url) {
       throw new DomainError('INVALID_SOURCE_FEED', 422, 'Nguồn RSS cần có đường dẫn nguồn tin hợp lệ');
     }
-    return {
-      id: row.id,
-      kind: row.kind,
-      name: row.name,
-      feedUrl: row.feed_url,
-      connectionIds: row.connection_ids ?? [],
-      enabled: row.enabled,
-      paused: row.paused,
-    };
+    await ctx.trx
+      .updateTable('ludy_social.listening_source')
+      .set({
+        enabled: true,
+        paused: false,
+        failures: 0,
+        last_error: null,
+        last_checked_at: null,
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .execute();
+    await ctx.emit('social.listening.scan_requested', { source_id: row.id, kind: row.kind });
+    ctx.audit({ source_id: row.id, kind: row.kind });
+    return { queued: true, paused: false };
   },
 });
 
@@ -349,24 +363,42 @@ export const listeningOwnedScanRecord = defineCommand({
       .where('m.hidden_at', 'is', null)
       .where('m.platform_removed_at', 'is', null)
       .where('ch.status', '<>', 'revoked')
-      .where('m.received_at', '>=', since);
+      .where('m.received_at', '>=', since)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('ludy_social.listening_item as li')
+              .select('li.id')
+              .whereRef('li.org_id', '=', 'm.org_id')
+              .where('li.source_id', '=', source.id)
+              .where(sql<boolean>`li.external_id = 'owned:' || m.id::text`),
+          ),
+        ),
+      );
 
     if (source.connection_ids.length > 0) {
       msgQuery = msgQuery.where('c.channel_connection_id', 'in', source.connection_ids);
     }
 
     const messages = await msgQuery
-      .orderBy('m.received_at', 'desc')
-      .orderBy('m.id', 'desc')
+      .orderBy('m.received_at', 'asc')
+      .orderBy('m.id', 'asc')
       .limit(OWNED_SCAN_RAW_LIMIT)
       .execute();
 
     const filterByKeywords = source.keywords.length > 0 || source.negative_keywords.length > 0;
     let inserted = 0;
     let urgent = 0;
+    let stoppedEarly = false;
+    let lastProcessedAt: Date | null = null;
 
     for (const msg of messages) {
-      if (inserted >= LISTENING_ITEMS_PER_RUN) break;
+      if (inserted >= LISTENING_ITEMS_PER_RUN) {
+        stoppedEarly = true;
+        break;
+      }
+      lastProcessedAt = msg.received_at;
       const body = msg.body.trim().slice(0, 4000);
       if (!body) continue;
       const title = msg.subject?.trim().slice(0, 300) || null;
@@ -430,12 +462,17 @@ export const listeningOwnedScanRecord = defineCommand({
       if (alerted) urgent += 1;
     }
 
+    // When the batch was truncated by LISTENING_ITEMS_PER_RUN or OWNED_SCAN_RAW_LIMIT, advance the cursor only to
+    // the newest message actually processed (oldest-first scan) so unprocessed newer messages are never skipped.
+    const truncated = stoppedEarly || messages.length >= OWNED_SCAN_RAW_LIMIT;
+    const nextCheckedAt = truncated ? (lastProcessedAt ?? source.last_checked_at) : ctx.now;
+
     await ctx.trx
       .updateTable('ludy_social.listening_source')
       .set({
         failures: 0,
         last_error: null,
-        last_checked_at: ctx.now,
+        last_checked_at: nextCheckedAt,
         ...(inserted > 0 ? { last_event_at: ctx.now } : {}),
         updated_at: ctx.now,
       })
@@ -443,10 +480,10 @@ export const listeningOwnedScanRecord = defineCommand({
       .where('id', '=', source.id)
       .execute();
 
-    ctx.audit({ source_id: source.id, ok: true, inserted, urgent });
+    ctx.audit({ source_id: source.id, ok: true, inserted, urgent, truncated });
     return { inserted, urgent, paused: source.paused, error: null };
   },
 });
 
-export const listeningMonitorCommands = [listeningRssRecord, listeningOwnedScanRecord];
-export const listeningMonitorQueries = [listeningSourceLoadForWorker, listeningSourceLoadForScan];
+export const listeningMonitorCommands = [listeningSourceRequestScan, listeningRssRecord, listeningOwnedScanRecord];
+export const listeningMonitorQueries = [listeningSourceLoadForWorker];

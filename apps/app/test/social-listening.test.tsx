@@ -111,7 +111,7 @@ import { SocialInboxPage } from '../src/routes/social-inbox.tsx';
 function renderWithProviders(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   return renderToStaticMarkup(
     <QueryClientProvider client={state.qc}>
-      <IntlProvider locale={locale} messages={catalog(locale)}>
+      <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
         {node}
       </IntlProvider>
     </QueryClientProvider>,

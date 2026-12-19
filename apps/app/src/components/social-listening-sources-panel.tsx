@@ -135,9 +135,9 @@ function SourceRow({
 
   const scanNow = useMutation({
     mutationFn: () => client.social.listening.sources.scanNow({ id: source.id }),
-    onSuccess: (res) => {
+    onSuccess: () => {
       invalidateListening();
-      setFeedback(res.error ? t('scanError', { error: res.error }) : t('scanDone', { count: res.inserted }));
+      setFeedback(t('scanQueued'));
     },
   });
 
@@ -209,7 +209,7 @@ function SourceRow({
         <p className="text-xs text-destructive" data-testid="listening-source-error">
           {t('lastError', {
             failures: source.failures,
-            error: t(`errors.${source.lastError in MONITOR_ERRORS ? (source.lastError as keyof typeof MONITOR_ERRORS) : 'other'}`),
+            error: t(`errors.${Object.hasOwn(MONITOR_ERRORS, source.lastError) ? (source.lastError as keyof typeof MONITOR_ERRORS) : 'other'}`),
           })}
         </p>
       )}
@@ -637,7 +637,9 @@ export function SocialListeningSourcesPanel({
               />
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="listening-secret-curl">{t('secretModal.curlLabel')}</Label>
+                  <span id="listening-secret-curl-label" className="text-sm font-medium text-foreground">
+                    {t('secretModal.curlLabel')}
+                  </span>
                   <Button
                     type="button"
                     size="sm"
@@ -651,6 +653,7 @@ export function SocialListeningSourcesPanel({
                 </div>
                 <pre
                   id="listening-secret-curl"
+                  aria-labelledby="listening-secret-curl-label"
                   data-testid="listening-secret-curl"
                   className="max-h-48 overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs text-foreground"
                 >

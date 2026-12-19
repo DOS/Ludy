@@ -536,7 +536,13 @@ export function SocialListeningPage() {
   const activeTab: SocialListeningTab = search.tab ?? 'items';
   const statusFilter: SocialListeningItemStatus | 'all' = search.status ?? 'open';
   const [queryText, setQueryText] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedItem, setSelectedItem] = useState<SocialListeningItem | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(queryText.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [queryText]);
 
   const updateSearch = (patch: Partial<SocialListeningSearch>) => {
     const next: SocialListeningSearch = {
@@ -559,14 +565,13 @@ export function SocialListeningPage() {
   const summaryQuery = useQuery(orpc.social.listening.items.summary.queryOptions({ input: {} }));
   const sourcesQuery = useQuery(orpc.social.listening.sources.list.queryOptions({ input: {} }));
 
-  const trimmedQuery = queryText.trim();
   const itemsQuery = useQuery(
     orpc.social.listening.items.list.queryOptions({
       input: {
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
         ...(search.sentiment ? { sentiment: search.sentiment } : {}),
         ...(search.sourceId ? { sourceId: search.sourceId } : {}),
-        ...(trimmedQuery ? { query: trimmedQuery } : {}),
+        ...(debouncedQuery ? { query: debouncedQuery } : {}),
         limit: 50,
       },
     }),

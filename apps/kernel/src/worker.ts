@@ -4474,7 +4474,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const feedTimer = deps.runtime.installed('social') ? setInterval(() => void feedSweep(), FEED_SWEEP_MS) : null;
   if (feedTimer) void feedSweep();
 
-  // Social listening monitors (#9894 Slice 2): every 15 minutes, poll due public RSS feeds and scan owned comments.
+  // Social listening monitors (#9894 Slice 2): poll every 5 minutes (each source's 15-minute cooldown is enforced
+  // in SQL by listening_sources_due; admin scanNow resets last_checked_at to NULL for immediate pickup).
   let sweepingListening = false;
   const listeningSweep = async () => {
     if (sweepingListening) return;

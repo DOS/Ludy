@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for OSS-safe RSS & owned-channel social listening worker sweep, scanNow, and mail links (#9894 Slice 2).
+// Unit tests for OSS-safe RSS & owned-channel social listening worker sweep and mail links (#9894 Slice 2).
 import { describe, expect, it, vi } from 'vitest';
 import type { ExtractClient } from '@ludy/extract-contract';
 import type { Db } from '@ludy/db';
 import { EgressError, type guardedFetch, type Runtime } from '@ludy/kernel-runtime';
 import type { ListeningMonitorSource } from '@ludy/mod-social';
 import { renderNotificationMail } from '../src/notification-mail.ts';
-import { scanListeningSourceNow, sweepSocialListening } from '../src/social-listening-worker.ts';
+import { sweepSocialListening } from '../src/social-listening-worker.ts';
 
 function mockWorkerDb(rowsByKind: { rss?: { org_id: string; source_id: string }[]; owned_mentions?: { org_id: string; source_id: string }[] }): Db {
   let call = 0;
@@ -34,9 +34,10 @@ function makeRuntime(overrides: Partial<Runtime> = {}): Runtime {
   } as unknown as Runtime;
 }
 
-describe('social listening worker sweep & scanNow (#9894 Slice 2)', () => {
+describe('social listening worker sweep & mail links (#9894 Slice 2)', () => {
   const orgId = '11111111-1111-4111-8111-111111111111';
   const rssSourceId = '22222222-2222-4222-8222-222222222222';
+  const rssSourceId2 = '22222222-2222-4222-8222-222222222223';
   const ownedSourceId = '33333333-3333-4333-8333-333333333333';
 
   it('polls due RSS sources via readFeedOnce and scans due owned_mentions sources', async () => {
@@ -81,6 +82,7 @@ describe('social listening worker sweep & scanNow (#9894 Slice 2)', () => {
               link: 'https://news.example.com/1',
               summary: 'Shipping was delayed',
               publishedAt: '2026-12-19T00:00:00.000Z',
+              image: null,
             },
           ],
         },
@@ -138,8 +140,8 @@ describe('social listening worker sweep & scanNow (#9894 Slice 2)', () => {
     );
   });
 
-  it('leaves RSS source unpenalized when extract sandbox is temporarily unavailable', async () => {
-    const query = vi.fn().mockResolvedValueOnce({
+  it('aborts remaining RSS polling when extract sandbox is down without penalizing feeds, while still scanning owned_mentions', async () => {
+    const query = vi.fn().mockResolvedValue({
       id: rssSourceId,
       kind: 'rss',
       name: 'Good RSS',
@@ -148,9 +150,15 @@ describe('social listening worker sweep & scanNow (#9894 Slice 2)', () => {
       enabled: true,
       paused: false,
     } satisfies ListeningMonitorSource);
-    const execute = vi.fn();
+    const execute = vi.fn().mockResolvedValueOnce({ inserted: 1, urgent: 0, paused: false, error: null });
     const runtime = makeRuntime({ query, execute });
-    const workerDb = mockWorkerDb({ rss: [{ org_id: orgId, source_id: rssSourceId }] });
+    const workerDb = mockWorkerDb({
+      rss: [
+        { org_id: orgId, source_id: rssSourceId },
+        { org_id: orgId, source_id: rssSourceId2 },
+      ],
+      owned_mentions: [{ org_id: orgId, source_id: ownedSourceId }],
+    });
     const fetchMock = vi.fn<typeof guardedFetch>().mockResolvedValue({
       status: 200,
       contentType: 'application/xml',
@@ -162,9 +170,17 @@ describe('social listening worker sweep & scanNow (#9894 Slice 2)', () => {
       extract: vi.fn().mockResolvedValue({ ok: false, code: 'unavailable' }),
     } as unknown as ExtractClient;
 
-    await sweepSocialListening({ runtime, workerDb, extract: extractMock, fetch: fetchMock });
+    const res = await sweepSocialListening({ runtime, workerDb, extract: extractMock, fetch: fetchMock });
 
-    expect(execute).not.toHaveBeenCalled();
+    // Stopped after first RSS outage without calling rss_record or polling rssSourceId2, then scanned owned_mentions.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledWith(
+      'social.listening.owned_scan_record',
+      { sourceId: ownedSourceId },
+      { actor: { type: 'system', component: 'social.listening' }, orgId },
+    );
+    expect(res).toEqual({ rssInserted: 0, ownedInserted: 1, urgent: 0 });
   });
 
   it('skips sweeping altogether when social module is not installed', async () => {
@@ -174,106 +190,6 @@ describe('social listening worker sweep & scanNow (#9894 Slice 2)', () => {
 
     const res = await sweepSocialListening({ runtime, workerDb, extract: extractMock });
     expect(res).toEqual({ rssInserted: 0, ownedInserted: 0, urgent: 0 });
-  });
-
-  it('runs admin scanListeningSourceNow for RSS and owned_mentions with allowPaused and rejects webhook sources', async () => {
-    const execute = vi
-      .fn()
-      .mockResolvedValueOnce({ inserted: 1, urgent: 0, paused: false, error: null })
-      .mockResolvedValueOnce({ inserted: 2, urgent: 1, paused: false, error: null });
-    const runtime = makeRuntime({ execute });
-    const fetchMock = vi.fn<typeof guardedFetch>().mockResolvedValue({
-      status: 200,
-      contentType: 'application/rss+xml',
-      body: Buffer.from('<rss></rss>'),
-      truncated: false,
-      finalUrl: 'https://news.example.com/rss.xml',
-    });
-    const extractMock = {
-      extract: vi.fn().mockResolvedValue({ ok: true, title: 'Blog', feed: { title: 'Blog', items: [] } }),
-    } as unknown as ExtractClient;
-
-    const rssRes = await scanListeningSourceNow(
-      { runtime, extract: extractMock, fetch: fetchMock },
-      {
-        orgId,
-        source: {
-          id: rssSourceId,
-          kind: 'rss',
-          name: 'RSS',
-          feedUrl: 'https://news.example.com/rss.xml',
-          connectionIds: [],
-          enabled: true,
-          paused: true,
-        },
-      },
-    );
-    expect(rssRes.inserted).toBe(1);
-    expect(execute).toHaveBeenNthCalledWith(
-      1,
-      'social.listening.rss_record',
-      expect.objectContaining({ sourceId: rssSourceId, allowPaused: true }),
-      { actor: { type: 'system', component: 'social.listening.scan_now' }, orgId },
-    );
-
-    const ownedRes = await scanListeningSourceNow(
-      { runtime },
-      {
-        orgId,
-        source: {
-          id: ownedSourceId,
-          kind: 'owned_mentions',
-          name: 'Owned',
-          feedUrl: null,
-          connectionIds: [],
-          enabled: true,
-          paused: false,
-        },
-      },
-    );
-    expect(ownedRes.urgent).toBe(1);
-    expect(execute).toHaveBeenNthCalledWith(
-      2,
-      'social.listening.owned_scan_record',
-      { sourceId: ownedSourceId, allowPaused: true },
-      { actor: { type: 'system', component: 'social.listening.scan_now' }, orgId },
-    );
-
-    await expect(
-      scanListeningSourceNow(
-        { runtime },
-        {
-          orgId,
-          source: {
-            id: rssSourceId,
-            kind: 'webhook',
-            name: 'Webhook',
-            feedUrl: null,
-            connectionIds: [],
-            enabled: true,
-            paused: false,
-          },
-        },
-      ),
-    ).rejects.toThrow();
-
-    await expect(
-      scanListeningSourceNow(
-        { runtime },
-        {
-          orgId,
-          source: {
-            id: rssSourceId,
-            kind: 'rss',
-            name: 'RSS',
-            feedUrl: 'https://news.example.com/rss.xml',
-            connectionIds: [],
-            enabled: true,
-            paused: false,
-          },
-        },
-      ),
-    ).rejects.toThrow();
   });
 
   it('renders urgent listening notification emails pointing to /social/listening?sentiment=urgent_complaint', async () => {

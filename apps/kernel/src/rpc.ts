@@ -95,8 +95,7 @@ import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
-import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type ListeningMonitorSource, type PeriodSummaryData } from '@ludy/mod-social';
-import { scanListeningSourceNow } from './social-listening-worker.ts';
+import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type PeriodSummaryData } from '@ludy/mod-social';
 import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
@@ -6448,16 +6447,7 @@ export function createRpcHandler(
           ),
           remove: os.social.listening.sources.remove.handler(socialCommand('social.listening.source.remove')),
           testEvent: os.social.listening.sources.testEvent.handler(socialCommand('social.listening.source.test_event')),
-          scanNow: os.social.listening.sources.scanNow.handler(({ context, input }) =>
-            inSocial(context, async (orgId, actor) => {
-              const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
-              if (role !== 'owner' && role !== 'admin') {
-                throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới quét được nguồn theo dõi');
-              }
-              const source = await runtime.query<ListeningMonitorSource>('social.listening.source.load_for_scan', { id: input.id }, { actor, orgId });
-              return scanListeningSourceNow({ runtime, ...(extract !== undefined ? { extract } : {}) }, { orgId, source });
-            }),
-          ),
+          scanNow: os.social.listening.sources.scanNow.handler(socialCommand('social.listening.source.request_scan')),
         },
         items: {
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
