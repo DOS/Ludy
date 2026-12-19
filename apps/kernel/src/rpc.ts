@@ -6310,6 +6310,7 @@ export function createRpcHandler(
       },
       metrics: {
         summary: os.social.metrics.summary.handler(socialQuery('social.metrics.summary')),
+        forPosts: os.social.metrics.forPosts.handler(socialQuery('social.metrics.for_posts')),
         totals: os.social.metrics.totals.handler(socialQuery('social.metrics.totals')),
         external: os.social.metrics.external.handler(socialQuery('social.metrics.external')),
         insights: os.social.metrics.insights.handler(socialQuery('social.metrics.insights')),
