@@ -19,6 +19,8 @@ const EMAIL: Record<string, string> = {
   ludy_email_segment_presets: 'email.mcp.segment_presets',
   ludy_email_campaigns: 'email.mcp.campaigns',
   ludy_email_campaign_results: 'email.mcp.campaign_results',
+  ludy_email_sequences: 'email.mcp.sequences',
+  ludy_email_api_messages: 'email.mcp.api_messages',
 };
 
 describe('the Email reads in the tool list (#6441)', () => {
@@ -46,7 +48,7 @@ describe('the Email reads in the tool list (#6441)', () => {
 
   it('runs the query it is named for, as the grant, and answers what the query answered', async () => {
     const queried: string[] = [];
-    const rt = { query: async (name: string) => (queried.push(name), { senders: [], templates: [], topics: [], audiences: [], presets: [], campaigns: [], total: 0, truncated: false }) } as unknown as Runtime;
+    const rt = { query: async (name: string) => (queried.push(name), { senders: [], templates: [], topics: [], audiences: [], presets: [], campaigns: [], sequences: [], messages: [], counts: { total: 0, queued: 0, sending: 0, sent: 0, failed: 0, suppressed: 0 }, total: 0, truncated: false }) } as unknown as Runtime;
     const tools = listed(company, rt);
     for (const [tool, query] of Object.entries(EMAIL)) {
       const descriptor = tools.find((t) => t.name === tool)!;
@@ -69,6 +71,16 @@ describe('the Email reads in the tool list (#6441)', () => {
     expect(args('ludy_email_segment_presets').safeParse({ withinDays: 0 }).success).toBe(false);
     expect(args('ludy_email_segment_presets').safeParse({ withinDays: 366 }).success).toBe(false);
     expect(args('ludy_email_segment_presets').safeParse({}).data).toMatchObject({ withinDays: 90 });
+    expect(args('ludy_email_sequences').safeParse({ limit: 51 }).success).toBe(false);
+    expect(args('ludy_email_sequences').safeParse({ limit: 0 }).success).toBe(false);
+    expect(args('ludy_email_sequences').safeParse({ status: 'bogus' }).success).toBe(false);
+    expect(args('ludy_email_sequences').safeParse({}).data).toMatchObject({ limit: 25 });
+    for (const status of ['draft', 'pending_approval', 'active', 'paused', 'archived']) expect(args('ludy_email_sequences').safeParse({ status }).success, status).toBe(true);
+    expect(args('ludy_email_api_messages').safeParse({ limit: 51 }).success).toBe(false);
+    expect(args('ludy_email_api_messages').safeParse({ limit: 0 }).success).toBe(false);
+    expect(args('ludy_email_api_messages').safeParse({ status: 'bogus' }).success).toBe(false);
+    expect(args('ludy_email_api_messages').safeParse({}).data).toMatchObject({ limit: 20 });
+    for (const status of ['queued', 'sending', 'sent', 'failed', 'suppressed']) expect(args('ludy_email_api_messages').safeParse({ status }).success, status).toBe(true);
   });
 
   it('charges the daily row budget for what an answer carries', () => {
@@ -81,5 +93,7 @@ describe('the Email reads in the tool list (#6441)', () => {
     expect(rows('ludy_email_segment_presets', { presets: some(3) })).toBe(3);
     expect(rows('ludy_email_campaigns', { campaigns: some(7) })).toBe(7);
     expect(rows('ludy_email_campaign_results', {})).toBe(1);
+    expect(rows('ludy_email_sequences', { sequences: some(6), total: 6, truncated: false })).toBe(6);
+    expect(rows('ludy_email_api_messages', { messages: some(4), counts: { total: 4 } })).toBe(4);
   });
 });

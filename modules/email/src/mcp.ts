@@ -55,6 +55,11 @@ export const MCP_EMAIL_TOPICS_MAX = 50;
 export const MCP_EMAIL_AUDIENCES_MAX = 50;
 export const MCP_EMAIL_CAMPAIGNS_DEFAULT = 25;
 export const MCP_EMAIL_CAMPAIGNS_MAX = 50;
+export const MCP_EMAIL_SEQUENCES_MAX = 50;
+export const MCP_EMAIL_API_MESSAGES_DEFAULT = 20;
+export const MCP_EMAIL_API_MESSAGES_MAX = 50;
+const MCP_EMAIL_SEQUENCE_STATUSES = ['draft', 'pending_approval', 'active', 'paused', 'archived'] as const;
+const MCP_EMAIL_API_MESSAGE_STATUSES = ['queued', 'sending', 'sent', 'failed', 'suppressed'] as const;
 const NAME_MAX = 200;
 const SUBJECT_MAX = 240;
 const DESCRIPTION_MAX = 500;
@@ -86,6 +91,32 @@ export const zMcpEmailChangeRequestsInput = z.strictObject({
 });
 export const zMcpEmailCampaignResultsInput = z.strictObject({
   campaignId: zId.describe('The campaign to read the results of (an id from ludy_email_campaigns).'),
+});
+export const zMcpEmailSequencesInput = z.strictObject({
+  status: z
+    .enum(MCP_EMAIL_SEQUENCE_STATUSES)
+    .optional()
+    .describe('Only drip sequences in this state: draft, pending_approval, active, paused or archived. Leave out for all.'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MCP_EMAIL_SEQUENCES_MAX)
+    .default(MCP_EMAIL_SEQUENCES_MAX)
+    .describe(`How many drip sequences to return, latest updated first (1 to ${MCP_EMAIL_SEQUENCES_MAX}, default ${MCP_EMAIL_SEQUENCES_MAX}).`),
+});
+export const zMcpEmailApiMessagesInput = z.strictObject({
+  status: z
+    .enum(MCP_EMAIL_API_MESSAGE_STATUSES)
+    .optional()
+    .describe('Only External Email API v1 messages in this state: queued, sending, sent, failed or suppressed. Leave out for all.'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MCP_EMAIL_API_MESSAGES_MAX)
+    .default(MCP_EMAIL_API_MESSAGES_DEFAULT)
+    .describe(`How many recent External Email API v1 message status rows to return, newest first (1 to ${MCP_EMAIL_API_MESSAGES_MAX}, default ${MCP_EMAIL_API_MESSAGES_DEFAULT}).`),
 });
 
 const iso = (value: Date | null): string | null => (value === null ? null : value.toISOString());
@@ -693,4 +724,162 @@ export const mcpEmailWakeFacts = defineQuery({
   },
 });
 
-export const emailMcpQueries = [mcpEmailSenders, mcpEmailTemplates, mcpEmailTopics, mcpEmailAudiences, mcpEmailSegmentPresets, mcpEmailCampaigns, mcpEmailCampaignResults, mcpEmailChangeRequests, mcpEmailWakeFacts];
+export type McpEmailSequenceStatus = (typeof MCP_EMAIL_SEQUENCE_STATUSES)[number];
+export type McpEmailApiMessageStatus = (typeof MCP_EMAIL_API_MESSAGE_STATUSES)[number];
+
+export interface McpEmailSequenceItem {
+  id: string;
+  name: string;
+  status: McpEmailSequenceStatus;
+  triggerKind: string;
+  topicId: string;
+  stepCount: number;
+  activeEnrollmentCount: number;
+  updatedAt: string;
+}
+
+export interface McpEmailSequencesResult {
+  sequences: McpEmailSequenceItem[];
+  total: number;
+  truncated: boolean;
+}
+
+// `ludy_email_sequences` (#10369): read-only list of org email drip sequences with step and active-enrollment counts.
+// Zero contact PII, zero email addresses, and zero step bodies.
+export const mcpEmailSequences = defineQuery({
+  name: 'email.mcp.sequences',
+  input: zMcpEmailSequencesInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpEmailSequencesResult> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    let countQ = ctx.trx
+      .selectFrom('ludy_email.sequence')
+      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+      .where('org_id', '=', ctx.orgId);
+    if (input.status) countQ = countQ.where('status', '=', input.status);
+    const total = Number((await countQ.executeTakeFirst())?.cnt ?? '0');
+
+    const { rows } = await sql<{
+      id: string;
+      name: string;
+      status: string;
+      trigger_kind: string;
+      topic_id: string;
+      step_count: number;
+      active_enrollment_count: number;
+      updated_at: Date;
+    }>`
+      SELECT
+        s.id,
+        s.name,
+        s.status,
+        s.trigger_kind,
+        s.topic_id,
+        (
+          SELECT pg_catalog.count(*)::int
+          FROM ludy_email.sequence_step st
+          WHERE st.org_id = s.org_id AND st.sequence_id = s.id
+        ) AS step_count,
+        (
+          SELECT pg_catalog.count(*)::int
+          FROM ludy_email.sequence_enrollment en
+          WHERE en.org_id = s.org_id AND en.sequence_id = s.id AND en.status = 'active'
+        ) AS active_enrollment_count,
+        s.updated_at
+      FROM ludy_email.sequence s
+      WHERE s.org_id = ${ctx.orgId}::uuid
+        AND (${input.status ?? null}::text IS NULL OR s.status = ${input.status ?? null}::text)
+      ORDER BY s.updated_at DESC, s.id DESC
+      LIMIT ${input.limit}
+    `.execute(ctx.trx);
+
+    const sequences: McpEmailSequenceItem[] = rows.map((r) => ({
+      id: r.id,
+      name: plainLine(r.name, NAME_MAX),
+      status: r.status as McpEmailSequenceStatus,
+      triggerKind: r.trigger_kind,
+      topicId: r.topic_id,
+      stepCount: Number(r.step_count ?? 0),
+      activeEnrollmentCount: Number(r.active_enrollment_count ?? 0),
+      updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+    }));
+
+    return {
+      sequences,
+      total,
+      truncated: total > sequences.length,
+    };
+  },
+});
+
+export interface McpEmailApiMessageCounts {
+  total: number;
+  queued: number;
+  sending: number;
+  sent: number;
+  failed: number;
+  suppressed: number;
+}
+
+export interface McpEmailApiMessageItem {
+  id: string;
+  status: string;
+  templateKey: string;
+  errorCode: string | null;
+  createdAt: string;
+  sentAt: string | null;
+  updatedAt: string;
+}
+
+export interface McpEmailApiMessagesResult {
+  counts: McpEmailApiMessageCounts;
+  messages: McpEmailApiMessageItem[];
+}
+
+// `ludy_email_api_messages` (#10369): aggregated status counts and recent status rows strictly for
+// `source = 'email.api_v1'` messages in the sealed company grant's org, through a narrow SECURITY DEFINER
+// reader (`ludy_email.mcp_api_v1_messages`). Zero recipient PII, zero subject/payload, and strictly excludes
+// HR payslips, eSign OTPs, Finance invoices, and campaign mail.
+export const mcpEmailApiMessages = defineQuery({
+  name: 'email.mcp.api_messages',
+  input: zMcpEmailApiMessagesInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<McpEmailApiMessagesResult> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const { rows } = await sql<{ res: McpEmailApiMessagesResult | null }>`
+      SELECT ludy_email.mcp_api_v1_messages(${input.limit}::integer, ${input.status ?? null}::text) AS res
+    `.execute(ctx.trx);
+    const res = rows[0]?.res;
+    if (!res) {
+      return {
+        counts: { total: 0, queued: 0, sending: 0, sent: 0, failed: 0, suppressed: 0 },
+        messages: [],
+      };
+    }
+    return {
+      counts: {
+        total: Number(res.counts?.total ?? 0),
+        queued: Number(res.counts?.queued ?? 0),
+        sending: Number(res.counts?.sending ?? 0),
+        sent: Number(res.counts?.sent ?? 0),
+        failed: Number(res.counts?.failed ?? 0),
+        suppressed: Number(res.counts?.suppressed ?? 0),
+      },
+      messages: Array.isArray(res.messages)
+        ? res.messages.map((m) => ({
+            id: m.id,
+            status: m.status,
+            templateKey: m.templateKey,
+            errorCode: m.errorCode ?? null,
+            createdAt: m.createdAt,
+            sentAt: m.sentAt ?? null,
+            updatedAt: m.updatedAt,
+          }))
+        : [],
+    };
+  },
+});
+
+export const emailMcpQueries = [mcpEmailSenders, mcpEmailTemplates, mcpEmailTopics, mcpEmailAudiences, mcpEmailSegmentPresets, mcpEmailCampaigns, mcpEmailCampaignResults, mcpEmailChangeRequests, mcpEmailWakeFacts, mcpEmailSequences, mcpEmailApiMessages];

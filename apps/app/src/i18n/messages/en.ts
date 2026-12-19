@@ -27271,6 +27271,7 @@ export const en = {
       scopeRequired: 'Select at least one scope.',
       scopeEmailSendHint: 'Queue transactional emails via POST /api/v1/email/send',
       scopeEmailReadHint: 'Read delivery status via GET /api/v1/email/messages/:id',
+      scopeEmailContactsHint: 'Sync contacts, consent, static audiences, and active sequence enrollments',
       createButton: 'Create key',
       createdToast: 'Organization API key created',
       stepUpCreate: 'Verify two-factor authentication to create an organization API key',

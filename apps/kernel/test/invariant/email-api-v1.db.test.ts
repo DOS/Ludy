@@ -218,6 +218,28 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     });
   }
 
+  async function apiDelete(
+    path: string,
+    body: unknown,
+    opts?: {
+      bearer?: string;
+      targetApp?: ReturnType<typeof createHttpApp>;
+      ip?: string;
+    },
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      'x-forwarded-for': opts?.ip ?? '198.51.100.40',
+      'user-agent': 'EmailApiV1Inv/1.0',
+    };
+    if (opts?.bearer !== undefined) headers.authorization = opts.bearer;
+    return (opts?.targetApp ?? app).request(path, {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify(body),
+    });
+  }
+
   beforeAll(async () => {
     tmpWebDist = mkdtempSync(join(tmpdir(), 'ludy-email-api-v1-'));
     writeFileSync(join(tmpWebDist, 'index.html'), '<!doctype html><html><body>Ludy</body></html>', 'utf8');
@@ -978,6 +1000,556 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
       ).rows[0]!.id,
     );
     expect((await apiGet(`/api/v1/email/messages/${internalMsgId}`, `Bearer ${readOnlySecret}`)).status).toBe(404);
+  });
+
+  it('enforces Slice 2 email:contacts scope, contact upsert, consent/suppression refusal, static audiences, and sequence enroll (#10369)', async () => {
+    const contactsCreated = await rpc<{ apiKey: { id: string }; secret: string }>(
+      'org/apiKeys/create',
+      owner,
+      { name: 'Contacts Sync Key', scopes: ['email:contacts'] },
+    );
+    expect(contactsCreated.status).toBe(200);
+    const contactsSecret = contactsCreated.body.secret;
+
+    const orgBContactsCreated = await rpc<{ apiKey: { id: string }; secret: string }>(
+      'org/apiKeys/create',
+      foreignOwner,
+      { name: 'Org B Contacts Key', scopes: ['email:contacts'] },
+      orgB.slug,
+    );
+    expect(orgBContactsCreated.status).toBe(200);
+    const orgBContactsSecret = orgBContactsCreated.body.secret;
+
+    // 1. Scope separation, query-token rejection, unentitled 404, and app-off opaque 404 on Slice 2 routes.
+    for (const badSecret of [sendOnlySecret, readOnlySecret]) {
+      const r1 = await apiPost('/api/v1/email/contacts/upsert', { email: 'scope@example.com' }, { bearer: `Bearer ${badSecret}` });
+      expect(r1.status).toBe(403);
+      assertNoStoreHeaders(r1);
+      const r2 = await apiPost(
+        '/api/v1/email/subscriptions',
+        { email: 'scope@example.com', action: 'opt_out' },
+        { bearer: `Bearer ${badSecret}` },
+      );
+      expect(r2.status).toBe(403);
+      const r3 = await apiPost(
+        `/api/v1/email/audiences/${randomUUID()}/members`,
+        { contactPointIds: [randomUUID()] },
+        { bearer: `Bearer ${badSecret}` },
+      );
+      expect(r3.status).toBe(403);
+      const r4 = await apiDelete(
+        `/api/v1/email/audiences/${randomUUID()}/members`,
+        { contactPointIds: [randomUUID()] },
+        { bearer: `Bearer ${badSecret}` },
+      );
+      expect(r4.status).toBe(403);
+      const r5 = await apiPost(
+        `/api/v1/email/sequences/${randomUUID()}/enroll`,
+        { email: 'scope@example.com' },
+        { bearer: `Bearer ${badSecret}` },
+      );
+      expect(r5.status).toBe(403);
+    }
+
+    const queryTok = await apiPost(
+      '/api/v1/email/contacts/upsert?api_key=leak',
+      { email: 'q@example.com' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(queryTok.status).toBe(400);
+    expect(await queryTok.json()).toMatchObject({ code: 'EMAIL_QUERY_TOKEN_FORBIDDEN' });
+
+    const unentitledUpsert = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'unentitled@example.com' },
+      { bearer: `Bearer ${contactsSecret}`, targetApp: appUnentitled },
+    );
+    expect(unentitledUpsert.status).toBe(404);
+    assertNoStoreHeaders(unentitledUpsert);
+
+    // 2. POST /api/v1/email/contacts/upsert: HTML rejection, normalization, idempotency, update, cross-org isolation.
+    const htmlReject = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'alice@example.com', name: '<b>Alice</b>' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(htmlReject.status).toBe(422);
+
+    const aliceCreate = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: '  Alice.API@Example.COM  ', name: 'Alice Nguyen', partyKind: 'person', phone: '+84 909 123 456' },
+      { bearer: `Bearer ${contactsSecret}`, idempotencyKey: 'idem-c1' },
+    );
+    expect(aliceCreate.status).toBe(201);
+    assertNoStoreHeaders(aliceCreate);
+    const aliceBody = (await aliceCreate.json()) as {
+      partyId: string;
+      contactPointId: string;
+      email: string;
+      name: string;
+      partyKind: string;
+      phone: string | null;
+      created: boolean;
+      contactPointCreated: boolean;
+    };
+    expect(aliceBody).toMatchObject({
+      email: 'alice.api@example.com',
+      name: 'Alice Nguyen',
+      partyKind: 'person',
+      phone: '+84 909 123 456',
+      created: true,
+      contactPointCreated: true,
+    });
+
+    // Idempotency replay returns identical response + header; conflict returns 409.
+    const aliceReplay = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'alice.api@example.com', name: 'Alice Nguyen', partyKind: 'person', phone: '+84 909 123 456' },
+      { bearer: `Bearer ${contactsSecret}`, idempotencyKey: 'idem-c1' },
+    );
+    expect(aliceReplay.status).toBe(201);
+    expect(aliceReplay.headers.get('idempotency-replayed')).toBe('true');
+    expect((await aliceReplay.json()) as { contactPointId: string }).toMatchObject({
+      contactPointId: aliceBody.contactPointId,
+    });
+
+    const aliceConflict = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'alice.api@example.com', name: 'Different Name' },
+      { bearer: `Bearer ${contactsSecret}`, idempotencyKey: 'idem-c1' },
+    );
+    expect(aliceConflict.status).toBe(409);
+    expect(await aliceConflict.json()).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+
+    // Upsert existing email updates name without duplicating party or contact_point.
+    const aliceUpdate = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'ALICE.API@example.com', name: 'Alice Tran' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(aliceUpdate.status).toBe(200);
+    expect(await aliceUpdate.json()).toMatchObject({
+      partyId: aliceBody.partyId,
+      contactPointId: aliceBody.contactPointId,
+      name: 'Alice Tran',
+      created: false,
+      contactPointCreated: false,
+    });
+
+    // Cross-org upsert creates a separate org B contact_point.
+    const orgBAliceRes = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'alice.api@example.com', name: 'Alice Org B' },
+      { bearer: `Bearer ${orgBContactsSecret}` },
+    );
+    expect(orgBAliceRes.status).toBe(201);
+    const orgBAlice = (await orgBAliceRes.json()) as { partyId: string; contactPointId: string };
+    expect(orgBAlice.partyId).not.toBe(aliceBody.partyId);
+    expect(orgBAlice.contactPointId).not.toBe(aliceBody.contactPointId);
+
+    // Create additional contacts in Org A: Bob (for DOI), Erased, Complained.
+    const bobRes = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'bob.doi@example.com', name: 'Bob DOI' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(bobRes.status).toBe(201);
+    const bobBody = (await bobRes.json()) as { contactPointId: string };
+
+    const erasedRes = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'erased.pdpl@example.com', name: 'Erased User' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(erasedRes.status).toBe(201);
+    const erasedBody = (await erasedRes.json()) as { contactPointId: string };
+
+    const complainedRes = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'complained.spam@example.com', name: 'Complained User' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(complainedRes.status).toBe(201);
+    const complainedBody = (await complainedRes.json()) as { contactPointId: string };
+
+    // Seed Org A default topic + approved active topic_subscribed sequence so we verify z_sequence_subscription_sync.
+    const topicA = await runtime.execute<{ id: string }>(
+      'email.topic.create',
+      { name: 'Tin tức API', preferenceText: 'Nhận tin sản phẩm hàng tháng', isDefault: true },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    const autoSeq = await runtime.execute<{ id: string; currentContentHash: string }>(
+      'email.sequence.create',
+      {
+        name: 'Chuỗi chào mừng tự động',
+        topicId: topicA.id,
+        triggerKind: 'topic_subscribed',
+        steps: [
+          {
+            stepOrder: 1,
+            delayHours: 0,
+            locale: 'vi',
+            subject: 'Chào mừng bạn mới',
+            blocks: [{ type: 'text', text: 'Cảm ơn bạn đã đăng ký nhận bản tin.' }],
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    const autoSeqSubmitted = await runtime.execute<{ currentContentHash: string }>(
+      'email.sequence.submit',
+      { id: autoSeq.id },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute(
+      'email.sequence.decide',
+      { id: autoSeq.id, decision: 'approve', expectedContentHash: autoSeqSubmitted.currentContentHash },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    // 3. POST /api/v1/email/subscriptions: attestation enforcement, attested api opt_in, DOI, opt_out, and suppression refusal.
+    const missingAttest = await apiPost(
+      '/api/v1/email/subscriptions',
+      { contactPointId: aliceBody.contactPointId, action: 'opt_in', basis: 'api' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(missingAttest.status).toBe(422);
+    expect(await missingAttest.json()).toMatchObject({ code: 'CONSENT_ATTESTATION_REQUIRED' });
+
+    const aliceOptIn = await apiPost(
+      '/api/v1/email/subscriptions',
+      {
+        contactPointId: aliceBody.contactPointId,
+        action: 'opt_in',
+        basis: 'api',
+        consentTextVersion: 'v1',
+        evidence: { attestedOrigin: 'web_form', legalConfirmed: true },
+      },
+      { bearer: `Bearer ${contactsSecret}`, idempotencyKey: 'sub-alice-1' },
+    );
+    expect(aliceOptIn.status).toBe(200);
+    assertNoStoreHeaders(aliceOptIn);
+    expect(await aliceOptIn.json()).toMatchObject({
+      contactPointId: aliceBody.contactPointId,
+      topicId: topicA.id,
+      action: 'opt_in',
+      basis: 'api',
+      status: 'subscribed',
+      confirmationQueued: false,
+      confirmationMessageId: null,
+    });
+
+    // Verify z_sequence_subscription_sync auto-enrolled Alice into autoSeq.
+    const autoEnrAfterOptIn = await admin(async (c) =>
+      (
+        await c.query<{ status: string }>(
+          `SELECT status FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3`,
+          [orgA.orgId, autoSeq.id, aliceBody.contactPointId],
+        )
+      ).rows,
+    );
+    expect(autoEnrAfterOptIn).toEqual([{ status: 'active' }]);
+
+    // DOI on already-subscribed Alice must NOT downgrade to pending or queue duplicate mail.
+    const aliceAlreadySubDoi = await apiPost(
+      '/api/v1/email/subscriptions',
+      { contactPointId: aliceBody.contactPointId, action: 'opt_in', basis: 'double_opt_in' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(aliceAlreadySubDoi.status).toBe(200);
+    expect(await aliceAlreadySubDoi.json()).toMatchObject({
+      status: 'subscribed',
+      confirmationQueued: false,
+      confirmationMessageId: null,
+    });
+
+    // DOI on unsubscribed Bob queues email.signup_confirm (source = email.api_v1.doi) and sets status = pending.
+    const bobDoi = await apiPost(
+      '/api/v1/email/subscriptions',
+      { email: 'bob.doi@example.com', action: 'opt_in', basis: 'double_opt_in' },
+      { bearer: `Bearer ${contactsSecret}`, idempotencyKey: 'sub-bob-doi-1' },
+    );
+    expect(bobDoi.status).toBe(202);
+    const bobDoiBody = (await bobDoi.json()) as {
+      status: string;
+      confirmationQueued: boolean;
+      confirmationMessageId: string | null;
+    };
+    expect(bobDoiBody.status).toBe('pending');
+    expect(bobDoiBody.confirmationQueued).toBe(true);
+    expect(bobDoiBody.confirmationMessageId).toBeTruthy();
+
+    const doiMailRow = await admin(async (c) =>
+      (
+        await c.query<{ source: string; template_key: string; status: string }>(
+          'SELECT source, template_key, status FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2',
+          [orgA.orgId, bobDoiBody.confirmationMessageId],
+        )
+      ).rows[0],
+    );
+    expect(doiMailRow).toEqual({
+      source: 'email.api_v1.doi',
+      template_key: 'email.signup_confirm',
+      status: 'queued',
+    });
+
+    // opt_out transitions Alice to unsubscribed and stops her active enrollment in autoSeq.
+    const aliceOptOut = await apiPost(
+      '/api/v1/email/subscriptions',
+      { contactPointId: aliceBody.contactPointId, action: 'opt_out' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(aliceOptOut.status).toBe(200);
+    expect(await aliceOptOut.json()).toMatchObject({ status: 'unsubscribed', action: 'opt_out' });
+
+    const autoEnrAfterOptOut = await admin(async (c) =>
+      (
+        await c.query<{ status: string }>(
+          `SELECT status FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3`,
+          [orgA.orgId, autoSeq.id, aliceBody.contactPointId],
+        )
+      ).rows,
+    );
+    expect(autoEnrAfterOptOut).toEqual([{ status: 'stopped_unsubscribed' }]);
+
+    // Strict suppression refusal: NEVER override PDPL erasure or spam complaint on either api or double_opt_in.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+         VALUES ($1, ludy_kernel.mail_address_hash('erased.pdpl@example.com'), 'all', 'erasure'),
+                ($1, ludy_kernel.mail_address_hash('complained.spam@example.com'), 'marketing', 'complaint')`,
+        [orgA.orgId],
+      );
+    });
+
+    for (const basis of ['api', 'double_opt_in'] as const) {
+      const evidence = basis === 'api' ? { attestedOrigin: 'api', legalConfirmed: true } : undefined;
+      const erasedOptIn = await apiPost(
+        '/api/v1/email/subscriptions',
+        { contactPointId: erasedBody.contactPointId, action: 'opt_in', basis, ...(evidence ? { evidence } : {}) },
+        { bearer: `Bearer ${contactsSecret}` },
+      );
+      expect(erasedOptIn.status).toBe(409);
+      expect(await erasedOptIn.json()).toMatchObject({ code: 'CONTACT_ERASED_SUPPRESSED' });
+
+      const complainedOptIn = await apiPost(
+        '/api/v1/email/subscriptions',
+        { contactPointId: complainedBody.contactPointId, action: 'opt_in', basis, ...(evidence ? { evidence } : {}) },
+        { bearer: `Bearer ${contactsSecret}` },
+      );
+      expect(complainedOptIn.status).toBe(409);
+      expect(await complainedOptIn.json()).toMatchObject({ code: 'MAIL_COMPLAINT_REQUIRES_DOI' });
+    }
+
+    // 4. POST / DELETE /api/v1/email/audiences/:id/members: static list only + cross-org 404.
+    const staticAudA = await runtime.execute<{ id: string }>(
+      'email.audience.create',
+      { kind: 'list', name: 'API Static List', description: 'Synced via API' },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    const segmentAudA = await runtime.execute<{ id: string }>(
+      'email.audience.create',
+      { kind: 'segment', name: 'API Dynamic Segment', filter: { partyKind: 'person' } },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    const staticAudB = await runtime.execute<{ id: string }>(
+      'email.audience.create',
+      { kind: 'list', name: 'Org B List', description: 'Foreign' },
+      { actor: asUser(foreignOwner), orgId: orgB.orgId },
+    );
+
+    const addRes = await apiPost(
+      `/api/v1/email/audiences/${staticAudA.id}/members`,
+      { contactPointIds: [aliceBody.contactPointId, bobBody.contactPointId] },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(addRes.status).toBe(200);
+    assertNoStoreHeaders(addRes);
+    expect(await addRes.json()).toMatchObject({
+      audienceId: staticAudA.id,
+      op: 'add',
+      requested: 2,
+      changed: 2,
+      totalMembers: 2,
+    });
+
+    const addDupRes = await apiPost(
+      `/api/v1/email/audiences/${staticAudA.id}/members`,
+      { contactPointIds: [aliceBody.contactPointId] },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(addDupRes.status).toBe(200);
+    expect(await addDupRes.json()).toMatchObject({ changed: 0, totalMembers: 2 });
+
+    const delRes = await apiDelete(
+      `/api/v1/email/audiences/${staticAudA.id}/members`,
+      { contactPointIds: [bobBody.contactPointId] },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(delRes.status).toBe(200);
+    assertNoStoreHeaders(delRes);
+    expect(await delRes.json()).toMatchObject({
+      audienceId: staticAudA.id,
+      op: 'remove',
+      requested: 1,
+      changed: 1,
+      totalMembers: 1,
+    });
+
+    // Dynamic segment -> 422, foreign org audience -> 404, foreign org contact -> 404.
+    const segAdd = await apiPost(
+      `/api/v1/email/audiences/${segmentAudA.id}/members`,
+      { contactPointIds: [aliceBody.contactPointId] },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(segAdd.status).toBe(422);
+    expect(await segAdd.json()).toMatchObject({ code: 'AUDIENCE_LIST_REQUIRED' });
+
+    const crossOrgAud = await apiPost(
+      `/api/v1/email/audiences/${staticAudB.id}/members`,
+      { contactPointIds: [aliceBody.contactPointId] },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(crossOrgAud.status).toBe(404);
+
+    const foreignCpAdd = await apiPost(
+      `/api/v1/email/audiences/${staticAudA.id}/members`,
+      { contactPointIds: [orgBAlice.contactPointId] },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(foreignCpAdd.status).toBe(404);
+    expect(await foreignCpAdd.json()).toMatchObject({ code: 'CONTACT_NOT_FOUND' });
+
+    // 5. POST /api/v1/email/sequences/:id/enroll: happy path + refusal on unapproved/paused/unsubscribed/suppressed/cross-org.
+    const topicEnroll = await runtime.execute<{ id: string }>(
+      'email.topic.create',
+      { name: 'Khóa học nâng cao', preferenceText: 'Nhận bài học hàng tuần', isDefault: false },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    // Subscribe Alice to topicEnroll BEFORE creating the sequence so she is not auto-enrolled yet.
+    const aliceTopic2Sub = await apiPost(
+      '/api/v1/email/subscriptions',
+      {
+        contactPointId: aliceBody.contactPointId,
+        topicId: topicEnroll.id,
+        action: 'opt_in',
+        basis: 'api',
+        evidence: { attestedOrigin: 'checkout', legalConfirmed: true },
+      },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(aliceTopic2Sub.status).toBe(200);
+
+    const draftSeq = await runtime.execute<{ id: string }>(
+      'email.sequence.create',
+      {
+        name: 'Chuỗi bài học API',
+        topicId: topicEnroll.id,
+        triggerKind: 'topic_subscribed',
+        steps: [
+          {
+            stepOrder: 1,
+            delayHours: 2,
+            locale: 'vi',
+            subject: 'Bài học 1',
+            blocks: [{ type: 'text', text: 'Nội dung bài học đầu tiên.' }],
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    // Unapproved draft sequence -> 409 SEQUENCE_NOT_APPROVED.
+    const enrollDraft = await apiPost(
+      `/api/v1/email/sequences/${draftSeq.id}/enroll`,
+      { contactPointId: aliceBody.contactPointId },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(enrollDraft.status).toBe(409);
+    expect(await enrollDraft.json()).toMatchObject({ code: 'SEQUENCE_NOT_APPROVED' });
+
+    // Approve then pause -> 409 SEQUENCE_NOT_ACTIVE.
+    const draftSubmitted = await runtime.execute<{ currentContentHash: string }>(
+      'email.sequence.submit',
+      { id: draftSeq.id },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute(
+      'email.sequence.decide',
+      { id: draftSeq.id, decision: 'approve', expectedContentHash: draftSubmitted.currentContentHash },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute('email.sequence.pause', { id: draftSeq.id }, { actor: asUser(owner), orgId: orgA.orgId });
+
+    const enrollPaused = await apiPost(
+      `/api/v1/email/sequences/${draftSeq.id}/enroll`,
+      { contactPointId: aliceBody.contactPointId },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(enrollPaused.status).toBe(409);
+    expect(await enrollPaused.json()).toMatchObject({ code: 'SEQUENCE_NOT_ACTIVE' });
+
+    // Resume sequence -> test unsubscribed, suppressed, happy path, idempotency, and cross-org.
+    await runtime.execute('email.sequence.resume', { id: draftSeq.id }, { actor: asUser(owner), orgId: orgA.orgId });
+
+    const enrollUnsub = await apiPost(
+      `/api/v1/email/sequences/${draftSeq.id}/enroll`,
+      { contactPointId: bobBody.contactPointId },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(enrollUnsub.status).toBe(409);
+    expect(await enrollUnsub.json()).toMatchObject({ code: 'CONTACT_NOT_SUBSCRIBED' });
+
+    const enrollErased = await apiPost(
+      `/api/v1/email/sequences/${draftSeq.id}/enroll`,
+      { contactPointId: erasedBody.contactPointId },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(enrollErased.status).toBe(409);
+    expect(await enrollErased.json()).toMatchObject({ code: 'CONTACT_ERASED_SUPPRESSED' });
+
+    const enrollOk = await apiPost(
+      `/api/v1/email/sequences/${draftSeq.id}/enroll`,
+      { email: 'alice.api@example.com' },
+      { bearer: `Bearer ${contactsSecret}`, idempotencyKey: 'enroll-alice-seq-1' },
+    );
+    expect(enrollOk.status).toBe(201);
+    assertNoStoreHeaders(enrollOk);
+    const enrollBody = (await enrollOk.json()) as {
+      enrollmentId: string;
+      sequenceId: string;
+      contactPointId: string;
+      status: string;
+      alreadyEnrolled: boolean;
+    };
+    expect(enrollBody).toMatchObject({
+      sequenceId: draftSeq.id,
+      contactPointId: aliceBody.contactPointId,
+      status: 'active',
+      alreadyEnrolled: false,
+    });
+
+    // Idempotent re-enroll without key -> 200 alreadyEnrolled: true.
+    const enrollAgain = await apiPost(
+      `/api/v1/email/sequences/${draftSeq.id}/enroll`,
+      { contactPointId: aliceBody.contactPointId },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(enrollAgain.status).toBe(200);
+    expect(await enrollAgain.json()).toMatchObject({
+      enrollmentId: enrollBody.enrollmentId,
+      alreadyEnrolled: true,
+    });
+
+    // Cross-org key cannot enroll into Org A's sequence -> 404.
+    const enrollCrossOrg = await apiPost(
+      `/api/v1/email/sequences/${draftSeq.id}/enroll`,
+      { email: 'alice.api@example.com' },
+      { bearer: `Bearer ${orgBContactsSecret}` },
+    );
+    expect(enrollCrossOrg.status).toBe(404);
   });
 
   it('enforces per-key and per-IP rate limits and cleans up api_key + api_daily_usage on org_purge', async () => {

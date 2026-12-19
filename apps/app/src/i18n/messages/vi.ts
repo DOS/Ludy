@@ -27291,6 +27291,7 @@ export const vi = {
       scopeRequired: 'Hãy chọn ít nhất một phạm vi quyền.',
       scopeEmailSendHint: 'Xếp hàng gửi email giao dịch qua POST /api/v1/email/send',
       scopeEmailReadHint: 'Tra cứu trạng thái gửi qua GET /api/v1/email/messages/:id',
+      scopeEmailContactsHint: 'Đồng bộ liên hệ, đồng ý nhận tin, danh sách tĩnh và ghi danh chuỗi tự động',
       createButton: 'Tạo khóa',
       createdToast: 'Đã tạo khóa API tổ chức',
       stepUpCreate: 'Xác thực hai lớp (2FA) để tạo khóa API tổ chức',

@@ -2037,7 +2037,9 @@ export const emailOptInTokenIssue = defineCommand({
       const normalizedCpEmail = lockedCp.value_norm.trim().toLowerCase();
       if (
         !mailRow ||
-        (mailRow.source !== 'email.import.commit' && mailRow.source !== 'email.contact.invite') ||
+        (mailRow.source !== 'email.import.commit' &&
+          mailRow.source !== 'email.contact.invite' &&
+          mailRow.source !== 'email.api_v1.doi') ||
         mailRow.template_key !== 'email.signup_confirm' ||
         mailRow.to_hash !== emailHash ||
         normalizedMailTo !== normalizedCpEmail ||
