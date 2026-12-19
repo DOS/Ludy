@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993, #9035, #9647):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551, #8585, #8633, #8695, #8932, #8967, #8993, #9035, #9647, #10085):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -183,6 +183,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // Wave 33 eSign upgrades (#9647): Auto-fill Contact Info fields & Sender Pre-Fill (Slice 96, #9614 / PR #9625),
       // pre-send PDF page rotate/delete/reorder & 1-20 photo-to-PDF A4 conversion (Slice 97, #9615 / PR #9629),
       // and per-field input validation (VN MST, 12-digit CCCD, VN Phone, Email) & inline image embedding on PDF pages (Slice 98, #9616 / PR #9630).
+      // Wave 34 eSign upgrades (#10085): Interactive pricing table mandatory/optional multi-select rows, descriptions, unit labels, qty bounds & pre-VAT discounts feeding VietQR/Tingee (Slice 99, #9928 / PR #9939, Gap A9),
+      // and zero-dependency iframe Embedded Signing SDK (strict per-org HTTPS allowlist) + opt-in REST API send with MFA step-up excluding HR contracts & meeting minutes (Slice 100, #9929 / #9930 / PR #9973, Gap A7).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -303,6 +305,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Ô liên hệ tự điền (Họ tên, Email, Công ty, Chức danh, SĐT) & Người gửi tự điền sẵn trước khi gửi',
               'Xoay/xóa/đổi thứ tự trang PDF & gộp 1-20 ảnh chụp thành PDF A4',
               'Kiểm tra định dạng ô (MST, CCCD 12 số, SĐT VN, Email) & chèn ảnh trực tiếp lên trang PDF',
+              'Bảng giá tương tác có dòng bắt buộc/tùy chọn nhiều mục (mô tả, đơn vị, giới hạn SL, chiết khấu trước VAT) tính lại chuẩn máy chủ vào cọc VietQR/Tingee',
+              'SDK nhúng ký iframe không phụ thuộc (danh sách tên miền HTTPS riêng; trang ký mặc định chặn nhúng) & REST API gửi bật riêng (MFA mới, trừ hồ sơ HR & họp)',
             ]
           : [
               'Folders',
@@ -422,6 +426,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Auto-fill Contact Info fields (Full Name, Email, Company, Title, Phone) & Sender Pre-Fill before send',
               'Pre-send PDF page rotate/delete/reorder & 1-20 photo-to-PDF A4 conversion',
               'Per-field validation (VN MST, 12-digit CCCD, VN Phone, Email) & inline image on PDF pages',
+              'Interactive pricing table: mandatory/optional multi-select rows (desc, unit, qty bounds, pre-VAT discount) live server-recalculated into VietQR/Tingee',
+              'Zero-dependency iframe Embedded Signing SDK (per-org HTTPS allowlist; default blocks framing) & opt-in REST API send (owner/admin + MFA, no HR/meetings)',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
