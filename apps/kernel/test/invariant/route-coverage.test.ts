@@ -197,6 +197,8 @@ const PENDING: Record<string, string> = {
     'public Finance online balance confirmation link response (#9888, Wave 5B-1 Step 0): POST JSON body with mandatory x-balance-confirm-token header before body parsing, enforces publicPageAllowed (org_app_on + active non-viewer issuer with legal_entity le_scope + billing entitlement) -> uniform opaque 404, per-IP + per-token-hash rate limits and ConcurrencyLimiter({ total: 4, perKey: 2 }), 8 KiB JSON cap, single-response already_responded 409 lock, and writes exclusively via ludy_finance.balance_confirmation_public_respond',
   '/api/v1/sign/envelopes/:id/send':
     'external eSign REST opt-in envelope send (#9929 Step 0 / #9930 Wave 34B): Bearer org API key hashed via SHA-256, enforces sign:send scope and org api_direct_send_enabled = true opt-in, org_app_on + entitlement opaque 404, tight per-key rate limit (10/min), and strict exclusion of hr_contract and meeting_minutes envelopes',
+  '/api/social/listening/webhook/:hookKey':
+    'BYO social listening and review webhook receiver (#9894 Step 0 / Slice 1): gates 32-char base64url hookKey SHA-256 lookup via ludy_social.listening_webhook_lookup checking org_app_on + entitlement -> opaque 404 (ADR-0053), per-IP and per-source rate limits, 64 KB cap, constant-time HMAC-SHA256 verification against CredentialBroker-sealed source secret, and writes tainted = true rows via ludy_social.listening_webhook_ingest',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

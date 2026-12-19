@@ -33,8 +33,11 @@ const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
 // Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), and #9313 Step 1 (`ludy_crm.dy_action_bundle`).
 const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// Step 0 (#9188): `ludy_crm.deal_stage_history` (append-only INSERT-only stage transition log written by `crm.mcp.deal_create` and `crm.mcp.deal_move` with `changed_by = p_grantor` and non-null `deal_id` and `to_stage_id`; UPDATE and DELETE revoked) is allowed in `mcp_write_row_ok`'s engage branch ahead of Step 1. Step 1 graduates it into `ENGAGE_TABLES`.
-const ENGAGE_TABLES_PENDING: readonly string[] = ['ludy_crm.deal_stage_history'];
+// Step 0 (#9188, #9894): `ludy_crm.deal_stage_history` (append-only INSERT-only stage transition log) and `ludy_social.listening_item` (INSERT-only open tainted mcp_external items) are allowed in `mcp_write_row_ok`'s engage branch ahead of Batch 78 promotion.
+const ENGAGE_TABLES_PENDING: readonly string[] = [
+  'ludy_crm.deal_stage_history',
+  'ludy_social.listening_item',
+];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -235,6 +238,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // `ludy_email.chat_opt_out_suppress(uuid,uuid)` (#8187, graduated from Step 0 #8512): narrow SECURITY DEFINER helper that records a `marketing` / `unsubscribe_all` suppression row for a chat contact after validating the sealed engage write or member context, the party, and the inbound message.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
       const pendingCallers: readonly string[] = [
+        'ludy_social.listening_item_guard()',
       ];
       const requiredCallers = [
         'ludy_crm.booking_no_show_guard()',
@@ -932,6 +936,151 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       expect(stillThere).toEqual([{ status: 'pending' }]);
     } finally {
       await q(`DELETE FROM ludy_crm.enrichment_external_proposal WHERE org_id = $1 AND id = $2`, [orgId, existingId]);
+    }
+  });
+
+  it('lets ludy.engage.write insert only open tainted mcp_external items into ludy_social.listening_item when present, never UPDATE/DELETE/forge status (#9894)', async () => {
+    const exists = (await q<{ ok: boolean }>(`SELECT pg_catalog.to_regclass('ludy_social.listening_item') IS NOT NULL AS ok`)).rows[0]?.ok === true;
+    if (!exists) return;
+    const existingId = randomUUID();
+    await q(
+      `INSERT INTO ludy_social.listening_item
+         (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+       VALUES ($1, $2, NULL, 'manual', 'Manual Listening Entry', $3, 'web', 'mention', 'Existing mention', '2026-12-18T00:00:00Z', 'unclassified', true, 'user', NULL, 'open', $4)`,
+      [orgId, existingId, `existing-${existingId}`, users.owner],
+    );
+    try {
+      const g = await grant(orgId, users.owner);
+      await inWrite(g, ENGAGE, async (attempt, c) => {
+        const readRows = (await c.query(`SELECT count(*)::int AS n FROM ludy_social.listening_item WHERE org_id = $1`, [orgId])).rows[0]?.n as number;
+        expect(readRows, 'mcp_engage_write reads zero rows from listening_item').toBe(0);
+
+        expect(
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Customer review text', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'open', $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        ).toBeNull();
+
+        refused(
+          'forged actor_origin = user',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged origin', '2026-12-18T01:00:00Z', 'unclassified', true, 'user', $4, 'open', $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        );
+        refused(
+          'forged tainted = false',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Untainted', '2026-12-18T01:00:00Z', 'unclassified', false, 'mcp', $4, 'open', $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        );
+        refused(
+          'forged ingest_channel = webhook',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'webhook', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged channel', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'open', $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        );
+        refused(
+          'forged status = dismissed',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged status', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'dismissed', $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        );
+        refused(
+          'forged non-grantor created_by',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged grantor', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'open', $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.admin],
+          ),
+        );
+        refused(
+          'forged ai_grant_id',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged grant', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'open', $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, randomUUID(), users.owner],
+          ),
+        );
+        refused(
+          'forged non-null source_id',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, $6, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged source_id', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'open', $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner, randomUUID()],
+          ),
+        );
+        refused(
+          'forged decided_at',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, decided_at, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged decided_at', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'open', now(), $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        );
+        refused(
+          'forged decided_by',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, decided_by, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged decided_by', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'open', $5, $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        );
+        refused(
+          'forged sentiment',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Forged sentiment', '2026-12-18T01:00:00Z', 'positive', true, 'mcp', $4, 'open', $5)`,
+            [orgId, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        );
+        refused('listening_item default values', await attempt(`INSERT INTO ludy_social.listening_item DEFAULT VALUES`));
+        refused(
+          'listening_item cross-org insert',
+          await attempt(
+            `INSERT INTO ludy_social.listening_item
+               (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind, body, published_at, sentiment, tainted, actor_origin, ai_grant_id, status, created_by)
+             VALUES ($1, $2, NULL, 'mcp_external', 'External Listening Tool', $3, 'google_reviews', 'review', 'Cross-org', '2026-12-18T01:00:00Z', 'unclassified', true, 'mcp', $4, 'open', $5)`,
+            [otherOrg, randomUUID(), `mcp-${randomUUID()}`, g, users.owner],
+          ),
+        );
+        refused(
+          'listening_item update status',
+          await attempt(`UPDATE ludy_social.listening_item SET status = 'dismissed', decided_by = $3, decided_at = now() WHERE org_id = $1 AND id = $2`, [orgId, existingId, users.owner]),
+        );
+        refused(
+          'listening_item update body',
+          await attempt(`UPDATE ludy_social.listening_item SET body = 'forged' WHERE org_id = $1 AND id = $2`, [orgId, existingId]),
+        );
+        refused(
+          'listening_item delete',
+          await attempt(`DELETE FROM ludy_social.listening_item WHERE org_id = $1 AND id = $2`, [orgId, existingId]),
+        );
+      });
+      const stillThere = (await q<{ status: string }>(`SELECT status FROM ludy_social.listening_item WHERE org_id = $1 AND id = $2`, [orgId, existingId])).rows;
+      expect(stillThere).toEqual([{ status: 'open' }]);
+    } finally {
+      await q(`DELETE FROM ludy_social.listening_item WHERE org_id = $1 AND id = $2`, [orgId, existingId]);
     }
   });
 
