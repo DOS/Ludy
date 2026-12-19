@@ -172,11 +172,11 @@ function clickNode(node: FakeDomNode): void {
 
 function readFieldValue(node: FakeDomNode | null | undefined): string {
   if (!node) return '';
-  const raw = (node as unknown as { value?: unknown; defaultValue?: unknown }).value ??
-    (node as unknown as { defaultValue?: unknown }).defaultValue ??
-    node.getAttribute('value') ??
-    node.textContent;
-  return String(raw ?? '');
+  const n = node as unknown as { value?: unknown; defaultValue?: unknown };
+  for (const candidate of [n.value, n.defaultValue, node.getAttribute('value'), node.textContent]) {
+    if (typeof candidate === 'string' && candidate.length > 0) return candidate;
+  }
+  return '';
 }
 
 async function flushAsync(): Promise<void> {
