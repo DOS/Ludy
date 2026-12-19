@@ -166,8 +166,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/hr/kiosk/qr': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_issue_qr + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
   '/api/hr/kiosk/punch': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_pin_lookup/record_failure/punch + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
   '/api/hr/kiosk/offline-sync': { app: 'hr', gate: 'sql', why: '#10095 (S38B-2: ludy_hr.public_kiosk_resolve_device + public_kiosk_offline_enqueue + isHrAllowedForOrg gate org_app_on + entitlement -> opaque 404)' },
-  // #10250 (Projects Wave 32B Slice 1, Step 0): pending Slice 1 PR moves /api/projects/portal/document-request/upload from 'pending' to 'sql'.
-  '/api/projects/portal/document-request/upload': { app: 'projects', gate: 'pending', why: '#10250 (Wave 32B Slice 1 Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_document_request_preflight / portal_document_request_record_upload gate org_app_on + entitlement -> opaque 404)' },
+  // #10250 (Projects Wave 32B Slice 1, graduated from Step 0 #10264): public Client Portal document-request upload gated in SQL + publicPageAllowed -> opaque 404.
+  '/api/projects/portal/document-request/upload': { app: 'projects', gate: 'sql', why: '#10250 (Wave 32B Slice 1: ludy_projects.public_page_org + runtime.appEntitled + portal_document_request_preflight / portal_document_request_record_upload gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

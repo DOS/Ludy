@@ -3491,6 +3491,16 @@ export type ProjectsPortalFeedbackTable = Refine<
   }
 >;
 
+export const PORTAL_DOCUMENT_REQUEST_STATUSES = ['requested', 'uploaded', 'accepted', 'reupload_requested'] as const;
+export type PortalDocumentRequestStatus = (typeof PORTAL_DOCUMENT_REQUEST_STATUSES)[number];
+
+export type ProjectsPortalDocumentRequestTable = Refine<
+  G.ProjectsPortalDocumentRequestTable,
+  {
+    status: Generated<PortalDocumentRequestStatus>;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -4378,6 +4388,7 @@ type Refined = Tables<{
   'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
+  'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
   'ludy_projects.project': ProjectsProjectTable;

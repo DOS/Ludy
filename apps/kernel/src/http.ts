@@ -30,6 +30,9 @@ import {
   ORG_HEADER,
   NOTE_SHARE_SESSION_HEADER,
   PORTAL_SESSION_HEADER,
+  PORTAL_TOKEN_HEADER,
+  PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
+  PROJECT_PORTAL_TOKEN_PATTERN,
   NOTE_SHARE_PAGE_PREFIX,
   PROJECT_INTAKE_PAGE_PREFIX,
   PROJECT_PORTAL_PAGE_PREFIX,
@@ -419,6 +422,10 @@ import {
 } from './projects-public-roadmap.ts';
 import {
   PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
+  PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT,
+  PORTAL_PUBLIC_DOC_REQUEST_UPLOADS_PER_MINUTE,
   PORTAL_PUBLIC_FEEDBACK_PER_MINUTE,
   PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
   PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
@@ -428,7 +435,9 @@ import {
   derivePortalSessionKey,
   formatClearPortalSessionCookie,
   formatPortalSessionSetCookie,
+  handleProjectPortalDocumentRequestDownload,
   portalDeliverableDownload,
+  portalDocumentRequestUpload,
   portalFeedbackSubmit,
   portalOtpRequest,
   portalOtpVerify,
@@ -889,6 +898,9 @@ export interface HttpDeps {
     feedback: RateLimiter;
     deliverableDownload: RateLimiter;
     deliverableSlots: ConcurrencyLimiter;
+    docRequestUploads: RateLimiter;
+    docRequestTokenUploads: RateLimiter;
+    docRequestUploadSlots: ConcurrencyLimiter;
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
@@ -4674,6 +4686,17 @@ export function createHttpApp(deps: HttpDeps) {
       deps.portalLimits?.deliverableDownload ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE });
     const portalDeliverableSlots =
       deps.portalLimits?.deliverableSlots ?? new ConcurrencyLimiter({ total: 8, perKey: 2 });
+    const portalDocReqUploadLimit =
+      deps.portalLimits?.docRequestUploads ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_DOC_REQUEST_UPLOADS_PER_MINUTE });
+    const portalDocReqTokenUploadLimit =
+      deps.portalLimits?.docRequestTokenUploads ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE });
+    const portalDocReqUploadSlots =
+      deps.portalLimits?.docRequestUploadSlots ??
+      new ConcurrencyLimiter({
+        total: PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
+        perKey: PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT,
+      });
     const intakeViewLimit =
       deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
     const intakeSubmitLimit =
@@ -4879,6 +4902,148 @@ export function createHttpApp(deps: HttpDeps) {
         release();
       }
     });
+
+    // Public Client Portal document request tainted upload (#10250 Wave 32B Slice 1):
+    // token in x-portal-token header or multipart form field (never URL query), per-IP + per-token
+    // rate limits and concurrency cap BEFORE bodyLimit, magic-byte MIME allowlist, 10 MiB cap.
+    const portalDocReqPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (headerToken.length > 0 && PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        const decision = portalDocReqTokenUploadLimit.take(sha256Hex(headerToken));
+        if (!decision.allowed) {
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+              retryAfterSeconds: decision.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+      }
+      await next();
+    };
+
+    const portalDocReqUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const release = portalDocReqUploadSlots.tryAcquire(slotKey);
+      if (!release) {
+        c.header('retry-after', '5');
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Hệ thống đang xử lý quá nhiều tệp tải lên cùng lúc, vui lòng thử lại sau',
+            retryAfterSeconds: 5,
+          },
+          429,
+        );
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    const parsePortalDocReqUploadBody = async (
+      c: Context,
+      headerToken: string,
+    ): Promise<
+      | { status: 'invalid' }
+      | {
+          status: 'ok';
+          token: string;
+          requestId: unknown;
+          uploaderName: unknown;
+          filename: unknown;
+          declaredType: string | null;
+          bytes: Uint8Array | null;
+          oversize: boolean;
+        }
+    > => {
+      const form = await c.req.parseBody().catch(() => null);
+      if (!form) return { status: 'invalid' };
+      let formToken = '';
+      if (form.token !== undefined) {
+        if (typeof form.token !== 'string') return { status: 'invalid' };
+        formToken = form.token.trim();
+      }
+      if (headerToken.length > 0 && formToken.length > 0 && headerToken !== formToken) {
+        return { status: 'invalid' };
+      }
+      const token = headerToken.length > 0 ? headerToken : formToken;
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+        return { status: 'invalid' };
+      }
+      const requestId = form.requestId;
+      const uploaderName = form.uploaderName;
+      const file = form.file;
+      if (Array.isArray(file)) {
+        throw new DomainError('TOO_MANY_FILES', 413, 'Mỗi lượt chỉ tải lên 1 tệp tài liệu');
+      }
+      let filename: unknown = null;
+      let declaredType: string | null = null;
+      let bytes: Uint8Array | null = null;
+      let oversize = false;
+      if (file instanceof File) {
+        filename = file.name;
+        declaredType = file.type || null;
+        if (file.size > PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES) {
+          oversize = true;
+        } else {
+          bytes = new Uint8Array(await file.arrayBuffer());
+        }
+      }
+      return { status: 'ok', token, requestId, uploaderName, filename, declaredType, bytes, oversize };
+    };
+
+    app.post(
+      '/api/projects/portal/document-request/upload',
+      portalEdgeGuard(portalDocReqUploadLimit),
+      portalDocReqPreBodyTokenGuard,
+      portalDocReqUploadConcurrencyGuard,
+      portalBodyLimit(PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES + 256 * 1024),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken);
+          const parsed = await parsePortalDocReqUploadBody(c, headerToken);
+          if (parsed.status === 'invalid') return portalOpaqueInvalid(c);
+          const res = await portalDocumentRequestUpload(
+            runtime,
+            store,
+            {
+              token: parsed.token,
+              requestId: parsed.requestId,
+              uploaderName: parsed.uploaderName,
+              filename: parsed.filename,
+              declaredType: parsed.declaredType,
+              bytes: parsed.bytes,
+              oversize: parsed.oversize,
+            },
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+            headerTokenAlreadyCharged
+              ? undefined
+              : (tokenHash) => portalDocReqTokenUploadLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
 
     const intakeOpaqueInvalid = (c: Context) =>
       c.json(
@@ -7797,6 +7962,29 @@ export function createHttpApp(deps: HttpDeps) {
         user,
         orgId,
         attachmentId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/portal/document-requests/:id/download', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PORTAL_DOC_REQUEST_NOT_FOUND', 404, 'Không tìm thấy tài liệu này');
+      }
+      return await handleProjectPortalDocumentRequestDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        requestId: c.req.param('id'),
       });
     } catch (error) {
       return problem(c, error);

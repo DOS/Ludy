@@ -2,19 +2,25 @@
 // Orgless HTTP edge helpers for Projects Client Portals (#5893 Slice 1, #5894 Slice 2, parent #2603, ADR-0062, ADR-0053).
 // Every public route enforces publicPageAllowed (token_hash lookup + org_app_on + active creator + billing entitlement) -> uniform 404,
 // zero query tokens, zero CAPTCHA (#203), SHA-256 cookie binding, and explicit security headers.
-import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import {
+  PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES,
+  PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
+  PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX,
   PROJECT_PORTAL_TOKEN_PATTERN,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
   zProjectPortalDeliverableDownloadInput,
+  zProjectPortalDocumentRequestUploadResult,
   zProjectPortalFeedbackSubmitInput,
   zProjectPortalFeedbackSubmitResult,
   zProjectPortalOtpRequestInput,
   zProjectPortalOtpVerifyInput,
   zProjectPortalPublicView,
+  type ProjectPortalDocRequestDownloadMetaResult,
+  type ProjectPortalDocumentRequestUploadResult,
   type ProjectPortalFeedbackSubmitResult,
   type ProjectPortalOtpRequestResult,
   type ProjectPortalOtpVerifyResult,
@@ -22,12 +28,21 @@ import {
 } from '@ludy/kernel-contract';
 import {
   BlobNotFoundError,
+  DomainError,
+  projectTaskAttachmentKey,
   readVerified,
   sha256Hex,
   type BlobStore,
   type CredentialBroker,
   type Runtime,
 } from '@ludy/kernel-runtime';
+import {
+  classifyAttachmentBytes,
+  formatAttachmentContentDisposition,
+  sanitizeAttachmentFilename,
+} from './attachment-helpers.ts';
+import { actorOf, type AuthUser } from './auth.ts';
+import { PROJECT_ATTACHMENT_CSP } from './project-attachments.ts';
 import { publicPageAllowed } from './public-page-gate.ts';
 import type { RateLimitDecision } from './rate-limit.ts';
 
@@ -38,6 +53,10 @@ export const PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE = 5;
 export const PORTAL_PUBLIC_FEEDBACK_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE = 30;
+export const PORTAL_PUBLIC_DOC_REQUEST_UPLOADS_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT = 4;
+export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT = 2;
 
 export const PORTAL_SESSION_COOKIE_NAME = 'ludy_portal_session';
 export const PORTAL_SESSION_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -546,4 +565,307 @@ export async function portalDeliverableDownload(
     contentType: res.contentType,
     sizeBytes: bytes.byteLength,
   };
+}
+
+const PORTAL_DOC_REQUEST_ALLOWED_MIME_SET = new Set<string>(PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES);
+const PORTAL_DOC_REQUEST_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PORTAL_DOC_REQUEST_FORBIDDEN_TEXT_MARKUP_RE =
+  /<!(?:doctype|entity)|<(?:[a-z_][a-z0-9_.-]*:)?(?:script|svg|html|iframe|object|embed)(?=[\s/>]|$)/i;
+const PORTAL_DOC_REQUEST_FORBIDDEN_TEXT_EXTENSIONS = new Set([
+  'svg',
+  'html',
+  'htm',
+  'xhtml',
+  'xml',
+  'js',
+  'mjs',
+  'cjs',
+  'exe',
+  'dll',
+  'bat',
+  'cmd',
+  'sh',
+  'ps1',
+  'vbs',
+  'php',
+  'jsp',
+  'asp',
+  'aspx',
+  'msi',
+  'scr',
+  'com',
+  'pif',
+  'jar',
+]);
+
+function rawLowerExtension(filename: string): string {
+  const trimmed = filename.trim();
+  const dot = trimmed.lastIndexOf('.');
+  if (dot <= 0 || dot === trimmed.length - 1) return '';
+  return trimmed.slice(dot + 1).toLowerCase();
+}
+
+function classifyPortalDocRequestBytes(
+  bytes: Uint8Array,
+  rawName: string,
+  declaredType: string | null,
+): string | null {
+  const classified = classifyAttachmentBytes(bytes, rawName, declaredType);
+  if (!PORTAL_DOC_REQUEST_ALLOWED_MIME_SET.has(classified.contentType)) {
+    return null;
+  }
+  if (classified.contentType === 'text/plain' || classified.contentType === 'text/csv') {
+    const ext = rawLowerExtension(rawName);
+    if (ext !== '' && PORTAL_DOC_REQUEST_FORBIDDEN_TEXT_EXTENSIONS.has(ext)) {
+      return null;
+    }
+    const sample = bytes.subarray(0, Math.min(bytes.byteLength, 64 * 1024));
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(sample, {
+        stream: sample.byteLength < bytes.byteLength,
+      });
+    } catch {
+      return null;
+    }
+    if (PORTAL_DOC_REQUEST_FORBIDDEN_TEXT_MARKUP_RE.test(text)) {
+      return null;
+    }
+  }
+  return classified.contentType;
+}
+
+type SqlDocRequestPreflightRow =
+  | {
+      orgId: string;
+      projectId: string;
+      portalLinkId: string;
+      requestId: string;
+      status: 'ok';
+    }
+  | SqlErrorPayload
+  | null;
+
+type SqlDocRequestRecordRow =
+  | {
+      orgId: string;
+      status: 'ok';
+      documentRequest: unknown;
+    }
+  | SqlErrorPayload
+  | null;
+
+export interface PortalDocumentRequestUploadInput {
+  token: unknown;
+  requestId: unknown;
+  uploaderName?: unknown;
+  filename?: unknown;
+  declaredType?: string | null;
+  bytes: Uint8Array | null;
+  oversize?: boolean;
+}
+
+export async function portalDocumentRequestUpload(
+  runtime: Runtime,
+  store: BlobStore,
+  input: PortalDocumentRequestUploadInput,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+  limitToken?: PortalRateLimiterFn,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'rate_limited'; retryAfterSeconds: number }
+  | { status: 'otp_required'; message: string }
+  | { status: 'conflict'; code: string; message: string }
+  | { status: 'validation_error'; message: string }
+  | { status: 'ok'; result: ProjectPortalDocumentRequestUploadResult }
+> {
+  if (typeof input.token !== 'string' || !PROJECT_PORTAL_TOKEN_PATTERN.test(input.token)) {
+    return { status: 'not_found' };
+  }
+
+  const tokenHash = sha256Hex(input.token);
+  const tokenDecision = limitToken?.(tokenHash);
+  if (tokenDecision && !tokenDecision.allowed) {
+    return { status: 'rate_limited', retryAfterSeconds: tokenDecision.retryAfterSeconds };
+  }
+
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, input.token))) {
+    return { status: 'not_found' };
+  }
+
+  if (typeof input.requestId !== 'string' || !PORTAL_DOC_REQUEST_UUID_RE.test(input.requestId.trim())) {
+    return { status: 'not_found' };
+  }
+  const requestId = input.requestId.trim().toLowerCase();
+
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const preflight = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlDocRequestPreflightRow }>`
+      SELECT ludy_projects.portal_document_request_preflight(
+        ${tokenHash},
+        ${requestId}::uuid,
+        ${verified?.emailHash ?? null}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!preflight) return { status: 'not_found' };
+  if (preflight.status === 'error') {
+    const msg = preflight.message ?? 'Không thể tải tài liệu lên';
+    if (preflight.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (preflight.code === 'DOC_REQUEST_ALREADY_ACCEPTED' || preflight.code === 'DOC_REQUEST_ALREADY_UPLOADED') {
+      return { status: 'conflict', code: preflight.code, message: msg };
+    }
+    return { status: 'validation_error', message: msg };
+  }
+
+  if (input.oversize) {
+    throw new DomainError('TOO_LARGE', 413, 'Tệp tài liệu vượt quá giới hạn 10 MB');
+  }
+  if (!input.bytes || input.bytes.byteLength === 0) {
+    throw new DomainError('NO_FILE', 400, 'Chưa có tệp tài liệu được tải lên');
+  }
+  if (input.bytes.byteLength > PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES) {
+    throw new DomainError('TOO_LARGE', 413, 'Tệp tài liệu vượt quá giới hạn 10 MB');
+  }
+
+  let uploaderName: string | null = null;
+  if (input.uploaderName !== undefined && input.uploaderName !== null) {
+    if (typeof input.uploaderName !== 'string' || input.uploaderName.includes('\u0000')) {
+      return { status: 'validation_error', message: 'Tên người gửi không hợp lệ' };
+    }
+    const trimmedName = input.uploaderName.trim();
+    if (trimmedName.length > PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX) {
+      return {
+        status: 'validation_error',
+        message: `Tên người gửi không vượt quá ${PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX} ký tự`,
+      };
+    }
+    uploaderName = trimmedName.length > 0 ? trimmedName : null;
+  }
+
+  const rawName = typeof input.filename === 'string' ? input.filename : '';
+  const contentType = classifyPortalDocRequestBytes(input.bytes, rawName, input.declaredType ?? null);
+  if (!contentType) {
+    throw new DomainError(
+      'UNSUPPORTED_TYPE',
+      415,
+      'Loại tệp không được hỗ trợ. Chỉ chấp nhận PDF, PNG, JPEG, WebP, DOCX, XLSX, CSV, TXT hoặc ZIP',
+    );
+  }
+
+  const filename = sanitizeAttachmentFilename(rawName, contentType, 255);
+  const sha256 = sha256Hex(input.bytes);
+  const blobId = randomUUID();
+  const storageKey = projectTaskAttachmentKey(preflight.orgId, blobId);
+  const uploaderEmailHash = verified
+    ? createHmac('sha256', sessionKey)
+        .update(`uploader:${verified.portalLinkId}:${verified.emailHash}`, 'utf8')
+        .digest('hex')
+    : null;
+
+  await store.put(storageKey, input.bytes, contentType);
+  let recorded: SqlDocRequestRecordRow = null;
+  try {
+    recorded = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ result: SqlDocRequestRecordRow }>`
+        SELECT ludy_projects.portal_document_request_record_upload(
+          ${tokenHash},
+          ${requestId}::uuid,
+          ${verified?.emailHash ?? null},
+          ${storageKey},
+          ${filename},
+          ${contentType},
+          ${input.bytes!.byteLength}::bigint,
+          ${sha256},
+          ${uploaderName},
+          ${uploaderEmailHash}
+        ) AS result`.execute(db);
+      return rows[0]?.result ?? null;
+    });
+  } catch (error) {
+    await store.delete(storageKey).catch((cleanupErr: unknown) => {
+      console.error(
+        '[projects-portal] failed to roll back uploaded document request blob',
+        cleanupErr instanceof Error ? cleanupErr.name : 'error',
+      );
+    });
+    throw error;
+  }
+
+  if (!recorded || recorded.status !== 'ok') {
+    await store.delete(storageKey).catch((cleanupErr: unknown) => {
+      console.error(
+        '[projects-portal] failed to roll back rejected document request blob',
+        cleanupErr instanceof Error ? cleanupErr.name : 'error',
+      );
+    });
+    if (!recorded) return { status: 'not_found' };
+    const msg = recorded.message ?? 'Không thể lưu tài liệu tải lên';
+    if (recorded.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (recorded.code === 'DOC_REQUEST_ALREADY_ACCEPTED' || recorded.code === 'DOC_REQUEST_ALREADY_UPLOADED') {
+      return { status: 'conflict', code: recorded.code, message: msg };
+    }
+    return { status: 'validation_error', message: msg };
+  }
+
+  const parsed = zProjectPortalDocumentRequestUploadResult.parse({
+    documentRequest: recorded.documentRequest,
+  });
+  return { status: 'ok', result: parsed };
+}
+
+export async function handleProjectPortalDocumentRequestDownload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  requestId: string;
+}): Promise<Response> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
+      rule: 'extension_scope',
+    });
+  }
+  if (!PORTAL_DOC_REQUEST_UUID_RE.test(deps.requestId)) {
+    throw new DomainError('PORTAL_DOC_REQUEST_NOT_FOUND', 404, 'Không tìm thấy tài liệu này');
+  }
+  const meta = await deps.runtime.query<ProjectPortalDocRequestDownloadMetaResult>(
+    'projects.portal.doc_request.download_meta',
+    { requestId: deps.requestId.toLowerCase() },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      deps.store,
+      { key: meta.storageKey, generation: null, sha256: meta.sha256 },
+      PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      throw new DomainError('PORTAL_DOC_REQUEST_NOT_FOUND', 404, 'Không tìm thấy tài liệu này');
+    }
+    throw error;
+  }
+
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      'content-type': meta.contentType,
+      'content-length': String(bytes.byteLength),
+      'content-disposition': formatAttachmentContentDisposition(meta.filename, 'attachment'),
+      'content-security-policy': PROJECT_ATTACHMENT_CSP,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+      'referrer-policy': 'no-referrer',
+    },
+  });
 }
