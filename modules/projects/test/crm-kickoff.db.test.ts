@@ -647,7 +647,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     });
     expect(taskCountAfterDup).toBe(taskCountBeforeDup);
 
-    // 3. Private visibility: portal creation refused (422), missing portalTokenHash refused (400),
+    // 3. Private visibility: portal creation refused (422), missing portalTokenHash refused (422 VALIDATION),
     //    private project duplicate does NOT leak existingProjectId to non-member!
     const privQuote = makeQuote({
       orgId,
@@ -660,7 +660,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
         quoteId: privQuote.id,
         enableClientPortal: true,
       }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
     await expect(
       exec(rtFull, memberA.userId, orgId, 'projects.project.create_from_crm_quote', {
         quoteId: privQuote.id,
@@ -989,6 +989,6 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     const tooManyIds = Array.from({ length: 51 }, () => randomUUID());
     await expect(
       query(rtFull, owner.userId, orgId, 'projects.project.by_crm_source', { quoteIds: tooManyIds }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
   }, 120_000);
 });
