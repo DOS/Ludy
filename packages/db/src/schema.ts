@@ -3564,6 +3564,26 @@ export type ProjectMetaFieldType = (typeof PROJECT_META_FIELD_TYPES)[number];
 export const PROJECT_COMMS_THREAD_STATUSES = ['open', 'resolved'] as const;
 export type ProjectCommsThreadStatus = (typeof PROJECT_COMMS_THREAD_STATUSES)[number];
 
+export const SOP_PLAYBOOK_CADENCES = ['manual', 'weekly', 'monthly', 'quarterly', 'onboarding', 'month_end'] as const;
+export type SopPlaybookCadence = (typeof SOP_PLAYBOOK_CADENCES)[number];
+
+export const SOP_PLAYBOOK_RUN_STATUSES = ['running', 'completed', 'cancelled'] as const;
+export type SopPlaybookRunStatus = (typeof SOP_PLAYBOOK_RUN_STATUSES)[number];
+
+export type ProjectsSopPlaybookTable = Refine<
+  G.ProjectsSopPlaybookTable,
+  {
+    cadence: Generated<SopPlaybookCadence>;
+  }
+>;
+
+export type ProjectsSopPlaybookRunTable = Refine<
+  G.ProjectsSopPlaybookRunTable,
+  {
+    status: Generated<SopPlaybookRunStatus>;
+  }
+>;
+
 export type ProjectsProjectCommsThreadTable = Refine<
   G.ProjectsProjectCommsThreadTable,
   {
@@ -4334,6 +4354,8 @@ type Refined = Tables<{
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
+  'ludy_projects.sop_playbook': ProjectsSopPlaybookTable;
+  'ludy_projects.sop_playbook_run': ProjectsSopPlaybookRunTable;
   'ludy_projects.task_attachment': G.ProjectsTaskAttachmentTable;
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
   'ludy_sign.brand_settings': G.SignBrandSettingsTable;
