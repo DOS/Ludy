@@ -73,6 +73,35 @@ type QueryReasonError = Error & {
   retryAfterSeconds?: number | null;
 };
 
+type NotesActionKind =
+  | 'save'
+  | 'reload'
+  | 'retry-notes'
+  | 'retry-summary-status'
+  | 'retry-preview'
+  | 'enhance'
+  | 'copy';
+
+/**
+ * Identifies the internal `stale-session` sentinel thrown on tenant/epoch mismatch
+ * so UI error banners never flash fake red load errors during sign-out or switching.
+ */
+export function isStaleSessionQueryError(
+  error: { message?: string; reason?: MeetingActionFailureReason } | null | undefined,
+): boolean {
+  return error?.message === 'stale-session' && error.reason === undefined;
+}
+
+/**
+ * Identifies query failure reasons that require failing closed (hiding the card)
+ * across rough notes, Vy summary status, and Vy expansion preview queries.
+ */
+export function isFailClosedNotesQueryReason(
+  reason: MeetingActionFailureReason | null | undefined,
+): boolean {
+  return reason === 'module-disabled' || reason === 'auth' || reason === 'not-found';
+}
+
 export function MeetingNotesCard(props: MeetingNotesCardProps) {
   const {
     meetingId,
@@ -100,6 +129,9 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
   const [draft, setDraft] = useState<MeetingNotesDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [reloadingNotes, setReloadingNotes] = useState(false);
+  const [retryingNotes, setRetryingNotes] = useState(false);
+  const [retryingSummaryStatus, setRetryingSummaryStatus] = useState(false);
+  const [retryingPreview, setRetryingPreview] = useState(false);
   const [staleConflict, setStaleConflict] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{
     tone: 'info' | 'warn' | 'danger';
@@ -115,51 +147,70 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
   } | null>(null);
 
   const mountedRef = useRef(true);
-  const actingRef = useRef(false);
+  const actionSeqRef = useRef(0);
+  const activeActionIdRef = useRef<number | null>(null);
+  const activeActionKindRef = useRef<NotesActionKind | null>(null);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    scopeRef.current = currentScope;
-    actingRef.current = false;
-    revokedErrRef.current = null;
-    notFoundErrRef.current = null;
+  function resetTransientState() {
+    actionSeqRef.current += 1;
+    activeActionIdRef.current = null;
+    activeActionKindRef.current = null;
+    if (!mountedRef.current) return;
     setDraft(null);
     setSaving(false);
     setReloadingNotes(false);
+    setRetryingNotes(false);
+    setRetryingSummaryStatus(false);
+    setRetryingPreview(false);
     setStaleConflict(false);
     setSaveFeedback(null);
     setEnhancing(false);
     setEnhanceRunId(null);
     setCopyingPreview(false);
     setVyFeedback(null);
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionSeqRef.current += 1;
+      activeActionIdRef.current = null;
+      activeActionKindRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    resetTransientState();
   }, [currentScope]);
 
   useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const stillValid =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
         (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        setEnhanceRunId(null);
-        setStaleConflict(false);
+      if (!stillValid) {
+        resetTransientState();
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, meetingId]);
 
   const canView = canViewMeetingNotes({ isRecorder, role });
 
@@ -184,18 +235,57 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
     );
   }
 
+  function tryBeginAction(kind: NotesActionKind): number | null {
+    if (!mountedRef.current || activeActionIdRef.current !== null) {
+      return null;
+    }
+    const nextId = actionSeqRef.current + 1;
+    actionSeqRef.current = nextId;
+    activeActionIdRef.current = nextId;
+    activeActionKindRef.current = kind;
+    return nextId;
+  }
+
+  function isActionCurrent(actionId: number, activeScope: string, startEpoch: number): boolean {
+    return (
+      activeActionIdRef.current === actionId &&
+      actionSeqRef.current === actionId &&
+      isSameTenantEpoch(activeScope, startEpoch)
+    );
+  }
+
+  function releaseAction(actionId: number, clearBusy: () => void): void {
+    if (activeActionIdRef.current === actionId && actionSeqRef.current === actionId) {
+      activeActionIdRef.current = null;
+      activeActionKindRef.current = null;
+      if (mountedRef.current) {
+        clearBusy();
+      }
+    }
+  }
+
   function formatOutcomeError(outcome: {
     reason: MeetingActionFailureReason;
     retryAfterSeconds?: number | null;
   }): string {
-    if (outcome.reason === 'summary-busy' && outcome.retryAfterSeconds) {
+    if (
+      outcome.reason === 'summary-busy' &&
+      typeof outcome.retryAfterSeconds === 'number' &&
+      Number.isFinite(outcome.retryAfterSeconds) &&
+      outcome.retryAfterSeconds > 0
+    ) {
       return t('meetings.detail.vy.error.busyWait', {
-        seconds: String(outcome.retryAfterSeconds),
+        seconds: String(Math.ceil(outcome.retryAfterSeconds)),
       });
     }
-    if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+    if (
+      outcome.reason === 'rate-limited' &&
+      typeof outcome.retryAfterSeconds === 'number' &&
+      Number.isFinite(outcome.retryAfterSeconds) &&
+      outcome.retryAfterSeconds > 0
+    ) {
       return t('meetings.detail.error.rateLimitedWait', {
-        seconds: String(outcome.retryAfterSeconds),
+        seconds: String(Math.ceil(outcome.retryAfterSeconds)),
       });
     }
     return t(safeMeetingErrorKey(outcome.reason));
@@ -211,11 +301,18 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
     queryKey: notesQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingNotes(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { meetingId, isRecorder, role },
       );
@@ -248,11 +345,18 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
     queryKey: summaryStatusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingSummaryStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { meetingId, isRecorder, role, aiEnabled },
       );
@@ -295,6 +399,9 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
     queryKey: previewQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const runId = enhanceRunId;
       if (!runId) {
         throw Object.assign(new Error('invalid-input'), { reason: 'invalid-input' as const });
@@ -303,7 +410,11 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { meetingId, runId, isRecorder, role, aiEnabled },
       );
@@ -328,11 +439,15 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
   });
 
   useEffect(() => {
-    const errors = [notesQuery.error, summaryStatusQuery.error, previewQuery.error];
+    const errors = [
+      notesQuery.isError ? notesQuery.error : null,
+      summaryStatusQuery.isError ? summaryStatusQuery.error : null,
+      previewQuery.isError ? previewQuery.error : null,
+    ];
     let matchedRevoked: Error | null = null;
     let matchedNotFound: Error | null = null;
     for (const err of errors) {
-      if (!err) continue;
+      if (!err || isStaleSessionQueryError(err)) continue;
       if (!matchedRevoked && (err.reason === 'module-disabled' || err.reason === 'auth')) {
         matchedRevoked = err;
       }
@@ -353,8 +468,11 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
       notFoundErrRef.current = null;
     }
   }, [
+    notesQuery.isError,
     notesQuery.error,
+    summaryStatusQuery.isError,
     summaryStatusQuery.error,
+    previewQuery.isError,
     previewQuery.error,
     onScopeRevoked,
     onMeetingNotFound,
@@ -363,6 +481,24 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
   useEffect(() => {
     if (!aiEnabled || isReadOnly) {
       setEnhanceRunId(null);
+      if (!aiEnabled) {
+        setVyFeedback(null);
+        const kind = activeActionKindRef.current;
+        if (
+          kind === 'enhance' ||
+          kind === 'copy' ||
+          kind === 'retry-summary-status' ||
+          kind === 'retry-preview'
+        ) {
+          actionSeqRef.current += 1;
+          activeActionIdRef.current = null;
+          activeActionKindRef.current = null;
+          setEnhancing(false);
+          setCopyingPreview(false);
+          setRetryingSummaryStatus(false);
+          setRetryingPreview(false);
+        }
+      }
     }
   }, [aiEnabled, isReadOnly]);
 
@@ -378,10 +514,17 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
     return null;
   }
 
-  const anyBusy = saving || reloadingNotes || enhancing || copyingPreview;
+  const anyBusy =
+    saving ||
+    reloadingNotes ||
+    retryingNotes ||
+    retryingSummaryStatus ||
+    retryingPreview ||
+    enhancing ||
+    copyingPreview;
   const actionsDisabled =
     isReadOnly || isDetailPending || !hasLiveDetail || notesQuery.isPending || notesQuery.isError;
-  const summaryStatus = summaryStatusQuery.data ?? null;
+  const summaryStatus = summaryStatusQuery.isError ? null : (summaryStatusQuery.data ?? null);
   const summaryEnabled = summaryStatus?.enabled === true;
   const canRunEnhance = canEnhanceMeetingNotes({
     isRecorder,
@@ -397,15 +540,21 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
   const willClearNotes = text.trim().length === 0 && savedBody.trim().length > 0;
 
   async function handleSaveNotes() {
-    if (actingRef.current || anyBusy || actionsDisabled || !dirty || overLimit || staleConflict) {
+    if (anyBusy || actionsDisabled || !dirty || overLimit || staleConflict) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const actionId = tryBeginAction('save');
+    if (actionId === null) {
+      return;
+    }
     const sentText = text;
     const basedOn = draft ? draft.basedOn : loadedUpdatedAt;
 
-    actingRef.current = true;
     setSaving(true);
     setSaveFeedback(null);
 
@@ -414,7 +563,11 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -426,7 +579,7 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
       );
 
       if (!outcome.ok) {
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+        if (!isActionCurrent(actionId, activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           onScopeRevoked();
           return;
@@ -444,15 +597,19 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
         return;
       }
 
-      if (isSameTenantSessionEpoch(startEpoch)) {
-        qc.setQueryData<MeetingNotes>(notesQueryKey, {
-          meetingId,
-          body: outcome.value.saved ? sentText.trim() : '',
-          updatedAt: outcome.value.updatedAt,
-        });
+      if (!isActionCurrent(actionId, activeScope, startEpoch)) {
+        if (scopeRef.current !== activeScope && isSameTenantSessionEpoch(startEpoch)) {
+          void qc.invalidateQueries({ queryKey: notesQueryKey, exact: true });
+        }
+        return;
       }
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      qc.setQueryData<MeetingNotes>(notesQueryKey, {
+        meetingId,
+        body: outcome.value.saved ? sentText.trim() : '',
+        updatedAt: outcome.value.updatedAt,
+      });
+
       setDraft((prev) => draftAfterNotesSave(prev, sentText, outcome.value.updatedAt));
       setStaleConflict(false);
       setEnhanceRunId(null);
@@ -464,27 +621,50 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
           : t('meetings.detail.notes.clearedSuccess'),
       });
     } finally {
-      if (scopeRef.current === activeScope) {
-        actingRef.current = false;
-        if (mountedRef.current) {
-          setSaving(false);
-        }
-      }
+      releaseAction(actionId, () => setSaving(false));
     }
   }
 
   async function handleReloadLatestNotes() {
-    if (actingRef.current || anyBusy || isReadOnly) return;
+    if (anyBusy || isReadOnly || !hasLiveDetail) return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    actingRef.current = true;
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const actionId = tryBeginAction('reload');
+    if (actionId === null) return;
     setReloadingNotes(true);
 
     try {
-      const refreshed = await notesQuery.refetch();
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      let refreshed: Awaited<ReturnType<typeof notesQuery.refetch>>;
+      try {
+        refreshed = await notesQuery.refetch();
+      } catch {
+        if (isActionCurrent(actionId, activeScope, startEpoch)) {
+          setSaveFeedback({ tone: 'danger', text: t('meetings.detail.notes.loadError') });
+        }
+        return;
+      }
+      if (!isActionCurrent(actionId, activeScope, startEpoch)) return;
       if (refreshed.isError) {
-        setSaveFeedback({ tone: 'danger', text: t('meetings.detail.notes.loadError') });
+        if (isStaleSessionQueryError(refreshed.error)) return;
+        const reason = refreshed.error?.reason ?? null;
+        if (reason === 'module-disabled' || reason === 'auth') {
+          onScopeRevoked();
+          return;
+        }
+        if (reason === 'not-found') {
+          onMeetingNotFound();
+          return;
+        }
+        setSaveFeedback({
+          tone: 'danger',
+          text: reason
+            ? formatOutcomeError({
+                reason,
+                retryAfterSeconds: refreshed.error?.retryAfterSeconds,
+              })
+            : t('meetings.detail.notes.loadError'),
+        });
         return;
       }
       setDraft(null);
@@ -493,20 +673,71 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
       setVyFeedback(null);
       setSaveFeedback(null);
     } finally {
-      if (scopeRef.current === activeScope) {
-        actingRef.current = false;
-        if (mountedRef.current) {
-          setReloadingNotes(false);
-        }
-      }
+      releaseAction(actionId, () => setReloadingNotes(false));
+    }
+  }
+
+  async function handleRetryNotes() {
+    if (anyBusy || isReadOnly || !hasLiveDetail) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const actionId = tryBeginAction('retry-notes');
+    if (actionId === null) return;
+    setRetryingNotes(true);
+
+    try {
+      await notesQuery.refetch();
+    } catch {
+      // Query error state remains surfaced by notesQuery.
+    } finally {
+      releaseAction(actionId, () => setRetryingNotes(false));
+    }
+  }
+
+  async function handleRetrySummaryStatus() {
+    if (anyBusy || isReadOnly || !hasLiveDetail || !aiEnabled) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const actionId = tryBeginAction('retry-summary-status');
+    if (actionId === null) return;
+    setRetryingSummaryStatus(true);
+
+    try {
+      await summaryStatusQuery.refetch();
+    } catch {
+      // Query error state remains surfaced by summaryStatusQuery.
+    } finally {
+      releaseAction(actionId, () => setRetryingSummaryStatus(false));
+    }
+  }
+
+  async function handleRetryPreview() {
+    if (anyBusy || isReadOnly || !hasLiveDetail || !aiEnabled || enhanceRunId === null) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const actionId = tryBeginAction('retry-preview');
+    if (actionId === null) return;
+    setRetryingPreview(true);
+
+    try {
+      await previewQuery.refetch();
+    } catch {
+      // Query error state remains surfaced by previewQuery.
+    } finally {
+      releaseAction(actionId, () => setRetryingPreview(false));
     }
   }
 
   async function handleEnhanceWithVy() {
-    if (actingRef.current || anyBusy || !canRunEnhance) return;
+    if (anyBusy || !canRunEnhance) return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    actingRef.current = true;
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const actionId = tryBeginAction('enhance');
+    if (actionId === null) return;
     setEnhancing(true);
     setVyFeedback(null);
     setEnhanceRunId(null);
@@ -516,7 +747,11 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -532,7 +767,7 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
         void qc.invalidateQueries({ queryKey: summaryStatusQueryKey, exact: true });
       }
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (!isActionCurrent(actionId, activeScope, startEpoch)) return;
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
@@ -558,21 +793,18 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
       // Strictly keep as tainted preview; never auto-copy into draft minutes.
       setEnhanceRunId(outcome.value.runId);
     } finally {
-      if (scopeRef.current === activeScope) {
-        actingRef.current = false;
-        if (mountedRef.current) {
-          setEnhancing(false);
-        }
-      }
+      releaseAction(actionId, () => setEnhancing(false));
     }
   }
 
   async function handleCopyPreviewToDraft() {
-    if (actingRef.current || anyBusy || !enhanceRunId || isReadOnly || !aiEnabled) return;
-    const targetRunId = enhanceRunId;
+    if (anyBusy || !enhanceRunId || isReadOnly || !hasLiveDetail || !aiEnabled) return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    actingRef.current = true;
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const actionId = tryBeginAction('copy');
+    if (actionId === null) return;
+    const targetRunId = enhanceRunId;
     setCopyingPreview(true);
     setVyFeedback(null);
 
@@ -581,7 +813,11 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -593,7 +829,7 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
       );
 
       if (!outcome.ok) {
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+        if (!isActionCurrent(actionId, activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           onScopeRevoked();
           return;
@@ -618,33 +854,72 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
         return;
       }
 
-      if (isSameTenantSessionEpoch(startEpoch)) {
-        await onCopiedToDraft();
+      if (!isActionCurrent(actionId, activeScope, startEpoch)) return;
+      setEnhanceRunId(null);
+
+      let refreshFailed = false;
+      try {
+        const refreshed = await onCopiedToDraft();
+        if (
+          refreshed === null ||
+          refreshed === false ||
+          (typeof refreshed === 'object' &&
+            refreshed !== null &&
+            'isError' in refreshed &&
+            (refreshed as { isError?: unknown }).isError === true)
+        ) {
+          refreshFailed = true;
+        }
+      } catch {
+        refreshFailed = true;
       }
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
-      setEnhanceRunId(null);
-      setVyFeedback({ tone: 'info', text: t('meetings.detail.notes.vy.copiedSuccess') });
-    } finally {
-      if (scopeRef.current === activeScope) {
-        actingRef.current = false;
-        if (mountedRef.current) {
-          setCopyingPreview(false);
-        }
+      if (!isActionCurrent(actionId, activeScope, startEpoch)) return;
+      if (refreshFailed) {
+        setVyFeedback({
+          tone: 'warn',
+          text: `${t('meetings.detail.notes.vy.copiedSuccess')} ${t('meetings.detail.loadError')}`,
+        });
+      } else {
+        setVyFeedback({ tone: 'info', text: t('meetings.detail.notes.vy.copiedSuccess') });
       }
+    } finally {
+      releaseAction(actionId, () => setCopyingPreview(false));
     }
   }
 
   const notesErrorReason = notesQuery.isError ? (notesQuery.error?.reason ?? null) : null;
-  const preview = previewQuery.data ?? null;
+  const summaryStatusErrorReason = summaryStatusQuery.isError
+    ? (summaryStatusQuery.error?.reason ?? null)
+    : null;
+  const previewErrorReason = previewQuery.isError ? (previewQuery.error?.reason ?? null) : null;
+  const preview = previewQuery.isError ? null : (previewQuery.data ?? null);
 
   if (
-    notesErrorReason === 'module-disabled' ||
-    notesErrorReason === 'auth' ||
-    notesErrorReason === 'not-found'
+    isFailClosedNotesQueryReason(notesErrorReason) ||
+    isFailClosedNotesQueryReason(summaryStatusErrorReason) ||
+    isFailClosedNotesQueryReason(previewErrorReason)
   ) {
     return null;
   }
+
+  const notesIsStaleSession = notesQuery.isError && isStaleSessionQueryError(notesQuery.error);
+  const showNotesError = notesQuery.isError && !notesIsStaleSession && !isReadOnly;
+  const summaryStatusIsStaleSession =
+    summaryStatusQuery.isError && isStaleSessionQueryError(summaryStatusQuery.error);
+  const showSummaryStatusError =
+    aiEnabled &&
+    hasTranscript &&
+    !isReadOnly &&
+    summaryStatusQuery.isError &&
+    !summaryStatusIsStaleSession &&
+    !isFailClosedNotesQueryReason(summaryStatusErrorReason);
+  const previewIsStaleSession =
+    previewQuery.isError && isStaleSessionQueryError(previewQuery.error);
+  const showPreviewError =
+    previewQuery.isError &&
+    !previewIsStaleSession &&
+    !isFailClosedNotesQueryReason(previewErrorReason);
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
@@ -670,7 +945,7 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
           <ActivityIndicator accessibilityLabel={t('meetings.detail.notes.loading')} />
           <Body tone="muted">{t('meetings.detail.notes.loading')}</Body>
         </View>
-      ) : notesQuery.isError && !isReadOnly ? (
+      ) : showNotesError ? (
         <View style={{ gap: 8 }}>
           <Banner tone="danger">
             <Body tone="danger">
@@ -684,10 +959,12 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
           </Banner>
           <SecondaryButton
             label={t('meetings.detail.notes.retry')}
-            onPress={() => void notesQuery.refetch()}
+            busy={retryingNotes}
+            disabled={anyBusy || isReadOnly || !hasLiveDetail}
+            onPress={() => void handleRetryNotes()}
           />
         </View>
-      ) : (
+      ) : notesIsStaleSession && !isReadOnly ? null : (
         <View style={{ gap: 10 }}>
           <TextInput
             accessibilityLabel={t('meetings.detail.notes.inputLabel')}
@@ -695,6 +972,7 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
             value={text}
             onChangeText={(next) => {
               setDraft((prev) => editMeetingNotes(prev, next, loadedUpdatedAt));
+              setEnhanceRunId(null);
               if (!withinNotesLimit(next)) {
                 setSaveFeedback({ tone: 'danger', text: t('meetings.detail.notes.error.tooLong') });
               } else if (saveFeedback) {
@@ -818,7 +1096,7 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
               label={t('meetings.detail.notes.reloadLatest')}
               accessibilityLabel={t('meetings.detail.notes.reloadA11y')}
               busy={reloadingNotes}
-              disabled={anyBusy || isReadOnly}
+              disabled={anyBusy || isReadOnly || !hasLiveDetail}
               onPress={() => void handleReloadLatestNotes()}
             />
           ) : null}
@@ -863,6 +1141,25 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
             <Body tone="muted">{t('meetings.detail.notes.vy.aiOffHint')}</Body>
           ) : !hasTranscript ? (
             <Body tone="muted">{t('meetings.detail.notes.vy.noTranscriptHint')}</Body>
+          ) : showSummaryStatusError ? (
+            <View style={{ gap: 8 }}>
+              <Banner tone="danger">
+                <Body tone="danger">
+                  {summaryStatusErrorReason
+                    ? formatOutcomeError({
+                        reason: summaryStatusErrorReason,
+                        retryAfterSeconds: summaryStatusQuery.error?.retryAfterSeconds,
+                      })
+                    : t('meetings.detail.loadError')}
+                </Body>
+              </Banner>
+              <SecondaryButton
+                label={t('meetings.detail.notes.retry')}
+                busy={retryingSummaryStatus}
+                disabled={anyBusy || isReadOnly || !hasLiveDetail || !aiEnabled}
+                onPress={() => void handleRetrySummaryStatus()}
+              />
+            </View>
           ) : summaryStatus && !summaryStatus.enabled ? (
             <Body tone="muted">{t(mapVySummaryStatusReasonKey(summaryStatus.reason))}</Body>
           ) : summaryEnabled ? (
@@ -921,25 +1218,38 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
                   />
                   <Body tone="muted">{t('meetings.detail.notes.vy.previewLoading')}</Body>
                 </View>
-              ) : previewQuery.isError ? (
+              ) : showPreviewError ? (
                 <View style={{ gap: 8 }}>
                   <Banner tone="danger">
                     <Body tone="danger">
-                      {previewQuery.error?.reason
+                      {previewErrorReason
                         ? formatOutcomeError({
-                            reason: previewQuery.error.reason,
-                            retryAfterSeconds: previewQuery.error.retryAfterSeconds,
+                            reason: previewErrorReason,
+                            retryAfterSeconds: previewQuery.error?.retryAfterSeconds,
                           })
                         : t('meetings.detail.notes.vy.previewError')}
                     </Body>
                   </Banner>
-                  <SecondaryButton
-                    label={t('meetings.detail.notes.vy.dismissPreview')}
-                    accessibilityLabel={t('meetings.detail.notes.vy.dismissA11y')}
-                    onPress={() => setEnhanceRunId(null)}
-                  />
+                  <View style={styles.actionsRow}>
+                    <SecondaryButton
+                      label={t('meetings.detail.notes.retry')}
+                      busy={retryingPreview}
+                      disabled={anyBusy || isReadOnly || !hasLiveDetail || !aiEnabled}
+                      onPress={() => void handleRetryPreview()}
+                    />
+                    <SecondaryButton
+                      label={t('meetings.detail.notes.vy.dismissPreview')}
+                      accessibilityLabel={t('meetings.detail.notes.vy.dismissA11y')}
+                      disabled={anyBusy}
+                      onPress={() => {
+                        if (!anyBusy && activeActionIdRef.current === null) {
+                          setEnhanceRunId(null);
+                        }
+                      }}
+                    />
+                  </View>
                 </View>
-              ) : preview ? (
+              ) : previewIsStaleSession ? null : preview ? (
                 <View style={{ gap: 10 }}>
                   {preview.enhanced.sections.map((section, sectionIdx) => {
                     const heading = resolveEnhancedSectionHeading(
@@ -1105,14 +1415,18 @@ export function MeetingNotesCard(props: MeetingNotesCardProps) {
                       }
                       accessibilityLabel={t('meetings.detail.notes.vy.copyA11y')}
                       busy={copyingPreview}
-                      disabled={anyBusy || isReadOnly}
+                      disabled={anyBusy || isReadOnly || !hasLiveDetail}
                       onPress={() => void handleCopyPreviewToDraft()}
                     />
                     <SecondaryButton
                       label={t('meetings.detail.notes.vy.dismissPreview')}
                       accessibilityLabel={t('meetings.detail.notes.vy.dismissA11y')}
                       disabled={anyBusy}
-                      onPress={() => setEnhanceRunId(null)}
+                      onPress={() => {
+                        if (!anyBusy && activeActionIdRef.current === null) {
+                          setEnhanceRunId(null);
+                        }
+                      }}
                     />
                   </View>
                 </View>
