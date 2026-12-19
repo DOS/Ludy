@@ -84,7 +84,7 @@ function VyFloatingDockInner({
           type="button"
           onClick={onOpenVy}
           data-testid="vy-floating-dock-running"
-          className="ludy-vy-dock-running pointer-events-auto inline-flex min-h-11 max-w-[440px] items-center gap-2 rounded-full border bg-card/95 px-4 py-2 text-sm font-medium text-foreground shadow-lg backdrop-blur-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="ludy-vy-dock-running pointer-events-auto inline-flex min-h-11 max-w-[440px] items-center gap-2 rounded-full border bg-card/95 px-4 py-2 text-sm font-medium text-foreground shadow-sm backdrop-blur-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <NavIcon name="appAi" className="size-4 shrink-0 text-proposal" aria-hidden="true" />
           <span className="truncate">{runningLabel ?? t('runningDefault', { name: gmName })}</span>
@@ -96,7 +96,7 @@ function VyFloatingDockInner({
           onClick={() => onMinimizedChange(false)}
           aria-label={t('expandLabel', { name: gmName })}
           data-testid="vy-floating-dock-expand"
-          className="pointer-events-auto ml-auto inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border/80 bg-card/95 px-3.5 py-2 text-xs font-medium text-foreground shadow-md backdrop-blur-md hover:border-primary/40 hover:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="pointer-events-auto ml-auto inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border/80 bg-card/95 px-3.5 py-2 text-xs font-medium text-foreground shadow-sm backdrop-blur-md hover:border-primary/40 hover:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <NavIcon name="appAi" className="size-4 shrink-0 text-primary" aria-hidden="true" />
           <span>{gmName}</span>
@@ -133,7 +133,7 @@ function VyFloatingDockInner({
                       onSubmitPrompt(prompt);
                     }}
                     data-testid={`vy-floating-dock-chip-${item.id}`}
-                    className="inline-flex min-h-11 items-center rounded-full border border-border/80 bg-card/95 px-3.5 py-1.5 text-xs font-medium text-foreground shadow-md backdrop-blur-md hover:border-primary/40 hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    className="inline-flex min-h-11 items-center rounded-full border border-border/80 bg-card/95 px-3.5 py-1.5 text-xs font-medium text-foreground shadow-sm backdrop-blur-md hover:border-primary/40 hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
                     {label}
                   </button>
@@ -145,7 +145,7 @@ function VyFloatingDockInner({
           <form
             onSubmit={handleSubmit}
             data-testid="vy-floating-dock"
-            className="flex min-h-11 w-full items-center gap-1.5 rounded-full border border-border/80 bg-card/95 py-1 pr-1.5 pl-3.5 shadow-lg backdrop-blur-md focus-within:border-primary/60 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring"
+            className="flex min-h-11 w-full items-center gap-1.5 rounded-full border border-border/80 bg-card/95 py-1 pr-1.5 pl-3.5 shadow-sm backdrop-blur-md focus-within:border-primary/60 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring"
           >
             <NavIcon name="appAi" className="size-4 shrink-0 text-primary" aria-hidden="true" />
             <input

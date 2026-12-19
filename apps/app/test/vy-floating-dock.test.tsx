@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AiMeter } from '@ludy/kernel-contract';
+import type { VyBackgroundRunStatus } from '../src/lib/vy-floating-dock.ts';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -113,7 +114,6 @@ const {
   useIsVyDockSuppressed,
   useSuppressVyDock,
   writeVyDockMinimized,
-  type VyBackgroundRunStatus,
 } = await import('../src/lib/vy-floating-dock.ts');
 const { VyFloatingDock } = await import('../src/components/vy-floating-dock.tsx');
 const { VyDrawer } = await import('../src/components/vy-drawer.tsx');
