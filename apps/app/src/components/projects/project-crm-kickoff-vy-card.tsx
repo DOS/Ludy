@@ -113,10 +113,14 @@ function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  // Fallback RFC4122 v4 UUID for minimal test environments without crypto.randomUUID.
-  return '00000000-0000-4000-8000-000000000000'.replace(/[0]/g, () =>
-    Math.floor(Math.random() * 16).toString(16),
-  );
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 interface ApplySummary {
@@ -148,9 +152,28 @@ export function ProjectCrmKickoffVyCard({
   const activeProjectIdRef = useRef(projectId);
   activeProjectIdRef.current = projectId;
   const requestSeqRef = useRef(0);
+  // Stable per-plan idempotency keys & applied-item tracker so retrying after a partial failure never duplicates writes.
+  const stableKeysRef = useRef<Map<string, string>>(new Map());
+  const appliedMilestoneIdsRef = useRef<Map<number, string>>(new Map());
+  const appliedTaskKeysRef = useRef<Set<string>>(new Set());
+
+  const resetApplyTracking = () => {
+    stableKeysRef.current = new Map();
+    appliedMilestoneIdsRef.current = new Map();
+    appliedTaskKeysRef.current = new Set();
+  };
+
+  const getStableKey = (slot: string): string => {
+    const existing = stableKeysRef.current.get(slot);
+    if (existing) return existing;
+    const created = newIdempotencyKey();
+    stableKeysRef.current.set(slot, created);
+    return created;
+  };
 
   useEffect(() => {
     requestSeqRef.current += 1;
+    resetApplyTracking();
     setResult(null);
     setModuleOff(false);
     setActionError(null);
@@ -205,6 +228,7 @@ export function ProjectCrmKickoffVyCard({
           nextTasks[taskKey(msIdx, tIdx)] = !isDup;
         });
       });
+      resetApplyTracking();
       setSelectedMilestones(nextMilestones);
       setSelectedTasks(nextTasks);
       setResult(res);
@@ -248,14 +272,35 @@ export function ProjectCrmKickoffVyCard({
       let createdMilestones = 0;
       let skippedMilestones = 0;
       let createdTasks = 0;
+      let existingMilestonesByName: Map<string, string> | null = null;
+
+      const lookupExistingMilestoneId = async (name: string): Promise<string | null> => {
+        if (!existingMilestonesByName) {
+          existingMilestonesByName = new Map<string, string>();
+          try {
+            const listed = await orpc.projects.milestones.list.call({ projectId });
+            const items = (listed as { milestones?: Array<{ id: string; name: string }> } | null)
+              ?.milestones;
+            if (Array.isArray(items)) {
+              for (const item of items) {
+                existingMilestonesByName.set(normalizeNameKey(item.name), item.id);
+              }
+            }
+          } catch {
+            // If listing fails, leave map empty so tasks under an unresolved 409 milestone are skipped safely.
+          }
+        }
+        return existingMilestonesByName.get(normalizeNameKey(name)) ?? null;
+      };
 
       for (let msIdx = 0; msIdx < plan.milestones.length; msIdx++) {
         if (!isContextStillActive()) break;
         const ms = plan.milestones[msIdx]!;
         const createMs = selectedMilestones[msIdx] === true;
-        let createdMilestoneId: string | null = null;
+        let resolvedMilestoneId: string | null = appliedMilestoneIdsRef.current.get(msIdx) ?? null;
+        let skipTasksForUnresolvedDuplicate = false;
 
-        if (createMs) {
+        if (createMs && resolvedMilestoneId === null) {
           try {
             const res = await orpc.projects.milestones.create.call({
               projectId,
@@ -264,22 +309,34 @@ export function ProjectCrmKickoffVyCard({
               targetOn: addLocalDaysUtc(plan.asOfDate, ms.targetOffsetDays),
               billableAmount: ms.billableAmount,
               billingCurrency: ms.billingCurrency,
-              idempotencyKey: newIdempotencyKey(),
+              idempotencyKey: getStableKey(`ms:${msIdx}`),
             });
-            createdMilestoneId = res.milestone.id;
+            resolvedMilestoneId = res.milestone.id;
+            appliedMilestoneIdsRef.current.set(msIdx, resolvedMilestoneId);
             createdMilestones += 1;
           } catch (err) {
             if (isDuplicateMilestoneError(err)) {
               skippedMilestones += 1;
+              const existingId = await lookupExistingMilestoneId(ms.name);
+              if (existingId) {
+                resolvedMilestoneId = existingId;
+                appliedMilestoneIdsRef.current.set(msIdx, existingId);
+              } else {
+                skipTasksForUnresolvedDuplicate = true;
+              }
             } else {
               throw err;
             }
           }
         }
 
+        if (skipTasksForUnresolvedDuplicate) continue;
+
         for (let tIdx = 0; tIdx < ms.tasks.length; tIdx++) {
           if (!isContextStillActive()) break;
-          if (selectedTasks[taskKey(msIdx, tIdx)] !== true) continue;
+          const tKey = taskKey(msIdx, tIdx);
+          if (selectedTasks[tKey] !== true) continue;
+          if (appliedTaskKeysRef.current.has(tKey)) continue;
           const task = ms.tasks[tIdx]!;
           await orpc.projects.createTask.call({
             projectId,
@@ -287,10 +344,11 @@ export function ProjectCrmKickoffVyCard({
             ...(task.description ? { description: task.description } : {}),
             assigneePositionId: null,
             priority: task.priority,
-            milestoneId: createdMilestoneId,
+            milestoneId: resolvedMilestoneId,
             due: dueIsoFromOffset(plan.asOfDate, task.dueOffsetDays),
-            idempotencyKey: newIdempotencyKey(),
+            idempotencyKey: getStableKey(`task:${tKey}`),
           });
+          appliedTaskKeysRef.current.add(tKey);
           createdTasks += 1;
         }
       }

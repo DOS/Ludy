@@ -161,7 +161,7 @@ export const projectCrmKickoffPlanSource = defineQuery({
     }
 
     const quoteLookup = await ctx.query<Quote>('crm.quote.get', { quoteId: resolvedQuoteId });
-    if (quoteLookup.status !== 'ok') {
+    if (quoteLookup.status === 'not_installed') {
       throw new DomainError('MODULE_OFF', 404, 'Ứng dụng CRM đang tắt nên không thể đọc báo giá liên kết', {
         module: 'crm',
       });

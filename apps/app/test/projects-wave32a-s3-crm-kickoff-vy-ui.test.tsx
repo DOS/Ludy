@@ -322,7 +322,8 @@ describe('Wave 32A Slice 3: ProjectCrmKickoffVyCard UI & i18n parity (#10315)', 
     expect(state.calls).toEqual([]);
   });
 
-  it('generates proposal on click, marks duplicate milestone unchecked, applies 1-click with 409 tolerance, invalidates board & milestones, and never auto-runs SOP playbook', async () => {
+  it('generates proposal on click, marks duplicate milestone unchecked, attaches tasks to existing milestone on 409 conflict, invalidates board & milestones, and never auto-runs SOP playbook', async () => {
+    const EXISTING_MS_ID = '00000000-0000-4000-8000-000000000955';
     state.handlers.set('projects.crmKickoffPlan', async () => samplePlan());
     state.handlers.set('projects.milestones.create', async (input) => {
       const data = input as { name: string };
@@ -334,6 +335,9 @@ describe('Wave 32A Slice 3: ProjectCrmKickoffVyCard UI & i18n parity (#10315)', 
       }
       return { milestone: { id: '00000000-0000-4000-8000-000000000901' } };
     });
+    state.handlers.set('projects.milestones.list', async () => ({
+      milestones: [{ id: EXISTING_MS_ID, name: 'Phat trien Backend API' }],
+    }));
     state.handlers.set('projects.createTask', async () => ({
       taskId: '00000000-0000-4000-8000-000000000902',
     }));
@@ -397,8 +401,9 @@ describe('Wave 32A Slice 3: ProjectCrmKickoffVyCard UI & i18n parity (#10315)', 
     expect((msCalls[0]?.input as { name?: string } | undefined)?.name).toBe('Phat trien Backend API');
     expect(taskCalls).toHaveLength(2);
     for (const tc of taskCalls) {
-      const payload = tc.input as { assigneePositionId: unknown; due: string };
+      const payload = tc.input as { assigneePositionId: unknown; milestoneId: unknown; due: string };
       expect(payload.assigneePositionId).toBeNull();
+      expect(payload.milestoneId).toBe(EXISTING_MS_ID);
       expect(payload.due).toMatch(/^\d{4}-\d{2}-\d{2}T10:00:00\.000Z$/);
     }
     expect(playbookRuns).toEqual([]);
@@ -406,6 +411,70 @@ describe('Wave 32A Slice 3: ProjectCrmKickoffVyCard UI & i18n parity (#10315)', 
     expect(state.invalidatedKeys).toContainEqual(['projects', 'milestones', 'list']);
     expect(state.toasts).toHaveLength(1);
     expect(state.toasts[0]?.tone).toBe('success');
+    expect(findByTestId(container, 'project-crm-kickoff-vy-applied-summary')).not.toBeNull();
+  });
+
+  it('safely retries after a partial createTask failure without duplicating created milestone or tasks', async () => {
+    const CREATED_MS_ID = '00000000-0000-4000-8000-000000000966';
+    let taskAttempt = 0;
+    const seenTaskKeys: string[] = [];
+
+    state.handlers.set('projects.crmKickoffPlan', async () => samplePlan());
+    state.handlers.set('projects.milestones.create', async () => ({
+      milestone: { id: CREATED_MS_ID },
+    }));
+    state.handlers.set('projects.createTask', async (input) => {
+      taskAttempt += 1;
+      const payload = input as { title: string; milestoneId: string | null; idempotencyKey: string };
+      seenTaskKeys.push(payload.idempotencyKey);
+      if (taskAttempt === 2) {
+        throw new Error('Transient network failure on second task');
+      }
+      return { taskId: `00000000-0000-4000-8000-00000000097${taskAttempt}` };
+    });
+
+    await act(async () => {
+      root.render(
+        wrap(
+          <ProjectCrmKickoffVyCard
+            projectId={PROJECT_ID}
+            crmQuoteId={QUOTE_ID}
+            slug="org-a"
+            canWrite={true}
+          />,
+        ),
+      );
+    });
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-crm-kickoff-vy-trigger')!);
+      await Promise.resolve();
+    });
+
+    // First Apply click: milestone succeeds, task 1 succeeds, task 2 fails.
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-crm-kickoff-vy-apply')!);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(state.calls.filter((c) => c.route === 'projects.milestones.create')).toHaveLength(1);
+    expect(state.calls.filter((c) => c.route === 'projects.createTask')).toHaveLength(2);
+
+    // Retry Apply click: milestone and task 1 are NOT recreated; task 2 retries with the exact same idempotencyKey and milestoneId.
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-crm-kickoff-vy-apply')!);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(state.calls.filter((c) => c.route === 'projects.milestones.create')).toHaveLength(1);
+    const taskCalls = state.calls.filter((c) => c.route === 'projects.createTask');
+    expect(taskCalls).toHaveLength(3);
+    expect(seenTaskKeys[2]).toBe(seenTaskKeys[1]);
+    expect((taskCalls[2]?.input as { milestoneId?: string | null } | undefined)?.milestoneId).toBe(
+      CREATED_MS_ID,
+    );
     expect(findByTestId(container, 'project-crm-kickoff-vy-applied-summary')).not.toBeNull();
   });
 
