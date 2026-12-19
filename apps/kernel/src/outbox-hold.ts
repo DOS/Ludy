@@ -28,7 +28,7 @@ export const NEVER_HELD_EVENTS: ReadonlySet<string> = new Set([
 
 // The events that act in public at the time they are handled, which a person asked for then: a retry of a comment or a thread, an edit of a published post. Run days later
 // they would post or change something nobody expects any more, so they are dropped when the app is off (ADR-0053: time-sensitive work never runs late on its own), not parked.
-const TIME_BOUND_EVENTS: ReadonlySet<string> = new Set(['social.comment.retry_requested', 'social.thread.retry_requested', 'social.variant.edit_requested']);
+const TIME_BOUND_EVENTS: ReadonlySet<string> = new Set(['social.comment.retry_requested', 'social.thread.retry_requested', 'social.variant.edit_requested', 'sign.drive_import.queued']);
 
 // The events of an app that finds its own pending work again when it is switched on: Sign's inspection and sealing are queued by its own sweep on `kernel.org.apps_changed`
 // (the worker's relay step for that event), and Projects recurring task wake-ups live in `ludy_kernel.agent_wakeup` which the agent sweep recovers automatically.

@@ -21,6 +21,7 @@ export * from './meeting-platform-zoom-rtms.ts';
 export * from './meeting-platform-zoom-webhook.ts';
 export * from './meeting-platform-teams.ts';
 export * from './meeting-google.ts';
+export * from './google-drive-document.ts';
 export * from './minutes-webhook.ts';
 export * from './text.ts';
 export * from './meta.ts';

@@ -60,6 +60,7 @@ import { adLaunchCapable } from './ads-launch-capable.ts';
 import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
+import { handleSignDriveImportStart, handleSignDriveImportStatus } from './sign-drive-rpc.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
   parseGitItemUrl,
@@ -14956,6 +14957,24 @@ export function createRpcHandler(
       },
       analytics: {
         summary: os.sign.analytics.summary.handler(signQuery('sign.analytics.summary')),
+      },
+      driveImport: {
+        start: os.sign.driveImport.start.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) => {
+            if (context.user.extension) {
+              throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+            }
+            return handleSignDriveImportStart({ runtime, store, orgId, actor, fileId: input.fileId });
+          }),
+        ),
+        status: os.sign.driveImport.status.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) => {
+            if (context.user.extension) {
+              throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+            }
+            return handleSignDriveImportStatus({ runtime, store, orgId, actor, jobId: input.jobId });
+          }),
+        ),
       },
     },
     analytics: {

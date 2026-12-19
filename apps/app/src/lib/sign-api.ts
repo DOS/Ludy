@@ -41,6 +41,8 @@ import {
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
   type SignCounterpartyLineageResult,
+  type SignDriveImportCompletedResult,
+  type SignDriveImportResult,
   type SignEnvelopeApprovalConfigureInput,
   type SignEnvelopeCancelScheduledSendInput,
   type SignEnvelopeCancelScheduledSendResult,
@@ -1108,6 +1110,26 @@ export async function convertSignDocx(file: File, orgSlug?: string | null): Prom
     throw lastTransientError;
   }
   throw new ClientError('sign.docxTimedOut', (t) => t('sign.docxTimedOut'));
+}
+
+export type { SignDriveImportCompletedResult, SignDriveImportResult };
+
+const DRIVE_IMPORT_POLL_INTERVAL_MS = 1_000;
+const DRIVE_IMPORT_TIMEOUT_MS = 90_000;
+
+export async function importSignFromGoogleDrive(fileId: string): Promise<SignDriveImportCompletedResult> {
+  let payload: SignDriveImportResult = await client.sign.driveImport.start({ fileId });
+  if (payload.status === 'completed') return payload;
+
+  const deadline = Date.now() + DRIVE_IMPORT_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(DRIVE_IMPORT_POLL_INTERVAL_MS, Math.max(1, remaining))));
+    payload = await client.sign.driveImport.status({ jobId: payload.jobId });
+    if (payload.status === 'completed') return payload;
+  }
+
+  throw new ClientError('sign.driveImportTimedOut', (t) => t('sign.driveImportTimedOut'));
 }
 
 export async function downloadSignFile(fileId: string): Promise<Blob> {
