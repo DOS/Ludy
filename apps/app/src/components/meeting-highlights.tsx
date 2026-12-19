@@ -23,12 +23,38 @@ import {
   type HighlightScope,
 } from '../lib/highlights.ts';
 import { copyTranscriptQuote } from '../lib/transcript-search.ts';
-import { MarkError, refreshHighlights, useHighlights } from './meeting-line-marks.tsx';
+import { MarkError, useHighlights } from './meeting-line-marks.tsx';
 
 // The same query, with the same cache entry, as the transcript panel: a sensitive read that leaves one audit row, so no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 // The lines of a mark shown in the list before "and N more".
 const SHOWN_LINES = 3;
+
+const refreshMeetingHighlights = (targetMeetingId: string) =>
+  queryClient.invalidateQueries({
+    queryKey: orpc.meetings.highlight.list.queryOptions({ input: { meetingId: targetMeetingId } }).queryKey,
+  });
+
+const refreshMeetingNotes = (targetMeetingId: string) => {
+  void queryClient.invalidateQueries({
+    queryKey: orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: targetMeetingId } }).queryKey,
+  });
+  void queryClient.invalidateQueries({
+    queryKey: orpc.meetings.notesMinutes.status.queryOptions({ input: { meetingId: targetMeetingId } }).queryKey,
+  });
+};
+
+const refreshMeetingNotesOnly = (targetMeetingId: string) => {
+  void queryClient.invalidateQueries({
+    queryKey: orpc.meetings.results.notesGet.queryOptions({ input: { meetingId: targetMeetingId } }).queryKey,
+  });
+};
+
+function isNotesStaleError(error: unknown): boolean {
+  const err = error as { code?: unknown; data?: { code?: unknown } | null } | null;
+  if (err?.code === 'NOTES_STALE' || err?.data?.code === 'NOTES_STALE') return true;
+  return error instanceof Error && error.message === 'NOTES_STALE';
+}
 
 type SaveNotesFeedback =
   | { highlightId: string; kind: 'saved' | 'alreadySaved' | 'tooLong' | 'stale' }
@@ -62,9 +88,11 @@ export function CopyButton({
   const mountedRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seqRef = useRef(0);
+  const copyInFlightRef = useRef(false);
 
   useEffect(() => {
     seqRef.current += 1;
+    copyInFlightRef.current = false;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -77,6 +105,7 @@ export function CopyButton({
     return () => {
       mountedRef.current = false;
       seqRef.current += 1;
+      copyInFlightRef.current = false;
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
@@ -103,10 +132,25 @@ export function CopyButton({
         disabled={disabled || text === ''}
         {...(testId ? { 'data-testid': testId } : {})}
         onClick={() => {
+          if (disabled || text === '' || copyInFlightRef.current) return;
+          copyInFlightRef.current = true;
           const seq = ++seqRef.current;
+          if (timerRef.current !== null) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+          }
           void (async () => {
-            const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
-            const ok = await copyTranscriptQuote(text, clipboard);
+            let ok = false;
+            try {
+              const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+              ok = await copyTranscriptQuote(text, clipboard);
+            } catch {
+              ok = false;
+            } finally {
+              if (seqRef.current === seq) {
+                copyInFlightRef.current = false;
+              }
+            }
             if (!mountedRef.current || seqRef.current !== seq) return;
             if (timerRef.current !== null) {
               clearTimeout(timerRef.current);
@@ -156,27 +200,55 @@ export function MeetingHighlights({
   const [scope, setScope] = useState<HighlightScope>('all');
   const [error, setError] = useState<unknown>(null);
   const [saveFeedback, setSaveFeedback] = useState<SaveNotesFeedback | null>(null);
+  const mountedRef = useRef(true);
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
+  const lastMeetingIdRef = useRef(meetingId);
+  const onNotesSavedRef = useRef(onNotesSaved);
+  onNotesSavedRef.current = onNotesSaved;
   const saveInFlightRef = useRef(false);
+  const saveSeqRef = useRef(0);
+  const removeInFlightRef = useRef(false);
+  const removeSeqRef = useRef(0);
 
   useEffect(() => {
-    setScope('all');
-    setError(null);
-    setSaveFeedback(null);
-  }, [meetingId]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      saveSeqRef.current += 1;
+      saveInFlightRef.current = false;
+      removeSeqRef.current += 1;
+      removeInFlightRef.current = false;
+    };
+  }, []);
 
   const remove = useMutation({
-    mutationFn: ({ highlightId, targetMeetingId }: { highlightId: string; targetMeetingId: string }) =>
-      orpc.meetings.highlight.remove.call({ meetingId: targetMeetingId, highlightId }),
-    onSuccess: (_res, vars) => {
-      if (meetingIdRef.current === vars.targetMeetingId) {
-        setSaveFeedback((prev) => (prev?.highlightId === vars.highlightId ? null : prev));
+    mutationFn: ({
+      highlightId,
+      targetMeetingId,
+    }: {
+      highlightId: string;
+      targetMeetingId: string;
+      seq: number;
+    }) => orpc.meetings.highlight.remove.call({ meetingId: targetMeetingId, highlightId }),
+    onSettled: (_data, _err, vars) => {
+      if (meetingIdRef.current === vars.targetMeetingId && vars.seq === removeSeqRef.current) {
+        removeInFlightRef.current = false;
       }
-      void refreshHighlights();
+    },
+    onSuccess: (_res, vars) => {
+      void refreshMeetingHighlights(vars.targetMeetingId);
+      if (!mountedRef.current || meetingIdRef.current !== vars.targetMeetingId || vars.seq !== removeSeqRef.current) {
+        return;
+      }
+      setError(null);
+      setSaveFeedback((prev) => (prev?.highlightId === vars.highlightId ? null : prev));
     },
     onError: (err, vars) => {
-      if (meetingIdRef.current === vars.targetMeetingId) setError(err);
+      if (!mountedRef.current || meetingIdRef.current !== vars.targetMeetingId || vars.seq !== removeSeqRef.current) {
+        return;
+      }
+      setError(err);
     },
   });
 
@@ -189,6 +261,7 @@ export function MeetingHighlights({
       highlight: Highlight;
       formattedLines: string[];
       targetMeetingId: string;
+      seq: number;
     }): Promise<SaveNotesOutcome> => {
       if (formattedLines.length === 0) {
         return { kind: 'empty', highlightId: highlight.id };
@@ -211,18 +284,21 @@ export function MeetingHighlights({
       });
       const savedBody = done.saved ? appended.body : '';
       queryClient.setQueryData(notesQueryKey, { meetingId: targetMeetingId, body: savedBody, updatedAt: done.updatedAt });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
+      refreshMeetingNotes(targetMeetingId);
       return { kind: 'saved', highlightId: highlight.id, body: savedBody, updatedAt: done.updatedAt };
     },
-    onSettled: () => {
-      saveInFlightRef.current = false;
+    onSettled: (_data, _err, vars) => {
+      if (meetingIdRef.current === vars.targetMeetingId && vars.seq === saveSeqRef.current) {
+        saveInFlightRef.current = false;
+      }
     },
     onSuccess: (outcome, vars) => {
-      if (meetingIdRef.current !== vars.targetMeetingId) return;
+      if (!mountedRef.current || meetingIdRef.current !== vars.targetMeetingId || vars.seq !== saveSeqRef.current) {
+        return;
+      }
       if (outcome.kind === 'saved') {
         setSaveFeedback({ highlightId: outcome.highlightId, kind: 'saved' });
-        onNotesSaved?.({ body: outcome.body, updatedAt: outcome.updatedAt });
+        onNotesSavedRef.current?.({ body: outcome.body, updatedAt: outcome.updatedAt });
       } else if (outcome.kind === 'alreadySaved') {
         setSaveFeedback({ highlightId: outcome.highlightId, kind: 'alreadySaved' });
       } else if (outcome.kind === 'tooLong') {
@@ -230,18 +306,42 @@ export function MeetingHighlights({
       }
     },
     onError: (err, vars) => {
-      const code = (err as { code?: unknown } | null)?.code;
-      if (code === 'NOTES_STALE') {
-        void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+      const stale = isNotesStaleError(err);
+      if (stale) {
+        refreshMeetingNotesOnly(vars.targetMeetingId);
       }
-      if (meetingIdRef.current !== vars.targetMeetingId) return;
-      if (code === 'NOTES_STALE') {
+      if (!mountedRef.current || meetingIdRef.current !== vars.targetMeetingId || vars.seq !== saveSeqRef.current) {
+        return;
+      }
+      if (stale) {
         setSaveFeedback({ highlightId: vars.highlight.id, kind: 'stale' });
       } else {
         setSaveFeedback({ highlightId: vars.highlight.id, kind: 'error', message: errorMessage(err) });
       }
     },
   });
+
+  const saveResetRef = useRef(saveToNotes.reset);
+  saveResetRef.current = saveToNotes.reset;
+  const removeResetRef = useRef(remove.reset);
+  removeResetRef.current = remove.reset;
+
+  useEffect(() => {
+    if (lastMeetingIdRef.current === meetingId) return;
+    lastMeetingIdRef.current = meetingId;
+    saveSeqRef.current += 1;
+    saveInFlightRef.current = false;
+    removeSeqRef.current += 1;
+    removeInFlightRef.current = false;
+    saveResetRef.current();
+    removeResetRef.current();
+    setScope('all');
+    setError(null);
+    setSaveFeedback(null);
+  }, [meetingId]);
+
+  const savePending = saveToNotes.isPending && saveToNotes.variables?.targetMeetingId === meetingId;
+  const removePending = remove.isPending && remove.variables?.targetMeetingId === meetingId;
 
   const highlights = useMemo(() => (list.error || !list.data ? [] : list.data.highlights), [list.error, list.data]);
   // A failed transcript read shows the marks by their time alone, never lines of an earlier read.
@@ -392,17 +492,19 @@ export function MeetingHighlights({
                         className="max-md:min-h-11"
                         aria-label={t('saveToNotesAria', { time })}
                         data-testid="highlight-save-to-notes"
-                        loading={saveToNotes.isPending && saveToNotes.variables?.highlight.id === h.id}
-                        disabled={saveToNotes.isPending}
+                        loading={savePending && saveToNotes.variables?.highlight.id === h.id}
+                        disabled={savePending}
                         onClick={() => {
-                          if (saveInFlightRef.current || saveToNotes.isPending) return;
+                          if (saveInFlightRef.current || savePending) return;
                           saveInFlightRef.current = true;
+                          const seq = ++saveSeqRef.current;
                           setError(null);
                           setSaveFeedback(null);
                           saveToNotes.mutate({
                             highlight: h,
                             formattedLines: formattedNoteLines,
                             targetMeetingId: meetingId,
+                            seq,
                           });
                         }}
                       >
@@ -415,10 +517,15 @@ export function MeetingHighlights({
                         size="sm"
                         variant="ghost"
                         className="max-md:min-h-11"
-                        loading={remove.isPending && remove.variables?.highlightId === h.id}
+                        data-testid="highlight-remove"
+                        loading={removePending && remove.variables?.highlightId === h.id}
+                        disabled={removePending}
                         onClick={() => {
+                          if (removeInFlightRef.current || removePending) return;
+                          removeInFlightRef.current = true;
+                          const seq = ++removeSeqRef.current;
                           setError(null);
-                          remove.mutate({ highlightId: h.id, targetMeetingId: meetingId });
+                          remove.mutate({ highlightId: h.id, targetMeetingId: meetingId, seq });
                         }}
                       >
                         {t('remove')}

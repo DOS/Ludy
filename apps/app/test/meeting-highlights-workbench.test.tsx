@@ -27,6 +27,7 @@ import { filterTranscriptSegments, foldSegmentWords } from '../src/lib/transcrip
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const MEETING_ID = '00000000-0000-4000-8000-000000009701';
+const MEETING_B = '00000000-0000-4000-8000-000000009702';
 
 const state = vi.hoisted(() => ({
   client: null as unknown as import('@tanstack/react-query').QueryClient,
@@ -36,6 +37,10 @@ const state = vi.hoisted(() => ({
   notesGetCalls: [] as Array<{ meetingId: string }>,
   notesSaveCalls: [] as Array<{ meetingId: string; body: string; basedOn?: string | null }>,
   notesSaveError: null as unknown,
+  notesGetHandler: null as null | ((input: { meetingId: string }) => Promise<{ meetingId: string; body: string; updatedAt: string | null }>),
+  notesSaveHandler: null as null | ((input: { meetingId: string; body: string; basedOn?: string | null }) => Promise<{ meetingId: string; saved: boolean; updatedAt: string | null }>),
+  highlightRemoveCalls: [] as Array<{ meetingId: string; highlightId: string }>,
+  highlightRemoveHandler: null as null | ((input: { meetingId: string; highlightId: string }) => Promise<unknown>),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -86,15 +91,23 @@ vi.mock('../src/lib/api.ts', async () => {
             if (route === 'meetings.results.notesGet') {
               const meetingId = String(input.meetingId ?? MEETING_ID);
               state.notesGetCalls.push({ meetingId });
+              if (state.notesGetHandler) return state.notesGetHandler({ meetingId });
               return { meetingId, body: state.notesBody, updatedAt: state.notesUpdatedAt };
             }
             if (route === 'meetings.results.notesSave') {
               const payload = input as { meetingId: string; body: string; basedOn?: string | null };
               state.notesSaveCalls.push(payload);
+              if (state.notesSaveHandler) return state.notesSaveHandler(payload);
               if (state.notesSaveError !== null) throw state.notesSaveError;
               state.notesBody = payload.body;
               state.notesUpdatedAt = `2026-12-17T22:00:0${state.notesSaveCalls.length}.000Z`;
               return { meetingId: payload.meetingId, saved: payload.body !== '', updatedAt: state.notesUpdatedAt };
+            }
+            if (route === 'meetings.highlight.remove') {
+              const payload = input as { meetingId: string; highlightId: string };
+              state.highlightRemoveCalls.push(payload);
+              if (state.highlightRemoveHandler) return state.highlightRemoveHandler(payload);
+              return { removed: true };
             }
             return {};
           };
@@ -169,6 +182,16 @@ async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 6; i += 1) {
     await Promise.resolve();
   }
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 function seedMeetingQueries(
@@ -348,6 +371,10 @@ describe('MeetingHighlights & MeetingNotes workbench DOM flows (#9701)', () => {
     state.notesGetCalls.length = 0;
     state.notesSaveCalls.length = 0;
     state.notesSaveError = null;
+    state.notesGetHandler = null;
+    state.notesSaveHandler = null;
+    state.highlightRemoveCalls.length = 0;
+    state.highlightRemoveHandler = null;
     state.notesBody = '';
     state.notesUpdatedAt = null;
   });
@@ -673,6 +700,511 @@ describe('MeetingHighlights & MeetingNotes workbench DOM flows (#9701)', () => {
     } finally {
       clearSpy.mockRestore();
       vi.useRealTimers();
+    }
+  });
+
+  it('prevents duplicate remove RPCs on rapid double-click, disables all Remove buttons while pending, and clears stale errors on success (#10146)', async () => {
+    const transcript: Transcript = {
+      meetingId: MEETING_ID,
+      isRecorder: true,
+      stage: 'published',
+      segments: [
+        makeSegment('s1', 20, 'Hùng', 'Báo giá cho khách Á Châu'),
+        makeSegment('s2', 40, 'Lan', 'Chốt lịch giao hàng'),
+      ],
+    };
+    const highlights = [
+      makeHighlight('h1', 20, 20, true, null),
+      makeHighlight('h2', 40, 40, true, null),
+    ];
+    seedMeetingQueries(MEETING_ID, transcript, highlights);
+
+    const { container, render } = mount(
+      <MeetingHighlights meetingId={MEETING_ID} isRecorder onJump={() => undefined} />,
+      'vi',
+    );
+    await render();
+
+    // First, trigger a remove error so we verify a later successful remove clears stale error state.
+    state.highlightRemoveHandler = async () => {
+      throw new Error('Remove failed once');
+    };
+    await act(async () => {
+      clickNode(container.querySelectorAll('[data-testid="highlight-remove"]')[0]);
+      await flushMicrotasks();
+    });
+    expect(container.textContent).toContain('Remove failed once');
+
+    // Now defer remove and rapid double-click h1 + click h2 in the same tick.
+    const pendingRemove = createDeferred<{ removed: boolean }>();
+    state.highlightRemoveHandler = () => pendingRemove.promise;
+    const removeBtnsBefore = container.querySelectorAll('[data-testid="highlight-remove"]');
+    expect(removeBtnsBefore).toHaveLength(2);
+    expect(removeBtnsBefore[0]?.className).toContain('max-md:min-h-11');
+
+    await act(async () => {
+      clickNode(removeBtnsBefore[0]);
+      clickNode(removeBtnsBefore[0]);
+      clickNode(removeBtnsBefore[1]);
+      await flushMicrotasks();
+    });
+
+    expect(state.highlightRemoveCalls).toEqual([
+      { meetingId: MEETING_ID, highlightId: 'h1' },
+      { meetingId: MEETING_ID, highlightId: 'h1' },
+    ]);
+    const removeBtnsPending = container.querySelectorAll('[data-testid="highlight-remove"]');
+    expect(removeBtnsPending[0]?.hasAttribute('disabled')).toBe(true);
+    expect(removeBtnsPending[1]?.hasAttribute('disabled')).toBe(true);
+    expect(removeBtnsPending[0]?.getAttribute('aria-busy')).toBe('true');
+    expect(removeBtnsPending[1]?.getAttribute('aria-busy')).toBeNull();
+
+    // Resolve the pending remove -> unlocks buttons and clears stale error.
+    await act(async () => {
+      pendingRemove.resolve({ removed: true });
+      await flushMicrotasks();
+    });
+    expect(container.textContent).not.toContain('Remove failed once');
+    const removeBtnsAfter = container.querySelectorAll('[data-testid="highlight-remove"]');
+    expect(removeBtnsAfter[0]?.hasAttribute('disabled')).toBe(false);
+    expect(removeBtnsAfter[1]?.hasAttribute('disabled')).toBe(false);
+
+    // Subsequent remove works cleanly after lock release.
+    state.highlightRemoveHandler = null;
+    await act(async () => {
+      clickNode(removeBtnsAfter[1]);
+      await flushMicrotasks();
+    });
+    expect(state.highlightRemoveCalls).toHaveLength(3);
+    expect(state.highlightRemoveCalls[2]).toEqual({ meetingId: MEETING_ID, highlightId: 'h2' });
+  });
+
+  it('unlocks Meeting B immediately on meetingId switch while saveToNotes is pending on Meeting A and ignores stale callbacks (#10146)', async () => {
+    const transcriptA: Transcript = {
+      meetingId: MEETING_ID,
+      isRecorder: true,
+      stage: 'published',
+      segments: [makeSegment('sA', 20, 'Hùng', 'Chốt giá cuộc họp A')],
+    };
+    const transcriptB: Transcript = {
+      meetingId: MEETING_B,
+      isRecorder: true,
+      stage: 'published',
+      segments: [makeSegment('sB', 30, 'Lan', 'Chốt giá cuộc họp B')],
+    };
+    seedMeetingQueries(MEETING_ID, transcriptA, [makeHighlight('hA', 20, 20, true, null)], '', null);
+    seedMeetingQueries(MEETING_B, transcriptB, [makeHighlight('hB', 30, 30, true, null)], '', null);
+
+    const saveA1 = createDeferred<{ meetingId: string; saved: boolean; updatedAt: string | null }>();
+    const saveB1 = createDeferred<{ meetingId: string; saved: boolean; updatedAt: string | null }>();
+    const saveA2 = createDeferred<{ meetingId: string; saved: boolean; updatedAt: string | null }>();
+    const saveA3 = createDeferred<{ meetingId: string; saved: boolean; updatedAt: string | null }>();
+    let aSaveCount = 0;
+
+    state.notesGetHandler = async ({ meetingId }) => ({ meetingId, body: '', updatedAt: null });
+    state.notesSaveHandler = (payload) => {
+      if (payload.meetingId === MEETING_ID) {
+        aSaveCount += 1;
+        if (aSaveCount === 1) return saveA1.promise;
+        if (aSaveCount === 2) return saveA2.promise;
+        return saveA3.promise;
+      }
+      return saveB1.promise;
+    };
+
+    const onNotesSaved = vi.fn();
+    const { container, render } = mount(
+      <MeetingHighlights meetingId={MEETING_ID} isRecorder onJump={() => undefined} onNotesSaved={onNotesSaved} />,
+      'vi',
+    );
+    await render();
+
+    // Start save on Meeting A (stays pending).
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="highlight-save-to-notes"]'));
+      await flushMicrotasks();
+    });
+    expect(state.notesSaveCalls).toHaveLength(1);
+    expect(state.notesSaveCalls[0]?.meetingId).toBe(MEETING_ID);
+
+    // Switch to Meeting B while Meeting A save is still pending -> Meeting B is immediately unlocked.
+    await render(
+      <MeetingHighlights meetingId={MEETING_B} isRecorder onJump={() => undefined} onNotesSaved={onNotesSaved} />,
+    );
+    const saveBtnB = container.querySelector('[data-testid="highlight-save-to-notes"]');
+    expect(saveBtnB?.hasAttribute('disabled')).toBe(false);
+
+    await act(async () => {
+      clickNode(saveBtnB);
+      await flushMicrotasks();
+    });
+    expect(state.notesSaveCalls).toHaveLength(2);
+    expect(state.notesSaveCalls[1]?.meetingId).toBe(MEETING_B);
+
+    // Meeting A settles while Meeting B is still pending: must NOT notify Meeting B or clear Meeting B's in-flight lock.
+    await act(async () => {
+      saveA1.resolve({ meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-19T01:00:00.000Z' });
+      await flushMicrotasks();
+    });
+    expect(onNotesSaved).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="highlight-save-status"]')?.textContent).toBe('');
+
+    // Clicking Save on Meeting B again while saveB1 is pending must still be blocked.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="highlight-save-to-notes"]'));
+      await flushMicrotasks();
+    });
+    expect(state.notesSaveCalls).toHaveLength(2);
+
+    // Now Meeting B resolves cleanly.
+    await act(async () => {
+      saveB1.resolve({ meetingId: MEETING_B, saved: true, updatedAt: '2026-12-19T01:00:02.000Z' });
+      await flushMicrotasks();
+    });
+    expect(onNotesSaved).toHaveBeenCalledTimes(1);
+    expect(onNotesSaved).toHaveBeenCalledWith({
+      body: '[00:30] Lan: Chốt giá cuộc họp B',
+      updatedAt: '2026-12-19T01:00:02.000Z',
+    });
+    expect(container.querySelector('[data-testid="highlight-save-status"]')?.textContent).toBe(
+      viMessages.meetings.highlights.savedToNotes,
+    );
+
+    // Verify A -> B -> A round-trip with a stale error from saveA2 while saveA3 is in flight.
+    await render(
+      <MeetingHighlights meetingId={MEETING_ID} isRecorder onJump={() => undefined} onNotesSaved={onNotesSaved} />,
+    );
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="highlight-save-to-notes"]'));
+      await flushMicrotasks();
+    });
+    expect(state.notesSaveCalls).toHaveLength(3);
+
+    await render(
+      <MeetingHighlights meetingId={MEETING_B} isRecorder onJump={() => undefined} onNotesSaved={onNotesSaved} />,
+    );
+    await render(
+      <MeetingHighlights meetingId={MEETING_ID} isRecorder onJump={() => undefined} onNotesSaved={onNotesSaved} />,
+    );
+    expect(container.querySelector('[data-testid="highlight-save-to-notes"]')?.hasAttribute('disabled')).toBe(false);
+
+    // Trigger a fresh saveA3 on Meeting A while saveA2 is still pending.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="highlight-save-to-notes"]'));
+      await flushMicrotasks();
+    });
+    expect(state.notesSaveCalls).toHaveLength(4);
+
+    // Stale saveA2 rejects: must neither show an error nor clear saveA3's lock.
+    await act(async () => {
+      saveA2.reject(new Error('stale A2 error'));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="highlight-save-error"]')).toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="highlight-save-to-notes"]'));
+      await flushMicrotasks();
+    });
+    expect(state.notesSaveCalls).toHaveLength(4);
+
+    // Resolve saveA3 -> updates Meeting A cleanly.
+    await act(async () => {
+      saveA3.resolve({ meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-19T01:00:05.000Z' });
+      await flushMicrotasks();
+    });
+    expect(onNotesSaved).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-testid="highlight-save-status"]')?.textContent).toBe(
+      viMessages.meetings.highlights.savedToNotes,
+    );
+  });
+
+  it('unlocks Meeting B immediately on meetingId switch while remove is pending on Meeting A and ignores stale remove errors (#10146)', async () => {
+    const transcriptA: Transcript = {
+      meetingId: MEETING_ID,
+      isRecorder: true,
+      stage: 'published',
+      segments: [makeSegment('sA', 20, 'Hùng', 'Đoạn A')],
+    };
+    const transcriptB: Transcript = {
+      meetingId: MEETING_B,
+      isRecorder: true,
+      stage: 'published',
+      segments: [makeSegment('sB', 30, 'Lan', 'Đoạn B')],
+    };
+    seedMeetingQueries(MEETING_ID, transcriptA, [makeHighlight('hA', 20, 20, true, null)]);
+    seedMeetingQueries(MEETING_B, transcriptB, [makeHighlight('hB', 30, 30, true, null)]);
+
+    const removeA = createDeferred<{ removed: boolean }>();
+    const removeB = createDeferred<{ removed: boolean }>();
+    state.highlightRemoveHandler = (payload) => (payload.meetingId === MEETING_ID ? removeA.promise : removeB.promise);
+
+    const { container, render } = mount(
+      <MeetingHighlights meetingId={MEETING_ID} isRecorder onJump={() => undefined} />,
+      'vi',
+    );
+    await render();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="highlight-remove"]'));
+      await flushMicrotasks();
+    });
+    expect(state.highlightRemoveCalls).toEqual([{ meetingId: MEETING_ID, highlightId: 'hA' }]);
+
+    // Switch to Meeting B -> Remove button is immediately enabled and fires Remove on B.
+    await render(<MeetingHighlights meetingId={MEETING_B} isRecorder onJump={() => undefined} />);
+    const removeBtnB = container.querySelector('[data-testid="highlight-remove"]');
+    expect(removeBtnB?.hasAttribute('disabled')).toBe(false);
+
+    await act(async () => {
+      clickNode(removeBtnB);
+      await flushMicrotasks();
+    });
+    expect(state.highlightRemoveCalls).toEqual([
+      { meetingId: MEETING_ID, highlightId: 'hA' },
+      { meetingId: MEETING_B, highlightId: 'hB' },
+    ]);
+
+    // Meeting A's remove fails while Meeting B's remove is pending -> no error leak and no premature unlock on B.
+    await act(async () => {
+      removeA.reject(new Error('stale remove error A'));
+      await flushMicrotasks();
+    });
+    expect(container.textContent).not.toContain('stale remove error A');
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="highlight-remove"]'));
+      await flushMicrotasks();
+    });
+    expect(state.highlightRemoveCalls).toHaveLength(2);
+
+    await act(async () => {
+      removeB.resolve({ removed: true });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="highlight-remove"]')?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('does not invoke onNotesSaved or update state when unmounted while saveToNotes or remove is in flight (#10146)', async () => {
+    const transcript: Transcript = {
+      meetingId: MEETING_ID,
+      isRecorder: true,
+      stage: 'published',
+      segments: [makeSegment('s1', 20, 'Hùng', 'Báo giá khách hàng')],
+    };
+    seedMeetingQueries(MEETING_ID, transcript, [makeHighlight('h1', 20, 20, true, null)], '', null);
+
+    const saveDeferred = createDeferred<{ meetingId: string; saved: boolean; updatedAt: string | null }>();
+    const removeDeferred = createDeferred<{ removed: boolean }>();
+    state.notesGetHandler = async ({ meetingId }) => ({ meetingId, body: '', updatedAt: null });
+    state.notesSaveHandler = () => saveDeferred.promise;
+    state.highlightRemoveHandler = () => removeDeferred.promise;
+
+    const onNotesSaved = vi.fn();
+    const { container, root, render } = mount(
+      <MeetingHighlights meetingId={MEETING_ID} isRecorder onJump={() => undefined} onNotesSaved={onNotesSaved} />,
+      'vi',
+    );
+    await render();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="highlight-save-to-notes"]'));
+      clickNode(container.querySelector('[data-testid="highlight-remove"]'));
+      await flushMicrotasks();
+    });
+    expect(state.notesSaveCalls).toHaveLength(1);
+    expect(state.highlightRemoveCalls).toHaveLength(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+    domHarness.setMountedRoot(null);
+
+    await act(async () => {
+      saveDeferred.resolve({ meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-19T02:00:00.000Z' });
+      removeDeferred.reject(new Error('unmounted remove error'));
+      await flushMicrotasks();
+    });
+    expect(onNotesSaved).not.toHaveBeenCalled();
+  });
+
+  it('scopes query invalidations on save, NOTES_STALE, and remove strictly to targetMeetingId (#10146)', async () => {
+    const transcriptA: Transcript = {
+      meetingId: MEETING_ID,
+      isRecorder: true,
+      stage: 'published',
+      segments: [
+        makeSegment('s1', 20, 'Hùng', 'Báo giá 1'),
+        makeSegment('s2', 40, 'Lan', 'Báo giá 2'),
+      ],
+    };
+    const transcriptB: Transcript = {
+      meetingId: MEETING_B,
+      isRecorder: true,
+      stage: 'published',
+      segments: [makeSegment('sB', 20, 'Minh', 'Ghi chú B')],
+    };
+    seedMeetingQueries(MEETING_B, transcriptB, [makeHighlight('hB', 20, 20, true, null)], 'Ghi chú B', '2026-12-17T20:00:00.000Z');
+    seedMeetingQueries(MEETING_ID, transcriptA, [
+      makeHighlight('h1', 20, 20, true, null),
+      makeHighlight('h2', 40, 40, true, null),
+    ], 'Ghi chú A', '2026-12-17T21:00:00.000Z');
+    state.client.setQueryData(['meetings', 'notesMinutes', 'status', MEETING_ID], { state: 'none' });
+    state.client.setQueryData(['meetings', 'notesMinutes', 'status', MEETING_B], { state: 'none' });
+
+    const invalidateSpy = vi.spyOn(state.client, 'invalidateQueries');
+    try {
+      const { container, render } = mount(
+        <MeetingHighlights meetingId={MEETING_ID} isRecorder onJump={() => undefined} />,
+        'vi',
+      );
+      await render();
+
+      // 1. Successful saveToNotes invalidates only Meeting A's notesGet and notesMinutes.status.
+      await act(async () => {
+        clickNode(container.querySelectorAll('[data-testid="highlight-save-to-notes"]')[0]);
+        await flushMicrotasks();
+      });
+      const saveKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(saveKeys).toEqual([
+        ['meetings', 'results', 'notesGet', MEETING_ID],
+        ['meetings', 'notesMinutes', 'status', MEETING_ID],
+      ]);
+      expect(state.client.getQueryState(['meetings', 'results', 'notesGet', MEETING_B])?.isInvalidated).toBe(false);
+      expect(state.client.getQueryState(['meetings', 'notesMinutes', 'status', MEETING_B])?.isInvalidated).toBe(false);
+
+      // 2. NOTES_STALE error invalidates only Meeting A's notesGet.
+      invalidateSpy.mockClear();
+      state.notesSaveError = { code: 'NOTES_STALE' };
+      await act(async () => {
+        clickNode(container.querySelectorAll('[data-testid="highlight-save-to-notes"]')[1]);
+        await flushMicrotasks();
+      });
+      const staleKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(staleKeys).toEqual([['meetings', 'results', 'notesGet', MEETING_ID]]);
+      expect(state.client.getQueryState(['meetings', 'results', 'notesGet', MEETING_B])?.isInvalidated).toBe(false);
+
+      // 3. Successful remove invalidates only Meeting A's highlight.list.
+      invalidateSpy.mockClear();
+      await act(async () => {
+        clickNode(container.querySelectorAll('[data-testid="highlight-remove"]')[0]);
+        await flushMicrotasks();
+      });
+      const removeKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(removeKeys).toEqual([['meetings', 'highlight', 'list', MEETING_ID]]);
+      expect(state.client.getQueryState(['meetings', 'highlight', 'list', MEETING_B])?.isInvalidated).toBe(false);
+    } finally {
+      invalidateSpy.mockRestore();
+    }
+  });
+
+  it('catches throwing clipboard adapters in CopyButton without unhandled rejections and prevents concurrent copy overlap (#10146)', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      // 1. Throwing navigator.clipboard getter transitions cleanly to failed.
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {
+          get clipboard(): Clipboard {
+            throw new Error('clipboard getter blocked');
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      const { container, render } = mount(<CopyButton text="[00:10] Lan: Chốt giá" testId="unit-copy-hardened" />, 'en');
+      await render();
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="unit-copy-hardened"]'));
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="unit-copy-hardened-status"]')?.textContent).toBe(
+        en.meetings.highlights.copyFailed,
+      );
+
+      // 2. Throwing clipboard.writeText getter (rejects copyTranscriptQuote before its try block) transitions cleanly to failed.
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {
+          clipboard: {
+            get writeText() {
+              throw new Error('writeText getter denied');
+            },
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+      await render(<CopyButton text="[00:20] Hùng: Đổi nội dung" testId="unit-copy-hardened" />);
+      expect(container.querySelector('[data-testid="unit-copy-hardened-status"]')?.textContent).toBe('');
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="unit-copy-hardened"]'));
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="unit-copy-hardened-status"]')?.textContent).toBe(
+        en.meetings.highlights.copyFailed,
+      );
+
+      // 3. Concurrent clicks while writeText is pending do not overlap, and text change unblocks the new copy.
+      const copy1 = createDeferred<void>();
+      const copy2 = createDeferred<void>();
+      const written: string[] = [];
+      let callIndex = 0;
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {
+          clipboard: {
+            writeText: vi.fn((text: string) => {
+              written.push(text);
+              callIndex += 1;
+              return callIndex === 1 ? copy1.promise : copy2.promise;
+            }),
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      await render(<CopyButton text="[00:30] Lan: Bản 1" testId="unit-copy-hardened" />);
+      const btn = container.querySelector('[data-testid="unit-copy-hardened"]');
+      await act(async () => {
+        clickNode(btn);
+        clickNode(btn);
+        await flushMicrotasks();
+      });
+      expect(written).toEqual(['[00:30] Lan: Bản 1']);
+
+      // Changing text while copy1 is pending unblocks copying text 2; stale copy1 resolution is ignored.
+      await render(<CopyButton text="[00:40] Hùng: Bản 2" testId="unit-copy-hardened" />);
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="unit-copy-hardened"]'));
+        await flushMicrotasks();
+      });
+      expect(written).toEqual(['[00:30] Lan: Bản 1', '[00:40] Hùng: Bản 2']);
+
+      await act(async () => {
+        copy1.resolve();
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="unit-copy-hardened-status"]')?.textContent).toBe('');
+
+      // While copy2 is still pending, rapid click is still blocked even after stale copy1 settled.
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="unit-copy-hardened"]'));
+        await flushMicrotasks();
+      });
+      expect(written).toEqual(['[00:30] Lan: Bản 1', '[00:40] Hùng: Bản 2']);
+
+      await act(async () => {
+        copy2.resolve();
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[data-testid="unit-copy-hardened-status"]')?.textContent).toBe(
+        en.meetings.highlights.copied,
+      );
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
     }
   });
 });
