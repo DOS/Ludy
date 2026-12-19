@@ -20,9 +20,9 @@ import { CompanyAvatar } from '../components/company-avatar.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
 import { DealBoard, DealsEmpty } from '../components/deal-board.tsx';
+import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
-import { DealSheet, type DealSheetTarget } from '../components/deal-sheet.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
 import { SalesWeekCard } from '../components/sales-week-card.tsx';
 import { SALES_PROCESS_ID } from '../components/sales-process-card.tsx';
@@ -191,11 +191,10 @@ export function DealsPage() {
   const canEdit = role === 'owner' || role === 'admin' || role === 'member';
   const members = org.data?.members ?? [];
   const canManage = role === 'owner' || role === 'admin';
-  const [sheet, setSheet] = useState<DealSheetTarget | null>(null);
-  const [dismissedDealId, setDismissedDealId] = useState<string | null>(null);
+  const [createDialog, setCreateDialog] = useState<{ open: boolean; initialStageId?: string | null }>({ open: false });
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
-  const routeSearch = useSearch({ strict: false }) as { deal?: string; quote?: string } | undefined;
+  const routeSearch = useSearch({ strict: false }) as { deal?: string; quote?: string; tab?: View } | undefined;
   const fallbackTarget = (() => {
     try {
       return readDealTarget(window.location.search);
@@ -205,59 +204,30 @@ export function DealsPage() {
   })();
   const deepDealId = routeSearch?.deal ?? fallbackTarget?.dealId ?? null;
   const deepQuoteId = routeSearch?.quote ?? fallbackTarget?.quoteId ?? null;
+  // Backwards-compatible deep-link redirect (#10329): ?deal=<uuid>[&quote=<uuid>] lands on /$slug/deals/$dealId.
   useEffect(() => {
-    if (deepDealId === null) setDismissedDealId(null);
-  }, [deepDealId]);
-  const deepDealQuery = useQuery({
-    ...orpc.crm.deals.get.queryOptions({ input: { dealId: deepDealId ?? '00000000-0000-0000-0000-000000000000' } }),
-    enabled: deepDealId !== null && sheet === null && dismissedDealId !== deepDealId,
-  });
-  const activeSheet: DealSheetTarget | null =
-    sheet ??
-    (deepDealQuery.data && deepDealId === deepDealQuery.data.id && dismissedDealId !== deepDealId
-      ? { kind: 'deal', deal: deepDealQuery.data, focusQuotes: deepQuoteId !== null }
-      : null);
-  const closeSheet = () => {
-    setSheet(null);
-    if (deepDealId) {
-      setDismissedDealId(deepDealId);
-      let currentTab: DealView | undefined;
-      let startPath = '';
-      try {
-        currentTab = readDealView(window.location.search);
-        startPath = window.location.pathname;
-      } catch {
-        currentTab = undefined;
-      }
-      // Clear deal/quote via TanStack Router so useSearch and browser history stay synchronized.
-      void navigate({
-        to: '/$slug/deals',
-        params: { slug },
-        search: {},
-        replace: true,
-        resetScroll: false,
-      })
-        .then(() => {
-          if (currentTab) {
-            try {
-              if (window.location.pathname === startPath) {
-                window.history.replaceState(window.history.state, '', `${window.location.pathname}${withDealView(window.location.search, currentTab)}${window.location.hash}`);
-              }
-            } catch {
-              // Ignore when running outside a browser window.
-            }
-          }
-        })
-        .catch(() => {});
-    }
+    if (!deepDealId) return;
+    void navigate({
+      to: '/$slug/deals/$dealId',
+      params: { slug, dealId: deepDealId },
+      search: deepQuoteId ? { quote: deepQuoteId, tab: 'quotes' } : {},
+      replace: true,
+    });
+  }, [deepDealId, deepQuoteId, navigate, slug]);
+  const openDealDetail = (dealId: string) => {
+    void navigate({ to: '/$slug/deals/$dealId', params: { slug, dealId }, search: {} });
   };
   const [view, setViewState] = useState<View>(() => {
+    if (routeSearch?.tab) return routeSearch.tab;
     try {
       return readDealView(window.location.search) ?? (wideScreen() ? 'board' : 'list');
     } catch {
       return 'board';
     }
   });
+  useEffect(() => {
+    if (routeSearch?.tab) setViewState(routeSearch.tab);
+  }, [routeSearch?.tab]);
   const setView = (next: View) => {
     setViewState(next);
     try {
@@ -425,25 +395,17 @@ export function DealsPage() {
             </Link>
           )}
           {canEdit && !noDeals && (
-            <Button size="sm" className={`shrink-0 ${PHONE_TARGET}`} onClick={() => setSheet({ kind: 'new' })}>
+            <Button size="sm" className={`shrink-0 ${PHONE_TARGET}`} onClick={() => setCreateDialog({ open: true })}>
               {t('add')}
             </Button>
           )}
         </div>
       </header>
-      {deepDealId !== null && dismissedDealId !== deepDealId && deepDealQuery.isError && (
-        <ErrorText>{errorMessage(deepDealQuery.error)}</ErrorText>
-      )}
       {view === 'next' ? (
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
       ) : view === 'reports' ? (
         <div className="space-y-4" data-testid="deals-reports-panel">
-          <SalesWeekCard
-            onOpenDeal={(dealId) => {
-              setDismissedDealId(null);
-              void navigate({ to: '/$slug/deals', params: { slug }, search: { deal: dealId } });
-            }}
-          />
+          <SalesWeekCard onOpenDeal={(dealId) => openDealDetail(dealId)} />
           {kpi.ready && (
             <StatStrip columns={4} data-testid="deals-stat-strip">
               <StatCard
@@ -506,8 +468,8 @@ export function DealsPage() {
             <DealBoard
               members={members}
               canEdit={canEdit}
-              onAdd={(stageId) => setSheet({ kind: 'new', ...(stageId ? { initialStageId: stageId } : {}) })}
-              onOpen={(deal) => setSheet({ kind: 'deal', deal })}
+              onAdd={(stageId) => setCreateDialog({ open: true, ...(stageId ? { initialStageId: stageId } : {}) })}
+              onOpen={(deal) => openDealDetail(deal.id)}
               filters={applied.all.length > 0 ? applied : undefined}
               onShowAll={(kind) => {
                 setBar(showAllClosed(kind));
@@ -521,12 +483,12 @@ export function DealsPage() {
           ) : (deals.error || stages.error) && rows.length === 0 ? (
             <LoadError error={deals.error ?? stages.error} refetch={() => Promise.all([deals.refetch(), stages.refetch()])} isFetching={deals.isFetching || stages.isFetching} />
           ) : rows.length === 0 ? (
-            filtered ? <Empty title={t('filters.noMatch')} /> : <DealsEmpty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} canEdit={canEdit} onAdd={() => setSheet({ kind: 'new' })} />
+            filtered ? <Empty title={t('filters.noMatch')} /> : <DealsEmpty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} canEdit={canEdit} onAdd={() => setCreateDialog({ open: true })} />
           ) : (
             <>
               <DataTable head={head} numeric={[3]} stacked>
                 {rows.map((d) => (
-                  <DealRow key={d.id} deal={d} hygiene={hygieneByParty.get(d.partyId) ?? null} stages={stageList} members={members} canEdit={canEdit} canDelete={d.canDelete} columns={head.length} onOpen={() => setSheet({ kind: 'deal', deal: d })} />
+                  <DealRow key={d.id} deal={d} hygiene={hygieneByParty.get(d.partyId) ?? null} stages={stageList} members={members} canEdit={canEdit} canDelete={d.canDelete} columns={head.length} onOpen={() => openDealDetail(d.id)} />
                 ))}
               </DataTable>
               {deals.hasNextPage && (
@@ -540,7 +502,13 @@ export function DealsPage() {
           )}
         </>
       )}
-      {activeSheet && <DealSheet target={activeSheet} members={members} canEdit={canEdit} onClose={closeSheet} />}
+      <CreateDealDialog
+        open={createDialog.open}
+        onOpenChange={(open) => setCreateDialog(open ? createDialog : { open: false })}
+        members={members}
+        stages={stages.data}
+        initialStageId={createDialog.initialStageId ?? null}
+      />
     </div>
   );
 }

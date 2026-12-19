@@ -17,7 +17,6 @@ import {
   type CrmHygieneBatchItem,
   type Deal,
   type FilterAst,
-  type PipelineStage,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -41,6 +40,7 @@ import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { columnForecast, dealCloseDeltaDays, isDealOverdue, isEmptyBoard, moveCard, type Drop } from '../lib/deal-board.ts';
+import { stageVisualStyle } from '../lib/deal-stage-style.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 
 function MoreHorizontalIcon({ className }: { className?: string }) {
@@ -120,37 +120,7 @@ function initialsOf(name: string): string {
   return `${first}${last}`.toUpperCase();
 }
 
-const OPEN_STAGE_STYLES = [
-  { pill: 'bg-muted text-foreground', dot: 'bg-muted-foreground' },
-  { pill: 'bg-label-blue/15 text-foreground', dot: 'bg-label-blue' },
-  { pill: 'bg-label-purple/15 text-foreground', dot: 'bg-label-purple' },
-  { pill: 'bg-label-orange/15 text-foreground', dot: 'bg-label-orange' },
-  { pill: 'bg-label-teal/15 text-foreground', dot: 'bg-label-teal' },
-  { pill: 'bg-label-pink/15 text-foreground', dot: 'bg-label-pink' },
-] as const;
-
-function stageColumnStyle(kind: PipelineStage['kind'], openIndex: number): { column: string; pill: string; dot: string } {
-  if (kind === 'won') {
-    return {
-      column: 'border-success/25 bg-success/5',
-      pill: 'bg-success/15 text-foreground',
-      dot: 'bg-success',
-    };
-  }
-  if (kind === 'lost') {
-    return {
-      column: 'border-destructive/25 bg-destructive/5',
-      pill: 'bg-destructive/15 text-foreground',
-      dot: 'bg-destructive',
-    };
-  }
-  const open = OPEN_STAGE_STYLES[openIndex % OPEN_STAGE_STYLES.length]!;
-  return {
-    column: 'border-border/70 bg-muted/35',
-    pill: open.pill,
-    dot: open.dot,
-  };
-}
+const stageColumnStyle = stageVisualStyle;
 
 interface MoveInput {
   dealId: string;

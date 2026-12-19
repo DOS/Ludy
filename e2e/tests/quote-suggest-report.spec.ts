@@ -28,7 +28,7 @@ test('the suggestion panel answers when no model is on, the editor still works, 
     await form.getByRole('searchbox', { name: 'Khách hàng' }).fill('ABC');
     await page.getByRole('button', { name: 'Khách hàng ABC' }).click();
     await form.getByLabel('Số tiền (VND)').fill('5000000');
-    await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+    await form.getByRole('button', { name: 'Tạo deal', exact: true }).click();
     const card = page.getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' });
     await expect(card).toBeVisible();
     await card.getByTestId('deal-card-open').click();

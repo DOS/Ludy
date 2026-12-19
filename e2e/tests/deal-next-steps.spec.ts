@@ -30,7 +30,7 @@ test('stale deals show a badge and a next steps list, done and snooze are one cl
       await form.getByRole('searchbox', { name: 'Khách hàng' }).fill('ABC');
       await page.getByRole('button', { name: 'Khách hàng ABC' }).click();
       await form.getByLabel('Số tiền (VND)').fill('5000000');
-      await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+      await form.getByRole('button', { name: 'Tạo deal', exact: true }).click();
       await expect(page.getByTestId('deal-card').filter({ hasText: title })).toBeVisible();
     }
     // None is stale yet: no badge, and no number on the tab.

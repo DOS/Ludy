@@ -142,7 +142,8 @@ describe("the deals in the Inbox's contact panel (#3648)", () => {
   it('lists the open deals with title, stage and amount, each title opening the deal, and "Thêm deal"', () => {
     const html = renderWith(<ContactDeals contact={CONTACT} canEdit openOnly />);
     expect(html).toContain('Deal đang mở');
-    expect(html).toContain('>Gói kế toán năm</button>');
+    expect(html).toContain('data-testid="contact-deal-open"');
+    expect(html).toContain('>Gói kế toán năm</a>');
     expect(html).not.toContain('Gói cũ đã thắng');
     expect(html).toMatch(/15[.,]000[.,]000/);
     expect(html).toContain('aria-label="Thêm deal cho Công ty ABC"');
@@ -150,7 +151,7 @@ describe("the deals in the Inbox's contact panel (#3648)", () => {
 
   it("lists every deal on the contact's own screen", () => {
     const html = renderWith(<ContactDeals contact={CONTACT} canEdit />);
-    expect(html).toContain('>Gói kế toán năm</button>');
-    expect(html).toContain('>Gói cũ đã thắng</button>');
+    expect(html).toContain('>Gói kế toán năm</a>');
+    expect(html).toContain('>Gói cũ đã thắng</a>');
   });
 });
