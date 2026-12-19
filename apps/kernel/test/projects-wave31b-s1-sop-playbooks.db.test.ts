@@ -472,6 +472,7 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
     const orgWide = await exec<SopPlaybookMutateResult>(orgA.orgId, ownerA.userId, 'projects.sop_playbook.create', {
       name: 'Quy trình bảo mật công ty (contact: pii.test@example.vn)',
       cadence: 'monthly',
+      scheduleConfig: { defaultMilestonePrefix: 'Đợt xử lý pii.test@example.vn' },
       nextRunOn: '2026-04-01',
       steps: [
         {
@@ -837,7 +838,7 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
 
     const sysRun = await workerRt.execute<SopPlaybookRunNowResult>(
       'projects.sop_playbook.run_now',
-      { playbookId: orgWide.playbook.id, runKey: 'sys-2026-05', baseDateOn: '2026-05-04' },
+      { playbookId: orgWide.playbook.id, runKey: 'sys-pii.test@example.vn', baseDateOn: '2026-05-04' },
       {
         actor: { type: 'system', component: 'worker:projects-sop-playbook' },
         orgId: orgA.orgId,
@@ -847,7 +848,25 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
     expect(sysRun.created).toBe(true);
     expect(sysRun.spawnedProject).toBe(true);
 
-    // 7) PDPL find & erase on ludy_projects.sop_playbook.name and ludy_projects.sop_playbook.steps
+    // Audit detail & system task source_ref must never record raw run_key free text
+    const sysAuditAndTask = await withAdmin(async (c) => {
+      const audits = await c.query<{ detail: unknown }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'projects.sop_playbook.run_now' AND outcome = 'ok'
+          ORDER BY occurred_at DESC LIMIT 5`,
+        [orgA.orgId],
+      );
+      const tasks = await c.query<{ source_ref: unknown }>(
+        `SELECT source_ref FROM ludy_kernel.task
+          WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgA.orgId, sysRun.taskIds],
+      );
+      return { audits: audits.rows, tasks: tasks.rows };
+    });
+    expect(JSON.stringify(sysAuditAndTask.audits)).not.toContain('pii.test@example.vn');
+    expect(JSON.stringify(sysAuditAndTask.tasks)).not.toContain('pii.test@example.vn');
+
+    // 7) PDPL find & erase on sop_playbook (name, steps, schedule_config) and sop_playbook_run.run_key
     const found = await rt.execute<PersonalDataResult>(
       'kernel.personal_data.find',
       { value: 'pii.test@example.vn' },
@@ -856,6 +875,8 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
     const matchedColumns = found.matches.map((m) => m.column);
     expect(matchedColumns).toContain('ludy_projects.sop_playbook.name');
     expect(matchedColumns).toContain('ludy_projects.sop_playbook.steps');
+    expect(matchedColumns).toContain('ludy_projects.sop_playbook.schedule_config');
+    expect(matchedColumns).toContain('ludy_projects.sop_playbook_run.run_key');
 
     const erased = await rt.execute<PersonalDataErasure>(
       'kernel.personal_data.erase',
@@ -864,22 +885,48 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
     );
     const erasedCols = Object.fromEntries(
       erased.erased
-        .filter((e) => e.column.startsWith('ludy_projects.sop_playbook.'))
+        .filter((e) => e.column.startsWith('ludy_projects.sop_playbook'))
         .map((e) => [e.column, e.rows]),
     );
     expect(erasedCols).toEqual({
       'ludy_projects.sop_playbook.name': 1,
       'ludy_projects.sop_playbook.steps': 1,
+      'ludy_projects.sop_playbook.schedule_config': 1,
+      'ludy_projects.sop_playbook_run.run_key': 1,
     });
 
-    const afterErase = await withAdmin((c) =>
-      c.query<{ name: string; steps: unknown }>(
-        `SELECT name, steps FROM ludy_projects.sop_playbook WHERE org_id = $1 AND id = $2`,
+    const afterErase = await withAdmin(async (c) => {
+      const pb = await c.query<{ name: string; steps: unknown; schedule_config: unknown }>(
+        `SELECT name, steps, schedule_config FROM ludy_projects.sop_playbook WHERE org_id = $1 AND id = $2`,
         [orgA.orgId, orgWide.playbook.id],
-      ),
-    );
-    expect(afterErase.rows[0]?.name).not.toContain('pii.test@example.vn');
-    expect(JSON.stringify(afterErase.rows[0]?.steps)).not.toContain('pii.test@example.vn');
+      );
+      const run = await c.query<{ run_key: string }>(
+        `SELECT run_key FROM ludy_projects.sop_playbook_run WHERE org_id = $1 AND id = $2`,
+        [orgA.orgId, sysRun.run.id],
+      );
+      return { pb: pb.rows[0], run: run.rows[0] };
+    });
+    expect(afterErase.pb?.name).not.toContain('pii.test@example.vn');
+    expect(JSON.stringify(afterErase.pb?.steps)).not.toContain('pii.test@example.vn');
+    expect(JSON.stringify(afterErase.pb?.schedule_config)).not.toContain('pii.test@example.vn');
+    expect(afterErase.run?.run_key).toBe(`[đã xóa]:${sysRun.run.id}`);
+
+    // Arbitrary run_key mutation remains blocked by sop_playbook_run_immutable_guard (42501)
+    await withAppClient(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await enterUser(c, ownerA.userId, orgA.orgId);
+        await c.query('SET LOCAL ROLE ludy_tenant');
+        await expect(
+          c.query(
+            `UPDATE ludy_projects.sop_playbook_run SET run_key = 'tampered-key' WHERE org_id = $1 AND id = $2`,
+            [orgA.orgId, sysRun.run.id],
+          ),
+        ).rejects.toMatchObject({ code: '42501' });
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    });
 
     // 8) ludy_kernel.org_purge cleanly deletes sop_playbook_run and sop_playbook (including NULL project_id)
     const dayMs = 86_400_000;

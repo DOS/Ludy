@@ -65,6 +65,7 @@ import {
 import { assertSeatsAllowed, loadReadableNote } from './tasks-from-note.ts';
 
 const PLAYBOOK_TABLE = projectsManifest.tables.ludy_projects.sop_playbook;
+const PLAYBOOK_RUN_TABLE = projectsManifest.tables.ludy_projects.sop_playbook_run;
 const PLAYBOOK_CREATE_WRITE = [
   tableWrite(projectsManifest.tables, 'ludy_projects', 'sop_playbook', [
     'org_id',
@@ -1091,7 +1092,6 @@ async function createKernelTaskForPlaybookStep(
   isSystem: boolean,
   params: {
     playbookId: string;
-    runKey: string;
     title: string;
     description: string | null;
     assigneePositionId: string | null;
@@ -1125,7 +1125,6 @@ async function createKernelTaskForPlaybookStep(
       source_ref: JSON.stringify({
         type: 'projects.sop_playbook',
         id: params.playbookId,
-        runKey: params.runKey,
       }),
       created_by_type: 'system',
       tainted: false,
@@ -1297,7 +1296,6 @@ export const sopPlaybookRunNow = defineCommand({
 
       const taskId = await createKernelTaskForPlaybookStep(ctx, isSystem, {
         playbookId: playbook.id,
-        runKey,
         title: step.title,
         description: step.description,
         assigneePositionId,
@@ -1555,7 +1553,7 @@ export const sopPlaybookRunNow = defineCommand({
     ctx.audit({
       playbookId: playbook.id,
       runId: insertedRun.id,
-      runKey,
+      runKey: auditValue(PLAYBOOK_RUN_TABLE, 'run_key', runKey),
       targetProjectId: targetProject.id,
       milestoneId: createdMilestone.id,
       spawnedProject,
@@ -1571,7 +1569,6 @@ export const sopPlaybookRunNow = defineCommand({
     await ctx.emit('projects.sop_playbook.run_started', {
       playbookId: playbook.id,
       runId: insertedRun.id,
-      runKey,
       targetProjectId: targetProject.id,
       milestoneId: createdMilestone.id,
       taskCount: createdTaskIds.length,

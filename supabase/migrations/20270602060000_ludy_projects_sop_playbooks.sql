@@ -296,14 +296,33 @@ LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $$
+DECLARE
+  v_run_key_redacted boolean := false;
 BEGIN
   IF ludy_kernel.ctx_org_id() IS NOT NULL AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
     RETURN NEW;
   END IF;
+  IF NEW.run_key IS DISTINCT FROM OLD.run_key THEN
+    v_run_key_redacted :=
+      NEW.run_key = pg_catalog.left('[đã xóa]:' || OLD.id::text, 120)
+      AND (
+        ludy_kernel.ctx_actor_type() = 'system'
+        OR (
+          ludy_kernel.ctx_actor_type() = 'user'
+          AND EXISTS (
+            SELECT 1
+              FROM ludy_kernel.tenant_member m
+             WHERE m.org_id = OLD.org_id
+               AND m.user_id = ludy_kernel.ctx_user_id()
+               AND m.role IN ('owner', 'admin')
+          )
+        )
+      );
+  END IF;
   IF NEW.org_id IS DISTINCT FROM OLD.org_id
      OR NEW.id IS DISTINCT FROM OLD.id
      OR NEW.playbook_id IS DISTINCT FROM OLD.playbook_id
-     OR NEW.run_key IS DISTINCT FROM OLD.run_key
+     OR (NEW.run_key IS DISTINCT FROM OLD.run_key AND NOT v_run_key_redacted)
      OR NEW.target_project_id IS DISTINCT FROM OLD.target_project_id
      OR NEW.started_at IS DISTINCT FROM OLD.started_at THEN
     RAISE EXCEPTION 'SOP_PLAYBOOK_RUN_IMMUTABLE_COLUMNS' USING ERRCODE = '42501';
@@ -402,24 +421,21 @@ CREATE POLICY sop_playbook_run_owner_update ON ludy_projects.sop_playbook_run
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
       AND ludy_projects.project_owner_write_allowed(sop_playbook_run.org_id, sop_playbook_run.target_project_id)
-      AND EXISTS (
-        SELECT 1
-          FROM ludy_projects.sop_playbook sp
-         WHERE sp.org_id = sop_playbook_run.org_id
-           AND sp.id = sop_playbook_run.playbook_id
-           AND (
-             (
-               sp.project_id IS NULL
-               AND EXISTS (
-                 SELECT 1
-                   FROM ludy_kernel.tenant_member m
-                  WHERE m.org_id = sop_playbook_run.org_id
-                    AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-                    AND m.role IN ('owner', 'admin')
-               )
-             )
-             OR sp.project_id = sop_playbook_run.target_project_id
-           )
+      AND (
+        EXISTS (
+          SELECT 1
+            FROM ludy_kernel.tenant_member m
+           WHERE m.org_id = sop_playbook_run.org_id
+             AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+             AND m.role IN ('owner', 'admin')
+        )
+        OR EXISTS (
+          SELECT 1
+            FROM ludy_projects.sop_playbook sp
+           WHERE sp.org_id = sop_playbook_run.org_id
+             AND sp.id = sop_playbook_run.playbook_id
+             AND sp.project_id = sop_playbook_run.target_project_id
+        )
       )
     )
   )
@@ -428,24 +444,21 @@ CREATE POLICY sop_playbook_run_owner_update ON ludy_projects.sop_playbook_run
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
       AND ludy_projects.project_owner_write_allowed(sop_playbook_run.org_id, sop_playbook_run.target_project_id)
-      AND EXISTS (
-        SELECT 1
-          FROM ludy_projects.sop_playbook sp
-         WHERE sp.org_id = sop_playbook_run.org_id
-           AND sp.id = sop_playbook_run.playbook_id
-           AND (
-             (
-               sp.project_id IS NULL
-               AND EXISTS (
-                 SELECT 1
-                   FROM ludy_kernel.tenant_member m
-                  WHERE m.org_id = sop_playbook_run.org_id
-                    AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-                    AND m.role IN ('owner', 'admin')
-               )
-             )
-             OR sp.project_id = sop_playbook_run.target_project_id
-           )
+      AND (
+        EXISTS (
+          SELECT 1
+            FROM ludy_kernel.tenant_member m
+           WHERE m.org_id = sop_playbook_run.org_id
+             AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+             AND m.role IN ('owner', 'admin')
+        )
+        OR EXISTS (
+          SELECT 1
+            FROM ludy_projects.sop_playbook sp
+           WHERE sp.org_id = sop_playbook_run.org_id
+             AND sp.id = sop_playbook_run.playbook_id
+             AND sp.project_id = sop_playbook_run.target_project_id
+        )
       )
     )
   );
