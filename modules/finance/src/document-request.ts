@@ -2,7 +2,10 @@
 
 import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import {
+  VOUCHER_COMMAND,
+  defaultCounterAccount,
   vietnamToday,
   zDocumentRequestCreateInput,
   zDocumentRequestCancelInput,
@@ -11,24 +14,45 @@ import {
   zDocumentRequestLinkRevokeInput,
   zDocumentRequestListInput,
   zDocumentRequestByBankLinesInput,
+  zDocumentRequestMatchCandidatesInput,
+  zDocumentRequestApproveMatchInput,
+  type CashVoucherRequest,
+  type DocumentRequestApproveMatchResult,
   type DocumentRequestByBankLineRow,
   type DocumentRequestChannel,
   type DocumentRequestCreateResult,
+  type DocumentRequestItemMatchCandidates,
   type DocumentRequestItemStatus,
   type DocumentRequestLinkRevokeResult,
   type DocumentRequestLinkRotateResult,
+  type DocumentRequestMatchCandidatesResult,
+  type DocumentRequestPendingFile,
+  type DocumentRequestRemindResult,
   type DocumentRequestRow,
   type DocumentRequestStatus,
 } from '@ludy/kernel-contract';
+import { notifyMembers, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
+import { Decimal, money } from '@ludy/l10n-vn';
+import { bankLineStates, bankVoucherType, findBankLine } from './bank-match.ts';
+import {
+  DOCUMENT_REQUEST_EXTENDED_DATE_DAYS,
+  buildDocumentRequestReminderDraft,
+  rankDocumentRequestCandidates,
+  type DocumentRequestCandidateDoc,
+} from './domain/document-request-match.ts';
 import { addDays } from './domain/payment-reminder.ts';
 import { legalEntityError, resolveLegalEntity } from './legal-entity.ts';
+
+export const DOCUMENT_REQUEST_REMINDER_DUE = 'finance.document_request_reminder_due';
 
 const DAY_MS = 86_400_000;
 const LINK_EXPIRY_DUE_GRACE_DAYS = 7;
 const LINK_EXPIRY_MIN_DAYS = 14;
 const LINK_EXPIRY_MAX_DAYS = 90;
 const DEFAULT_MAX_UPLOADS = 20;
+const MATCH_CANDIDATE_DOCS_MAX = 500;
+const VOUCHER_DESCRIPTION_MAX = 300;
 
 const pgCode = (error: unknown) => (error as { code?: string } | null)?.code;
 const pgMessage = (error: unknown) => (error as { message?: string } | null)?.message ?? '';
@@ -138,10 +162,12 @@ export const documentRequestCreate = defineCommand({
 
     const dueDate = payload.dueDate ?? addDays(vietnamToday(), 7);
     const remindEveryDays = payload.remindEveryDays ?? 3;
+    const now = new Date();
+    const nextRemindAt = new Date(now.getTime() + remindEveryDays * DAY_MS);
     const shouldMintLink = payload.channel === 'link' || payload.generateLink === true;
     const uploadToken = shouldMintLink ? mintUploadToken() : undefined;
     const linkTokenHash = uploadToken ? sha256Hex(uploadToken) : null;
-    const linkExpiresAt = uploadToken ? computeLinkExpiresAt(dueDate) : null;
+    const linkExpiresAt = uploadToken ? computeLinkExpiresAt(dueDate, now) : null;
     const maxUploads = payload.maxUploads ?? DEFAULT_MAX_UPLOADS;
 
     try {
@@ -155,6 +181,7 @@ export const documentRequestCreate = defineCommand({
           channel: payload.channel,
           due_date: dueDate,
           remind_every_days: remindEveryDays,
+          next_remind_at: nextRemindAt,
           note: payload.note ?? null,
           status: 'draft',
           link_token_hash: linkTokenHash,
@@ -247,27 +274,44 @@ export const documentRequestRemind = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: ['owner', 'admin', 'member'],
-  async handler(ctx, payload) {
-    const req = await ctx.trx
-      .updateTable('ludy_finance.document_request')
-      .set({
-        last_reminded_at: new Date(),
-        next_remind_at: null,
-        updated_at: new Date(),
-      })
+  async handler(ctx, payload): Promise<DocumentRequestRemindResult> {
+    const existing = await ctx.trx
+      .selectFrom('ludy_finance.document_request')
+      .select(['id', 'legal_entity_id', 'channel', 'remind_every_days'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', payload.requestId)
       .where('status', 'in', ['draft', 'sent', 'partially_received'])
-      .returning(['id', 'channel'])
+      .forUpdate()
       .executeTakeFirst();
 
-    if (!req) throw new DomainError('not_found', 404, 'Yêu cầu không khả dụng');
+    if (!existing) throw new DomainError('not_found', 404, 'Yêu cầu không khả dụng');
 
-    if (req.channel === 'email' && !ctx.proposalId) {
+    if (existing.channel === 'email' && !ctx.proposalId) {
       throw new DomainError('FORBIDDEN', 403, 'Gửi email nhắc nhở cần đề xuất được duyệt');
     }
 
-    return { success: true };
+    const now = new Date();
+    const remindDays = Math.max(1, existing.remind_every_days || 3);
+    const nextRemindAt = new Date(now.getTime() + remindDays * DAY_MS);
+
+    await ctx.trx
+      .updateTable('ludy_finance.document_request')
+      .set({
+        last_reminded_at: now,
+        next_remind_at: nextRemindAt,
+        updated_at: now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    ctx.audit({
+      requestId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      nextRemindAt: nextRemindAt.toISOString(),
+    });
+
+    return { success: true, nextRemindAt: nextRemindAt.toISOString() };
   },
 });
 
@@ -393,6 +437,7 @@ export const documentRequestList = defineQuery({
         'link_revoked_at',
         'upload_count',
         'max_uploads',
+        'general_file_ids',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
@@ -404,29 +449,87 @@ export const documentRequestList = defineQuery({
     }
 
     const rows = await query.execute();
+    if (rows.length === 0) return [];
+
+    const requestIds = rows.map((r) => r.id);
+    const { rows: itemCounts } = await sql<{
+      request_id: string;
+      open_item_count: string;
+      received_pending_review: string;
+    }>`
+      SELECT
+        i.request_id,
+        pg_catalog.count(*) FILTER (WHERE i.status IN ('pending', 'received'))::text AS open_item_count,
+        pg_catalog.count(*) FILTER (
+          WHERE r.status IN ('draft', 'sent', 'partially_received')
+            AND i.status IN ('pending', 'received')
+            AND (pg_catalog.cardinality(i.received_file_ids) > 0 OR pg_catalog.cardinality(r.general_file_ids) > 0)
+        )::text AS received_pending_review
+      FROM ludy_finance.document_request_item i
+      JOIN ludy_finance.document_request r
+        ON r.org_id = i.org_id AND r.id = i.request_id
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND r.legal_entity_id = ${legalEntityId}::uuid
+        AND i.request_id = ANY(${requestIds}::uuid[])
+      GROUP BY i.request_id
+    `.execute(ctx.trx);
+
+    const countsByReq = new Map(
+      itemCounts.map((c) => [
+        c.request_id,
+        {
+          openItemCount: Number.parseInt(c.open_item_count, 10) || 0,
+          receivedPendingReview: Number.parseInt(c.received_pending_review, 10) || 0,
+        },
+      ]),
+    );
+
+    const today = vietnamToday();
     const nowMs = Date.now();
-    return rows.map((row) => ({
-      org_id: row.org_id,
-      id: row.id,
-      legal_entity_id: row.legal_entity_id,
-      recipient_name: row.recipient_name,
-      recipient_email: row.recipient_email,
-      channel: row.channel as DocumentRequestChannel,
-      status: row.status as DocumentRequestStatus,
-      due_date: row.due_date,
-      remind_every_days: row.remind_every_days,
-      next_remind_at: toIsoStringOrNull(row.next_remind_at),
-      last_reminded_at: toIsoStringOrNull(row.last_reminded_at),
-      note: row.note,
-      created_by: row.created_by,
-      created_at: toIsoString(row.created_at),
-      updated_at: toIsoString(row.updated_at),
-      hasActiveLink: computeHasActiveLink(row, nowMs),
-      linkExpiresAt: toIsoStringOrNull(row.link_expires_at),
-      linkRevokedAt: toIsoStringOrNull(row.link_revoked_at),
-      uploadCount: row.upload_count,
-      maxUploads: row.max_uploads,
-    }));
+    return rows.map((row) => {
+      const status = row.status as DocumentRequestStatus;
+      const channel = row.channel as DocumentRequestChannel;
+      const isOpen = status === 'draft' || status === 'sent' || status === 'partially_received';
+      const counts = countsByReq.get(row.id) ?? { openItemCount: 0, receivedPendingReview: 0 };
+      const generalFileCount = Array.isArray(row.general_file_ids) ? row.general_file_ids.length : 0;
+      const overdue = isOpen && row.due_date < today;
+      return {
+        org_id: row.org_id,
+        id: row.id,
+        legal_entity_id: row.legal_entity_id,
+        recipient_name: row.recipient_name,
+        recipient_email: row.recipient_email,
+        channel,
+        status,
+        due_date: row.due_date,
+        remind_every_days: row.remind_every_days,
+        next_remind_at: toIsoStringOrNull(row.next_remind_at),
+        last_reminded_at: toIsoStringOrNull(row.last_reminded_at),
+        note: row.note,
+        created_by: row.created_by,
+        created_at: toIsoString(row.created_at),
+        updated_at: toIsoString(row.updated_at),
+        hasActiveLink: computeHasActiveLink(row, nowMs),
+        linkExpiresAt: toIsoStringOrNull(row.link_expires_at),
+        linkRevokedAt: toIsoStringOrNull(row.link_revoked_at),
+        uploadCount: row.upload_count,
+        maxUploads: row.max_uploads,
+        openItemCount: counts.openItemCount,
+        receivedPendingReview: counts.receivedPendingReview,
+        generalFileCount,
+        overdue,
+        overdueCount: overdue ? 1 : 0,
+        reminderDraft:
+          isOpen && counts.openItemCount > 0
+            ? buildDocumentRequestReminderDraft({
+                openItemCount: counts.openItemCount,
+                dueDate: row.due_date,
+                overdue,
+                channel,
+              })
+            : null,
+      };
+    });
   },
 });
 
@@ -489,17 +592,536 @@ export const documentRequestByBankLines = defineQuery({
   },
 });
 
+export const documentRequestMatchCandidates = defineQuery({
+  name: 'finance.document_request.match_candidates',
+  input: zDocumentRequestMatchCandidatesInput,
+  access: ['owner', 'admin', 'member', 'viewer'],
+  async handler(ctx, payload): Promise<DocumentRequestMatchCandidatesResult> {
+    const req = await ctx.trx
+      .selectFrom('ludy_finance.document_request')
+      .select(['id', 'legal_entity_id', 'status', 'due_date', 'channel', 'general_file_ids'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', payload.requestId)
+      .executeTakeFirst();
+
+    if (!req) {
+      throw new DomainError('not_found', 404, 'Không tìm thấy yêu cầu chứng từ');
+    }
+
+    const legalEntityId = await resolveLegalEntity(ctx, req.legal_entity_id);
+    const itemRows = await ctx.trx
+      .selectFrom('ludy_finance.document_request_item as item')
+      .innerJoin('ludy_finance.bank_line as line', (join) =>
+        join
+          .onRef('line.org_id', '=', 'item.org_id')
+          .onRef('line.id', '=', 'item.bank_line_id')
+          .onRef('line.legal_entity_id', '=', 'item.legal_entity_id'),
+      )
+      .select([
+        'item.id as item_id',
+        'item.bank_line_id',
+        'item.status as item_status',
+        'item.received_file_ids',
+        'line.value_date',
+        'line.amount',
+        'line.description',
+        'line.bank_ref',
+      ])
+      .where('item.org_id', '=', ctx.orgId)
+      .where('item.legal_entity_id', '=', legalEntityId)
+      .where('item.request_id', '=', req.id)
+      .orderBy('line.value_date', 'asc')
+      .orderBy('item.id', 'asc')
+      .execute();
+
+    const generalFileIds = Array.isArray(req.general_file_ids) ? req.general_file_ids : [];
+    const generalFileSet = new Set(generalFileIds.map((id) => id.toLowerCase()));
+    const allUploadedFileIds = new Set<string>(generalFileIds);
+    for (const item of itemRows) {
+      for (const fid of item.received_file_ids ?? []) {
+        allUploadedFileIds.add(fid);
+      }
+    }
+
+    const uploadedIdList = [...allUploadedFileIds];
+    const fileMetaById = new Map<string, { id: string; filename: string; contentType: string }>();
+    if (uploadedIdList.length > 0) {
+      const files = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select(['id', 'filename', 'content_type'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', uploadedIdList)
+        .execute();
+      for (const f of files) {
+        fileMetaById.set(f.id.toLowerCase(), { id: f.id, filename: f.filename, contentType: f.content_type });
+      }
+    }
+
+    let minDate: string | null = null;
+    let maxDate: string | null = null;
+    for (const item of itemRows) {
+      if (minDate === null || item.value_date < minDate) minDate = item.value_date;
+      if (maxDate === null || item.value_date > maxDate) maxDate = item.value_date;
+    }
+
+    type RawDocRow = {
+      id: string;
+      party_id: string;
+      party_name: string;
+      party_tax_code: string | null;
+      invoice_series: string;
+      invoice_number: string;
+      invoice_date: string;
+      total: string;
+      currency: string;
+      direction: string;
+      source_file_id: string | null;
+    };
+
+    let rawDocs: RawDocRow[] = [];
+    if (itemRows.length > 0 && minDate !== null && maxDate !== null) {
+      const windowFrom = addDays(minDate, -DOCUMENT_REQUEST_EXTENDED_DATE_DAYS);
+      const windowTo = addDays(maxDate, DOCUMENT_REQUEST_EXTENDED_DATE_DAYS);
+      rawDocs = await ctx.trx
+        .selectFrom('ludy_finance.purchase_document as d')
+        .innerJoin('ludy_kernel.party as p', (join) =>
+          join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
+        )
+        .leftJoin('ludy_finance.purchase_document_void as v', (join) =>
+          join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
+        )
+        .select([
+          'd.id',
+          'd.party_id',
+          'p.name as party_name',
+          'p.tax_code as party_tax_code',
+          'd.invoice_series',
+          'd.invoice_number',
+          'd.invoice_date',
+          'd.total',
+          'd.currency',
+          'd.direction',
+          'd.source_file_id',
+        ])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.legal_entity_id', '=', legalEntityId)
+        .where('v.document_id', 'is', null)
+        .where((eb) => {
+          const inWindow = eb.and([eb('d.invoice_date', '>=', windowFrom), eb('d.invoice_date', '<=', windowTo)]);
+          if (uploadedIdList.length > 0) {
+            return eb.or([eb('d.source_file_id', 'in', uploadedIdList), inWindow]);
+          }
+          return inWindow;
+        })
+        .orderBy('d.invoice_date', 'desc')
+        .limit(MATCH_CANDIDATE_DOCS_MAX)
+        .execute();
+    }
+
+    const docIdBySourceFile = new Map<string, string>();
+    for (const d of rawDocs) {
+      if (d.source_file_id) {
+        docIdBySourceFile.set(d.source_file_id.toLowerCase(), d.id);
+      }
+    }
+
+    const toCandidateDoc = (d: RawDocRow): DocumentRequestCandidateDoc => ({
+      id: d.id,
+      partyId: d.party_id,
+      partyName: d.party_name,
+      partyTaxCode: d.party_tax_code,
+      invoiceSeries: d.invoice_series,
+      invoiceNumber: d.invoice_number,
+      invoiceDate: d.invoice_date,
+      total: new Decimal(d.total).toFixed(),
+      currency: d.currency,
+      sourceFileId: d.source_file_id,
+    });
+
+    const items: DocumentRequestItemMatchCandidates[] = itemRows.map((row) => {
+      const received = row.received_file_ids ?? [];
+      const itemFileSet = new Set(received.map((id) => id.toLowerCase()));
+      const inflow = new Decimal(row.amount).isPositive();
+      const expectedDirection = inflow ? 'sale' : 'purchase';
+
+      const eligibleDocs = rawDocs
+        .filter((d) => {
+          const src = d.source_file_id ? d.source_file_id.toLowerCase() : null;
+          if (src && (itemFileSet.has(src) || generalFileSet.has(src))) return true;
+          return d.direction === expectedDirection;
+        })
+        .map(toCandidateDoc);
+
+      const candidates = rankDocumentRequestCandidates(
+        {
+          id: row.bank_line_id,
+          date: row.value_date,
+          amount: new Decimal(row.amount).toFixed(),
+          description: row.description,
+          reference: row.bank_ref,
+        },
+        eligibleDocs,
+        itemFileSet,
+        generalFileSet,
+      );
+
+      const pendingFiles: DocumentRequestPendingFile[] = received.map((fid) => {
+        const key = fid.toLowerCase();
+        const meta = fileMetaById.get(key);
+        return {
+          fileId: meta?.id ?? fid,
+          filename: meta?.filename ?? 'uploaded-file',
+          contentType: meta?.contentType ?? 'application/octet-stream',
+          source: 'item_upload',
+          extractedDocumentId: docIdBySourceFile.get(key) ?? null,
+        };
+      });
+
+      return {
+        itemId: row.item_id,
+        bankLineId: row.bank_line_id,
+        bankDate: row.value_date,
+        bankAmount: new Decimal(row.amount).toFixed(),
+        bankDescription: row.description,
+        itemStatus: row.item_status as DocumentRequestItemStatus,
+        receivedCount: received.length,
+        candidates,
+        pendingFiles,
+      };
+    });
+
+    const generalFiles: DocumentRequestPendingFile[] = generalFileIds.map((fid) => {
+      const key = fid.toLowerCase();
+      const meta = fileMetaById.get(key);
+      return {
+        fileId: meta?.id ?? fid,
+        filename: meta?.filename ?? 'uploaded-file',
+        contentType: meta?.contentType ?? 'application/octet-stream',
+        source: 'general_upload',
+        extractedDocumentId: docIdBySourceFile.get(key) ?? null,
+      };
+    });
+
+    const status = req.status as DocumentRequestStatus;
+    const isOpen = status === 'draft' || status === 'sent' || status === 'partially_received';
+    const overdue = isOpen && req.due_date < vietnamToday();
+    const openItemCount = items.filter((i) => i.itemStatus === 'pending' || i.itemStatus === 'received').length;
+
+    return {
+      requestId: req.id,
+      legalEntityId,
+      status,
+      dueDate: req.due_date,
+      overdue,
+      reminderDraft: buildDocumentRequestReminderDraft({
+        openItemCount,
+        dueDate: req.due_date,
+        overdue,
+        channel: req.channel as DocumentRequestChannel,
+      }),
+      items,
+      generalFiles,
+    };
+  },
+});
+
+export const documentRequestApproveMatch = defineCommand({
+  name: 'finance.document_request.approve_match',
+  input: zDocumentRequestApproveMatchInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ['owner', 'admin', 'member'],
+  async handler(ctx, payload): Promise<DocumentRequestApproveMatchResult> {
+    const item = await ctx.trx
+      .selectFrom('ludy_finance.document_request_item as i')
+      .innerJoin('ludy_finance.document_request as r', (join) =>
+        join.onRef('r.org_id', '=', 'i.org_id').onRef('r.id', '=', 'i.request_id'),
+      )
+      .select([
+        'i.id as item_id',
+        'i.request_id',
+        'i.bank_line_id',
+        'i.status as item_status',
+        'r.legal_entity_id',
+        'r.status as request_status',
+      ])
+      .where('i.org_id', '=', ctx.orgId)
+      .where('i.request_id', '=', payload.requestId)
+      .where('i.id', '=', payload.itemId)
+      .executeTakeFirst();
+
+    if (!item) {
+      throw new DomainError('not_found', 404, 'Không tìm thấy dòng yêu cầu chứng từ');
+    }
+
+    const legalEntityId = await resolveLegalEntity(ctx, item.legal_entity_id);
+    if (item.item_status !== 'pending' && item.item_status !== 'received') {
+      throw new DomainError('DOCUMENT_REQUEST_ITEM_CLOSED', 409, 'Dòng yêu cầu chứng từ đã được xử lý');
+    }
+
+    let doc: {
+      id: string;
+      party_id: string;
+      invoice_date: string;
+      total: string;
+      direction: string;
+    } | null = null;
+    if (payload.documentId) {
+      const found = await ctx.trx
+        .selectFrom('ludy_finance.purchase_document as d')
+        .leftJoin('ludy_finance.purchase_document_void as v', (join) =>
+          join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
+        )
+        .select(['d.id', 'd.party_id', 'd.invoice_date', 'd.total', 'd.direction'])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.legal_entity_id', '=', legalEntityId)
+        .where('d.id', '=', payload.documentId)
+        .where('v.document_id', 'is', null)
+        .executeTakeFirst();
+      if (!found) {
+        throw new DomainError('DOCUMENT_NOT_FOUND', 404, 'Không tìm thấy chứng từ hợp lệ trong pháp nhân đang chọn');
+      }
+      doc = found;
+    }
+
+    const checkCompleted = async (): Promise<boolean> => {
+      const row = await ctx.trx
+        .selectFrom('ludy_finance.document_request')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', item.request_id)
+        .executeTakeFirst();
+      return row?.status === 'completed';
+    };
+
+    // Path 1: Link an existing posted voucher to the bank line (atomic link + auto-close inside Runtime.execute()).
+    if (payload.voucherId) {
+      const linked = await ctx.run<{ linkId: string; bankLineId: string; voucherId: string }>(
+        'finance.bank.link_voucher',
+        { bankLineId: item.bank_line_id, voucherId: payload.voucherId },
+      );
+      if (doc) {
+        await ctx.trx
+          .updateTable('ludy_finance.document_request_item')
+          .set({ matched_document_id: doc.id })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', item.item_id)
+          .execute();
+      }
+      const requestCompleted = await checkCompleted();
+      ctx.audit({
+        requestId: item.request_id,
+        itemId: item.item_id,
+        bankLineId: item.bank_line_id,
+        voucherId: linked.voucherId,
+        linkId: linked.linkId,
+        matchedDocumentId: doc?.id ?? null,
+        requestCompleted,
+      });
+      return {
+        requestId: item.request_id,
+        itemId: item.item_id,
+        bankLineId: item.bank_line_id,
+        outcome: 'matched',
+        matchedDocumentId: doc?.id ?? null,
+        voucherId: linked.voucherId,
+        linkId: linked.linkId,
+        proposalId: null,
+        requestCompleted,
+      };
+    }
+
+    // Path 2 & 3: Document-based 1-click approve-and-match.
+    const state = (await bankLineStates(ctx, [item.bank_line_id])).get(item.bank_line_id) ?? { status: 'open' as const };
+    if (state.status === 'matched') {
+      await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [item.bank_line_id], doc?.id);
+      const requestCompleted = await checkCompleted();
+      ctx.audit({
+        requestId: item.request_id,
+        itemId: item.item_id,
+        bankLineId: item.bank_line_id,
+        voucherId: state.voucherId,
+        matchedDocumentId: doc?.id ?? null,
+        requestCompleted,
+      });
+      return {
+        requestId: item.request_id,
+        itemId: item.item_id,
+        bankLineId: item.bank_line_id,
+        outcome: 'matched',
+        matchedDocumentId: doc?.id ?? null,
+        voucherId: state.voucherId,
+        linkId: state.linkId ?? null,
+        proposalId: null,
+        requestCompleted,
+      };
+    }
+
+    if (state.status === 'proposed') {
+      throw new DomainError('BANK_LINE_PROPOSED', 409, 'Dòng sao kê này đang có đề xuất chứng từ chờ duyệt', {
+        proposalId: state.proposalId,
+      });
+    }
+
+    const line = await findBankLine(ctx, item.bank_line_id);
+    if (!line || line.legalEntityId !== legalEntityId) {
+      throw bankLineInvalidError();
+    }
+
+    const lineAbs = money(line.amount).abs();
+    if (!lineAbs.isInteger() || lineAbs.greaterThanOrEqualTo('1e15') || lineAbs.isZero()) {
+      throw new DomainError('BANK_LINE_AMOUNT_INVALID', 422, 'Dòng sao kê phải là số đồng chẵn dương để lập phiếu tự động');
+    }
+
+    const type = bankVoucherType(line.amount);
+    const inflow = type === 'bank_credit';
+    const counterAccount = payload.counterAccount ?? defaultCounterAccount(type);
+    const description =
+      line.description.replace(/\s+/g, ' ').trim().slice(0, VOUCHER_DESCRIPTION_MAX).trim() ||
+      (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng');
+
+    const canAllocateDoc =
+      doc !== null &&
+      doc.direction === (inflow ? 'sale' : 'purchase') &&
+      doc.invoice_date <= line.date &&
+      money(doc.total).greaterThanOrEqualTo(lineAbs);
+
+    const voucherRequest: CashVoucherRequest = {
+      type,
+      date: line.date,
+      cashAccount: line.bankAccount,
+      ...(doc ? { partyId: doc.party_id } : {}),
+      description,
+      lines: [{ account: counterAccount, amount: lineAbs.toFixed(0) }],
+      ...(canAllocateDoc && doc ? { invoiceAllocations: [{ documentId: doc.id, amount: lineAbs.toFixed(0) }] } : {}),
+      bankLineId: line.id,
+      matchedBy: { kind: 'manual' },
+      legalEntityId,
+    };
+
+    const proposal = await ctx.run<{ proposalId: string }>('kernel.proposal.request', {
+      command: VOUCHER_COMMAND,
+      input: voucherRequest,
+    });
+
+    ctx.audit({
+      requestId: item.request_id,
+      itemId: item.item_id,
+      bankLineId: item.bank_line_id,
+      proposalId: proposal.proposalId,
+      matchedDocumentId: doc?.id ?? null,
+    });
+
+    return {
+      requestId: item.request_id,
+      itemId: item.item_id,
+      bankLineId: item.bank_line_id,
+      outcome: 'proposal_created',
+      matchedDocumentId: doc?.id ?? null,
+      voucherId: null,
+      linkId: null,
+      proposalId: proposal.proposalId,
+      requestCompleted: false,
+    };
+  },
+});
+
+export const documentRequestQueueDueReminders = defineCommand({
+  name: 'finance.document_request.queue_due_reminders',
+  input: z.object({ limit: z.number().int().min(1).max(100).optional() }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  async handler(ctx, payload): Promise<{ checked: number; queued: number }> {
+    const limit = payload.limit ?? 50;
+    const now = new Date();
+    const today = vietnamToday();
+
+    const { rows } = await sql<{
+      id: string;
+      legal_entity_id: string;
+      channel: string;
+      due_date: string;
+      next_remind_at: Date | string;
+      open_items: string;
+    }>`
+      SELECT
+        r.id,
+        r.legal_entity_id,
+        r.channel,
+        r.due_date::text AS due_date,
+        r.next_remind_at,
+        pg_catalog.count(i.id)::text AS open_items
+      FROM ludy_finance.document_request r
+      JOIN ludy_finance.document_request_item i
+        ON i.org_id = r.org_id AND i.request_id = r.id
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.status IN ('draft', 'sent', 'partially_received')
+        AND r.next_remind_at IS NOT NULL
+        AND r.next_remind_at <= ${now.toISOString()}::timestamptz
+        AND i.status IN ('pending', 'received')
+      GROUP BY r.id, r.legal_entity_id, r.channel, r.due_date, r.next_remind_at
+      ORDER BY r.next_remind_at ASC, r.id ASC
+      LIMIT ${limit}::int
+    `.execute(ctx.trx);
+
+    if (rows.length === 0) return { checked: 0, queued: 0 };
+
+    const users = await ownersAndAdmins(ctx);
+    let queued = 0;
+
+    for (const row of rows) {
+      const cycleDate = toIsoString(row.next_remind_at).slice(0, 10);
+      const openItems = Number.parseInt(row.open_items, 10) || 1;
+      const overdue = row.due_date < today;
+      const sent = await notifyMembers(ctx, {
+        kind: DOCUMENT_REQUEST_REMINDER_DUE,
+        users,
+        key: `document_request_remind:${row.id}:${cycleDate}`,
+        subject: { type: 'finance.document_request', id: row.id },
+        legalEntityId: row.legal_entity_id,
+        detail: {
+          dueDate: row.due_date,
+          openItems: String(openItems),
+          channel: row.channel,
+          overdue: String(overdue),
+          proposalCommand: 'finance.document_request.remind',
+        },
+      });
+      if (sent > 0) {
+        queued += 1;
+        await ctx.emit('finance.document_request.reminder_proposed', {
+          requestId: row.id,
+          legalEntityId: row.legal_entity_id,
+          channel: row.channel,
+          dueDate: row.due_date,
+          openItems,
+          overdue,
+        });
+      }
+    }
+
+    if (queued > 0) {
+      ctx.audit({ checked: rows.length, queued });
+    }
+    return { checked: rows.length, queued };
+  },
+});
+
 export const documentRequestCommands = [
   documentRequestCreate,
   documentRequestCancel,
   documentRequestRemind,
   documentRequestLinkRotate,
   documentRequestLinkRevoke,
+  documentRequestApproveMatch,
+  documentRequestQueueDueReminders,
 ];
 
 export const documentRequestQueries = [
   documentRequestList,
   documentRequestByBankLines,
+  documentRequestMatchCandidates,
 ];
 
 export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['trx'], orgId: string, bankLineIds: string[], matchedDocumentId?: string) {

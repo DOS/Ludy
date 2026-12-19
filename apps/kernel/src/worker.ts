@@ -93,6 +93,10 @@ import {
   FINANCE_RECURRING_SALES_TZ,
   sweepFinanceRecurringSales,
 } from './finance-recurring-sales-worker.ts';
+import {
+  DOCUMENT_REQUEST_REMINDER_SWEEP_MS,
+  sweepFinanceDocumentRequestReminders,
+} from './finance-document-request-worker.ts';
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
 import { MAX_STOCK_PUSH_ROUNDS, runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
@@ -4652,6 +4656,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const closingTimer = deps.runtime.installed('finance') ? setInterval(() => void closingSweep(), PERIOD_CLOSING_SWEEP_MS) : null;
   if (closingTimer) void closingSweep();
 
+  // Document-request 3-day reminder proposals (Wave 6A-1; Refs #10430): hourly internal sweep (zero egress)
+  // queueing human-approved reminder cards for due next_remind_at requests without sending outbound email.
+  let remindingDocRequests = false;
+  const documentRequestReminderSweep = async () => {
+    if (remindingDocRequests) return;
+    remindingDocRequests = true;
+    try {
+      const done = await sweepFinanceDocumentRequestReminders({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (done.queued > 0) console.log(`[finance-document-request-reminders] queued ${done.queued} reminder(s) across ${done.orgs} org(s)`);
+    } catch (error) {
+      console.error('[finance-document-request-reminders] sweep', error instanceof Error ? error.name : 'error');
+    } finally {
+      remindingDocRequests = false;
+    }
+  };
+  const documentRequestReminderTimer = deps.runtime.installed('finance')
+    ? setInterval(() => void documentRequestReminderSweep(), DOCUMENT_REQUEST_REMINDER_SWEEP_MS)
+    : null;
+  if (documentRequestReminderTimer) void documentRequestReminderSweep();
+
   // Scheduled client report mail (#704): every 5 minutes, the schedules due queue their mails (sent by the mail queue).
   let reporting = false;
   const reportSweep = async () => {
@@ -7041,6 +7065,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     clearInterval(mcpEngageReadsNoticeTimer);
     clearInterval(securityTimer);
     if (closingTimer) clearInterval(closingTimer);
+    if (documentRequestReminderTimer) clearInterval(documentRequestReminderTimer);
     if (reportTimer) clearInterval(reportTimer);
     if (feedTimer) clearInterval(feedTimer);
     if (listeningTimer) clearInterval(listeningTimer);

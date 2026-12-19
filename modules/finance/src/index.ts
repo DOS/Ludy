@@ -877,4 +877,10 @@ export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';
 export * as voucherPrint from './voucher-print.ts';
 
-export { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
+export { DOCUMENT_REQUEST_REMINDER_DUE, autoCloseDocumentRequestsForBankLines } from './document-request.ts';
+export {
+  buildDocumentRequestReminderDraft,
+  rankDocumentRequestCandidates,
+  type DocumentRequestBankLineFact,
+  type DocumentRequestCandidateDoc,
+} from './domain/document-request-match.ts';
