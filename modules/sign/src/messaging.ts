@@ -142,7 +142,7 @@ async function readMessagingSettingsView(
       FROM ludy_kernel.channel_connection
       WHERE org_id = ${ctx.orgId}::uuid
         AND provider = 'zalo_oa'
-      ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, created_at DESC
+      ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, connected_at DESC
     `.execute(ctx.trx),
   ]);
 

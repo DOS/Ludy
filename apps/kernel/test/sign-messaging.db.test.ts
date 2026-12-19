@@ -98,26 +98,34 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
   }
 
   async function seedEnvelopeAndSigner(opts: {
-    sourceKind?: 'upload' | 'hr_contract' | 'meeting_minutes';
+    sourceKind?: 'standalone' | 'hr_contract' | 'meeting_minutes';
     phone?: string | null;
     requireEmailOtp?: boolean;
     passcodeHash?: string | null;
     consentAccepted?: boolean;
   }) {
+    const fileId = randomUUID();
     const envelopeId = randomUUID();
     const signerId = randomUUID();
     const tokenId = randomUUID();
     const rawToken = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '').slice(0, 16);
     const tokenHash = sha256Hex(rawToken);
     const sourceSha = sha256Hex(`pdf-${envelopeId}`);
+    const storageKey = `org/${orgId}/${sourceSha}`;
 
+    await adminSql(
+      `INSERT INTO ludy_kernel.file (
+         org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by
+       ) VALUES ($1, $2, $3, $4, 'gen1', 'doc.pdf', 'application/pdf', 128, 'upload', $5)`,
+      [orgId, fileId, sourceSha, storageKey, ownerId],
+    );
     await adminSql(
       `INSERT INTO ludy_sign.envelope (
          org_id, id, title, status, source_kind, routing_mode, allow_delegation,
-         source_storage_key, source_generation, source_sha256, inspect_status, page_count,
+         source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, page_count,
          created_by
-       ) VALUES ($1, $2, $3, 'sent', $4, 'parallel', false, $5, 'gen1', $6, 'passed', 1, $7)`,
-      [orgId, envelopeId, `Doc ${envelopeId.slice(0, 6)}`, opts.sourceKind ?? 'upload', `sign/${envelopeId}.pdf`, sourceSha, ownerId],
+       ) VALUES ($1, $2, $3, 'sent', $4, 'parallel', false, $5, $6, 'gen1', $7, 'passed', 1, $8)`,
+      [orgId, envelopeId, `Doc ${envelopeId.slice(0, 6)}`, opts.sourceKind ?? 'standalone', fileId, storageKey, sourceSha, ownerId],
     );
     await adminSql(
       `INSERT INTO ludy_sign.signer (
@@ -321,7 +329,7 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
     const hrEnv = await seedEnvelopeAndSigner({ sourceKind: 'hr_contract', consentAccepted: true });
     const mtgEnv = await seedEnvelopeAndSigner({ sourceKind: 'meeting_minutes', consentAccepted: true });
     const pinEnv = await seedEnvelopeAndSigner({
-      sourceKind: 'upload',
+      sourceKind: 'standalone',
       passcodeHash: sha256Hex('1234'),
       consentAccepted: true,
     });
@@ -371,8 +379,8 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
   });
 
   it('enforces atomic monthly VND and SMS caps, queued->claimed->settled state machine, and full SMS/ZNS OTP round-trip with otpChannel audit', async () => {
-    const env1 = await seedEnvelopeAndSigner({ sourceKind: 'upload', consentAccepted: true });
-    const env2 = await seedEnvelopeAndSigner({ sourceKind: 'upload', consentAccepted: true });
+    const env1 = await seedEnvelopeAndSigner({ sourceKind: 'standalone', consentAccepted: true });
+    const env2 = await seedEnvelopeAndSigner({ sourceKind: 'standalone', consentAccepted: true });
 
     // public_record_view projects smsOtpAvailable, znsOtpAvailable, and maskedPhone.
     const view = await runtime.orgless(async (q) => {
