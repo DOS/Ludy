@@ -24,6 +24,12 @@ export async function sweepFinanceRecurringSales(deps: {
   pageSize?: number;
 }): Promise<number> {
   const pageSize = Math.max(1, Math.min(deps.pageSize ?? SWEEP_PAGE_SIZE, SWEEP_PAGE_SIZE));
+  type DueRow = {
+    org_id: string;
+    schedule_id: string;
+    next_run_on: string;
+    cadence: string;
+  };
   const seen = new Set<string>();
   let created = 0;
   let afterNextRunOn: string | null = null;
@@ -31,12 +37,7 @@ export async function sweepFinanceRecurringSales(deps: {
   let afterId: string | null = null;
 
   for (let page = 0; page < SWEEP_MAX_PAGES; page += 1) {
-    const { rows } = await sql<{
-      org_id: string;
-      schedule_id: string;
-      next_run_on: string;
-      cadence: string;
-    }>`
+    const queryResult: { rows: DueRow[] } = await sql<DueRow>`
       SELECT org_id, schedule_id, next_run_on::text AS next_run_on, cadence
         FROM ludy_finance.recurring_sales_invoices_due(
           ${pageSize}::int,
@@ -44,6 +45,7 @@ export async function sweepFinanceRecurringSales(deps: {
           ${afterOrgId}::uuid,
           ${afterId}::uuid
         )`.execute(deps.workerDb);
+    const { rows } = queryResult;
     if (rows.length === 0) break;
 
     for (const row of rows) {
@@ -75,7 +77,7 @@ export async function sweepFinanceRecurringSales(deps: {
       console.warn('[finance-recurring-sales] reached sweep page cap; remaining due schedules will run on next pass');
       break;
     }
-    const last = rows[rows.length - 1];
+    const last: DueRow | undefined = rows[rows.length - 1];
     if (!last) break;
     afterNextRunOn = last.next_run_on;
     afterOrgId = last.org_id;

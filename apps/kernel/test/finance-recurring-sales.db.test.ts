@@ -168,7 +168,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     // Audit row must NEVER contain PII (name, buyer name, tax code, email, note)
     const auditDetail = await admin(async (c) => {
       const res = await c.query<{ detail: Record<string, unknown> }>(
-        "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.recurring_sales_invoice.create' ORDER BY created_at DESC LIMIT 1",
+        "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.recurring_sales_invoice.create' ORDER BY id DESC LIMIT 1",
         [o.orgId],
       );
       return JSON.stringify(res.rows[0]?.detail ?? {});

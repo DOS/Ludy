@@ -389,7 +389,7 @@ export const financeRecurringSalesInvoiceSummaryQuery = defineQuery({
     }>`
       SELECT
         pg_catalog.count(*)::text AS unissued_count,
-        pg_catalog.coalesce(pg_catalog.sum(d.total), 0)::text AS unissued_total,
+        COALESCE(pg_catalog.sum(d.total), 0)::text AS unissued_total,
         pg_catalog.count(*) FILTER (WHERE d.invoice_date < ${today}::date)::text AS overdue_count
       FROM ludy_finance.recurring_sales_invoice_run r
       JOIN ludy_finance.einvoice_draft d
