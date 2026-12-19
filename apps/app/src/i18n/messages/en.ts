@@ -378,6 +378,7 @@ export const en = {
     bell: 'Alerts',
     // The app switcher (#1528): a short name under each icon, the full one above the app's menu.
     apps: {
+      messenger: 'Messenger',
       teamwork: 'Teamwork',
       finance: 'Finance',
       crm: 'CRM',
@@ -388,6 +389,7 @@ export const en = {
       ai: 'Ludy AI',
     },
     appNames: {
+      messenger: '{brand} Messenger',
       teamwork: '{brand} Teamwork',
       finance: '{brand} Finance',
       crm: '{brand} CRM',

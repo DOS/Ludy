@@ -314,7 +314,7 @@ const ANALYTICS_SCREENS = {
 // Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
 const MESSENGER_SCREENS = {
   routes: [{ path: 'messenger' }],
-  nav: [{ app: 'teamwork', group: 'work', path: 'messenger', label: 'messenger' }],
+  nav: [{ app: 'messenger', group: 'messenger', path: 'messenger', label: 'messenger' }],
 } as const satisfies ModuleScreens;
 
 export const MODULE_SCREENS = {

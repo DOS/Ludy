@@ -173,7 +173,7 @@ async function assertDesktopTopBarStability(
   const quickCreateBtn = topBar.getByTestId('shell-quick-capture-btn');
   const bellLink = topBar.getByTestId('topbar-notifications-link');
   const accountBtn = topBar.getByTestId('account-menu-trigger');
-  const railSettingsLink = page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link');
+  const railSettingsLink = page.getByTestId('rail-settings-link');
 
   await expect(topBar.getByTestId('topbar-settings-link'), `${label} settings gear absent from top bar`).toHaveCount(0);
   for (const control of [homeLogo, searchBtn, vyBtn, quickCreateBtn, bellLink, accountBtn, railSettingsLink]) {
@@ -358,8 +358,12 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
             ).toBeLessThanOrEqual(1);
           }
           const desktopSidebar = page.getByTestId('desktop-sidebar');
-          const sidebarBox = await desktopSidebar.boundingBox();
-          expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(192);
+          if (route.hasSecondaryNav) {
+            const sidebarBox = await desktopSidebar.boundingBox();
+            expect(Math.round(sidebarBox?.width ?? 0), `${viewport.width}x${viewport.height} ${route.name} sidebar width`).toBe(192);
+          } else {
+            await expect(desktopSidebar, `${viewport.width}x${viewport.height} ${route.name} hides duplicate desktop sidebar`).toHaveCount(0);
+          }
 
           if (viewport.width === 768 && route.name === 'notifications') {
             // Shell switches to desktop top bar at md (768px), while Notifications stays single-column until lg (1024px).
@@ -614,7 +618,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
   await test.step('5b. invited member excludes finance_approvals and produces zero >=400 RPCs on /overview', async () => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByTestId('desktop-sidebar').getByTestId('rail-settings-link').click();
+    await page.getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'security');
     await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';

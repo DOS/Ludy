@@ -399,6 +399,7 @@ export const vi = {
     bell: 'Thông báo',
     // The app switcher (#1528): a short name under each icon, the full one above the app's menu.
     apps: {
+      messenger: 'Tin nhắn',
       teamwork: 'Cộng tác',
       finance: 'Tài chính',
       crm: 'CRM',
@@ -409,6 +410,7 @@ export const vi = {
       ai: 'Ludy AI',
     },
     appNames: {
+      messenger: '{brand} Messenger',
       teamwork: '{brand} Cộng tác',
       finance: '{brand} Tài chính',
       crm: '{brand} CRM',
