@@ -31,15 +31,56 @@ import { isSummaryEnabled } from './summary-run.ts';
 import { userOf } from './transcript.ts';
 
 const QUOTE_CHECK_FEATURE = 'meetings.quote_check';
+const QUOTE_CHECK_START_LOCK_PREFIX = 'meetings.quote_check.start';
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 // Fixed UTF-8 byte overhead of the system instruction + nonce wrapper tags in `checkQuoteAgainstMinutes` (~1550 bytes).
 const PROMPT_OVERHEAD_BYTES = 1600;
+const SQL_WS = ' \t\r\n';
+// Candidate published deal meetings are scanned in keyset-paginated batches (up to 12 * 10 = 120 candidates)
+// so newer meetings holding only unflagged contact-detail items or control-char-only decisions never starve eligible older meetings.
+const CANDIDATE_MEETINGS_BATCH_SIZE = 12;
+const MAX_CANDIDATE_MEETING_BATCHES = 10;
+// Sentinel above action_item.transcript_seconds CHECK (0..86400) so NULL values sort last cleanly in keyset tuples.
+const NULL_TRANSCRIPT_SECONDS = 2_147_483_647;
+// Per-meeting cap for the initial LATERAL action_item read (normal meetings hold at most ITEMS_PER_MEETING_MAX = 100);
+// overflow meetings paginate in bounded 200-row batches (up to 20 extra pages) before a bounded SQL count fallback.
+const ACTION_ITEMS_FETCH_PER_MEETING = 200;
+const MAX_ACTION_ITEM_OVERFLOW_BATCHES = 20;
 
 function clip(value: string, max: number): string {
   const cleaned = value.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/\s+/gu, ' ').trim();
   if (cleaned.length <= max) return cleaned;
   const end = cleaned.charCodeAt(max - 1) >= 0xd800 && cleaned.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
   return cleaned.slice(0, end).trim();
+}
+
+// CommandContext carries a deterministic ctx.now; QueryContext has no ctx.now on the runtime, so queries capture
+// one Date per invocation (honoring ctx.now whenever present and mocked Date in tests).
+function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Date {
+  return 'now' in ctx && ctx.now instanceof Date ? ctx.now : new Date();
+}
+
+async function lockQuoteCheckStart(trx: QueryContext['trx'], orgId: string, quoteId: string): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${QUOTE_CHECK_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${quoteId.toLowerCase()}`}, 0))`.execute(trx);
+}
+
+async function assertVyReady(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<void> {
+  if (!isSummaryEnabled()) {
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy hiện chưa được bật ở đây');
+  }
+  const vy = await vyReason(ctx);
+  if (vy === 'off') {
+    throw new DomainError('SUMMARY_OFF', 422, 'Vy hiện chưa được bật ở đây');
+  }
+  if (vy === 'forbidden') {
+    throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  }
+  if (vy === 'paused' || vy === 'budget') {
+    throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy đang tạm dừng hoặc đã hết ngân sách AI tháng này');
+  }
+  if (vy !== null) {
+    throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy hiện không sẵn sàng để chạy');
+  }
 }
 
 async function isConversationAutoDraftEnabled(ctx: Pick<QueryContext, 'query'>): Promise<boolean> {
@@ -60,7 +101,7 @@ async function loadQuoteForCheck(
   try {
     res = await ctx.query<Quote>('crm.quote.get', { quoteId });
   } catch (error: unknown) {
-    if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+    if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN')) {
       return { ok: false, reason: 'no_crm' };
     }
     throw error;
@@ -82,8 +123,18 @@ type DealMeetingsResult =
   // `cut`: the decisions and items the caps left out (#7623), set only when above zero.
   | { reason: null; meetings: QuoteCheckMeeting[]; language: 'vi' | 'en'; cut?: number };
 
+interface ActionItemRow {
+  meeting_id: string;
+  id: string;
+  title: string;
+  who_drafted: string | null;
+  when_drafted: string | null;
+  sort_seconds: number;
+  created_at_raw: string;
+}
+
 async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'>, dealId: string): Promise<DealMeetingsResult> {
-  const today = vnDay(new Date());
+  const today = vnDay(clockNow(ctx));
   const anyLinked = await ctx.trx
     .selectFrom('ludy_meetings.meeting_link as l')
     .select('l.id')
@@ -96,124 +147,244 @@ async function loadDealPublishedMeetings(ctx: Pick<QueryContext, 'trx' | 'orgId'
     return { reason: 'no_meetings', meetings: [], language: 'vi' };
   }
 
-  // Filter eligible published content (non-expired, non-empty published decisions or non-contact published items) BEFORE taking the newest 3.
-  const linked = await ctx.trx
-    .selectFrom('ludy_meetings.meeting_link as l')
-    .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
-    .select([
-      'm.id',
-      'm.language',
-      sql<string>`pg_catalog.to_char(coalesce(m.started_at, m.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')`.as('held_on'),
-    ])
-    .where('l.org_id', '=', ctx.orgId)
-    .where('l.deal_id', '=', dealId)
-    .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]))
-    .where(
-      sql<boolean>`(
-        EXISTS (
-          SELECT 1
-          FROM ludy_meetings.meeting_result mr
-          WHERE mr.org_id = m.org_id
-            AND mr.meeting_id = m.id
-            AND mr.stage = 'published'
-            AND pg_catalog.jsonb_typeof(mr.decisions) = 'array'
-            AND EXISTS (
-              SELECT 1
-              FROM pg_catalog.jsonb_array_elements_text(mr.decisions) AS d(val)
-              WHERE pg_catalog.btrim(d.val) <> ''
-            )
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM ludy_meetings.action_item ai
-          WHERE ai.org_id = m.org_id
-            AND ai.meeting_id = m.id
-            AND ai.stage = 'published'
-            AND NOT pg_catalog.jsonb_exists(ai.flags, 'contact_in_title')
-            AND pg_catalog.btrim(ai.title) <> ''
-        )
-      )`,
-    )
-    .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
-    .orderBy('m.id', 'desc')
-    .limit(QUOTE_CHECK_MEETINGS_MAX)
-    .execute();
-
-  if (linked.length === 0) {
-    return { reason: 'no_minutes', meetings: [], language: 'vi' };
-  }
-
-  const ids = linked.map((m) => m.id);
-  const results = await ctx.trx
-    .selectFrom('ludy_meetings.meeting_result')
-    .select(['meeting_id', 'decisions'])
-    .where('org_id', '=', ctx.orgId)
-    .where('stage', '=', 'published')
-    .where('meeting_id', 'in', ids)
-    .execute();
-
-  const items = await ctx.trx
-    .selectFrom('ludy_meetings.action_item')
-    .select(['id', 'meeting_id', 'title', 'who_drafted', 'when_drafted'])
-    .where('org_id', '=', ctx.orgId)
-    .where('stage', '=', 'published')
-    .where('meeting_id', 'in', ids)
-    .where(sql<boolean>`NOT pg_catalog.jsonb_exists(flags, 'contact_in_title')`)
-    .orderBy('transcript_seconds')
-    .orderBy('created_at')
-    .orderBy('id')
-    .execute();
-
   const meetings: QuoteCheckMeeting[] = [];
   let language: 'vi' | 'en' = 'vi';
   // The decisions and items the caps below leave out, counted so the screen can say that "no discrepancy" does not cover them (#7623).
   let cut = 0;
+  let cursor: { heldAtRaw: string; id: string } | null = null;
 
-  for (const row of linked) {
-    const res = results.find((r) => r.meeting_id === row.id);
-    const rawDecisions = res && Array.isArray(res.decisions) ? (res.decisions as unknown[]) : [];
-    const decisions: QuoteCheckMeeting['decisions'] = [];
-    for (let i = 0; i < rawDecisions.length; i += 1) {
-      const raw = rawDecisions[i];
-      if (typeof raw !== 'string') continue;
-      const text = clip(raw, QUOTE_CHECK_LINE_CHARS_MAX);
-      if (text === '') continue;
-      if (decisions.length >= QUOTE_CHECK_DECISIONS_MAX) {
-        cut += 1;
-        continue;
-      }
-      decisions.push({ index: i + 1, text });
+  for (let batch = 0; batch < MAX_CANDIDATE_MEETING_BATCHES && meetings.length < QUOTE_CHECK_MEETINGS_MAX; batch += 1) {
+    // Filter eligible published content (non-expired, non-empty published decisions or non-contact published items)
+    // in keyset-paginated batches so 1-3 newer meetings holding only unflagged contact-detail items or control-char-only
+    // decisions never starve eligible older deal meetings.
+    let candidateQuery = ctx.trx
+      .selectFrom('ludy_meetings.meeting_link as l')
+      .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
+      .select([
+        'm.id',
+        'm.language',
+        sql<string>`pg_catalog.to_char(coalesce(m.started_at, m.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')`.as('held_on'),
+        sql<string>`coalesce(m.started_at, m.created_at)::text`.as('held_at_raw'),
+      ])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.deal_id', '=', dealId)
+      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]))
+      .where(
+        sql<boolean>`(
+          EXISTS (
+            SELECT 1
+            FROM ludy_meetings.meeting_result mr
+            WHERE mr.org_id = m.org_id
+              AND mr.meeting_id = m.id
+              AND mr.stage = 'published'
+              AND pg_catalog.jsonb_typeof(mr.decisions) = 'array'
+              AND EXISTS (
+                SELECT 1
+                FROM pg_catalog.jsonb_array_elements_text(mr.decisions) AS d(val)
+                WHERE pg_catalog.btrim(d.val, ${SQL_WS}) <> ''
+              )
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_meetings.action_item ai
+            WHERE ai.org_id = m.org_id
+              AND ai.meeting_id = m.id
+              AND ai.stage = 'published'
+              AND NOT pg_catalog.jsonb_exists(ai.flags, 'contact_in_title')
+              AND pg_catalog.btrim(ai.title, ${SQL_WS}) <> ''
+          )
+        )`,
+      )
+      .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
+      .orderBy('m.id', 'desc')
+      .limit(CANDIDATE_MEETINGS_BATCH_SIZE);
+
+    if (cursor !== null) {
+      candidateQuery = candidateQuery.where(
+        sql<boolean>`(coalesce(m.started_at, m.created_at), m.id) < (${cursor.heldAtRaw}::timestamptz, ${cursor.id}::uuid)`,
+      );
     }
 
-    const meetingItems: QuoteCheckMeeting['items'] = [];
-    for (const item of items) {
-      if (item.meeting_id !== row.id) continue;
-      const title = clip(item.title, QUOTE_CHECK_LINE_CHARS_MAX);
-      // The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989), the raw one as well as the cut one.
-      if (title === '' || holdsContactDetail(item.title) || holdsContactDetail(title)) continue;
-      if (meetingItems.length >= QUOTE_CHECK_ITEMS_MAX) {
-        cut += 1;
+    const linked = await candidateQuery.execute();
+    if (linked.length === 0) break;
+
+    const ids = linked.map((m) => m.id);
+    const results = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_result')
+      .select(['meeting_id', 'decisions'])
+      .where('org_id', '=', ctx.orgId)
+      .where('stage', '=', 'published')
+      .where('meeting_id', 'in', ids)
+      .execute();
+
+    const decisionsByMeeting = new Map<string, unknown>();
+    for (const r of results) {
+      decisionsByMeeting.set(r.meeting_id, r.decisions);
+    }
+
+    const itemRows = (
+      await sql<ActionItemRow>`
+        SELECT
+          m_ids.meeting_id,
+          a.id,
+          a.title,
+          a.who_drafted,
+          a.when_drafted,
+          a.sort_seconds,
+          a.created_at_raw
+        FROM pg_catalog.unnest(${sql.val(ids)}::uuid[]) WITH ORDINALITY AS m_ids(meeting_id, ord)
+        CROSS JOIN LATERAL (
+          SELECT
+            ai.id,
+            ai.title,
+            ai.who_drafted,
+            ai.when_drafted,
+            coalesce(ai.transcript_seconds, ${NULL_TRANSCRIPT_SECONDS}::int) AS sort_seconds,
+            ai.created_at,
+            ai.created_at::text AS created_at_raw
+          FROM ludy_meetings.action_item ai
+          WHERE ai.org_id = ${ctx.orgId}::uuid
+            AND ai.stage = 'published'
+            AND ai.meeting_id = m_ids.meeting_id
+            AND NOT pg_catalog.jsonb_exists(ai.flags, 'contact_in_title')
+            AND pg_catalog.btrim(ai.title, ${SQL_WS}) <> ''
+          ORDER BY coalesce(ai.transcript_seconds, ${NULL_TRANSCRIPT_SECONDS}::int), ai.created_at, ai.id
+          LIMIT ${ACTION_ITEMS_FETCH_PER_MEETING + 1}
+        ) AS a
+        ORDER BY m_ids.ord, a.sort_seconds, a.created_at, a.id
+      `.execute(ctx.trx)
+    ).rows;
+
+    const itemsByMeeting = new Map<string, ActionItemRow[]>();
+    const overflowedMeetings = new Set<string>();
+    for (const item of itemRows) {
+      let list = itemsByMeeting.get(item.meeting_id);
+      if (!list) {
+        list = [];
+        itemsByMeeting.set(item.meeting_id, list);
+      }
+      if (list.length >= ACTION_ITEMS_FETCH_PER_MEETING) {
+        overflowedMeetings.add(item.meeting_id);
         continue;
       }
-      meetingItems.push({
-        id: item.id,
-        title,
-        who: clip(item.who_drafted ?? '', 120),
-        when: clip(item.when_drafted ?? '', 120),
+      list.push(item);
+    }
+
+    for (const row of linked) {
+      const rawDecisionsValue = decisionsByMeeting.get(row.id);
+      const rawDecisions = Array.isArray(rawDecisionsValue) ? (rawDecisionsValue as unknown[]) : [];
+      const decisions: QuoteCheckMeeting['decisions'] = [];
+      for (let i = 0; i < rawDecisions.length; i += 1) {
+        const raw = rawDecisions[i];
+        if (typeof raw !== 'string') continue;
+        const text = clip(raw, QUOTE_CHECK_LINE_CHARS_MAX);
+        if (text === '') continue;
+        if (decisions.length >= QUOTE_CHECK_DECISIONS_MAX) {
+          cut = Math.min(QUOTE_CHECK_CUT_MAX, cut + 1);
+          continue;
+        }
+        decisions.push({ index: i + 1, text });
+      }
+
+      const meetingItems: QuoteCheckMeeting['items'] = [];
+      const processActionItems = (batchItems: readonly ActionItemRow[]): void => {
+        for (const item of batchItems) {
+          const title = clip(item.title, QUOTE_CHECK_LINE_CHARS_MAX);
+          // The stored flag keeps an item out in SQL; the rule of today judges the title again (#8989), the raw one as well as the cut one.
+          if (title === '' || holdsContactDetail(item.title) || holdsContactDetail(title)) continue;
+          if (meetingItems.length >= QUOTE_CHECK_ITEMS_MAX) {
+            cut = Math.min(QUOTE_CHECK_CUT_MAX, cut + 1);
+            continue;
+          }
+          meetingItems.push({
+            id: item.id,
+            title,
+            who: clip(item.who_drafted ?? '', 120),
+            when: clip(item.when_drafted ?? '', 120),
+          });
+        }
+      };
+
+      const initialItems = itemsByMeeting.get(row.id) ?? [];
+      processActionItems(initialItems);
+
+      if (overflowedMeetings.has(row.id) && !(meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut >= QUOTE_CHECK_CUT_MAX)) {
+        let lastItem = initialItems[initialItems.length - 1];
+        let hitPageCap = false;
+        for (let itemPage = 0; itemPage < MAX_ACTION_ITEM_OVERFLOW_BATCHES && lastItem !== undefined; itemPage += 1) {
+          if (meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut >= QUOTE_CHECK_CUT_MAX) break;
+          const extraRows = (
+            await sql<ActionItemRow>`
+              SELECT
+                ai.meeting_id,
+                ai.id,
+                ai.title,
+                ai.who_drafted,
+                ai.when_drafted,
+                coalesce(ai.transcript_seconds, ${NULL_TRANSCRIPT_SECONDS}::int) AS sort_seconds,
+                ai.created_at::text AS created_at_raw
+              FROM ludy_meetings.action_item ai
+              WHERE ai.org_id = ${ctx.orgId}::uuid
+                AND ai.meeting_id = ${row.id}::uuid
+                AND ai.stage = 'published'
+                AND NOT pg_catalog.jsonb_exists(ai.flags, 'contact_in_title')
+                AND pg_catalog.btrim(ai.title, ${SQL_WS}) <> ''
+                AND (coalesce(ai.transcript_seconds, ${NULL_TRANSCRIPT_SECONDS}::int), ai.created_at, ai.id)
+                  > (${Number(lastItem.sort_seconds)}::int, ${lastItem.created_at_raw}::timestamptz, ${lastItem.id}::uuid)
+              ORDER BY coalesce(ai.transcript_seconds, ${NULL_TRANSCRIPT_SECONDS}::int), ai.created_at, ai.id
+              LIMIT ${ACTION_ITEMS_FETCH_PER_MEETING}
+            `.execute(ctx.trx)
+          ).rows;
+          if (extraRows.length === 0) break;
+          processActionItems(extraRows);
+          lastItem = extraRows[extraRows.length - 1];
+          if (extraRows.length < ACTION_ITEMS_FETCH_PER_MEETING) break;
+          if (itemPage === MAX_ACTION_ITEM_OVERFLOW_BATCHES - 1) {
+            hitPageCap = true;
+          }
+        }
+
+        // Extreme fallback (> 4,200 published rows on a single meeting): bound JS memory and count remaining rows
+        // capped at QUOTE_CHECK_CUT_MAX (safe-side upper bound if unflagged contact items exist past row 4,200).
+        if (hitPageCap && lastItem !== undefined && meetingItems.length >= QUOTE_CHECK_ITEMS_MAX && cut < QUOTE_CHECK_CUT_MAX) {
+          const remainingCut = QUOTE_CHECK_CUT_MAX - cut;
+          const { rows: countRows } = await sql<{ n: number }>`
+            SELECT pg_catalog.count(*)::int AS n
+            FROM (
+              SELECT 1
+              FROM ludy_meetings.action_item ai
+              WHERE ai.org_id = ${ctx.orgId}::uuid
+                AND ai.meeting_id = ${row.id}::uuid
+                AND ai.stage = 'published'
+                AND NOT pg_catalog.jsonb_exists(ai.flags, 'contact_in_title')
+                AND pg_catalog.btrim(ai.title, ${SQL_WS}) <> ''
+                AND (coalesce(ai.transcript_seconds, ${NULL_TRANSCRIPT_SECONDS}::int), ai.created_at, ai.id)
+                  > (${Number(lastItem.sort_seconds)}::int, ${lastItem.created_at_raw}::timestamptz, ${lastItem.id}::uuid)
+              LIMIT ${remainingCut}
+            ) AS bounded
+          `.execute(ctx.trx);
+          cut = Math.min(QUOTE_CHECK_CUT_MAX, cut + Number(countRows[0]?.n ?? 0));
+        }
+      }
+
+      if (decisions.length === 0 && meetingItems.length === 0) continue;
+
+      if (meetings.length === 0) {
+        language = row.language === 'en' ? 'en' : 'vi';
+      }
+      meetings.push({
+        meetingId: row.id,
+        heldOn: row.held_on,
+        decisions,
+        items: meetingItems,
       });
+      if (meetings.length >= QUOTE_CHECK_MEETINGS_MAX) break;
     }
 
-    if (decisions.length === 0 && meetingItems.length === 0) continue;
-    if (meetings.length === 0) {
-      language = row.language === 'en' ? 'en' : 'vi';
-    }
-    meetings.push({
-      meetingId: row.id,
-      heldOn: row.held_on,
-      decisions,
-      items: meetingItems,
-    });
-    if (meetings.length >= QUOTE_CHECK_MEETINGS_MAX) break;
+    if (meetings.length >= QUOTE_CHECK_MEETINGS_MAX || linked.length < CANDIDATE_MEETINGS_BATCH_SIZE) break;
+    const last = linked[linked.length - 1];
+    if (!last) break;
+    cursor = { heldAtRaw: last.held_at_raw, id: last.id };
   }
 
   if (meetings.length === 0) {
@@ -328,6 +499,10 @@ export const quoteCheckFacts = defineQuery({
   target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
   handler: async (ctx, input): Promise<QuoteCheckFacts> => {
     userOf(ctx.actor);
+    await assertVyReady(ctx);
+    if (!(await isConversationAutoDraftEnabled(ctx))) {
+      throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
+    }
     const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId, input.quoteVersion);
     if (!loadedQuote.ok) {
       if (loadedQuote.reason === 'no_crm') {
@@ -337,9 +512,6 @@ export const quoteCheckFacts = defineQuery({
         throw new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
       }
       throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Báo giá đã gửi không kiểm tra được như bản nháp');
-    }
-    if (!(await isConversationAutoDraftEnabled(ctx))) {
-      throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
     }
 
     const loadedMeetings = await loadDealPublishedMeetings(ctx, loadedQuote.quote.dealId);
@@ -382,9 +554,11 @@ export const quoteCheckStart = defineCommand({
   target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
   handler: async (ctx, input) => {
     userOf(ctx.actor);
-    if (!isSummaryEnabled()) {
-      throw new DomainError('SUMMARY_OFF', 422, 'Vy hiện chưa được bật ở đây');
+    await assertVyReady(ctx);
+    if (!(await isConversationAutoDraftEnabled(ctx))) {
+      throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
     }
+    await lockQuoteCheckStart(ctx.trx, ctx.orgId, input.quoteId);
     const loadedQuote = await loadQuoteForCheck(ctx, input.quoteId, input.quoteVersion);
     if (!loadedQuote.ok) {
       if (loadedQuote.reason === 'no_crm') {
@@ -394,9 +568,6 @@ export const quoteCheckStart = defineCommand({
         throw new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
       }
       throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Báo giá đã gửi không kiểm tra được như bản nháp');
-    }
-    if (!(await isConversationAutoDraftEnabled(ctx))) {
-      throw new DomainError('QUOTE_CHECK_AUTO_DRAFT_OFF', 422, 'Tổ chức đang tắt tính năng cho AI đọc nội dung khách hàng');
     }
     const loadedMeetings = await loadDealPublishedMeetings(ctx, loadedQuote.quote.dealId);
     if (loadedMeetings.reason !== null) {
