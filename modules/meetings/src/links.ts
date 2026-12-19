@@ -35,7 +35,7 @@ import { lockDyBundleMeeting } from './followup-erase.ts';
 import { vnDay } from './retention.ts';
 import { readingStage } from './reading-stage.ts';
 import { openItemsOfBatch } from './series.ts';
-import { openMeeting } from './transcript.ts';
+import { lockMeeting, openMeeting } from './transcript.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -83,10 +83,20 @@ function userOf(actor: CommandContext['actor']): string {
   return actor.userId;
 }
 
-// The meeting, as the caller may read it (the table's own policy): one the caller does not read is not found, so a link cannot tell that it exists.
+function isModuleOffOrForbidden(error: unknown): boolean {
+  return error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN');
+}
+
+// Truncates to at most `max` UTF-16 code units without splitting a surrogate pair, avoiding unpaired lone high surrogates before UTF-8 encoding and PostgreSQL search_fold.
+function sliceUtf16Safe(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = max > 0 && text.charCodeAt(max - 1) >= 0xd800 && text.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return text.slice(0, end);
+}
+
+// The meeting, as the caller may read it (the table's own policy and text-retention gate): one the caller does not read or whose text period has ended is not found, so a link cannot tell that it exists.
 async function recordedMeeting(ctx: CommandContext, meetingId: string, userId: string): Promise<void> {
-  const meeting = await ctx.trx.selectFrom('ludy_meetings.meeting').select(['id', 'recorder_user_id']).where('org_id', '=', ctx.orgId).where('id', '=', meetingId).executeTakeFirst();
-  if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  const meeting = await openMeeting(ctx.trx, ctx.orgId, meetingId);
   if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can change its links');
 }
 
@@ -156,8 +166,56 @@ async function projectIsGone(ctx: CommandContext, projectId: string): Promise<bo
 // answer as for a project with no meetings, so a read never confirms that a project exists or which meetings are linked to it. It asks for the one title (projects.project.titles, the same row
 // security and the same template rule as projects.project.get) and not for the whole project (its owner's profile, its goals), which this read never uses (#7517).
 export async function projectIsOpen(ctx: QueryContext, projectId: string): Promise<boolean> {
-  const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: [projectId] });
-  return answer.status === 'ok' && answer.value.some((p) => p.id === projectId);
+  const normalizedId = projectId.toLowerCase();
+  try {
+    const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: [normalizedId] });
+    return answer.status === 'ok' && answer.value.some((p) => p.id.toLowerCase() === normalizedId);
+  } catch (error: unknown) {
+    if (isModuleOffOrForbidden(error)) return false;
+    throw error;
+  }
+}
+
+// Whether the caller may read a link target before listing meetings linked to it (#10069):
+// returns false (so by_target answers []) whenever the target is missing, erased, merged, owned by another member,
+// hidden by RLS, or its owning module is uninstalled, disabled, or forbidden.
+async function targetReadable(ctx: QueryContext, kind: MeetingLinkKind, targetId: string, userId: string): Promise<boolean> {
+  const normalizedId = targetId.toLowerCase();
+  if (kind === 'project') {
+    return projectIsOpen(ctx, normalizedId);
+  }
+  if (kind === 'party') {
+    const found = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', normalizedId)
+      .where('erased_at', 'is', null)
+      .where('duplicate_of', 'is', null)
+      .executeTakeFirst();
+    return Boolean(found);
+  }
+  if (kind === 'calendar_event') {
+    const found = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', normalizedId)
+      .where('status', '=', 'active')
+      .where('user_id', '=', userId)
+      .where('kind', 'in', ['manual', 'booking'])
+      .executeTakeFirst();
+    return Boolean(found);
+  }
+  try {
+    const answer = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: [normalizedId] });
+    return answer.status === 'ok' && answer.value.some((d) => d.id.toLowerCase() === normalizedId);
+  } catch (error: unknown) {
+    if (isModuleOffOrForbidden(error) || (error instanceof DomainError && (error.code === 'NOT_FOUND' || error.code === 'DEAL_NOT_FOUND'))) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 export const meetingLinkAdd = defineCommand({
@@ -171,6 +229,13 @@ export const meetingLinkAdd = defineCommand({
     const userId = userOf(ctx.actor);
     await recordedMeeting(ctx, input.meetingId, userId);
     await checkTarget(ctx, input.kind, input.targetId, userId);
+
+    // Serialize link writes per meeting. Single-slot deal/project links may drop a stale link, so acquire lockDyBundleMeeting('write') strictly BEFORE lockMeeting (Lock DAG in followup-erase.ts).
+    if (input.kind === 'deal' || input.kind === 'project') {
+      await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
+    }
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    await recordedMeeting(ctx, input.meetingId, userId);
 
     const column = COLUMN[input.kind];
     const same = await ctx.trx.selectFrom('ludy_meetings.meeting_link').selectAll().where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where(column, '=', input.targetId).executeTakeFirst();
@@ -202,14 +267,33 @@ export const meetingLinkAdd = defineCommand({
       }
     }
 
-    const row = await ctx.trx
+    // ON CONFLICT DO NOTHING absorbs any residual unique-index race (23505) without aborting the transaction, so we can return the same link idempotently or throw 409 for a competing deal/project.
+    const row = (await ctx.trx
       .insertInto('ludy_meetings.meeting_link')
       .values({ org_id: ctx.orgId, id: randomUUID(), meeting_id: input.meetingId, [column]: input.targetId, created_by: userId } as never)
+      .onConflict((oc) => oc.doNothing())
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst()) as unknown as LinkRow | undefined;
+    if (!row) {
+      const existing = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_link')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where(column, '=', input.targetId)
+        .executeTakeFirst();
+      if (existing) return toLink(existing as unknown as LinkRow);
+      if (input.kind === 'deal') {
+        throw new DomainError('MEETING_HAS_DEAL', 409, 'This meeting is already linked to a deal; remove that link first');
+      }
+      if (input.kind === 'project') {
+        throw new DomainError('MEETING_HAS_PROJECT', 409, 'This meeting is already linked to a project; remove that link first');
+      }
+      throw new DomainError('LINK_CONFLICT', 409, 'This meeting link was updated concurrently; retry');
+    }
     // Ids only: the audit row names no title.
     ctx.audit({ meetingId: input.meetingId, linkId: row.id, kind: input.kind, targetId: input.targetId });
-    return toLink(row as unknown as LinkRow);
+    return toLink(row);
   },
 });
 
@@ -223,9 +307,11 @@ export const meetingLinkRemove = defineCommand({
   handler: async (ctx, input): Promise<MeetingLinkRemoved> => {
     const userId = userOf(ctx.actor);
     await recordedMeeting(ctx, input.meetingId, userId);
+    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    await recordedMeeting(ctx, input.meetingId, userId);
     const row = await ctx.trx.selectFrom('ludy_meetings.meeting_link').selectAll().where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('id', '=', input.linkId).executeTakeFirst();
     if (!row) throw new DomainError('LINK_NOT_FOUND', 404, 'Link not found');
-    await lockDyBundleMeeting(ctx.trx, ctx.orgId, input.meetingId, 'write');
     await ctx.trx.deleteFrom('ludy_meetings.meeting_link').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('id', '=', input.linkId).execute();
     const removed = toLink(row as unknown as LinkRow);
     // Removing a link is audited (L1): who, which meeting, which target (ids only).
@@ -272,9 +358,10 @@ export const meetingsOfTarget = defineQuery({
   input: zMeetingsOfTargetInput,
   access: READERS,
   handler: async (ctx: QueryContext, input): Promise<MeetingOfTarget[]> => {
+    const userId = userOf(ctx.actor);
     const column = COLUMN[input.kind];
-    // A project the caller cannot open lists nothing, as the project's card does: the meetings linked to a private project are not told to a non-member (see projectIsOpen).
-    if (input.kind === 'project' && !(await projectIsOpen(ctx, input.targetId))) return [];
+    // A target the caller cannot read (or whose module is off/forbidden) lists nothing, so probing targetIds never confirms linked meetings (#10069).
+    if (!(await targetReadable(ctx, input.kind, input.targetId, userId))) return [];
     const rows = await ctx.trx
       .selectFrom('ludy_meetings.meeting_link as l')
       .innerJoin('ludy_meetings.meeting as m', (join) => join.onRef('m.org_id', '=', 'l.org_id').onRef('m.id', '=', 'l.meeting_id'))
@@ -362,7 +449,7 @@ async function namedByTranscript(ctx: QueryContext, meetingId: string, linkedPar
   // One stage, the recorder's working draft while one exists, else the published lines (#4910): not the shared text and a newer draft of it read together.
   const stage = await readingStage(ctx.trx, ctx.orgId, meetingId);
   const segments = await ctx.trx.selectFrom('ludy_meetings.transcript_segment').select('text').where('org_id', '=', ctx.orgId).where('meeting_id', '=', meetingId).where('stage', '=', stage).orderBy('start_seconds').orderBy('id').execute();
-  const raw = segments.map((r) => r.text).join(' ').slice(0, TRANSCRIPT_SCAN_MAX);
+  const raw = sliceUtf16Safe(segments.map((r) => r.text).join(' '), TRANSCRIPT_SCAN_MAX);
   if (raw.trim() === '') return none;
   // One fold for the transcript and the names alike (the search's own, in SQL), so a name and the text are always read the same way.
   const folded = await sql<{ body: string }>`SELECT ludy_kernel.search_fold(${raw}) AS body`.execute(ctx.trx);
@@ -387,7 +474,14 @@ async function namedByTranscript(ctx: QueryContext, meetingId: string, linkedPar
   const open: DealView[] = [];
   if (!hasDeal) {
     for (const partyId of [...new Set([...linkedParties, ...parties.map((p) => p.partyId)])].slice(0, 10)) {
-      const answer = await ctx.query<DealView[]>('crm.party.deals', { partyId });
+      let answer;
+      try {
+        answer = await ctx.query<DealView[]>('crm.party.deals', { partyId });
+      } catch (error: unknown) {
+        if (error instanceof DomainError && error.code === 'MODULE_OFF') break;
+        if (error instanceof DomainError && error.code === 'FORBIDDEN') continue;
+        throw error;
+      }
       if (answer.status !== 'ok') break;
       open.push(...answer.value.filter((d) => d.stageKind === 'open'));
     }
@@ -482,14 +576,14 @@ export const meetingLinkTargets = defineQuery({
       const answer = await ctx.query<Array<{ id: string; name: string }>>('projects.project.extension_link_targets', {});
       if (answer.status === 'ok') {
         for (const p of answer.value) {
-          const name = p.name.trim().slice(0, 200);
+          const name = sliceUtf16Safe(p.name.trim(), 200);
           if (name === '') continue;
           projects.push({ id: p.id, name });
           if (projects.length >= MEETING_LINK_TARGETS_MAX) break;
         }
       }
     } catch (error: unknown) {
-      if (!(error instanceof DomainError && error.code === 'FORBIDDEN')) {
+      if (!isModuleOffOrForbidden(error)) {
         throw error;
       }
     }
@@ -514,7 +608,7 @@ export const meetingLinkTargets = defineQuery({
 
     const parties: MeetingLinkTargets['parties'] = [];
     for (const r of partyRows) {
-      const name = r.name.trim().slice(0, 200);
+      const name = sliceUtf16Safe(r.name.trim(), 200);
       if (name === '') continue;
       parties.push({ id: r.id, name });
     }
