@@ -393,8 +393,12 @@ import {
   EMAIL_API_V1_IP_PER_MINUTE,
   EMAIL_API_V1_KEY_PER_MINUTE,
   EMAIL_API_V1_MAX_BODY_BYTES,
+  runEmailApiV1AudienceMembersMutate,
+  runEmailApiV1ContactUpsert,
   runEmailApiV1MessageGet,
   runEmailApiV1Send,
+  runEmailApiV1SequenceEnroll,
+  runEmailApiV1SubscriptionRecord,
   type EmailApiV1Outcome,
 } from './email-api-v1.ts';
 import {
@@ -4630,6 +4634,107 @@ export function createHttpApp(deps: HttpDeps) {
         );
         if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/contacts/upsert', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1ContactUpsert(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, res.data.created ? 201 : 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/subscriptions', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1SubscriptionRecord(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, res.data.confirmationQueued ? 202 : 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/audiences/:id/members', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1AudienceMembersMutate(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          'add',
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.delete('/api/v1/email/audiences/:id/members', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1AudienceMembersMutate(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          'remove',
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/sequences/:id/enroll', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1SequenceEnroll(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          c.req.param('id'),
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, res.data.alreadyEnrolled ? 200 : 201);
       } catch (error) {
         return problem(c, error);
       }

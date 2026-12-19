@@ -27273,6 +27273,7 @@ export const en = {
       scopeRequired: 'Select at least one scope.',
       scopeEmailSendHint: 'Queue transactional emails via POST /api/v1/email/send',
       scopeEmailReadHint: 'Read delivery status via GET /api/v1/email/messages/:id',
+      scopeEmailContactsHint: 'Sync contacts, consent, static audiences, and active sequence enrollments',
       createButton: 'Create key',
       createdToast: 'Organization API key created',
       stepUpCreate: 'Verify two-factor authentication to create an organization API key',
@@ -41188,6 +41189,7 @@ export const en = {
         preview: 'Preview classification of email contacts from CSV',
       },
       mcp: {
+        api_messages: 'Let an AI app read External Email API v1 delivery counts and recent status rows without recipient data',
         audiences: 'Let an AI app read the email audiences and how many contacts each holds',
         campaign_draft_save: 'Let a connected AI app save a new email campaign draft for a person to review, change and send',
         campaign_results: 'Let an AI app read the results of an email campaign as counts',
@@ -41197,6 +41199,7 @@ export const en = {
         opt_out: 'Let a connected AI app record that a customer opted out of marketing email from chat',
         segment_presets: 'Let an AI app read counts only for built-in CRM behaviour segment presets',
         senders: 'Let an AI app read the email sender domains and their check results',
+        sequences: 'Let an AI app read the email sequences, their status, step counts and active enrollment counts',
         template_draft_save: 'Let a connected AI app save a new unpublished email marketing template for a person to review and publish',
         templates: 'Let an AI app read the names and subjects of the email templates',
         topics: 'Let an AI app read the email marketing topics',

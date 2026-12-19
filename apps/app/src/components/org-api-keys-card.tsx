@@ -82,6 +82,7 @@ export function OrgApiKeysView({
   const [keyName, setKeyName] = useState('');
   const [scopeEmailSend, setScopeEmailSend] = useState(true);
   const [scopeEmailRead, setScopeEmailRead] = useState(true);
+  const [scopeEmailContacts, setScopeEmailContacts] = useState(false);
   const [expiryPreset, setExpiryPreset] = useState<OrgApiKeyExpiryPreset>('90d');
   const [formError, setFormError] = useState<string | null>(null);
   const [revokingKey, setRevokingKey] = useState<OrgApiKeyRecord | null>(null);
@@ -89,6 +90,7 @@ export function OrgApiKeysView({
   useEffect(() => {
     if (createdSecret) {
       setKeyName('');
+      setScopeEmailContacts(false);
     }
   }, [createdSecret]);
 
@@ -111,6 +113,7 @@ export function OrgApiKeysView({
     const scopes: OrgApiKeyScope[] = [];
     if (scopeEmailSend) scopes.push('email:send');
     if (scopeEmailRead) scopes.push('email:read');
+    if (scopeEmailContacts) scopes.push('email:contacts');
     if (scopes.length === 0) {
       setFormError(t('scopeRequired'));
       return;
@@ -243,6 +246,22 @@ export function OrgApiKeysView({
                       <span className="space-y-0.5 text-sm">
                         <span className="block font-medium font-mono">email:read</span>
                         <span className="block text-xs text-muted-foreground">{t('scopeEmailReadHint')}</span>
+                      </span>
+                    </label>
+                    <label
+                      htmlFor="org-api-key-scope-email-contacts"
+                      className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-field-border p-3"
+                    >
+                      <Checkbox
+                        id="org-api-key-scope-email-contacts"
+                        checked={scopeEmailContacts}
+                        onCheckedChange={(checked) => setScopeEmailContacts(Boolean(checked))}
+                        className="mt-1 shrink-0"
+                        data-testid="org-api-key-scope-email-contacts"
+                      />
+                      <span className="space-y-0.5 text-sm">
+                        <span className="block font-medium font-mono">email:contacts</span>
+                        <span className="block text-xs text-muted-foreground">{t('scopeEmailContactsHint')}</span>
                       </span>
                     </label>
                   </div>

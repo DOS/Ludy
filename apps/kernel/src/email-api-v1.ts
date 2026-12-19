@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// External transactional Email API v1 edge helpers for /api/v1/email/* (#10368).
+// External Email API v1 edge helpers for /api/v1/email/* (#10368 Slice 1, #10369 Slice 2).
 // Verifies Bearer ludy_ak_... unified org API keys via SHA-256 against ludy_kernel.api_key_authenticate,
-// enforces org_app_on('email') + billing entitlements (opaque 404), scope separation (email:send vs email:read),
+// enforces org_app_on('email') + billing entitlements (opaque 404), scope separation (email:send, email:read, email:contacts),
 // per-IP (120/min) + per-key (60/min) rate limits, Cache-Control: no-store, Idempotency-Key deduplication,
 // deterministic transactional content linting (zero raw HTML, blocking UNSAFE_URL and PROMOTIONAL_IN_TRANSACTIONAL),
-// verified org sender domain policy in production, and O(1) per-org daily send cap enforcement.
+// verified org sender domain policy in production, O(1) per-org daily send cap enforcement,
+// and contacts/consent/audience/sequence mutations with strict suppression refusal.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -40,6 +41,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const FROM_LOCAL_PART_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const VAR_KEY_RE = /^[a-zA-Z0-9_]{1,40}$/;
 const CONTROL_CHAR_RE = /\p{Cc}/u;
+const RAW_HTML_ANGLE_RE = /[<>]/;
+const PHONE_CHARS_RE = /^[+0-9() .-]+$/;
+const CONSENT_ATTESTED_ORIGINS = [
+  'front_desk',
+  'trade_show',
+  'paper_form',
+  'phone_call',
+  'checkout',
+  'web_form',
+  'api',
+  'crm_sync',
+  'other',
+] as const;
 
 interface RawAuthResult {
   status: 'unauthorized' | 'not_found' | 'ok';
@@ -88,6 +102,57 @@ interface RawSendResult {
 interface RawMessageGetResult {
   status: 'unauthorized' | 'not_found' | 'forbidden' | 'message_not_found' | 'ok';
   message?: EmailApiV1MessageDetail;
+}
+
+interface RawMutationResult<T> {
+  status: 'unauthorized' | 'not_found' | 'forbidden' | 'idempotency_conflict' | 'error' | 'ok';
+  code?: string;
+  httpStatus?: number;
+  message?: string;
+  replayed?: boolean;
+  response?: T;
+}
+
+export interface EmailApiV1ContactUpsertResult {
+  partyId: string;
+  contactPointId: string;
+  email: string | null;
+  name: string | null;
+  partyKind: 'person' | 'organization' | null;
+  phone: string | null;
+  created: boolean;
+  contactPointCreated: boolean;
+}
+
+export interface EmailApiV1SubscriptionResult {
+  subscriptionId: string;
+  contactPointId: string;
+  topicId: string;
+  action: 'opt_in' | 'opt_out';
+  basis: 'api' | 'double_opt_in';
+  status: 'pending' | 'subscribed' | 'unsubscribed';
+  eventId: string;
+  confirmationQueued: boolean;
+  confirmationMessageId: string | null;
+}
+
+export interface EmailApiV1AudienceMembersResult {
+  audienceId: string;
+  op: 'add' | 'remove';
+  requested: number;
+  changed: number;
+  totalMembers: number;
+}
+
+export interface EmailApiV1SequenceEnrollResult {
+  enrollmentId: string;
+  sequenceId: string;
+  contactPointId: string;
+  status: string;
+  currentStep: number;
+  nextSendAt: string | null;
+  enrolledAt: string;
+  alreadyEnrolled: boolean;
 }
 
 export interface EmailApiV1SendResult {
@@ -686,4 +751,376 @@ export async function runEmailApiV1MessageGet(
     status: 'ok',
     data: { message: row.message },
   };
+}
+
+const zTrimmedEmail = z.string().trim().pipe(z.email().max(254));
+
+const zContactUpsertPayload = z.strictObject({
+  email: zTrimmedEmail,
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .refine((v) => !RAW_HTML_ANGLE_RE.test(v) && !CONTROL_CHAR_RE.test(v), {
+      message: 'name must not contain HTML angle brackets or control characters',
+    })
+    .optional(),
+  partyKind: z.enum(['person', 'organization']).optional(),
+  phone: z
+    .string()
+    .trim()
+    .min(6)
+    .max(40)
+    .refine(
+      (v) =>
+        PHONE_CHARS_RE.test(v) &&
+        !RAW_HTML_ANGLE_RE.test(v) &&
+        !CONTROL_CHAR_RE.test(v) &&
+        v.replace(/[^0-9]/g, '').length >= 6,
+      { message: 'Invalid phone number' },
+    )
+    .optional(),
+});
+
+const zSubscriptionEvidence = z.strictObject({
+  attestedOrigin: z.enum(CONSENT_ATTESTED_ORIGINS).optional(),
+  legalConfirmed: z.boolean().optional(),
+  consentedAt: z.iso.datetime({ offset: true }).optional(),
+  metaHash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/, 'metaHash must be a 64-character lowercase hex SHA-256 digest')
+    .optional(),
+});
+
+const zSubscriptionPayload = z
+  .strictObject({
+    contactPointId: zId.optional(),
+    email: zTrimmedEmail.optional(),
+    topicId: zId.optional(),
+    action: z.enum(['opt_in', 'opt_out']),
+    basis: z.enum(['api', 'double_opt_in']).optional(),
+    consentTextVersion: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .refine((v) => !RAW_HTML_ANGLE_RE.test(v) && !CONTROL_CHAR_RE.test(v), {
+        message: 'consentTextVersion must not contain HTML or control characters',
+      })
+      .optional(),
+    evidence: zSubscriptionEvidence.optional(),
+  })
+  .superRefine((v, ctx) => {
+    const hasId = Boolean(v.contactPointId);
+    const hasEmail = Boolean(v.email);
+    if (hasId === hasEmail) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Provide exactly one of contactPointId or email',
+      });
+    }
+    if (v.action === 'opt_in' && !v.basis) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['basis'],
+        message: 'opt_in requires basis ("api" or "double_opt_in")',
+      });
+    }
+    if (v.action === 'opt_out' && v.basis === 'double_opt_in') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['basis'],
+        message: 'opt_out cannot use basis="double_opt_in"',
+      });
+    }
+  });
+
+const zAudienceMembersPayload = z.strictObject({
+  contactPointIds: z.array(zId).min(1).max(100),
+});
+
+const zSequenceEnrollPayload = z
+  .strictObject({
+    contactPointId: zId.optional(),
+    email: zTrimmedEmail.optional(),
+  })
+  .refine((v) => Boolean(v.contactPointId) !== Boolean(v.email), {
+    message: 'Provide exactly one of contactPointId or email',
+  });
+
+function parseOptionalIdempotencyKey(header: string | undefined): string | null {
+  if (header === undefined) return null;
+  const trimmed = header.trim();
+  if (trimmed.length < 1 || trimmed.length > 128 || CONTROL_CHAR_RE.test(trimmed)) {
+    throw new DomainError(
+      'IDEMPOTENCY_KEY_INVALID',
+      400,
+      'Idempotency-Key header must be 1 to 128 printable characters when provided',
+    );
+  }
+  return trimmed;
+}
+
+function handleSlice2MutationRow<T>(
+  row: RawMutationResult<T> | null,
+  requiredScope: OrgApiKeyScope,
+  unexpectedMessage: string,
+): EmailApiV1Outcome<T> {
+  if (!row || row.status === 'unauthorized') return { status: 'unauthorized' };
+  if (row.status === 'not_found') return { status: 'not_found' };
+  if (row.status === 'forbidden') return { status: 'forbidden', requiredScope };
+  if (row.status === 'idempotency_conflict') {
+    throw new DomainError(
+      'IDEMPOTENCY_CONFLICT',
+      409,
+      'Idempotency-Key was already used with a different request payload',
+    );
+  }
+  if (row.status === 'error') {
+    if (row.httpStatus === 429) {
+      return {
+        status: 'rate_limited',
+        retryAfterSeconds: 3600,
+        code: row.code ?? 'RATE_LIMITED',
+        message: row.message ?? 'Too many requests, please retry later',
+      };
+    }
+    throw new DomainError(
+      row.code ?? 'VALIDATION',
+      toErrorStatus(row.httpStatus),
+      row.message ?? 'Request rejected',
+    );
+  }
+  if (row.status !== 'ok' || !row.response) {
+    throw new DomainError('INTERNAL', 500, unexpectedMessage);
+  }
+  return {
+    status: 'ok',
+    data: row.response,
+    replayed: row.replayed === true,
+  };
+}
+
+export async function runEmailApiV1ContactUpsert(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  idempotencyKeyHeader: string | undefined,
+  rawBody: unknown,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<EmailApiV1ContactUpsertResult>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:contacts', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  const idempotencyKey = parseOptionalIdempotencyKey(idempotencyKeyHeader);
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    throw new DomainError('VALIDATION', 422, 'Request body must be a JSON object');
+  }
+  const parsed = zContactUpsertPayload.safeParse(rawBody);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw new DomainError('VALIDATION', 422, first?.message ?? 'Invalid contact upsert payload');
+  }
+
+  const email = parsed.data.email.trim().toLowerCase();
+  const name = parsed.data.name ?? null;
+  const partyKind = parsed.data.partyKind ?? null;
+  const phone = parsed.data.phone ?? null;
+  const requestSha256 = sha256Hex(
+    JSON.stringify({
+      email,
+      name,
+      partyKind,
+      phone,
+    }),
+  );
+
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawMutationResult<EmailApiV1ContactUpsertResult> | null }>`
+      SELECT ludy_email.api_v1_contact_upsert(
+        ${auth.keySha256}::text,
+        ${email}::text,
+        ${name}::text,
+        ${partyKind}::text,
+        ${phone}::text,
+        ${idempotencyKey}::text,
+        ${requestSha256}::text
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  return handleSlice2MutationRow(row, 'email:contacts', 'Unexpected email API contact upsert response');
+}
+
+export async function runEmailApiV1SubscriptionRecord(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  idempotencyKeyHeader: string | undefined,
+  rawBody: unknown,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<EmailApiV1SubscriptionResult>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:contacts', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  const idempotencyKey = parseOptionalIdempotencyKey(idempotencyKeyHeader);
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    throw new DomainError('VALIDATION', 422, 'Request body must be a JSON object');
+  }
+  const parsed = zSubscriptionPayload.safeParse(rawBody);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw new DomainError('VALIDATION', 422, first?.message ?? 'Invalid subscription payload');
+  }
+
+  const { action } = parsed.data;
+  const basis = action === 'opt_out' ? 'api' : parsed.data.basis!;
+  if (action === 'opt_in' && basis === 'api') {
+    if (!parsed.data.evidence?.attestedOrigin || parsed.data.evidence.legalConfirmed !== true) {
+      throw new DomainError(
+        'CONSENT_ATTESTATION_REQUIRED',
+        422,
+        'basis=api opt_in requires structured attestation evidence (attestedOrigin and legalConfirmed=true)',
+      );
+    }
+  }
+
+  const contactPointId = parsed.data.contactPointId ?? null;
+  const email = parsed.data.email ? parsed.data.email.trim().toLowerCase() : null;
+  const topicId = parsed.data.topicId ?? null;
+  const consentTextVersion = parsed.data.consentTextVersion ?? null;
+  const evidence = parsed.data.evidence ?? null;
+  const requestSha256 = sha256Hex(
+    JSON.stringify({
+      contactPointId,
+      email,
+      topicId,
+      action,
+      basis,
+      consentTextVersion,
+      evidence: evidence
+        ? {
+            attestedOrigin: evidence.attestedOrigin ?? null,
+            legalConfirmed: evidence.legalConfirmed ?? null,
+            consentedAt: evidence.consentedAt ?? null,
+            metaHash: evidence.metaHash ?? null,
+          }
+        : null,
+    }),
+  );
+
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawMutationResult<EmailApiV1SubscriptionResult> | null }>`
+      SELECT ludy_email.api_v1_subscription_record(
+        ${auth.keySha256}::text,
+        ${idempotencyKey}::text,
+        ${requestSha256}::text,
+        ${contactPointId}::uuid,
+        ${email}::text,
+        ${topicId}::uuid,
+        ${action}::text,
+        ${basis}::text,
+        ${evidence ? JSON.stringify(evidence) : null}::jsonb,
+        ${consentTextVersion}::text
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  return handleSlice2MutationRow(row, 'email:contacts', 'Unexpected email API subscription response');
+}
+
+export async function runEmailApiV1AudienceMembersMutate(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  audienceId: string,
+  op: 'add' | 'remove',
+  rawBody: unknown,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<EmailApiV1AudienceMembersResult>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:contacts', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  if (!UUID_RE.test(audienceId)) return { status: 'not_found' };
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    throw new DomainError('VALIDATION', 422, 'Request body must be a JSON object');
+  }
+  const parsed = zAudienceMembersPayload.safeParse(rawBody);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw new DomainError('VALIDATION', 422, first?.message ?? 'Invalid audience members payload');
+  }
+
+  const uniqueIds = [...new Set(parsed.data.contactPointIds)];
+
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawMutationResult<EmailApiV1AudienceMembersResult> | null }>`
+      SELECT ludy_email.api_v1_audience_members_mutate(
+        ${auth.keySha256}::text,
+        ${audienceId}::uuid,
+        ${op}::text,
+        ${uniqueIds}::uuid[]
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  return handleSlice2MutationRow(row, 'email:contacts', 'Unexpected email API audience members response');
+}
+
+export async function runEmailApiV1SequenceEnroll(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  idempotencyKeyHeader: string | undefined,
+  sequenceId: string,
+  rawBody: unknown,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<EmailApiV1SequenceEnrollResult>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:contacts', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  const idempotencyKey = parseOptionalIdempotencyKey(idempotencyKeyHeader);
+  if (!UUID_RE.test(sequenceId)) return { status: 'not_found' };
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    throw new DomainError('VALIDATION', 422, 'Request body must be a JSON object');
+  }
+  const parsed = zSequenceEnrollPayload.safeParse(rawBody);
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw new DomainError('VALIDATION', 422, first?.message ?? 'Invalid sequence enroll payload');
+  }
+
+  const contactPointId = parsed.data.contactPointId ?? null;
+  const email = parsed.data.email ? parsed.data.email.trim().toLowerCase() : null;
+  const requestSha256 = sha256Hex(
+    JSON.stringify({
+      sequenceId,
+      contactPointId,
+      email,
+    }),
+  );
+
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawMutationResult<EmailApiV1SequenceEnrollResult> | null }>`
+      SELECT ludy_email.api_v1_sequence_enroll(
+        ${auth.keySha256}::text,
+        ${idempotencyKey}::text,
+        ${requestSha256}::text,
+        ${sequenceId}::uuid,
+        ${contactPointId}::uuid,
+        ${email}::text
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  return handleSlice2MutationRow(row, 'email:contacts', 'Unexpected email API sequence enroll response');
 }
