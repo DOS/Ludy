@@ -470,6 +470,7 @@ export const EXPORT_TABLES = {
   'projects.project_expense': { from: 'ludy_projects.project_expense', omit: [] },
   'projects.project_goal': { from: 'ludy_projects.project_goal', omit: [] },
   'projects.project_goal_link': { from: 'ludy_projects.project_goal_link', omit: [] },
+  'projects.project_handover_pack': { from: 'ludy_projects.project_handover_pack', omit: [] },
   'projects.project_issue_template': { from: 'ludy_projects.project_issue_template', omit: [] },
   'projects.project_label': { from: 'ludy_projects.project_label', omit: [] },
   'projects.project_member': { from: 'ludy_projects.project_member', omit: [] },
@@ -739,6 +740,7 @@ export const exportSnapshot = defineQuery({
       // For projects.roadmap_signal (#4492, #4601, ADR-0047), omit quote_excerpt on attendees-only, expired, or deleted meetings not exported by meeting_export_rows().
       // For crm.dy_action_bundle (#9313), exclude un-scrubbed meeting_published bundles unless their meeting has published minutes in meeting_export_rows() + meeting_result_export_rows() whose canonical minutesVersion matches source_version (closing V1 leakage before worker invalidation or when CRM is off).
       // For kernel.mail_suppression (#4584), source_message_id is nulled when it names a left-out mail (MAIL_SOURCES_LEFT_OUT), which kernel.mail_message leaves out of the snapshot (#4533, #5018): the row is kept (the address hash and why it is suppressed are the org's own), only the pointer at a mail the snapshot does not hold goes.
+      // For projects.project_handover_pack (#10093), saved_wiki_note_id is nulled unless it names an org-visible note in ludy_notes.note so private-project author notes never leak their UUID into the org export.
       const liveMeetingIds: string[] = [];
       const liveMeetingVersions: string[] = [];
       if (table === 'crm.dy_action_bundle') {
@@ -815,7 +817,9 @@ export const exportSnapshot = defineQuery({
             ? sql`|| CASE WHEN t.source_message_id IS NOT NULL AND EXISTS (SELECT 1 FROM ludy_kernel.mail_message m WHERE m.org_id = t.org_id AND m.id = t.source_message_id AND m.source IN (${sql.join(MAIL_SOURCES_LEFT_OUT)})) THEN pg_catalog.jsonb_build_object('source_message_id', NULL) ELSE '{}'::jsonb END`
             : table === 'projects.roadmap_signal'
               ? sql`|| CASE WHEN t.source_type = 'meetings.meeting' AND vis.id IS NULL THEN pg_catalog.jsonb_build_object('quote_excerpt', NULL) ELSE '{}'::jsonb END`
-              : sql``;
+              : table === 'projects.project_handover_pack'
+                ? sql`|| CASE WHEN t.saved_wiki_note_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id = t.org_id AND n.id = t.saved_wiki_note_id AND n.visibility = 'org') THEN pg_catalog.jsonb_build_object('saved_wiki_note_id', NULL) ELSE '{}'::jsonb END`
+                : sql``;
       // spec.from is one of the constant names above, never input.
       await sql`
         DECLARE crove_org_export NO SCROLL CURSOR FOR

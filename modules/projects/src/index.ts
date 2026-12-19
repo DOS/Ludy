@@ -71,6 +71,17 @@ import {
   projectRetainerQueries,
   type ProjectRetainerAdvisorInputs,
 } from './retainer.ts';
+import {
+  projectHandoverPackApprove,
+  projectHandoverPackCommands,
+  projectHandoverPackGenerateDraft,
+  projectHandoverPackGet,
+  projectHandoverPackList,
+  projectHandoverPackPublishToPortal,
+  projectHandoverPackQueries,
+  projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackUpdate,
+} from './handover-pack.ts';
 export { projectRetainerAdvisorInputs, type ProjectRetainerAdvisorInputs };
 import {
   projectRecurringAdvance,
@@ -744,6 +755,13 @@ export {
   projectExpenseDelete,
   projectExpenseList,
   projectExpenseUpdate,
+  projectHandoverPackApprove,
+  projectHandoverPackGenerateDraft,
+  projectHandoverPackGet,
+  projectHandoverPackList,
+  projectHandoverPackPublishToPortal,
+  projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackUpdate,
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 };
@@ -824,6 +842,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCalendarFeedCommands,
   ...projectExpenseCommands,
   ...projectRetainerCommands,
+  ...projectHandoverPackCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -885,4 +904,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
   ...projectRetainerQueries,
+  ...projectHandoverPackQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

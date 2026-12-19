@@ -3307,6 +3307,10 @@ export const PROJECT_COST_ALERT_TIERS = ['none', 'warning_80', 'over_100'] as co
 export type ProjectCostAlertTier = (typeof PROJECT_COST_ALERT_TIERS)[number];
 export const PROJECT_EXPENSE_CATEGORIES = ['contractor', 'software', 'travel', 'ads', 'equipment', 'other'] as const;
 export type ProjectExpenseCategory = (typeof PROJECT_EXPENSE_CATEGORIES)[number];
+export const PROJECT_HANDOVER_PACK_KINDS = ['completion', 'retainer_end'] as const;
+export type ProjectHandoverPackKind = (typeof PROJECT_HANDOVER_PACK_KINDS)[number];
+export const PROJECT_HANDOVER_PACK_STATUSES = ['draft', 'approved', 'published_to_portal'] as const;
+export type ProjectHandoverPackStatus = (typeof PROJECT_HANDOVER_PACK_STATUSES)[number];
 export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
 export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
@@ -3464,6 +3468,14 @@ export type ProjectsPortalUpdateTable = Refine<
   G.ProjectsPortalUpdateTable,
   {
     status: Generated<PortalUpdateStatus>;
+  }
+>;
+
+export type ProjectsProjectHandoverPackTable = Refine<
+  G.ProjectsProjectHandoverPackTable,
+  {
+    kind: ProjectHandoverPackKind;
+    status: Generated<ProjectHandoverPackStatus>;
   }
 >;
 
@@ -4334,6 +4346,7 @@ type Refined = Tables<{
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
+  'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
