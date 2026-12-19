@@ -784,6 +784,7 @@ function isTransientUploadError(error: unknown, signal?: AbortSignal, allowInter
     }
     return allowInternalServerError && error.status >= 500 && error.status <= 599;
   }
+  if (error instanceof SyntaxError || error instanceof RangeError || error instanceof ReferenceError) return false;
   if (isAbortOrTimeoutError(error)) return false;
   return true;
 }

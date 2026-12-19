@@ -385,6 +385,21 @@ describe('transient retry support on presigned finalize & direct upload and retr
     ).rejects.toMatchObject({ code: 'INTERNAL_ERROR', status: 500 });
     expect(direct500Calls).toBe(1);
 
+    let syntaxErrCalls = 0;
+    await expect(
+      uploadDesktopMedia(
+        async () => {
+          syntaxErrCalls += 1;
+          throw new SyntaxError('Unexpected token');
+        },
+        LUDY_URL,
+        TOKEN,
+        { meetingId: MEETING_ID, bytes: new Uint8Array([1]), mimeType: 'audio/webm', lengthSeconds: 5, uploads: 'direct' },
+        { sleep: async () => undefined, maxRetries: 3 },
+      ),
+    ).rejects.toBeInstanceOf(SyntaxError);
+    expect(syntaxErrCalls).toBe(1);
+
     // Aborting mid-attempt stops retries immediately.
     const ac = new AbortController();
     let abortCalls = 0;
