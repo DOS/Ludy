@@ -801,17 +801,22 @@ export const sopPlaybookUpdate = defineCommand({
     let nextSourceNoteId = existing.source_note_id;
     let nextSourceNoteRevision = existing.source_note_revision;
 
-    if (movedToOrgVisible && nextSourceNoteId !== null && ctx.installed('notes')) {
-      // Do not expose a private source note UUID when moving a playbook from a private project to an org-visible scope.
-      try {
-        const noteCheck = await ctx.query<Note>('notes.note.get', { noteId: nextSourceNoteId });
-        if (noteCheck.status !== 'ok' || noteCheck.value.visibility === 'private') {
+    if (movedToOrgVisible && nextSourceNoteId !== null) {
+      // Do not expose a private or unverified source note UUID when moving a playbook from a private project to an org-visible scope.
+      if (!ctx.installed('notes')) {
+        nextSourceNoteId = null;
+        nextSourceNoteRevision = null;
+      } else {
+        try {
+          const noteCheck = await ctx.query<Note>('notes.note.get', { noteId: nextSourceNoteId });
+          if (noteCheck.status !== 'ok' || noteCheck.value.visibility === 'private') {
+            nextSourceNoteId = null;
+            nextSourceNoteRevision = null;
+          }
+        } catch {
           nextSourceNoteId = null;
           nextSourceNoteRevision = null;
         }
-      } catch {
-        nextSourceNoteId = null;
-        nextSourceNoteRevision = null;
       }
     }
 

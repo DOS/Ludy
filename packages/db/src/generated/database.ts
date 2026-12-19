@@ -8624,7 +8624,7 @@ export interface ProjectsSopPlaybookTable {
   name: string;
   cadence: Generated<string>;
   schedule_config: ColumnType<unknown, string | undefined, string>;
-  steps: ColumnType<unknown, string | undefined, string>;
+  steps: ColumnType<unknown, string, string>;
   active: Generated<boolean>;
   next_run_on: string | null;
   last_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
