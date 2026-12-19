@@ -366,7 +366,7 @@ function ListeningDetailSheet({
                           onClick={() => void handleCopyReply(item.aiReplyDraft ?? '')}
                         >
                           {copiedReply ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
-                          {copiedReply ? tCommon('copied') : tCommon('copy')}
+                          {copiedReply ? t('copied') : t('copy')}
                         </Button>
                       </div>
                       <p
@@ -493,7 +493,7 @@ function ListeningDetailSheet({
                         data-testid="listening-link-party-save"
                         onClick={() => linkPartyMutation.mutate(partyId || null)}
                       >
-                        {tCommon('save')}
+                        {t('save')}
                       </Button>
                     </div>
                   </div>

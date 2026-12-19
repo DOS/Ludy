@@ -323,6 +323,7 @@ export function SocialListeningSourcesPanel({
   canManage: boolean;
 }) {
   const t = useTranslations('social.listening.sources');
+  const tListening = useTranslations('social.listening');
   const tCommon = useTranslations('common');
   const channelsQuery = useQuery({ ...orpc.channels.list.queryOptions({ input: {} }), enabled: canManage });
   const liveChannels = (channelsQuery.data ?? []).filter((c) => c.status !== 'revoked');
@@ -488,14 +489,14 @@ export function SocialListeningSourcesPanel({
           <CopyField
             value="ludy_social_listening_ingest"
             label={t('mcp.toolLabel')}
-            copyLabel={tCommon('copy')}
-            copiedLabel={tCommon('copied')}
+            copyLabel={tListening('copy')}
+            copiedLabel={tListening('copied')}
           />
           <CopyField
             value="ludy.engage.write"
             label={t('mcp.scopeLabel')}
-            copyLabel={tCommon('copy')}
-            copiedLabel={tCommon('copied')}
+            copyLabel={tListening('copy')}
+            copiedLabel={tListening('copied')}
           />
         </div>
       </Card>
@@ -621,7 +622,7 @@ export function SocialListeningSourcesPanel({
                     {tCommon('cancel')}
                   </Button>
                   <Button type="submit" className="max-md:min-h-11" disabled={!canSubmit} data-testid="listening-source-submit">
-                    {editing ? tCommon('save') : t('createButton')}
+                    {editing ? tListening('save') : t('createButton')}
                   </Button>
                 </div>
               </form>
@@ -642,15 +643,15 @@ export function SocialListeningSourcesPanel({
               <CopyField
                 value={reveal.webhookUrl}
                 label={t('secretModal.urlLabel')}
-                copyLabel={tCommon('copy')}
-                copiedLabel={tCommon('copied')}
+                copyLabel={tListening('copy')}
+                copiedLabel={tListening('copied')}
                 inputTestId="listening-secret-url"
               />
               <CopyField
                 value={reveal.signingSecret}
                 label={t('secretModal.secretLabel')}
-                copyLabel={tCommon('copy')}
-                copiedLabel={tCommon('copied')}
+                copyLabel={tListening('copy')}
+                copiedLabel={tListening('copied')}
                 inputTestId="listening-secret-value"
               />
               <div className="space-y-1.5">
@@ -666,7 +667,7 @@ export function SocialListeningSourcesPanel({
                     onClick={() => void copyCurl(buildWebhookCurlSnippet(reveal.webhookUrl, reveal.signingSecret))}
                   >
                     {curlCopied ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
-                    {curlCopied ? tCommon('copied') : tCommon('copy')}
+                    {curlCopied ? tListening('copied') : tListening('copy')}
                   </Button>
                 </div>
                 <pre

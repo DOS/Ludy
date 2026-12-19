@@ -33619,6 +33619,9 @@ export const en = {
       title: 'Social Listening & Reviews',
       subtitle: 'Track brand mentions, customer reviews, and urgent complaint alerts in one place.',
       back: 'Back to Posts',
+      copy: 'Copy',
+      copied: 'Copied',
+      save: 'Save',
       tabs: {
         items: 'Mentions & Reviews',
         sources: 'Sources ({count, number})',

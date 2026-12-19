@@ -33643,6 +33643,9 @@ export const vi = {
       title: 'Lắng nghe và Đánh giá',
       subtitle: 'Theo dõi đề cập thương hiệu, đánh giá khách hàng và cảnh báo phản hồi khẩn cấp trong một nơi.',
       back: 'Về Bài đăng',
+      copy: 'Sao chép',
+      copied: 'Đã sao chép',
+      save: 'Lưu',
       tabs: {
         items: 'Phản hồi & Đề cập',
         sources: 'Nguồn theo dõi ({count, number})',
