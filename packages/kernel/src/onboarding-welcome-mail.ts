@@ -92,4 +92,23 @@ export async function isWelcomeMailPending(db: Db, userId: string): Promise<bool
   return rows[0]?.pending === true;
 }
 
+// Best-effort wrapper for me.get inside runtime.forUser: uses a SAVEPOINT so any unexpected error
+// never aborts the surrounding org-list transaction or blocks user login.
+export async function safeIsWelcomeMailPending(db: Db, userId: string): Promise<boolean> {
+  await sql`SAVEPOINT welcome_mail_pending`.execute(db);
+  try {
+    const pending = await isWelcomeMailPending(db, userId);
+    await sql`RELEASE SAVEPOINT welcome_mail_pending`.execute(db);
+    return pending;
+  } catch (error) {
+    await sql`ROLLBACK TO SAVEPOINT welcome_mail_pending`.execute(db);
+    await sql`RELEASE SAVEPOINT welcome_mail_pending`.execute(db);
+    console.warn(
+      '[onboarding-welcome-mail] pending check skipped',
+      error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+    );
+    return false;
+  }
+}
+
 export const onboardingWelcomeMailCommands = [onboardingWelcomeMailEnqueue];

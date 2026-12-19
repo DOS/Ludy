@@ -107,7 +107,7 @@ import {
   clientOverviews,
   createOrg,
   isHouseholdTaxLookupResult,
-  isWelcomeMailPending,
+  safeIsWelcomeMailPending,
   listUserExternalOrgs,
   myOrgs,
   offTaxLookupProvider,
@@ -2902,7 +2902,7 @@ export function createRpcHandler(
             const { orgs, welcomePending } = await runtime.forUser(actor, async (db) => {
               const visibleOrgs = await sessionOrgs(db, context.user.userId, context.user.sessionId ?? null);
               const pending = !context.user.extension && visibleOrgs.length > 0
-                ? await isWelcomeMailPending(db, context.user.userId)
+                ? await safeIsWelcomeMailPending(db, context.user.userId)
                 : false;
               return { orgs: visibleOrgs, welcomePending: pending };
             });
@@ -2931,7 +2931,7 @@ export function createRpcHandler(
           const { orgs, linked, welcomePending } = await runtime.forUser(actor, async (db) => {
             const visibleOrgs = await sessionOrgs(db, context.user.userId, context.user.sessionId ?? null);
             const externalLinks = context.user.issuer ? await listUserExternalOrgs(db, context.user.userId, context.user.issuer) : [];
-            const pending = visibleOrgs.length > 0 ? await isWelcomeMailPending(db, context.user.userId) : false;
+            const pending = visibleOrgs.length > 0 ? await safeIsWelcomeMailPending(db, context.user.userId) : false;
             return { orgs: visibleOrgs, linked: externalLinks, welcomePending: pending };
           });
 

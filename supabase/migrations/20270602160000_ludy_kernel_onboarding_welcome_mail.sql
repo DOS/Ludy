@@ -31,7 +31,7 @@ BEGIN
     -- Org-less read (runtime.forUser in me.get): only the API login role (ludy_app) outside a tenant role
     -- may call without a sealed tenant context, matching ludy_kernel.session_revoked_orgs.
     IF p_user_id IS NULL
-       OR session_user <> 'ludy_app'
+       OR NOT pg_catalog.pg_has_role(session_user, 'ludy_app', 'MEMBER')
        OR pg_catalog.current_setting('role', true) NOT IN ('none', '') THEN
       RAISE EXCEPTION 'WELCOME_MAIL_SELF_ONLY' USING ERRCODE = '42501';
     END IF;
