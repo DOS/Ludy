@@ -550,7 +550,7 @@ describe('Wave 31C Slice 2: Handover Pack helpers & UI (#10194)', () => {
     expect(html).toContain('client-portal-handover-section');
     expect(html).toContain(`portal-public-handover-${UPDATE_HANDOVER}`);
     expect(html).toContain('Bàn giao chính thức');
-    expect(html).toContain('<strong>Hoàn thành</strong>');
+    expect(html).toContain('<strong class="font-semibold text-foreground">Hoàn thành</strong>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('<script>alert(1)</script>');
     expect(html).toContain('client-portal-updates-section');
