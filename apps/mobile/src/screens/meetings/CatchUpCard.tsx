@@ -131,7 +131,8 @@ export function CatchUpCard(props: CatchUpCardProps) {
 
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const normalizedMeetingId = meetingId.trim().toLowerCase();
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${normalizedMeetingId}`;
 
   const eligible = canViewCatchUpCard({
     isRecorder,
@@ -162,9 +163,14 @@ export function CatchUpCard(props: CatchUpCardProps) {
   const eligibleRef = useRef(eligible);
   const aiEnabledRef = useRef(aiEnabled);
   const isReadOnlyRef = useRef(isReadOnly);
+  const hasLiveDetailRef = useRef(hasLiveDetail);
   const accessRevokedRef = useRef(accessRevoked);
   const resultsRestrictedRef = useRef(resultsRestricted);
   const isRedactedRef = useRef(false);
+  const staleQueryErrorRef = useRef<Error | null>(null);
+  const staleAutoRetriedErrRef = useRef<Error | null>(null);
+  const isFetchingRef = useRef(false);
+  const refetchRef = useRef<() => Promise<unknown>>(async () => undefined);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
@@ -179,6 +185,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
     retrySeqRef.current += 1;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
+    staleAutoRetriedErrRef.current = null;
     if (!mountedRef.current) return;
     setVyLoading(false);
     setSharingMode(null);
@@ -221,9 +228,10 @@ export function CatchUpCard(props: CatchUpCardProps) {
     eligibleRef.current = eligible;
     aiEnabledRef.current = aiEnabled;
     isReadOnlyRef.current = isReadOnly;
+    hasLiveDetailRef.current = hasLiveDetail;
     accessRevokedRef.current = accessRevoked;
     resultsRestrictedRef.current = resultsRestricted;
-  }, [eligible, aiEnabled, isReadOnly, accessRevoked, resultsRestricted]);
+  }, [eligible, aiEnabled, isReadOnly, hasLiveDetail, accessRevoked, resultsRestricted]);
 
   useEffect(() => {
     scopeRef.current = currentScope;
@@ -279,6 +287,22 @@ export function CatchUpCard(props: CatchUpCardProps) {
         bound === userId;
       if (!sameOnlineTenant) {
         resetCardState();
+      }
+      const staleErr = staleQueryErrorRef.current;
+      if (
+        mountedRef.current &&
+        staleErr !== null &&
+        staleAutoRetriedErrRef.current !== staleErr &&
+        !isFetchingRef.current &&
+        eligibleRef.current &&
+        hasLiveDetailRef.current &&
+        !accessRevokedRef.current &&
+        !resultsRestrictedRef.current &&
+        !isReadOnlyRef.current &&
+        isSameOnlineTenant()
+      ) {
+        staleAutoRetriedErrRef.current = staleErr;
+        void refetchRef.current();
       }
     });
   }, [serverUrl, orgSlug, userId]);
@@ -349,7 +373,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
         });
         throw err;
       }
-      if (outcome.value.meetingId !== meetingId) {
+      if (outcome.value.meetingId.trim().toLowerCase() !== normalizedMeetingId) {
         const err: QueryReasonError = Object.assign(new Error('refused'), {
           reason: 'refused' as const,
           retryAfterSeconds: null,
@@ -366,6 +390,16 @@ export function CatchUpCard(props: CatchUpCardProps) {
     refetchOnWindowFocus: false,
   });
 
+  useEffect(() => {
+    const err = statusQuery.error;
+    staleQueryErrorRef.current = isStaleSessionError(err) ? err : null;
+    if (!isStaleSessionError(err)) {
+      staleAutoRetriedErrRef.current = null;
+    }
+    isFetchingRef.current = statusQuery.isFetching;
+    refetchRef.current = () => statusQuery.refetch();
+  }, [statusQuery.error, statusQuery.isFetching, statusQuery.refetch]);
+
   const todayIso = useMemo(() => {
     void currentScope;
     void statusQuery.dataUpdatedAt;
@@ -373,7 +407,9 @@ export function CatchUpCard(props: CatchUpCardProps) {
   }, [currentScope, statusQuery.dataUpdatedAt]);
 
   const status =
-    statusQuery.data && statusQuery.data.meetingId === meetingId ? statusQuery.data : null;
+    statusQuery.data && statusQuery.data.meetingId.trim().toLowerCase() === normalizedMeetingId
+      ? statusQuery.data
+      : null;
   const isRedacted = status?.reason === 'redacted';
 
   useEffect(() => {
@@ -429,6 +465,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
     }
   }, [
     statusQuery.error,
+    currentScope,
     eligible,
     accessRevoked,
     resultsRestricted,
@@ -707,7 +744,8 @@ export function CatchUpCard(props: CatchUpCardProps) {
         <Banner tone="info">
           <Body tone="muted">{t('meetings.detail.catchUp.blocked.offline')}</Body>
         </Banner>
-      ) : statusQuery.isPending ? (
+      ) : statusQuery.isPending ||
+        (statusQuery.isError && isStaleSessionError(statusQuery.error) && statusQuery.isFetching) ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <ActivityIndicator accessibilityLabel={t('meetings.detail.catchUp.loading')} />
           <Body tone="muted">{t('meetings.detail.catchUp.loading')}</Body>
@@ -730,6 +768,15 @@ export function CatchUpCard(props: CatchUpCardProps) {
               onPress={() => void handleRetryStatus()}
             />
           </View>
+        </View>
+      ) : statusQuery.isError && isStaleSessionError(statusQuery.error) ? (
+        <View style={{ alignSelf: 'flex-start' }}>
+          <SecondaryButton
+            label={t('meetings.prep.retry')}
+            busy={retryBusy}
+            disabled={retryBusy}
+            onPress={() => void handleRetryStatus()}
+          />
         </View>
       ) : status ? (
         <View style={{ gap: 10 }}>

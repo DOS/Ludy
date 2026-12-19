@@ -926,11 +926,36 @@ describe('CatchUpCard (#10218)', () => {
     driver.render(props);
     expect(onMeetingNotFound).toHaveBeenCalledTimes(1);
 
-    // stale-session error suppresses danger banner
+    // stale-session error suppresses danger banner, keeps Retry available (never stuck blank),
+    // shows loading indicator while fetching, and auto-recovers once when session becomes valid again
+    const recoveryRefetch = vi.fn(async () => ({ data: makeStatus(), error: null }));
+    queryHarness.statusState.refetch = recoveryRefetch;
+    queryHarness.statusState.data = undefined;
     queryHarness.statusState.isError = true;
+    queryHarness.statusState.isFetching = false;
     queryHarness.statusState.error = new Error('stale-session');
+    runtimeHarness.boundUserId = null;
     driver.render(props);
+
     expect(findDangerBannerTexts(driver.tree())).toHaveLength(0);
+    expect(findSecondaryButtonByLabel(driver.tree(), t('meetings.prep.retry'))).toBeDefined();
+
+    // Session still invalid -> subscribe must NOT trigger recovery refetch
+    runtimeHarness.emitSessionChange();
+    expect(recoveryRefetch).toHaveBeenCalledTimes(0);
+
+    // Session rebinds to USER_1 (even across an epoch bump) -> auto-refetches ONCE (no loop)
+    runtimeHarness.epoch += 1;
+    runtimeHarness.boundUserId = USER_1;
+    runtimeHarness.emitSessionChange();
+    expect(recoveryRefetch).toHaveBeenCalledTimes(1);
+    runtimeHarness.emitSessionChange();
+    expect(recoveryRefetch).toHaveBeenCalledTimes(1);
+
+    // While refetching a stale-session error, show loading indicator rather than blank body
+    queryHarness.statusState.isFetching = true;
+    driver.render(props);
+    expect(findBodyTexts(driver.tree())).toContain(t('meetings.detail.catchUp.loading'));
 
     // 5) Retry button exposes disabled/busy while isFetching and deduplicates rapid double-taps
     const refetchDeferred = createDeferred<{ data: undefined; error: null }>();
@@ -1101,6 +1126,27 @@ describe('CatchUpCard (#10218)', () => {
     driver.unmount();
   });
 
+  it('enforces strict bound === userId equality when userId prop is null', async () => {
+    const driver = createCardDriver();
+    const props = makeProps({ userId: null });
+
+    // Bound session USER_1 must NOT match null userId prop
+    runtimeHarness.boundUserId = USER_1;
+    driver.render(props);
+    await expect(
+      queryHarness.registeredStatus!.queryFn({ signal: new AbortController().signal }),
+    ).rejects.toThrow('stale-session');
+
+    // Unbound session (bound === null) strictly matches null userId prop
+    runtimeHarness.boundUserId = null;
+    actionsMock.loadMeetingCatchUpStatus.mockResolvedValueOnce({ ok: true, value: makeStatus() });
+    await expect(
+      queryHarness.registeredStatus!.queryFn({ signal: new AbortController().signal }),
+    ).resolves.toMatchObject({ meetingId: MEETING_1 });
+
+    driver.unmount();
+  });
+
   it('enforces static source hygiene (no kernel-contract, no em dashes, no render-phase ref writes, Vy-only)', () => {
     const src = readFileSync(join(MOBILE_ROOT, 'src/screens/meetings/CatchUpCard.tsx'), 'utf8');
     const forbiddenContractRef = ['@ludy', 'kernel-contract'].join('/');
@@ -1113,5 +1159,10 @@ describe('CatchUpCard (#10218)', () => {
     expect(src).toContain('shareSeqRef');
     expect(src).not.toContain('bound === null || bound === userId');
     expect(src).toContain('bound === userId');
+    // Every `.current =` mutation must live inside useEffect, resetCardState, or async handlers, never top-level render
+    const topLevelRefWrites = src
+      .split('\n')
+      .filter((line) => /^  [a-zA-Z0-9_]+Ref\.current\s*=/.test(line));
+    expect(topLevelRefWrites).toEqual([]);
   });
 });
