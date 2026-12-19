@@ -521,6 +521,34 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
       counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, bounced: 0, complained: 0, failed: 0, suppressed: 0, ambiguous: 0 },
       messages: [],
     });
+
+    // Hardened definer metadata: SECURITY DEFINER with search_path = pg_catalog, pg_temp.
+    const procMeta = await sqlAdmin<{ prosecdef: boolean; proconfig: string[] | null }>(
+      `SELECT p.prosecdef, p.proconfig
+       FROM pg_catalog.pg_proc p
+       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'ludy_email' AND p.proname = 'mcp_api_v1_messages'`,
+    );
+    expect(procMeta.rows).toHaveLength(1);
+    expect(procMeta.rows[0]!.prosecdef).toBe(true);
+    expect(procMeta.rows[0]!.proconfig).toContain('search_path=pg_catalog, pg_temp');
+
+    // Revoked company grant fails closed inside ludy_email.mcp_api_v1_messages even if replayed.
+    const revokedGrantId = await insertGrant(orgA, users.owner!, 'company');
+    await sqlAdmin('UPDATE ludy_kernel.agent_grant SET revoked_at = clock_timestamp() WHERE org_id = $1 AND id = $2', [orgA, revokedGrantId]);
+    const revokedRes = await runtime.query<{ counts: { total: number }; messages: unknown[] }>(
+      'email.mcp.api_messages',
+      {},
+      { actor: mcpActor(users.owner!, revokedGrantId, 'company'), orgId: orgA },
+    ).catch((err) => err);
+    if (revokedRes instanceof DomainError) {
+      expect(['FORBIDDEN', 'UNAUTHENTICATED']).toContain(revokedRes.code);
+    } else {
+      expect(revokedRes).toEqual({
+        counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, bounced: 0, complained: 0, failed: 0, suppressed: 0, ambiguous: 0 },
+        messages: [],
+      });
+    }
   });
 
   it('never lets a canary or a person leave: no address, block, reply-to, preference text, typed search, link target or other org', async () => {

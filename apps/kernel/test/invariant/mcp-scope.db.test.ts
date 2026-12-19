@@ -212,6 +212,9 @@ const REACHABLE = [
   'kernel.wake.contact_shares:ludy.read',
   // Email missing-welcome wake read (#8187, graduated from EMAIL_READS): ids and Vietnam week Monday only for engage.email_welcome_missing (zero PII); company grants (owner/admin) alone; pinned in mcp-email-welcome-optout.db.test.ts.
   'email.wake.facts:ludy.read',
+  // Email drip sequences and External Email API v1 status reads (#10369, graduated from Step 0 #10459 EMAIL_READS): owner/admin company MCP reads; zero PII and strict source = email.api_v1 isolation; pinned in test/invariant/mcp-email-reads.db.test.ts.
+  'email.mcp.sequences:ludy.read',
+  'email.mcp.api_messages:ludy.read',
   // Zalo ZNS unknown-send wake read (#8428, graduated from Step 0 #8663): ids and Vietnam settled calendar day only for engage.zns_send_unknown (zero phone numbers, names, error text, or provider IDs); company grants (owner/admin) alone; pinned in mcp-wake-crm-zns-unknown.db.test.ts.
   'crm.wake.zns_unknown:ludy.read',
   // Composite Dy deal and conversation context reads (#9313, graduated from CRM_READS and KERNEL_READS_PENDING in Step 1): company grants of owner/admin holding `ludy.engage.write` only, `tainted: true`, control-char scrubbed (`plainLine`/`plainText`).
@@ -272,13 +275,8 @@ const SOCIAL_READS: readonly string[] = [
   'social.mcp.change_requests:ludy.read',
 ];
 
-// Graduated into REACHABLE in #6824 and #8187 step 1 (`email.wake.facts:ludy.read`, pinned in test/invariant/mcp-email-welcome-optout.db.test.ts).
-// #10369 (External Email API v1 Slice 2, Step 0): pre-register `email.mcp.sequences:ludy.read` and `email.mcp.api_messages:ludy.read`
-// (owner/admin company MCP reads; zero PII and zero non-API mail leakage). Graduates into REACHABLE in Slice 2.
-const EMAIL_READS: readonly string[] = [
-  'email.mcp.sequences:ludy.read',
-  'email.mcp.api_messages:ludy.read',
-];
+// Graduated into REACHABLE in #6824, #8187 step 1 (`email.wake.facts:ludy.read`), and #10369 Slice 2 (`email.mcp.sequences:ludy.read`, `email.mcp.api_messages:ludy.read`, Step 0 #10459).
+const EMAIL_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts) and #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts).
 const ADS_READS: readonly string[] = [];
