@@ -51,7 +51,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isNonArrayObject(value: unknown): value is object {
+function isNonArrayObject(value: unknown): boolean {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -338,7 +338,7 @@ export function isBenignClaimRefusal(error: unknown): boolean {
 export function matchedSuggestion(row: Pick<MeetingPlatformRecordingView, 'status' | 'matchedMeeting'>): { meetingId: string } | null {
   if (!isNonArrayObject(row) || row.status !== 'suggested') return null;
   const matched = row.matchedMeeting;
-  if (!isNonArrayObject(matched) || typeof matched.meetingId !== 'string' || matched.meetingId.trim().length === 0) return null;
+  if (matched === null || !isNonArrayObject(matched) || typeof matched.meetingId !== 'string' || matched.meetingId.trim().length === 0) return null;
   return matched;
 }
 
