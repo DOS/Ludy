@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 32A Slice 1 (#10249, per docs/plan/cross-app-deep-linking.md section 6 Wave 2A):
 // CRM Quote/Deal -> Project Kickoff Engine.
-// Strictly follows cross-app isolation: zero SQL on ludy_crm or ludy_sign, zero imports from modules/crm or modules/sign.
+// Strictly follows cross-app isolation: zero cross-schema SQL and zero cross-module source imports.
 // Reads CRM quotes, sales orders, and eSign envelopes exclusively through caller-scoped ctx.query gated by module enablement.
-import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   DEFAULT_TIME_ZONE,
@@ -270,19 +269,40 @@ export const projectCreateFromCrmQuote = defineCommand({
     }
 
     let kickoffApproved = quote.status === 'accepted';
+    let approvedViaAllowSentQuote = false;
     if (!kickoffApproved && quote.status === 'sent') {
-      if (input.allowSentQuote === true) {
-        kickoffApproved = true;
-      } else if (await isModuleActive(ctx, 'sign')) {
+      if (await isModuleActive(ctx, 'sign')) {
         const envelopesLookup = await ctx.query<{ items: SignEnvelopeBySourceItem[] }>('sign.envelope.by_source', {
           sourceKind: 'crm_quote',
           sourceIds: [quote.id],
         });
+        const sentAtMs = quote.sentAt !== null ? Date.parse(quote.sentAt) : Number.NaN;
         kickoffApproved =
           envelopesLookup.status === 'ok' &&
-          envelopesLookup.value.items.some(
-            (item) => item.sourceId === quote.id && item.status === 'completed' && item.stale !== true,
+          envelopesLookup.value.items.some((item) => {
+            if (item.sourceId !== quote.id || item.status !== 'completed' || item.stale === true) {
+              return false;
+            }
+            if (quote.sentAt !== null) {
+              const createdAtMs = Date.parse(item.createdAt);
+              if (!Number.isFinite(sentAtMs) || !Number.isFinite(createdAtMs) || createdAtMs < sentAtMs) {
+                return false;
+              }
+            }
+            return true;
+          });
+      }
+      if (!kickoffApproved && input.allowSentQuote === true) {
+        if (quote.expired === true) {
+          throw new DomainError(
+            'PROJECT_CRM_QUOTE_INVALID_STATUS',
+            409,
+            'Báo giá đã hết hiệu lực nên không thể tạo dự án',
+            { quoteStatus: quote.status, expired: true },
           );
+        }
+        kickoffApproved = true;
+        approvedViaAllowSentQuote = true;
       }
     }
     if (!kickoffApproved) {
@@ -387,7 +407,9 @@ export const projectCreateFromCrmQuote = defineCommand({
       }
     }
 
-    if (pendingMilestones.length > PROJECT_MILESTONES_ACTIVE_MAX) {
+    const maxPrePlaybookMilestones =
+      input.playbookId !== undefined ? PROJECT_MILESTONES_ACTIVE_MAX - 1 : PROJECT_MILESTONES_ACTIVE_MAX;
+    if (pendingMilestones.length > maxPrePlaybookMilestones) {
       throw new DomainError(
         'PROJECT_MILESTONE_LIMIT_EXCEEDED',
         422,
@@ -540,6 +562,7 @@ export const projectCreateFromCrmQuote = defineCommand({
 
     let playbookRunId: string | null = null;
     let playbookTaskIds: string[] = [];
+    let playbookCreatedMilestone = false;
     if (input.playbookId !== undefined) {
       const playbookRes = await ctx.run<SopPlaybookRunNowResult>('projects.sop_playbook.run_now', {
         playbookId: input.playbookId,
@@ -547,15 +570,28 @@ export const projectCreateFromCrmQuote = defineCommand({
         runKey: `crm_quote:${quote.id}`,
         ...(input.startOn !== undefined ? { baseDateOn: input.startOn } : {}),
       });
+      if (playbookRes.targetProjectId !== created.id) {
+        throw new DomainError(
+          'PROJECT_SOP_PLAYBOOK_RUN_CONFLICT',
+          409,
+          'Khóa chạy SOP Playbook của báo giá này đã được sử dụng cho một dự án khác',
+        );
+      }
       playbookRunId = playbookRes.run.id;
       playbookTaskIds = playbookRes.taskIds;
+      playbookCreatedMilestone = playbookRes.milestoneId !== null;
     }
 
     let portalLinkId: string | null = null;
     if (input.enableClientPortal === true) {
-      const tokenHash =
-        input.portalTokenHash ??
-        createHash('sha256').update(randomBytes(32).toString('base64url')).digest('hex');
+      const tokenHash = input.portalTokenHash;
+      if (!tokenHash) {
+        throw new DomainError(
+          'PROJECT_PORTAL_TOKEN_HASH_REQUIRED',
+          422,
+          'Thiếu mã băm liên kết cổng khách hàng',
+        );
+      }
       const rawPortalLabel = input.portalLabel ?? `Cổng khách hàng - ${projectName}`;
       const portalLabel =
         rawPortalLabel.replaceAll('\u0000', '').trim().slice(0, PROJECT_PORTAL_LABEL_MAX).trim() ||
@@ -572,6 +608,7 @@ export const projectCreateFromCrmQuote = defineCommand({
     }
 
     const allTaskIds = [...templateTaskIds, ...playbookTaskIds];
+    const totalMilestonesCount = pendingMilestones.length + (playbookCreatedMilestone ? 1 : 0);
 
     ctx.audit({
       projectId: created.id,
@@ -585,12 +622,13 @@ export const projectCreateFromCrmQuote = defineCommand({
       budgetCurrency,
       hasBudgetAmount: budgetAmount !== null,
       visibility,
+      allowSentQuote: approvedViaAllowSentQuote,
       templateId: input.templateId ?? null,
       builtinKey: input.builtinKey ?? null,
       playbookId: input.playbookId ?? null,
       playbookRunId,
       taskCount: allTaskIds.length,
-      milestoneCount: pendingMilestones.length,
+      milestoneCount: totalMilestonesCount,
       portalLinkId,
       tainted: quoteTainted,
     });
@@ -612,7 +650,7 @@ export const projectCreateFromCrmQuote = defineCommand({
       budgetAmount,
       budgetCurrency,
       taskIds: allTaskIds,
-      createdMilestonesCount: pendingMilestones.length,
+      createdMilestonesCount: totalMilestonesCount,
       playbookRunId,
       playbookTasksCreatedCount: playbookTaskIds.length,
       portalLinkId,

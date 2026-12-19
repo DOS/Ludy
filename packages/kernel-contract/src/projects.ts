@@ -5166,7 +5166,7 @@ export const zProjectCreateFromCrmQuoteFields = z.strictObject({
   builtinKey: zBuiltinProjectTemplateKey.optional(),
   playbookId: zId.optional(),
   createMilestonesFromLines: z.boolean().optional(),
-  selectedLineNos: z.array(z.number().int().min(1).max(100)).max(PROJECT_CRM_QUOTE_SELECTED_LINES_MAX).optional(),
+  selectedLineNos: z.array(z.number().int().min(1)).max(PROJECT_CRM_QUOTE_SELECTED_LINES_MAX).optional(),
   enableClientPortal: z.boolean().optional(),
   portalLabel: z
     .string()
@@ -5202,6 +5202,13 @@ export const zProjectCreateFromCrmQuoteInput = zProjectCreateFromCrmQuoteFields.
     ctx.addIssue({
       code: 'custom',
       message: 'portalTokenHash requires enableClientPortal = true',
+      path: ['portalTokenHash'],
+    });
+  }
+  if (v.enableClientPortal === true && v.portalTokenHash === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'enableClientPortal requires portalTokenHash generated at the RPC edge',
       path: ['portalTokenHash'],
     });
   }

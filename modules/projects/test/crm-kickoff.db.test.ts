@@ -48,12 +48,15 @@ const CRM_KICKOFF_SOURCE = fileURLToPath(new URL('../src/crm-kickoff.ts', import
 const suite = ADMIN ? describe : describe.skip;
 
 describe('Wave 32A Slice 1 boundary guard (#10249)', () => {
-  it('contains zero cross-schema SQL and zero imports from modules/crm or modules/sign', () => {
-    const source = readFileSync(CRM_KICKOFF_SOURCE, 'utf8');
-    expect(source).not.toMatch(/\bludy_crm\b/);
-    expect(source).not.toMatch(/\bludy_sign\b/);
-    expect(source).not.toMatch(/modules\/crm|modules\/sign/);
-    expect(source).not.toMatch(/@ludy\/mod-crm|@ludy\/mod-sign/);
+  it('contains zero cross-schema SQL and zero imports from CRM or eSign modules', () => {
+    const rawSource = readFileSync(CRM_KICKOFF_SOURCE, 'utf8');
+    const codeOnly = rawSource
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    expect(codeOnly).not.toMatch(/\bludy_crm\b/);
+    expect(codeOnly).not.toMatch(/\bludy_sign\b/);
+    expect(codeOnly).not.toMatch(/modules\/crm|modules\/sign/);
+    expect(codeOnly).not.toMatch(/@ludy\/mod-crm|@ludy\/mod-sign/);
   });
 });
 
@@ -247,6 +250,8 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     dealId?: string;
     quoteId?: string;
     status: Quote['status'];
+    expired?: boolean;
+    sentAt?: string | null;
     dealTitle?: string;
     number?: string;
     subtotal?: string;
@@ -345,13 +350,13 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
       revision: 1,
       revisesId: null,
       status: params.status,
-      expired: false,
+      expired: params.expired ?? false,
       validUntil: '2027-07-31',
       subtotal: params.subtotal ?? '25000000',
       vatAmount: '2500000',
       total: params.total ?? '27500000',
       lineCount: lines.length,
-      sentAt: params.status === 'draft' ? null : nowIso,
+      sentAt: params.sentAt !== undefined ? params.sentAt : params.status === 'draft' ? null : nowIso,
       sentVia: params.status === 'draft' ? null : 'email',
       firstViewedAt: null,
       version: 1,
@@ -504,8 +509,8 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
         name: 'SOP Kickoff Khach hang Moi',
         cadence: 'manual',
         steps: [
-          { title: 'Hop kickoff va xac nhan pham vi', dueOffsetDays: 1, priority: 'high' },
-          { title: 'Thiet lap moi truong staging', dueOffsetDays: 3, priority: 'medium' },
+          { title: 'Hop kickoff va xac nhan pham vi', relativeWorkingDays: 1 },
+          { title: 'Thiet lap moi truong staging', relativeWorkingDays: 3 },
         ],
       },
     );
@@ -529,7 +534,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
       {
         quoteId: acceptedQuote.id,
         billingMode: 'fixed_fee',
-        builtinKey: 'website_launch',
+        builtinKey: 'client-contract-delivery',
         playbookId,
         createMilestonesFromLines: true,
         enableClientPortal: true,
@@ -627,7 +632,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     await expect(
       exec(rtFull, memberA.userId, orgId, 'projects.project.create_from_crm_quote', {
         quoteId: acceptedQuote.id,
-        builtinKey: 'website_launch',
+        builtinKey: 'client-contract-delivery',
       }),
     ).rejects.toMatchObject({
       code: 'PROJECT_CRM_QUOTE_ALREADY_LINKED',
@@ -642,7 +647,8 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     });
     expect(taskCountAfterDup).toBe(taskCountBeforeDup);
 
-    // 3. Private visibility: portal creation refused (422), private project duplicate does NOT leak existingProjectId to non-member!
+    // 3. Private visibility: portal creation refused (422), missing portalTokenHash refused (400),
+    //    private project duplicate does NOT leak existingProjectId to non-member!
     const privQuote = makeQuote({
       orgId,
       partyId: clientPartyId,
@@ -652,8 +658,15 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     await expect(
       exec(rtFull, memberA.userId, orgId, 'projects.project.create_from_crm_quote', {
         quoteId: privQuote.id,
+        enableClientPortal: true,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      exec(rtFull, memberA.userId, orgId, 'projects.project.create_from_crm_quote', {
+        quoteId: privQuote.id,
         visibility: 'private',
         enableClientPortal: true,
+        portalTokenHash,
       }),
     ).rejects.toMatchObject({
       code: 'PROJECT_PORTAL_PRIVATE_FORBIDDEN',
@@ -694,7 +707,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     try {
       await exec(rtFull, memberB.userId, orgId, 'projects.project.create_from_crm_quote', {
         quoteId: privQuote.id,
-        builtinKey: 'website_launch',
+        builtinKey: 'client-contract-delivery',
       });
     } catch (err) {
       privDupErr = err;
@@ -778,6 +791,52 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_CRM_QUOTE_INVALID_STATUS', status: 409 });
 
+    // Expired sent quote refused even with allowSentQuote: true.
+    const expiredSentQuote = makeQuote({
+      orgId,
+      partyId: clientPartyId,
+      status: 'sent',
+      expired: true,
+    });
+    await expect(
+      exec(rtFull, owner.userId, orgId, 'projects.project.create_from_crm_quote', {
+        quoteId: expiredSentQuote.id,
+        allowSentQuote: true,
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_CRM_QUOTE_INVALID_STATUS', status: 409 });
+
+    // Sent quote with pre-send completed eSign envelope (createdAt < sentAt) is refused.
+    const preSendQuote = makeQuote({
+      orgId,
+      partyId: clientPartyId,
+      status: 'sent',
+      sentAt: '2027-06-10T10:00:00.000Z',
+    });
+    signEnvelopeStore.set(`crm_quote:${preSendQuote.id}`, {
+      orgId,
+      items: [
+        {
+          sourceId: preSendQuote.id,
+          envelopeId: randomUUID(),
+          title: 'Pre-send stale envelope',
+          status: 'completed',
+          sealStatus: 'sealed',
+          certificateCode: 'SIGN-2027-OLD',
+          completedAt: '2027-06-09T12:00:00.000Z',
+          signerCount: 1,
+          signedCount: 1,
+          createdAt: '2027-06-09T09:00:00.000Z',
+          updatedAt: '2027-06-09T12:00:00.000Z',
+          stale: false,
+        },
+      ],
+    });
+    await expect(
+      exec(rtFull, owner.userId, orgId, 'projects.project.create_from_crm_quote', {
+        quoteId: preSendQuote.id,
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_CRM_QUOTE_INVALID_STATUS', status: 409 });
+
     // Sent quote with allowSentQuote: true succeeds.
     const sentAllowRes = await exec<ProjectCreateFromCrmQuoteResult>(
       rtFull,
@@ -796,6 +855,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
       orgId,
       partyId: clientPartyId,
       status: 'sent',
+      sentAt: '2027-06-10T08:00:00.000Z',
       subtotal: '',
       total: '18500000',
       tainted: true,
@@ -810,11 +870,11 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
           status: 'completed',
           sealStatus: 'sealed',
           certificateCode: 'SIGN-2027-001',
-          completedAt: new Date().toISOString(),
+          completedAt: '2027-06-10T09:30:00.000Z',
           signerCount: 1,
           signedCount: 1,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: '2027-06-10T09:00:00.000Z',
+          updatedAt: '2027-06-10T09:30:00.000Z',
           stale: false,
         },
       ],
