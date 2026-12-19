@@ -32,6 +32,7 @@ import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 // The window can close between two looks: the thread is read again when the panel is seen, never trusted for long.
 const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
 const WINDOW_POLL_MS = 60_000;
+const MAX_EXPIRY_TIMER_MS = 2_147_483_647;
 // The list of overdue items is a sensitive read that records an audit row: no refetch on window focus, and none on a remount within two minutes (an item finished since is still offered at most that long).
 const READ_ONCE = { staleTime: 2 * 60_000, refetchOnWindowFocus: false } as const;
 
@@ -54,13 +55,24 @@ export const daysOverdue = computeDaysOverdue;
 export const WORDING = { used: 'wording.used', off: 'wording.off', busy: 'wording.busy', budget: 'wording.budget', failed: 'wording.failed' } as const;
 type Words = NonNullable<ReminderWording['words']>;
 
+// Fail-closed reply-window expiry check: absent deadlines defer to the server's reply.allowed flag, while any malformed or elapsed timestamp treats the window as closed.
+export function isWindowExpired(windowEnd: string | null | undefined, nowMs: number = Date.now()): boolean {
+  if (windowEnd == null) return false;
+  if (!Number.isFinite(nowMs)) return true;
+  const endMs = typeof windowEnd === 'string' ? Date.parse(windowEnd) : Number.NaN;
+  return !Number.isFinite(endMs) || endMs <= nowMs;
+}
+
+const wordingStateKey = (ai: string): (typeof WORDING)[keyof typeof WORDING] =>
+  typeof ai === 'string' && Object.hasOwn(WORDING, ai) ? WORDING[ai as keyof typeof WORDING] : WORDING.failed;
+
 export function MeetingReminder({ meetingId }: { meetingId: string }) {
   useModulesVersion(); // the apps of the org can change while this screen is open
   const on = installed();
   // The meeting's contacts and their Zalo threads first, as B5 does; the audited read of the overdue items only when there is a thread to remind on, so a meeting nobody can be reminded about leaves no audit row.
   const links = useQuery({ ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }), enabled: on });
-  const partyIds = (links.data ?? []).filter((l) => l.kind === 'party').map((l) => l.targetId);
-  const lists = useQueries({ queries: partyIds.map((partyId) => ({ ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }), ...FRESH, retry: false })) });
+  const partyIds = Array.from(new Set((links.data ?? []).filter((l) => l.kind === 'party').map((l) => l.targetId)));
+  const lists = useQueries({ queries: partyIds.map((partyId) => ({ ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }), ...FRESH, enabled: on, retry: false })) });
   const threads = zaloThreadsOf(lists.map((q) => q.data));
   // Not for a viewer: the read refuses them, and a refusal is not shown on a panel that is only an offer.
   const overdue = useQuery({ ...orpc.meetings.reminder.overdueItems.queryOptions({ input: { meetingId } }), enabled: on && threads.length > 0, ...READ_ONCE, retry: false });
@@ -80,7 +92,9 @@ function ReminderPanel({
 }) {
   const t = useTranslations('meetings.reminder');
   const tc = useTranslations('conversations');
-  const { slug } = useParams({ strict: false }) as { slug: string };
+  const params = useParams({ strict: false }) as { slug?: unknown } | undefined;
+  const rawSlug = typeof params?.slug === 'string' ? params.slug.trim() : '';
+  const inboxSlug = rawSlug.length > 0 ? rawSlug : null;
   const navigate = useNavigate();
   const threadSelectId = useId();
   const previewId = useId();
@@ -88,7 +102,9 @@ function ReminderPanel({
   const scopeRef = useRef(meetingId);
   const mountedRef = useRef(true);
   const copySeqRef = useRef(0);
-  const details = useQueries({ queries: threads.map((th) => ({ ...orpc.conversations.get.queryOptions({ input: { conversationId: th.id } }), ...FRESH, refetchInterval: WINDOW_POLL_MS, retry: false })) });
+  const copyingRef = useRef(false);
+  const openEpochRef = useRef(0);
+  const openingRef = useRef(false);
   // The picked item is kept by its id: when the list changes under an open panel (an item done in the meantime), the pick follows its item or goes.
   const [pickedItem, setPickedItem] = useState<string | null>(null);
   const [pickedThread, setPickedThread] = useState<string | null>(null);
@@ -96,21 +112,35 @@ function ReminderPanel({
   // The two lines Vy worded for the picked item, or none (the fixed words); they belong to that item and go when another is picked.
   const [words, setWords] = useState<Words | null>(null);
   const [opening, setOpening] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortByOverdue, setSortByOverdue] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [windowTick, setWindowTick] = useState(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
+      copyingRef.current = false;
+      openEpochRef.current += 1;
+      openingRef.current = false;
     };
   }, []);
 
   const clearCopyFeedback = () => {
     copySeqRef.current += 1;
+    copyingRef.current = false;
+    setCopying(false);
     setCopyState('idle');
+  };
+
+  const resetOpenState = () => {
+    openEpochRef.current += 1;
+    openingRef.current = false;
+    setOpening(false);
+    setStorageFailed(false);
   };
 
   useEffect(() => {
@@ -120,10 +150,14 @@ function ReminderPanel({
     setPickedThread(null);
     setWords(null);
     setStorageFailed(false);
+    openEpochRef.current += 1;
+    openingRef.current = false;
     setOpening(false);
     setSearchQuery('');
     setSortByOverdue(false);
     copySeqRef.current += 1;
+    copyingRef.current = false;
+    setCopying(false);
     setCopyState('idle');
   }, [meetingId]);
 
@@ -133,6 +167,7 @@ function ReminderPanel({
   const activeWords = sameMeeting ? words : null;
   const activeStorageFailed = sameMeeting && storageFailed;
   const activeOpening = sameMeeting && opening;
+  const activeCopying = sameMeeting && copying;
   const activeSearchQuery = sameMeeting ? searchQuery : '';
   const activeSortByOverdue = sameMeeting && sortByOverdue;
   const activeCopyState = sameMeeting ? copyState : 'idle';
@@ -142,6 +177,16 @@ function ReminderPanel({
   const visibleItems = showSearch ? filterReminderItems(orderedItems, activeSearchQuery) : orderedItems;
 
   const item = items.find((i) => i.itemId === activePickedItem) ?? null;
+  const draftOpen = item !== null;
+  const details = useQueries({
+    queries: threads.map((th) => ({
+      ...orpc.conversations.get.queryOptions({ input: { conversationId: th.id } }),
+      ...FRESH,
+      enabled: draftOpen,
+      refetchInterval: draftOpen ? WINDOW_POLL_MS : false,
+      retry: false,
+    })),
+  });
   // One thread is the thread; with several the person picks, and nothing is offered before they do (the newest is not guessed).
   const index = threads.length === 1 ? 0 : threads.findIndex((th) => th.id === activePickedThread);
   const thread = index >= 0 ? threads[index] : undefined;
@@ -157,39 +202,92 @@ function ReminderPanel({
     : null;
   // Open only while the last read says so, the read did not fail, and the window's own end has not passed on the clock (a page left open); the send command checks again.
   const windowEnd = detail?.conversation.replyWindowUntil ?? null;
-  const expired = windowEnd !== null && new Date(windowEnd).getTime() <= Date.now();
-  const allowed = detail?.reply.allowed === true && !failed && !expired;
-  const reason = failed ? 'not_supported' : detail ? (!detail.reply.allowed ? (detail.reply.reason ?? 'not_supported') : expired ? 'window_closed' : null) : null;
-  const canOpen = allowed && draft !== null && draft.ok && draft.fits && !activeOpening && thread !== undefined;
+  const expired = isWindowExpired(windowEnd, Date.now());
+  const replyAllowed = detail?.reply.allowed === true;
+  const allowed = replyAllowed && !failed && !expired;
+  const reason = failed ? 'not_supported' : detail ? (!replyAllowed ? (detail.reply.reason ?? 'not_supported') : expired ? 'window_closed' : null) : null;
+  const canOpen = allowed && draft !== null && draft.ok && draft.fits && !activeOpening && thread !== undefined && inboxSlug !== null;
+
+  useEffect(() => {
+    if (!draftOpen || !replyAllowed || failed || expired || windowEnd == null) return;
+    const endMs = typeof windowEnd === 'string' ? Date.parse(windowEnd) : Number.NaN;
+    if (!Number.isFinite(endMs)) return;
+    const remaining = endMs - Date.now();
+    const delay = remaining <= 0 ? 0 : Math.min(remaining, MAX_EXPIRY_TIMER_MS);
+    const timer = setTimeout(() => {
+      if (mountedRef.current) setWindowTick((n) => n + 1);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [draftOpen, replyAllowed, failed, expired, windowEnd, windowTick]);
+
   const name = (i: number): string => {
     const d = details[i]?.data as ConversationDetail | undefined;
     return t('threadOption', { name: d?.conversation.contact.partyName ?? d?.conversation.contact.displayName ?? t('noName'), channel: d?.conversation.channel.displayName ?? 'Zalo' });
   };
 
   const open = () => {
-    if (!canOpen || !thread || !draft) return;
+    if (openingRef.current || !canOpen || !thread || !draft || inboxSlug === null) return;
+    if (isWindowExpired(windowEnd, Date.now())) {
+      setWindowTick((n) => n + 1);
+      return;
+    }
+    openingRef.current = true;
+    const reqEpoch = ++openEpochRef.current;
+    const reqMeetingId = meetingId;
     setOpening(true);
     // The text waits for the reply box of that thread (it only exists once the Inbox shows the thread); the address carries the thread, never the text. A second click puts the same text in the same
     // single slot: there is no stored draft to duplicate, and the Send there carries its own key.
     if (!putReplyHandoff(thread.id, draft.text)) {
+      openingRef.current = false;
       setStorageFailed(true);
       setOpening(false);
       return;
     }
     setStorageFailed(false);
-    void navigate({ to: '/$slug/social/inbox', params: { slug }, search: { c: thread.id } });
+    const finish = () => {
+      if (openEpochRef.current === reqEpoch) {
+        openingRef.current = false;
+      }
+      if (mountedRef.current && openEpochRef.current === reqEpoch && scopeRef.current === reqMeetingId) {
+        setOpening(false);
+      }
+    };
+    let navResult: unknown;
+    try {
+      navResult = navigate({ to: '/$slug/social/inbox', params: { slug: inboxSlug }, search: { c: thread.id } });
+    } catch {
+      finish();
+      return;
+    }
+    Promise.resolve(navResult)
+      .catch(() => undefined)
+      .finally(finish);
   };
 
   const handleCopyDraft = () => {
-    if (!draft || !draft.ok) return;
+    if (copyingRef.current || !draft || !draft.ok || draft.text.trim() === '') return;
     const text = formatReminderDraftCopy(draft.text);
+    if (text.trim() === '') return;
+    copyingRef.current = true;
+    setCopying(true);
     const seq = ++copySeqRef.current;
     const reqMeetingId = meetingId;
     const settle = (ok: boolean) => {
+      if (copySeqRef.current === seq) {
+        copyingRef.current = false;
+      }
       if (!mountedRef.current || copySeqRef.current !== seq || scopeRef.current !== reqMeetingId) return;
+      setCopying(false);
       setCopyState(ok ? 'copied' : 'failed');
     };
-    void copyDeliveryText(text).then(settle, () => settle(false));
+    let copyResult: Promise<boolean>;
+    try {
+      copyResult = Promise.resolve(copyDeliveryText(text));
+    } catch {
+      settle(false);
+      return;
+    }
+    void copyResult.then(settle, () => settle(false));
   };
 
   return (
@@ -262,6 +360,7 @@ function ReminderPanel({
                   onClick={() => {
                     setWords(null);
                     clearCopyFeedback();
+                    resetOpenState();
                     setPickedItem(activePickedItem === it.itemId ? null : it.itemId);
                   }}
                   data-testid="meeting-reminder-write"
@@ -274,14 +373,22 @@ function ReminderPanel({
         </ul>
       )}
       {item && draft && (
-        <div className="space-y-3" aria-live="polite" data-testid="meeting-reminder-draft">
+        <div className="space-y-3" data-testid="meeting-reminder-draft">
           <p className="text-xs text-muted-foreground">{t('forWhom')}</p>
           {threads.length > 1 && (
             <div className="space-y-1">
               <label htmlFor={threadSelectId} className="text-xs font-medium text-muted-foreground">
                 {t('thread')}
               </label>
-              <NativeSelect id={threadSelectId} className="max-md:min-h-11" value={thread?.id ?? ''} onChange={(e) => setPickedThread(e.target.value)}>
+              <NativeSelect
+                id={threadSelectId}
+                className="max-md:min-h-11"
+                value={thread?.id ?? ''}
+                onChange={(e) => {
+                  resetOpenState();
+                  setPickedThread(e.target.value);
+                }}
+              >
                 <NativeSelectOption value="" disabled>
                   {t('pickThread')}
                 </NativeSelectOption>
@@ -328,7 +435,7 @@ function ReminderPanel({
               size="sm"
               variant="outline"
               className="max-md:min-h-11"
-              disabled={!draft.ok || draft.text.trim() === ''}
+              disabled={!draft.ok || draft.text.trim() === '' || activeCopying}
               onClick={handleCopyDraft}
               data-testid="meeting-reminder-copy"
             >
@@ -342,8 +449,10 @@ function ReminderPanel({
               onClick={() => {
                 setWords(null);
                 clearCopyFeedback();
+                resetOpenState();
                 setPickedItem(null);
               }}
+              data-testid="meeting-reminder-cancel"
             >
               {t('cancel')}
             </Button>
@@ -365,6 +474,7 @@ export function ReminderVy({ dueOn, words, onWords }: { dueOn: string; words: Wo
   const locale = useLocale();
   const mountedRef = useRef(true);
   const epochRef = useRef(0);
+  const inFlightRef = useRef(false);
   const wording = useMutation({
     mutationFn: () => orpc.meetings.reminder.words.call({ late: reminderLateOf(daysOverdue(dueOn)), language: locale === 'en' ? 'en' : 'vi' }),
   });
@@ -374,6 +484,7 @@ export function ReminderVy({ dueOn, words, onWords }: { dueOn: string; words: Wo
     return () => {
       mountedRef.current = false;
       epochRef.current += 1;
+      inFlightRef.current = false;
     };
   }, []);
 
@@ -386,14 +497,28 @@ export function ReminderVy({ dueOn, words, onWords }: { dueOn: string; words: Wo
           variant="outline"
           className="max-md:min-h-11"
           loading={wording.isPending}
+          disabled={wording.isPending}
           onClick={() => {
+            if (inFlightRef.current || wording.isPending) return;
+            inFlightRef.current = true;
             const reqEpoch = ++epochRef.current;
-            wording.mutate(undefined, {
-              onSuccess: (answer: ReminderWording) => {
-                if (!mountedRef.current || epochRef.current !== reqEpoch) return;
-                onWords(answer.ai === 'used' ? answer.words : null);
-              },
-            });
+            try {
+              wording.mutate(undefined, {
+                onSuccess: (answer: ReminderWording) => {
+                  if (!mountedRef.current || epochRef.current !== reqEpoch) return;
+                  onWords(answer.ai === 'used' && answer.words ? answer.words : null);
+                },
+                onSettled: () => {
+                  if (epochRef.current === reqEpoch) {
+                    inFlightRef.current = false;
+                  }
+                },
+              });
+            } catch {
+              if (epochRef.current === reqEpoch) {
+                inFlightRef.current = false;
+              }
+            }
           }}
           data-testid="meeting-reminder-vy"
         >
@@ -407,6 +532,7 @@ export function ReminderVy({ dueOn, words, onWords }: { dueOn: string; words: Wo
             className="max-md:min-h-11"
             onClick={() => {
               epochRef.current += 1;
+              inFlightRef.current = false;
               onWords(null);
               wording.reset();
             }}
@@ -418,7 +544,7 @@ export function ReminderVy({ dueOn, words, onWords }: { dueOn: string; words: Wo
       </div>
       {wording.data && (
         <p className="text-xs text-subtle-foreground" role="status" data-testid="meeting-reminder-vy-state">
-          {t(WORDING[wording.data.ai])}
+          {t(wordingStateKey(wording.data.ai))}
         </p>
       )}
       {wording.error && <ErrorText>{errorMessage(wording.error)}</ErrorText>}
