@@ -2774,6 +2774,8 @@ export function SocialComposePage() {
   const listeningTakenId = useRef<string | null>(null);
   const currentListeningIdRef = useRef<string | null>(search.listening ?? null);
   currentListeningIdRef.current = search.listening ?? null;
+  const baseBodyRef = useRef(base.body);
+  baseBodyRef.current = base.body;
   const [listeningPrefillMode, setListeningPrefillMode] = useState<'ai' | 'template' | null>(null);
   const [listeningProposal, setListeningProposal] = useState<{
     itemId: string;
@@ -2826,6 +2828,8 @@ export function SocialComposePage() {
     const item = listening.data?.item;
     if (!item || listeningTakenId.current === item.id) return;
     listeningTakenId.current = item.id;
+    // Never overwrite manual input typed by the user while the listening query was loading.
+    if (baseBodyRef.current.trim().length > 0) return;
     const existingAiDraft = item.aiReplyDraft?.trim() ?? '';
     if (existingAiDraft) {
       setAiUsed(true);
@@ -3098,10 +3102,10 @@ export function SocialComposePage() {
       {listening.data && (() => {
         const item = listening.data.item;
         const hasInitialAiDraft = Boolean(item.aiReplyDraft?.trim());
-        const prefilledAi = listeningPrefillMode === 'ai' || (listeningPrefillMode === null && hasInitialAiDraft);
+        const prefilledAi = listeningPrefillMode === 'ai';
         const aiGateBlocked = listening.data.aiStopped || listening.data.aiBudgetSpent;
         const activeProposal = listeningProposal && listeningProposal.itemId === item.id ? listeningProposal : null;
-        const canOfferUySuggestion = aiEnabled && canWrite && !prefilledAi && !aiGateBlocked && !activeProposal;
+        const canOfferUySuggestion = aiEnabled && canWrite && !prefilledAi && !hasInitialAiDraft && !aiGateBlocked && !activeProposal;
         return (
           <Card className="mb-4 block space-y-3 p-4" data-testid="listening-context-banner">
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -3161,11 +3165,11 @@ export function SocialComposePage() {
                   coworker="marketing"
                   badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
                   badgeVariant="proposal"
-                  source={tListening('compose.prefilledFromAiHint', { marketing: marketingName })}
+                  source={tListening('compose.prefilledFromAiHint')}
                   tag="ai"
                 />
               </ProposalSurface>
-            ) : !activeProposal?.applied ? (
+            ) : listeningPrefillMode === 'template' && !activeProposal?.applied ? (
               <p className="text-xs text-muted-foreground" data-testid="listening-prefilled-template-note">
                 {tListening('compose.prefilledTemplateHint')}
               </p>
@@ -3184,13 +3188,13 @@ export function SocialComposePage() {
                 >
                   <NavIcon name="appAi" className="mr-1.5 size-3.5" />
                   {listeningTriageAi.isPending
-                    ? tListening('ai.running', { marketing: marketingName })
-                    : tListening('compose.suggestWithAi', { marketing: marketingName })}
+                    ? tListening('ai.running')
+                    : tListening('compose.suggestWithAi')}
                 </Button>
               </div>
             )}
 
-            {aiEnabled && canWrite && !prefilledAi && aiGateBlocked && (
+            {aiEnabled && canWrite && !prefilledAi && !hasInitialAiDraft && aiGateBlocked && (
               <Notice>
                 <span data-testid="listening-ai-unavailable-notice">
                   {tListening(listening.data.aiStopped ? 'ai.states.paused' : 'ai.states.budget')}
@@ -3256,7 +3260,7 @@ export function SocialComposePage() {
                     coworker="marketing"
                     badgeLabel={tSurface('draftLabels.assistedBy', { name: marketingName })}
                     badgeVariant="proposal"
-                    source={tListening('compose.appliedSuggestionHint', { marketing: marketingName })}
+                    source={tListening('compose.appliedSuggestionHint')}
                     tag="ai"
                   />
                 </ProposalSurface>

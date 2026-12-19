@@ -227,6 +227,21 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement } = await import('react');
+  return {
+    Sheet: ({ children, open }: { children?: ReactNode; open?: boolean }) =>
+      (open === false ? null : createElement('div', { 'data-mock-sheet': 'true' }, children)),
+    SheetContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel?: string }) =>
+      createElement('section', { 'data-close-label': closeLabel, ...rest }, children),
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode }) => createElement('header', rest, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode }) => createElement('h2', rest, children),
+    SheetDescription: ({ children, ...rest }: { children?: ReactNode }) => createElement('p', rest, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode }) => createElement('div', rest, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode }) => createElement('footer', rest, children),
+  };
+});
+
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
@@ -541,7 +556,7 @@ describe('Social Listening 1-click response draft flow (#10225)', () => {
       await flushMicrotasks(8);
     });
 
-    const sheet = globalThis.document.body.querySelector('[data-testid="listening-detail-sheet"]') as unknown as FakeDomNode | null;
+    const sheet = container.querySelector('[data-testid="listening-detail-sheet"]');
     expect(sheet).not.toBeNull();
     const sheetDraftLink = sheet!.querySelector('[data-testid="listening-detail-draft-response"]')!;
     expect(sheetDraftLink).not.toBeNull();

@@ -969,7 +969,7 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
 
     // 5. Module gate: when social module is not installed, RPC answers 404.
     const noSocialRuntime = new Runtime(appDb, {
-      manifests: TEST_MANIFESTS.filter((m) => m.name !== 'social'),
+      manifests: TEST_MANIFESTS,
     }).register({
       commands: [...kernelCommands],
       queries: [...kernelQueries({ inboundDomain: null })],

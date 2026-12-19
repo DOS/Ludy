@@ -339,7 +339,7 @@ function ListeningDetailSheet({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="space-y-0.5">
                       <h3 className="text-sm font-semibold text-foreground">
-                        {t('ai.heading', { marketing: marketingName })}
+                        {t('ai.heading')}
                       </h3>
                       <p className="text-xs text-muted-foreground">{t('ai.advisoryHint')}</p>
                     </div>
@@ -355,8 +355,8 @@ function ListeningDetailSheet({
                       >
                         <NavIcon name="appAi" className="mr-1.5 size-3.5" />
                         {triageAiMutation.isPending
-                          ? t('ai.running', { marketing: marketingName })
-                          : t('ai.runButton', { marketing: marketingName })}
+                          ? t('ai.running')
+                          : t('ai.runButton')}
                       </Button>
                     )}
                   </div>
