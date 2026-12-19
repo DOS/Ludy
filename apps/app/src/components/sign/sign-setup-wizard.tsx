@@ -11,7 +11,11 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useAiAvailability, type AiAvailabilityStatus } from '../../lib/ai-availability.ts';
-import { SIGN_UPLOAD_ACCEPT, type SignDocxConvertCompletedResult } from '../../lib/sign-api.ts';
+import {
+  SIGN_UPLOAD_ACCEPT,
+  type SignDocxConvertCompletedResult,
+  type SignDriveImportCompletedResult,
+} from '../../lib/sign-api.ts';
 import {
   SIGN_PHOTO_ACCEPT,
   SIGN_PHOTO_PDF_MAX_PHOTOS,
@@ -33,6 +37,7 @@ import {
 } from '../../lib/sign-setup-wizard.ts';
 import { ErrorText } from '../ui.tsx';
 import { DocxConversionNotice, type DocxConversionStatus } from './docx-conversion-notice.tsx';
+import { GoogleDriveImportButton } from './google-drive-import-button.tsx';
 
 export interface SignSetupWizardFieldsProps {
   formError: string | null;
@@ -44,6 +49,9 @@ export interface SignSetupWizardFieldsProps {
   docxResult: SignDocxConvertCompletedResult | null;
   onPrimaryFileChange: (event: ChangeEvent<HTMLInputElement>) => void;
   onPhotoPdfReady?: (pdfFile: File) => void;
+  driveImported?: SignDriveImportCompletedResult | null;
+  onDriveImported?: (result: SignDriveImportCompletedResult) => void;
+  onDriveImportError?: (message: string) => void;
   additionalDocs: readonly SetupAdditionalDocument[];
   onAddExtraDoc: (file: File | null) => void;
   onRemoveExtraDoc: (localId: string) => void;
@@ -82,6 +90,9 @@ export function SignSetupWizardFields({
   docxResult,
   onPrimaryFileChange,
   onPhotoPdfReady,
+  driveImported = null,
+  onDriveImported,
+  onDriveImportError,
   additionalDocs,
   onAddExtraDoc,
   onRemoveExtraDoc,
@@ -229,7 +240,7 @@ export function SignSetupWizardFields({
 
   const anyExtraDocConverting = additionalDocs.some((doc) => doc.status === 'converting');
   const readiness = computeSetupReadinessSuggestion({
-    hasPrimaryFile: selectedFile !== null,
+    hasPrimaryFile: selectedFile !== null || driveImported !== null,
     additionalFileCount: additionalDocs.length,
     anyDocxConverting: docxStatus === 'converting' || anyExtraDocConverting,
     selfSignMode,
@@ -237,7 +248,7 @@ export function SignSetupWizardFields({
   });
 
   const populatedRecipientCount = recipients.filter(isRecipientDraftPopulated).length;
-  const totalDocumentCount = (selectedFile ? 1 : 0) + additionalDocs.length;
+  const totalDocumentCount = (selectedFile || driveImported ? 1 : 0) + additionalDocs.length;
 
   const vyHintText = (() => {
     switch (readiness.kind) {
@@ -362,14 +373,25 @@ export function SignSetupWizardFields({
         <div id={docsPanelId} hidden={!docsOpen} className="space-y-3 border-t border-border px-3 py-3">
           <div className="space-y-1.5">
             <Label htmlFor="sign-new-pdf">{t('pdfLabel')}</Label>
-            <Input
-              id="sign-new-pdf"
-              type="file"
-              accept={SIGN_UPLOAD_ACCEPT}
-              autoFocus
-              onChange={onPrimaryFileChange}
-              data-testid="sign-upload-pdf-input"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                id="sign-new-pdf"
+                type="file"
+                accept={SIGN_UPLOAD_ACCEPT}
+                autoFocus
+                onChange={onPrimaryFileChange}
+                className="min-w-0 flex-1"
+                data-testid="sign-upload-pdf-input"
+              />
+              {onDriveImported && onDriveImportError ? (
+                <GoogleDriveImportButton
+                  disabled={busy}
+                  onImported={onDriveImported}
+                  onError={onDriveImportError}
+                  testId="sign-envelope-google-drive-import-btn"
+                />
+              ) : null}
+            </div>
             {selectedFile ? (
               <div
                 className="flex items-center gap-3 rounded-lg border border-border bg-muted/30 p-2.5"
@@ -394,6 +416,31 @@ export function SignSetupWizardFields({
                     </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground">{formatSetupFileSize(selectedFile.size)}</p>
+                </div>
+              </div>
+            ) : driveImported ? (
+              <div
+                className="flex items-center gap-3 rounded-lg border border-border bg-muted/30 p-2.5"
+                data-testid="sign-setup-drive-preview"
+              >
+                <div
+                  className="flex h-12 w-10 shrink-0 flex-col items-center justify-center rounded border border-border bg-background text-xs font-semibold text-primary"
+                  aria-hidden="true"
+                >
+                  PDF
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <p className="truncate text-xs font-medium text-foreground" data-testid="sign-setup-drive-file-name">
+                      {driveImported.filename}
+                    </p>
+                    <Badge variant="secondary" className="shrink-0 text-xs">
+                      {t('driveImportBadge')}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {t('driveImportReadySummary', { pages: String(driveImported.pageCount) })}
+                  </p>
                 </div>
               </div>
             ) : null}

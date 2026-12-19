@@ -146,6 +146,12 @@ import {
   type SignDocxMergeJob,
 } from './sign-docx-worker.ts';
 import {
+  SIGN_DRIVE_IMPORT_RETRY_LIMIT,
+  isSignDriveImportJob,
+  runSignDriveImportJob,
+  type SignDriveImportJob,
+} from './sign-drive-worker.ts';
+import {
   SIGN_BULK_JOB_RETRY_LIMIT,
   runSignBulkDispatchJob,
   type SignBulkDispatchJob,
@@ -711,6 +717,23 @@ async function enqueueSignDocxConvert(
       singletonKey: jobKey(orgId, QUEUES.signPdfInspect, `docx-${item.jobId}`),
       retryLimit: SIGN_DOCX_RETRY_LIMIT,
       retryDelay: 20,
+      retryBackoff: true,
+    },
+  );
+}
+
+async function enqueueSignDriveImport(
+  boss: JobSender,
+  orgId: string,
+  item: Omit<SignDriveImportJob, 'orgId' | 'targetKind'>,
+): Promise<void> {
+  await boss.send(
+    QUEUES.meetingsImport,
+    { orgId, targetKind: 'sign_drive_import', ...item } satisfies SignDriveImportJob,
+    {
+      singletonKey: jobKey(orgId, QUEUES.meetingsImport, `sign-drive-${item.jobId}`),
+      retryLimit: SIGN_DRIVE_IMPORT_RETRY_LIMIT,
+      retryDelay: 10,
       retryBackoff: true,
     },
   );
@@ -3158,31 +3181,49 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // expires what was not claimed (meetings-import-sweep.ts); one job per recording downloads it to staging (meetings-import.ts). Nothing is downloaded before the member's click. Needs the credential
   // key (a token can only be opened with it) and at least one platform adapter.
   const meetingPlatforms = deps.channels?.meetingPlatforms;
-  if (deps.runtime.installed('meetings') && meetingPlatforms && Object.keys(meetingPlatforms).length > 0 && wakeBroker && wakeBroker.id !== 'none') {
+  const meetingsInstalled = deps.runtime.installed('meetings');
+  if ((meetingsInstalled || sign) && meetingPlatforms && Object.keys(meetingPlatforms).length > 0 && wakeBroker && wakeBroker.id !== 'none') {
     // The renewal of a token that is about to expire (issue #3878): a command that closes over this worker's broker and adapters, so only this runtime registers it.
     deps.runtime.register({ commands: [meetingPlatformRefreshCommand({ broker: wakeBroker, adapters: meetingPlatforms })] });
     const importDeps = { runtime: deps.runtime, broker: wakeBroker, store: deps.store, adapters: meetingPlatforms, extractor: deps.meetingsImportExtractor ?? null, mediaInputBytes: deps.meetingsImportMediaInputBytes };
-    await boss.work<MeetingsImportJob>(QUEUES.meetingsImport, { batchSize: 1, localConcurrency: MEETINGS_IMPORT_CONCURRENCY, includeMetadata: true }, async ([job]) => {
+    await boss.work<MeetingsImportJob | SignDriveImportJob>(QUEUES.meetingsImport, { batchSize: 1, localConcurrency: MEETINGS_IMPORT_CONCURRENCY, includeMetadata: true }, async ([job]) => {
       if (!job) return;
+      if (isSignDriveImportJob(job.data)) {
+        const done = await runSignDriveImportJob(
+          { runtime: deps.runtime, broker: wakeBroker, store: deps.store, extract: deps.extract, adapters: meetingPlatforms },
+          job.data,
+          job.retryCount ?? 0,
+          job.signal,
+        );
+        if (done.status !== 'skipped_app_off') {
+          console.log(`[sign-drive-import] ${job.data.jobId.slice(0, 8)}: ${done.status}`);
+        }
+        return;
+      }
+      if (!meetingsInstalled) return;
       // Every call of an import is a kernel command, which no gate refuses: an org whose Meetings is off (ADR-0053) downloads nothing.
       if (!(await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) return;
       await runMeetingsImport(importDeps, job.data, { retryCount: job.retryCount, retryLimit: MEETINGS_IMPORT_RETRY_LIMIT, ...(job.signal ? { signal: job.signal } : {}) });
     });
-    await boss.work(QUEUES.meetingsImportSweep, { batchSize: 1 }, async () => {
-      const done = await runMeetingsImportSweep({
-        ...importDeps,
-        workerDb: deps.workerDb,
-        send: (job: MeetingsImportJob) =>
-          boss.send(QUEUES.meetingsImport, job, { singletonKey: jobKey(job.orgId, QUEUES.meetingsImport, job.id), retryLimit: MEETINGS_IMPORT_RETRY_LIMIT, retryDelay: 60, retryBackoff: true, expireInSeconds: MEETINGS_IMPORT_EXPIRE_SECONDS }),
+    if (meetingsInstalled) {
+      await boss.work(QUEUES.meetingsImportSweep, { batchSize: 1 }, async () => {
+        const done = await runMeetingsImportSweep({
+          ...importDeps,
+          workerDb: deps.workerDb,
+          send: (job: MeetingsImportJob) =>
+            boss.send(QUEUES.meetingsImport, job, { singletonKey: jobKey(job.orgId, QUEUES.meetingsImport, job.id), retryLimit: MEETINGS_IMPORT_RETRY_LIMIT, retryDelay: 60, retryBackoff: true, expireInSeconds: MEETINGS_IMPORT_EXPIRE_SECONDS }),
+        });
+        if (done.handedOver + done.expired + done.listed + done.failures + done.skippedRows > 0) {
+          console.log(
+            `[meetings-import-sweep] handed over ${done.handedOver}, expired ${done.expired}, listed ${done.listed}, failures ${done.failures}, skippedRows ${done.skippedRows}`,
+            ...(done.skippedRows > 0 ? [done.skippedCodes] : []),
+          );
+        }
       });
-      if (done.handedOver + done.expired + done.listed + done.failures + done.skippedRows > 0) {
-        console.log(
-          `[meetings-import-sweep] handed over ${done.handedOver}, expired ${done.expired}, listed ${done.listed}, failures ${done.failures}, skippedRows ${done.skippedRows}`,
-          ...(done.skippedRows > 0 ? [done.skippedCodes] : []),
-        );
-      }
-    });
-    await boss.schedule(QUEUES.meetingsImportSweep, MEETINGS_IMPORT_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MEETINGS_IMPORT_SWEEP_EXPIRE_SECONDS });
+      await boss.schedule(QUEUES.meetingsImportSweep, MEETINGS_IMPORT_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: MEETINGS_IMPORT_SWEEP_EXPIRE_SECONDS });
+    } else {
+      await dropCron(QUEUES.meetingsImportSweep);
+    }
   } else {
     await dropCron(QUEUES.meetingsImportSweep);
   }
@@ -5291,6 +5332,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   storageKey: String(row.payload.storageKey),
                   sha256: String(row.payload.sha256),
                   sizeBytes: Number(row.payload.sizeBytes),
+                });
+              }
+              if (sign && row.type === 'sign.drive_import.queued') {
+                await enqueueSignDriveImport(boss, row.org_id, {
+                  jobId: String(row.payload.jobId),
+                  connectionId: String(row.payload.connectionId),
+                  fileId: String(row.payload.fileId),
                 });
               }
               if (sign && row.type === 'sign.docx_merge.queued') {
