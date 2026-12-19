@@ -457,7 +457,6 @@ export const advanceRequestCreate = defineCommand({
       amount,
       payoutAccount: input.payoutAccount,
     });
-    await ctx.activity('finance.employee_advance', inserted.id, 'advance_request.created', 'Tạo đề nghị tạm ứng TK 141', { legalEntityId });
 
     return toAdvanceView({ ...inserted, party_name: party.name }, today);
   },
@@ -630,7 +629,6 @@ export const advanceRequestApprove = defineCommand({
       voucherId: posted.voucherId,
       journalEntryId: posted.journalEntryId,
     });
-    await ctx.activity('finance.employee_advance', updated.id, 'advance_request.approved', `Giải ngân tạm ứng TK 141 (${posted.code})`, { legalEntityId });
     await ctx.emit('finance.advance_request.approved', {
       advanceId: updated.id,
       voucherId: posted.voucherId,
@@ -686,7 +684,6 @@ export const advanceRequestCancel = defineCommand({
     const today = await databaseToday(ctx.trx);
 
     ctx.audit({ advanceId: updated.id, legalEntityId: updated.legal_entity_id, status: 'cancelled' });
-    await ctx.activity('finance.employee_advance', updated.id, 'advance_request.cancelled', 'Hủy đề nghị tạm ứng TK 141', { legalEntityId: updated.legal_entity_id });
 
     return toAdvanceView({ ...updated, party_name: party?.name ?? '' }, today);
   },
@@ -1101,7 +1098,6 @@ export const expenseClaimCreate = defineCommand({
       hasMissingInvoice: evaluated.hasMissingInvoice,
       lineCount: insertedLines.length,
     });
-    await ctx.activity('finance.expense_claim', insertedHeader.id, 'expense_claim.created', 'Tạo đề nghị quyết toán / hoàn chi', { legalEntityId });
 
     return {
       ...toClaimView({ ...insertedHeader, party_name: party.name }),
@@ -1611,7 +1607,6 @@ export const expenseClaimApprove = defineCommand({
       settlementJournalEntryId,
       deltaVoucherId,
     });
-    await ctx.activity('finance.expense_claim', updatedHeader.id, 'expense_claim.approved', 'Duyệt và ghi sổ quyết toán / hoàn chi', { legalEntityId });
     await ctx.emit('finance.expense_claim.approved', {
       claimId: updatedHeader.id,
       kind: updatedHeader.kind,
@@ -1662,7 +1657,6 @@ export const expenseClaimCancel = defineCommand({
       .execute();
 
     ctx.audit({ claimId: locked.id, legalEntityId: locked.legal_entity_id, status: 'cancelled' });
-    await ctx.activity('finance.expense_claim', locked.id, 'expense_claim.cancelled', 'Hủy đề nghị quyết toán / hoàn chi', { legalEntityId: locked.legal_entity_id });
 
     const detail = await loadClaimDetailById(ctx, locked.id);
     if (!detail) throw new DomainError('EXPENSE_CLAIM_NOT_FOUND', 404, 'Không tìm thấy đề nghị quyết toán / hoàn chi');

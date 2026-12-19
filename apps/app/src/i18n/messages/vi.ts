@@ -37778,7 +37778,7 @@ export const vi = {
       EXPENSE_CLAIM_PARTY_MISMATCH: 'Đối tượng quyết toán phải trùng với nhân viên đã nhận tạm ứng.',
       EXPENSE_CLAIM_PROPOSAL_PENDING: 'Đề nghị quyết toán / hoàn chi này đã có yêu cầu duyệt đang chờ.',
       FILE_NOT_FOUND: 'Tệp chứng từ đính kèm không tồn tại trong tổ chức.',
-      NON_CASH_VAT_GATE_BLOCKED: 'Chi phí thanh toán tiền mặt từ 5 triệu VND trở lên không đủ điều kiện khấu trừ tự động thuế GTGT (TK 1331). Hãy bỏ chọn khấu trừ VAT hoặc xác nhận rủi ro trước khi trình duyệt.',
+      NON_CASH_VAT_GATE_BLOCKED: 'Chi tiền mặt từ 5 triệu VND không được khấu trừ tự động VAT (TK 1331). Hãy bỏ chọn khấu trừ VAT hoặc xác nhận rủi ro trước.',
       DOCUMENT_REQUEST_UPLOAD_LIMIT: 'Liên kết gửi chứng từ đã đạt giới hạn số tệp tải lên.',
       DOCUMENT_REQUEST_ITEM_INVALID: 'Dòng sao kê không hợp lệ hoặc đã hoàn tất đối soát.',
       MONTH_NOT_ENDED: 'Tháng này chưa kết thúc. Hãy chọn một tháng đã qua để so sánh chi phí',
