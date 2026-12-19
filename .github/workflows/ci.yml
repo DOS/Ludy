@@ -380,6 +380,55 @@ jobs:
   # TEMPORARY. The cross-org RLS matrix, the EXECUTE matrix of the login roles and the definer search_path hijack test (all in
   # these two files) must hold there too, with temporary objects available. The one test that asserts the login roles have no
   # temporary schema is the owned database's property and is the one left out.
+  # TEMPORARY (#9386 slice 6, removed before merge): runs this branch's own vitest.invariant.config.ts end to end, which
+  # protected.yml cannot do before merge (it runs the base copy); each shard lists its files for a manual coverage check.
+  invariant-config-smoke:
+    name: Invariant config smoke (temporary, shard ${{ matrix.shard }} of 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+        env:
+          POSTGRES_PASSWORD: ci-postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      LUDY_TEST_ADMIN_URL: postgres://postgres:ci-postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+      - name: Install pnpm
+        run: npm install -g pnpm@10.34.7 --no-fund --no-audit
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter "@ludy/kernel-server..." --filter "ludy-monorepo"
+      - name: Run this branch's invariant config
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm exec vitest run --config vitest.invariant.config.ts --shard="${SHARD}/4" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/invariant.json"
+      - name: Counts and file list
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            const skipped = r.numPendingTests + r.numTodoTests;
+            console.log(`invariant tests: ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${skipped} skipped, ${r.testResults.length} files`);
+            for (const t of r.testResults) console.log(`FILE ${t.name.slice(process.cwd().length + 1)}`);
+            if (r.numPassedTests === 0 || skipped > 0 || r.numPassedTests !== r.numTotalTests) process.exit(1);
+          ' "$RUNNER_TEMP/invariant.json"
+
   shared-mode-invariants:
     needs: [changes]
     if: needs.changes.outputs.docs_only != 'true'
