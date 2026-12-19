@@ -415,4 +415,18 @@ describe('WordFixOffer capped continuation (#7698)', () => {
     expect(container.querySelector('[data-testid="word-fix-done"]')?.textContent).toContain('Fixed 1 line.');
     expect(container.querySelector('[data-testid="word-fix"]')).toBeNull();
   });
+  it('sends one replace call when Apply is clicked twice before React re-renders (#10050)', async () => {
+    mockApi.wordMatchesQueue.push({ matches: [{ segmentId: 's1', occurrences: 1, version: 'v1' }], capped: false });
+
+    const container = await mountOffer();
+    const applyBtn = container.querySelectorAll('button').find((b) => b.textContent === 'Fix 1 chosen line');
+    expect(applyBtn).toBeDefined();
+    await act(async () => {
+      applyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      applyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    expect(mockApi.replaceWordCalls).toHaveLength(1);
+  });
 });

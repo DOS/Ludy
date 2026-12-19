@@ -39,11 +39,13 @@ function clock(seconds: number): string {
   return h > 0 ? `${h}:${two(m)}:${two(whole % 60)}` : `${m}:${two(whole % 60)}`;
 }
 
-function invalidateAfterWordFix(): void {
+function invalidateAfterWordFix(meetingId: string): void {
   // Narrow to transcript.get: redactCandidates is a sensitive audit-logged scan and refetches when the redaction dialog opens (#7525).
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key() });
+  // Every key is scoped to this meeting so other cached meetings are not refetched (#10050).
+  const input = { meetingId };
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input }) });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.key({ input }) });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key({ input }) });
 }
 
 const KNOWN_LOOKALIKE_CODES = new Set([
@@ -106,6 +108,35 @@ export function WordFixOffer({
   const [dismissedTokens, setDismissedTokens] = useState<ReadonlySet<string>>(new Set());
   const [glossaryAdded, setGlossaryAdded] = useState(false);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
+  // Synchronous in-flight locks: `isPending` only flips after React re-renders, so a rapid second click would still dispatch (#10050).
+  const applyLock = useRef(false);
+  const askLock = useRef(false);
+  const addLock = useRef(false);
+  // Identity of the current offer; a late mutation callback from a previous offer or an unmounted component is ignored.
+  const mountedRef = useRef(true);
+  const offerId = `${meetingId}\u0000${from}\u0000${to}`;
+  const offerIdRef = useRef(offerId);
+  offerIdRef.current = offerId;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    // The offer changed without a remount: drop its transient state.
+    setUnticked(new Set());
+    seenVersions.current = new Map();
+    key.current = crypto.randomUUID();
+    setFixed(null);
+    setSlice1Closed(false);
+    setDismissedTokens(new Set());
+    setGlossaryAdded(false);
+    setRefreshEpoch(0);
+    applyLock.current = false;
+    askLock.current = false;
+    addLock.current = false;
+  }, [offerId]);
 
   const matches = offer.data?.matches ?? [];
   useEffect(() => {
@@ -128,6 +159,7 @@ export function WordFixOffer({
   const chosen = matches.filter((m) => !unticked.has(m.segmentId));
   const apply = useMutation({
     mutationFn: async () => {
+      const startedFor = offerIdRef.current;
       const wasCapped = offer.data?.capped === true;
       const result = await orpc.meetings.transcript.replaceWord.call({
         meetingId,
@@ -136,30 +168,38 @@ export function WordFixOffer({
         segments: chosen.map((m) => ({ segmentId: m.segmentId, version: seenVersions.current.get(m.segmentId) ?? m.version })),
         idempotencyKey: key.current,
       });
-      return { segments: result.segments, wasCapped };
+      return { segments: result.segments, wasCapped, startedFor };
     },
-    onSuccess: ({ segments: fixedCount, wasCapped }) => {
+    onSuccess: ({ segments: fixedCount, wasCapped, startedFor }) => {
+      applyLock.current = false;
+      // The write landed, so the data is stale whichever offer is on screen now.
+      invalidateAfterWordFix(meetingId);
+      if (!mountedRef.current || startedFor !== offerIdRef.current) return;
       setFixed((prev) => (prev ?? 0) + fixedCount);
       setRefreshEpoch((e) => e + 1);
-      invalidateAfterWordFix();
       if (wasCapped) {
         key.current = crypto.randomUUID();
         seenVersions.current = new Map();
         setUnticked(new Set());
-        void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.wordMatches.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.wordMatches.key({ input: { meetingId } }) });
       } else {
         setSlice1Closed(true);
       }
     },
     onError: () => {
+      applyLock.current = false;
+      if (!mountedRef.current) return;
       key.current = crypto.randomUUID();
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId } }) });
       void offer.refetch();
     },
   });
 
   const lookalikes = useMutation({
     mutationFn: () => orpc.meetings.transcript.wordLookalikes.call({ meetingId, from, to }),
+    onSettled: () => {
+      askLock.current = false;
+    },
   });
 
   const cleanTo = cleanTemplateText(to).normalize('NFC');
@@ -174,8 +214,12 @@ export function WordFixOffer({
   const glossaryAdd = useMutation({
     mutationFn: () => orpc.meetings.glossary.add.call({ term: cleanTo }),
     onSuccess: () => {
-      setGlossaryAdded(true);
+      addLock.current = false;
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.glossary.key() });
+      if (mountedRef.current) setGlossaryAdded(true);
+    },
+    onError: () => {
+      addLock.current = false;
     },
   });
 
@@ -233,7 +277,11 @@ export function WordFixOffer({
           onToggleMany={(segmentIds, ticked) =>
             setUnticked((prev) => applyWordFixBulkSelection(prev, segmentIds, ticked))
           }
-          onApply={() => apply.mutate()}
+          onApply={() => {
+            if (applyLock.current || apply.isPending) return;
+            applyLock.current = true;
+            apply.mutate();
+          }}
           onSkip={onClose}
         />
       )}
@@ -245,7 +293,11 @@ export function WordFixOffer({
           error={vyError}
           answer={vyAnswer ?? null}
           hasVisibleSuggestions={visibleSuggestions.length > 0}
-          onAsk={() => lookalikes.mutate()}
+          onAsk={() => {
+            if (askLock.current || lookalikes.isPending) return;
+            askLock.current = true;
+            lookalikes.mutate();
+          }}
           onDismiss={onClose}
         />
       )}
@@ -276,7 +328,11 @@ export function WordFixOffer({
           added={glossaryAdded}
           busy={glossaryAdd.isPending}
           error={glossaryAdd.error ? errorMessage(glossaryAdd.error) : null}
-          onAdd={() => glossaryAdd.mutate()}
+          onAdd={() => {
+            if (addLock.current || glossaryAdd.isPending) return;
+            addLock.current = true;
+            glossaryAdd.mutate();
+          }}
         />
       )}
     </div>
@@ -384,23 +440,41 @@ function WordLookalikeCard({
   const [fixed, setFixed] = useState<number | null>(null);
   const [closed, setClosed] = useState(false);
   const [refetching, setRefetching] = useState(false);
-
+  const applyLock = useRef(false);
+  const mountedRef = useRef(true);
+  // Monotonic request sequence: only the newest refresh may write state (#10050).
+  const refreshSeq = useRef(0);
   useEffect(() => {
-    if (refreshEpoch === 0 || closed) return;
-    let cancelled = false;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  /** One guarded refresh of this token's matches; a stale or post-unmount response is dropped. */
+  const refreshMatches = useRef((): void => undefined);
+  refreshMatches.current = () => {
+    const seq = ++refreshSeq.current;
     void orpc.meetings.transcript.wordMatches
       .call({ meetingId, from: suggestion.token })
       .then((res) => {
-        if (cancelled) return;
+        if (!mountedRef.current || seq !== refreshSeq.current) return;
         setMatchesData({ matches: res.matches, capped: res.capped });
         setTicked((prev) => tickedAtSameVersion(prev, res.matches));
       })
       .catch(() => undefined)
       .finally(() => {
-        if (!cancelled) setRefetching(false);
+        if (mountedRef.current && seq === refreshSeq.current) setRefetching(false);
       });
+  };
+
+  useEffect(() => {
+    if (refreshEpoch === 0 || closed) return;
+    setRefetching(true);
+    refreshMatches.current();
     return () => {
-      cancelled = true;
+      // Invalidate an in-flight response when the inputs change or the card closes.
+      refreshSeq.current++;
     };
   }, [refreshEpoch, closed, meetingId, suggestion.token]);
 
@@ -423,6 +497,9 @@ function WordLookalikeCard({
       return { segments: result.segments, wasCapped };
     },
     onSuccess: ({ segments: fixedCount, wasCapped }) => {
+      applyLock.current = false;
+      invalidateAfterWordFix(meetingId);
+      if (!mountedRef.current) return;
       setFixed((prev) => (prev ?? 0) + fixedCount);
       if (wasCapped) {
         key.current = crypto.randomUUID();
@@ -432,16 +509,16 @@ function WordLookalikeCard({
         setClosed(true);
       }
       onReplaced();
-      invalidateAfterWordFix();
     },
     onError: () => {
+      applyLock.current = false;
+      if (!mountedRef.current) return;
       key.current = crypto.randomUUID();
       setTicked(new Map());
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key() });
-      void orpc.meetings.transcript.wordMatches
-        .call({ meetingId, from: suggestion.token })
-        .then((res) => setMatchesData({ matches: res.matches, capped: res.capped }))
-        .catch(() => undefined);
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input: { meetingId } }) });
+      // Same guarded path as the epoch refresh, so an older response cannot clobber a newer one.
+      setRefetching(true);
+      refreshMatches.current();
     },
   });
 
@@ -498,7 +575,11 @@ function WordLookalikeCard({
               return copy;
             })
           }
-          onApply={() => apply.mutate()}
+          onApply={() => {
+            if (applyLock.current || apply.isPending) return;
+            applyLock.current = true;
+            apply.mutate();
+          }}
           onSkip={onDismiss}
           skipLabel={t('dismissToken')}
         />
