@@ -103,6 +103,7 @@ import {
   PROJECT_TEMPLATE_TASK_DESCRIPTION_MAX,
   PROJECT_TIME_INVOICE_REF_MAX,
   PROJECT_TIME_NOTE_MAX,
+  PROJECT_TIME_REJECTION_NOTE_MAX,
   PROJECT_WEEKLY_STATUS_MAIL_SOURCE,
   ROADMAP_ANNOUNCEMENT_BODY_MAX,
   ROADMAP_ANNOUNCEMENT_TITLE_MAX,
@@ -1766,6 +1767,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Draft sales invoice reference written by a member on a billed time entry (#8347), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.time_entry.rejection_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Manager rejection note written when returning a timesheet entry to draft (#10397), which may name a person: mentions are replaced with a redaction marker',
   },
   'ludy_projects.project_expense.title': {
     kind: 'free_text',
@@ -4983,6 +4989,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.roadmap_announcement.body_md',
   'ludy_projects.time_entry.note',
   'ludy_projects.time_entry.invoice_ref',
+  'ludy_projects.time_entry.rejection_note',
   'ludy_projects.project_expense.title',
   'ludy_projects.project_expense.vendor_name',
   'ludy_projects.project_expense.note',
@@ -8552,11 +8559,13 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.roadmap_announcement.title', roadmapAnnouncements.filter((r) => r.title).length);
       add('ludy_projects.roadmap_announcement.body_md', roadmapAnnouncements.filter((r) => r.body_md).length);
 
-      // Project time entry notes and billing references that quote the person (#2600, #8347): replace mentions in place
-      // while keeping billed invoice_ref non-empty (satisfying time_entry_billed_pair_ck and time_entry_invoice_ref_ck).
+      // Project time entry notes, billing references, and rejection notes that quote the person (#2600, #8347, #10397):
+      // replace mentions in place while keeping non-null invoice_ref and rejection_note non-empty (satisfying
+      // time_entry_billed_pair_ck, time_entry_invoice_ref_ck, and time_entry_rejection_note_ck).
       const timeEntryNote = freeTextMatch(probe, sql.ref('te.note'));
       const timeEntryInvoiceRef = freeTextMatch(probe, sql.ref('te.invoice_ref'));
-      const { rows: timeEntries } = await sql<{ note: boolean; invoice_ref: boolean }>`
+      const timeEntryRejectionNote = freeTextMatch(probe, sql.ref('te.rejection_note'));
+      const { rows: timeEntries } = await sql<{ note: boolean; invoice_ref: boolean; rejection_note: boolean }>`
         UPDATE ludy_projects.time_entry te
            SET note = CASE
                  WHEN ${timeEntryNote} THEN COALESCE(
@@ -8572,14 +8581,27 @@ export const personalDataErase = defineCommand({
                  )
                  ELSE te.invoice_ref
                END,
+               rejection_note = CASE
+                 WHEN te.rejection_note IS NOT NULL AND ${timeEntryRejectionNote} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('te.rejection_note'), REDACTED_MARK)}, ${PROJECT_TIME_REJECTION_NOTE_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE te.rejection_note
+               END,
                updated_at = ${ctx.now}
           FROM ludy_projects.time_entry o
          WHERE o.org_id = te.org_id AND o.id = te.id AND te.org_id = ${ctx.orgId}::uuid
-           AND (${timeEntryNote} OR (te.invoice_ref IS NOT NULL AND ${timeEntryInvoiceRef}))
+           AND (
+             ${timeEntryNote}
+             OR (te.invoice_ref IS NOT NULL AND ${timeEntryInvoiceRef})
+             OR (te.rejection_note IS NOT NULL AND ${timeEntryRejectionNote})
+           )
          RETURNING ${freeTextMatch(probe, sql.ref('o.note'))} AS note,
-                   (o.invoice_ref IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.invoice_ref'))}) AS invoice_ref`.execute(ctx.trx);
+                   (o.invoice_ref IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.invoice_ref'))}) AS invoice_ref,
+                   (o.rejection_note IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.rejection_note'))}) AS rejection_note`.execute(ctx.trx);
       add('ludy_projects.time_entry.note', timeEntries.filter((e) => e.note).length);
       add('ludy_projects.time_entry.invoice_ref', timeEntries.filter((e) => e.invoice_ref).length);
+      add('ludy_projects.time_entry.rejection_note', timeEntries.filter((e) => e.rejection_note).length);
 
       // Project expense text fields that quote the person (#9539): replace mentions in place while preserving CHECK constraints.
       const expenseTitleMatch = freeTextMatch(probe, sql.ref('pe.title'));

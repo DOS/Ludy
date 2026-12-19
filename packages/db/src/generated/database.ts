@@ -8959,6 +8959,16 @@ export interface ProjectsTimeEntryTable {
   billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   invoice_ref: string | null;
   cost_rate: string | null;
+  approval_status: Generated<string>;
+  submitted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  submitted_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  approved_by: string | null;
+  rejection_note: string | null;
+  finance_draft_id: string | null;
+  finance_handoff_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hr_contractor_payout_id: string | null;
+  hr_payout_handoff_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_sign.ai_analysis */

@@ -1992,6 +1992,12 @@ export const PROJECT_TIME_ENTRIES_PAGE_LIMIT = 50;
 export const PROJECT_TIME_EXPORT_LIMIT = 5000;
 export const PROJECT_TIME_INVOICE_REF_MAX = 120;
 export const PROJECT_TIME_BILLING_BATCH_MAX = 500;
+export const PROJECT_TIME_REJECTION_NOTE_MAX = 500;
+export const PROJECT_TIMESHEET_BATCH_MAX = 200;
+export const PROJECT_TIMESHEET_GRID_MAX_ENTRIES = 1000;
+export const PROJECT_TIME_APPROVAL_STATUSES = ['draft', 'submitted', 'approved'] as const;
+export type ProjectTimeApprovalStatus = (typeof PROJECT_TIME_APPROVAL_STATUSES)[number];
+export const zProjectTimeApprovalStatus = z.enum(PROJECT_TIME_APPROVAL_STATUSES);
 
 export const zProjectTimeHourlyRate = z
   .string()
@@ -2021,6 +2027,16 @@ export const zProjectTimeEntry = z.object({
   note: z.string().nullable(),
   billedAt: z.string().nullable(),
   invoiceRef: z.string().nullable(),
+  approvalStatus: zProjectTimeApprovalStatus.optional(),
+  submittedAt: z.string().nullable().optional(),
+  submittedBy: zId.nullable().optional(),
+  approvedAt: z.string().nullable().optional(),
+  approvedBy: zId.nullable().optional(),
+  rejectionNote: z.string().nullable().optional(),
+  financeDraftId: zId.nullable().optional(),
+  financeHandoffAt: z.string().nullable().optional(),
+  hrContractorPayoutId: zId.nullable().optional(),
+  hrPayoutHandoffAt: z.string().nullable().optional(),
   running: z.boolean(),
   canManage: z.boolean(),
   createdAt: z.string(),
@@ -5636,6 +5652,309 @@ export const zProjectCrmKickoffPlanResult = z.object({
   recommendedPlaybook: zProjectCrmKickoffPlanPlaybookRecommendation.nullable(),
 });
 export type ProjectCrmKickoffPlanResult = z.infer<typeof zProjectCrmKickoffPlanResult>;
+
+// Wave 33D Slice 1 (#10397): Weekly Timesheet Matrix, Approval, Direct Finance Draft & HR CTV Payout Engine.
+export const PROJECT_TIME_APPROVAL_DECISIONS = ['approve', 'reject_to_draft'] as const;
+export type ProjectTimeApprovalDecision = (typeof PROJECT_TIME_APPROVAL_DECISIONS)[number];
+export const zProjectTimeApprovalDecision = z.enum(PROJECT_TIME_APPROVAL_DECISIONS);
+
+export const PROJECT_TIME_INVOICE_GROUP_MODES = ['task', 'entry'] as const;
+export type ProjectTimeInvoiceGroupMode = (typeof PROJECT_TIME_INVOICE_GROUP_MODES)[number];
+export const zProjectTimeInvoiceGroupMode = z.enum(PROJECT_TIME_INVOICE_GROUP_MODES);
+
+export const PROJECT_TIME_HR_RATE_SOURCES = ['cost_rate', 'hourly_rate', 'override'] as const;
+export type ProjectTimeHrRateSource = (typeof PROJECT_TIME_HR_RATE_SOURCES)[number];
+export const zProjectTimeHrRateSource = z.enum(PROJECT_TIME_HR_RATE_SOURCES);
+
+export const PROJECT_TIME_HR_COST_FUNCTIONS = ['admin', 'sales', 'production', 'overhead', 'construction'] as const;
+export type ProjectTimeHrCostFunction = (typeof PROJECT_TIME_HR_COST_FUNCTIONS)[number];
+export const zProjectTimeHrCostFunction = z.enum(PROJECT_TIME_HR_COST_FUNCTIONS);
+
+export const PROJECT_TIME_HR_PAYMENT_METHODS = ['bank', 'cash'] as const;
+export type ProjectTimeHrPaymentMethod = (typeof PROJECT_TIME_HR_PAYMENT_METHODS)[number];
+export const zProjectTimeHrPaymentMethod = z.enum(PROJECT_TIME_HR_PAYMENT_METHODS);
+
+export const zProjectTimeFinanceLiveStatus = z.object({
+  draftId: zId,
+  state: z.string(),
+  total: z.string().nullable(),
+  invoiceNumber: z.string().nullable(),
+});
+export type ProjectTimeFinanceLiveStatus = z.infer<typeof zProjectTimeFinanceLiveStatus>;
+
+export const zProjectTimeHrPayoutLiveStatus = z.object({
+  payoutId: zId,
+  status: z.enum(['draft', 'approved', 'paid', 'void', 'unknown']),
+});
+export type ProjectTimeHrPayoutLiveStatus = z.infer<typeof zProjectTimeHrPayoutLiveStatus>;
+
+export const zProjectTimeWeeklyGridInput = z.strictObject({
+  weekStartOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date'),
+  userId: zId.optional(),
+  projectId: zId.optional(),
+  approvalStatus: zProjectTimeApprovalStatus.optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+export type ProjectTimeWeeklyGridInput = z.input<typeof zProjectTimeWeeklyGridInput>;
+
+export const zProjectTimeWeeklyGridEntry = zProjectTimeEntry.extend({
+  approvalStatus: zProjectTimeApprovalStatus,
+  submittedAt: z.string().nullable(),
+  submittedBy: zId.nullable(),
+  approvedAt: z.string().nullable(),
+  approvedBy: zId.nullable(),
+  rejectionNote: z.string().nullable(),
+  financeDraftId: zId.nullable(),
+  financeHandoffAt: z.string().nullable(),
+  hrContractorPayoutId: zId.nullable(),
+  hrPayoutHandoffAt: z.string().nullable(),
+  financeLiveStatus: zProjectTimeFinanceLiveStatus.nullable(),
+  hrLiveStatus: zProjectTimeHrPayoutLiveStatus.nullable(),
+});
+export type ProjectTimeWeeklyGridEntry = z.infer<typeof zProjectTimeWeeklyGridEntry>;
+
+export const zProjectTimeWeeklyGridCell = z.object({
+  date: zLocalDate,
+  totalMinutes: z.number().int().nonnegative(),
+  billableMinutes: z.number().int().nonnegative(),
+  entryCount: z.number().int().nonnegative(),
+  entries: z.array(zProjectTimeWeeklyGridEntry),
+});
+export type ProjectTimeWeeklyGridCell = z.infer<typeof zProjectTimeWeeklyGridCell>;
+
+export const zProjectTimeWeeklyGridRow = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  projectCurrency: zProjectBudgetCurrency,
+  taskId: zId.nullable(),
+  taskTitle: z.string().nullable(),
+  canManageProject: z.boolean(),
+  days: z.array(zProjectTimeWeeklyGridCell).length(7),
+  totalMinutes: z.number().int().nonnegative(),
+  billableMinutes: z.number().int().nonnegative(),
+  totalHours: z.string(),
+  billableHours: z.string(),
+  billableAmount: zProjectTimeMoneyTotal,
+  laborCostAmount: zProjectExpenseNonNegMoney.nullable(),
+});
+export type ProjectTimeWeeklyGridRow = z.infer<typeof zProjectTimeWeeklyGridRow>;
+
+export const zProjectTimeWeeklyGridDayTotal = z.object({
+  date: zLocalDate,
+  totalMinutes: z.number().int().nonnegative(),
+  billableMinutes: z.number().int().nonnegative(),
+  totalHours: z.string(),
+  billableHours: z.string(),
+  entryCount: z.number().int().nonnegative(),
+});
+export type ProjectTimeWeeklyGridDayTotal = z.infer<typeof zProjectTimeWeeklyGridDayTotal>;
+
+export const zProjectTimeWeeklyGridTotals = z.object({
+  entryCount: z.number().int().nonnegative(),
+  draftCount: z.number().int().nonnegative(),
+  submittedCount: z.number().int().nonnegative(),
+  approvedCount: z.number().int().nonnegative(),
+  runningCount: z.number().int().nonnegative(),
+  billedCount: z.number().int().nonnegative(),
+  hrHandedOffCount: z.number().int().nonnegative(),
+  totalMinutes: z.number().int().nonnegative(),
+  billableMinutes: z.number().int().nonnegative(),
+  nonBillableMinutes: z.number().int().nonnegative(),
+  totalHours: z.string(),
+  billableHours: z.string(),
+  nonBillableHours: z.string(),
+  currency: zProjectBudgetCurrency.nullable(),
+  mixedCurrency: z.boolean(),
+  billableAmount: zProjectTimeMoneyTotal.nullable(),
+  laborCostAmount: zProjectExpenseNonNegMoney.nullable(),
+});
+export type ProjectTimeWeeklyGridTotals = z.infer<typeof zProjectTimeWeeklyGridTotals>;
+
+export const zProjectTimeWeeklyGridResult = z.object({
+  weekStartOn: zLocalDate,
+  weekEndOn: zLocalDate,
+  days: z.array(zLocalDate).length(7),
+  timeZone: zTimeZone,
+  userId: zId,
+  userDisplayName: z.string().nullable(),
+  projectId: zId.nullable(),
+  financeEnabled: z.boolean(),
+  hrEnabled: z.boolean(),
+  truncated: z.boolean(),
+  rows: z.array(zProjectTimeWeeklyGridRow),
+  dayTotals: z.array(zProjectTimeWeeklyGridDayTotal).length(7),
+  totals: zProjectTimeWeeklyGridTotals,
+});
+export type ProjectTimeWeeklyGridResult = z.infer<typeof zProjectTimeWeeklyGridResult>;
+
+export function validProjectTimeBatchSubmitInput(v: {
+  entryIds?: readonly string[] | undefined;
+  weekStartOn?: string | undefined;
+}): boolean {
+  const hasIds = v.entryIds !== undefined;
+  const hasWeek = v.weekStartOn !== undefined;
+  return hasIds !== hasWeek;
+}
+
+export const PROJECT_TIME_BATCH_SUBMIT_ISSUE = {
+  message: 'Provide exactly one of entryIds or weekStartOn',
+} as const;
+
+export const zProjectTimeBatchSubmitFields = z.strictObject({
+  entryIds: z.array(zId).min(1).max(PROJECT_TIMESHEET_BATCH_MAX).optional(),
+  weekStartOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  projectId: zId.optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+
+export const zProjectTimeBatchSubmitInput = zProjectTimeBatchSubmitFields.refine(
+  validProjectTimeBatchSubmitInput,
+  PROJECT_TIME_BATCH_SUBMIT_ISSUE,
+);
+export type ProjectTimeBatchSubmitInput = z.input<typeof zProjectTimeBatchSubmitInput>;
+
+export const zProjectTimeBatchSubmitResult = z.object({
+  submittedCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+  submittedAt: z.string().nullable(),
+});
+export type ProjectTimeBatchSubmitResult = z.infer<typeof zProjectTimeBatchSubmitResult>;
+
+export const zProjectTimeBatchApproveInput = z.strictObject({
+  entryIds: z.array(zId).min(1).max(PROJECT_TIMESHEET_BATCH_MAX),
+  decision: zProjectTimeApprovalDecision,
+  note: z.string().trim().max(PROJECT_TIME_REJECTION_NOTE_MAX).nullable().optional(),
+});
+export type ProjectTimeBatchApproveInput = z.input<typeof zProjectTimeBatchApproveInput>;
+
+export const zProjectTimeBatchApproveResult = z.object({
+  decision: zProjectTimeApprovalDecision,
+  updatedCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+  decidedAt: z.string(),
+});
+export type ProjectTimeBatchApproveResult = z.infer<typeof zProjectTimeBatchApproveResult>;
+
+export const zProjectTimeCreateFinanceInvoiceDraftInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIMESHEET_BATCH_MAX),
+  vatRate: zProjectMilestoneVatRate.default('8%'),
+  clientPartyId: zId.nullable().optional(),
+  invoiceRef: z.string().trim().max(PROJECT_TIME_INVOICE_REF_MAX).nullable().optional(),
+  exchangeRate: zExchangeRate.nullable().optional(),
+  invoiceDate: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  legalEntityId: zId.nullable().optional(),
+  groupBy: zProjectTimeInvoiceGroupMode.default('task'),
+});
+export type ProjectTimeCreateFinanceInvoiceDraftInput = z.input<
+  typeof zProjectTimeCreateFinanceInvoiceDraftInput
+>;
+
+export const zProjectTimeCreateFinanceInvoiceDraftResult = z.object({
+  projectId: zId,
+  financeDraftId: zId,
+  financeDraftState: z.string(),
+  financeDraftTotal: z.string(),
+  invoiceRef: z.string(),
+  billedAt: z.string(),
+  financeHandoffAt: z.string(),
+  entryCount: z.number().int().positive(),
+  entryIds: z.array(zId),
+  totalMinutes: z.number().int().positive(),
+  totalHours: z.string(),
+  currency: zProjectBudgetCurrency,
+  totalNativeAmount: zProjectTimeMoneyTotal,
+  totalVndAmount: z.string(),
+  appliedExchangeRate: z.string().nullable(),
+  lineCount: z.number().int().positive(),
+});
+export type ProjectTimeCreateFinanceInvoiceDraftResult = z.infer<
+  typeof zProjectTimeCreateFinanceInvoiceDraftResult
+>;
+
+export const zProjectTimeUnmarkFinanceDraftInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIMESHEET_BATCH_MAX),
+});
+export type ProjectTimeUnmarkFinanceDraftInput = z.infer<typeof zProjectTimeUnmarkFinanceDraftInput>;
+
+export const zProjectTimeUnmarkFinanceDraftResult = z.object({
+  projectId: zId,
+  unmarkedCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+  unlinkedDraftIds: z.array(zId),
+});
+export type ProjectTimeUnmarkFinanceDraftResult = z.infer<typeof zProjectTimeUnmarkFinanceDraftResult>;
+
+export const zProjectTimeHandoffHrContractorPayoutInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIMESHEET_BATCH_MAX),
+  contractorId: zId,
+  payoutDate: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  costFunction: zProjectTimeHrCostFunction.default('production'),
+  paymentMethod: zProjectTimeHrPaymentMethod.default('bank'),
+  rateSource: zProjectTimeHrRateSource.default('cost_rate'),
+  overrideHourlyRate: zProjectCostRate.nullable().optional(),
+  exchangeRate: zExchangeRate.nullable().optional(),
+  description: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .refine((v) => !v.includes('\u0000'), 'Must not contain NUL bytes')
+    .optional(),
+  notes: z
+    .string()
+    .trim()
+    .max(1000)
+    .refine((v) => !v.includes('\u0000'), 'Must not contain NUL bytes')
+    .nullable()
+    .optional(),
+});
+export type ProjectTimeHandoffHrContractorPayoutInput = z.input<
+  typeof zProjectTimeHandoffHrContractorPayoutInput
+>;
+
+export const zProjectTimeHandoffHrContractorPayoutResult = z.object({
+  projectId: zId,
+  contractorId: zId,
+  userId: zId,
+  hrContractorPayoutId: zId,
+  payoutStatus: z.string(),
+  payoutDate: zLocalDate,
+  hrPayoutHandoffAt: z.string(),
+  entryCount: z.number().int().positive(),
+  entryIds: z.array(zId),
+  totalMinutes: z.number().int().positive(),
+  totalHours: z.string(),
+  currency: zProjectBudgetCurrency,
+  rateSource: zProjectTimeHrRateSource,
+  totalNativeAmount: zProjectTimeMoneyTotal,
+  grossAmount: z.string(),
+  pitRate: z.string(),
+  pitAmount: z.string(),
+  netAmount: z.string(),
+  exemptionCommitmentId: zId.nullable(),
+  splitPaymentWarning: z.boolean(),
+  appliedExchangeRate: z.string().nullable(),
+});
+export type ProjectTimeHandoffHrContractorPayoutResult = z.infer<
+  typeof zProjectTimeHandoffHrContractorPayoutResult
+>;
+
+export const zProjectTimeUnmarkHrPayoutInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIMESHEET_BATCH_MAX),
+});
+export type ProjectTimeUnmarkHrPayoutInput = z.infer<typeof zProjectTimeUnmarkHrPayoutInput>;
+
+export const zProjectTimeUnmarkHrPayoutResult = z.object({
+  projectId: zId,
+  unmarkedCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+  unlinkedPayoutIds: z.array(zId),
+});
+export type ProjectTimeUnmarkHrPayoutResult = z.infer<typeof zProjectTimeUnmarkHrPayoutResult>;
 
 // Wave 33A Slice 1 (#10399, docs/plan/cross-app-deep-linking.md section 3 Gap 4 & section 6 Wave 2B):
 // Customer 360 Projects summary (projects.project.by_party) and Post-Handover Email sequence enrollment options.
