@@ -211,7 +211,10 @@ export class GoogleClient {
       signal: AbortSignal.timeout(timeoutMs),
       body: new Blob([new Uint8Array(chunk)], { type }),
     });
-    if (response.status === 308) return { complete: false, body: null };
+    if (response.status === 308) {
+      await response.body?.cancel().catch(() => undefined);
+      return { complete: false, body: null };
+    }
     const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (!response.ok) throw new YouTubeError(response.status, json);
     return { complete: true, body: json as T | null };

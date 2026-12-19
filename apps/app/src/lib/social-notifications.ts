@@ -24,6 +24,8 @@ export function notificationTarget(item: { kind: NotificationKind; postId: strin
   if (item.kind === 'assigned') return { to: 'mine' };
   // Many late posts failed together (#3462): the posts that need a person.
   if (item.kind === 'failed') return { to: 'attention' };
+  // Urgent social listening complaint or negative spike (#9894; Slice 2 adds dedicated listening route).
+  if (item.kind === 'listening_urgent') return { to: 'attention' };
   return null;
 }
 

@@ -494,9 +494,9 @@ export function HrSelfTripExpensesCard() {
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor="trip-exp-date">{t('expenseOnLabel')}</Label>
+              <Label htmlFor="trip-expense-date">{t('expenseOnLabel')}</Label>
               <Input
-                id="trip-exp-date"
+                id="trip-expense-date"
                 type="date"
                 value={expenseOn}
                 onChange={(e) => setExpenseOn(e.target.value)}

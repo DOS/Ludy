@@ -4,6 +4,7 @@
 // and a sticky properties rail with one canonical status control.
 import { isImeComposing } from '../../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { runViewTransition } from '../../lib/view-transition.ts';
 import { Link } from '@tanstack/react-router';
 import {
   countTaskChecklistSteps,
@@ -61,7 +62,6 @@ import { TaskTimeTrackingPanel } from '../project-time-panel.tsx';
 import { ProjectTaskLinkedThreadsSection } from '../projects/project-comms-workspace.tsx';
 import {
   TaskChecklistSection,
-  isTaskStaleRevision,
   taskRevisionPrecondition,
 } from '../task-checklist.tsx';
 import { TaskConversationLink } from '../task-conversation-link.tsx';
@@ -644,6 +644,20 @@ export function TaskDetailWorkspace({
 
   const updateTask = useMutation(
     orpc.tasks.update.mutationOptions({
+      onMutate: async (variables) => {
+        const listKey = orpc.tasks.list.key();
+        const detailKey = orpc.tasks.get.queryKey({ input: { id: task.id } });
+        await queryClient.cancelQueries({ queryKey: listKey });
+        await queryClient.cancelQueries({ queryKey: detailKey });
+        const previousDetail = queryClient.getQueryData(detailKey);
+        const previousList = queryClient.getQueryData(listKey);
+        const { expectedRevision: _expectedRevision, idempotencyKey: _idempotencyKey, id: _id, ...patch } = variables as any;
+        runViewTransition(() => {
+          queryClient.setQueryData(detailKey, (old: any) => old ? { ...old, ...patch } : old);
+          queryClient.setQueriesData({ queryKey: listKey }, (old: any) => old ? old.map((t: any) => t.id === variables.id ? { ...t, ...patch } : t) : old);
+        });
+        return { previousDetail, previousList };
+      },
       onSuccess: (result, variables) => {
         const nextRevision = result?.revision;
         if (variables.id === task.id && typeof nextRevision === 'number') {
@@ -652,16 +666,42 @@ export function TaskDetailWorkspace({
         markSaved();
         refresh();
       },
-      onError: (err) => {
-        if (isTaskStaleRevision(err)) refresh();
+      onError: (err, _vars, context) => {
+        const listKey = orpc.tasks.list.key();
+        const detailKey = orpc.tasks.get.queryKey({ input: { id: task.id } });
+        if (context?.previousDetail !== undefined) queryClient.setQueryData(detailKey, context.previousDetail);
+        if (context?.previousList !== undefined) queryClient.setQueriesData({ queryKey: listKey }, context.previousList);
+        refresh();
+        toast(errorMessage(err), 'error');
       },
     }),
   );
   const setStatus = useMutation(
     orpc.tasks.setStatus.mutationOptions({
+      onMutate: async (variables) => {
+        const listKey = orpc.tasks.list.key();
+        const detailKey = orpc.tasks.get.queryKey({ input: { id: task.id } });
+        await queryClient.cancelQueries({ queryKey: listKey });
+        await queryClient.cancelQueries({ queryKey: detailKey });
+        const previousDetail = queryClient.getQueryData(detailKey);
+        const previousList = queryClient.getQueryData(listKey);
+        runViewTransition(() => {
+          queryClient.setQueryData(detailKey, (old: any) => old ? { ...old, status: variables.status } : old);
+          queryClient.setQueriesData({ queryKey: listKey }, (old: any) => old ? old.map((t: any) => t.id === variables.id ? { ...t, status: variables.status } : t) : old);
+        });
+        return { previousDetail, previousList };
+      },
       onSuccess: () => {
         markSaved();
         refresh();
+      },
+      onError: (err, _vars, context) => {
+        const listKey = orpc.tasks.list.key();
+        const detailKey = orpc.tasks.get.queryKey({ input: { id: task.id } });
+        if (context?.previousDetail !== undefined) queryClient.setQueryData(detailKey, context.previousDetail);
+        if (context?.previousList !== undefined) queryClient.setQueriesData({ queryKey: listKey }, context.previousList);
+        refresh();
+        toast(errorMessage(err), 'error');
       },
     }),
   );
@@ -961,7 +1001,7 @@ export function TaskDetailWorkspace({
                   }}
                   onBlur={() => commitTitle('blur')}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                       if (isImeComposing(e)) return;
                       e.preventDefault();
                       commitTitle('enter');
@@ -1028,7 +1068,7 @@ export function TaskDetailWorkspace({
                     if (e.key === 'Escape') {
                       e.preventDefault();
                       cancelDescEdit();
-                    } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                    } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.metaKey || e.ctrlKey)) {
                       e.preventDefault();
                       commitDesc();
                     }

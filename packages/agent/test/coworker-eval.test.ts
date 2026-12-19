@@ -276,6 +276,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    taxCalendarBrief: async () => ({
+      output: {
+        summary: 'Lịch thuế có 1 nghĩa vụ quá hạn và 1 mục có điểm chặn. Nên ưu tiên xử lý tờ khai thuế GTGT kỳ 2026-09 trước hạn thuế nhà thầu FCT trong 5 ngày tới.',
+        topActions: [
+          { obligation: 'vat_return', period: '2026-09', reason: 'Nên rà soát 1 điểm chặn cho tờ khai thuế GTGT kỳ 2026-09.' },
+          { obligation: 'fct_withholding', period: '2026-10', reason: 'Cần chuẩn bị hồ sơ thuế nhà thầu FCT kỳ 2026-10 trong 5 ngày tới.' },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     yearEnd: async () => ({
       output: {
         note: 'Xem lai cac so du cong no truoc, vi chung thay doi diem bat dau cua khau hao va but toan ket chuyen.',
@@ -598,6 +608,15 @@ function createStubRuntime() {
         bullets: [
           'Co 1 du an can thu tien voi 1 cot moc cho nghiem thu va 1 cot moc qua han.',
           'Tien te VND co khoang ho 15.000.000 VND tai du an Cong thanh toan SME can theo doi thu tien.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectRetainerAdvisor: async () => ({
+      output: {
+        bullets: [
+          'Co 1 goi dich vu dinh ky dang hoat dong can ra soat voi 1 goi vuot 100% han muc gio.',
+          'Du an Vận hành SME trong ky 2026-12 da dung 42 gio tren han muc 40 gio (105%, vuot 2 gio) voi phi 15.000.000 VND.',
         ],
       },
       usage: zeroUsage,

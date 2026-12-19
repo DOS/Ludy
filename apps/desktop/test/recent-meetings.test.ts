@@ -2,11 +2,15 @@
 // Unit tests for encrypted per-account recent recorded meetings storage (#8536).
 import { describe, expect, it } from 'vitest';
 import {
+  createRecentMeetingsRefresher,
   createRecentMeetingsStore,
   MAX_RECENT_MEETINGS,
   RECENT_MEETING_MAX_AGE_MS,
   recentMeetingsKeyFor,
+  type RecentMeetingItem,
+  type RecentMeetingsRefreshSession,
 } from '../src/capture/recent-meetings.ts';
+import type { DesktopMeetingStatusResult } from '../src/server-api.ts';
 import type { FileIO, SecretBox } from '../src/token-store.ts';
 
 const UUIDS = [
@@ -131,5 +135,359 @@ describe('recentMeetingsStore (#8536)', () => {
     const list = await store.list(key);
     expect(list).toHaveLength(1);
     expect(list[0]?.meetingId).toBe(UUIDS[0]);
+  });
+
+  it('does not latch loadedFromDisk when safeStorage starts unavailable and merges disk + in-memory entries on late unlock (#9957)', async () => {
+    const mem = makeMemoryIo();
+    let available = true;
+    const toggleBox: SecretBox = {
+      isAvailable: () => available,
+      encrypt: (plain) => Uint8Array.from(Buffer.from(plain, 'utf8'), (b) => b ^ 0x5a),
+      decrypt: (blob) => Buffer.from(Uint8Array.from(blob, (b) => b ^ 0x5a)).toString('utf8'),
+    };
+    const keyA = recentMeetingsKeyFor({ ludyUrl: 'https://app.ludy.vn', orgId: 'org-a', userId: 'u1' })!;
+    const keyB = recentMeetingsKeyFor({ ludyUrl: 'https://app.ludy.vn', orgId: 'org-b', userId: 'u2' })!;
+
+    // Seed prior encrypted disk history across two accounts.
+    const seeder = createRecentMeetingsStore({ file: FILE, box: toggleBox, io: mem.io, now: () => NOW });
+    await seeder.record(keyA, {
+      meetingId: UUIDS[0]!,
+      title: 'Cuộc họp cũ trên đĩa',
+      recordedAtMs: NOW - 120_000,
+      lengthSeconds: 180,
+      status: 'completed',
+    });
+    await seeder.record(keyB, {
+      meetingId: UUIDS[1]!,
+      title: 'Cuộc họp tổ chức B',
+      recordedAtMs: NOW - 90_000,
+      lengthSeconds: 120,
+      status: 'completed',
+    });
+    const writesAfterSeed = mem.writes;
+
+    // App restarts while OS keychain / safeStorage is still locked.
+    available = false;
+    const store = createRecentMeetingsStore({ file: FILE, box: toggleBox, io: mem.io, now: () => NOW });
+    expect(await store.list(keyA)).toEqual([]);
+    await store.record(keyA, {
+      meetingId: UUIDS[2]!,
+      title: 'Cuộc họp ghi lúc khóa',
+      recordedAtMs: NOW - 30_000,
+      lengthSeconds: 95,
+      status: 'uploaded',
+    });
+    expect(mem.writes).toBe(writesAfterSeed);
+
+    // Keychain unlocks later: first access must load disk history, merge in-memory entries, and flush to disk without wiping prior history.
+    available = true;
+    const mergedA = await store.list(keyA);
+    expect(mergedA.map((m) => m.meetingId)).toEqual([UUIDS[2], UUIDS[0]]);
+    expect((await store.list(keyB)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+
+    // Even before any new record(), the late-unlocked flush persisted the merged in-memory + disk history.
+    const reloadedAfterUnlock = createRecentMeetingsStore({ file: FILE, box: toggleBox, io: mem.io, now: () => NOW });
+    expect((await reloadedAfterUnlock.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[2], UUIDS[0]]);
+    expect((await reloadedAfterUnlock.list(keyB)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+
+    // Recording another item persists the merged set (not just the new item).
+    await store.record(keyA, {
+      meetingId: UUIDS[3]!,
+      title: 'Cuộc họp sau khi mở khóa',
+      recordedAtMs: NOW - 10_000,
+      lengthSeconds: 60,
+      status: 'uploaded',
+    });
+    const reloaded = createRecentMeetingsStore({ file: FILE, box: toggleBox, io: mem.io, now: () => NOW });
+    expect((await reloaded.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[3], UUIDS[2], UUIDS[0]]);
+    expect((await reloaded.list(keyB)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+  });
+});
+
+describe('createRecentMeetingsRefresher races (#9957)', () => {
+  const NOW = Date.parse('2026-12-18T10:00:00.000Z');
+  const FILE = '/tmp/recent-refresher-races.bin';
+  const BASE_URL = 'https://app.ludy.vn';
+  const TOKEN_1 = `crx_${'a'.repeat(43)}`;
+  const TOKEN_2 = `crx_${'b'.repeat(43)}`;
+
+  it('ignores stale 401 responses after token rotation or session invalidation without invoking onUnauthorized', async () => {
+    const mem = makeMemoryIo();
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    const keyA = recentMeetingsKeyFor({ ludyUrl: BASE_URL, orgId: 'org-a', userId: 'u1' })!;
+    const keyB = recentMeetingsKeyFor({ ludyUrl: BASE_URL, orgId: 'org-b', userId: 'u2' })!;
+
+    await store.record(keyA, {
+      meetingId: UUIDS[0]!,
+      title: 'Token 1 meeting',
+      recordedAtMs: NOW - 10_000,
+      lengthSeconds: 60,
+      status: 'uploaded',
+      tokenId: 'tok-1',
+    });
+    await store.record(keyA, {
+      meetingId: UUIDS[1]!,
+      title: 'Token 2 meeting',
+      recordedAtMs: NOW - 5_000,
+      lengthSeconds: 60,
+      status: 'uploaded',
+      tokenId: 'tok-2',
+    });
+
+    let sess: RecentMeetingsRefreshSession | null = {
+      key: keyA,
+      apiUrl: BASE_URL,
+      token: TOKEN_1,
+      tokenId: 'tok-1',
+      meetingsEnabled: true,
+    };
+    let unauthorizedCalls = 0;
+    const fetchGate: { resolve: ((res: DesktopMeetingStatusResult) => void) | null } = { resolve: null };
+    const startGate: { notify: (() => void) | null } = { notify: null };
+    const waitForFetch = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        startGate.notify = resolve;
+      });
+
+    const refresher = createRecentMeetingsRefresher({
+      store,
+      getSession: () => sess,
+      isHomeVisible: () => true,
+      fetchStatus: async () =>
+        new Promise<DesktopMeetingStatusResult>((resolve) => {
+          fetchGate.resolve = resolve;
+          startGate.notify?.();
+          startGate.notify = null;
+        }),
+      onUpdate: () => undefined,
+      onUnauthorized: () => {
+        unauthorizedCalls += 1;
+      },
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    // Case 1: tokenId rotates in getSession() mid-flight before syncSession() runs -> stale 401 must be ignored.
+    const started1 = waitForFetch();
+    const run1 = refresher.refreshNow(true);
+    await started1;
+    sess = { key: keyA, apiUrl: BASE_URL, token: TOKEN_2, tokenId: 'tok-2', meetingsEnabled: true };
+    fetchGate.resolve?.({ state: 'unauthorized' });
+    await run1;
+    expect(unauthorizedCalls).toBe(0);
+    expect(refresher.isRefreshing()).toBe(false);
+
+    // Case 2: syncSession() switches account mid-flight -> stale 401 must be ignored.
+    const started2 = waitForFetch();
+    const run2 = refresher.refreshNow(true);
+    await started2;
+    sess = { key: keyB, apiUrl: BASE_URL, token: TOKEN_2, tokenId: 'tok-b', meetingsEnabled: true };
+    refresher.syncSession();
+    fetchGate.resolve?.({ state: 'unauthorized' });
+    await run2;
+    expect(unauthorizedCalls).toBe(0);
+
+    // Case 3: matching live session & token gets 401 -> invokes onUnauthorized once.
+    sess = { key: keyA, apiUrl: BASE_URL, token: TOKEN_2, tokenId: 'tok-2', meetingsEnabled: true };
+    const started3 = waitForFetch();
+    const run3 = refresher.refreshNow(true);
+    await started3;
+    fetchGate.resolve?.({ state: 'unauthorized' });
+    await run3;
+    expect(unauthorizedCalls).toBe(1);
+
+    refresher.stop();
+  });
+
+  it('does not coalesce stronger onHomeOpened() onto an in-flight background auto-poll', async () => {
+    const mem = makeMemoryIo();
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    const key = recentMeetingsKeyFor({ ludyUrl: BASE_URL, orgId: 'org-a', userId: 'u1' })!;
+
+    await store.record(key, {
+      meetingId: UUIDS[0]!,
+      title: 'Pending upload',
+      recordedAtMs: NOW - 10_000,
+      lengthSeconds: 60,
+      status: 'uploaded',
+      tokenId: 'tok-1',
+    });
+    await store.record(key, {
+      meetingId: UUIDS[1]!,
+      title: 'Terminal deleted on web',
+      recordedAtMs: NOW - 20_000,
+      lengthSeconds: 120,
+      status: 'completed',
+      tokenId: 'tok-1',
+    });
+
+    const timerRef: { tick: (() => void) | null } = { tick: null };
+    const fetchedIds: string[] = [];
+    const updates: Array<{ items: RecentMeetingItem[]; refreshing: boolean }> = [];
+    let holdFirstPoll = true;
+    const firstPollGate: { release: (() => void) | null } = { release: null };
+    let firstPollAborted = false;
+    let resolveFirstPollStarted!: () => void;
+    const firstPollStarted = new Promise<void>((resolve) => {
+      resolveFirstPollStarted = resolve;
+    });
+
+    const refresher = createRecentMeetingsRefresher({
+      store,
+      getSession: () => ({ key, apiUrl: BASE_URL, token: TOKEN_1, tokenId: 'tok-1', meetingsEnabled: true }),
+      isHomeVisible: () => true,
+      fetchStatus: async (_apiUrl, _token, meetingId, signal) => {
+        fetchedIds.push(meetingId);
+        if (holdFirstPoll) {
+          holdFirstPoll = false;
+          resolveFirstPollStarted();
+          await new Promise<void>((resolve) => {
+            firstPollGate.release = resolve;
+            signal.addEventListener(
+              'abort',
+              () => {
+                firstPollAborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          return { state: 'unknown' };
+        }
+        if (meetingId === UUIDS[1]) return { state: 'not_found' };
+        return {
+          state: 'found',
+          meetingId,
+          status: 'processing',
+          keepVideo: false,
+          liveNotes: false,
+          hasAudio: true,
+          hasVideo: false,
+          lengthSeconds: 60,
+        };
+      },
+      onUpdate: (_k, items, refreshing) => updates.push({ items, refreshing }),
+      setInterval: (cb) => {
+        timerRef.tick = cb;
+        return 1;
+      },
+      clearInterval: () => {
+        timerRef.tick = null;
+      },
+    });
+
+    // Arm background timer via onMeetingRecorded and fire an auto-poll (includeTerminal: false, syncUiOnSkip: false).
+    refresher.onMeetingRecorded(key, UUIDS[0]!);
+    expect(timerRef.tick).not.toBeNull();
+    timerRef.tick?.();
+    await firstPollStarted;
+    expect(fetchedIds).toEqual([UUIDS[0]]);
+
+    // While auto-poll is in flight, onHomeOpened() must abort it rather than coalescing, check terminal UUIDS[1], and update UI.
+    const openedItems = await refresher.onHomeOpened();
+    firstPollGate.release?.();
+    expect(firstPollAborted).toBe(true);
+    expect(fetchedIds).toContain(UUIDS[1]);
+    expect(openedItems.map((m) => ({ id: m.meetingId, status: m.status }))).toEqual([
+      { id: UUIDS[0], status: 'processing' },
+    ]);
+    expect(updates.at(-1)?.refreshing).toBe(false);
+    expect(updates.at(-1)?.items.map((m) => m.meetingId)).toEqual([UUIDS[0]]);
+
+    refresher.stop();
+  });
+
+  it('clears visible refresh UI state when syncSession aborts an active refresh for the same key', async () => {
+    const mem = makeMemoryIo();
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    const keyA = recentMeetingsKeyFor({ ludyUrl: BASE_URL, orgId: 'org-a', userId: 'u1' })!;
+    const keyB = recentMeetingsKeyFor({ ludyUrl: BASE_URL, orgId: 'org-b', userId: 'u2' })!;
+
+    await store.record(keyA, {
+      meetingId: UUIDS[0]!,
+      title: 'Meeting A',
+      recordedAtMs: NOW - 10_000,
+      lengthSeconds: 60,
+      status: 'uploaded',
+      tokenId: 'tok-1',
+    });
+
+    let sess: RecentMeetingsRefreshSession | null = {
+      key: keyA,
+      apiUrl: BASE_URL,
+      token: TOKEN_1,
+      tokenId: 'tok-1',
+      meetingsEnabled: true,
+    };
+    const updates: Array<{ key: string; refreshing: boolean }> = [];
+    const fetchGate: { release: (() => void) | null } = { release: null };
+    const startGate: { notify: (() => void) | null } = { notify: null };
+    const waitForFetch = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        startGate.notify = resolve;
+      });
+
+    const refresher = createRecentMeetingsRefresher({
+      store,
+      getSession: () => sess,
+      isHomeVisible: () => true,
+      fetchStatus: async (_apiUrl, _token, _meetingId, signal) => {
+        startGate.notify?.();
+        startGate.notify = null;
+        await new Promise<void>((resolve) => {
+          fetchGate.release = resolve;
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { state: 'unknown' };
+      },
+      onUpdate: (k, _items, refreshing) => updates.push({ key: k, refreshing }),
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    // Case 1: meetingsEnabled turns off on the same visible key -> emits refreshing: false for keyA.
+    const started1 = waitForFetch();
+    const run1 = refresher.refreshNow(true);
+    await started1;
+    expect(refresher.isRefreshing()).toBe(true);
+    expect(updates.at(-1)).toEqual({ key: keyA, refreshing: true });
+
+    sess = { key: keyA, apiUrl: BASE_URL, token: TOKEN_1, tokenId: 'tok-1', meetingsEnabled: false };
+    refresher.syncSession();
+    fetchGate.release?.();
+    await run1;
+    await store.list(keyA);
+    expect(refresher.isRefreshing()).toBe(false);
+    expect(updates.at(-1)).toEqual({ key: keyA, refreshing: false });
+
+    // Case 2: token rotates on the same visible key -> emits refreshing: false for keyA.
+    sess = { key: keyA, apiUrl: BASE_URL, token: TOKEN_1, tokenId: 'tok-1', meetingsEnabled: true };
+    const started2 = waitForFetch();
+    const run2 = refresher.refreshNow(true);
+    await started2;
+    expect(updates.at(-1)).toEqual({ key: keyA, refreshing: true });
+
+    sess = { key: keyA, apiUrl: BASE_URL, token: TOKEN_2, tokenId: 'tok-2', meetingsEnabled: true };
+    refresher.syncSession();
+    fetchGate.release?.();
+    await run2;
+    await store.list(keyA);
+    expect(refresher.isRefreshing()).toBe(false);
+    expect(updates.at(-1)).toEqual({ key: keyA, refreshing: false });
+
+    // Case 3: switching to a different account key does NOT emit a clear update for the old keyA.
+    sess = { key: keyA, apiUrl: BASE_URL, token: TOKEN_1, tokenId: 'tok-1', meetingsEnabled: true };
+    const started3 = waitForFetch();
+    const run3 = refresher.refreshNow(true);
+    await started3;
+    const countBeforeSwitch = updates.length;
+    sess = { key: keyB, apiUrl: BASE_URL, token: TOKEN_2, tokenId: 'tok-b', meetingsEnabled: true };
+    refresher.syncSession();
+    fetchGate.release?.();
+    await run3;
+    await store.list(keyA);
+    expect(updates.slice(countBeforeSwitch)).toEqual([]);
+
+    refresher.stop();
   });
 });

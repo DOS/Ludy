@@ -210,6 +210,8 @@ const NOT_SHOWN: Record<string, string> = {
   // System/worker-only staging refusals for campaign reply suppression proposals (#9834): never raised by SPA screens.
   ALREADY_SUPPRESSED: 'email campaign reply suppression stage',
   PROPOSAL_ALREADY_EXISTS: 'email campaign reply suppression stage',
+  // Public BYO social listening webhook edge validation (#9894): answered on POST /api/social/listening/webhook/:hookKey, never shown in the SPA.
+  WEBHOOK_MALFORMED: 'public social listening webhook',
 };
 
 function sources(dir: string): string[] {

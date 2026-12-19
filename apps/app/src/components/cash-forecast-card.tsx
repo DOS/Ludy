@@ -129,13 +129,15 @@ export function CashForecastView({
               <>
                 <ul className="mt-2 divide-y text-sm">
                   {data.taxEstimates.map((est) => (
-                    <li key={`${est.kind}:${est.period}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <li key={`${est.kind}:${est.period}:${est.dueDate}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium text-foreground">
                             {est.kind === 'vat_payable'
                               ? t('taxEstimates.vatPayable', { period: est.period })
-                              : t('taxEstimates.citProvisional', { period: est.period })}
+                              : est.kind === 'fct_payable'
+                                ? t('taxEstimates.fctPayable', { period: est.period })
+                                : t('taxEstimates.citProvisional', { period: est.period })}
                           </span>
                           <span
                             className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"

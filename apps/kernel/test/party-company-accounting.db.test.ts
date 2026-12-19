@@ -310,6 +310,10 @@ suite('the company of a person and the accounting (#2438)', () => {
       // Proven WhatsApp Business outbound template PDPL consent & send ledger (#9795) attach to a canonical party without reading party.kind.
       'ludy_crm.party_whatsapp_consent.party_id',
       'ludy_crm.whatsapp_template_send.party_id',
+      // Online balance confirmation requests (#9888, Wave 5B-1) snapshot counterparty name/tax code for AR/AP 131/331 reconciliation without reading party.kind.
+      'ludy_finance.balance_confirmation_request.party_id',
+      // BYO social listening & review items (#9894 Slice 1) attach an optional CRM contact or company party link for triage/PDPL without reading party.kind.
+      'ludy_social.listening_item.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import {
   DY_BUNDLE_DEBOUNCE_MINUTES,
   DY_BUNDLE_SOURCE_KINDS,
+  hasAutoReplyHeaders,
   plainLine,
   zDyBundleFacts,
   zId,
@@ -31,28 +32,19 @@ export interface DyInboundFilterInput {
 
 const NOREPLY_LOCAL_RE =
   /^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|donotreply|mailer[-_.]?daemon|postmaster|bounces?|notifications?|auto[-_.]?reply|autoreply|automated)(?:[+._-]|$)/i;
-const PRECEDENCE_BULK_VALUES = new Set(['bulk', 'junk', 'list', 'auto_reply']);
 
 /** Deterministic email/message auto-reply, bulk newsletter, bot, and no-reply sender gate. */
 export function dyInboundAutoFilter(input: DyInboundFilterInput): boolean {
   if (input.isAutoReply === true || input.fromBot === true) return true;
   if (input.headers) {
+    if (hasAutoReplyHeaders(input.headers)) return true;
     const values = (name: string): string[] =>
       input.headers!
         .filter((h) => h.key.toLowerCase() === name)
         .map((h) => h.value.trim().toLowerCase());
-    if (values('auto-submitted').some((v) => v !== '' && v !== 'no')) return true;
-    if (
-      values('precedence').some((v) =>
-        PRECEDENCE_BULK_VALUES.has(v.replace(/\([^()]*\)/g, '').trim()),
-      )
-    ) {
-      return true;
-    }
     if (['list-id', 'list-unsubscribe', 'x-autoreply', 'x-autorespond'].some((n) => values(n).length > 0)) {
       return true;
     }
-    if (values('x-auto-response-suppress').some((v) => v !== '' && v !== 'none')) return true;
   }
   if (input.senderAddress) {
     const local = input.senderAddress.trim().split('@')[0] ?? '';

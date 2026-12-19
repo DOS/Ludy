@@ -659,6 +659,9 @@ export const SIGN_PRICING_TABLE_MAX_ADDONS = 15;
 export const SIGN_PRICING_TABLE_MAX_QTY = 999;
 export const SIGN_PRICING_TABLE_ITEM_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 export const SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN = /^[0-9]+(?:\.[0-9]{1,4})?$/;
+export const SIGN_PRICING_SELECTION_MODES = ['single', 'multi'] as const;
+export type SignPricingSelectionMode = (typeof SIGN_PRICING_SELECTION_MODES)[number];
+export const zSignPricingSelectionMode = z.enum(SIGN_PRICING_SELECTION_MODES);
 
 function hasControlOrLoneSurrogate(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -682,18 +685,23 @@ const zSignPricingUnitPrice = z
   .max(20)
   .regex(SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN, 'unitPrice must be a non-negative decimal string');
 
-const zSignPricingVatRate = z
-  .string()
-  .trim()
-  .min(1)
-  .max(12)
-  .regex(SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN, 'vatRate must be a decimal string between 0 and 100')
-  .refine((val) => {
-    const parsed = parseExactNumberLiteral(val);
-    const maxHundred = { num: 100n, scale: 0 };
-    const aligned = alignExactDecimals(parsed, maxHundred);
-    return aligned.aNum >= 0n && aligned.aNum <= aligned.bNum;
-  }, 'vatRate must be between 0 and 100');
+function makeSignPricingPercentSchema(fieldName: string) {
+  return z
+    .string()
+    .trim()
+    .min(1)
+    .max(12)
+    .regex(SIGN_PRICING_NON_NEGATIVE_DECIMAL_PATTERN, `${fieldName} must be a decimal string between 0 and 100`)
+    .refine((val) => {
+      const parsed = parseExactNumberLiteral(val);
+      const maxHundred = { num: 100n, scale: 0 };
+      const aligned = alignExactDecimals(parsed, maxHundred);
+      return aligned.aNum >= 0n && aligned.aNum <= aligned.bNum;
+    }, `${fieldName} must be between 0 and 100`);
+}
+
+const zSignPricingVatRate = makeSignPricingPercentSchema('vatRate');
+const zSignPricingDiscountPercent = makeSignPricingPercentSchema('discountPercent');
 
 const zSignPricingLabelText = z
   .string()
@@ -702,16 +710,25 @@ const zSignPricingLabelText = z
   .max(120)
   .refine((val) => !hasControlOrLoneSurrogate(val), 'Name must be printable UTF-8 text');
 
+const zSignPricingDescription = z
+  .string()
+  .trim()
+  .max(300)
+  .refine((val) => !hasControlOrLoneSurrogate(val), 'Description must be printable UTF-8 text');
+
+const zSignPricingUnitLabel = z
+  .string()
+  .trim()
+  .max(32)
+  .refine((val) => !hasControlOrLoneSurrogate(val), 'Unit label must be printable UTF-8 text');
+
 export const zSignPricingTablePackage = z.strictObject({
   id: z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid package id'),
   name: zSignPricingLabelText,
-  description: z
-    .string()
-    .trim()
-    .max(300)
-    .refine((val) => !hasControlOrLoneSurrogate(val), 'Description must be printable UTF-8 text')
-    .optional(),
+  description: zSignPricingDescription.optional(),
+  unitLabel: zSignPricingUnitLabel.optional(),
   unitPrice: zSignPricingUnitPrice,
+  optional: z.boolean().optional(),
   defaultSelected: z.boolean().optional(),
 });
 
@@ -721,6 +738,8 @@ export const zSignPricingTableAddon = z
   .strictObject({
     id: z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid add-on id'),
     name: zSignPricingLabelText,
+    description: zSignPricingDescription.optional(),
+    unitLabel: zSignPricingUnitLabel.optional(),
     unitPrice: zSignPricingUnitPrice,
     allowQuantity: z.boolean().optional(),
     minQty: z.number().int().min(0).max(SIGN_PRICING_TABLE_MAX_QTY).optional(),
@@ -736,6 +755,9 @@ export const zSignPricingTableAddon = z
     if (!addon.allowQuantity && addon.maxQty !== undefined && addon.maxQty > 1) {
       ctx.addIssue({ code: 'custom', path: ['maxQty'], message: 'maxQty cannot exceed 1 when allowQuantity is false' });
     }
+    if (!addon.allowQuantity && minQty > 1) {
+      ctx.addIssue({ code: 'custom', path: ['minQty'], message: 'minQty cannot exceed 1 when allowQuantity is false' });
+    }
     if (addon.defaultQty !== undefined && (addon.defaultQty < minQty || addon.defaultQty > maxQty)) {
       ctx.addIssue({ code: 'custom', path: ['defaultQty'], message: 'defaultQty must be within [minQty, maxQty]' });
     }
@@ -746,7 +768,9 @@ export type SignPricingTableAddon = z.infer<typeof zSignPricingTableAddon>;
 export const zSignPricingTableConfig = z
   .strictObject({
     currency: z.literal('VND'),
+    selectionMode: zSignPricingSelectionMode.optional(),
     vatRate: zSignPricingVatRate,
+    discountPercent: zSignPricingDiscountPercent.optional(),
     packages: z.array(zSignPricingTablePackage).min(1).max(SIGN_PRICING_TABLE_MAX_PACKAGES),
     addons: z.array(zSignPricingTableAddon).max(SIGN_PRICING_TABLE_MAX_ADDONS).default([]),
   })
@@ -771,35 +795,66 @@ export const zSignPricingTableConfig = z
 
 export type SignPricingTableConfig = z.infer<typeof zSignPricingTableConfig>;
 
-// Non-strict by design: any client-tampered price/total fields (unitPrice, subtotal, grandTotal, vatRate)
-// are stripped and ignored; server recomputes strictly from server-side SignPricingTableConfig.
-export const zSignPricingTableSelection = z.object({
-  packageId: z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid package id'),
-  addons: z
-    .record(
-      z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid add-on id'),
-      z.number().int().min(0).max(SIGN_PRICING_TABLE_MAX_QTY),
-    )
-    .default({}),
-});
+// Non-strict by design: any client-tampered price/total fields (unitPrice, subtotal, discountAmount,
+// netSubtotal, grandTotal, vatRate, discountPercent) are stripped and ignored; server recomputes
+// strictly from server-side SignPricingTableConfig.
+export const zSignPricingTableSelection = z
+  .object({
+    packageId: z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid package id').optional(),
+    packageIds: z
+      .array(z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid package id'))
+      .max(SIGN_PRICING_TABLE_MAX_PACKAGES)
+      .optional(),
+    addons: z
+      .record(
+        z.string().trim().regex(SIGN_PRICING_TABLE_ITEM_ID_PATTERN, 'Invalid add-on id'),
+        z.number().int().min(0).max(SIGN_PRICING_TABLE_MAX_QTY),
+      )
+      .default({}),
+  })
+  .superRefine((sel, ctx) => {
+    const hasSingle = typeof sel.packageId === 'string' && sel.packageId.length > 0;
+    const hasMulti = Array.isArray(sel.packageIds);
+    if (!hasSingle && !hasMulti) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['packageId'],
+        message: 'Selection must include packageId or packageIds',
+      });
+    }
+  });
 
 export type SignPricingTableSelection = z.infer<typeof zSignPricingTableSelection>;
+
+export interface SignPricingTableComputedPackage {
+  id: string;
+  name: string;
+  unitPrice: string;
+  unitLabel?: string | undefined;
+  optional?: boolean | undefined;
+}
 
 export interface SignPricingTableComputedAddon {
   id: string;
   name: string;
+  unitLabel?: string | undefined;
   qty: number;
   unitPrice: string;
   lineTotal: string;
 }
 
 export interface SignPricingTableComputed {
+  selectionMode?: SignPricingSelectionMode | undefined;
   packageId: string;
   packageName: string;
   packagePrice: string;
+  packages?: SignPricingTableComputedPackage[] | undefined;
   addons: SignPricingTableComputedAddon[];
   currency: 'VND';
   subtotal: string;
+  discountPercent?: string | undefined;
+  discountAmount?: string | undefined;
+  netSubtotal?: string | undefined;
   vatRate: string;
   vatAmount: string;
   grandTotal: string;
@@ -809,6 +864,54 @@ export interface SignPricingTableComputed {
 export type EvaluateSignPricingTableResult =
   | { ok: true; result: SignPricingTableComputed }
   | { ok: false; error: string };
+
+export function buildDefaultSignPricingTableSelection(
+  config: SignPricingTableConfig,
+  options?: { fallbackToFirstPackage?: boolean | undefined } | undefined,
+): SignPricingTableSelection | null {
+  const mode: SignPricingSelectionMode = config.selectionMode === 'multi' ? 'multi' : 'single';
+  const fallbackToFirst = options?.fallbackToFirstPackage === true;
+  const addons: Record<string, number> = {};
+  for (const addon of config.addons) {
+    const minQty = addon.minQty ?? 0;
+    const maxQty = addon.allowQuantity ? (addon.maxQty ?? 10) : 1;
+    const rawQty = Math.max(addon.defaultQty ?? 0, minQty);
+    const boundedQty = Math.min(rawQty, maxQty);
+    if (boundedQty > 0) {
+      addons[addon.id] = boundedQty;
+    }
+  }
+
+  if (mode === 'multi') {
+    const packageIds: string[] = [];
+    for (const pkg of config.packages) {
+      if (pkg.optional !== true || pkg.defaultSelected === true) {
+        packageIds.push(pkg.id);
+      }
+    }
+    if (packageIds.length === 0 && Object.keys(addons).length === 0) {
+      if (fallbackToFirst && config.packages[0]) {
+        packageIds.push(config.packages[0].id);
+      } else {
+        return null;
+      }
+    }
+    return {
+      ...(packageIds[0] ? { packageId: packageIds[0] } : {}),
+      packageIds,
+      addons,
+    };
+  }
+
+  const defaultPkg = config.packages.find((p) => p.defaultSelected) ?? (fallbackToFirst ? config.packages[0] : undefined);
+  if (!defaultPkg) {
+    return null;
+  }
+  return {
+    packageId: defaultPkg.id,
+    addons,
+  };
+}
 
 export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
   rawConfig: unknown,
@@ -826,9 +929,45 @@ export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
 
   const config = cfgParsed.data;
   const selection = selParsed.data;
-  const pkg = config.packages.find((p) => p.id === selection.packageId);
-  if (!pkg) {
-    return { ok: false, error: `Selected package "${selection.packageId}" does not exist` };
+  const mode: SignPricingSelectionMode = config.selectionMode === 'multi' ? 'multi' : 'single';
+  const packageMap = new Map(config.packages.map((p) => [p.id, p]));
+  const selectedPackages: SignPricingTablePackage[] = [];
+
+  if (mode === 'multi') {
+    const rawIds =
+      selection.packageIds !== undefined
+        ? selection.packageIds
+        : selection.packageId !== undefined
+          ? [selection.packageId]
+          : [];
+    const seenPkgIds = new Set<string>();
+    for (const id of rawIds) {
+      if (!packageMap.has(id)) {
+        return { ok: false, error: `Selected package "${id}" does not exist` };
+      }
+      seenPkgIds.add(id);
+    }
+    for (const pkg of config.packages) {
+      if (pkg.optional !== true && !seenPkgIds.has(pkg.id)) {
+        return { ok: false, error: `Mandatory item "${pkg.name}" must remain selected` };
+      }
+      if (seenPkgIds.has(pkg.id)) {
+        selectedPackages.push(pkg);
+      }
+    }
+  } else {
+    if (selection.packageIds && selection.packageIds.length > 1) {
+      return { ok: false, error: 'Single-select pricing table allows only one package' };
+    }
+    const chosenId = selection.packageId ?? selection.packageIds?.[0];
+    if (!chosenId) {
+      return { ok: false, error: 'A package must be selected' };
+    }
+    const pkg = packageMap.get(chosenId);
+    if (!pkg) {
+      return { ok: false, error: `Selected package "${chosenId}" does not exist` };
+    }
+    selectedPackages.push(pkg);
   }
 
   const addonMap = new Map(config.addons.map((a) => [a.id, a]));
@@ -843,9 +982,24 @@ export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
     roundHalfUp !== undefined ? val.toDecimalPlaces(0, roundHalfUp) : val.toDecimalPlaces(0);
   const maxAbs = new Decimal(SIGN_FORMULA_MAX_ABS);
 
-  let subtotal = assertSignDecimalInRange(new Decimal(pkg.unitPrice), maxAbs);
-  const computedAddons: SignPricingTableComputedAddon[] = [];
+  let subtotal = new Decimal(0);
+  let packagesPriceRaw = new Decimal(0);
+  const computedPackages: SignPricingTableComputedPackage[] = [];
 
+  for (const pkg of selectedPackages) {
+    const pkgPriceDec = assertSignDecimalInRange(new Decimal(pkg.unitPrice), maxAbs);
+    packagesPriceRaw = assertSignDecimalInRange(packagesPriceRaw.plus(pkgPriceDec), maxAbs);
+    subtotal = assertSignDecimalInRange(subtotal.plus(pkgPriceDec), maxAbs);
+    computedPackages.push({
+      id: pkg.id,
+      name: pkg.name,
+      unitPrice: roundVnd(pkgPriceDec).toFixed(0),
+      ...(pkg.unitLabel ? { unitLabel: pkg.unitLabel } : {}),
+      ...(pkg.optional === true ? { optional: true } : {}),
+    });
+  }
+
+  const computedAddons: SignPricingTableComputedAddon[] = [];
   for (const addon of config.addons) {
     const qty = selection.addons[addon.id] ?? 0;
     const minQty = addon.minQty ?? 0;
@@ -863,6 +1017,7 @@ export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
       computedAddons.push({
         id: addon.id,
         name: addon.name,
+        ...(addon.unitLabel ? { unitLabel: addon.unitLabel } : {}),
         qty,
         unitPrice: addon.unitPrice,
         lineTotal: lineTotal.toFixed(0),
@@ -870,19 +1025,46 @@ export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
     }
   }
 
+  if (computedPackages.length + computedAddons.length < 1) {
+    return { ok: false, error: 'At least one item must be selected' };
+  }
+
   const subtotalRounded = roundVnd(subtotal);
+  const discountPercentStr = config.discountPercent ?? '0';
+  const discountPercentDec = new Decimal(discountPercentStr);
+  const hasDiscount = discountPercentDec.cmp(0) > 0;
+  const discountAmountRounded = hasDiscount
+    ? roundVnd(assertSignDecimalInRange(subtotalRounded.times(discountPercentDec).div(100), maxAbs))
+    : new Decimal(0);
+  const netSubtotalRounded = roundVnd(assertSignDecimalInRange(subtotalRounded.minus(discountAmountRounded), maxAbs));
   const vatRateDec = new Decimal(config.vatRate);
-  const vatAmountRounded = roundVnd(assertSignDecimalInRange(subtotalRounded.times(vatRateDec).div(100), maxAbs));
-  const grandTotalRounded = roundVnd(assertSignDecimalInRange(subtotalRounded.plus(vatAmountRounded), maxAbs));
+  const vatAmountRounded = roundVnd(assertSignDecimalInRange(netSubtotalRounded.times(vatRateDec).div(100), maxAbs));
+  const grandTotalRounded = roundVnd(assertSignDecimalInRange(netSubtotalRounded.plus(vatAmountRounded), maxAbs));
 
   const subtotalStr = subtotalRounded.toFixed(0);
+  const discountAmountStr = discountAmountRounded.toFixed(0);
+  const netSubtotalStr = netSubtotalRounded.toFixed(0);
   const vatAmountStr = vatAmountRounded.toFixed(0);
   const grandTotalStr = grandTotalRounded.toFixed(0);
-  const pkgPriceStr = roundVnd(new Decimal(pkg.unitPrice)).toFixed(0);
+  const primaryPkg = selectedPackages[0];
+  const pkgIdOut = primaryPkg?.id ?? '';
+  const pkgNameOut =
+    selectedPackages.length <= 1
+      ? (primaryPkg?.name ?? '')
+      : selectedPackages.map((p) => p.name).join(' + ').slice(0, 120);
+  const pkgPriceStr = roundVnd(packagesPriceRaw).toFixed(0);
 
-  const summaryParts: string[] = [
-    `${pkg.name}: ${formatSignNumericValue(pkgPriceStr, { decimals: 0, currency: 'VND' })}`,
-  ];
+  const summaryParts: string[] = [];
+  if (mode === 'multi') {
+    if (computedPackages.length > 0) {
+      const pkgList = computedPackages
+        .map((p) => `${p.name} (${formatSignNumericValue(p.unitPrice, { decimals: 0, currency: 'VND' })})`)
+        .join(', ');
+      summaryParts.push(pkgList);
+    }
+  } else if (primaryPkg) {
+    summaryParts.push(`${primaryPkg.name}: ${formatSignNumericValue(pkgPriceStr, { decimals: 0, currency: 'VND' })}`);
+  }
   if (computedAddons.length > 0) {
     const addonList = computedAddons
       .map((a) => `${a.name}${a.qty > 1 ? ` x${a.qty}` : ''} (${formatSignNumericValue(a.lineTotal, { decimals: 0, currency: 'VND' })})`)
@@ -890,6 +1072,12 @@ export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
     summaryParts.push(`+ ${addonList}`);
   }
   summaryParts.push(`Subtotal: ${formatSignNumericValue(subtotalStr, { decimals: 0, currency: 'VND' })}`);
+  if (hasDiscount) {
+    summaryParts.push(
+      `Discount ${discountPercentStr}%: -${formatSignNumericValue(discountAmountStr, { decimals: 0, currency: 'VND' })}`,
+    );
+    summaryParts.push(`Net: ${formatSignNumericValue(netSubtotalStr, { decimals: 0, currency: 'VND' })}`);
+  }
   summaryParts.push(`VAT ${config.vatRate}%: ${formatSignNumericValue(vatAmountStr, { decimals: 0, currency: 'VND' })}`);
   summaryParts.push(`Total: ${formatSignNumericValue(grandTotalStr, { decimals: 0, currency: 'VND' })}`);
 
@@ -898,12 +1086,17 @@ export function evaluateSignPricingTable<D extends SignDecimalLike<D>>(
   return {
     ok: true,
     result: {
-      packageId: pkg.id,
-      packageName: pkg.name,
+      selectionMode: mode,
+      packageId: pkgIdOut,
+      packageName: pkgNameOut,
       packagePrice: pkgPriceStr,
+      ...(mode === 'multi' ? { packages: computedPackages } : {}),
       addons: computedAddons,
       currency: 'VND',
       subtotal: subtotalStr,
+      discountPercent: discountPercentStr,
+      discountAmount: discountAmountStr,
+      netSubtotal: netSubtotalStr,
       vatRate: config.vatRate,
       vatAmount: vatAmountStr,
       grandTotal: grandTotalStr,
@@ -916,6 +1109,12 @@ export function serializeSignPricingTableComputed(computed: SignPricingTableComp
   const maxSerializedChars = 1200;
   const fallbackSummary = `Total: ${formatSignNumericValue(computed.grandTotal, { decimals: 0, currency: 'VND' })}`;
   const rawAddons = Array.isArray(computed.addons) ? computed.addons : [];
+  const rawPackages =
+    computed.selectionMode === 'multi' && Array.isArray(computed.packages) ? computed.packages : [];
+  const hasDiscount =
+    typeof computed.discountAmount === 'string' &&
+    SIGN_NUMERIC_VALUE_PATTERN.test(computed.discountAmount) &&
+    computed.discountAmount !== '0';
 
   const buildJson = (
     summaryText: string,
@@ -923,21 +1122,42 @@ export function serializeSignPricingTableComputed(computed: SignPricingTableComp
     addonIdMax: number,
     addonNameMax: number,
     addonLimit: number,
+    packageLimit: number,
   ): string => {
     const addons: SignPricingTableComputedAddon[] = rawAddons.slice(0, addonLimit).map((a) => ({
       id: a.id.slice(0, addonIdMax),
       name: a.name.slice(0, addonNameMax),
+      ...(a.unitLabel ? { unitLabel: a.unitLabel.slice(0, 32) } : {}),
       qty: a.qty,
       unitPrice: a.unitPrice,
       lineTotal: a.lineTotal,
     }));
+    const packages: SignPricingTableComputedPackage[] | undefined =
+      computed.selectionMode === 'multi' && packageLimit > 0
+        ? rawPackages.slice(0, packageLimit).map((p) => ({
+            id: p.id.slice(0, addonIdMax),
+            name: p.name.slice(0, addonNameMax),
+            unitPrice: p.unitPrice,
+            ...(p.unitLabel ? { unitLabel: p.unitLabel.slice(0, 32) } : {}),
+            ...(p.optional === true ? { optional: true } : {}),
+          }))
+        : undefined;
     return JSON.stringify({
+      ...(computed.selectionMode === 'multi' ? { selectionMode: 'multi' as const } : {}),
       packageId: computed.packageId.slice(0, 64),
       packageName: computed.packageName.slice(0, pkgNameMax),
       packagePrice: computed.packagePrice,
+      ...(packages ? { packages } : {}),
       addons,
       currency: computed.currency,
       subtotal: computed.subtotal,
+      ...(hasDiscount
+        ? {
+            discountPercent: computed.discountPercent ?? '0',
+            discountAmount: computed.discountAmount,
+            netSubtotal: computed.netSubtotal ?? computed.subtotal,
+          }
+        : {}),
       vatRate: computed.vatRate,
       vatAmount: computed.vatAmount,
       grandTotal: computed.grandTotal,
@@ -945,20 +1165,27 @@ export function serializeSignPricingTableComputed(computed: SignPricingTableComp
     });
   };
 
-  // Trim summaryText first so selected add-ons remain intact within the 1200-char storage budget.
+  // Trim summaryText first so selected packages and add-ons remain intact within the 1200-char storage budget.
   for (const summaryLimit of [500, 420, 340, 260, 180, 100, 60]) {
-    const json = buildJson(computed.summaryText.slice(0, summaryLimit), 120, 64, 120, rawAddons.length);
+    const json = buildJson(
+      computed.summaryText.slice(0, summaryLimit),
+      120,
+      64,
+      120,
+      rawAddons.length,
+      rawPackages.length,
+    );
     if (json.length <= maxSerializedChars) {
       return json;
     }
   }
 
-  const withFallbackSummary = buildJson(fallbackSummary, 120, 64, 120, rawAddons.length);
+  const withFallbackSummary = buildJson(fallbackSummary, 120, 64, 120, rawAddons.length, rawPackages.length);
   if (withFallbackSummary.length <= maxSerializedChars) {
     return withFallbackSummary;
   }
 
-  // If many add-ons have long names, tighten text lengths before dropping any add-on entries.
+  // If many items have long names, tighten text lengths before dropping any entries.
   const tightSteps = [
     { pkgNameMax: 80, addonIdMax: 48, addonNameMax: 60 },
     { pkgNameMax: 60, addonIdMax: 32, addonNameMax: 32 },
@@ -966,21 +1193,35 @@ export function serializeSignPricingTableComputed(computed: SignPricingTableComp
     { pkgNameMax: 32, addonIdMax: 16, addonNameMax: 12 },
   ] as const;
   for (const step of tightSteps) {
-    const json = buildJson(fallbackSummary, step.pkgNameMax, step.addonIdMax, step.addonNameMax, rawAddons.length);
+    const json = buildJson(
+      fallbackSummary,
+      step.pkgNameMax,
+      step.addonIdMax,
+      step.addonNameMax,
+      rawAddons.length,
+      rawPackages.length,
+    );
     if (json.length <= maxSerializedChars) {
       return json;
     }
   }
 
-  // Final safety cap: keep as many add-ons as fit within the 1200-char budget.
+  // Final safety cap: keep as many add-ons and packages as fit within the 1200-char budget.
   for (let count = rawAddons.length - 1; count >= 0; count -= 1) {
-    const json = buildJson(fallbackSummary, 32, 16, 12, count);
+    const json = buildJson(fallbackSummary, 32, 16, 12, count, rawPackages.length);
     if (json.length <= maxSerializedChars) {
       return json;
     }
   }
 
-  return buildJson(fallbackSummary, 32, 16, 12, 0);
+  for (let pkgCount = rawPackages.length - 1; pkgCount >= 0; pkgCount -= 1) {
+    const json = buildJson(fallbackSummary, 32, 16, 12, 0, pkgCount);
+    if (json.length <= maxSerializedChars) {
+      return json;
+    }
+  }
+
+  return buildJson(fallbackSummary, 32, 16, 12, 0, 0);
 }
 
 export function parseSignPricingTableComputed(raw: string | null | undefined): SignPricingTableComputed | null {
@@ -1002,10 +1243,32 @@ export function parseSignPricingTableComputed(raw: string | null | undefined): S
     ) {
       return null;
     }
+    const selectionMode: SignPricingSelectionMode | undefined =
+      obj.selectionMode === 'multi' ? 'multi' : obj.selectionMode === 'single' ? 'single' : undefined;
+    const packages: SignPricingTableComputedPackage[] | undefined = Array.isArray(obj.packages)
+      ? obj.packages
+          .filter((p): p is Record<string, unknown> => {
+            if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
+            const rec = p as Record<string, unknown>;
+            return (
+              typeof rec.id === 'string' &&
+              typeof rec.name === 'string' &&
+              typeof rec.unitPrice === 'string' &&
+              SIGN_NUMERIC_VALUE_PATTERN.test(rec.unitPrice)
+            );
+          })
+          .map((rec) => ({
+            id: rec.id as string,
+            name: rec.name as string,
+            unitPrice: rec.unitPrice as string,
+            ...(typeof rec.unitLabel === 'string' && rec.unitLabel.length > 0 ? { unitLabel: rec.unitLabel } : {}),
+            ...(rec.optional === true ? { optional: true } : {}),
+          }))
+      : undefined;
     const addons: SignPricingTableComputedAddon[] = Array.isArray(obj.addons)
       ? obj.addons
-          .filter((a): a is SignPricingTableComputedAddon => {
-            if (!a || typeof a !== 'object') return false;
+          .filter((a): a is Record<string, unknown> => {
+            if (!a || typeof a !== 'object' || Array.isArray(a)) return false;
             const rec = a as Record<string, unknown>;
             return (
               typeof rec.id === 'string' &&
@@ -1019,14 +1282,39 @@ export function parseSignPricingTableComputed(raw: string | null | undefined): S
               SIGN_NUMERIC_VALUE_PATTERN.test(rec.lineTotal)
             );
           })
+          .map((rec) => ({
+            id: rec.id as string,
+            name: rec.name as string,
+            ...(typeof rec.unitLabel === 'string' && rec.unitLabel.length > 0 ? { unitLabel: rec.unitLabel } : {}),
+            qty: rec.qty as number,
+            unitPrice: rec.unitPrice as string,
+            lineTotal: rec.lineTotal as string,
+          }))
       : [];
+    const discountPercent =
+      typeof obj.discountPercent === 'string' && SIGN_NUMERIC_VALUE_PATTERN.test(obj.discountPercent)
+        ? obj.discountPercent
+        : undefined;
+    const discountAmount =
+      typeof obj.discountAmount === 'string' && SIGN_NUMERIC_VALUE_PATTERN.test(obj.discountAmount)
+        ? obj.discountAmount
+        : undefined;
+    const netSubtotal =
+      typeof obj.netSubtotal === 'string' && SIGN_NUMERIC_VALUE_PATTERN.test(obj.netSubtotal)
+        ? obj.netSubtotal
+        : undefined;
     return {
+      ...(selectionMode ? { selectionMode } : {}),
       packageId: obj.packageId,
       packageName: obj.packageName,
       packagePrice: typeof obj.packagePrice === 'string' ? obj.packagePrice : obj.subtotal,
+      ...(packages ? { packages } : {}),
       addons,
       currency: 'VND',
       subtotal: obj.subtotal,
+      ...(discountPercent !== undefined ? { discountPercent } : {}),
+      ...(discountAmount !== undefined ? { discountAmount } : {}),
+      ...(netSubtotal !== undefined ? { netSubtotal } : {}),
       vatRate: obj.vatRate,
       vatAmount: obj.vatAmount,
       grandTotal: obj.grandTotal,

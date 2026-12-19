@@ -1288,6 +1288,24 @@ export type DocumentRequestStatus = (typeof DOCUMENT_REQUEST_STATUSES)[number];
 export const DOCUMENT_REQUEST_ITEM_STATUSES = ['pending', 'received', 'matched', 'waived'] as const;
 export type DocumentRequestItemStatus = (typeof DOCUMENT_REQUEST_ITEM_STATUSES)[number];
 
+export const BALANCE_CONFIRMATION_DIRECTIONS = ['131', '331'] as const;
+export type BalanceConfirmationDirection = (typeof BALANCE_CONFIRMATION_DIRECTIONS)[number];
+export const BALANCE_CONFIRMATION_STATUSES = ['draft', 'sent', 'viewed', 'confirmed', 'disputed', 'cancelled'] as const;
+export type BalanceConfirmationStatus = (typeof BALANCE_CONFIRMATION_STATUSES)[number];
+export const BALANCE_CONFIRMATION_TRIAGE_STATUSES = ['none', 'pending', 'completed', 'failed'] as const;
+export type BalanceConfirmationTriageStatus = (typeof BALANCE_CONFIRMATION_TRIAGE_STATUSES)[number];
+
+export type BalanceConfirmationRequestTable = Refine<
+  G.FinanceBalanceConfirmationRequestTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    direction: BalanceConfirmationDirection;
+    status: Generated<BalanceConfirmationStatus>;
+    triage_status: Generated<BalanceConfirmationTriageStatus>;
+  },
+  'legal_entity_id'
+>;
+
 export type DocumentRequestTable = Refine<
   G.FinanceDocumentRequestTable,
   {
@@ -1344,7 +1362,22 @@ export const SOCIAL_REVIEW_VERDICTS = ['approved', 'changes_requested', 'comment
 export const SOCIAL_REVIEW_LINK_KINDS = ['post', 'plan'] as const;
 // What an in-app notification is about (#637); a member may turn each kind off. weekly_digest is the weekly email
 // digest (#1104): never a notification row, only a member's switch to turn the digest off.
-export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due'] as const;
+export const SOCIAL_NOTIFICATION_KINDS = ['review_requested', 'decided', 'failed', 'needs_attention', 'channel_expired', 'comment', 'client_answer', 'assigned', 'review_reminder', 'feed_paused', 'mention', 'publishing_hold', 'queue_low', 'weekly_digest', 'post_outperforming', 'assignment_due', 'listening_urgent'] as const;
+// BYO social listening & review connector enums (#9894).
+export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
+export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
+export const SOCIAL_LISTENING_ITEM_KINDS = ['mention', 'review', 'news', 'owned_comment'] as const;
+export const SOCIAL_LISTENING_SENTIMENTS = ['unclassified', 'positive', 'neutral', 'negative', 'urgent_complaint'] as const;
+export const SOCIAL_LISTENING_TRIAGE_SOURCES = ['rules', 'uy_ai', 'human'] as const;
+export const SOCIAL_LISTENING_ITEM_STATUSES = ['open', 'acknowledged', 'resolved', 'dismissed'] as const;
+export const SOCIAL_LISTENING_ACTOR_ORIGINS = ['user', 'mcp', 'webhook', 'system'] as const;
+export type SocialListeningSourceKind = (typeof SOCIAL_LISTENING_SOURCE_KINDS)[number];
+export type SocialListeningIngestChannel = (typeof SOCIAL_LISTENING_INGEST_CHANNELS)[number];
+export type SocialListeningItemKind = (typeof SOCIAL_LISTENING_ITEM_KINDS)[number];
+export type SocialListeningSentiment = (typeof SOCIAL_LISTENING_SENTIMENTS)[number];
+export type SocialListeningTriageSource = (typeof SOCIAL_LISTENING_TRIAGE_SOURCES)[number];
+export type SocialListeningItemStatus = (typeof SOCIAL_LISTENING_ITEM_STATUSES)[number];
+export type SocialListeningActorOrigin = (typeof SOCIAL_LISTENING_ACTOR_ORIGINS)[number];
 // Why a channel's daily account snapshot has no counts (#645), and why a bring-in of its outside posts found none (#1054).
 export const SOCIAL_ACCOUNT_SNAPSHOT_ERRORS = ['no_answer', 'token_expired', 'permission'] as const;
 export const SOCIAL_ERROR_KINDS = ['token_expired', 'permission', 'bad_request', 'rate_limited', 'transient', 'unknown'] as const;
@@ -1413,6 +1446,24 @@ export type SocialReportPeriod = (typeof SOCIAL_REPORT_PERIODS)[number];
 export type SocialReportRunKind = (typeof SOCIAL_REPORT_RUN_KINDS)[number];
 export type SocialReportSection = (typeof SOCIAL_REPORT_SECTIONS)[number];
 export type SocialBannedWordLevel = (typeof SOCIAL_BANNED_WORD_LEVELS)[number];
+
+export type SocialListeningSourceTable = Refine<
+  G.SocialListeningSourceTable,
+  {
+    kind: SocialListeningSourceKind;
+  }
+>;
+export type SocialListeningItemTable = Refine<
+  G.SocialListeningItemTable,
+  {
+    ingest_channel: ColumnType<SocialListeningIngestChannel, SocialListeningIngestChannel, never>;
+    item_kind: ColumnType<SocialListeningItemKind, SocialListeningItemKind, never>;
+    sentiment: Generated<SocialListeningSentiment>;
+    triage_source: Generated<SocialListeningTriageSource>;
+    status: Generated<SocialListeningItemStatus>;
+    actor_origin: ColumnType<SocialListeningActorOrigin, SocialListeningActorOrigin, never>;
+  }
+>;
 
 export type SocialPostTable = Refine<
   G.SocialPostTable,
@@ -4415,6 +4466,7 @@ type Refined = Tables<{
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
+  'ludy_finance.balance_confirmation_request': BalanceConfirmationRequestTable;
   'ludy_finance.document_request': DocumentRequestTable;
   'ludy_finance.document_request_item': DocumentRequestItemTable;
   'ludy_finance.bank_line': BankLineTable;
@@ -4431,6 +4483,8 @@ type Refined = Tables<{
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
   'ludy_social.link_preview': SocialLinkPreviewTable;
+  'ludy_social.listening_item': SocialListeningItemTable;
+  'ludy_social.listening_source': SocialListeningSourceTable;
   'ludy_social.channel_option': SocialChannelOptionTable;
   'ludy_social.notification': SocialNotificationTable;
   'ludy_social.notification_mute': SocialNotificationMuteTable;

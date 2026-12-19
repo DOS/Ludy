@@ -11,17 +11,26 @@ import {
   zHrShiftRosterCopyWeekResult,
   zHrShiftRosterPublish,
   zHrShiftRosterPublishResult,
+  type HrOtCapWarning,
   type HrShiftCopySkippedReasons,
   type HrShiftRosterCopyWeek,
   type HrShiftRosterCopyWeekResult,
   type HrShiftRosterPublish,
   type HrShiftRosterPublishResult,
 } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { resolveWorkLocation, userOf } from './employees.ts';
 import { loadHolidayOverrides } from './holidays.ts';
 import { STAFF_ROLES } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
+import {
+  deduplicateOtCapWarnings,
+  evaluateLaborCodeArt107Caps,
+  loadActiveOvertimeTotalsByEmployees,
+  loadOrgAnnualOvertimeCap,
+  shiftTemplateNetHours,
+} from './overtime-caps.ts';
 import {
   DAY_MS,
   addDaysLocalDate,
@@ -149,6 +158,7 @@ export const shiftRosterCopyWeek = defineCommand({
         createdCount: 0,
         skippedCount: 0,
         skippedReasons,
+        otCapWarnings: [],
       });
     }
 
@@ -189,7 +199,7 @@ export const shiftRosterCopyWeek = defineCommand({
     const [tplRows, existingTargetRows, unavailRows, holidayOverrides] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.shift_template')
-        .select(['id', 'archived_at'])
+        .select(['id', 'archived_at', 'start_minute', 'end_minute', 'break_minutes', 'crosses_midnight'])
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', legalEntityId)
         .where('id', 'in', sourceTplIds)
@@ -207,6 +217,7 @@ export const shiftRosterCopyWeek = defineCommand({
     ]);
 
     const activeTplIds = new Set(tplRows.filter((t) => t.archived_at === null).map((t) => t.id));
+    const tplById = new Map(tplRows.map((t) => [t.id, t]));
     const occupiedCells = new Set(existingTargetRows.map((r) => `${r.employee_id}:${isoDateOnly(r.work_date)}`));
 
     const unavailByEmp = new Map<string, Array<{ source: 'leave' | 'trip'; startOn: string; endOn: string }>>();
@@ -297,6 +308,7 @@ export const shiftRosterCopyWeek = defineCommand({
     }
 
     let createdCount = 0;
+    const insertedAssignments: Array<{ employee_id: string; work_date: Date | string; shift_template_id: string }> = [];
     const CHUNK_SIZE = 500;
     for (let i = 0; i < toInsert.length; i += CHUNK_SIZE) {
       const chunk = toInsert.slice(i, i + CHUNK_SIZE);
@@ -304,13 +316,40 @@ export const shiftRosterCopyWeek = defineCommand({
         .insertInto('ludy_hr.shift_assignment')
         .values(chunk)
         .onConflict((oc) => oc.constraint('shift_assignment_entity_emp_date_uq').doNothing())
-        .returning(['id'])
+        .returning(['id', 'employee_id', 'work_date', 'shift_template_id'])
         .execute();
       createdCount += inserted.length;
+      insertedAssignments.push(...inserted);
       if (inserted.length < chunk.length) {
         skippedReasons.existingAssignment += chunk.length - inserted.length;
       }
     }
+
+    const rawOtWarnings: HrOtCapWarning[] = [];
+    if (insertedAssignments.length > 0) {
+      const empIds = [...new Set(insertedAssignments.map((r) => r.employee_id))];
+      const years = [...new Set(insertedAssignments.map((r) => isoDateOnly(r.work_date).slice(0, 4)))];
+      const [annualCapHours, otAcc] = await Promise.all([
+        loadOrgAnnualOvertimeCap(ctx.trx, ctx.orgId),
+        loadActiveOvertimeTotalsByEmployees(ctx.trx, ctx.orgId, empIds, years),
+      ]);
+      for (const row of insertedAssignments) {
+        const tpl = tplById.get(row.shift_template_id);
+        if (!tpl) continue;
+        const wd = isoDateOnly(row.work_date);
+        const capEval = evaluateLaborCodeArt107Caps({
+          normalShiftHoursToday: shiftTemplateNetHours(tpl),
+          existingDailyOtHours: otAcc.dayHours.get(`${row.employee_id}:${wd}`) ?? money(0),
+          existingMonthlyOtHours: otAcc.monthHours.get(`${row.employee_id}:${wd.slice(0, 7)}`) ?? money(0),
+          existingAnnualOtHours: otAcc.yearHours.get(`${row.employee_id}:${wd.slice(0, 4)}`) ?? money(0),
+          annualCapHours,
+        });
+        if (capEval.warnings.length > 0) {
+          rawOtWarnings.push(...capEval.warnings);
+        }
+      }
+    }
+    const otCapWarnings = deduplicateOtCapWarnings(rawOtWarnings);
 
     const skippedCount =
       skippedReasons.existingAssignment +
@@ -337,6 +376,7 @@ export const shiftRosterCopyWeek = defineCommand({
       createdCount,
       skippedCount,
       skippedReasons,
+      otCapWarnings,
     });
   },
 });

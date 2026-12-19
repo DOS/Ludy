@@ -159,6 +159,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   let timer: unknown;
   let suspended = false;
   let activeKey: string | null = null;
+  let pollSeq = 0;
   let baselineDone = false;
   let inFlight: Promise<void> | null = null;
   let inFlightKey: string | null = null;
@@ -186,26 +187,41 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     timer = undefined;
   };
 
-  const activeSessionKey = (): string | null => {
-    if (suspended || !deps.isOptedIn()) return null;
+  const configuredSession = (): { key: string; apiUrl: string; sess: NotificationTargetSession } | null => {
+    if (!deps.isOptedIn()) return null;
     const sess = deps.getSession();
     if (!sess || !sess.notificationsEnabled) return null;
     const apiUrl = sess.apiUrl ?? sess.ludyUrl;
-    return `${sess.ludyUrl}|${apiUrl}|${sess.orgSlug}|${sess.token}`;
+    return {
+      key: `${sess.ludyUrl}|${apiUrl}|${sess.orgSlug}|${sess.token}`,
+      apiUrl,
+      sess,
+    };
+  };
+
+  const configuredSessionKey = (): string | null => configuredSession()?.key ?? null;
+
+  const activeSessionKey = (): string | null => {
+    if (suspended) return null;
+    return configuredSessionKey();
   };
 
   const pollNow = async (): Promise<void> => {
-    const key = activeSessionKey();
-    if (key === null) return;
+    if (suspended) return;
+    const target = configuredSession();
+    if (target === null) return;
+    const { key, apiUrl, sess } = target;
     if (inFlight && inFlightKey === key) return inFlight;
-    const sess = deps.getSession();
-    if (!sess || !sess.notificationsEnabled) return;
-    const apiUrl = sess.apiUrl ?? sess.ludyUrl;
+    if (key !== activeKey) {
+      activeKey = key;
+      resetBaseline();
+    }
+    const seq = ++pollSeq;
 
     const run = (async () => {
       try {
         const items = await fetchDesktopNotifications(deps.fetch, apiUrl, sess.token);
-        if (activeSessionKey() !== key) return;
+        if (seq !== pollSeq || activeSessionKey() !== key) return;
         if (!baselineDone) {
           for (const item of items) rememberId(item.id);
           baselineDone = true;
@@ -233,6 +249,7 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
         }
       } catch (error: unknown) {
         if (error instanceof DesktopApiError && error.status === 401) {
+          if (seq !== pollSeq || activeSessionKey() !== key) return;
           log('notification poll returned 401; triggering session recheck');
           await deps.onUnauthorized().catch(() => undefined);
           return;
@@ -253,17 +270,30 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   };
 
   const refreshConfig = (): void => {
-    const key = activeSessionKey();
+    const key = configuredSessionKey();
     if (key === null) {
+      if (activeKey !== null) pollSeq += 1;
+      inFlight = null;
+      inFlightKey = null;
       activeKey = null;
       resetBaseline();
       stopTimer();
       return;
     }
-    if (key !== activeKey) {
+    const changed = key !== activeKey;
+    if (changed) {
+      pollSeq += 1;
+      inFlight = null;
+      inFlightKey = null;
       activeKey = key;
       resetBaseline();
       stopTimer();
+    }
+    if (suspended) {
+      stopTimer();
+      return;
+    }
+    if (changed) {
       timer = setTimer(() => void pollNow(), intervalMs);
       void pollNow();
     } else if (timer === undefined) {
@@ -276,16 +306,38 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     pollNow,
     suspend() {
       suspended = true;
+      pollSeq += 1;
+      inFlight = null;
+      inFlightKey = null;
       stopTimer();
     },
     resume() {
       suspended = false;
-      if (activeSessionKey() !== null) {
-        if (timer === undefined) timer = setTimer(() => void pollNow(), intervalMs);
-        void pollNow();
+      const key = activeSessionKey();
+      if (key === null) {
+        if (activeKey !== null) pollSeq += 1;
+        inFlight = null;
+        inFlightKey = null;
+        activeKey = null;
+        resetBaseline();
+        stopTimer();
+        return;
       }
+      if (key !== activeKey) {
+        pollSeq += 1;
+        inFlight = null;
+        inFlightKey = null;
+        activeKey = key;
+        resetBaseline();
+        stopTimer();
+      }
+      if (timer === undefined) timer = setTimer(() => void pollNow(), intervalMs);
+      void pollNow();
     },
     stop() {
+      pollSeq += 1;
+      inFlight = null;
+      inFlightKey = null;
       activeKey = null;
       resetBaseline();
       stopTimer();

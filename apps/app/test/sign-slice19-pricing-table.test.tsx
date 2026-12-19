@@ -73,4 +73,132 @@ describe('eSign Slice 19 pricing table UI SSR (#7723)', () => {
     expect(html).toContain('4,620,000 VND');
     expect(html).toContain('tabular-nums');
   });
+
+  it('renders Wave 34A multi-select PricingTableConfigEditor with mode switcher, discount presets, unit labels, and qty bounds (#9928)', () => {
+    const multiConfig: SignPricingTableConfig = {
+      currency: 'VND',
+      selectionMode: 'multi',
+      vatRate: '8',
+      discountPercent: '10',
+      packages: [
+        {
+          id: 'core',
+          name: 'Triển khai cốt lõi',
+          description: 'Cài đặt hệ thống ban đầu',
+          unitLabel: 'gói',
+          unitPrice: '10000000',
+          optional: false,
+        },
+        {
+          id: 'training',
+          name: 'Đào tạo nhân sự',
+          description: '2 buổi trực tiếp',
+          unitLabel: 'buổi',
+          unitPrice: '2000000',
+          optional: true,
+          defaultSelected: true,
+        },
+      ],
+      addons: [
+        {
+          id: 'users',
+          name: 'Tài khoản mở rộng',
+          description: 'Mỗi nhân viên thêm',
+          unitLabel: 'user',
+          unitPrice: '500000',
+          allowQuantity: true,
+          minQty: 1,
+          maxQty: 20,
+          defaultQty: 2,
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+        <PricingTableConfigEditor value={multiConfig} onChange={() => undefined} />
+      </IntlProvider>,
+    );
+
+    expect(html).toContain('data-testid="pricing-mode-single"');
+    expect(html).toContain('data-testid="pricing-mode-multi"');
+    expect(html).toContain('data-testid="pricing-discount-preset-10"');
+    expect(html).toContain('data-testid="pricing-discount-custom"');
+    expect(html).toContain('data-testid="pricing-package-optional-0"');
+    expect(html).toContain('data-testid="pricing-package-unit-0"');
+    expect(html).toContain('data-testid="pricing-addon-min-qty-0"');
+    expect(html).toContain('data-testid="pricing-addon-max-qty-0"');
+    expect(html).toContain('data-testid="pricing-addon-default-qty-0"');
+  });
+
+  it('renders Wave 34A multi-select CeremonyPricingTableField with auto-defaults, badges, discount line, and live deposit (#9928)', () => {
+    const multiConfig: SignPricingTableConfig = {
+      currency: 'VND',
+      selectionMode: 'multi',
+      vatRate: '10',
+      discountPercent: '10',
+      packages: [
+        {
+          id: 'core',
+          name: 'Core Setup',
+          description: 'Mandatory onboarding',
+          unitLabel: 'gói',
+          unitPrice: '10000000',
+          optional: false,
+        },
+        {
+          id: 'opt_support',
+          name: 'Priority Support',
+          description: '24/7 SLA',
+          unitLabel: 'tháng',
+          unitPrice: '2000000',
+          optional: true,
+          defaultSelected: true,
+        },
+      ],
+      addons: [
+        {
+          id: 'seats',
+          name: 'Extra User',
+          description: 'Additional license',
+          unitLabel: 'user',
+          unitPrice: '1000000',
+          allowQuantity: true,
+          minQty: 1,
+          maxQty: 10,
+          defaultQty: 2,
+        },
+      ],
+    };
+
+    // Pass valueText={undefined} to verify initial default rendering (core + opt_support + 2 seats):
+    // Subtotal = 14,000,000; Discount 10% = 1,400,000; Net = 12,600,000; VAT 10% = 1,260,000; Total = 13,860,000; 50% deposit = 6,930,000
+    const html = renderToStaticMarkup(
+      <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+        <CeremonyPricingTableField
+          fieldId="field-pt-multi"
+          label="Báo giá hạng mục"
+          config={multiConfig}
+          valueText={undefined}
+          depositPercent={50}
+          onChangeValueText={() => undefined}
+        />
+      </IntlProvider>,
+    );
+
+    expect(html).toContain('data-testid="ceremony-pricing-multi-group-field-pt-multi"');
+    expect(html).toContain('role="checkbox"');
+    expect(html).toContain('Bắt buộc');
+    expect(html).toContain('Tùy chọn');
+    expect(html).toContain('Đề xuất');
+    expect(html).toContain('/ gói');
+    expect(html).toContain('/ tháng');
+    expect(html).toContain('/ user');
+    expect(html).toContain('data-testid="ceremony-pricing-discount-field-pt-multi"');
+    expect(html).toContain('14,000,000 VND');
+    expect(html).toContain('1,400,000 VND');
+    expect(html).toContain('1,260,000 VND');
+    expect(html).toContain('13,860,000 VND');
+    expect(html).toContain('6,930,000 VND');
+  });
 });

@@ -26,6 +26,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { SIGN_EMBED_ORIGINS_MAX, normalizeSignEmbedOrigin, type SignBrandingSaveInput } from '@ludy/kernel-contract';
 import { AiActionButton } from '../components/ai-action-button.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { PlaybookRulesCard } from '../components/sign/playbook-rules-card.tsx';
@@ -1379,13 +1380,29 @@ export function computeApiKeyExpiresAt(preset: SignApiKeyExpiryPreset, nowMs = D
   return new Date(nowMs + days * 24 * 60 * 60 * 1000).toISOString();
 }
 
+const EMPTY_EMBED_ORIGINS: readonly string[] = [];
+
 export interface SignApiKeysViewProps {
   role: string | null | undefined;
+  orgSlug?: string | null;
   items: readonly SignApiKeyRecord[];
   createdSecret: string | null;
   creating?: boolean;
   revokingId?: string | null;
   createError?: unknown;
+  embedEnabled?: boolean;
+  embedAllowedOrigins?: readonly string[];
+  apiDirectSendEnabled?: boolean;
+  optionsReady?: boolean;
+  savingOptions?: boolean;
+  optionsError?: unknown;
+  onSaveOptions?: (input: {
+    embedEnabled: boolean;
+    embedAllowedOrigins: string[];
+    apiDirectSendEnabled: boolean;
+  }) => void;
+  onOptionsStepUpVerified?: () => void;
+  onOptionsStepUpCancel?: () => void;
   onCreate: (input: { name: string; scopes: SignApiKeyScope[]; expiresAt: string | null }) => void;
   onStepUpVerified?: () => void;
   onStepUpCancel?: () => void;
@@ -1396,11 +1413,21 @@ export interface SignApiKeysViewProps {
 
 export function SignApiKeysView({
   role,
+  orgSlug = null,
   items,
   createdSecret,
   creating = false,
   revokingId = null,
   createError = null,
+  embedEnabled = false,
+  embedAllowedOrigins = EMPTY_EMBED_ORIGINS,
+  apiDirectSendEnabled = false,
+  optionsReady = true,
+  savingOptions = false,
+  optionsError = null,
+  onSaveOptions,
+  onOptionsStepUpVerified,
+  onOptionsStepUpCancel,
   onCreate,
   onStepUpVerified,
   onStepUpCancel,
@@ -1415,15 +1442,61 @@ export function SignApiKeysView({
   const [keyName, setKeyName] = useState('');
   const [scopeRead, setScopeRead] = useState(true);
   const [scopeDraft, setScopeDraft] = useState(false);
+  const [scopeSend, setScopeSend] = useState(false);
   const [expiryPreset, setExpiryPreset] = useState<SignApiKeyExpiryPreset>('90d');
   const [formError, setFormError] = useState<string | null>(null);
   const [revokingKey, setRevokingKey] = useState<SignApiKeyRecord | null>(null);
+
+  const [draftEmbedEnabled, setDraftEmbedEnabled] = useState(embedEnabled);
+  const [draftOrigins, setDraftOrigins] = useState<string[]>([...embedAllowedOrigins]);
+  const [draftDirectSendEnabled, setDraftDirectSendEnabled] = useState(apiDirectSendEnabled);
+  const [originInput, setOriginInput] = useState('');
+  const [originError, setOriginError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftEmbedEnabled(embedEnabled);
+  }, [embedEnabled]);
+
+  const embedOriginsKey = embedAllowedOrigins.join('\n');
+  useEffect(() => {
+    setDraftOrigins(embedOriginsKey ? embedOriginsKey.split('\n') : []);
+  }, [embedOriginsKey]);
+
+  useEffect(() => {
+    setDraftDirectSendEnabled(apiDirectSendEnabled);
+    if (!apiDirectSendEnabled) {
+      setScopeSend(false);
+    }
+  }, [apiDirectSendEnabled]);
 
   useEffect(() => {
     if (createdSecret) {
       setKeyName('');
     }
   }, [createdSecret]);
+
+  const handleAddOrigin = () => {
+    if (draftOrigins.length >= SIGN_EMBED_ORIGINS_MAX) {
+      setOriginError(t('embedOriginLimit'));
+      return;
+    }
+    const normalized = normalizeSignEmbedOrigin(originInput);
+    if (!normalized) {
+      setOriginError(t('embedOriginInvalid'));
+      return;
+    }
+    setOriginError(null);
+    setOriginInput('');
+    if (!draftOrigins.includes(normalized)) {
+      setDraftOrigins((prev) => [...prev, normalized].sort());
+    }
+  };
+
+  const embedSnippet = useMemo(() => {
+    const slugValue = orgSlug ?? 'your-org';
+    const base = typeof window !== 'undefined' ? window.location.origin : 'https://app.ludy.vn';
+    return `import { createLudySignEmbed } from '@ludy/sign';\n\nconst embed = createLudySignEmbed({\n  container: document.getElementById('sign-container')!,\n  baseUrl: '${base}',\n  orgSlug: '${slugValue}',\n  token: '<one-time-signing-token>',\n  onSigned: () => console.log('Signed'),\n});`;
+  }, [orgSlug]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -1436,6 +1509,7 @@ export function SignApiKeysView({
     const scopes: SignApiKeyScope[] = [];
     if (scopeRead) scopes.push('sign:read');
     if (scopeDraft) scopes.push('sign:draft');
+    if (scopeSend && apiDirectSendEnabled) scopes.push('sign:send');
     if (scopes.length === 0) {
       setFormError(t('scopeRequired'));
       return;
@@ -1553,6 +1627,25 @@ export function SignApiKeysView({
                         <span className="block text-xs text-muted-foreground">{t('scopeDraftHint')}</span>
                       </span>
                     </label>
+                    <label
+                      htmlFor="sign-api-key-scope-send"
+                      className={`flex min-h-11 items-start gap-3 rounded-md border border-field-border p-3 ${apiDirectSendEnabled ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}
+                    >
+                      <Checkbox
+                        id="sign-api-key-scope-send"
+                        checked={scopeSend && apiDirectSendEnabled}
+                        disabled={!apiDirectSendEnabled}
+                        onCheckedChange={(checked) => setScopeSend(Boolean(checked))}
+                        className="mt-1 shrink-0"
+                        data-testid="sign-api-key-scope-send"
+                      />
+                      <span className="space-y-0.5 text-sm">
+                        <span className="block font-medium">{t('scopeSendLabel')}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {apiDirectSendEnabled ? t('scopeSendHint') : t('scopeSendDisabledHint')}
+                        </span>
+                      </span>
+                    </label>
                   </fieldset>
 
                   <div className="space-y-1.5">
@@ -1656,6 +1749,140 @@ export function SignApiKeysView({
               </CardContent>
             </Card>
           </div>
+
+          {onSaveOptions ? (
+            <Card data-testid="sign-embed-and-send-options-card">
+              <CardHeader>
+                <CardTitle className="text-base">{t('optionsCardTitle')}</CardTitle>
+                <CardDescription>{t('optionsCardDescription')}</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <label
+                  htmlFor="sign-direct-send-toggle"
+                  className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-field-border p-3"
+                >
+                  <Checkbox
+                    id="sign-direct-send-toggle"
+                    checked={draftDirectSendEnabled}
+                    onCheckedChange={(checked) => setDraftDirectSendEnabled(Boolean(checked))}
+                    className="mt-1 shrink-0"
+                    data-testid="sign-direct-send-toggle"
+                  />
+                  <span className="space-y-0.5 text-sm">
+                    <span className="block font-medium">{t('directSendToggleLabel')}</span>
+                    <span className="block text-xs text-muted-foreground">{t('directSendToggleHint')}</span>
+                  </span>
+                </label>
+
+                <label
+                  htmlFor="sign-embed-enabled-toggle"
+                  className="flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-field-border p-3"
+                >
+                  <Checkbox
+                    id="sign-embed-enabled-toggle"
+                    checked={draftEmbedEnabled}
+                    onCheckedChange={(checked) => setDraftEmbedEnabled(Boolean(checked))}
+                    className="mt-1 shrink-0"
+                    data-testid="sign-embed-enabled-toggle"
+                  />
+                  <span className="space-y-0.5 text-sm">
+                    <span className="block font-medium">{t('embedToggleLabel')}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {t('embedToggleHint', { slug: orgSlug ?? 'your-org' })}
+                    </span>
+                  </span>
+                </label>
+
+                {draftEmbedEnabled ? (
+                  <div className="space-y-3 rounded-md border border-field-border p-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="sign-embed-origin-input">{t('embedOriginsLabel')}</Label>
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <Input
+                          id="sign-embed-origin-input"
+                          className="min-h-11 flex-1"
+                          placeholder={t('embedOriginPlaceholder')}
+                          value={originInput}
+                          onChange={(e) => setOriginInput(e.target.value)}
+                          data-testid="sign-embed-origin-input"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="min-h-11 shrink-0"
+                          onClick={handleAddOrigin}
+                          data-testid="sign-embed-origin-add-btn"
+                        >
+                          {t('embedOriginAddButton')}
+                        </Button>
+                      </div>
+                      {originError ? <ErrorText>{originError}</ErrorText> : null}
+                    </div>
+
+                    {draftOrigins.length > 0 ? (
+                      <ul className="space-y-2" data-testid="sign-embed-origins-list">
+                        {draftOrigins.map((origin) => (
+                          <li
+                            key={origin}
+                            className="flex items-center justify-between gap-2 rounded-md border border-field-border px-3 py-2 text-sm"
+                          >
+                            <span className="truncate font-mono text-xs">{origin}</span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="min-h-11 shrink-0"
+                              aria-label={`${t('embedOriginRemoveButton')} ${origin}`}
+                              onClick={() => setDraftOrigins((prev) => prev.filter((item) => item !== origin))}
+                            >
+                              {t('embedOriginRemoveButton')}
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+
+                    <CopyField
+                      value={embedSnippet}
+                      label={t('embedSnippetLabel')}
+                      copyLabel={t('embedSnippetCopyButton')}
+                      copiedLabel={t('embedSnippetCopiedToast')}
+                    />
+                  </div>
+                ) : null}
+
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    className="min-h-11"
+                    disabled={!optionsReady}
+                    loading={savingOptions}
+                    onClick={() =>
+                      onSaveOptions({
+                        embedEnabled: draftEmbedEnabled,
+                        embedAllowedOrigins: draftOrigins,
+                        apiDirectSendEnabled: draftDirectSendEnabled,
+                      })
+                    }
+                    data-testid="sign-embed-options-save-btn"
+                  >
+                    {t('optionsSaveButton')}
+                  </Button>
+                </div>
+
+                {optionsError && isStepUpRequired(optionsError) ? (
+                  <div data-testid="sign-embed-options-step-up">
+                    <StepUpPrompt
+                      enroll={false}
+                      action={t('stepUpOptions')}
+                      onVerified={() => onOptionsStepUpVerified?.()}
+                      onCancel={() => onOptionsStepUpCancel?.()}
+                    />
+                  </div>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
         </div>
       )}
 
@@ -1729,6 +1956,56 @@ export function SignApiKeysSection({ slug, role }: { slug: string | null; role: 
     onSettled: () => setRevokingId(null),
   });
 
+  const brandingOrpc = (orpc as { sign?: { branding?: typeof orpc.sign.branding } } | undefined)?.sign?.branding;
+
+  const brandingQuery = useQuery(
+    brandingOrpc
+      ? {
+          ...brandingOrpc.get.queryOptions({ input: {} }),
+          enabled: Boolean(slug && canManage),
+        }
+      : {
+          queryKey: ['sign', 'branding', 'get', 'api-keys-noop'],
+          queryFn: async () => ({ configured: false, branding: null }),
+          enabled: false,
+        },
+  );
+
+  const saveOptionsMutation = useMutation({
+    mutationFn: async (opts: {
+      embedEnabled: boolean;
+      embedAllowedOrigins: string[];
+      apiDirectSendEnabled: boolean;
+    }) => {
+      if (!brandingOrpc) throw new Error('sign.branding.save unavailable');
+      if (!brandingQuery.isSuccess || !brandingQuery.data) {
+        throw new Error('Branding settings have not finished loading yet');
+      }
+      const current = brandingQuery.data.branding;
+      const payload: SignBrandingSaveInput = {
+        displayName: current?.displayName ?? null,
+        logoDataUrl: current?.logoDataUrl ?? null,
+        accentColor: current?.accentColor ?? null,
+        footerText: current?.footerText ?? null,
+        defaultEmailGreeting: current?.defaultEmailGreeting ?? null,
+        hideLudyBadge: current?.hideLudyBadge ?? false,
+        embedEnabled: opts.embedEnabled,
+        embedAllowedOrigins: opts.embedAllowedOrigins,
+        apiDirectSendEnabled: opts.apiDirectSendEnabled,
+      };
+      return brandingOrpc.save.call(payload);
+    },
+    onSuccess: async () => {
+      toast(t('optionsSavedToast'));
+      if (brandingOrpc) {
+        await queryClient.invalidateQueries({ queryKey: brandingOrpc.get.key() });
+      }
+    },
+    onError: (err) => {
+      if (!isStepUpRequired(err)) toast(errorMessage(err), 'error');
+    },
+  });
+
   if (canManage && keysQuery.isLoading) {
     return <ListSkeleton />;
   }
@@ -1739,11 +2016,23 @@ export function SignApiKeysSection({ slug, role }: { slug: string | null; role: 
   return (
     <SignApiKeysView
       role={role}
+      orgSlug={slug}
       items={keysQuery.data?.items ?? []}
       createdSecret={createdSecret}
       creating={createMutation.isPending}
       revokingId={revokingId}
       createError={createMutation.error}
+      embedEnabled={brandingQuery.data?.branding?.embedEnabled ?? false}
+      embedAllowedOrigins={brandingQuery.data?.branding?.embedAllowedOrigins ?? EMPTY_EMBED_ORIGINS}
+      apiDirectSendEnabled={brandingQuery.data?.branding?.apiDirectSendEnabled ?? false}
+      optionsReady={brandingQuery.isSuccess}
+      savingOptions={saveOptionsMutation.isPending}
+      optionsError={saveOptionsMutation.error}
+      onSaveOptions={(opts) => saveOptionsMutation.mutate(opts)}
+      onOptionsStepUpVerified={() =>
+        saveOptionsMutation.variables && saveOptionsMutation.mutate(saveOptionsMutation.variables)
+      }
+      onOptionsStepUpCancel={() => saveOptionsMutation.reset()}
       onCreate={(input) => createMutation.mutate(input)}
       onStepUpVerified={() => createMutation.variables && createMutation.mutate(createMutation.variables)}
       onStepUpCancel={() => createMutation.reset()}

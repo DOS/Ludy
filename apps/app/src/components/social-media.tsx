@@ -18,7 +18,10 @@ import { ErrorText, Spinner } from './ui.tsx';
 import { CropPanel } from './social-crop.tsx';
 import { ImageFix } from './social-image-fix.tsx';
 import { replaceMedia } from '../lib/social-image-fix.ts';
+import { FileSource, isDocument, useImageUrl } from './social-media-source.tsx';
 import { StockPhotoSearch, useStockPhotosEnabled } from './social-stock-photos.tsx';
+
+export { FileSource, useImageUrl };
 
 export interface MediaItem {
   fileId: string;
@@ -223,36 +226,15 @@ export function LibraryPicker({ media, onChange, only }: { media: MediaItem[]; o
   );
 }
 
-// Where the previews get a file's bytes: the signed-in API, or the client review page's token-scoped route (#624).
-export const FileSource = createContext<{ key: string; fetch: (fileId: string) => Promise<Blob> }>({ key: 'social-media', fetch: fetchFile });
-
 // Where an image fixed for the post's channels (#1500) goes: without a handler, in place of the original in this
 // field's images; a composer that holds several lists of images (the shared one and the channels' own) gives one that
 // replaces the original in each of them.
 export const MediaReplace = createContext<((fromFileId: string, next: MediaItem) => void) | null>(null);
 
-// A stored image, fetched once per file while it is shown (the bytes of a file id never change). Each thumbnail makes
-// its own object URL and revokes it when it goes away. enabled false: nothing is fetched (a document shows a card).
-export function useImageUrl(fileId: string, enabled = true) {
-  const source = useContext(FileSource);
-  const blob = useQuery({ queryKey: [source.key, fileId], queryFn: () => source.fetch(fileId), staleTime: Infinity, enabled });
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!blob.data) return;
-    const next = URL.createObjectURL(blob.data);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [blob.data]);
-  return { url, isLoading: blob.isLoading };
-}
-
 const clock = (ms: number) => {
   const s = Math.round(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
-
-// A PDF (#1119), which LinkedIn posts as a document: shown as a card, never fetched to be drawn.
-export const isDocument = (mime: string | null | undefined) => mime === 'application/pdf';
 
 // A document's card: its icon, its name (or the label given) and its kind.
 function DocumentCard({ label, className }: { label: string; className?: string | undefined }) {
@@ -404,6 +386,7 @@ export function MediaField({
     },
   });
   const picker = useRef<HTMLInputElement>(null);
+  const uploadButton = useRef<HTMLButtonElement>(null);
   const [browsing, setBrowsing] = useState(false);
   // Free photos from Pexels (#1106), when the server offers them.
   const stockEnabled = useStockPhotosEnabled();
@@ -413,9 +396,11 @@ export function MediaField({
   const croppingItem = cropping === null ? undefined : media.find((m) => m.fileId === cropping);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const restoreFocusOnCancelRef = useRef(false);
   useEffect(() => () => uploadAbortRef.current?.abort(), []);
   const upload = useMutation({
     mutationFn: async (files: File[]) => {
+      restoreFocusOnCancelRef.current = false;
       const room = MAX_POST_MEDIA - media.length;
       const chosen = files.slice(0, Math.max(0, room));
       const controller = new AbortController();
@@ -438,9 +423,18 @@ export function MediaField({
     },
   });
   const cancelUpload = () => {
+    restoreFocusOnCancelRef.current = true;
     uploadAbortRef.current?.abort();
     setUploadProgress(null);
   };
+  // Restore keyboard focus to the upload trigger once the aborted mutation settles and re-enables the button (#9818).
+  useEffect(() => {
+    if (!restoreFocusOnCancelRef.current || upload.isPending) return;
+    restoreFocusOnCancelRef.current = false;
+    if (!disabled && media.length < MAX_POST_MEDIA) {
+      uploadButton.current?.focus();
+    }
+  }, [upload.isPending, uploadProgress, disabled, media.length]);
   const maxVideoMb = resolveSocialVideoMaxMb(getConfig().socialVideoMaxBytes);
   const move = (i: number, by: number) => {
     const next = [...media];
@@ -528,7 +522,7 @@ export function MediaField({
           if (files.length > 0) upload.mutate(files);
         }}
       />
-      <Button variant="outline" size="sm" className="max-md:min-h-11" loading={upload.isPending} disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
+      <Button ref={uploadButton} variant="outline" size="sm" className="max-md:min-h-11" loading={upload.isPending} disabled={disabled || upload.isPending || media.length >= MAX_POST_MEDIA} onClick={() => picker.current?.click()}>
         {t('addImages')}
       </Button>
       <Button variant="ghost" size="sm" className="max-md:min-h-11" disabled={disabled} aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>

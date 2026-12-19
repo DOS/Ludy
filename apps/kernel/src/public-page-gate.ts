@@ -10,7 +10,7 @@ export type MeetingsPublicPageKind = 'minutes_link';
 export type ProjectsPublicPageKind = 'portal_link' | 'project_intake_form' | 'project_calendar_feed';
 export type EmailPublicPageKind = 'signup_form' | 'signup_confirm' | 'unsubscribe' | 'campaign_click' | 'campaign_open';
 export type NotesPublicPageKind = 'todo_feed' | 'note_share_link';
-export type FinancePublicPageKind = 'document_request_link';
+export type FinancePublicPageKind = 'document_request_link' | 'balance_confirmation_link';
 
 type PublicPageSpec =
   | { module: 'social'; kind: SocialPublicPageKind }

@@ -25,6 +25,9 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.okrSlippingProjects', params: { count: 2 } },
   { key: 'projects.milestonePendingAcceptance', params: { count: 2 } },
   { key: 'projects.milestoneBillingOverdue', params: { count: 3 } },
+  { key: 'projects.retainerHoursCapOver', params: { count: 2 } },
+  { key: 'projects.retainerHoursCapWarning', params: { count: 3 } },
+  { key: 'projects.retainerRenewalDue', params: { count: 2 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 

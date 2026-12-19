@@ -29,13 +29,20 @@ import {
   type DecisionRegister,
   type DecisionRegisterRow,
 } from '@ludy/kernel-contract';
-import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vnDay } from './retention.ts';
+import { unfoldedMeaningfulRuns } from './search-fold.ts';
 import { ROLES, userOf } from './transcript.ts';
 
 const HELD_AT = sql`coalesce(m.started_at, m.created_at)`;
 // The day the meeting was held, in Vietnam.
 const HELD_ON = sql`(coalesce(m.started_at, m.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;
+// Requires at least one published decision that is a non-blank string, matching queryDecisionRows.
+const hasNonBlankDecisionSql = sql`EXISTS (
+  SELECT 1 FROM pg_catalog.jsonb_array_elements(r.decisions) AS d(value)
+  WHERE pg_catalog.jsonb_typeof(d.value) = 'string'
+    AND (d.value #>> '{}') !~ '^[[:space:]]*$'
+)`;
 
 const clean = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
@@ -68,7 +75,11 @@ async function linkedTargets(ctx: QueryContext, column: 'deal_id' | 'project_id'
       AND ${live}
       AND EXISTS (
         SELECT 1 FROM ludy_meetings.meeting_result r
-        WHERE r.org_id = m.org_id AND r.meeting_id = m.id AND r.stage = 'published' AND pg_catalog.jsonb_array_length(r.decisions) > 0
+        WHERE r.org_id = m.org_id
+          AND r.meeting_id = m.id
+          AND r.stage = 'published'
+          AND pg_catalog.jsonb_array_length(r.decisions) > 0
+          AND ${hasNonBlankDecisionSql}
       )
     GROUP BY l.${sql.ref(column)}
     ORDER BY pg_catalog.max(${HELD_AT}) DESC, l.${sql.ref(column)} DESC
@@ -90,15 +101,59 @@ function liveFilter(): RawBuilder<unknown> {
   return sql`(m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)`;
 }
 
+// Authorizes caller-supplied deal/project filter targets under caller RLS before querying meeting_link,
+// preventing link-existence probing on private projects or unreadable deals when those modules are installed.
+// When CRM or Projects is not installed, raw dealId/projectId filtering is preserved.
+async function canReadFilterTargets(
+  ctx: QueryContext,
+  input: Pick<ScopeInput, 'dealId' | 'projectId'>,
+): Promise<boolean> {
+  if (input.dealId !== undefined) {
+    const dealId = input.dealId.toLowerCase();
+    try {
+      const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', {
+        dealIds: [dealId],
+      });
+      if (resolved.status === 'ok') {
+        if (!resolved.value.some((d) => d.id.toLowerCase() === dealId)) return false;
+      } else if (resolved.status !== 'not_installed') {
+        return false;
+      }
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'FORBIDDEN') return false;
+      throw error;
+    }
+  }
+  if (input.projectId !== undefined) {
+    const projectId = input.projectId.toLowerCase();
+    try {
+      const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', {
+        projectIds: [projectId],
+      });
+      if (resolved.status === 'ok') {
+        if (!resolved.value.some((p) => p.id.toLowerCase() === projectId)) return false;
+      } else if (resolved.status !== 'not_installed') {
+        return false;
+      }
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'FORBIDDEN') return false;
+      throw error;
+    }
+  }
+  return true;
+}
+
 function scopeConditions(input: ScopeInput): RawBuilder<unknown>[] {
   const conditions: RawBuilder<unknown>[] = [];
   if (input.seriesId !== undefined) conditions.push(sql`m.series_id = ${input.seriesId}::uuid`);
   // A link is read under its own policy (the readers of its meeting); a meeting has at most one deal and at most one project.
   if (input.dealId !== undefined) {
-    conditions.push(sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.deal_id = ${input.dealId}::uuid)`);
+    const dealId = input.dealId.toLowerCase();
+    conditions.push(sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.deal_id = ${dealId}::uuid)`);
   }
   if (input.projectId !== undefined) {
-    conditions.push(sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.project_id = ${input.projectId}::uuid)`);
+    const projectId = input.projectId.toLowerCase();
+    conditions.push(sql`EXISTS (SELECT 1 FROM ludy_meetings.meeting_link l WHERE l.org_id = m.org_id AND l.meeting_id = m.id AND l.project_id = ${projectId}::uuid)`);
   }
   if (input.from !== undefined) conditions.push(sql`${HELD_ON} >= ${input.from}::date`);
   if (input.to !== undefined) conditions.push(sql`${HELD_ON} <= ${input.to}::date`);
@@ -134,9 +189,15 @@ async function queryDecisionRows(
 ): Promise<{ rawCount: number; rows: DecisionRegisterRow[] }> {
   const allConditions = [...conditions];
   // Every word typed (at most DECISIONS_WORDS_MAX) must be in the decision, folded as search folds (case and Vietnamese marks; every run of other characters is one space); found by position, so no character typed is
-  // ever a pattern. A word that folds to nothing ("%", "-") is no filter: strpos finds an empty string everywhere, so it is skipped here instead of matching by accident.
+  // ever a pattern. Pure ASCII punctuation tokens that fold to nothing ("%", "_", "-") remain no-ops, while tokens carrying meaningful non-Latin/CJK/Cyrillic/emoji runs enforce case-insensitive matches on the raw text.
   for (const word of wordsOf(q)) {
     allConditions.push(sql`(ludy_kernel.search_fold(${word}) = '' OR pg_catalog.strpos(ludy_kernel.search_fold(d.value #>> '{}'), ludy_kernel.search_fold(${word})) > 0)`);
+    const runs = unfoldedMeaningfulRuns(word);
+    if (runs.length > 0) {
+      allConditions.push(
+        sql`NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(${sql.val(runs)}::text[]) AS t(term) WHERE COALESCE(pg_catalog.strpos(pg_catalog.lower(pg_catalog.normalize(d.value #>> '{}', 'NFC')), pg_catalog.lower(t.term)), 0) = 0)`,
+      );
+    }
   }
   const filters = allConditions.length === 0 ? sql`` : sql`AND ${sql.join(allConditions, sql` AND `)}`;
   const found = await sql<DecisionRow>`
@@ -168,9 +229,12 @@ export const decisionRegisterList = defineQuery({
     const offset = input.offset ?? 0;
     const live = liveFilter();
     const conditions = scopeConditions(input);
+    const targetsReadable = await canReadFilterTargets(ctx, input);
 
     // One more than a page, to know whether there is a next one. Newest meeting first, then the place in the minutes.
-    const { rawCount, rows } = await queryDecisionRows(ctx, live, conditions, input.q, limit + 1, offset);
+    const { rawCount, rows } = targetsReadable
+      ? await queryDecisionRows(ctx, live, conditions, input.q, limit + 1, offset)
+      : { rawCount: 0, rows: [] };
     const pageRows = rows.slice(0, limit);
 
     // The series the caller can filter by: those of the meetings they read with published decisions, named by the newest of those meetings (a series has no name of its own).
@@ -182,6 +246,7 @@ export const decisionRegisterList = defineQuery({
         AND r.stage = 'published'
         AND m.series_id IS NOT NULL
         AND pg_catalog.jsonb_array_length(r.decisions) > 0
+        AND ${hasNonBlankDecisionSql}
         AND ${live}
       GROUP BY m.series_id
       ORDER BY pg_catalog.max(${HELD_AT}) DESC, m.series_id DESC
@@ -202,6 +267,7 @@ export const decisionRegisterList = defineQuery({
                 AND r.stage = 'published'
                 AND m.series_id = ANY (${missingSeries}::uuid[])
                 AND pg_catalog.jsonb_array_length(r.decisions) > 0
+                AND ${hasNonBlankDecisionSql}
                 AND ${live}
               GROUP BY m.series_id
               ORDER BY pg_catalog.max(${HELD_AT}) DESC, m.series_id DESC`.execute(ctx.trx)
@@ -214,34 +280,54 @@ export const decisionRegisterList = defineQuery({
     let deals = readDeals.slice(0, DECISIONS_LINKS_MAX);
     let projects = readProjects.slice(0, DECISIONS_LINKS_MAX);
 
-    // Resolve deal and project display titles in one batched query per module under the caller's own RLS; missing, deleted, private, or off-module targets are omitted.
+    // Resolve deal and project display titles in one batched query per module under the caller's own RLS; missing, deleted, private, forbidden, or off-module targets are omitted.
     let dealOptions: Array<{ id: string; name: string }> = [];
     if (readDeals.length > 0) {
-      const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: readDeals });
-      if (resolved.status === 'ok') {
-        const byId = new Map(resolved.value.map((d) => [d.id, d]));
-        dealOptions = readDeals
-          .flatMap((id) => {
-            const deal = byId.get(id);
-            return deal ? [{ id, name: `${deal.title} (${deal.partyName})` }] : [];
-          })
-          .slice(0, DECISIONS_LINKS_MAX);
-        deals = dealOptions.map((d) => d.id);
+      try {
+        const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: readDeals });
+        if (resolved.status === 'ok') {
+          const byId = new Map(resolved.value.map((d) => [d.id.toLowerCase(), d]));
+          dealOptions = readDeals
+            .flatMap((id) => {
+              const deal = byId.get(id.toLowerCase());
+              if (!deal) return [];
+              const partyName = deal.partyName.trim();
+              return [{ id, name: partyName !== '' ? `${deal.title} (${partyName})` : deal.title }];
+            })
+            .slice(0, DECISIONS_LINKS_MAX);
+          deals = dealOptions.map((d) => d.id);
+        }
+      } catch (error: unknown) {
+        if (error instanceof DomainError && error.code === 'FORBIDDEN') {
+          dealOptions = [];
+          deals = [];
+        } else {
+          throw error;
+        }
       }
     }
 
     let projectOptions: Array<{ id: string; name: string }> = [];
     if (readProjects.length > 0) {
-      const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: readProjects });
-      if (resolved.status === 'ok') {
-        const byId = new Map(resolved.value.map((p) => [p.id, p]));
-        projectOptions = readProjects
-          .flatMap((id) => {
-            const project = byId.get(id);
-            return project ? [{ id, name: project.name }] : [];
-          })
-          .slice(0, DECISIONS_LINKS_MAX);
-        projects = projectOptions.map((p) => p.id);
+      try {
+        const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: readProjects });
+        if (resolved.status === 'ok') {
+          const byId = new Map(resolved.value.map((p) => [p.id.toLowerCase(), p]));
+          projectOptions = readProjects
+            .flatMap((id) => {
+              const project = byId.get(id.toLowerCase());
+              return project ? [{ id, name: project.name }] : [];
+            })
+            .slice(0, DECISIONS_LINKS_MAX);
+          projects = projectOptions.map((p) => p.id);
+        }
+      } catch (error: unknown) {
+        if (error instanceof DomainError && error.code === 'FORBIDDEN') {
+          projectOptions = [];
+          projects = [];
+        } else {
+          throw error;
+        }
       }
     }
 
@@ -336,6 +422,9 @@ export const decisionAskLines = defineQuery({
   sensitive: true,
   handler: async (ctx, input): Promise<DecisionAskLines> => {
     userOf(ctx.actor);
+    if (!(await canReadFilterTargets(ctx, input))) {
+      return zDecisionAskLines.parse({ lines: [] });
+    }
     const live = liveFilter();
     const conditions = scopeConditions(input);
     const words = askKeywords(input.question);
@@ -357,13 +446,9 @@ export const decisionAskLines = defineQuery({
         WHERE r.org_id = ${ctx.orgId}::uuid
           AND r.stage = 'published'
           AND pg_catalog.jsonb_array_length(r.decisions) > 0
+          AND ${hasNonBlankDecisionSql}
           AND ${live}
           ${scopeSql}
-          AND EXISTS (
-            SELECT 1 FROM pg_catalog.jsonb_array_elements(r.decisions) AS d(value)
-            WHERE pg_catalog.jsonb_typeof(d.value) = 'string'
-              AND (d.value #>> '{}') !~ '^[[:space:]]*$'
-          )
         ORDER BY ${HELD_AT} DESC, m.id DESC
         LIMIT ${ASK_MEETINGS_MAX}
       ),

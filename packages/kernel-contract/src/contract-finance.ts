@@ -67,6 +67,12 @@ import {
   zFctVoidInput,
   zFctVoidResult,
 } from './finance-fct.ts';
+import {
+  zTaxCalendarBriefInput,
+  zTaxCalendarBriefOut,
+  zTaxCalendarHubInput,
+  zTaxCalendarHubOut,
+} from './finance-tax-calendar.ts';
 import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
 import {
   zIntakeApproveBatchInput,
@@ -623,6 +629,21 @@ import {
   zDocumentRequestByBankLinesInput,
   zDocumentRequestByBankLineRow,
 } from './finance-document-request.ts';
+import {
+  zBalanceConfirmationCancelInput,
+  zBalanceConfirmationCreateInput,
+  zBalanceConfirmationCreateResult,
+  zBalanceConfirmationGetInput,
+  zBalanceConfirmationLinkRevokeInput,
+  zBalanceConfirmationLinkRevokeResult,
+  zBalanceConfirmationLinkRotateInput,
+  zBalanceConfirmationLinkRotateResult,
+  zBalanceConfirmationListInput,
+  zBalanceConfirmationMarkSentInput,
+  zBalanceConfirmationRow,
+  zBalanceConfirmationTriageDisputeInput,
+  zBalanceConfirmationTriageResult,
+} from './finance-balance-confirmation.ts';
 
 export const financeContractParts = {
   documentRequests: {
@@ -633,6 +654,16 @@ export const financeContractParts = {
     linkRevoke: oc.input(zDocumentRequestLinkRevokeInput).output(zDocumentRequestLinkRevokeResult),
     list: oc.input(zDocumentRequestListInput).output(z.array(zDocumentRequestRow)),
     byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.array(zDocumentRequestByBankLineRow)),
+  },
+  balanceConfirmations: {
+    create: oc.input(zBalanceConfirmationCreateInput).output(zBalanceConfirmationCreateResult),
+    linkRotate: oc.input(zBalanceConfirmationLinkRotateInput).output(zBalanceConfirmationLinkRotateResult),
+    linkRevoke: oc.input(zBalanceConfirmationLinkRevokeInput).output(zBalanceConfirmationLinkRevokeResult),
+    cancel: oc.input(zBalanceConfirmationCancelInput).output(z.object({ success: z.boolean() })),
+    markSent: oc.input(zBalanceConfirmationMarkSentInput).output(z.object({ success: z.boolean() })),
+    triageDispute: oc.input(zBalanceConfirmationTriageDisputeInput).output(zBalanceConfirmationTriageResult),
+    list: oc.input(zBalanceConfirmationListInput).output(z.array(zBalanceConfirmationRow)),
+    get: oc.input(zBalanceConfirmationGetInput).output(zBalanceConfirmationRow),
   },
   adInvoicePosting: {
     postingStatus: oc.input(zFinanceAdInvoicePostingStatusRequest).output(zFinanceAdInvoicePostingStatusResult),
@@ -1473,13 +1504,15 @@ export const financeContractParts = {
     // What a person tells Ludy about one tax year of an entity (#6774): the founding date, the filed return's revenue, an expected revenue, the related-company flag (owners and admins, user actors only).
     setYearInput: oc.input(zCitYearInputSet).output(zCitYearInputSaved),
   },
-  // Circular 78/96 Form 01/TNDN (purchases without invoice / zero VAT, Wave 70d, #8128) & Foreign Contractor Tax (FCT-1, #8573).
+  // Circular 78/96 Form 01/TNDN (purchases without invoice / zero VAT, Wave 70d, #8128), Foreign Contractor Tax (FCT-1, #8573), & Unified Tax Calendar Hub (Wave 5A-1, #9886).
   financeTax: {
     form01Tndn: oc.input(zForm01TndnInput).output(zForm01TndnReport),
     fctPeriod: oc.input(zFctPeriodInput).output(zFctPeriodReport),
     fctSuggest: oc.input(zFctSuggestInput).output(zFctSuggestResult),
     fctUpsert: oc.input(zFctUpsertInput.extend({ idempotencyKey: zId })).output(zFctAssessmentView),
     fctVoid: oc.input(zFctVoidInput.extend({ idempotencyKey: zId })).output(zFctVoidResult),
+    taxCalendarHub: oc.input(zTaxCalendarHubInput).output(zTaxCalendarHubOut),
+    taxCalendarBrief: oc.input(zTaxCalendarBriefInput).output(zTaxCalendarBriefOut),
   },
   // Ledger reports of a month, quarter or year (issue #321): the trial balance and the receivables and payables per
   // party, and the general ledger of one account. The Excel workbook is GET /api/export/ledger.xlsx?period=<period>.

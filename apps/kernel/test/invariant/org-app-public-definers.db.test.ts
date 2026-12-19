@@ -46,75 +46,10 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-// #9796: ludy_social.review_feedback_add_pinned and review_plan_feedback_add_pinned graduated to CHECKED.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_finance.balance_confirmation_public_view(text)',
-    app: 'finance',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'balance-confirm-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#9888 (Wave 5B-1 Step 0: public balance confirmation view definer)',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_finance.balance_confirmation_public_respond(text,text,text,text,numeric)',
-    app: 'finance',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'balance-confirm-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#9888 (Wave 5B-1 Step 0: public balance confirmation respond definer)',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_sign.api_key_send_envelope(text,uuid,text,text,text)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#9929 / #9930 (Wave 34B Step 0: opt-in sign:send REST envelope send definer)',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_sign.public_embed_frame_ancestors(text)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#9929 / #9930 (Wave 34B Step 0: embedded signing iframe CSP frame-ancestors definer)',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_social.listening_webhook_lookup(text)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-listening-webhook.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#9894 (BYO social listening webhook hook-key lookup definer, Slice 1 PR pending)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.listening_webhook_ingest(uuid,uuid,text,text,text,text,text,text,text,text,smallint,timestamp with time zone,text,text[])',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-listening-webhook.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#9894 (BYO social listening signed webhook item ingest definer; Slice 1 PR must re-check (org_id, source_id) ownership, kind = webhook, and enabled = true in SQL and cover mismatched/disabled sources with an invariant DB test)',
-    expires: '2027-07-31',
-  },
-];
+// #9888 (Wave 5B-1): ludy_finance.balance_confirmation_public_view and balance_confirmation_public_respond graduated to CHECKED.
+// #9930 (Wave 34B Slice 100): ludy_sign.api_key_send_envelope and public_embed_frame_ancestors graduated to CHECKED.
+// #9894 (Slice 1): ludy_social.listening_webhook_lookup and listening_webhook_ingest graduated to CHECKED.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -167,16 +102,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer re-attaching missing channel_member rows for an existing 1:1 DM between ctx_user_id and a verified tenant_member peer in ctx_org_id; reachable only after Runtime MODULE_OFF check in messenger.dm.open (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
   ],
-  [
-    'ludy_social.listening_source_secret_put(uuid,text,bytea)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and Social entitlement via social.listening.source.upsert to seal BYO listening webhook signing secrets (#9894)',
-    { reason: '#9894 (BYO social listening source secret seal definer, Slice 1 PR pending)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_social.listening_source_secret_drop(uuid)',
-    'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and Social entitlement via social.listening.source.upsert or remove to drop sealed BYO listening webhook signing secrets (#9894)',
-    { reason: '#9894 (BYO social listening source secret drop definer, Slice 1 PR pending)', expires: '2027-07-31' },
-  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -196,6 +121,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.review_plan_feedback_add(text,uuid,text,text,text)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.review_feedback_add_pinned(text,text,text,text,uuid,real,real,integer)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.review_plan_feedback_add_pinned(text,uuid,text,text,text,uuid,real,real,integer)', app: 'social', mode: 'delegate', delegate: 'ludy_social.review_link_by_token(text,boolean)', entitlement: 'public_page_gate', callerFile: 'review-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.listening_webhook_lookup(text)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-listening-webhook.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.listening_webhook_ingest(uuid,uuid,text,text,text,text,text,text,text,text,smallint,timestamp with time zone,text,text[])', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-listening-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_feed_events(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'booking-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_event_type(text,text)', app: 'crm', mode: 'direct', entitlement: 'sql_helper', secdef: true, appExecutable: false },
   { fn: 'ludy_crm.booking_manage_find(text,text,text)', app: 'crm', mode: 'direct', entitlement: 'sql_helper', secdef: true, appExecutable: false },
@@ -268,6 +195,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.api_key_envelope_file_source(text,uuid,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_templates_list(text,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_create_draft_from_template(text,uuid,text,text,text,timestamp with time zone,boolean,jsonb,jsonb,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.api_key_send_envelope(text,uuid,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_embed_frame_ancestors(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_view(text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_resolve_board(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_otp_request(text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
@@ -320,6 +249,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_finance.document_request_public_view(text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.document_request_public_preflight(text,uuid)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.document_request_public_record_upload(text,uuid,text,text,integer,text,text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.balance_confirmation_public_view(text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'balance-confirm-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_finance.balance_confirmation_public_respond(text,text,text,text,numeric)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'balance-confirm-link.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -765,6 +696,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.webhook_update(uuid,text,text[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_social.chat_alert_target_drop(uuid)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_social.chat_alert_target_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_social.listening_source_secret_drop(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and Social entitlement via social.listening.source.update or delete to drop sealed BYO listening webhook signing secrets (#9894)'],
+  ['ludy_social.listening_source_secret_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, active tenant, and owner/admin role); only reachable after Runtime enforces MODULE_OFF and Social entitlement via social.listening.source.create or rotate_secret to seal BYO listening webhook signing secrets (#9894)'],
   ['ludy_social.review_plan_posts_add(uuid,uuid[])', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
 ];
 function escapeRegex(text: string): string {

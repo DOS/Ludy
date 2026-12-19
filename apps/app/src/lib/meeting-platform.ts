@@ -86,15 +86,15 @@ export function lengthParts(seconds: number): { hours: number; minutes: number }
   return { hours: Math.floor(total / 60), minutes: total % 60 };
 }
 
-// The submit button of the import dialog: a consent method accepted by the org's policy is selected, the consent box is ticked, the title is not blank and nothing is being sent.
+// The submit button of the import dialog: under standard policy a non-blank title and idle submit suffice for 1-click import (sending platform_notice); under strict policy a written consent method accepted by the org's policy is selected and the consent box is ticked.
 export function canSubmitImport(input: { consentMethod: ImportConsentMethod | ''; consentTicked: boolean; title: string; policy: MeetingConsentPolicy; pending: boolean }): boolean {
+  if (input.title.trim().length === 0 || input.pending) return false;
+  if (input.policy !== 'strict') return true;
   return (
     input.consentMethod !== '' &&
     (IMPORT_CONSENT_METHODS as readonly string[]).includes(input.consentMethod) &&
     consentMethodAllowed(input.policy, input.consentMethod) &&
-    input.consentTicked &&
-    input.title.trim().length > 0 &&
-    !input.pending
+    input.consentTicked
   );
 }
 

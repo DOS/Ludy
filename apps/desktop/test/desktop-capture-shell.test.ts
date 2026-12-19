@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Integration tests for desktop capture scoping, server-toggle reconnect prompts, session checks, and recording tray states.
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { createDesktopCaptureModule, type ElectronWorkerBridge } from '../src/capture/desktop-capture.ts';
+import { CaptureCancelledError } from '../src/capture/interface.ts';
 import { loadConfig } from '../src/config.ts';
 import { buildConnectUrl } from '../src/connect-url.ts';
 import { exchangeCode, type FetchLike } from '../src/exchange.ts';
@@ -452,5 +457,329 @@ describe('recording tray icon & menu state', () => {
     expect(mainSrc).toContain("app.on('before-quit', (event) =>");
     expect(mainSrc).toContain("activePhase === 'recording' || activePhase === 'preparing' || activePhase === 'uploading'");
     expect(mainSrc).toContain('controller.prepareForQuit()');
+  });
+});
+
+describe('desktop-capture start() re-entrancy guard & bounded worker startup timeout (#9991)', () => {
+  function deferred<T = void>() {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function makeFakeHelper() {
+    let killedCount = 0;
+    const ee = new EventEmitter() as EventEmitter & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+      killed: boolean;
+      exitCode: number | null;
+      kill(): boolean;
+    };
+    ee.stdin = new PassThrough();
+    ee.stdout = new PassThrough();
+    ee.stderr = new PassThrough();
+    ee.killed = false;
+    ee.exitCode = null;
+    ee.kill = () => {
+      killedCount += 1;
+      ee.killed = true;
+      ee.exitCode = 0;
+      ee.emit('exit', 0);
+      return true;
+    };
+    return {
+      proc: ee as unknown as ChildProcessWithoutNullStreams,
+      ee,
+      killedCount: () => killedCount,
+    };
+  }
+
+  it('rejects overlapping start() calls synchronously without spawning duplicate helpers or windows', async () => {
+    const readyHandlers = new Set<(res: { ok: boolean; error?: string; micMissing?: boolean }) => void>();
+    const stopHandlers = new Set<() => void>();
+    const helperSpawned = deferred<void>();
+    const openEntered = deferred<void>();
+    const openGate = deferred<void>();
+    const sendStartEntered = deferred<void>();
+    let spawnCalls = 0;
+    let openCalls = 0;
+    let workerClosed = 0;
+    let latestHelper: ReturnType<typeof makeFakeHelper> | null = null;
+
+    const bridge: ElectronWorkerBridge = {
+      async openWorkerWindow() {
+        openCalls += 1;
+        openEntered.resolve();
+        await openGate.promise;
+        return {
+          webContentsId: 91,
+          sendStart: () => {
+            sendStartEntered.resolve();
+          },
+          sendStop: () => {
+            queueMicrotask(() => stopHandlers.forEach((cb) => cb()));
+          },
+          sendPcm: () => undefined,
+          close: () => {
+            workerClosed += 1;
+          },
+        };
+      },
+      armSystemFallback: () => undefined,
+      disarmSystemFallback: () => undefined,
+      onWorkerReady: (cb) => {
+        readyHandlers.add(cb);
+        return () => readyHandlers.delete(cb);
+      },
+      onWorkerStopped: (cb) => {
+        stopHandlers.add(cb);
+        return () => stopHandlers.delete(cb);
+      },
+      onWorkerChunk: () => () => undefined,
+      onWorkerLevels: () => () => undefined,
+      onWorkerEnded: () => () => undefined,
+    };
+
+    const mod = createDesktopCaptureModule({
+      isPackaged: false,
+      resourcesPath: '',
+      platform: 'win32',
+      bridge,
+      startupTimeoutMs: 2_000,
+      resolveHelperPath: () => 'C:\\fake\\ludy-wasapi-loopback.exe',
+      spawnHelper: () => {
+        spawnCalls += 1;
+        latestHelper = makeFakeHelper();
+        helperSpawned.resolve();
+        return latestHelper.proc;
+      },
+    });
+
+    const firstStart = mod.start('system-audio-and-microphone', '', { targetPid: 555 });
+    await helperSpawned.promise;
+
+    // Overlapping start during helper startup rejects cleanly without spawning a 2nd helper.
+    await expect(mod.start('system-audio-and-microphone', '', { targetPid: 555 })).rejects.toThrow('capture already running');
+    expect(spawnCalls).toBe(1);
+    expect(openCalls).toBe(0);
+
+    // Advance into openWorkerWindow(); overlapping start must still reject without opening a 2nd window.
+    latestHelper!.ee.stderr.write('WASAPI_READY\n');
+    await openEntered.promise;
+    await expect(mod.start('microphone', '')).rejects.toThrow('capture already running');
+    expect(spawnCalls).toBe(1);
+    expect(openCalls).toBe(1);
+
+    // Advance into workerReadyPromise; overlapping start must still reject cleanly.
+    openGate.resolve();
+    await sendStartEntered.promise;
+    await expect(mod.start('microphone', '')).rejects.toThrow('capture already running');
+    expect(spawnCalls).toBe(1);
+    expect(openCalls).toBe(1);
+    expect(latestHelper!.killedCount()).toBe(0);
+    expect(workerClosed).toBe(0);
+
+    // Original start completes cleanly and subsequent stop tears down helper + worker once.
+    readyHandlers.forEach((cb) => cb({ ok: true }));
+    await firstStart;
+    await expect(mod.start('microphone', '')).rejects.toThrow('capture already running');
+    await mod.stop();
+    expect(latestHelper!.killedCount()).toBe(1);
+    expect(workerClosed).toBe(1);
+  });
+
+  it('rejects stalled workerReadyPromise and openWorkerWindow after startupTimeoutMs and cleans up helper/window', async () => {
+    const readyHandlers = new Set<(res: { ok: boolean; error?: string; micMissing?: boolean }) => void>();
+    const stopHandlers = new Set<() => void>();
+    let workerClosed = 0;
+    let disarmed = 0;
+    let mode: 'stall-ready' | 'stall-open' | 'succeed' = 'stall-ready';
+    const lateOpenGate = deferred<void>();
+    let lateWindowClosed = 0;
+    const helpers: Array<ReturnType<typeof makeFakeHelper>> = [];
+
+    const bridge: ElectronWorkerBridge = {
+      async openWorkerWindow() {
+        if (mode === 'stall-open') {
+          await lateOpenGate.promise;
+          return {
+            webContentsId: 99,
+            sendStart: () => undefined,
+            sendStop: () => undefined,
+            sendPcm: () => undefined,
+            close: () => {
+              lateWindowClosed += 1;
+            },
+          };
+        }
+        return {
+          webContentsId: 92,
+          sendStart: () => {
+            if (mode === 'succeed') {
+              queueMicrotask(() => readyHandlers.forEach((cb) => cb({ ok: true })));
+            }
+          },
+          sendStop: () => {
+            queueMicrotask(() => stopHandlers.forEach((cb) => cb()));
+          },
+          sendPcm: () => undefined,
+          close: () => {
+            workerClosed += 1;
+          },
+        };
+      },
+      armSystemFallback: () => undefined,
+      disarmSystemFallback: () => {
+        disarmed += 1;
+      },
+      onWorkerReady: (cb) => {
+        readyHandlers.add(cb);
+        return () => readyHandlers.delete(cb);
+      },
+      onWorkerStopped: (cb) => {
+        stopHandlers.add(cb);
+        return () => stopHandlers.delete(cb);
+      },
+      onWorkerChunk: () => () => undefined,
+      onWorkerLevels: () => () => undefined,
+      onWorkerEnded: () => () => undefined,
+    };
+
+    const mod = createDesktopCaptureModule({
+      isPackaged: false,
+      resourcesPath: '',
+      platform: 'win32',
+      bridge,
+      startupTimeoutMs: 40,
+      resolveHelperPath: () => 'C:\\fake\\ludy-wasapi-loopback.exe',
+      spawnHelper: () => {
+        const fake = makeFakeHelper();
+        helpers.push(fake);
+        queueMicrotask(() => fake.ee.stderr.write('WASAPI_READY\n'));
+        return fake.proc;
+      },
+    });
+
+    // Case 1: workerReadyPromise stalls past startupTimeoutMs -> rejects, closes worker, kills helper, unsubscribes listener.
+    mode = 'stall-ready';
+    await expect(mod.start('system-audio-and-microphone', '', { targetPid: 701 })).rejects.toThrow(/worker ready timed out/i);
+    expect(helpers).toHaveLength(1);
+    expect(helpers[0]!.killedCount()).toBe(1);
+    expect(workerClosed).toBe(1);
+    expect(readyHandlers.size).toBe(0);
+    expect(disarmed).toBeGreaterThanOrEqual(1);
+    expect(() => mod.pieces).toThrow('capture is not running');
+
+    // Case 2: openWorkerWindow() stalls past startupTimeoutMs -> rejects, kills helper, and closes late-opened window.
+    mode = 'stall-open';
+    await expect(mod.start('system-audio-and-microphone', '', { targetPid: 702 })).rejects.toThrow(/worker window open timed out/i);
+    expect(helpers).toHaveLength(2);
+    expect(helpers[1]!.killedCount()).toBe(1);
+    lateOpenGate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(lateWindowClosed).toBe(1);
+
+    // Case 3: abort right as workerReady resolves must throw CaptureCancelledError, clean up helper/window, and clear starting lock.
+    mode = 'succeed';
+    const lateAbort = new AbortController();
+    const origReady = bridge.onWorkerReady;
+    let triggerLateMicMissing = true;
+    const modLateAbort = createDesktopCaptureModule({
+      isPackaged: false,
+      resourcesPath: '',
+      platform: 'win32',
+      bridge: {
+        ...bridge,
+        onWorkerReady: (cb) =>
+          origReady((res) => {
+            if (triggerLateMicMissing) {
+              triggerLateMicMissing = false;
+              cb({ ...res, micMissing: true });
+              return;
+            }
+            cb(res);
+          }),
+      },
+      startupTimeoutMs: 200,
+      resolveHelperPath: () => 'C:\\fake\\ludy-wasapi-loopback.exe',
+      spawnHelper: () => {
+        const fake = makeFakeHelper();
+        helpers.push(fake);
+        queueMicrotask(() => fake.ee.stderr.write('WASAPI_READY\n'));
+        return fake.proc;
+      },
+    });
+    await expect(
+      modLateAbort.start('system-audio-and-microphone', '', {
+        targetPid: 703,
+        signal: lateAbort.signal,
+        onMicMissing: () => {
+          lateAbort.abort();
+        },
+      }),
+    ).rejects.toBeInstanceOf(CaptureCancelledError);
+    expect(helpers).toHaveLength(3);
+    expect(helpers[2]!.killedCount()).toBe(1);
+    expect(() => modLateAbort.pieces).toThrow('capture is not running');
+
+    // Case 4: starting lock was cleared in finally so a subsequent healthy start succeeds cleanly.
+    await modLateAbort.start('microphone', '');
+    await modLateAbort.stop();
+
+    // Case 5: workerReady arriving after startupTimeoutMs but within workerReadyTimeoutMs (e.g. OS permission prompt) succeeds.
+    const delayedReadyHandlers = new Set<(res: { ok: boolean; error?: string; micMissing?: boolean }) => void>();
+    const delayedStopHandlers = new Set<() => void>();
+    let delayedReadyTimer: ReturnType<typeof setTimeout> | undefined;
+    const modPermissionWindow = createDesktopCaptureModule({
+      isPackaged: false,
+      resourcesPath: '',
+      platform: 'win32',
+      startupTimeoutMs: 25,
+      workerReadyTimeoutMs: 200,
+      bridge: {
+        async openWorkerWindow() {
+          return {
+            webContentsId: 95,
+            sendStart: () => {
+              delayedReadyTimer = setTimeout(() => {
+                delayedReadyHandlers.forEach((cb) => cb({ ok: true }));
+              }, 50);
+            },
+            sendStop: () => {
+              queueMicrotask(() => delayedStopHandlers.forEach((cb) => cb()));
+            },
+            sendPcm: () => undefined,
+            close: () => {
+              if (delayedReadyTimer !== undefined) clearTimeout(delayedReadyTimer);
+            },
+          };
+        },
+        armSystemFallback: () => undefined,
+        disarmSystemFallback: () => undefined,
+        onWorkerReady: (cb) => {
+          delayedReadyHandlers.add(cb);
+          return () => delayedReadyHandlers.delete(cb);
+        },
+        onWorkerStopped: (cb) => {
+          delayedStopHandlers.add(cb);
+          return () => delayedStopHandlers.delete(cb);
+        },
+        onWorkerChunk: () => () => undefined,
+        onWorkerLevels: () => () => undefined,
+        onWorkerEnded: () => () => undefined,
+      },
+    });
+    await modPermissionWindow.start('microphone', '');
+    await modPermissionWindow.stop();
+
+    await mod.start('microphone', '');
+    await mod.stop();
+    expect(workerClosed).toBe(4);
   });
 });

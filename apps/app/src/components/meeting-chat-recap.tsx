@@ -134,7 +134,7 @@ export function ChatRecapBody({
           onChange={(e) => onEdit?.(e.target.value)}
           onKeyDown={(e) => {
             if (isImeComposing(e)) return;
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && previewText.trim() !== '') {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && previewText.trim() !== '') {
               e.preventDefault();
               onCopy();
             }

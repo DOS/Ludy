@@ -29,6 +29,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Dialog, DialogContent, DialogTitle } from '@ludy/ui/components/dialog';
+import { DocumentIcon } from '@ludy/ui/components/document-icon';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -53,13 +54,16 @@ import {
   CALENDAR_VIEWS,
   calendarGroups,
   calendarItems,
+  calendarThumbnailsShown,
   condensedDayEntries,
   DAY_MS,
   dayId,
   daysOutsideCampaign,
   DROP_HOURS,
+  effectiveThumbnailDensity,
   followsPlan,
   groupDrop,
+  groupLeadMedia,
   groupMovable,
   groupsByDay,
   groupStatuses,
@@ -69,6 +73,7 @@ import {
   planDrop,
   plannedAt,
   runGroupMove,
+  setCalendarThumbnailsShown,
   slotDrop,
   slotRange,
   slotsByDay,
@@ -78,14 +83,17 @@ import {
   viewerTimezoneBadge,
   type CalendarGroup,
   type CalendarItem,
+  type CalendarMedia,
   type GroupMove,
   type GroupMoveResult,
   type OpenSlot,
   type PlanRequest,
   type PlanTarget,
   type SlotRequest,
+  type ThumbnailDensity,
   type View,
 } from '../lib/social-calendar.ts';
+import { isDocument, useImageUrl } from './social-media-source.tsx';
 import { FlightChip, FlightDaySection } from './social-calendar-flights.tsx';
 import { NoteChip, NoteEditor, type NoteDraft } from './social-calendar-notes.tsx';
 import { getConfig } from '../lib/auth.ts';
@@ -280,6 +288,133 @@ function applyCalendarOptimisticPost(
   }
 }
 
+const thumbClock = (ms: number) => {
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+// Lightweight lazy thumbnail for Social Calendar post cards (#9951). Uses inline phrasing elements (`span`) so it stays
+// valid HTML inside both `<Link>` and `<button>` chip wrappers, gates blob fetches via IntersectionObserver when
+// available, skips blob fetches and observers for PDFs, and shows video/PDF/multi-media indicators.
+function CalendarThumb({
+  media,
+  count,
+  density,
+  fallbackAlt,
+}: {
+  media: CalendarMedia;
+  count: number;
+  density: Exclude<ThumbnailDensity, 'none'>;
+  fallbackAlt: string;
+}) {
+  const t = useTranslations('social.calendar');
+  const pdf = isDocument(media.mime);
+  const video = media.mime.startsWith('video/');
+  const hostRef = useRef<HTMLSpanElement | null>(null);
+  const [inView, setInView] = useState(() => pdf || typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    if (pdf || inView || typeof IntersectionObserver === 'undefined') return;
+    const el = hostRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [pdf, inView]);
+  const url = useImageUrl(media.fileId, !pdf && inView);
+  const alt = media.altText?.trim() || media.filename?.trim() || fallbackAlt;
+  const wide = density === 'wide';
+  return (
+    <span
+      ref={hostRef}
+      data-testid="calendar-chip-thumb"
+      data-density={density}
+      className={cn(
+        'relative block overflow-hidden rounded border border-border/60 bg-muted',
+        wide ? 'mb-1.5 aspect-video w-full' : 'size-10 shrink-0',
+      )}
+    >
+      {pdf ? (
+        <span
+          role="img"
+          aria-label={alt}
+          data-testid="calendar-thumb-pdf"
+          className={cn(
+            'flex size-full flex-col items-center justify-center bg-muted text-center',
+            wide ? 'gap-0.5 p-1.5' : 'p-0.5',
+          )}
+        >
+          <DocumentIcon className={cn('shrink-0 text-muted-foreground', wide ? 'size-5' : 'size-4')} />
+          {wide && (
+            <span className="line-clamp-1 w-full text-xs leading-tight text-foreground">
+              {media.filename?.trim() || alt}
+            </span>
+          )}
+          <span
+            className={cn(
+              'text-xs font-semibold tracking-wide text-subtle-foreground uppercase',
+              wide ? 'rounded bg-background/80 px-1' : 'leading-none',
+            )}
+          >
+            PDF
+          </span>
+        </span>
+      ) : !url.url ? (
+        <span aria-hidden="true" className={cn('block size-full bg-muted', url.isLoading && 'motion-safe:animate-pulse')} />
+      ) : video ? (
+        <video
+          src={`${url.url}#t=0.001`}
+          aria-label={alt}
+          muted
+          playsInline
+          preload="metadata"
+          className="block size-full object-cover"
+        />
+      ) : (
+        <img
+          src={url.url}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="block size-full object-cover"
+        />
+      )}
+      {video && (
+        <span
+          data-testid="calendar-thumb-video-badge"
+          className={cn(
+            'absolute rounded bg-background/85 text-xs leading-none font-medium text-foreground tabular-nums',
+            wide ? 'bottom-1 left-1 px-1.5 py-0.5' : 'bottom-0.5 left-0.5 px-1 py-0.5',
+          )}
+        >
+          <span aria-hidden="true">▶</span>
+          {wide && media.durationMs ? ` ${thumbClock(media.durationMs)}` : ''}
+        </span>
+      )}
+      {count > 1 && (
+        <span
+          data-testid="calendar-thumb-count"
+          className={cn(
+            'absolute rounded bg-background/85 text-xs leading-none font-medium text-foreground tabular-nums',
+            wide ? 'top-1 right-1 px-1.5 py-0.5' : 'top-0.5 right-0.5 px-1 py-0.5',
+          )}
+        >
+          <span aria-hidden="true">+{count - 1}</span>
+          <span className="sr-only">{t('thumbnailsMore', { count: count - 1 })}</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
 // One chip per post and minute (#1220): the time, the channel (or how many), the statuses in words and the text.
 // picked: null shows a link to the post (dragged when a channel of it may move: scheduled ones by owners and admins,
 // planned drafts by members too); true or false, picking (#1057), where a click ticks or unticks the chip's post for
@@ -297,6 +432,7 @@ export function Chip({
   onPlan,
   menu,
   condensed = false,
+  thumbnailDensity = 'none',
 }: {
   group: CalendarGroup;
   slug: string;
@@ -311,6 +447,8 @@ export function Chip({
   menu: 'changeDate' | 'toSlot';
   // Condensed week card (#9891): time, channel brand icons, status, and post snippet stacked compactly.
   condensed?: boolean;
+  // Post media thumbnail density (#9951): none (month or toggled off), wide (<= 3/day), or compact (>= 4/day).
+  thumbnailDensity?: ThumbnailDensity;
 }) {
   const t = useTranslations('social');
   const f = useFormat();
@@ -337,9 +475,11 @@ export function Chip({
   ]
     .filter(Boolean)
     .join(' · ');
+  const leadMedia = thumbnailDensity === 'none' ? null : groupLeadMedia(group);
+  const activeDensity: ThumbnailDensity = leadMedia ? thumbnailDensity : 'none';
   const look = cn(
     'block overflow-hidden rounded-md border text-xs text-foreground transition-colors hover:border-ring/60 pointer-coarse:min-h-11 max-md:min-h-11',
-    condensed ? 'px-2 py-1.5' : 'px-1.5 py-0.5',
+    condensed ? 'px-2 py-1.5' : activeDensity === 'wide' ? 'px-1.5 py-1.5' : activeDensity === 'compact' ? 'px-1.5 py-1' : 'px-1.5 py-0.5',
     group.planned ? 'border-dashed bg-background text-muted-foreground' : 'bg-card',
     // Taken down from its platform (#860): still on its day, struck through.
     group.items.every((i) => i.v.status === 'removed') && 'text-muted-foreground line-through',
@@ -347,7 +487,7 @@ export function Chip({
   const text = groupText(group, t('emptyText'));
   const uniqueProviders = condensed ? [...new Set(group.items.map((i) => i.v.provider))] : [];
   // Two lines in grid cells, or a compact stacked card with channel brand icons in condensed week mode (#9891).
-  const content = condensed ? (
+  const textBody = condensed ? (
     <>
       <span className="flex items-center gap-1">
         <span className="shrink-0 font-mono font-medium tabular-nums">{time}</span>
@@ -391,6 +531,20 @@ export function Chip({
       </span>
     </>
   );
+  const content =
+    activeDensity === 'wide' && leadMedia ? (
+      <>
+        <CalendarThumb key={leadMedia.lead.fileId} media={leadMedia.lead} count={leadMedia.count} density="wide" fallbackAlt={text} />
+        {textBody}
+      </>
+    ) : activeDensity === 'compact' && leadMedia ? (
+      <span className="flex items-start gap-2">
+        <CalendarThumb key={leadMedia.lead.fileId} media={leadMedia.lead} count={leadMedia.count} density="compact" fallbackAlt={text} />
+        <span className="min-w-0 flex-1">{textBody}</span>
+      </span>
+    ) : (
+      textBody
+    );
   if (picked !== null) {
     return (
       <>
@@ -450,7 +604,7 @@ export function Chip({
     );
   }
   return (
-    <div className="group/chip flex items-center gap-0.5">
+    <div className={cn('group/chip flex gap-0.5', activeDensity === 'wide' ? 'items-start' : 'items-center')}>
       {link}
       <span id={descId} className="sr-only">
         {detailText}
@@ -1435,6 +1589,10 @@ export function SocialCalendar({
     if (connectionId) void navigate({ to: '/$slug/social/new', params: { slug }, search: bestSlotSearch(slot, connectionId) });
   };
   const [showOccasions, setShowOccasions] = useState(() => occasionsShown(slug));
+  const [showThumbnails, setShowThumbnails] = useState(() => calendarThumbnailsShown(slug));
+  useEffect(() => {
+    setShowThumbnails(calendarThumbnailsShown(slug));
+  }, [slug]);
   const occasionOff = useQuery({ ...orpc.social.occasions.off.queryOptions({ input: {} }), enabled: showOccasions });
   const offOccasions = occasionOff.data?.off ?? NO_OFF_OCCASIONS;
   const occasions = useMemo(() => (showOccasions ? filterOffPackOccasions(occasionsBetween(dayId(days[0] as Date), dayId(days.at(-1) as Date)), offOccasions) : []), [days, showOccasions, offOccasions]);
@@ -1518,6 +1676,30 @@ export function SocialCalendar({
         >
           {t(showOccasions ? 'occasions.hide' : 'occasions.show')}
         </Button>
+        {isWeek && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant={showThumbnails ? 'secondary' : 'ghost'}
+                  size="sm"
+                  data-testid="calendar-thumbnails-toggle"
+                  className="pointer-coarse:min-h-11 max-md:min-h-11"
+                  aria-pressed={showThumbnails}
+                  aria-label={t(showThumbnails ? 'calendar.thumbnailsHide' : 'calendar.thumbnailsShow')}
+                  onClick={() => {
+                    const next = !showThumbnails;
+                    setCalendarThumbnailsShown(slug, next);
+                    setShowThumbnails(next);
+                  }}
+                />
+              }
+            >
+              {t('calendar.thumbnails')}
+            </TooltipTrigger>
+            <TooltipContent>{t(showThumbnails ? 'calendar.thumbnailsHide' : 'calendar.thumbnailsShow')}</TooltipContent>
+          </Tooltip>
+        )}
         {canWrite && (
           <Button variant="ghost" size="sm" className="max-md:min-h-11" onClick={() => setNoteDraft({ day: dayId(new Date()) })}>
             {t('calendarNotes.add')}
@@ -1622,6 +1804,7 @@ export function SocialCalendar({
                       {days.map((d) => {
                         const id = dayId(d);
                         const list = byDay.get(id) ?? [];
+                        const dayThumbDensity = effectiveThumbnailDensity(view, showThumbnails, list.length);
                         const daySlots = slotsOn.get(id) ?? [];
                         const dayBest = bestOn.get(id) ?? [];
                         const entries = condensedDayEntries(list.slice(0, shown), daySlots.slice(0, shown), dayBest);
@@ -1735,6 +1918,7 @@ export function SocialCalendar({
                                     slug={slug}
                                     names={names}
                                     condensed
+                                    thumbnailDensity={dayThumbDensity}
                                     draggable={!picking && groupMovable(group, may)}
                                     picked={picking && bulk ? picked.has(group.post.id) : null}
                                     onToggle={() => togglePick(group.post.id)}
@@ -1803,6 +1987,7 @@ export function SocialCalendar({
                 {days.map((d, dayIdx) => {
                   const id = dayId(d);
                   const list = byDay.get(id) ?? [];
+                  const dayThumbDensity = effectiveThumbnailDensity(view, showThumbnails, list.length);
                   const outside = view === 'month' && d.getMonth() !== anchor.getMonth();
                   const off = offCampaign.has(id);
                   const past = startOfDay(d).getTime() + DAY_MS <= Date.now();
@@ -1925,6 +2110,7 @@ export function SocialCalendar({
                             group={group}
                             slug={slug}
                             names={names}
+                            thumbnailDensity={dayThumbDensity}
                             draggable={!picking && groupMovable(group, may)}
                             picked={picking && bulk ? picked.has(group.post.id) : null}
                             onToggle={() => togglePick(group.post.id)}

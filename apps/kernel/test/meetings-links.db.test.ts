@@ -7,11 +7,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { Deal, MeetingLink, MeetingLinkSuggested, MeetingLinkTargets, MeetingOfTarget, ProjectMeeting } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
@@ -26,6 +27,7 @@ suite('meeting links on PostgreSQL (#2587)', () => {
   const dbName = `ludy_test_meeting_links_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let db: ReturnType<typeof createDb>;
   let rt: Runtime;
   let rtNoCrm: Runtime;
   let orgId = '';
@@ -86,7 +88,7 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     login.username = 'ludy_app';
     login.password = 'test-app-pw';
     pool = createPool({ connectionString: login.toString(), max: 4 });
-    const db = createDb(pool);
+    db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...projectsQueries],
@@ -944,5 +946,312 @@ suite('meeting links on PostgreSQL (#2587)', () => {
     expect(await refuses(exec('recorder', 'meetings.meeting.create', { title: 'Không có CRM', consentMethod: 'told_at_start', dealId: activeDeal }, rtNoCrm))).toBe('DEAL_LINK_UNAVAILABLE');
 
     expect(await countMeetings()).toBe(beforeRefusals);
+  });
+
+  it('enforces target read authorization in meetings.link.by_target for party, deal, and calendar_event (#10069)', async () => {
+    const m = await meeting('recorder', 'Họp công khai để kiểm tra quyền đích', 'org');
+    const pActive = await party('Công ty Hợp Lệ 10069');
+    const pErased = await party('Công ty Bị Xóa 10069');
+    const pDup = await party('Công ty Trùng 10069');
+    const pHidden = await party('Công ty Ẩn RLS 10069');
+    const dActive = await deal('recorder', pActive);
+    const dHidden = await deal('recorder', pActive);
+    const dDeleted = await deal('recorder', pActive);
+    const eRecorder = await event('recorder');
+    const eCancelled = await event('recorder');
+
+    const mHiddenDeal = await meeting('recorder', 'Họp gắn cơ hội ẩn', 'org');
+    const mDeletedDeal = await meeting('recorder', 'Họp gắn cơ hội đã xóa', 'org');
+
+    for (const p of [pActive, pErased, pDup, pHidden]) {
+      await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'party', targetId: p });
+    }
+    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: dActive });
+    await exec('recorder', 'meetings.link.add', { meetingId: mHiddenDeal, kind: 'deal', targetId: dHidden });
+    await exec('recorder', 'meetings.link.add', { meetingId: mDeletedDeal, kind: 'deal', targetId: dDeleted });
+    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'calendar_event', targetId: eRecorder });
+    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'calendar_event', targetId: eCancelled });
+
+    // Mutate targets after linking so links remain in ludy_meetings.meeting_link.
+    await admin((c) => c.query("UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2", [orgId, pErased]));
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, pDup, pActive]));
+    await exec('recorder', 'crm.deal.delete', { dealId: dDeleted, version: 1 });
+    await admin((c) => c.query("UPDATE ludy_kernel.calendar_event SET status = 'cancelled', cancelled_at = now() WHERE org_id = $1 AND id = $2", [orgId, eCancelled]));
+
+    // Active targets work (including uppercase UUIDs).
+    expect((await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'party', targetId: pActive.toUpperCase() })).map((r) => r.meetingId)).toEqual([m]);
+    expect((await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'deal', targetId: dActive.toUpperCase() })).map((r) => r.meetingId)).toEqual([m]);
+    expect((await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'calendar_event', targetId: eRecorder.toUpperCase() })).map((r) => r.meetingId)).toEqual([m]);
+
+    // Erased and merged duplicate parties never leak linked meetings.
+    expect(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'party', targetId: pErased })).toEqual([]);
+    expect(await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'party', targetId: pErased })).toEqual([]);
+    expect(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'party', targetId: pDup })).toEqual([]);
+    expect(await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'party', targetId: pDup })).toEqual([]);
+
+    // Deleted deal, uninstalled CRM, and org-disabled CRM never leak linked meetings.
+    expect(await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'deal', targetId: dDeleted })).toEqual([]);
+    expect(await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'deal', targetId: dActive }, rtNoCrm)).toEqual([]);
+
+    const mfa = { type: 'user' as const, userId: users.owner as string, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    await rt.execute('kernel.org.set_app', { module: 'crm', enabled: false }, { actor: mfa, orgId });
+    try {
+      expect(await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'deal', targetId: dActive })).toEqual([]);
+    } finally {
+      await rt.execute('kernel.org.set_app', { module: 'crm', enabled: true }, { actor: mfa, orgId });
+    }
+    expect((await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'deal', targetId: dActive })).map((r) => r.meetingId)).toEqual([m]);
+
+    // Cross-member calendar_event isolation and cancelled event exclusion: other/owner cannot probe recorder's calendarEventId even on an org-visible meeting.
+    expect(await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'calendar_event', targetId: eRecorder })).toEqual([]);
+    expect(await query<MeetingOfTarget[]>('owner', 'meetings.link.by_target', { kind: 'calendar_event', targetId: eRecorder })).toEqual([]);
+    expect(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'calendar_event', targetId: eCancelled })).toEqual([]);
+
+    // Restrictive RLS policies on party and deal prevent link probing.
+    await admin((c) => c.query(`CREATE POLICY test_hide_party_target_10069 ON ludy_kernel.party AS RESTRICTIVE FOR SELECT TO ludy_tenant USING (id <> '${pHidden}'::uuid)`));
+    await admin((c) => c.query(`CREATE POLICY test_hide_deal_target_10069 ON ludy_crm.deal AS RESTRICTIVE FOR SELECT TO ludy_tenant USING (id <> '${dHidden}'::uuid)`));
+    try {
+      expect(await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'party', targetId: pHidden })).toEqual([]);
+      expect(await query<MeetingOfTarget[]>('other', 'meetings.link.by_target', { kind: 'deal', targetId: dHidden })).toEqual([]);
+    } finally {
+      await admin((c) => c.query('DROP POLICY IF EXISTS test_hide_party_target_10069 ON ludy_kernel.party'));
+      await admin((c) => c.query('DROP POLICY IF EXISTS test_hide_deal_target_10069 ON ludy_crm.deal'));
+    }
+  });
+
+  it('degrades cleanly on MODULE_OFF and FORBIDDEN in projectIsOpen, meetingsOfTarget, project_card, and suggest (#10069)', async () => {
+    const proj = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án 10069', visibility: 'org' })).projectId;
+    const p = await party('Công ty Bền Vững 10069');
+    const d = await deal('recorder', p);
+    const m = await meeting('recorder', 'Họp kiểm tra MODULE_OFF và FORBIDDEN', 'org');
+    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'project', targetId: proj });
+    await exec('recorder', 'meetings.link.add', { meetingId: m, kind: 'deal', targetId: d });
+    const mSuggest = await meeting('recorder', 'Họp gợi ý khi CRM tắt hoặc bị chặn');
+    await exec('recorder', 'meetings.transcript.draft_store', {
+      meetingId: mSuggest,
+      segments: [{ startSeconds: 0, endSeconds: 5, speakerLabel: 'A', text: 'Công ty Bền Vững 10069 hỏi về gói kế toán năm.' }],
+    });
+
+    // Org-disabled Projects app: by_target, project_card, and link_targets degrade cleanly.
+    const mfa = { type: 'user' as const, userId: users.owner as string, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) };
+    await rt.execute('kernel.org.set_app', { module: 'projects', enabled: false }, { actor: mfa, orgId });
+    try {
+      expect(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'project', targetId: proj })).toEqual([]);
+      expect(await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: proj })).toEqual([]);
+      expect((await query<MeetingLinkTargets>('recorder', 'meetings.meeting.link_targets', {})).projects).toEqual([]);
+    } finally {
+      await rt.execute('kernel.org.set_app', { module: 'projects', enabled: true }, { actor: mfa, orgId });
+    }
+
+    // Simulated thrown FORBIDDEN and MODULE_OFF from Projects and CRM subqueries.
+    const makeRefusingRuntime = (code: 'FORBIDDEN' | 'MODULE_OFF', status: 403 | 404) =>
+      new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...meetingsCommands],
+        queries: [
+          ...kernelQueries({ inboundDomain: null }),
+          ...meetingsQueries,
+          defineQuery({
+            name: 'projects.project.titles',
+            input: z.strictObject({ projectIds: z.array(z.string()) }),
+            access: ['owner', 'admin', 'member', 'viewer'],
+            handler: async () => {
+              throw new DomainError(code, status, `Projects ${code}`);
+            },
+          }),
+          defineQuery({
+            name: 'projects.project.extension_link_targets',
+            input: z.strictObject({ projectId: z.string().optional() }),
+            access: ['owner', 'admin', 'member', 'viewer'],
+            handler: async () => {
+              throw new DomainError(code, status, `Projects ${code}`);
+            },
+          }),
+          defineQuery({
+            name: 'crm.deal.titles',
+            input: z.strictObject({ dealIds: z.array(z.string()) }),
+            access: ['owner', 'admin', 'member', 'viewer'],
+            handler: async () => {
+              throw new DomainError(code, status, `CRM ${code}`);
+            },
+          }),
+          defineQuery({
+            name: 'crm.party.deals',
+            input: z.strictObject({ partyId: z.string() }),
+            access: ['owner', 'admin', 'member', 'viewer'],
+            handler: async () => {
+              throw new DomainError(code, status, `CRM ${code}`);
+            },
+          }),
+          defineQuery({
+            name: 'crm.contact.meeting_facts',
+            input: z.strictObject({ targetKind: z.string(), targetId: z.string(), includeLinked: z.boolean() }),
+            access: ['owner', 'admin', 'member', 'viewer'],
+            handler: async () => {
+              throw new DomainError(code, status, `CRM ${code}`);
+            },
+          }),
+        ],
+      });
+
+    for (const [label, refusingRt] of [
+      ['FORBIDDEN', makeRefusingRuntime('FORBIDDEN', 403)],
+      ['MODULE_OFF', makeRefusingRuntime('MODULE_OFF', 404)],
+    ] as const) {
+      expect(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'project', targetId: proj }, refusingRt), label).toEqual([]);
+      expect(await query<MeetingOfTarget[]>('recorder', 'meetings.link.by_target', { kind: 'deal', targetId: d }, refusingRt), label).toEqual([]);
+      expect(await query<ProjectMeeting[]>('recorder', 'meetings.link.project_card', { projectId: proj }, refusingRt), label).toEqual([]);
+      expect((await query<MeetingLinkTargets>('recorder', 'meetings.meeting.link_targets', {}, refusingRt)).projects, label).toEqual([]);
+      const suggested = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: mSuggest }, refusingRt);
+      expect(suggested.parties.map((x) => x.partyId), label).toEqual([p]);
+      expect(suggested.deals, label).toEqual([]);
+    }
+  });
+
+  it('rejects retention-expired meetings, serializes concurrent meetingLinkAdd without 500, and locks Dy bundle on stale replacement (#10069)', async () => {
+    const p1 = await party('Công ty Đồng Thời 1');
+    const p2 = await party('Công ty Đồng Thời 2');
+    const d1 = await deal('recorder', p1);
+    const d2 = await deal('recorder', p1);
+    const proj1 = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án Đồng Thời 1', visibility: 'org' })).projectId;
+    const proj2 = (await exec<{ projectId: string }>('recorder', 'projects.project.create', { name: 'Dự án Đồng Thời 2', visibility: 'org' })).projectId;
+
+    // 1. Retention-expired meetings are refused by both link.add and link.remove.
+    const mExpired = await meeting('recorder', 'Họp hết hạn lưu văn bản 10069');
+    const existingLink = await exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mExpired, kind: 'party', targetId: p1 });
+    await admin((c) => c.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2', [orgId, mExpired]));
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: mExpired, kind: 'party', targetId: p2 }))).toBe('MEETING_NOT_FOUND');
+    expect(await refuses(exec('recorder', 'meetings.link.remove', { meetingId: mExpired, linkId: existingLink.id }))).toBe('MEETING_NOT_FOUND');
+
+    // Text retention date equal to today (VN day) is also expired per openMeeting.
+    const mTodayExpired = await meeting('recorder', 'Họp hết hạn hôm nay 10069');
+    await admin((c) =>
+      c.query("UPDATE ludy_meetings.meeting SET text_retention_date = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date WHERE org_id = $1 AND id = $2", [orgId, mTodayExpired]),
+    );
+    expect(await refuses(exec('recorder', 'meetings.link.add', { meetingId: mTodayExpired, kind: 'party', targetId: p1 }))).toBe('MEETING_NOT_FOUND');
+
+    // 2. Concurrent duplicate adds for same (kind, targetId) resolve idempotently with one row and one audit.
+    const mDup = await meeting('recorder', 'Họp gắn trùng đồng thời 10069');
+    const dupParties = await Promise.all([
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mDup, kind: 'party', targetId: p1 }),
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mDup, kind: 'party', targetId: p1 }),
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mDup, kind: 'party', targetId: p1 }),
+    ]);
+    expect(new Set(dupParties.map((l) => l.id)).size).toBe(1);
+    expect(await linkCount(mDup)).toBe(1);
+    expect((await audits('meetings.link.add', mDup)).length).toBe(1);
+
+    const dupDeals = await Promise.all([
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mDup, kind: 'deal', targetId: d1 }),
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mDup, kind: 'deal', targetId: d1 }),
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mDup, kind: 'deal', targetId: d1 }),
+    ]);
+    expect(new Set(dupDeals.map((l) => l.id)).size).toBe(1);
+
+    const dupProjects = await Promise.all([
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mDup, kind: 'project', targetId: proj1 }),
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mDup, kind: 'project', targetId: proj1 }),
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mDup, kind: 'project', targetId: proj1 }),
+    ]);
+    expect(new Set(dupProjects.map((l) => l.id)).size).toBe(1);
+    expect(await linkCount(mDup)).toBe(3);
+
+    // 3. Concurrent competing deal and project adds yield 1 success + 1 deterministic 409 conflict (never HTTP 500).
+    const mRace = await meeting('recorder', 'Họp tranh chấp liên kết đơn 10069');
+    const dealRace = await Promise.allSettled([
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mRace, kind: 'deal', targetId: d1 }),
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mRace, kind: 'deal', targetId: d2 }),
+    ]);
+    const dealFulfilled = dealRace.filter((r): r is PromiseFulfilledResult<MeetingLink> => r.status === 'fulfilled');
+    const dealRejected = dealRace.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(dealFulfilled).toHaveLength(1);
+    expect(dealRejected).toHaveLength(1);
+    expect(dealRejected[0]!.reason).toMatchObject({ code: 'MEETING_HAS_DEAL', status: 409 });
+
+    const projectRace = await Promise.allSettled([
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mRace, kind: 'project', targetId: proj1 }),
+      exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mRace, kind: 'project', targetId: proj2 }),
+    ]);
+    const projectFulfilled = projectRace.filter((r): r is PromiseFulfilledResult<MeetingLink> => r.status === 'fulfilled');
+    const projectRejected = projectRace.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(projectFulfilled).toHaveLength(1);
+    expect(projectRejected).toHaveLength(1);
+    expect(projectRejected[0]!.reason).toMatchObject({ code: 'MEETING_HAS_PROJECT', status: 409 });
+
+    // 4. Stale deal replacement acquires lockDyBundleMeeting('write') before modifying links.
+    const mBundle = await meeting('recorder', 'Họp thay thế cơ hội có khóa Dy 10069');
+    const dStale = await deal('recorder', p1);
+    await exec('recorder', 'meetings.link.add', { meetingId: mBundle, kind: 'deal', targetId: dStale });
+    await exec('recorder', 'crm.deal.delete', { dealId: dStale, version: 1 });
+
+    const lockClient = new pg.Client({ connectionString: adminUrl });
+    await lockClient.connect();
+    let replacementFinished = false;
+    let replacementPromise: Promise<MeetingLink> | null = null;
+    try {
+      await lockClient.query('BEGIN');
+      const lockKey = `meetings.dy_bundle:${orgId.toLowerCase()}:${mBundle.toLowerCase()}`;
+      await lockClient.query('SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended($1, 0))', [lockKey]);
+
+      replacementPromise = exec<MeetingLink>('recorder', 'meetings.link.add', { meetingId: mBundle, kind: 'deal', targetId: d2 }).then((res) => {
+        replacementFinished = true;
+        return res;
+      });
+
+      // Wait briefly until the add transaction blocks on the exclusive advisory lock in this test database.
+      let sawWaitingLock = false;
+      for (let i = 0; i < 40; i += 1) {
+        const waiting = await admin((c) =>
+          c.query<{ n: string }>(
+            "SELECT count(*)::text AS n FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND mode = 'ExclusiveLock' AND granted = false",
+          ),
+        );
+        if (Number(waiting.rows[0]!.n) > 0) {
+          sawWaitingLock = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(sawWaitingLock).toBe(true);
+      expect(replacementFinished).toBe(false);
+      await lockClient.query('COMMIT');
+    } catch (err) {
+      await lockClient.query('ROLLBACK').catch(() => {});
+      await replacementPromise?.catch(() => {});
+      throw err;
+    } finally {
+      await lockClient.end();
+    }
+
+    const replaced = await replacementPromise!;
+    expect(replaced.targetId).toBe(d2);
+    expect(replacementFinished).toBe(true);
+  });
+
+  it('truncates long transcripts safely without bisecting a UTF-16 surrogate pair at TRANSCRIPT_SCAN_MAX (#10069)', async () => {
+    const m = await meeting('recorder', 'Họp ranh giới UTF-16 10069');
+    const targetParty = await party('Công ty Ranh Giới');
+    const prefix = 'Công ty Ranh Giới ';
+    const chunkLen = 4000;
+    const segments: Array<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }> = [];
+    // 99 segments of 4000 UTF-16 units joined by single spaces occupy 99 * 4000 + 99 = 396,099 units before segment 99.
+    // Segment 99 puts a 2-unit emoji at offset 3900, placing its high surrogate at index 399,999 and low surrogate at 400,000.
+    for (let i = 0; i < 99; i += 1) {
+      const text = i === 0 ? `${prefix}${'a'.repeat(chunkLen - prefix.length)}` : 'a'.repeat(chunkLen);
+      segments.push({ startSeconds: i, endSeconds: i + 1, speakerLabel: 'A', text });
+    }
+    segments.push({
+      startSeconds: 99,
+      endSeconds: 100,
+      speakerLabel: 'A',
+      text: `${'b'.repeat(3900)}🚀${'c'.repeat(10)}`,
+    });
+
+    const joined = segments.map((s) => s.text).join(' ');
+    expect(joined.charCodeAt(400_000 - 1)).toBe(0xd83d);
+    expect(joined.charCodeAt(400_000)).toBe(0xde80);
+
+    await exec('recorder', 'meetings.transcript.draft_store', { meetingId: m, segments });
+    const suggested = await query<MeetingLinkSuggested>('recorder', 'meetings.link.suggest', { meetingId: m });
+    expect(suggested.parties).toEqual([{ partyId: targetParty, name: 'Công ty Ranh Giới', mentions: 1, invited: false }]);
   });
 });

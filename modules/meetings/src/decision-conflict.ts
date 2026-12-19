@@ -31,12 +31,24 @@ export const DECISION_CONFLICT_FEATURE = 'meetings.decision_conflict';
 // How many earlier meetings of the series are looked at: the newest ones, which is where a decision still in force is.
 const EARLIER_MEETINGS_MAX = 8;
 
-const clean = (value: unknown): string | null => {
+const CONTROL_AND_SPACE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\s]+/gu;
+
+export function cleanDecisionLine(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const text = value.replace(/\s+/gu, ' ').trim();
-  return text === '' ? null : Array.from(text).slice(0, DECISION_CONFLICT_LINE_MAX).join('');
-};
-const linesOf = (decisions: unknown): string[] => (Array.isArray(decisions) ? decisions.map(clean).filter((t): t is string => t !== null) : []);
+  const text = value.replace(CONTROL_AND_SPACE, ' ').trim();
+  if (text === '') return null;
+  if (text.length <= DECISION_CONFLICT_LINE_MAX) return text;
+  let out = '';
+  for (const ch of text) {
+    if (out.length + ch.length > DECISION_CONFLICT_LINE_MAX) break;
+    out += ch;
+  }
+  const trimmed = out.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+const linesOf = (decisions: unknown): string[] =>
+  Array.isArray(decisions) ? decisions.map(cleanDecisionLine).filter((t): t is string => t !== null) : [];
 
 async function readerOfDraft(trx: QueryContext['trx'], orgId: string, meetingId: string, userId: string) {
   const meeting = await openMeeting(trx, orgId, meetingId);
@@ -55,7 +67,7 @@ export const decisionConflictFacts = defineQuery({
     await readerOfDraft(ctx.trx, ctx.orgId, input.meetingId, userId);
     const own = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select('series_id')
+      .select(['series_id', sql<string>`coalesce(started_at, created_at)::text`.as('at')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .executeTakeFirst();
@@ -68,33 +80,45 @@ export const decisionConflictFacts = defineQuery({
       .executeTakeFirst();
     const draft = linesOf(draftRow?.decisions).slice(0, DECISION_CONFLICT_DRAFT_MAX);
     // No series, no earlier meeting to compare with (no guess from titles, as everywhere in Meetings).
-    if (own?.series_id == null || draft.length === 0) return zDecisionConflictFacts.parse({ draft, earlier: [] });
-    const meetings = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select(['id', sql<string>`to_char(coalesce(started_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')`.as('held_on')])
-      .where('org_id', '=', ctx.orgId)
-      .where('series_id', '=', own.series_id)
-      .where('id', '<>', input.meetingId)
+    if (!own || own.series_id === null || draft.length === 0) return zDecisionConflictFacts.parse({ draft, earlier: [] });
+    // Published rows only, joined under the caller's own row security (a published result is read by the readers of its meeting)
+    // before applying the meeting cap, so draft-only or decision-less meetings cannot starve older meetings with published decisions.
+    const rows = await ctx.trx
+      .selectFrom('ludy_meetings.meeting as m')
+      .innerJoin('ludy_meetings.meeting_result as r', (join) =>
+        join.onRef('r.org_id', '=', 'm.org_id').onRef('r.meeting_id', '=', 'm.id').on('r.stage', '=', 'published'),
+      )
+      .select([
+        'm.id',
+        sql<string>`pg_catalog.to_char(coalesce(m.started_at, m.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')`.as('held_on'),
+        'r.decisions',
+      ])
+      .where('m.org_id', '=', ctx.orgId)
+      .where('r.org_id', '=', ctx.orgId)
+      .where('m.series_id', '=', own.series_id)
+      .where('m.id', '<>', input.meetingId)
+      .where(sql<boolean>`(coalesce(m.started_at, m.created_at), m.id) < (${own.at}::timestamptz, ${input.meetingId}::uuid)`)
       // A meeting past its text date is gone for every reader; the nightly purge may not have run yet.
-      .where(sql<boolean>`(text_retention_date IS NULL OR text_retention_date > ${vnDay(new Date())}::date)`)
-      .orderBy(sql`coalesce(started_at, created_at)`, 'desc')
-      .orderBy('id', 'desc')
+      .where(sql<boolean>`(m.text_retention_date IS NULL OR m.text_retention_date > ${vnDay(new Date())}::date)`)
+      .where(sql<boolean>`pg_catalog.jsonb_array_length(r.decisions) > 0`)
+      .where(
+        sql<boolean>`EXISTS (
+          SELECT 1
+          FROM pg_catalog.jsonb_array_elements(r.decisions) AS d(value)
+          WHERE pg_catalog.jsonb_typeof(d.value) = 'string'
+            AND (d.value #>> '{}') !~ '^[[:space:]]*$'
+        )`,
+      )
+      .orderBy(sql`coalesce(m.started_at, m.created_at)`, 'desc')
+      .orderBy('m.id', 'desc')
       .limit(EARLIER_MEETINGS_MAX)
       .execute();
-    if (meetings.length === 0) return zDecisionConflictFacts.parse({ draft, earlier: [] });
-    // Published rows only, read under the caller's own row security (a published result is read by the readers of its meeting).
-    const results = await ctx.trx
-      .selectFrom('ludy_meetings.meeting_result')
-      .select(['meeting_id', 'decisions'])
-      .where('org_id', '=', ctx.orgId)
-      .where('stage', '=', 'published')
-      .where('meeting_id', 'in', meetings.map((m) => m.id))
-      .execute();
     const earlier: DecisionConflictFacts['earlier'] = [];
-    for (const m of meetings) {
-      for (const text of linesOf(results.find((r) => r.meeting_id === m.id)?.decisions)) {
+    for (const row of rows) {
+      if (earlier.length >= DECISION_CONFLICT_EARLIER_MAX) break;
+      for (const text of linesOf(row.decisions)) {
         if (earlier.length >= DECISION_CONFLICT_EARLIER_MAX) break;
-        earlier.push({ meetingId: m.id, heldOn: m.held_on, text });
+        earlier.push({ meetingId: row.id, heldOn: row.held_on, text });
       }
     }
     return zDecisionConflictFacts.parse({ draft, earlier });

@@ -68,6 +68,8 @@ export const NOTIFYING_EVENTS = [
   'social.variant.outperforming',
   // An assigned post's due date a day away, or passed (#1359).
   'social.post.due_reminder',
+  // Urgent complaint or negative spike from BYO social listening (#9894).
+  'social.listening.urgent_alert',
   // Not a notice: a member's links stop working when they lose the right to make them (#625).
   'kernel.member.removed',
   'kernel.member.role_changed',
@@ -337,6 +339,37 @@ async function planFor(ctx: CommandContext, type: string, payload: unknown): Pro
       const users = (await deciders(ctx)).filter((u) => !done(u));
       return { ...base, kind: 'review_reminder', users, postId: e.data.post_id, detail: { stage: e.data.stage } };
     }
+    case 'social.listening.urgent_alert': {
+      const e = z
+        .object({
+          item_id: zId,
+          source_id: zId.nullable().optional(),
+          sentiment: z.enum(['negative', 'urgent_complaint']),
+          spiked: z.boolean().optional(),
+          spike_count: z.number().int().min(0).max(100_000).optional(),
+        })
+        .safeParse(payload);
+      if (!e.success) return null;
+      const item = await ctx.trx
+        .selectFrom('ludy_social.listening_item')
+        .select(['id', 'source_label', 'platform', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', e.data.item_id)
+        .executeTakeFirst();
+      if (!item || item.status === 'resolved' || item.status === 'dismissed') return null;
+      return {
+        ...base,
+        kind: 'listening_urgent',
+        users: await deciders(ctx),
+        postId: null,
+        detail: {
+          source: item.source_label.slice(0, 120),
+          platform: item.platform.slice(0, 64),
+          sentiment: e.data.sentiment,
+          ...(e.data.spiked && e.data.spike_count ? { spiked: '1', count: String(e.data.spike_count) } : {}),
+        },
+      };
+    }
     default:
       return null;
   }
@@ -355,6 +388,7 @@ export const MAILED_KINDS: ReadonlySet<SocialNotificationKind> = new Set([
   // An assignment and its due date (#1359): the assignee must act on both.
   'assigned',
   'assignment_due',
+  'listening_urgent',
 ]);
 export const NOTIFICATION_MAIL_TEMPLATE = 'social.notification';
 // The kinds that also go out as browser push (#1238): the mailed ones.
@@ -403,6 +437,9 @@ function subjectOf(kind: SocialNotificationKind, detail: Record<string, string>,
       return detail.count ? `Bạn được giao ${detail.count} bài` : `Bạn được giao một bài${about}`;
     case 'assignment_due':
       return `${detail.stage === 'overdue' ? 'Bài được giao cho bạn đã quá hạn' : 'Bài được giao cho bạn sắp đến hạn'}${about}`;
+    case 'listening_urgent':
+      if (detail.spiked === '1' && detail.count) return `Phát hiện ${detail.count} phản hồi tiêu cực cần kiểm tra trên Social Listening`;
+      return `Có phản hồi khẩn cấp cần kiểm tra${detail.source ? ` từ ${oneLine(detail.source, 60)}` : ''}`;
     default:
       return `Kênh ${channel ? oneLine(channel, 60) : 'mạng xã hội'} cần kết nối lại`;
   }
@@ -417,6 +454,8 @@ export function notificationPath(slug: string, kind: SocialNotificationKind, pos
   // The late posts a long switch-off failed (#3462): the posts that need a person.
   if (kind === 'failed') return `/${slug}/social?tab=attention`;
   if (kind === 'assigned') return `/${slug}/social?assignee=me`;
+  // Slice 2 (#9894) adds /social/listening; until then, link to the existing attention view rather than a 404.
+  if (kind === 'listening_urgent') return `/${slug}/social?tab=attention`;
   return `/${slug}/social/channels`;
 }
 
@@ -474,6 +513,7 @@ async function mailNotifications(ctx: CommandContext, plan: Plan, created: reado
         ...(plan.kind === 'failed' && plan.detail.late && plan.detail.count ? { count: plan.detail.count, late: '1' } : {}),
         // The due date in the post's own time zone (#1359).
         ...(plan.kind === 'assignment_due' ? { stage: plan.detail.stage ?? null, due: plan.detail.due ? dueLabel(new Date(plan.detail.due), post?.time_zone ?? null) : null } : {}),
+        ...(plan.kind === 'listening_urgent' && plan.detail.spiked === '1' && plan.detail.count ? { spiked: '1', count: plan.detail.count } : {}),
         path,
       },
       status: 'queued',

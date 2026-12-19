@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit and SSR rendering tests for #4001 Slice 3: draft PII redaction review UI,
-// quiet pre-publish nudge, D1-D5 disclosures, selection caps, and localized REDACTION_* error handling.
+// Unit, SSR, and mounted DOM tests for #4001 Slice 3 and #10028: draft PII redaction review UI,
+// quiet pre-publish nudge, D1-D5 disclosures, selection caps, localized REDACTION_* error handling,
+// meeting-switch isolation, double-submit and empty-payload guards, and scoped cache invalidation.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   REDACTION_CANDIDATES_MAX,
   REDACTION_MARK_BY_KIND,
@@ -14,6 +15,7 @@ import {
   type Chapter,
   type MeetingResults as ResultsData,
   type RedactionCandidate,
+  type RedactionSelection,
   type Transcript,
   type TranscriptRedactCandidates,
   type TranscriptRedacted,
@@ -22,32 +24,190 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog, translatorFor } from '../src/i18n/runtime.ts';
 import { ApiError, describeError } from '../src/lib/errors.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
-const client = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
+type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void };
+type RedactCallInput = { meetingId: string; confirmed: boolean; items: RedactionSelection[] };
+
+const mockState = vi.hoisted(() => ({
+  client: null as unknown as QueryClient,
+  candidatesByMeeting: {} as Record<string, TranscriptRedactCandidates>,
+  candidateFetchCalls: [] as string[],
+  redactCalls: [] as RedactCallInput[],
+  redactQueue: [] as Array<{ value: TranscriptRedacted } | { error: unknown } | { deferred: { promise: Promise<TranscriptRedacted> } }>,
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   const { describeError: describeErr } = await import('../src/lib/errors.ts');
   const { activeLocale, translator } = await import('../src/i18n/runtime.ts');
-  client.current = new QC();
+  mockState.client = new QC({
+    defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
+  });
+  const operationKey = (path: string[], opts?: { input?: unknown; type?: string }) => [
+    path,
+    {
+      ...(opts?.input !== undefined ? { input: opts.input } : {}),
+      ...(opts?.type !== undefined ? { type: opts.type } : {}),
+    },
+  ];
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryKey') {
+          return (opts?: { input?: unknown }) => operationKey(path, { input: opts?.input, type: 'query' });
+        }
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: Record<string, unknown> }) => {
+            const queryKey = operationKey(path, { input: opts?.input, type: 'query' });
+            const route = path.join('.');
+            return {
+              queryKey,
+              queryFn: async () => {
+                const meetingId = typeof opts?.input?.meetingId === 'string' ? opts.input.meetingId : '';
+                if (route === 'meetings.transcript.redactCandidates' && mockState.candidatesByMeeting[meetingId] !== undefined) {
+                  mockState.candidateFetchCalls.push(meetingId);
+                  return structuredClone(mockState.candidatesByMeeting[meetingId]);
+                }
+                const cached = mockState.client.getQueryData(queryKey);
+                if (cached !== undefined) return cached;
+                throw new Error(`not fetched: ${route}`);
+              },
+            };
+          };
+        }
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
-        if (prop === 'key') return () => path;
+        if (prop === 'key') return (opts?: { input?: unknown; type?: string }) => operationKey(path, opts);
+        if (prop === 'call') {
+          return async (input: unknown) => {
+            const route = path.join('.');
+            if (route === 'meetings.transcript.redact') {
+              const payload = input as RedactCallInput;
+              mockState.redactCalls.push(payload);
+              const next = mockState.redactQueue.shift();
+              if (next && 'deferred' in next) return next.deferred.promise;
+              if (next && 'error' in next) throw next.error;
+              if (next && 'value' in next) return next.value;
+              return {
+                meetingId: payload.meetingId,
+                redactedCount: payload.items.length,
+                countsByKind: { email: 0, phone: payload.items.length, national_id: 0, tax_code: 0, bank_account: 0 },
+                droppedVyResults: 0,
+                cancelledVyRuns: 0,
+                droppedTranslations: 0,
+                droppedQueuedMails: 0,
+                droppedOwnNotes: 0,
+                tasksKeepTitle: 0,
+                taskIds: [],
+                tasksOpenable: 0,
+              } satisfies TranscriptRedacted;
+            }
+            throw new Error(`unexpected rpc call: ${route}`);
+          };
+        }
         return node([...path, prop]);
       },
     });
   return {
     orpc: node([]),
-    queryClient: client.current,
+    queryClient: mockState.client,
     errorMessage: (error: unknown) => describeErr(error, translator(), activeLocale()),
     extractMeetingTranscriptDocx: vi.fn(),
   };
 });
 
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      disabled,
+      onCheckedChange,
+      ...rest
+    }: {
+      checked?: boolean;
+      disabled?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+      [k: string]: unknown;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        'aria-checked': Boolean(checked),
+        disabled: Boolean(disabled),
+        onClick: () => {
+          if (!disabled) onCheckedChange?.(!checked);
+        },
+        ...rest,
+      }),
+  };
+});
+
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createContext, createElement: h, useContext } = await import('react');
+  const Ctx = createContext<{ open: boolean; onOpenChange: (next: boolean) => void }>({
+    open: false,
+    onOpenChange: () => undefined,
+  });
+  return {
+    Dialog: ({ open, onOpenChange, children }: { open: boolean; onOpenChange?: (next: boolean) => void; children?: ReactNode }) =>
+      h(Ctx.Provider, { value: { open, onOpenChange: onOpenChange ?? (() => undefined) } }, children),
+    DialogTrigger: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(Ctx);
+      return h('button', { type: 'button', onClick: () => ctx.onOpenChange(true), ...rest }, children);
+    },
+    DialogContent: ({
+      children,
+      closeLabel,
+      finalFocus: _finalFocus,
+      showCloseButton: _showCloseButton,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel?: string;
+      finalFocus?: unknown;
+      showCloseButton?: boolean;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(Ctx);
+      if (!ctx.open) return null;
+      return h(
+        'div',
+        { role: 'dialog', ...rest },
+        children,
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-label': closeLabel ?? 'Close',
+            'data-testid': 'redaction-dialog-close',
+            onClick: () => ctx.onOpenChange(false),
+          },
+          'x',
+        ),
+      );
+    },
+    DialogHeader: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('header', rest, children),
+    DialogTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('h2', rest, children),
+    DialogDescription: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('p', rest, children),
+    DialogFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+    DialogClose: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(Ctx);
+      return h('button', { type: 'button', onClick: () => ctx.onOpenChange(false), ...rest }, children);
+    },
+  };
+});
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const { orpc } = await import('../src/lib/api.ts');
 const {
+  DraftRedactionDialog,
   RedactionNudge,
   RedactionReviewContent,
   buildCandidateExcerpt,
@@ -59,6 +219,7 @@ const {
   formatCandidateCount,
   isRedactionReloadableError,
   resolveCandidateSource,
+  resolveRedactionSubmitItems,
   syncSelectedKeys,
   toRedactionSelections,
   toggleCandidateSelection,
@@ -68,13 +229,52 @@ const { MeetingTranscript } = await import('../src/components/meeting-transcript
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
 const UUID_MEETING = '01950000-0000-7000-8000-000000000001';
+const UUID_MEETING_B = '01950000-0000-7000-8000-000000000099';
 const UUID_SEG = '01950000-0000-7000-8000-000000000002';
+const UUID_SEG_B = '01950000-0000-7000-8000-000000000092';
 const UUID_RES = '01950000-0000-7000-8000-000000000003';
 const UUID_ITEM = '01950000-0000-7000-8000-000000000004';
 const UUID_CHAP = '01950000-0000-7000-8000-000000000005';
 const UUID_NOTE = '01950000-0000-7000-8000-000000000006';
 const UUID_LABEL = '01950000-0000-7000-8000-000000000007';
 const VERSION = '2026-11-22T10:00:00.000000Z';
+
+function makeDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeRedactedResult(meetingId: string, redactedCount = 1): TranscriptRedacted {
+  return {
+    meetingId,
+    redactedCount,
+    countsByKind: { email: 0, phone: redactedCount, national_id: 0, tax_code: 0, bank_account: 0 },
+    droppedVyResults: 0,
+    cancelledVyRuns: 0,
+    droppedTranslations: 0,
+    droppedQueuedMails: 0,
+    droppedOwnNotes: 0,
+    tasksKeepTitle: 0,
+    taskIds: [],
+    tasksOpenable: 0,
+  };
+}
+
+function clickNode(node: FakeDomNode | null | undefined): void {
+  if (!node) throw new Error('Expected DOM node to click');
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 30; i += 1) {
+    await Promise.resolve();
+  }
+}
 
 function makeCandidate(over: Partial<RedactionCandidate> = {}): RedactionCandidate {
   return {
@@ -96,7 +296,7 @@ function render(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   setActiveLocale(locale);
   try {
     return renderToStaticMarkup(
-      <QueryClientProvider client={client.current}>
+      <QueryClientProvider client={mockState.client}>
         <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
           {node}
         </IntlProvider>
@@ -260,6 +460,18 @@ describe('meeting redaction helpers (#4001 Slice 3)', () => {
         version: VERSION,
       },
     ]);
+
+    // Stale selected keys that resolve to zero candidates must return null rather than an empty items array (#10028).
+    const activeCandidate = makeCandidate({ startPos: 10, endPos: 22 });
+    expect(resolveRedactionSubmitItems([activeCandidate], new Set())).toBeNull();
+    expect(resolveRedactionSubmitItems([activeCandidate], new Set(['transcript_segment.text:stale:0:999']))).toBeNull();
+    expect(resolveRedactionSubmitItems([], new Set([candidateKey(activeCandidate)]))).toBeNull();
+    expect(
+      resolveRedactionSubmitItems(
+        [activeCandidate],
+        new Set(['transcript_segment.text:stale:0:999', candidateKey(activeCandidate)]),
+      ),
+    ).toHaveLength(1);
   });
 
   it('renders localized vi and en error messages for all REDACTION_* codes and VY_RUN_BUSY (never raw English DomainError in vi)', () => {
@@ -287,8 +499,12 @@ describe('meeting redaction helpers (#4001 Slice 3)', () => {
   });
 });
 
+function setCache(queryKey: readonly unknown[], value: unknown): void {
+  mockState.client.setQueryData(queryKey, value);
+}
+
 describe('meeting redaction SSR components (#4001 Slice 3)', () => {
-  beforeEach(() => client.current.clear());
+  beforeEach(() => mockState.client.clear());
 
   it('shows quiet pre-publish nudge with count and truncated 2000+ without blocking publish, and hides for 0 candidates or non-recorder', () => {
     const draftResults: ResultsData = {
@@ -299,10 +515,10 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       published: null,
       items: [],
     };
-    client.current.setQueryData(['meetings', 'results', 'get'], draftResults);
-    client.current.setQueryData(['meetings', 'results', 'summaryStatus'], { meetingId: UUID_MEETING, enabled: false });
-    client.current.setQueryData(['org', 'get'], { members: [] });
-    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates'], {
+    mockState.client.setQueryData(orpc.meetings.results.get.queryKey({ input: { meetingId: UUID_MEETING } }), draftResults);
+    setCache(orpc.meetings.results.summaryStatus.queryKey({ input: { meetingId: UUID_MEETING } }), { meetingId: UUID_MEETING, enabled: false });
+    setCache(orpc.org.get.queryKey(), { members: [] });
+    mockState.client.setQueryData(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING } }), {
       meetingId: UUID_MEETING,
       titleEditable: true,
       candidates: [makeCandidate()],
@@ -321,7 +537,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(truncHtml).toContain('2000+');
 
     // Zero candidates renders no clutter.
-    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates'], {
+    mockState.client.setQueryData(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING } }), {
       meetingId: UUID_MEETING,
       titleEditable: true,
       candidates: [],
@@ -331,13 +547,13 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     expect(htmlClean).not.toContain('data-testid="redaction-prepublish-nudge"');
 
     // Non-recorder never sees nudge even with candidates in cache.
-    client.current.setQueryData(['meetings', 'results', 'get'], {
+    mockState.client.setQueryData(orpc.meetings.results.get.queryKey({ input: { meetingId: UUID_MEETING } }), {
       ...draftResults,
       isRecorder: false,
       draft: null,
       published: { id: UUID_RES, feature: 'manual', stage: 'published', summary: 'Đã chia sẻ', decisions: [], tainted: false },
     });
-    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates'], {
+    mockState.client.setQueryData(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING } }), {
       meetingId: UUID_MEETING,
       titleEditable: false,
       candidates: [makeCandidate()],
@@ -481,8 +697,8 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
       stage: 'draft',
       segments: [{ id: UUID_SEG, startSeconds: 15, endSeconds: 20, speakerLabel: 'An', text: 'Gọi 0912 345 678', stage: 'draft', corrected: false, source: 'ludy' }],
     };
-    client.current.setQueryData(['meetings', 'transcript', 'get'], transcript);
-    client.current.setQueryData(['meetings', 'transcript', 'redactCandidates'], {
+    mockState.client.setQueryData(orpc.meetings.transcript.get.queryKey({ input: { meetingId: UUID_MEETING } }), transcript);
+    mockState.client.setQueryData(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING } }), {
       meetingId: UUID_MEETING,
       titleEditable: true,
       candidates: [makeCandidate()],
@@ -492,7 +708,7 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     const recorderHtml = render(<MeetingTranscript meetingId={UUID_MEETING} />, 'vi');
     expect(recorderHtml).toContain('data-testid="transcript-redaction-nudge"');
 
-    client.current.setQueryData(['meetings', 'transcript', 'get'], { ...transcript, isRecorder: false, stage: 'published' });
+    mockState.client.setQueryData(orpc.meetings.transcript.get.queryKey({ input: { meetingId: UUID_MEETING } }), { ...transcript, isRecorder: false, stage: 'published' });
     const readerHtml = render(<MeetingTranscript meetingId={UUID_MEETING} />, 'vi');
     expect(readerHtml).not.toContain('data-testid="transcript-redaction-nudge"');
   });
@@ -622,5 +838,611 @@ describe('meeting redaction SSR components (#4001 Slice 3)', () => {
     );
     expect(htmlReloadPending).toMatch(/<button[^>]*disabled=""[^>]*data-loading=""[^>]*aria-busy="true"[^>]*data-testid="redaction-reload"/);
     expect(htmlReloadPending).toContain(escapeHtml(viMessages.meetings.redaction.reloadPrompt));
+  });
+});
+
+describe('DraftRedactionDialog isolation, submit guards, and scoped invalidation (#10028)', () => {
+  const domHarness = createScopedDomHarness(() => {
+    mockState.client.clear();
+    mockState.candidatesByMeeting = {};
+    mockState.candidateFetchCalls.length = 0;
+    mockState.redactCalls.length = 0;
+    mockState.redactQueue.length = 0;
+  });
+
+  beforeEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await domHarness.teardownScopedDom();
+  });
+
+  function mount(locale: 'vi' | 'en' = 'vi') {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    return {
+      container,
+      render: async (node: ReactNode) => {
+        await act(async () => {
+          root.render(
+            <QueryClientProvider client={mockState.client}>
+              <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale) as never}>
+                {node}
+              </IntlProvider>
+            </QueryClientProvider>,
+          );
+          await flushMicrotasks();
+        });
+      },
+      unmount: async () => {
+        await act(async () => {
+          root.unmount();
+          await flushMicrotasks();
+        });
+        domHarness.setMountedRoot(null);
+      },
+    };
+  }
+
+  function seedMeetingCache(meetingId: string, candidate: RedactionCandidate): void {
+    const candidatesData: TranscriptRedactCandidates = {
+      meetingId,
+      titleEditable: true,
+      candidates: [candidate],
+      truncated: false,
+    };
+    mockState.candidatesByMeeting[meetingId] = candidatesData;
+    mockState.client.setQueryData(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId } }), candidatesData);
+    setCache(orpc.meetings.get.queryKey({ input: { meetingId } }), { id: meetingId, title: 'Meeting' });
+    setCache(orpc.meetings.transcript.get.queryKey({ input: { meetingId } }), { meetingId, segments: [] });
+    setCache(orpc.meetings.transcript.status.queryKey({ input: { meetingId } }), { state: 'none' });
+    setCache(orpc.meetings.results.get.queryKey({ input: { meetingId } }), { meetingId, items: [] });
+    setCache(orpc.meetings.results.chaptersGet.queryKey({ input: { meetingId } }), { draft: [], published: [] });
+    setCache(orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }), { body: '' });
+    setCache(orpc.meetings.label.list.queryKey({ input: { meetingId } }), { labels: [] });
+    setCache(orpc.meetings.translation.get.queryKey({ input: { meetingId } }), { meetingId, translations: [] });
+    setCache(orpc.meetings.followup.draft.queryKey({ input: { meetingId } }), { meetingId });
+    setCache(orpc.meetings.liveStatus.queryKey({ input: { meetingId } }), { active: false });
+    setCache(orpc.meetings.speakingStyle.get.queryKey({ input: { meetingId } }), { speakers: [] });
+    setCache(orpc.meetings.tracker.hits.queryKey({ input: { meetingId } }), { hits: [] });
+    setCache(orpc.meetings.ask.lines.queryKey({ input: { question: 'contact', meetingId } }), { lines: [] });
+  }
+
+  it('isolates Meeting B from an in-flight Meeting A redaction completion, close lock, and cache invalidation', async () => {
+    const candA = makeCandidate({ targetId: UUID_SEG, matchText: '0912 345 678' });
+    const candB = makeCandidate({ kind: 'email', targetId: UUID_SEG_B, matchText: 'meeting-b@example.com' });
+    seedMeetingCache(UUID_MEETING, candA);
+    seedMeetingCache(UUID_MEETING_B, candB);
+    mockState.client.setQueryData(orpc.meetings.list.queryKey({ input: { limit: 200 } }), []);
+    setCache(orpc.meetings.search.queryKey({ input: { q: '0912', limit: 20, offset: 0 } }), { hits: [], hasMore: false, capped: false });
+
+    const deferredA = makeDeferred<TranscriptRedacted>();
+    mockState.redactQueue.push({ deferred: deferredA });
+
+    const onOpenChangeA = vi.fn();
+    const onRedactedA = vi.fn();
+    const onOpenChangeB = vi.fn();
+    const onRedactedB = vi.fn();
+
+    const { container, render: renderTree } = mount('vi');
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open
+        onOpenChange={onOpenChangeA}
+        sources={{}}
+        enabled
+        onRedacted={onRedactedA}
+      />,
+    );
+
+    const confirmA = container.querySelector('[data-testid="redaction-confirm"]');
+    expect(confirmA?.disabled).toBe(false);
+
+    await act(async () => {
+      clickNode(confirmA);
+      await flushMicrotasks();
+    });
+    expect(mockState.redactCalls).toHaveLength(1);
+    expect(mockState.redactCalls[0]?.meetingId).toBe(UUID_MEETING);
+    expect(mockState.redactCalls[0]?.items).toHaveLength(1);
+
+    // Close and Cancel are locked while Meeting A is actively submitting.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-dialog-close"]'));
+      clickNode(container.querySelector('[data-testid="redaction-cancel"]'));
+      await flushMicrotasks();
+    });
+    expect(onOpenChangeA).not.toHaveBeenCalled();
+
+    // Switch to Meeting B while Meeting A's RPC is still in flight.
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING_B}
+        open
+        onOpenChange={onOpenChangeB}
+        sources={{}}
+        enabled
+        onRedacted={onRedactedB}
+      />,
+    );
+
+    // Meeting B is not locked or pending from Meeting A's in-flight mutation.
+    const confirmB = container.querySelector('[data-testid="redaction-confirm"]');
+    expect(confirmB?.disabled).toBe(false);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-dialog-close"]'));
+      await flushMicrotasks();
+    });
+    expect(onOpenChangeB).toHaveBeenCalledWith(false);
+    onOpenChangeB.mockClear();
+
+    // Meeting A's RPC resolves late: must invalidate Meeting A (+ list/search) and never touch Meeting B's callbacks, dialog, or per-meeting queries.
+    const invalidateSpy = vi.spyOn(mockState.client, 'invalidateQueries');
+    await act(async () => {
+      deferredA.resolve(makeRedactedResult(UUID_MEETING, 1));
+      await flushMicrotasks();
+    });
+
+    expect(onRedactedA).not.toHaveBeenCalled();
+    expect(onRedactedB).not.toHaveBeenCalled();
+    expect(onOpenChangeB).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="redaction-dialog"]')).not.toBeNull();
+    expect(
+      invalidateSpy.mock.calls.some(([filter]) => JSON.stringify(filter?.queryKey) === JSON.stringify(orpc.meetings.key())),
+    ).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.translation.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.ask.lines.queryKey({ input: { question: 'contact', meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.list.queryKey({ input: { limit: 200 } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.search.queryKey({ input: { q: '0912', limit: 20, offset: 0 } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.get.queryKey({ input: { meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.ask.lines.queryKey({ input: { question: 'contact', meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+  });
+
+  it('prevents Meeting A errors from leaking onto Meeting B both when switching in-flight and when switching while closed', async () => {
+    const candA = makeCandidate({ targetId: UUID_SEG });
+    const candB = makeCandidate({ targetId: UUID_SEG_B });
+    seedMeetingCache(UUID_MEETING, candA);
+    seedMeetingCache(UUID_MEETING_B, candB);
+
+    const deferredA = makeDeferred<TranscriptRedacted>();
+    mockState.redactQueue.push({ deferred: deferredA });
+
+    const { container, render: renderTree } = mount('vi');
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open
+        onOpenChange={() => undefined}
+        sources={{}}
+        enabled
+        onRedacted={() => undefined}
+      />,
+    );
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-confirm"]'));
+      await flushMicrotasks();
+    });
+
+    // Switch to Meeting B before Meeting A rejects.
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING_B}
+        open
+        onOpenChange={() => undefined}
+        sources={{}}
+        enabled
+        onRedacted={() => undefined}
+      />,
+    );
+
+    await act(async () => {
+      deferredA.reject(new ApiError('REDACTION_STALE', 409, 'This draft changed since you reviewed it'));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="redaction-error"]')).toBeNull();
+
+    // Now fail while staying on Meeting B, close the dialog, switch back to Meeting A while closed, then open Meeting A.
+    mockState.redactQueue.push({ error: new ApiError('REDACTION_STALE', 409, 'This draft changed since you reviewed it') });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-confirm"]'));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="redaction-error"]')).not.toBeNull();
+
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING_B}
+        open={false}
+        onOpenChange={() => undefined}
+        sources={{}}
+        enabled
+        onRedacted={() => undefined}
+      />,
+    );
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open={false}
+        onOpenChange={() => undefined}
+        sources={{}}
+        enabled
+        onRedacted={() => undefined}
+      />,
+    );
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open
+        onOpenChange={() => undefined}
+        sources={{}}
+        enabled
+        onRedacted={() => undefined}
+      />,
+    );
+    expect(container.querySelector('[data-testid="redaction-error"]')).toBeNull();
+  });
+
+  it('preserves per-meeting in-flight lock across A -> B -> A return and programmatic reopen, and guards unmount', async () => {
+    const candA = makeCandidate({ targetId: UUID_SEG });
+    const candB = makeCandidate({ targetId: UUID_SEG_B });
+    seedMeetingCache(UUID_MEETING, candA);
+    seedMeetingCache(UUID_MEETING_B, candB);
+
+    const firstA = makeDeferred<TranscriptRedacted>();
+    const secondA = makeDeferred<TranscriptRedacted>();
+    mockState.redactQueue.push({ deferred: firstA }, { deferred: secondA });
+
+    const onOpenChange = vi.fn();
+    const onRedacted = vi.fn();
+
+    const { container, render: renderTree, unmount } = mount('vi');
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open
+        onOpenChange={onOpenChange}
+        sources={{}}
+        enabled
+        onRedacted={onRedacted}
+      />,
+    );
+
+    // Start seq 1 on Meeting A, switch to B, return to A while seq 1 is still in flight.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-confirm"]'));
+      await flushMicrotasks();
+    });
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING_B}
+        open
+        onOpenChange={onOpenChange}
+        sources={{}}
+        enabled
+        onRedacted={onRedacted}
+      />,
+    );
+    expect(container.querySelector('[data-testid="redaction-confirm"]')?.disabled).toBe(false);
+
+    // Returning to Meeting A while seq 1 is still in flight keeps A locked so a duplicate concurrent RPC cannot fire.
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open
+        onOpenChange={onOpenChange}
+        sources={{}}
+        enabled
+        onRedacted={onRedacted}
+      />,
+    );
+    expect(container.querySelector('[data-testid="redaction-confirm"]')?.disabled).toBe(true);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-confirm"]'));
+      await flushMicrotasks();
+    });
+    expect(mockState.redactCalls).toHaveLength(1);
+
+    // Programmatic close + reopen on Meeting A while seq 1 is still in flight also preserves the lock.
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open={false}
+        onOpenChange={onOpenChange}
+        sources={{}}
+        enabled
+        onRedacted={onRedacted}
+      />,
+    );
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open
+        onOpenChange={onOpenChange}
+        sources={{}}
+        enabled
+        onRedacted={onRedacted}
+      />,
+    );
+    expect(container.querySelector('[data-testid="redaction-confirm"]')?.disabled).toBe(true);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-confirm"]'));
+      await flushMicrotasks();
+    });
+    expect(mockState.redactCalls).toHaveLength(1);
+
+    // When seq 1 settles with error on active Meeting A, lock releases and allows a clean retry.
+    await act(async () => {
+      firstA.reject(new ApiError('REDACTION_STALE', 409, 'stale'));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="redaction-error"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="redaction-confirm"]')?.disabled).toBe(false);
+
+    // Start seq 2, then unmount while still in flight: cache invalidates for Meeting A, callbacks do not run.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-confirm"]'));
+      await flushMicrotasks();
+    });
+    expect(mockState.redactCalls).toHaveLength(2);
+    await unmount();
+    await act(async () => {
+      secondA.resolve(makeRedactedResult(UUID_MEETING, 1));
+      await flushMicrotasks();
+    });
+    expect(onRedacted).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(mockState.client.getQueryState(orpc.meetings.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+  });
+
+  it('prevents synchronous rapid double-click duplicate redact calls and releases the lock on settle', async () => {
+    const candA = makeCandidate({ targetId: UUID_SEG });
+    seedMeetingCache(UUID_MEETING, candA);
+
+    const first = makeDeferred<TranscriptRedacted>();
+    const second = makeDeferred<TranscriptRedacted>();
+    mockState.redactQueue.push({ deferred: first }, { deferred: second });
+
+    const onOpenChange = vi.fn();
+    const onRedacted = vi.fn();
+
+    const { container, render: renderTree } = mount('vi');
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open
+        onOpenChange={onOpenChange}
+        sources={{}}
+        enabled
+        onRedacted={onRedacted}
+      />,
+    );
+
+    const confirmBtn = container.querySelector('[data-testid="redaction-confirm"]');
+    expect(confirmBtn?.disabled).toBe(false);
+
+    // Two synchronous clicks in the same tick before React re-renders must dispatch only one RPC.
+    await act(async () => {
+      clickNode(confirmBtn);
+      clickNode(confirmBtn);
+      await flushMicrotasks();
+    });
+    expect(mockState.redactCalls).toHaveLength(1);
+
+    // Reject first attempt: lock releases so the user can retry cleanly.
+    await act(async () => {
+      first.reject(new ApiError('VY_RUN_BUSY', 409, 'busy'));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="redaction-error"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="redaction-confirm"]')?.disabled).toBe(false);
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-confirm"]'));
+      await flushMicrotasks();
+    });
+    expect(mockState.redactCalls).toHaveLength(2);
+
+    await act(async () => {
+      second.resolve(makeRedactedResult(UUID_MEETING, 1));
+      await flushMicrotasks();
+    });
+    expect(onRedacted).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('refuses to submit when candidates become empty or do not match the active meetingId', async () => {
+    const candA = makeCandidate({ targetId: UUID_SEG });
+    seedMeetingCache(UUID_MEETING, candA);
+
+    const { container, render: renderTree } = mount('vi');
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open
+        onOpenChange={() => undefined}
+        sources={{}}
+        enabled
+        onRedacted={() => undefined}
+      />,
+    );
+    expect(container.querySelector('[data-testid="redaction-confirm"]')?.disabled).toBe(false);
+
+    // Server scan returns zero candidates (stale keys resolve to empty items).
+    const emptyData: TranscriptRedactCandidates = {
+      meetingId: UUID_MEETING,
+      titleEditable: true,
+      candidates: [],
+      truncated: false,
+    };
+    mockState.candidatesByMeeting[UUID_MEETING] = emptyData;
+    await act(async () => {
+      mockState.client.setQueryData(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING } }), emptyData);
+      await flushMicrotasks();
+    });
+
+    const confirmAfterEmpty = container.querySelector('[data-testid="redaction-confirm"]');
+    expect(confirmAfterEmpty?.disabled).toBe(true);
+    await act(async () => {
+      clickNode(confirmAfterEmpty);
+      await flushMicrotasks();
+    });
+    expect(mockState.redactCalls).toHaveLength(0);
+
+    // Mismatched meetingId payload in cache must never be treated as active meeting candidates.
+    const mismatched: TranscriptRedactCandidates = {
+      meetingId: UUID_MEETING,
+      titleEditable: true,
+      candidates: [candA],
+      truncated: false,
+    };
+    mockState.candidatesByMeeting[UUID_MEETING_B] = mismatched;
+    await act(async () => {
+      mockState.client.setQueryData(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING_B } }), mismatched);
+      await flushMicrotasks();
+    });
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING_B}
+        open
+        onOpenChange={() => undefined}
+        sources={{}}
+        enabled
+        onRedacted={() => undefined}
+      />,
+    );
+    expect(container.querySelector('[data-testid="redaction-confirm"]')?.disabled).toBe(true);
+    expect(mockState.redactCalls).toHaveLength(0);
+  });
+
+  it('scopes handleRescan, handleReload, and onSuccess cache invalidations strictly to the target meetingId', async () => {
+    const candA = makeCandidate({ targetId: UUID_SEG });
+    const candB = makeCandidate({ targetId: UUID_SEG_B });
+    const customerAskKey = orpc.meetings.ask.lines.queryKey({
+      input: { question: 'contact', target: { kind: 'party', targetId: UUID_SEG }, window: 'days30' },
+    });
+    seedMeetingCache(UUID_MEETING, candA);
+    seedMeetingCache(UUID_MEETING_B, candB);
+    mockState.client.setQueryData(orpc.meetings.list.queryKey({ input: { limit: 200 } }), []);
+    setCache(orpc.meetings.search.queryKey({ input: { q: '0912', limit: 20, offset: 0 } }), { hits: [], hasMore: false, capped: false });
+    setCache(customerAskKey, { lines: [] });
+
+    const { container, render: renderTree } = mount('vi');
+    await renderTree(
+      <DraftRedactionDialog
+        meetingId={UUID_MEETING}
+        open
+        onOpenChange={() => undefined}
+        sources={{}}
+        enabled
+        onRedacted={() => undefined}
+      />,
+    );
+
+    // 1) handleRescan invalidates only Meeting A's scan and surface queries, never Meeting B, list/search, customer ask, or orpc.meetings.key().
+    const invalidateSpy = vi.spyOn(mockState.client, 'invalidateQueries');
+    mockState.candidateFetchCalls.length = 0;
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-rescan"]'));
+      await flushMicrotasks();
+    });
+    expect(
+      invalidateSpy.mock.calls.some(([filter]) => JSON.stringify(filter?.queryKey) === JSON.stringify(orpc.meetings.key())),
+    ).toBe(false);
+    expect(mockState.candidateFetchCalls).toEqual([UUID_MEETING]);
+    expect(mockState.client.getQueryState(orpc.meetings.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.transcript.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.results.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.results.chaptersGet.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.results.notesGet.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.label.list.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    // Non-scan queries on Meeting A, all queries on Meeting B, customer ask, and list/search remain untouched on Rescan.
+    expect(mockState.client.getQueryState(orpc.meetings.translation.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.get.queryKey({ input: { meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.list.queryKey({ input: { limit: 200 } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.search.queryKey({ input: { q: '0912', limit: 20, offset: 0 } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(customerAskKey)?.isInvalidated).toBe(false);
+
+    // 2) handleReload after REDACTION_STALE clears error and invalidates only Meeting A's scan/surface queries.
+    await act(async () => {
+      seedMeetingCache(UUID_MEETING, candA);
+      seedMeetingCache(UUID_MEETING_B, candB);
+      mockState.client.setQueryData(orpc.meetings.list.queryKey({ input: { limit: 200 } }), []);
+      setCache(orpc.meetings.search.queryKey({ input: { q: '0912', limit: 20, offset: 0 } }), { hits: [], hasMore: false, capped: false });
+      setCache(customerAskKey, { lines: [] });
+      await flushMicrotasks();
+    });
+    invalidateSpy.mockClear();
+    mockState.candidateFetchCalls.length = 0;
+
+    mockState.redactQueue.push({ error: new ApiError('REDACTION_STALE', 409, 'stale') });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-confirm"]'));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="redaction-reload"]')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-reload"]'));
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="redaction-error"]')).toBeNull();
+    expect(
+      invalidateSpy.mock.calls.some(([filter]) => JSON.stringify(filter?.queryKey) === JSON.stringify(orpc.meetings.key())),
+    ).toBe(false);
+    expect(mockState.candidateFetchCalls).toEqual([UUID_MEETING]);
+    expect(mockState.client.getQueryState(orpc.meetings.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.get.queryKey({ input: { meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.list.queryKey({ input: { limit: 200 } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.search.queryKey({ input: { q: '0912', limit: 20, offset: 0 } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(customerAskKey)?.isInvalidated).toBe(false);
+
+    // 3) onSuccess invalidates Meeting A's surfaces + derived queries + customer ask + list/search indexes, never Meeting B or orpc.meetings.key().
+    await act(async () => {
+      seedMeetingCache(UUID_MEETING, candA);
+      seedMeetingCache(UUID_MEETING_B, candB);
+      mockState.client.setQueryData(orpc.meetings.list.queryKey({ input: { limit: 200 } }), []);
+      setCache(orpc.meetings.search.queryKey({ input: { q: '0912', limit: 20, offset: 0 } }), { hits: [], hasMore: false, capped: false });
+      setCache(customerAskKey, { lines: [] });
+      await flushMicrotasks();
+    });
+    invalidateSpy.mockClear();
+    mockState.candidateFetchCalls.length = 0;
+
+    mockState.redactQueue.push({ value: makeRedactedResult(UUID_MEETING, 1) });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="redaction-confirm"]'));
+      await flushMicrotasks();
+    });
+    expect(
+      invalidateSpy.mock.calls.some(([filter]) => JSON.stringify(filter?.queryKey) === JSON.stringify(orpc.meetings.key())),
+    ).toBe(false);
+    expect(mockState.candidateFetchCalls).toEqual([UUID_MEETING]);
+    expect(mockState.client.getQueryState(orpc.meetings.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.translation.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.transcript.status.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.ask.lines.queryKey({ input: { question: 'contact', meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(customerAskKey)?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.followup.draft.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.liveStatus.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.speakingStyle.get.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.tracker.hits.queryKey({ input: { meetingId: UUID_MEETING } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.list.queryKey({ input: { limit: 200 } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.search.queryKey({ input: { q: '0912', limit: 20, offset: 0 } }))?.isInvalidated).toBe(true);
+    expect(mockState.client.getQueryState(orpc.meetings.get.queryKey({ input: { meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.transcript.redactCandidates.queryKey({ input: { meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.translation.get.queryKey({ input: { meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
+    expect(mockState.client.getQueryState(orpc.meetings.ask.lines.queryKey({ input: { question: 'contact', meetingId: UUID_MEETING_B } }))?.isInvalidated).toBe(false);
   });
 });

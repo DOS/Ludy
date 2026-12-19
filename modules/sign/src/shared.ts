@@ -14,6 +14,7 @@ import {
   SIGN_SHARED_KEY_TERMS_MAX,
   SIGN_SHARED_SUMMARY_MAX_CHARS,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
+  buildDefaultSignPricingTableSelection,
   evaluateSignPricingTable,
   parseSignPricingTableComputed,
   tableWrite,
@@ -309,13 +310,9 @@ function extractVndPricingTableValue(valueText: string | null, rawOptions: unkno
     return parsePositiveVndDecimal(computed.grandTotal);
   }
   if (!cfg.success || cfg.data.packages.length === 0) return null;
-  const defaultPkg = cfg.data.packages.find((p) => p.defaultSelected) ?? cfg.data.packages[0];
-  if (!defaultPkg) return null;
-  const evaluated = evaluateSignPricingTable(
-    cfg.data,
-    { packageId: defaultPkg.id, addons: {} },
-    Decimal,
-  );
+  const fallbackSelection = buildDefaultSignPricingTableSelection(cfg.data, { fallbackToFirstPackage: true });
+  if (!fallbackSelection) return null;
+  const evaluated = evaluateSignPricingTable(cfg.data, fallbackSelection, Decimal);
   if (!evaluated.ok) return null;
   return parsePositiveVndDecimal(evaluated.result.grandTotal);
 }

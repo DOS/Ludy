@@ -133,7 +133,7 @@ function SharedQueue({ set, canEdit }: { set: SetRow; canEdit: boolean }) {
   });
   const following = set.following?.length ?? 0;
   if (!canEdit && !saved) return null;
-  const sorted = [...current.slots].sort((a, b) => a.weekday - b.weekday || a.minute - b.minute);
+  const sorted = current.slots.toSorted((a, b) => a.weekday - b.weekday || a.minute - b.minute);
   const full = queueRoom(current.slots.length) === 0;
   const addAll = (extra: At[]) => {
     const fresh = slotsToAdd(current.slots, extra);

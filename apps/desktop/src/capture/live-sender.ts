@@ -31,7 +31,7 @@ export interface LiveSenderOptions {
   maxRetries?: number;
   baseDelayMs?: number;
   maxQueue?: number;
-  sleep?(ms: number): Promise<void>;
+  sleep?(ms: number, signal?: AbortSignal): Promise<void>;
   isPermanent?(error: unknown): boolean;
 }
 
@@ -44,32 +44,74 @@ export interface LiveSenderStatus {
 export interface LiveSender {
   push(bytes: Uint8Array, mimeType: string, durationMs: number): void;
   finish(options?: { timeoutMs?: number }): Promise<void>;
+  abort(): void;
   status(): LiveSenderStatus;
+}
+
+function defaultLiveSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, Math.max(0, ms));
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender {
   const maxRetries = options.maxRetries ?? 3;
   const baseDelayMs = options.baseDelayMs ?? 1000;
   const maxQueue = options.maxQueue ?? 8;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = options.sleep ?? defaultLiveSleep;
   const isPermanent = options.isPermanent ?? isPermanentLiveError;
   const queue: LivePieceInput[] = [];
+  const stopAbort = new AbortController();
   let nextSeq = 0;
   let sent = 0;
   let dropped = 0;
+  let finishing = false;
   let stopped = false;
   let running = false;
   const idleWaiters: Array<() => void> = [];
 
-  const settleIdle = () => {
-    if (running || queue.length > 0) return;
+  const wakeIdleWaiters = () => {
     for (const wake of idleWaiters.splice(0)) wake();
   };
 
+  const settleIdle = () => {
+    if (running || queue.length > 0) return;
+    wakeIdleWaiters();
+  };
+
   const stopForGood = () => {
+    finishing = true;
     stopped = true;
     dropped += queue.length;
     queue.length = 0;
+    if (!stopAbort.signal.aborted) stopAbort.abort();
+    wakeIdleWaiters();
+  };
+
+  const sleepAbortable = (ms: number): Promise<void> => {
+    const signal = stopAbort.signal;
+    if (signal.aborted) return Promise.resolve();
+    if (sleep === defaultLiveSleep) return defaultLiveSleep(ms, signal);
+    const sleepPromise = Promise.resolve()
+      .then(() => sleep(ms, signal))
+      .catch(() => undefined);
+    return new Promise<void>((resolve) => {
+      const onAbort = () => resolve();
+      signal.addEventListener('abort', onAbort, { once: true });
+      void sleepPromise.finally(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      });
+    });
   };
 
   const deliver = async (piece: LivePieceInput): Promise<void> => {
@@ -89,7 +131,7 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
           return;
         }
       }
-      await sleep(baseDelayMs * 2 ** attempt).catch(() => undefined);
+      await sleepAbortable(baseDelayMs * 2 ** attempt);
       if (stopped) {
         dropped += 1;
         return;
@@ -106,6 +148,8 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
         if (!piece) break;
         await deliver(piece);
       }
+    } catch {
+      // deliver never throws; this keeps the loop from ever rejecting into the caller.
     } finally {
       running = false;
       settleIdle();
@@ -115,7 +159,7 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
   return {
     push(bytes, mimeType, durationMs) {
       try {
-        if (stopped || bytes.byteLength === 0) return;
+        if (stopped || finishing || bytes.byteLength === 0) return;
         if (nextSeq > LIVE_MAX_SEQ) {
           dropped += 1;
           return;
@@ -134,17 +178,27 @@ export function createDesktopLiveSender(options: LiveSenderOptions): LiveSender 
       }
     },
     async finish({ timeoutMs = 10_000 } = {}) {
-      if (!running && queue.length === 0) {
-        stopped = true;
+      finishing = true;
+      if (stopped || (!running && queue.length === 0)) {
+        stopForGood();
         return;
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const drained = new Promise<void>((resolve) => idleWaiters.push(resolve));
+      let wakeFn!: () => void;
+      const drained = new Promise<void>((resolve) => {
+        wakeFn = resolve;
+        idleWaiters.push(wakeFn);
+      });
       const timedOut = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, Math.max(0, timeoutMs));
       });
       await Promise.race([drained, timedOut]);
       clearTimeout(timer);
+      const idx = idleWaiters.indexOf(wakeFn);
+      if (idx >= 0) idleWaiters.splice(idx, 1);
+      stopForGood();
+    },
+    abort() {
       stopForGood();
     },
     status: () => ({ sent, dropped, stopped }),

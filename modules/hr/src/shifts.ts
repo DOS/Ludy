@@ -73,6 +73,11 @@ import {
   loadManagedLocationSet,
   loadWorkLocationLabels,
 } from './work-locations.ts';
+import {
+  deduplicateOtCapWarnings,
+  evaluateEmployeeArt107Caps,
+  shiftTemplateNetHours,
+} from './overtime-caps.ts';
 
 export const VN_OFFSET_MS = 7 * 3_600_000;
 export const HOUR_MS = 3_600_000;
@@ -286,7 +291,7 @@ function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
 }
 
-function isCrossBranchDisallowed(error: unknown): boolean {
+export function isCrossBranchDisallowed(error: unknown): boolean {
   if (!isPgCode(error, '42501')) return false;
   const msg = typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message : '';
   return msg.includes('HR_SHIFT_CROSS_BRANCH_DISALLOWED');
@@ -358,7 +363,7 @@ export async function loadUnavailableSpans(
   return rows;
 }
 
-async function loadShiftDeptNames(
+export async function loadShiftDeptNames(
   trx: Trx,
   orgId: string,
   departmentIds: readonly (string | null | undefined)[],
@@ -498,7 +503,7 @@ async function canManageDepartment(trx: Trx, orgId: string, departmentId: string
   return Boolean(rows[0]?.locked);
 }
 
-async function assertCanManageShiftScope(
+export async function assertCanManageShiftScope(
   trx: Trx,
   orgId: string,
   isAdmin: boolean,
@@ -721,7 +726,7 @@ export interface CoverageAnalysisUnavailability {
   endOn: string;
 }
 
-function hasShortRestWithShift(
+export function hasShortRestWithShift(
   candidateShifts: readonly CoverageAnalysisAssignment[],
   targetDate: string,
   targetStartMs: number,
@@ -1525,7 +1530,15 @@ export const shiftAssignmentUpsert = defineCommand({
     });
 
     const [view] = await mapAssignmentViews(ctx.trx, ctx.orgId, emp.legal_entity_id, [saved]);
-    return view!;
+    const capEval = await evaluateEmployeeArt107Caps(ctx.trx, ctx.orgId, {
+      employeeId: emp.id,
+      workDate: parsed.workDate,
+      overrideNormalShiftHours: shiftTemplateNetHours(tpl),
+    });
+    return {
+      ...view!,
+      otCapWarnings: capEval.warnings,
+    };
   },
 });
 
@@ -1797,7 +1810,35 @@ export const selfShiftSwapSubmit = defineCommand({
     });
 
     const [view] = await mapSwapViews(ctx.trx, ctx.orgId, reqEmp.legal_entity_id, [inserted]);
-    return view!;
+    const swapTplIds = tgtAssignment
+      ? [...new Set([reqAssignment.shift_template_id, tgtAssignment.shift_template_id])]
+      : [reqAssignment.shift_template_id];
+    const swapTpls = await ctx.trx
+      .selectFrom('ludy_hr.shift_template')
+      .select(['id', 'start_minute', 'end_minute', 'break_minutes', 'crosses_midnight'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', reqEmp.legal_entity_id)
+      .where('id', 'in', swapTplIds)
+      .execute();
+    const swapTplMap = new Map(swapTpls.map((t) => [t.id, t]));
+    const reqNextTpl = tgtAssignment ? swapTplMap.get(tgtAssignment.shift_template_id) : undefined;
+    const tgtNextTpl = swapTplMap.get(reqAssignment.shift_template_id);
+    const [reqCapEval, tgtCapEval] = await Promise.all([
+      evaluateEmployeeArt107Caps(ctx.trx, ctx.orgId, {
+        employeeId: reqEmp.id,
+        workDate,
+        overrideNormalShiftHours: reqNextTpl ? shiftTemplateNetHours(reqNextTpl) : 0,
+      }),
+      evaluateEmployeeArt107Caps(ctx.trx, ctx.orgId, {
+        employeeId: tgtEmp.id,
+        workDate,
+        overrideNormalShiftHours: tgtNextTpl ? shiftTemplateNetHours(tgtNextTpl) : 0,
+      }),
+    ]);
+    return {
+      ...view!,
+      otCapWarnings: deduplicateOtCapWarnings([...reqCapEval.warnings, ...tgtCapEval.warnings]),
+    };
   },
 });
 
@@ -1989,7 +2030,7 @@ export const shiftSwapApprove = defineCommand({
         : [reqAssignment.shift_template_id];
     const usedTpls = await ctx.trx
       .selectFrom('ludy_hr.shift_template')
-      .select(['id', 'archived_at'])
+      .select(['id', 'archived_at', 'start_minute', 'end_minute', 'break_minutes', 'crosses_midnight'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', swap.legal_entity_id)
       .where('id', 'in', neededTplIds)
@@ -2067,7 +2108,30 @@ export const shiftSwapApprove = defineCommand({
     });
 
     const [view] = await mapSwapViews(ctx.trx, ctx.orgId, updated.legal_entity_id, [updated]);
-    return view!;
+    const usedTplMap = new Map(usedTpls.map((t) => [t.id, t]));
+    const reqOrigTpl = usedTplMap.get(reqAssignment.shift_template_id);
+    const tgtOrigTpl = currentTgtAssign ? usedTplMap.get(currentTgtAssign.shift_template_id) : undefined;
+    const capPromises = [
+      evaluateEmployeeArt107Caps(ctx.trx, ctx.orgId, {
+        employeeId: swap.target_employee_id,
+        workDate,
+        overrideNormalShiftHours: reqOrigTpl ? shiftTemplateNetHours(reqOrigTpl) : 0,
+      }),
+    ];
+    if (swap.target_assignment_id && tgtOrigTpl) {
+      capPromises.push(
+        evaluateEmployeeArt107Caps(ctx.trx, ctx.orgId, {
+          employeeId: swap.requester_employee_id,
+          workDate,
+          overrideNormalShiftHours: shiftTemplateNetHours(tgtOrigTpl),
+        }),
+      );
+    }
+    const capEvals = await Promise.all(capPromises);
+    return {
+      ...view!,
+      otCapWarnings: deduplicateOtCapWarnings(capEvals.flatMap((c) => c.warnings)),
+    };
   },
 });
 

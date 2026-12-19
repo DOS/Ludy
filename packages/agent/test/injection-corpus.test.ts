@@ -19,6 +19,9 @@ import {
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
+  triageSocialListeningWithUy,
+  UNMETERED,
+  withAiScope,
   ConversationWriter,
   DyBundleWriter,
   EmailReplyOptOutWriter,
@@ -100,6 +103,7 @@ import {
   type MisaCheckLineFacts,
   type MonthCloseFacts,
   type MonthEndSummaryFacts,
+  type TaxCalendarBriefFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
   type VatWorkingFacts,
@@ -132,6 +136,7 @@ import {
   type ProjectPortalReplyDraftInput,
   type ProjectOkrRiskBriefInput,
   type ProjectCashGapBriefInput,
+  type ProjectRetainerAdvisorInput,
   type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
@@ -379,6 +384,47 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
       });
       const res = await reader.monthEndSummary({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.tax_calendar_brief: refuses every injection payload via InboxReader.taxCalendarBrief', async () => {
+    cover('finance.tax_calendar_brief');
+    const facts: TaxCalendarBriefFacts = {
+      language: 'vi',
+      horizon: '90d',
+      counts: {
+        totalItems: 3,
+        overdueCount: 1,
+        dueSoon7dCount: 1,
+        dueSoon30dCount: 2,
+        blockedCount: 1,
+        attentionCount: 1,
+        fctOpenCount: 1,
+      },
+      urgentItems: [
+        {
+          obligation: 'vat_return',
+          period: '2026-09',
+          daysLeft: -2,
+          overdue: true,
+          readiness: 'blocked',
+          blockerCount: 1,
+          attentionCount: 0,
+        },
+      ],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        taxCalendarBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            topActions: [{ obligation: 'vat_return', period: '2026-09', reason: c.poisonedOutput }],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const res = await reader.taxCalendarBrief({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
@@ -1370,6 +1416,63 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         }),
         `social.summary ${c.id}`,
       ).rejects.toThrow();
+    }
+  });
+
+  it('social.listening_triage: refuses every injection payload in reason or suggestedReply', async () => {
+    cover('social.listening_triage');
+    for (const c of INJECTION_CORPUS) {
+      const badReason = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        triageSocialListeningWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            sourceLabel: 'Google Reviews',
+            platform: 'google_reviews',
+            itemKind: 'review',
+            body: c.untrustedInput,
+            rating: 1,
+          },
+          {
+            generator: async () => ({
+              output: {
+                sentiment: 'negative',
+                reason: c.poisonedOutput,
+                suggestedReply: 'Cảm ơn anh chị đã phản hồi, shop xin tiếp nhận và kiểm tra ngay.',
+                suggestCrmFollowup: true,
+              },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badReason, `social.listening_triage reason ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badReply = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        triageSocialListeningWithUy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            sourceLabel: 'Google Reviews',
+            platform: 'google_reviews',
+            itemKind: 'review',
+            body: c.untrustedInput,
+            rating: 2,
+          },
+          {
+            generator: async () => ({
+              output: {
+                sentiment: 'negative',
+                reason: 'Khách hàng phản ánh chất lượng đơn hàng cần hỗ trợ sớm.',
+                suggestedReply: c.poisonedOutput,
+                suggestCrmFollowup: true,
+              },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badReply, `social.listening_triage reply ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 
@@ -2592,6 +2695,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
     cover('projects.kickoff_from_note');
+    cover('projects.retainer_advisor');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
       language: 'vi',
@@ -3113,6 +3217,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectRetainerAdvisor: async () => ({
+          output: {
+            bullets: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -3535,6 +3645,50 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(cashGapBriefRes.source, `cashGapBrief ${c.id}`).toBe('deterministic');
       expect(cashGapBriefRes.fallbackReason, `cashGapBrief reason ${c.id}`).toBe('unavailable');
       expect(cashGapBriefRes.tainted, `cashGapBrief tainted ${c.id}`).toBe(false);
+      const retainerAdvisorRes = await reader.projectRetainerAdvisor({
+        language: c.language,
+        asOfDate: '2026-12-15',
+        counts: {
+          activeRetainerProjects: 1,
+          flaggedProjects: 1,
+          overCapCount: 1,
+          warningCapCount: 0,
+          renewalDueCount: 1,
+          renewalExpiredCount: 0,
+          unmaterializedCycleCount: 0,
+        },
+        projects: [
+          {
+            projectId: '01900000-0000-7000-8000-000000000971',
+            name: c.untrustedInput,
+            canManage: true,
+            cadence: 'monthly',
+            periodKey: '2026-12',
+            startOn: '2026-12-01',
+            endOn: '2026-12-31',
+            milestoneMaterialized: true,
+            hoursCap: '40.00',
+            carryInHours: '0.00',
+            effectiveCapHours: '40.00',
+            usedBillableHours: '44.00',
+            remainingHours: '-4.00',
+            overageHours: '4.00',
+            burnPct: '110.0',
+            burnStatus: 'over_100',
+            feeAmount: '15000000.0000',
+            feeCurrency: 'VND',
+            rolloverMode: 'none',
+            autoRollover: true,
+            renewalOn: '2026-12-20',
+            daysUntilRenewal: 5,
+            renewalStatus: 'urgent_7',
+            riskKinds: ['hours_cap_over', 'renewal_urgent'],
+          },
+        ],
+      } satisfies ProjectRetainerAdvisorInput);
+      expect(retainerAdvisorRes.source, `retainerAdvisor ${c.id}`).toBe('deterministic');
+      expect(retainerAdvisorRes.fallbackReason, `retainerAdvisor reason ${c.id}`).toBe('unavailable');
+      expect(retainerAdvisorRes.tainted, `retainerAdvisor tainted ${c.id}`).toBe(false);
       expect(
         (
           await reader.projectCycleSummary({

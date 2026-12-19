@@ -78,6 +78,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting/form-01-tndn', app: 'finance', find: 'form01Tndn' },
     // Circular 103/2014 Form 01/NTNN: Foreign Contractor Tax (FCT-2, #8574).
     { path: 'accounting/fct', app: 'finance', find: 'fct' },
+    // Unified Tax Compliance Calendar & Filing Readiness Hub (Wave 5A-2, #9887).
+    { path: 'accounting/tax-calendar', app: 'finance', find: 'taxCalendarHub' },
     // Reversed & Voided Voucher Recovery Hub (Wave 70c): review voided invoices and reversed vouchers, recreate safe drafts.
     { path: 'accounting/recovery', app: 'finance', find: 'voucherRecovery' },
     // SME Costing & Profitability Hub (Wave 70b, Refs #8126): gross margin by SKU, customer, and channel with MoM delta.
@@ -117,8 +119,11 @@ const FINANCE_SCREENS = {
     // The Vietnamese quick guide (issue #310), linked from the empty Inbox; it walks through finance screens.
     { path: 'guide', app: 'finance' },
   ],
-  // Public document-request upload link (#9726, Wave 4B Step 2-2): /-/doc-upload#<token>, no account.
-  outside: [{ path: '/-/doc-upload', public: true }],
+  // Public document-request upload link (#9726, Wave 4B Step 2-2) and online balance confirmation (#9889, Wave 5B-2): no account.
+  outside: [
+    { path: '/-/doc-upload', public: true },
+    { path: '/-/balance-confirm', public: true },
+  ],
   // The menu of Tài chính (lean nav F2, #4792): one group, the overview and the documents first (Chứng từ has the vouchers as its third tab), then Bán hàng (its tabs: the sales invoices, the customers, the payment reminders), Mua hàng (the vendors), Ngân hàng and Thuế;
   // the goods and the books (Bút toán, Sổ sách, Tài sản as tabs) are `more`, in "Thêm" (apps/app/src/lib/apps.ts fixes the order). The Inbox is the kernel's, shown in this group as "Chứng từ".
   nav: [

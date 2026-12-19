@@ -3,6 +3,7 @@
 import { SOCIAL_CALENDAR_VIEWS, type SocialCalendarView } from '@ludy/kernel-contract';
 import type { client } from './api.ts';
 import { variantStatusKey, type VariantStatus } from './social.ts';
+import { promoteMigratedItem, readLegacyAwareItem, writeMigratedItem, type StorageLike } from './storage-migrate.ts';
 
 export type CalendarPost = Awaited<ReturnType<typeof client.social.posts.list>>[number];
 type Post = CalendarPost;
@@ -10,6 +11,46 @@ type Variant = Post['variants'][number];
 export const CALENDAR_VIEWS = SOCIAL_CALENDAR_VIEWS;
 export type View = SocialCalendarView;
 export const isWeekView = (view: View): boolean => view === 'week' || view === 'week-condensed';
+export type CalendarMedia = Post['media'][number];
+export type ThumbnailDensity = 'none' | 'wide' | 'compact';
+export const THUMBNAIL_COMPACT_THRESHOLD = 4;
+
+// Picks thumbnail density for a calendar day (#9951): hidden in month view or when toggled off; 16:9 preview on light
+// days (<= 3 posts); auto-compacted horizontal square thumbnail on busy days (>= 4 posts).
+export function effectiveThumbnailDensity(view: View, showThumbnails: boolean, dayPostCount: number): ThumbnailDensity {
+  if (!isWeekView(view) || !showThumbnails) return 'none';
+  return dayPostCount >= THUMBNAIL_COMPACT_THRESHOLD ? 'compact' : 'wide';
+}
+
+const THUMBNAILS_KEY_PREFIX = 'ludy.social.calendar.thumbnails.';
+const LEGACY_THUMBNAILS_KEY_PREFIX = 'crove.social.calendar.thumbnails.';
+const thumbnailsKeyOf = (slug: string) => `${THUMBNAILS_KEY_PREFIX}${slug}`;
+const legacyThumbnailsKeyOf = (slug: string) => `${LEGACY_THUMBNAILS_KEY_PREFIX}${slug}`;
+
+// Per-org persisted toggle for Social Calendar post thumbnails (#9951); defaults to true in week views.
+export function calendarThumbnailsShown(slug: string, storage?: StorageLike): boolean {
+  try {
+    const store = storage ?? localStorage;
+    const key = thumbnailsKeyOf(slug);
+    const legacyKey = legacyThumbnailsKeyOf(slug);
+    const entry = readLegacyAwareItem(store, key, legacyKey);
+    if (!entry) return true;
+    const shown = entry.value !== 'off' && entry.value !== 'false' && entry.value !== '0';
+    if (entry.fromLegacy) promoteMigratedItem(store, key, legacyKey, shown ? 'on' : 'off');
+    return shown;
+  } catch {
+    return true;
+  }
+}
+
+export function setCalendarThumbnailsShown(slug: string, shown: boolean, storage?: StorageLike): void {
+  try {
+    const store = storage ?? localStorage;
+    writeMigratedItem(store, thumbnailsKeyOf(slug), legacyThumbnailsKeyOf(slug), shown ? 'on' : 'off');
+  } catch {
+    // A browser that refuses storage writes keeps the in-memory toggle for the current session.
+  }
+}
 export interface CalendarItem {
   post: Post;
   v: Variant;
@@ -210,6 +251,30 @@ export function calendarGroups(items: readonly CalendarItem[]): CalendarGroup[] 
     } else groups.set(key, { key, post: item.post, at: item.at, items: [item], planned: item.planned });
   }
   return [...groups.values()];
+}
+
+interface GroupLeadMedia {
+  lead: CalendarMedia;
+  count: number;
+}
+
+// Extracts the first media item and total media count for a calendar chip (#9951): checks shown variants first; when
+// every shown channel explicitly overrides media with an empty list (`ownMedia: true` and `media: []`), returns null
+// instead of falling back to the post's shared media; otherwise falls back to `group.post.media`.
+export function groupLeadMedia(group: Pick<CalendarGroup, 'post' | 'items'>): GroupLeadMedia | null {
+  for (const item of group.items) {
+    const variantMedia = item.v.media;
+    if (Array.isArray(variantMedia) && variantMedia.length > 0 && variantMedia[0]) {
+      return { lead: variantMedia[0], count: variantMedia.length };
+    }
+  }
+  if (group.items.length > 0 && group.items.every((item) => item.v.ownMedia === true)) {
+    return null;
+  }
+  const postMedia = group.post.media;
+  if (!Array.isArray(postMedia) || postMedia.length === 0) return null;
+  const lead = postMedia[0];
+  return lead ? { lead, count: postMedia.length } : null;
 }
 
 export function groupsByDay(groups: readonly CalendarGroup[]): Map<string, CalendarGroup[]> {

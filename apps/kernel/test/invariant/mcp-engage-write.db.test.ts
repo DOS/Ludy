@@ -31,13 +31,9 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), and #9313 Step 1 (`ludy_crm.dy_action_bundle`).
-const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// Step 0 (#9188, #9894): `ludy_crm.deal_stage_history` (append-only INSERT-only stage transition log) and `ludy_social.listening_item` (INSERT-only open tainted mcp_external items) are allowed in `mcp_write_row_ok`'s engage branch ahead of Batch 78 promotion.
-const ENGAGE_TABLES_PENDING: readonly string[] = [
-  'ludy_crm.deal_stage_history',
-  'ludy_social.listening_item',
-];
+// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), #9313 Step 1 (`ludy_crm.dy_action_bundle`), #9188 Step 1 (`ludy_crm.deal_stage_history`, graduated from Step 0 #9944), and #9894 Slice 1 (`ludy_social.listening_item`, graduated from Step 0 #10002).
+const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.deal_stage_history', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party', 'ludy_social.listening_item'];
+const ENGAGE_TABLES_PENDING: readonly string[] = [];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -237,9 +233,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // `ludy_crm.booking_no_show_guard()` (#8185, graduated from Step 0 #8418): enforces ended-confirmed-only `no_show` transitions, 24h undo window, and grantor attribution under `ctx_mcp_engage_write()`.
       // `ludy_email.chat_opt_out_suppress(uuid,uuid)` (#8187, graduated from Step 0 #8512): narrow SECURITY DEFINER helper that records a `marketing` / `unsubscribe_all` suppression row for a chat contact after validating the sealed engage write or member context, the party, and the inbound message.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      const pendingCallers: readonly string[] = [
-        'ludy_social.listening_item_guard()',
-      ];
+      const pendingCallers: readonly string[] = [];
       const requiredCallers = [
         'ludy_crm.booking_no_show_guard()',
         'ludy_crm.company_dossier_guard()',
@@ -251,6 +245,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         'ludy_kernel.mcp_deal_grant()',
         'ludy_kernel.mcp_origin_stamp_insert()',
         'ludy_kernel.mcp_origin_stamp_update()',
+        'ludy_social.listening_item_guard()',
       ];
       const callerNames = callers.map((r) => r.n);
       expect(callerNames.filter((n) => !pendingCallers.includes(n))).toEqual(requiredCallers);
@@ -798,6 +793,54 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     });
   });
 
+  it('lets the engage context insert append-only deal_stage_history in the grantor name and refuses forged changed_by, NULL keys, cross-org, update, and delete (#9188)', async () => {
+    const g = await grant(orgId, users.owner);
+    const seedId = randomUUID();
+    const mcpHistId = randomUUID();
+    await q(
+      `INSERT INTO ludy_crm.deal_stage_history (org_id, id, deal_id, from_stage_id, to_stage_id, changed_by)
+       VALUES ($1, $2, $3, NULL, $4, $5)`,
+      [orgId, seedId, s.deal, s.stageOpen, users.owner],
+    );
+
+    await inWrite(g, ENGAGE, async (attempt, c) => {
+      // Positive: append-only INSERT with changed_by = grantor and valid same-org deal + stage.
+      expect(
+        await attempt(
+          `INSERT INTO ludy_crm.deal_stage_history (org_id, id, deal_id, from_stage_id, to_stage_id, changed_by)
+           VALUES ($1, $2, $3, NULL, $4, $5)`,
+          [orgId, mcpHistId, s.deal, s.stageOpen, users.owner],
+        ),
+      ).toBeNull();
+
+      // Negative inserts: forged changed_by, DEFAULT VALUES (NULL deal_id / to_stage_id), cross-org insert.
+      refused(
+        'deal_stage_history forged changed_by',
+        await attempt(
+          `INSERT INTO ludy_crm.deal_stage_history (org_id, id, deal_id, from_stage_id, to_stage_id, changed_by)
+           VALUES ($1, $2, $3, NULL, $4, $5)`,
+          [orgId, randomUUID(), s.deal, s.stageOpen, users.admin],
+        ),
+      );
+      refused('deal_stage_history DEFAULT VALUES', await attempt(`INSERT INTO ludy_crm.deal_stage_history DEFAULT VALUES`));
+      refused(
+        'deal_stage_history cross-org insert',
+        await attempt(
+          `INSERT INTO ludy_crm.deal_stage_history (org_id, id, deal_id, from_stage_id, to_stage_id, changed_by)
+           VALUES ($1, $2, $3, NULL, $4, $5)`,
+          [otherOrg, randomUUID(), s.deal, s.stageOpen, users.owner],
+        ),
+      );
+
+      // Negative updates & deletes: append-only table revokes UPDATE/DELETE and mcp_write_row_ok refuses both.
+      refused(
+        'deal_stage_history update from mcp',
+        await attempt(`UPDATE ludy_crm.deal_stage_history SET to_stage_id = $3 WHERE org_id = $1 AND id = $2`, [orgId, seedId, s.stageOpen]),
+      );
+      await kept('deal_stage_history delete from mcp', c, attempt, 'ludy_crm.deal_stage_history', seedId);
+    });
+  });
+
   it('lets the ads context save a new AI draft of the grantor and edit no draft, and nothing else', async () => {
     const g = await grant(orgId, users.owner);
     await inWrite(g, ADS, async (attempt, c) => {
@@ -939,9 +982,9 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     }
   });
 
-  it('lets ludy.engage.write insert only open tainted mcp_external items into ludy_social.listening_item when present, never UPDATE/DELETE/forge status (#9894)', async () => {
+  it('lets ludy.engage.write insert only open tainted mcp_external items into ludy_social.listening_item, never UPDATE/DELETE/forge status (#9894)', async () => {
     const exists = (await q<{ ok: boolean }>(`SELECT pg_catalog.to_regclass('ludy_social.listening_item') IS NOT NULL AS ok`)).rows[0]?.ok === true;
-    if (!exists) return;
+    expect(exists).toBe(true);
     const existingId = randomUUID();
     await q(
       `INSERT INTO ludy_social.listening_item

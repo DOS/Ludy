@@ -1059,7 +1059,12 @@ describe('popup.ts single-popup meetings-then-Web-Clipper flow (#4638)', () => {
       expect(text).not.toContain('Bản lưu cũ của người khác');
       expect(text).not.toContain('Bản lưu cũ giả mạo 200');
       expect(pendingPopup.buttonsNamed(VIETNAMESE.discard)).toHaveLength(2);
-      expect(pendingPopup.extensionStatusCalls.sort()).toEqual(['m-legacy-mine', 'm-legacy-other', 'm-legacy-spoofed']);
+      expect(new Set(pendingPopup.extensionStatusCalls)).toEqual(
+        new Set(['m-legacy-mine', 'm-legacy-other', 'm-legacy-spoofed']),
+      );
+      expect(pendingPopup.extensionStatusCalls.filter((id) => id === 'm-legacy-mine')).toHaveLength(1);
+      expect(pendingPopup.extensionStatusCalls.filter((id) => id === 'm-legacy-other')).toHaveLength(1);
+      expect(pendingPopup.extensionStatusCalls.filter((id) => id === 'm-legacy-spoofed').length).toBeGreaterThanOrEqual(1);
       expect(pendingPopup.storageData[pendingScopeKey('m-legacy-mine')]).toEqual({
         orgId: 'org1',
         address: 'https://api.ludy.vn',

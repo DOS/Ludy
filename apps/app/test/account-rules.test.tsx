@@ -238,7 +238,7 @@ describe('AddKeywordRuleDialog vendor picker accessibility and keyboard/clear wi
     expect(src).toContain('orpc.parties.pick.queryOptions({ input: { all: true, ...(selected ? { include: [selected.id] } : {}) } })');
     expect(src).toContain("event.key === 'ArrowDown'");
     expect(src).toContain("event.key === 'ArrowUp'");
-    expect(src).toContain("event.key === 'Enter' && open && !event.metaKey && !event.ctrlKey");
+    expect(src).toContain("event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && open && !event.metaKey && !event.ctrlKey");
     expect(src).toContain("event.key === 'Escape' && open");
     expect(src).toContain('event.nativeEvent.stopPropagation()');
     expect(src).toContain('ignoreNextFocusRef.current = true');

@@ -8,6 +8,7 @@ import {
   HR_OVERTIME_STATUSES,
   type HrOnboardingStatus,
   type HrOnboardingSubmissionView,
+  type HrOtCapWarning,
   type HrOvertimeRequestView,
   type HrOvertimeStatus,
 } from '@ludy/kernel-contract';
@@ -25,6 +26,7 @@ import {
 } from './hr/hr-optimistic-queue.ts';
 import { QueueCardsSkeleton } from './hr/hr-skeletons.tsx';
 import { HrApprovalPeekSheet } from './hr-approval-peek.tsx';
+import { HrOtCapWarningsBanner } from './hr-ot-cap-warnings-banner.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -390,6 +392,7 @@ export function HrOvertimeReviewQueue() {
   const f = useFormat();
   const [statusFilter, setStatusFilter] = useState<HrOvertimeStatus | ''>('');
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [approvalOtWarnings, setApprovalOtWarnings] = useState<readonly HrOtCapWarning[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
   const mountedRef = useMountedRef();
 
@@ -461,8 +464,9 @@ export function HrOvertimeReviewQueue() {
         restoreNote: restoreOvertimeNote,
         formatRollbackToast: (message) => th('toast.rollbackFailed', { message }),
       }),
-    onSuccess: (_res, _vars, context) => {
+    onSuccess: (res, _vars, context) => {
       if (!isSameOrgContext(context)) return;
+      setApprovalOtWarnings(res?.otCapWarnings ?? []);
       toast(th('toast.overtimeL1Approved'), 'success');
     },
     onSettled: async (_res, _err, _vars, context) => {
@@ -496,8 +500,9 @@ export function HrOvertimeReviewQueue() {
         restoreNote: restoreOvertimeNote,
         formatRollbackToast: (message) => th('toast.rollbackFailed', { message }),
       }),
-    onSuccess: (_res, _vars, context) => {
+    onSuccess: (res, _vars, context) => {
       if (!isSameOrgContext(context)) return;
+      setApprovalOtWarnings(res?.otCapWarnings ?? []);
       toast(th('toast.overtimeApproved'), 'success');
     },
     onSettled: async (_res, _err, _vars, context) => {
@@ -615,6 +620,13 @@ export function HrOvertimeReviewQueue() {
       {approveFinal.error && <ErrorText>{errorMessage(approveFinal.error)}</ErrorText>}
       {reject.error && <ErrorText>{errorMessage(reject.error)}</ErrorText>}
       {creditCompOff.error && <ErrorText>{errorMessage(creditCompOff.error)}</ErrorText>}
+      {approvalOtWarnings.length > 0 && (
+        <HrOtCapWarningsBanner
+          warnings={approvalOtWarnings}
+          compact
+          testId="hr-overtime-queue-approval-ot-warnings"
+        />
+      )}
       {q.isPending ? (
         <QueueCardsSkeleton rows={2} testId="hr-overtime-queue-skeleton" />
       ) : q.error ? (
@@ -702,6 +714,13 @@ export function HrOvertimeReviewQueue() {
                 </div>
                 {r.reason && <p className="text-xs text-muted-foreground">{r.reason}</p>}
                 {r.decisionNote && <p className="text-xs text-muted-foreground">{r.decisionNote}</p>}
+                {!isTerminalOvertime(r.status) && r.otCapWarnings && r.otCapWarnings.length > 0 && (
+                  <HrOtCapWarningsBanner
+                    warnings={r.otCapWarnings}
+                    compact
+                    testId={`hr-overtime-row-ot-warnings-${r.id}`}
+                  />
+                )}
                 {pending && (
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
@@ -833,6 +852,14 @@ export function HrOvertimeReviewQueue() {
               ...(activeRow.reason ? [{ label: th('peek.reason'), value: activeRow.reason, span2: true }] : []),
               ...(activeRow.decisionNote ? [{ label: th('peek.decisionNote'), value: activeRow.decisionNote, span2: true }] : []),
             ]}
+            extraContent={
+              !isTerminalOvertime(activeRow.status) && activeRow.otCapWarnings && activeRow.otCapWarnings.length > 0 ? (
+                <HrOtCapWarningsBanner
+                  warnings={activeRow.otCapWarnings}
+                  testId="hr-overtime-peek-ot-warnings"
+                />
+              ) : undefined
+            }
             noteSection={
               pending
                 ? {

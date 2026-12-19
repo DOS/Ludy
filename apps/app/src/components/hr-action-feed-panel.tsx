@@ -168,6 +168,10 @@ export function HrActionFeedPanel({
         return t('brief.pendingPitForms', { count, date });
       case 'pli01Window':
         return t('brief.pli01Window', { period, date });
+      case 'shiftUnderstaffed':
+        return t('brief.shiftUnderstaffed', { count, date });
+      case 'overtimeCapRisk':
+        return t('brief.overtimeCapRisk', { count });
     }
   };
 

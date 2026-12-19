@@ -13,7 +13,13 @@ const READY_FOR_REVIEW = new Set<HrActionFeedItem['category']>([
   'open_appraisal_cycles',
   'pli_01_window',
 ]);
-const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>(['contract_renewal', 'probation', 'work_permits']);
+const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>([
+  'contract_renewal',
+  'probation',
+  'work_permits',
+  'shift_understaffed',
+  'overtime_cap_risk',
+]);
 
 // Drafts and open cycles wait for a person's review; approvals, and contract, probation or permit deadlines that are overdue or
 // within a week, need someone's input; every other upcoming watch is tracked.
@@ -48,10 +54,19 @@ export interface HrWatchLabels {
   openStep: string;
 }
 
+export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): string | null {
+  const base = safeHrHref(item.href);
+  if (base === null) return null;
+  if (base === '/hr/attendance' && item.tabHint === 'shifts') {
+    return safeHrHref('/hr/attendance?tab=shifts');
+  }
+  return base;
+}
+
 export function hrWatchesToTasks(items: readonly HrActionFeedItem[], labels: HrWatchLabels): TaskItem[] {
   const tasks: TaskItem[] = [];
   for (const item of items) {
-    const href = safeHrHref(item.href);
+    const href = hrWatchHref(item);
     if (href === null) continue;
     tasks.push({
       id: `${HR_WATCH_ID_PREFIX}${item.id}`,

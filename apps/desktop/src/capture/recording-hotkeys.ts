@@ -82,6 +82,11 @@ export function createRecordingHotkeysManager(options: {
   const entries = new Map<RecordingHotkeyAction, { accelerator: string; registered: boolean; blockedByConflict: boolean }>();
   let active = false;
   let pauseInFlight = false;
+  let pauseGeneration = 0;
+
+  const logActionFailure = (action: RecordingHotkeyAction, error: unknown): void => {
+    log(`recording hotkey (${action}) failed: ${error instanceof Error ? error.message : String(error)}`);
+  };
 
   const safeUnregister = (accelerator: string): void => {
     try {
@@ -125,6 +130,8 @@ export function createRecordingHotkeysManager(options: {
 
   const unregisterAll = (): void => {
     active = false;
+    pauseGeneration += 1;
+    pauseInFlight = false;
     for (const action of RECORDING_HOTKEY_ACTIONS) {
       const entry = entries.get(action);
       if (entry?.registered) {
@@ -225,18 +232,33 @@ export function createRecordingHotkeysManager(options: {
         if (action === 'pause') {
           if (pauseInFlight) return;
           pauseInFlight = true;
-          void Promise.resolve(dispatchAction(action))
-            .catch((error: unknown) => {
-              log(`recording hotkey (${action}) failed: ${error instanceof Error ? error.message : String(error)}`);
-            })
-            .finally(() => {
+          pauseGeneration += 1;
+          const generation = pauseGeneration;
+          try {
+            void Promise.resolve(dispatchAction(action))
+              .catch((error: unknown) => {
+                logActionFailure(action, error);
+              })
+              .finally(() => {
+                if (pauseGeneration === generation) {
+                  pauseInFlight = false;
+                }
+              });
+          } catch (error: unknown) {
+            if (pauseGeneration === generation) {
               pauseInFlight = false;
-            });
+            }
+            logActionFailure(action, error);
+          }
           return;
         }
-        void Promise.resolve(dispatchAction(action)).catch((error: unknown) => {
-          log(`recording hotkey (${action}) failed: ${error instanceof Error ? error.message : String(error)}`);
-        });
+        try {
+          void Promise.resolve(dispatchAction(action)).catch((error: unknown) => {
+            logActionFailure(action, error);
+          });
+        } catch (error: unknown) {
+          logActionFailure(action, error);
+        }
       });
 
       entries.set(action, { accelerator: canonical, registered: ok, blockedByConflict: false });

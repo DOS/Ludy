@@ -103,7 +103,7 @@ function localDateKey(iso: string): string {
 
 /** Groups messages chronologically (oldest first) by local YYYY-MM-DD date divider. */
 export function groupMessagesByDate(messages: readonly MessengerMessageView[]): MessageDateGroup[] {
-  const ordered = [...messages].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const ordered = messages.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
   const groups: MessageDateGroup[] = [];
   let current: MessageDateGroup | null = null;
 

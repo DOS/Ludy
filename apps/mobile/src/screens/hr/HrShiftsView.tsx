@@ -38,11 +38,18 @@ import {
   canCancelOpenClaim,
   canCancelShiftSwap,
   canClaimOpenSlot,
+  countOpenSlotsByBranchFilter,
   currentVietnamWeekStart,
+  detectAdjacentShortRestConflict,
   filterEligibleSwapPeers,
+  filterOpenSlotsByBranch,
   filterPublishedAssignments,
+  formatOtCapWarning,
+  formatShiftBranchBadge,
   formatShiftTimeRange,
   hasActivePendingSwapForAssignment,
+  hasCriticalOtCapWarning,
+  hasMultiBranchOpenSlots,
   HR_SHIFT_OPEN_NOTE_MAX,
   HR_SHIFT_SWAP_REASON_MAX,
   hrShiftOpenSlotsQueryKey,
@@ -51,12 +58,14 @@ import {
   hrShiftsScopeKey,
   MAX_WEEK_START,
   MIN_WEEK_START,
+  OPEN_SLOT_BRANCH_FILTERS,
   openClaimStatusBadgeTone,
   openClaimStatusMessageKey,
   openSlotIneligibleMessageKey,
   openSlotIneligibleTone,
   openSlotStatusBadgeTone,
   openSlotStatusMessageKey,
+  resolveSwapBranchBadge,
   shiftsFailureMessageKey,
   stepWeekStart,
   swapStatusBadgeTone,
@@ -68,6 +77,8 @@ import {
   type HrSelfShiftOpenSlotView,
   type HrSelfShiftsResult,
   type HrShiftAssignmentView,
+  type HrShiftOtCapWarning,
+  type OpenSlotBranchFilter,
   type ShiftsFailureReason,
 } from './shifts-model.ts';
 
@@ -114,6 +125,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
 
   const [section, setSection] = useState<ShiftsSectionMode>('roster');
   const [weekStart, setWeekStart] = useState<string>(() => currentVietnamWeekStart());
+  const [openBranchFilter, setOpenBranchFilter] = useState<OpenSlotBranchFilter>('all');
   const [claimNotes, setClaimNotes] = useState<Record<string, string>>({});
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string | null>(null);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
@@ -122,8 +134,10 @@ export function HrShiftsView(props: HrShiftsViewProps) {
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [openActionError, setOpenActionError] = useState<string | null>(null);
   const [openActionSuccess, setOpenActionSuccess] = useState<string | null>(null);
+  const [openActionWarnings, setOpenActionWarnings] = useState<readonly HrShiftOtCapWarning[]>([]);
   const [swapActionError, setSwapActionError] = useState<string | null>(null);
   const [swapActionSuccess, setSwapActionSuccess] = useState<string | null>(null);
+  const [swapActionWarnings, setSwapActionWarnings] = useState<readonly HrShiftOtCapWarning[]>([]);
   const [needsMfaStepUp, setNeedsMfaStepUp] = useState(false);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
@@ -161,6 +175,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     inFlightRef.current = false;
     setSection('roster');
     setWeekStart(currentVietnamWeekStart());
+    setOpenBranchFilter('all');
     setClaimNotes({});
     setSelectedAssignmentId(null);
     setSelectedPeerId(null);
@@ -168,8 +183,10 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     setBusyActionKey(null);
     setOpenActionError(null);
     setOpenActionSuccess(null);
+    setOpenActionWarnings([]);
     setSwapActionError(null);
     setSwapActionSuccess(null);
+    setSwapActionWarnings([]);
     setNeedsMfaStepUp(false);
     setVerifyingMfa(false);
     setMfaFeedback(null);
@@ -240,6 +257,19 @@ export function HrShiftsView(props: HrShiftsViewProps) {
   );
   const swaps = shiftsData?.swaps ?? [];
   const openSlots = openSlotsQuery.data?.slots ?? [];
+  const showOpenBranchFilters = useMemo(() => hasMultiBranchOpenSlots(openSlots), [openSlots]);
+  const openBranchCounts = useMemo(() => countOpenSlotsByBranchFilter(openSlots), [openSlots]);
+  const filteredOpenSlots = useMemo(
+    () => (showOpenBranchFilters ? filterOpenSlotsByBranch(openSlots, openBranchFilter) : openSlots),
+    [showOpenBranchFilters, openSlots, openBranchFilter],
+  );
+  const selectedSwapAssignment = useMemo(
+    () =>
+      selectedAssignmentId
+        ? (publishedAssignments.find((item) => item.id === selectedAssignmentId) ?? null)
+        : null,
+    [publishedAssignments, selectedAssignmentId],
+  );
 
   useEffect(() => {
     if (
@@ -340,8 +370,10 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     if (isReadOnly) return;
     setOpenActionError(null);
     setOpenActionSuccess(null);
+    setOpenActionWarnings([]);
     setSwapActionError(null);
     setSwapActionSuccess(null);
+    setSwapActionWarnings([]);
     setMfaFeedback(null);
     void shiftsQuery.refetch();
     if (section === 'openSlots' && !isEnded) {
@@ -352,17 +384,21 @@ export function HrShiftsView(props: HrShiftsViewProps) {
   function handleChangeWeek(nextWeekStart: string) {
     if (nextWeekStart === weekStart) return;
     setWeekStart(nextWeekStart);
+    setOpenBranchFilter('all');
     setClaimNotes({});
     setOpenActionError(null);
     setOpenActionSuccess(null);
+    setOpenActionWarnings([]);
     setSwapActionError(null);
     setSwapActionSuccess(null);
+    setSwapActionWarnings([]);
   }
 
   function handleStartSwapFromAssignment(assignment: HrShiftAssignmentView) {
     setSelectedAssignmentId(assignment.id);
     setSwapActionError(null);
     setSwapActionSuccess(null);
+    setSwapActionWarnings([]);
     setSection('swaps');
   }
 
@@ -372,6 +408,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     setBusyActionKey(`claim:${slot.id}`);
     setOpenActionError(null);
     setOpenActionSuccess(null);
+    setOpenActionWarnings([]);
     setNeedsMfaStepUp(false);
     setMfaFeedback(null);
 
@@ -396,6 +433,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
         return next;
       });
       setOpenActionSuccess(t('hr.shifts.open.claimedSuccess'));
+      setOpenActionWarnings(outcome.value.otCapWarnings ?? []);
     } finally {
       if (scopeRef.current === callScope) inFlightRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) setBusyActionKey(null);
@@ -408,6 +446,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     setBusyActionKey(`cancel-claim:${claimId}`);
     setOpenActionError(null);
     setOpenActionSuccess(null);
+    setOpenActionWarnings([]);
     setNeedsMfaStepUp(false);
     setMfaFeedback(null);
 
@@ -435,6 +474,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     setBusyActionKey('swap-submit');
     setSwapActionError(null);
     setSwapActionSuccess(null);
+    setSwapActionWarnings([]);
     setNeedsMfaStepUp(false);
     setMfaFeedback(null);
 
@@ -458,6 +498,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
       setSelectedAssignmentId(null);
       setSelectedPeerId(null);
       setSwapActionSuccess(t('hr.shifts.swap.submittedSuccess'));
+      setSwapActionWarnings(outcome.value.otCapWarnings ?? []);
     } finally {
       if (scopeRef.current === callScope) inFlightRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) setBusyActionKey(null);
@@ -470,6 +511,7 @@ export function HrShiftsView(props: HrShiftsViewProps) {
     setBusyActionKey(`cancel-swap:${swapId}`);
     setSwapActionError(null);
     setSwapActionSuccess(null);
+    setSwapActionWarnings([]);
     setNeedsMfaStepUp(false);
     setMfaFeedback(null);
 
@@ -663,6 +705,8 @@ export function HrShiftsView(props: HrShiftsViewProps) {
                 assignment.endMinute,
                 assignment.crossesMidnight,
               );
+              const branchBadge = formatShiftBranchBadge(assignment);
+              const assignmentWarnings = assignment.otCapWarnings ?? [];
               return (
                 <View
                   key={assignment.id}
@@ -684,10 +728,24 @@ export function HrShiftsView(props: HrShiftsViewProps) {
 
                   <View style={styles.actionsRow}>
                     <Badge tone="info" label={timeWindow} />
+                    {branchBadge ? <Badge tone="info" label={branchBadge} /> : null}
                     {assignment.crossesMidnight ? (
                       <Badge tone="warn" label={t('hr.shifts.roster.overnight')} />
                     ) : null}
                   </View>
+
+                  {assignmentWarnings.length > 0 ? (
+                    <Banner tone={hasCriticalOtCapWarning(assignmentWarnings) ? 'danger' : 'warn'}>
+                      {assignmentWarnings.map((warning) => (
+                        <Body
+                          key={`${assignment.id}:${warning.code}`}
+                          tone={warning.severity === 'critical' ? 'danger' : 'warning'}
+                        >
+                          {formatOtCapWarning(warning, t)}
+                        </Body>
+                      ))}
+                    </Banner>
+                  ) : null}
 
                   {assignment.departmentName ? (
                     <Text style={[styles.meta, { color: palette.muted }]}>
@@ -741,12 +799,35 @@ export function HrShiftsView(props: HrShiftsViewProps) {
       {section === 'openSlots' ? (
         <View style={{ gap: 12 }}>
           <SectionHeading>
-            {t('hr.shifts.open.heading', { count: String(openSlots.length) })}
+            {t('hr.shifts.open.heading', { count: String(filteredOpenSlots.length) })}
           </SectionHeading>
 
           <Banner tone="info">
             <Body tone="muted">{t('hr.shifts.open.restGuardHint')}</Body>
           </Banner>
+
+          {showOpenBranchFilters ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              accessibilityRole="tablist"
+              accessibilityLabel={t('hr.shifts.open.branchFilterA11y')}
+              style={{ flexGrow: 0 }}
+              contentContainerStyle={styles.actionsRow}
+            >
+              {OPEN_SLOT_BRANCH_FILTERS.map((filterKey) => (
+                <ChoiceChip
+                  key={filterKey}
+                  accessibilityRole="tab"
+                  label={t(`hr.shifts.open.branchFilter.${filterKey}`, {
+                    count: String(openBranchCounts[filterKey]),
+                  })}
+                  selected={openBranchFilter === filterKey}
+                  onPress={() => setOpenBranchFilter(filterKey)}
+                />
+              ))}
+            </ScrollView>
+          ) : null}
 
           {openActionError ? (
             <Banner tone="danger">
@@ -757,6 +838,22 @@ export function HrShiftsView(props: HrShiftsViewProps) {
           {openActionSuccess ? (
             <Banner tone="info">
               <Body>{openActionSuccess}</Body>
+            </Banner>
+          ) : null}
+
+          {openActionWarnings.length > 0 ? (
+            <Banner tone={hasCriticalOtCapWarning(openActionWarnings) ? 'danger' : 'warn'}>
+              <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+                {t('hr.shifts.warnings.postSubmitTitle')}
+              </Text>
+              {openActionWarnings.map((warning) => (
+                <Body
+                  key={`open-post:${warning.code}`}
+                  tone={warning.severity === 'critical' ? 'danger' : 'warning'}
+                >
+                  {formatOtCapWarning(warning, t)}
+                </Body>
+              ))}
             </Banner>
           ) : null}
 
@@ -774,17 +871,23 @@ export function HrShiftsView(props: HrShiftsViewProps) {
               <ActivityIndicator accessibilityLabel={t('hr.shifts.open.loading')} />
               <Body tone="muted">{t('hr.shifts.open.loading')}</Body>
             </View>
-          ) : openSlots.length === 0 ? (
+          ) : filteredOpenSlots.length === 0 ? (
             <View
               style={[
                 styles.card,
                 { borderColor: palette.border, backgroundColor: palette.surface },
               ]}
             >
-              <Body tone="muted">{t('hr.shifts.open.empty')}</Body>
+              <Body tone="muted">
+                {openBranchFilter === 'cross_branch'
+                  ? t('hr.shifts.open.emptyCrossBranch')
+                  : openBranchFilter === 'home'
+                    ? t('hr.shifts.open.emptyHomeBranch')
+                    : t('hr.shifts.open.empty')}
+              </Body>
             </View>
           ) : (
-            openSlots.map((slot) => {
+            filteredOpenSlots.map((slot) => {
               const claimable = canClaimOpenSlot(slot, employeeStatus);
               const cancellable = canCancelOpenClaim(slot);
               const isClaimingThis = busyActionKey === `claim:${slot.id}`;
@@ -795,6 +898,26 @@ export function HrShiftsView(props: HrShiftsViewProps) {
                 slot.endMinute,
                 slot.crossesMidnight,
               );
+              const branchBadge = formatShiftBranchBadge(slot);
+              const slotOtWarnings = slot.otCapWarnings ?? [];
+              const shouldCheckRest =
+                slot.claimStatus !== 'approved' &&
+                (slot.ineligibleReason === null || slot.ineligibleReason === 'short_rest');
+              const restConflict = shouldCheckRest
+                ? detectAdjacentShortRestConflict(
+                    {
+                      workDate: slot.workDate,
+                      startMinute: slot.startMinute,
+                      endMinute: slot.endMinute,
+                      crossesMidnight: slot.crossesMidnight,
+                    },
+                    publishedAssignments,
+                  )
+                : null;
+              const hasRestWarning = slot.ineligibleReason === 'short_rest' || restConflict !== null;
+              const showProactiveWarnings = hasRestWarning || slotOtWarnings.length > 0;
+              const proactiveTone =
+                hasRestWarning || hasCriticalOtCapWarning(slotOtWarnings) ? 'danger' : 'warn';
               const noteValue = claimNotes[slot.id] ?? '';
 
               return (
@@ -821,6 +944,10 @@ export function HrShiftsView(props: HrShiftsViewProps) {
 
                   <View style={styles.actionsRow}>
                     <Badge tone="info" label={timeWindow} />
+                    {branchBadge ? <Badge tone="info" label={branchBadge} /> : null}
+                    {slot.isCrossBranch ? (
+                      <Badge tone="warn" label={t('hr.shifts.branch.crossBranchBadge')} />
+                    ) : null}
                     {slot.crossesMidnight ? (
                       <Badge tone="warn" label={t('hr.shifts.roster.overnight')} />
                     ) : null}
@@ -865,6 +992,34 @@ export function HrShiftsView(props: HrShiftsViewProps) {
                     <Text style={[styles.meta, { color: palette.muted }]}>
                       {t('hr.shifts.open.claimNote', { note: slot.claimNote })}
                     </Text>
+                  ) : null}
+
+                  {showProactiveWarnings ? (
+                    <Banner tone={proactiveTone}>
+                      <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+                        {t('hr.shifts.warnings.bannerTitle')}
+                      </Text>
+                      {restConflict ? (
+                        <Body tone="danger">
+                          {t('hr.shifts.warnings.restShort', {
+                            hours: restConflict.gapHours,
+                            shift: restConflict.conflictingShiftCode,
+                            date: formatDateShort(restConflict.conflictingWorkDate, locale),
+                          })}
+                        </Body>
+                      ) : slot.ineligibleReason === 'short_rest' ? (
+                        <Body tone="danger">{t('hr.shifts.warnings.restServerShort')}</Body>
+                      ) : null}
+                      {slotOtWarnings.map((warning) => (
+                        <Body
+                          key={`${slot.id}:${warning.code}`}
+                          tone={warning.severity === 'critical' ? 'danger' : 'warning'}
+                        >
+                          {formatOtCapWarning(warning, t)}
+                        </Body>
+                      ))}
+                      <Body tone="muted">{t('hr.shifts.warnings.humanConfirmHint')}</Body>
+                    </Banner>
                   ) : null}
 
                   {cancellable && slot.claimId ? (
@@ -950,6 +1105,22 @@ export function HrShiftsView(props: HrShiftsViewProps) {
             </Banner>
           ) : null}
 
+          {swapActionWarnings.length > 0 ? (
+            <Banner tone={hasCriticalOtCapWarning(swapActionWarnings) ? 'danger' : 'warn'}>
+              <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+                {t('hr.shifts.warnings.postSubmitTitle')}
+              </Text>
+              {swapActionWarnings.map((warning) => (
+                <Body
+                  key={`swap-post:${warning.code}`}
+                  tone={warning.severity === 'critical' ? 'danger' : 'warning'}
+                >
+                  {formatOtCapWarning(warning, t)}
+                </Body>
+              ))}
+            </Banner>
+          ) : null}
+
           <View
             style={[
               styles.card,
@@ -969,7 +1140,10 @@ export function HrShiftsView(props: HrShiftsViewProps) {
                 <View style={styles.actionsRow}>
                   {publishedAssignments.map((assignment) => {
                     const hasPending = hasActivePendingSwapForAssignment(swaps, assignment.id);
-                    const chipLabel = `${formatDateShort(assignment.workDate, locale)} · ${assignment.shiftCode}`;
+                    const branchCode = assignment.workLocationCode?.trim();
+                    const chipLabel = branchCode
+                      ? `${formatDateShort(assignment.workDate, locale)} · ${assignment.shiftCode} · ${branchCode}`
+                      : `${formatDateShort(assignment.workDate, locale)} · ${assignment.shiftCode}`;
                     return (
                       <ChoiceChip
                         key={assignment.id}
@@ -1034,6 +1208,27 @@ export function HrShiftsView(props: HrShiftsViewProps) {
               />
             </View>
 
+            {selectedSwapAssignment && (selectedSwapAssignment.otCapWarnings?.length ?? 0) > 0 ? (
+              <Banner
+                tone={
+                  hasCriticalOtCapWarning(selectedSwapAssignment.otCapWarnings) ? 'danger' : 'warn'
+                }
+              >
+                <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
+                  {t('hr.shifts.warnings.bannerTitle')}
+                </Text>
+                {(selectedSwapAssignment.otCapWarnings ?? []).map((warning) => (
+                  <Body
+                    key={`swap-pre:${warning.code}`}
+                    tone={warning.severity === 'critical' ? 'danger' : 'warning'}
+                  >
+                    {formatOtCapWarning(warning, t)}
+                  </Body>
+                ))}
+                <Body tone="muted">{t('hr.shifts.warnings.humanConfirmHint')}</Body>
+              </Banner>
+            ) : null}
+
             <PrimaryButton
               label={
                 busyActionKey === 'swap-submit'
@@ -1077,6 +1272,8 @@ export function HrShiftsView(props: HrShiftsViewProps) {
               const isIncoming =
                 selfEmployeeId !== null && swap.targetEmployeeId === selfEmployeeId;
               const isCancellingThis = busyActionKey === `cancel-swap:${swap.id}`;
+              const swapBranchBadge = resolveSwapBranchBadge(swap, publishedAssignments);
+              const swapWarnings = swap.otCapWarnings ?? [];
               return (
                 <View
                   key={swap.id}
@@ -1095,8 +1292,26 @@ export function HrShiftsView(props: HrShiftsViewProps) {
                     />
                   </View>
 
-                  {isIncoming ? (
-                    <Badge tone="info" label={t('hr.shifts.swap.incomingBadge')} />
+                  {isIncoming || swapBranchBadge ? (
+                    <View style={styles.actionsRow}>
+                      {isIncoming ? (
+                        <Badge tone="info" label={t('hr.shifts.swap.incomingBadge')} />
+                      ) : null}
+                      {swapBranchBadge ? <Badge tone="info" label={swapBranchBadge} /> : null}
+                    </View>
+                  ) : null}
+
+                  {swapWarnings.length > 0 ? (
+                    <Banner tone={hasCriticalOtCapWarning(swapWarnings) ? 'danger' : 'warn'}>
+                      {swapWarnings.map((warning) => (
+                        <Body
+                          key={`${swap.id}:${warning.code}`}
+                          tone={warning.severity === 'critical' ? 'danger' : 'warning'}
+                        >
+                          {formatOtCapWarning(warning, t)}
+                        </Body>
+                      ))}
+                    </Banner>
                   ) : null}
 
                   <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>

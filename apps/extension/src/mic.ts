@@ -3,70 +3,210 @@
 // by the member's own click when they turn meeting capture on (#7919). It records nothing: the stream is stopped at once,
 // and the tab closes automatically after permission is granted so focus returns to the meeting tab.
 // Its words come from strings.ts, like the popup's (English for an English browser, Vietnamese otherwise).
+// Hardened (#10042): no crash without mediaDevices, Retry and Close on a denial, serialized requests that never leak a
+// track, a close that falls back to window.close(), and timers cleared when the page goes away.
 import { T } from './strings.ts';
 
-const root = document.getElementById('root') as HTMLElement | null;
-document.title = T.micTitle;
+type MicViewState = 'waiting' | 'granted' | 'denied' | 'unavailable';
 
-type MicViewState = 'waiting' | 'granted' | 'denied';
+interface MicTrack {
+  stop: () => void;
+}
+interface MicStream {
+  getTracks: () => MicTrack[];
+}
+interface MicElement {
+  className: string;
+  id: string;
+  textContent: string | null;
+  type?: string;
+  src?: string;
+  alt?: string;
+  width?: number;
+  height?: number;
+  addEventListener: (type: string, listener: () => void) => void;
+  setAttribute: (name: string, value: string) => void;
+  append: (...items: MicElement[]) => void;
+}
+export interface MicPageDeps {
+  document: {
+    title: string;
+    getElementById: (id: string) => { replaceChildren: (...items: MicElement[]) => void } | null;
+    createElement: (tag: string) => MicElement;
+  };
+  window: {
+    top: unknown;
+    close: () => void;
+    addEventListener: (type: string, listener: () => void) => void;
+  };
+  getUserMedia: (() => Promise<MicStream>) | null;
+  currentTabId: () => Promise<number | undefined>;
+  removeTab: (id: number) => Promise<void>;
+  setTimeout: (fn: () => void, ms: number) => unknown;
+  clearTimeout: (handle: unknown) => void;
+}
 
-function renderCard(state: MicViewState): HTMLParagraphElement | null {
-  if (!root) return null;
-  const card = document.createElement('div');
-  card.className = 'connected-card';
+export interface MicPage {
+  request: () => void;
+  dispose: () => void;
+}
 
-  const logo = document.createElement('img');
-  logo.className = 'connected-logo';
-  logo.src = 'icons/icon-48.png';
-  logo.alt = '';
-  logo.width = 48;
-  logo.height = 48;
+const CLOSE_DELAY_MS = 1600;
 
-  const badge = document.createElement('span');
-  badge.className = `status-badge ${state === 'granted' ? 'badge-success' : state === 'denied' ? 'badge-danger' : 'badge-warn'}`;
-  badge.textContent = state === 'granted' ? T.micStatusOk : state === 'denied' ? T.micStatusDenied : T.micStatusWaiting;
+export function bootMicPage(deps: MicPageDeps): MicPage | null {
+  const { document: doc, window: win } = deps;
+  // Framed by another page: render nothing and never request media devices.
+  if (win.top !== win) return null;
+  const root = doc.getElementById('root');
+  doc.title = T.micTitle;
 
-  const heading = document.createElement('h1');
-  heading.id = 'heading';
-  heading.textContent = T.micHeading;
+  let inFlight = false;
+  let requestSeq = 0;
+  let disposed = false;
+  let closeTimer: unknown = null;
 
-  const status = document.createElement('p');
-  status.id = 'status';
-  status.className = state === 'denied' ? 'connected-body error' : 'connected-body';
-  status.textContent = state === 'granted' ? T.micDone : state === 'denied' ? T.micDenied : T.micPrompt;
-
-  card.append(logo, badge, heading, status);
-  let countdown: HTMLParagraphElement | null = null;
-  if (state === 'granted') {
-    countdown = document.createElement('p');
-    countdown.id = 'close-countdown';
-    countdown.className = 'countdown';
-    countdown.setAttribute('role', 'status');
-    countdown.textContent = T.connectedCountdown.replace('{seconds}', '1');
-    card.append(countdown);
+  async function closeThisTab(): Promise<void> {
+    if (closeTimer !== null) deps.clearTimeout(closeTimer);
+    closeTimer = null;
+    try {
+      const id = await deps.currentTabId();
+      if (id !== undefined) {
+        await deps.removeTab(id);
+        return;
+      }
+    } catch {
+      // fall through to window.close()
+    }
+    try {
+      win.close();
+    } catch {
+      // nothing more to do
+    }
   }
-  root.replaceChildren(card);
-  return countdown;
-}
 
-async function closeThisTab(): Promise<void> {
-  const tab = await chrome.tabs.getCurrent();
-  if (tab?.id !== undefined) await chrome.tabs.remove(tab.id);
-}
+  function button(label: string, onClick: () => void, id: string): MicElement {
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.id = id;
+    b.className = 'btn btn-secondary';
+    b.textContent = label;
+    b.setAttribute('aria-label', label);
+    b.addEventListener('click', onClick);
+    return b;
+  }
 
-// Framed by another page: render nothing and never request media devices.
-if (window.top === window) {
-  renderCard('waiting');
-  navigator.mediaDevices
-    .getUserMedia({ audio: true })
-    .then((stream) => {
-      for (const track of stream.getTracks()) track.stop();
-      renderCard('granted');
-      setTimeout(() => {
-        void closeThisTab().catch(() => undefined);
-      }, 1600);
-    })
-    .catch(() => {
+  function renderCard(state: MicViewState): void {
+    if (!root) return;
+    const card = doc.createElement('div');
+    card.className = 'connected-card';
+
+    const logo = doc.createElement('img');
+    logo.className = 'connected-logo';
+    logo.src = 'icons/icon-48.png';
+    logo.alt = '';
+    logo.width = 48;
+    logo.height = 48;
+
+    const failed = state === 'denied' || state === 'unavailable';
+    const badge = doc.createElement('span');
+    badge.className = `status-badge ${state === 'granted' ? 'badge-success' : failed ? 'badge-danger' : 'badge-warn'}`;
+    badge.textContent = state === 'granted' ? T.micStatusOk : failed ? T.micStatusDenied : T.micStatusWaiting;
+
+    const heading = doc.createElement('h1');
+    heading.id = 'heading';
+    heading.textContent = T.micHeading;
+
+    const status = doc.createElement('p');
+    status.id = 'status';
+    status.className = failed ? 'connected-body error' : 'connected-body';
+    status.textContent =
+      state === 'granted'
+        ? T.micDone
+        : state === 'denied'
+          ? T.micDenied
+          : state === 'unavailable'
+            ? T.micUnavailable
+            : T.micPrompt;
+
+    card.append(logo, badge, heading, status);
+    if (state === 'granted') {
+      const countdown = doc.createElement('p');
+      countdown.id = 'close-countdown';
+      countdown.className = 'countdown';
+      countdown.setAttribute('role', 'status');
+      countdown.textContent = T.connectedCountdown.replace('{seconds}', '1');
+      card.append(countdown, button(T.micClose, () => void closeThisTab(), 'mic-close'));
+    } else if (failed) {
+      const actions = doc.createElement('div');
+      actions.className = 'actions';
+      if (state === 'denied') actions.append(button(T.micRetry, request, 'mic-retry'));
+      actions.append(button(T.micClose, () => void closeThisTab(), 'mic-close'));
+      card.append(actions);
+    }
+    root.replaceChildren(card);
+  }
+
+  function request(): void {
+    if (disposed || inFlight) return;
+    if (!deps.getUserMedia) {
+      renderCard('unavailable');
+      return;
+    }
+    inFlight = true;
+    const seq = ++requestSeq;
+    renderCard('waiting');
+    let pending: Promise<MicStream>;
+    try {
+      pending = deps.getUserMedia();
+    } catch {
+      inFlight = false;
       renderCard('denied');
-    });
+      return;
+    }
+    pending.then(
+      (stream) => {
+        // Always release the microphone, even for a stale or disposed request.
+        for (const track of stream.getTracks()) track.stop();
+        if (seq !== requestSeq) return;
+        inFlight = false;
+        if (disposed) return;
+        renderCard('granted');
+        closeTimer = deps.setTimeout(() => {
+          closeTimer = null;
+          void closeThisTab();
+        }, CLOSE_DELAY_MS);
+      },
+      () => {
+        if (seq !== requestSeq) return;
+        inFlight = false;
+        if (disposed) return;
+        renderCard('denied');
+      },
+    );
+  }
+
+  function dispose(): void {
+    disposed = true;
+    if (closeTimer !== null) deps.clearTimeout(closeTimer);
+    closeTimer = null;
+  }
+  win.addEventListener('pagehide', dispose);
+  win.addEventListener('beforeunload', dispose);
+
+  request();
+  return { request, dispose };
+}
+
+if (typeof document !== 'undefined' && typeof window !== 'undefined' && typeof chrome !== 'undefined') {
+  bootMicPage({
+    document: document as unknown as MicPageDeps['document'],
+    window: window as unknown as MicPageDeps['window'],
+    getUserMedia: navigator.mediaDevices?.getUserMedia
+      ? () => navigator.mediaDevices.getUserMedia({ audio: true })
+      : null,
+    currentTabId: async () => (await chrome.tabs.getCurrent())?.id,
+    removeTab: (id) => chrome.tabs.remove(id),
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  });
 }

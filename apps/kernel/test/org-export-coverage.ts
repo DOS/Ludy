@@ -52,6 +52,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_email.unsubscribe_revocation': 'hashed unsubscribe token revocation markers (token_sha256 only): definer-only machinery (#543)',
   'ludy_social.calendar_feed': "a calendar feed's token (hash): a credential, the row says nothing without it",
   'ludy_social.chat_alert_target': 'the sealed address of a chat alert: a credential',
+  'ludy_social.listening_source_secret': 'the sealed webhook signing secret of a BYO social listening source: a credential, definer-only (#9894)',
   'ludy_meetings.chat_channel_target': 'the sealed address of a meeting chat channel: a credential',
   'ludy_meetings.media_key': "the wrapped keys of a meeting's recording: key material",
   'ludy_meetings.bot_session': 'a meeting bot session: the SHA-256 of a one-time capture grant, runtime machinery (#6080)',

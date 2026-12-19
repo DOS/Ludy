@@ -1091,6 +1091,37 @@ export function SignCeremonyPage() {
     void loadView(token);
   }, [token, tokenEpoch, loadView]);
 
+  // Emit narrow non-PII lifecycle events to the parent window ONLY when running inside ?embed=1 iframe mode (#9930).
+  const lastEmbedEventRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.parent === window) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('embed') !== '1') return;
+
+    let payload: { type: 'ludy:sign:ready' | 'ludy:sign:signed' | 'ludy:sign:declined' | 'ludy:sign:error'; status: string } | null =
+      null;
+    if (viewError !== null) {
+      payload = { type: 'ludy:sign:error', status: viewError.key };
+    } else if (viewState?.state === 'ready') {
+      payload = { type: 'ludy:sign:ready', status: 'ready' };
+    } else if (viewState?.state === 'already_completed') {
+      payload = { type: 'ludy:sign:signed', status: 'signed' };
+    } else if (viewState?.state === 'declined') {
+      payload = { type: 'ludy:sign:declined', status: 'declined' };
+    } else if (viewState?.state === 'expired' || viewState?.state === 'voided') {
+      payload = { type: 'ludy:sign:error', status: viewState.state };
+    }
+    if (!payload) return;
+    const key = `${payload.type}:${payload.status}`;
+    if (lastEmbedEventRef.current === key) return;
+    lastEmbedEventRef.current = key;
+    try {
+      window.parent.postMessage(payload, '*');
+    } catch {
+      // Ignore cross-origin postMessage restrictions.
+    }
+  }, [viewState?.state, viewError]);
+
   useEffect(() => {
     if (!token || viewState?.state !== 'preparing') {
       setPreparingTimedOut(false);
@@ -3922,7 +3953,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                           props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
                         }
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.currentTarget.value ?? '').trim()) {
                             if (isImeComposing(e)) return;
                             e.preventDefault();
                             advanceActiveFieldAfter([field.id]);
@@ -4056,7 +4087,7 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                             props.onUpdateAnswer(field.id, (prev) => ({ ...prev, valueText: e.target.value }))
                           }
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' && (e.currentTarget.value ?? '').trim()) {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.currentTarget.value ?? '').trim()) {
                               if (isImeComposing(e)) return;
                               e.preventDefault();
                               advanceActiveFieldAfter([field.id]);

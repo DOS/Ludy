@@ -3,7 +3,7 @@
 // quick-tag timestamp insertion with NOTES_BODY_MAX code-point guard, pre-recording countdown pills,
 // start-readiness blocker detection, Vietnamese diacritic-insensitive live transcript filtering,
 // and sanitized plain-text copy formatters. Zero RPCs; works 100% with AI off.
-import { NOTES_BODY_MAX, type ActionItemView, type LiveLine, type MeetingResults } from '@ludy/kernel-contract';
+import { NOTES_BODY_MAX, WRITTEN_CONSENT_METHODS, type ActionItemView, type LiveLine, type MeetingConsentPolicy, type MeetingResults } from '@ludy/kernel-contract';
 import { formatClock, startBlocker } from '@ludy/meeting-recorder';
 import { foldWord } from './search-fold.ts';
 import { foldSegmentWords, parseSearchTerms } from './transcript-search.ts';
@@ -32,12 +32,18 @@ export type RecordingStartBlocker =
 export interface RecordingStartReadinessInput {
   mode: 'live' | 'upload';
   title: string;
+  consentPolicy?: MeetingConsentPolicy | undefined;
   consentMethod: string;
   consentAgreed: boolean;
   unsupported: boolean;
   hasUploadAudioFile: boolean;
   uploadingFile: boolean;
   phase: string;
+}
+
+/** True when a server mutation rejected the consent method under an org's strict consent policy (422). */
+export function isConsentMethodNotAllowed(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'CONSENT_METHOD_NOT_ALLOWED';
 }
 
 export type QuickTagInsertResult =
@@ -196,10 +202,12 @@ export function formatRecordUpcomingCountdown(
 export function getRecordingStartBlocker(input: RecordingStartReadinessInput): RecordingStartBlocker {
   if (input.phase !== 'idle' || (input.mode === 'upload' && input.uploadingFile)) return 'busy';
   if (input.mode === 'live' && input.unsupported) return 'unsupported';
+  const strict = input.consentPolicy === 'strict';
+  const strictMethod = (WRITTEN_CONSENT_METHODS as readonly string[]).includes(input.consentMethod) ? input.consentMethod : '';
   const base = startBlocker({
     title: input.title,
-    consentMethod: input.consentMethod,
-    consentAgreed: input.consentAgreed,
+    consentMethod: strict ? strictMethod : 'told_at_start',
+    consentAgreed: strict ? input.consentAgreed : true,
   });
   if (base === 'title') return 'title';
   if (input.mode === 'upload' && !input.hasUploadAudioFile) return 'uploadFile';

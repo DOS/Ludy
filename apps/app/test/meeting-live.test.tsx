@@ -16,6 +16,17 @@ const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   liveStatusCalls: [] as LiveStatusInput[],
   liveStatusHandler: null as null | ((input: LiveStatusInput, options?: { signal?: AbortSignal }) => Promise<LiveStatus>),
+  liveTickCalls: [] as Array<{ meetingId: string }>,
+  liveTickHandler: null as null | ((input: { meetingId: string }) => Promise<unknown>),
+  liveNotesCalls: [] as Array<{ meetingId: string }>,
+  liveNotesHandler: null as null | ((input: { meetingId: string }) => Promise<unknown>),
+  liveStartCalls: [] as Array<{ meetingId: string }>,
+  liveStartHandler: null as null | ((input: { meetingId: string }) => Promise<unknown>),
+  liveStopCalls: [] as Array<{ meetingId: string }>,
+  liveStopHandler: null as null | ((input: { meetingId: string }) => Promise<unknown>),
+  assembleLivePieces: vi.fn<
+    (meetingId: string) => Promise<{ meetingId: string; fileId: string; pieces: number; missing: number[]; lengthSeconds: number }>
+  >(),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -27,20 +38,45 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') return (opts?: { input?: Record<string, unknown> }) => ({ queryKey: opts?.input ? [...path, opts.input] : path, queryFn: () => Promise.reject(new Error('not fetched')) });
         if (prop === 'call') {
           return async (input: unknown, options?: { signal?: AbortSignal }) => {
-            if (path.join('.') === 'meetings.liveStatus') {
+            const route = path.join('.');
+            if (route === 'meetings.liveStatus') {
               const typed = input as LiveStatusInput;
               state.liveStatusCalls.push(typed);
               if (!state.liveStatusHandler) throw new Error('missing liveStatusHandler');
               return state.liveStatusHandler(typed, options);
             }
+            if (route === 'meetings.liveTick') {
+              const typed = input as { meetingId: string };
+              state.liveTickCalls.push(typed);
+              if (state.liveTickHandler) return state.liveTickHandler(typed);
+              return null;
+            }
+            if (route === 'meetings.liveNotes') {
+              const typed = input as { meetingId: string };
+              state.liveNotesCalls.push(typed);
+              if (state.liveNotesHandler) return state.liveNotesHandler(typed);
+              return null;
+            }
+            if (route === 'meetings.liveStart') {
+              const typed = input as { meetingId: string };
+              state.liveStartCalls.push(typed);
+              if (state.liveStartHandler) return state.liveStartHandler(typed);
+              return null;
+            }
+            if (route === 'meetings.liveStop') {
+              const typed = input as { meetingId: string };
+              state.liveStopCalls.push(typed);
+              if (state.liveStopHandler) return state.liveStopHandler(typed);
+              return null;
+            }
             return null;
           };
         }
-        if (prop === 'key') return () => path;
+        if (prop === 'key') return (opts?: { input?: Record<string, unknown> }) => (opts?.input !== undefined ? [...path, opts.input] : path);
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), queryClient: state.client, errorMessage: String, assembleLivePieces: vi.fn() };
+  return { orpc: node([]), queryClient: state.client, errorMessage: String, assembleLivePieces: state.assembleLivePieces };
 });
 
 const bootstrapDom = createScopedDomHarness();
@@ -52,7 +88,7 @@ await bootstrapDom.teardownScopedDom();
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
-const { MeetingLive, assembleView, createTickGate, liveActive, liveNotice, mergeLiveLines } = await import('../src/components/meeting-live.tsx');
+const { LIVE_NOTES_MS, LIVE_POLL_MS, MeetingLive, assembleView, createTickGate, liveActive, liveNotice, mergeLiveLines } = await import('../src/components/meeting-live.tsx');
 
 const status = (over: Partial<LiveStatus> = {}): LiveStatus => ({
   meetingId: 'm1',
@@ -231,7 +267,17 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
     state.client.clear();
     state.liveStatusCalls = [];
     state.liveStatusHandler = null;
+    state.liveTickCalls = [];
+    state.liveTickHandler = null;
+    state.liveNotesCalls = [];
+    state.liveNotesHandler = null;
+    state.liveStartCalls = [];
+    state.liveStartHandler = null;
+    state.liveStopCalls = [];
+    state.liveStopHandler = null;
+    state.assembleLivePieces.mockReset();
     await domHarness.teardownScopedDom();
+    vi.useRealTimers();
   });
 
   it('merges incoming lines by seq in order without duplicates', () => {
@@ -507,5 +553,392 @@ describe('mergeLiveLines and afterSeq cursor polling (#6566)', () => {
     ]);
     const texts = container.querySelectorAll('[data-testid="live-line"]').map((li) => li.querySelector('p')?.textContent);
     expect(texts).toEqual(['Dòng 0', 'Dòng 1', 'Dòng 2', 'Dòng 3', 'Dòng 4']);
+  });
+});
+
+describe('MeetingLive error recovery, mutation coalescing, cross-action locks, and scoped invalidation (#10010)', () => {
+  const domHarness = createScopedDomHarness();
+
+  function clickNode(node: FakeDomNode | null | undefined): void {
+    if (!node) throw new Error('Expected DOM node to click');
+    node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+  }
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  }
+
+  async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
+    for (let i = 0; i < maxAttempts; i += 1) {
+      if (predicate()) return;
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 2));
+      });
+    }
+    throw new Error(`Timed out waiting for: ${label}`);
+  }
+
+  function mountPane(meetingId: string) {
+    const body = domHarness.installScopedDom();
+    setActiveLocale('vi');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    const render = async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={state.client}>
+            <I18nProvider>
+              <MeetingLive meetingId={meetingId} liveNotes={true} isRecorder={true} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+        await flushMicrotasks();
+      });
+    };
+    return { container, render };
+  }
+
+  afterEach(async () => {
+    setActiveLocale('vi');
+    state.client.clear();
+    state.liveStatusCalls = [];
+    state.liveStatusHandler = null;
+    state.liveTickCalls = [];
+    state.liveTickHandler = null;
+    state.liveNotesCalls = [];
+    state.liveNotesHandler = null;
+    state.liveStartCalls = [];
+    state.liveStartHandler = null;
+    state.liveStopCalls = [];
+    state.liveStopHandler = null;
+    state.assembleLivePieces.mockReset();
+    await domHarness.teardownScopedDom();
+    vi.useRealTimers();
+  });
+
+  it('renders live-pane with ErrorText and Retry when initial liveStatus rejects, and recovers on Retry click', async () => {
+    let attempt = 0;
+    state.liveStatusHandler = async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('status offline');
+      return status({
+        meetingId: 'm-retry',
+        state: 'stopped',
+        lines: [{ id: 'r0', seq: 0, startSeconds: 0, endSeconds: 5, text: 'Đã tải lại dòng trực tiếp' }],
+      });
+    };
+
+    const { container, render: mount } = mountPane('m-retry');
+    await mount();
+    await waitUntil(() => container.querySelector('[data-testid="live-retry"]') !== null, 'initial liveStatus error card');
+
+    expect(container.querySelector('[data-testid="live-pane"]')).not.toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('status offline');
+    const retryBtn = container.querySelector('[data-testid="live-retry"]');
+    expect(retryBtn?.textContent).toBe(viMessages.common.retry);
+    expect(state.liveStatusCalls).toEqual([{ meetingId: 'm-retry' }]);
+
+    await act(async () => {
+      clickNode(retryBtn);
+      await flushMicrotasks();
+    });
+    await waitUntil(() => container.textContent.includes('Đã tải lại dòng trực tiếp'), 'retried live lines');
+
+    expect(state.liveStatusCalls).toEqual([{ meetingId: 'm-retry' }, { meetingId: 'm-retry' }]);
+    expect(container.querySelector('[data-testid="live-retry"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('coalesces overlapping liveNotes triggers without early unlock, premature results invalidation, or swallowed errors', async () => {
+    vi.useFakeTimers();
+    const invalidateSpy = vi.spyOn(state.client, 'invalidateQueries');
+    try {
+      let resolveFirst: (() => void) | null = null;
+      let rejectSecond: ((err: Error) => void) | null = null;
+      let notesCall = 0;
+      state.liveStatusHandler = async () => status({ meetingId: 'm-notes', state: 'running', lines: [] });
+      state.liveTickHandler = async () => ({});
+      state.liveNotesHandler = async () => {
+        notesCall += 1;
+        if (notesCall === 1) {
+          return new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return new Promise<void>((_resolve, reject) => {
+          rejectSecond = reject;
+        });
+      };
+
+      const { container, render: mount } = mountPane('m-notes');
+      await mount();
+
+      const resultsInvalidations = () =>
+        invalidateSpy.mock.calls.filter(
+          (call) => JSON.stringify(call[0]?.queryKey) === JSON.stringify(['meetings', 'results', 'get', { meetingId: 'm-notes' }]),
+        );
+
+      const notesBtn = container.querySelector('[data-testid="live-notes-now"]');
+      expect(notesBtn).not.toBeNull();
+      expect(notesBtn?.disabled).toBe(false);
+
+      // Part A: click starts liveNotes; overlapping 5-minute interval must not re-fire, unlock button, or invalidate results.get early.
+      invalidateSpy.mockClear();
+      await act(async () => {
+        clickNode(notesBtn);
+        await flushMicrotasks();
+      });
+      expect(state.liveNotesCalls).toEqual([{ meetingId: 'm-notes' }]);
+      expect(notesBtn?.disabled).toBe(true);
+
+      await act(async () => {
+        vi.advanceTimersByTime(LIVE_NOTES_MS);
+        await flushMicrotasks();
+      });
+      expect(state.liveNotesCalls).toEqual([{ meetingId: 'm-notes' }]);
+      expect(notesBtn?.disabled).toBe(true);
+      expect(resultsInvalidations()).toHaveLength(0);
+
+      // Real settlement unlocks the button and invalidates results.get scoped to meetingId.
+      await act(async () => {
+        resolveFirst?.();
+        await flushMicrotasks();
+      });
+      expect(notesBtn?.disabled).toBe(false);
+      expect(resultsInvalidations()).toHaveLength(1);
+
+      // Part B: interval starts liveNotes; overlapping click while in flight must not swallow the real rejection.
+      invalidateSpy.mockClear();
+      await act(async () => {
+        vi.advanceTimersByTime(LIVE_NOTES_MS);
+        await flushMicrotasks();
+      });
+      expect(state.liveNotesCalls).toHaveLength(2);
+      expect(notesBtn?.disabled).toBe(true);
+
+      await act(async () => {
+        clickNode(notesBtn);
+        await flushMicrotasks();
+      });
+      expect(state.liveNotesCalls).toHaveLength(2);
+      expect(notesBtn?.disabled).toBe(true);
+      expect(resultsInvalidations()).toHaveLength(0);
+
+      await act(async () => {
+        rejectSecond?.(new Error('notes failed'));
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('notes failed');
+      expect(resultsInvalidations()).toHaveLength(0);
+      expect(notesBtn?.disabled).toBe(false);
+    } finally {
+      invalidateSpy.mockRestore();
+      await domHarness.teardownScopedDom();
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears a transient tick error after a subsequent successful tick, notes, or stop action', async () => {
+    vi.useFakeTimers();
+    try {
+      let tickAttempt = 0;
+      state.liveStatusHandler = async () => status({ meetingId: 'm-err', state: 'running', lines: [] });
+      state.liveTickHandler = async () => {
+        tickAttempt += 1;
+        if (tickAttempt === 1) throw new Error('tick-err-1');
+        if (tickAttempt === 2) return {};
+        if (tickAttempt === 3) throw new Error('tick-err-2');
+        throw new Error('tick-err-3');
+      };
+      state.liveNotesHandler = async () => ({});
+      state.liveStopHandler = async () => ({});
+
+      const { container, render: mount } = mountPane('m-err');
+      await mount();
+
+      // 1. Failed tick shows error; next successful tick clears it.
+      await act(async () => {
+        vi.advanceTimersByTime(LIVE_POLL_MS);
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('tick-err-1');
+
+      await act(async () => {
+        vi.advanceTimersByTime(LIVE_POLL_MS);
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      // 2. Failed tick shows error; subsequent successful notes click clears it.
+      await act(async () => {
+        vi.advanceTimersByTime(LIVE_POLL_MS);
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('tick-err-2');
+
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="live-notes-now"]'));
+        await flushMicrotasks();
+      });
+      expect(state.liveNotesCalls).toEqual([{ meetingId: 'm-err' }]);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      // 3. Failed tick shows error; subsequent successful stop click clears it.
+      await act(async () => {
+        vi.advanceTimersByTime(LIVE_POLL_MS);
+        await flushMicrotasks();
+      });
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('tick-err-3');
+
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="live-stop"]'));
+        await flushMicrotasks();
+      });
+      expect(state.liveStopCalls).toEqual([{ meetingId: 'm-err' }]);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      await domHarness.teardownScopedDom();
+      vi.useRealTimers();
+    }
+  });
+
+  it('disables notesNow while stop is pending and disables stop while notes is pending', async () => {
+    let resolveStop: (() => void) | null = null;
+    let resolveNotes: (() => void) | null = null;
+    state.liveStatusHandler = async () => status({ meetingId: 'm-lock', state: 'running', lines: [] });
+    state.liveStopHandler = async () =>
+      new Promise<void>((resolve) => {
+        resolveStop = resolve;
+      });
+    state.liveNotesHandler = async () =>
+      new Promise<void>((resolve) => {
+        resolveNotes = resolve;
+      });
+
+    const { container, render: mount } = mountPane('m-lock');
+    await mount();
+    await waitUntil(() => container.querySelector('[data-testid="live-stop"]') !== null, 'active controls');
+
+    const notesBtn = container.querySelector('[data-testid="live-notes-now"]')!;
+    const stopBtn = container.querySelector('[data-testid="live-stop"]')!;
+
+    // Pending stop locks notesNow.
+    await act(async () => {
+      clickNode(stopBtn);
+      await flushMicrotasks();
+    });
+    await waitUntil(() => stopBtn.disabled && notesBtn.disabled, 'stop pending locks notesNow');
+    expect(stopBtn.getAttribute('aria-busy')).toBe('true');
+    expect(notesBtn.getAttribute('aria-busy')).toBeNull();
+
+    await act(async () => {
+      clickNode(notesBtn);
+      await flushMicrotasks();
+    });
+    expect(state.liveNotesCalls).toEqual([]);
+
+    await act(async () => {
+      resolveStop?.();
+      await flushMicrotasks();
+    });
+    await waitUntil(() => !stopBtn.disabled && !notesBtn.disabled, 'stop settled unlocks controls');
+
+    // Pending notes locks stop.
+    await act(async () => {
+      clickNode(notesBtn);
+      await flushMicrotasks();
+    });
+    await waitUntil(() => notesBtn.disabled && stopBtn.disabled, 'notes pending locks stop');
+    expect(notesBtn.getAttribute('aria-busy')).toBe('true');
+    expect(stopBtn.getAttribute('aria-busy')).toBeNull();
+
+    await act(async () => {
+      clickNode(stopBtn);
+      await flushMicrotasks();
+    });
+    expect(state.liveStopCalls).toEqual([{ meetingId: 'm-lock' }]);
+
+    await act(async () => {
+      resolveNotes?.();
+      await flushMicrotasks();
+    });
+    await waitUntil(() => !notesBtn.disabled && !stopBtn.disabled, 'notes settled unlocks controls');
+  });
+
+  it('scopes refresh, notes, and assemble cache invalidations to the active meetingId without touching sibling meetings', async () => {
+    const invalidateSpy = vi.spyOn(state.client, 'invalidateQueries');
+    try {
+      state.liveStatusHandler = async () =>
+        status({
+          meetingId: 'm-scope',
+          state: 'running',
+          lines: [],
+          assemble: { available: true, reason: null, pieces: 4, missing: [] },
+        });
+      state.liveNotesHandler = async () => ({});
+      state.liveStopHandler = async () => ({});
+      state.assembleLivePieces.mockResolvedValue({
+        meetingId: 'm-scope',
+        fileId: 'file-1',
+        pieces: 4,
+        missing: [],
+        lengthSeconds: 120,
+      });
+
+      // Seed sibling meeting cache entries to confirm they are never invalidated.
+      state.client.setQueryData(['meetings', 'liveStatus', { meetingId: 'm-other' }], status({ meetingId: 'm-other' }));
+      state.client.setQueryData(['meetings', 'results', 'get', { meetingId: 'm-other' }], { meetingId: 'm-other' });
+      state.client.setQueryData(['meetings', 'get', { meetingId: 'm-other' }], { id: 'm-other' });
+
+      const { container, render: mount } = mountPane('m-scope');
+      await mount();
+      await waitUntil(() => container.querySelector('[data-testid="live-assemble-button"]') !== null, 'assemble button');
+
+      // 1. notes.onSuccess invalidates scoped liveStatus and scoped results.get.
+      invalidateSpy.mockClear();
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="live-notes-now"]'));
+        await flushMicrotasks();
+      });
+      await waitUntil(() => invalidateSpy.mock.calls.length >= 2, 'notes scoped invalidations');
+      const notesKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(notesKeys).toContainEqual(['meetings', 'liveStatus', { meetingId: 'm-scope' }]);
+      expect(notesKeys).toContainEqual(['meetings', 'results', 'get', { meetingId: 'm-scope' }]);
+      expect(notesKeys).not.toContainEqual(['meetings', 'liveStatus']);
+      expect(notesKeys).not.toContainEqual(['meetings', 'results', 'get']);
+
+      // 2. stop.onSuccess (refresh) invalidates only scoped liveStatus.
+      invalidateSpy.mockClear();
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="live-stop"]'));
+        await flushMicrotasks();
+      });
+      await waitUntil(() => invalidateSpy.mock.calls.length >= 1, 'stop scoped invalidation');
+      const stopKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(stopKeys).toEqual([['meetings', 'liveStatus', { meetingId: 'm-scope' }]]);
+
+      // 3. assemble.onSuccess invalidates scoped liveStatus, scoped meetings.get, and meetings.list (never global meetings prefix).
+      invalidateSpy.mockClear();
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="live-assemble-button"]'));
+        await flushMicrotasks();
+      });
+      await waitUntil(() => invalidateSpy.mock.calls.length >= 3, 'assemble scoped invalidations');
+      const assembleKeys = invalidateSpy.mock.calls.map((call) => call[0]?.queryKey);
+      expect(assembleKeys).toContainEqual(['meetings', 'liveStatus', { meetingId: 'm-scope' }]);
+      expect(assembleKeys).toContainEqual(['meetings', 'get', { meetingId: 'm-scope' }]);
+      expect(assembleKeys).toContainEqual(['meetings', 'list']);
+      expect(assembleKeys).not.toContainEqual(['meetings']);
+      expect(assembleKeys).not.toContainEqual(['meetings', 'get']);
+
+      // Sibling meeting entries remain uninvalidated.
+      expect(state.client.getQueryState(['meetings', 'liveStatus', { meetingId: 'm-other' }])?.isInvalidated).toBe(false);
+      expect(state.client.getQueryState(['meetings', 'results', 'get', { meetingId: 'm-other' }])?.isInvalidated).toBe(false);
+      expect(state.client.getQueryState(['meetings', 'get', { meetingId: 'm-other' }])?.isInvalidated).toBe(false);
+    } finally {
+      invalidateSpy.mockRestore();
+    }
   });
 });

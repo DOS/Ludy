@@ -372,7 +372,7 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
     expect(countForActionFeedBucket(null, 'total')).toBe(0);
   });
 
-  it('maps severity tones/labels, daysRemaining hints, and all 18 item titles and weekly brief bullets', () => {
+  it('maps severity tones/labels, daysRemaining hints, and all 20 item titles and weekly brief bullets', () => {
     const tVi = createTranslator('vi');
     const tEn = createTranslator('en');
 
@@ -416,6 +416,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'unreturned-offboarding-assets',
       'pending-pit-forms',
       'pli-01-window',
+      'shift-understaffed',
+      'overtime-cap-risk',
     ];
     for (const id of allItemIds) {
       expect(tVi(actionFeedItemTitleKey(id)).trim()).not.toBe('');
@@ -441,6 +443,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'unreturnedOffboardingAssets',
       'pendingPitForms',
       'pli01Window',
+      'shiftUnderstaffed',
+      'overtimeCapRisk',
     ];
     for (const key of allBriefKeys) {
       const bullet: HrActionFeedBriefBullet = {

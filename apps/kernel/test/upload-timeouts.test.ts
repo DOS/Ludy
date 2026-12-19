@@ -175,6 +175,29 @@ describe('upload timeouts', () => {
     expect(isMediaUpload({ method: 'PUT', url: media })).toBe(false);
   });
 
+  it('matches Social video /api/files?purpose=social with Hono first-param query semantics (#9818)', () => {
+    const mp4 = { 'content-type': 'video/mp4' };
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social', headers: mp4 })).toBe(true);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social&purpose=other', headers: mp4 })).toBe(true);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?xpurpose=other&purpose=social', headers: mp4 })).toBe(true);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social#frag', headers: mp4 })).toBe(true);
+
+    // Duplicate purpose= where an earlier value is not 'social' must stay under BODY_DEADLINE_MS.
+    for (const url of [
+      '/api/files?purpose=other&purpose=social',
+      '/api/files?purpose=&purpose=social',
+      '/api/files?purpose&purpose=social',
+      '/api/files?%70urpose=other&purpose=social',
+      '/api/files??purpose=social',
+      '/api/files?purpose=other#&purpose=social',
+      '/api/files#?purpose=social',
+      '//api/files?purpose=social',
+      '/api/files/extra?purpose=social',
+    ]) {
+      expect(isMediaUpload({ method: 'POST', url, headers: mp4 }), url).toBe(false);
+    }
+  });
+
   it('attaches zero data listeners to the socket while guarding an active body (#2843 N7)', async () => {
     const listenerCounts: Array<{ before: number; after: number }> = [];
     const server = createServer((req, res) => {

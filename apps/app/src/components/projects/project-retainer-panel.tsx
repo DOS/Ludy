@@ -55,6 +55,7 @@ import {
   SheetTitle,
 } from '@ludy/ui/components/sheet';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import type { ProjectAcceptanceCompletedTask } from '../project-acceptance-sign-handoff.tsx';
 import { MilestoneBillingUpdateDialog } from '../project-milestones-panel.tsx';
@@ -65,6 +66,7 @@ import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimisti
 import { MILESTONE_BILLING_STATUS_VARIANT } from '../../lib/projects.ts';
 import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
 import { MilestoneBillingDrawer, type MilestoneBillingDrawerProject } from './milestone-billing-drawer.tsx';
+import { ProjectRetainerAdvisorDialog } from './project-retainer-advisor-dialog.tsx';
 
 const RETAINER_HOURS_PATTERN = /^\d{1,8}(\.\d{1,2})?$/;
 const RETAINER_FEE_PATTERN = /^\d{1,14}(\.\d{1,4})?$/;
@@ -1012,9 +1014,11 @@ export function ProjectRetainerPanel({
 }: ProjectRetainerPanelProps) {
   const t = useTranslations('projects.budget');
   const tm = useTranslations('projects.softwareMeta');
+  const tra = useTranslations('projects.retainerAdvisor');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [rolloverDialogOpen, setRolloverDialogOpen] = useState(false);
+  const [advisorOpen, setAdvisorOpen] = useState(false);
   const [billingCycleId, setBillingCycleId] = useState<string | null>(null);
   const [rolloverNotice, setRolloverNotice] = useState<{
     kind: 'created' | 'already_exists';
@@ -1099,6 +1103,17 @@ export function ProjectRetainerPanel({
 
         {allowManage && data && (
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setAdvisorOpen(true)}
+              className="min-h-11 text-xs md:min-h-9"
+              data-testid="retainer-panel-vy-advisor-btn"
+            >
+              <ProjectIcon name="sparkles" />
+              {tra('triggerBtn')}
+            </Button>
             {canRollover && (
               <Button
                 type="button"
@@ -1481,6 +1496,13 @@ export function ProjectRetainerPanel({
           }}
         />
       )}
+
+      <ProjectRetainerAdvisorDialog
+        slug={slug ?? ''}
+        projectId={projectId}
+        open={advisorOpen}
+        onOpenChange={setAdvisorOpen}
+      />
     </Card>
   );
 }

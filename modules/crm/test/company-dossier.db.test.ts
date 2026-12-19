@@ -22,7 +22,7 @@ import {
   type PersonalDataResult,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { crmCommands, crmManifest, crmQueries } from '../src/index.ts';
+import { crmCommands, crmManifest, crmQueries, type CompanyDossierAccessResult, type CrmDossierWakeTargetsResult } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -35,8 +35,11 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
   let adminUrl = '';
   let adminPool: PoolHandle;
   let appPool: PoolHandle;
+  let workerPool: PoolHandle;
   let db: Db;
+  let workerDb: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string): UserActor => ({
     type: 'user',
@@ -187,10 +190,21 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...crmQueries],
     });
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
+    workerDb = createDb(workerPool);
+    workerRt = new Runtime(workerDb, { manifests: [kernelManifest.tables, crmManifest.tables] }).register({
+      commands: [...kernelCommands, ...crmCommands],
+      queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...crmQueries],
+    });
   }, 180_000);
 
   afterAll(async () => {
     if (!ADMIN) return;
+    await workerPool?.end();
     await appPool?.end();
     await adminPool?.end();
     const rootPool = createPool({ connectionString: ADMIN, max: 2 });
@@ -760,5 +774,111 @@ suite('crm.company_dossier on PostgreSQL (#9552)', () => {
       )
     ).rows;
     expect(wakeRows).toHaveLength(0);
+  });
+
+  it('validates (partyId, dealId) pairing in crm.dossier.access preflight and drops wake targets for PDPL-erased dossiers (#9689)', async () => {
+    const { orgId, owner, partyId: companyA } = await seedOrg();
+    const companyB = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'organization', name: 'Cong ty Khac B' },
+      { actor: asUser(owner), orgId },
+    );
+    const personEmail = `wake-erased-${randomUUID().slice(0, 6)}@dossier.test`;
+    const person = await rt.execute<{ partyId: string; version: number }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Nguyen Dai Dien A', email: personEmail },
+      { actor: asUser(owner), orgId },
+    );
+    await rt.execute(
+      'kernel.party.set_company',
+      { partyId: person.partyId, companyId: companyA, version: person.version },
+      { actor: asUser(owner), orgId },
+    );
+    const dealA = await rt.execute<Deal>(
+      'crm.deal.create',
+      { partyId: person.partyId, title: 'Co hoi cong ty A', amount: '12000000', expectedClose: null },
+      { actor: asUser(owner), orgId },
+    );
+
+    // Mismatched (partyId, dealId) fails fast in crm.dossier.access before out-of-tx extraction/network I/O.
+    await expect(
+      rt.query<CompanyDossierAccessResult>(
+        'crm.dossier.access',
+        { partyId: companyB.partyId, dealId: dealA.id },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'DOSSIER_TARGET_MISMATCH', status: 409 });
+
+    // Matching (companyA, dealA) resolves cleanly through person -> companyA.
+    const okAccess = await rt.query<CompanyDossierAccessResult>(
+      'crm.dossier.access',
+      { partyId: companyA, dealId: dealA.id },
+      { actor: asUser(owner), orgId },
+    );
+    expect(okAccess.partyId).toBe(companyA);
+    expect(okAccess.dealId).toBe(dealA.id);
+
+    // Enable an active company MCP wake grant, create a deal-linked dossier with external research requested.
+    const engageGrant = await insertGrant(orgId, owner, ['ludy.read', 'ludy.engage.write'], 'company');
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant_wake
+         (org_id, grant_id, url, enabled, secret_sealed, secret_hint, created_by)
+       VALUES ($1, $2, 'https://agent.example.com/wake', true, '{"keyId":"test","envelope":"enc"}'::jsonb, 'whk_deadbeef', $3)`,
+      [orgId, engageGrant, owner],
+    );
+    const baseInput = sampleCreateInput(companyA);
+    const { partyId: _ignoredPartyId, ...dealOnlyFields } = baseInput;
+    const created = await rt.execute<{ id: string }>(
+      'crm.dossier.create',
+      { ...dealOnlyFields, dealId: dealA.id, requestExternalResearch: true },
+      { actor: asUser(owner), orgId },
+    );
+
+    const eventRow = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = $2 ORDER BY created_at DESC LIMIT 1`,
+        [orgId, CRM_DOSSIER_REQUESTED_EVENT],
+      )
+    ).rows[0];
+    expect(eventRow).toBeDefined();
+
+    // Before PDPL erasure: wake_targets resolves the active company grant.
+    const systemActor = { type: 'system' as const, component: 'kernel.mcp.wake.dossier' };
+    const beforeErase = await workerRt.execute<CrmDossierWakeTargetsResult | null>(
+      'crm.dossier.wake_targets',
+      { eventId: eventRow!.id, now: new Date().toISOString() },
+      { actor: systemActor, orgId },
+    );
+    expect(beforeErase).toMatchObject({
+      dossierId: created.id,
+      dropped: false,
+      grants: [engageGrant],
+    });
+
+    // After PDPL erasure scrubs source_filename to '[đã xóa]', in-flight wake is dropped inside the 24h window.
+    await rt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: personEmail },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const afterErase = await workerRt.execute<CrmDossierWakeTargetsResult | null>(
+      'crm.dossier.wake_targets',
+      { eventId: eventRow!.id, now: new Date().toISOString() },
+      { actor: systemActor, orgId },
+    );
+    expect(afterErase).toMatchObject({
+      dossierId: created.id,
+      dropped: true,
+      grants: [],
+    });
+
+    // Preflight also rejects deals whose linked person was PDPL-erased.
+    await expect(
+      rt.query<CompanyDossierAccessResult>(
+        'crm.dossier.access',
+        { dealId: dealA.id },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
   });
 });

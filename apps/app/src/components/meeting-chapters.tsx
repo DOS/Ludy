@@ -32,16 +32,31 @@ const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as cons
 const REFUSALS = ['CHAPTER_NOT_ANCHORED', 'CHAPTER_DUPLICATE_SECOND', 'CHAPTER_TITLE_EMPTY', 'CHAPTER_TITLE_TOO_LONG', 'CHAPTER_TITLE_MULTILINE', 'CHAPTER_TITLE_CONTACT', 'CHAPTER_TITLE_CONTROL', 'CHAPTERS_ALREADY_COPIED', 'CHAPTERS_STALE', 'DRAFT_CHAPTERS_EXIST', 'DRAFT_NOT_REVIEWED'] as const;
 type Refusal = (typeof REFUSALS)[number];
 const refusalOf = (error: unknown): Refusal | null => {
-  const code = (error as { code?: unknown } | null)?.code;
+  const e = error as { code?: unknown; data?: { code?: unknown } | null } | null;
+  const code = typeof e?.code === 'string' && e.code !== '' ? e.code : e?.data?.code;
   return REFUSALS.find((r) => r === code) ?? null;
 };
 
+function isDraftStaleError(error: unknown): boolean {
+  const e = error as { code?: unknown; data?: { code?: unknown } | null } | null;
+  if (e?.code === 'DRAFT_STALE' || e?.data?.code === 'DRAFT_STALE') return true;
+  return error instanceof Error && error.message === 'DRAFT_STALE';
+}
+
 interface Row {
+  // Stable React key for this row: the server chapter id for loaded rows, or a monotonic local id for newly added rows.
+  clientId: string;
   // True while the row is Vy's, unread (the badge only; the mark itself is the database's).
   vy: boolean;
   title: string;
   // The whole second of the line the chapter starts at, as the select holds it; '' while none is picked.
   second: string;
+}
+
+interface SaveChaptersPayload {
+  targetMeetingId: string;
+  chapters: Array<{ title: string; startSeconds: number }>;
+  basedOn: string | undefined;
 }
 
 // The published list: a time, a title (as a jump button), and its computed duration span.
@@ -168,6 +183,15 @@ function PublishedChaptersSection({
 // The recorder's editor: one row for each chapter, a title and the line it starts at.
 function ChapterEditor({ meetingId, base, draftVersion }: { meetingId: string; base: readonly Chapter[]; draftVersion: string | undefined }) {
   const t = useTranslations('meetings.chapters');
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const savingRef = useRef(false);
+  const nextRowIdRef = useRef(0);
   const transcript = useQuery({ ...orpc.meetings.transcript.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   // The lines a chapter may start at: the first line of each whole second.
   const lines: Array<{ second: number; label: string }> = [];
@@ -176,7 +200,7 @@ function ChapterEditor({ meetingId, base, draftVersion }: { meetingId: string; b
     if (lines.some((l) => l.second === second)) continue;
     lines.push({ second, label: `${clock(second)} · ${segment.text.length > 60 ? `${segment.text.slice(0, 60)}…` : segment.text}` });
   }
-  const initial: Row[] = base.map((c) => ({ vy: c.tainted, title: c.title, second: String(c.startSeconds) }));
+  const initial: Row[] = base.map((c) => ({ clientId: c.id, vy: c.tainted, title: c.title, second: String(c.startSeconds) }));
   const [rows, setRows] = useState<Row[] | null>(null);
   const [saved, setSaved] = useState(false);
   const baseKey = JSON.stringify(base.map((c) => [c.id, c.title, c.startSeconds, c.tainted]));
@@ -187,43 +211,78 @@ function ChapterEditor({ meetingId, base, draftVersion }: { meetingId: string; b
       setRows(null);
     }
   }, [baseKey]);
-  const current = rows ?? initial;
-  const change = (next: Row[]) => {
-    setSaved(false);
-    setRows(next);
-  };
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (payload: SaveChaptersPayload) =>
       orpc.meetings.results.chaptersSave.call({
-        meetingId,
-        chapters: current.map((r) => ({ title: r.title, startSeconds: Number(r.second) })),
+        meetingId: payload.targetMeetingId,
+        chapters: payload.chapters,
         // The draft set this editor was given: one changed since (a redaction, an erase, a new draft) is refused, DRAFT_STALE (#5926).
-        ...(draftVersion === undefined ? {} : { basedOn: draftVersion }),
+        ...(payload.basedOn === undefined ? {} : { basedOn: payload.basedOn }),
       }),
-    onSuccess: () => {
-      setRows(null);
-      setSaved(true);
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
+    onSuccess: (_data, payload) => {
+      if (mountedRef.current) {
+        setRows(null);
+        setSaved(true);
+      }
+      const input = { meetingId: payload.targetMeetingId };
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key({ input }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
+    },
+    onError: (error, payload) => {
+      if (isDraftStaleError(error)) {
+        void queryClient.invalidateQueries({
+          queryKey: orpc.meetings.results.chaptersGet.key({ input: { meetingId: payload.targetMeetingId } }),
+        });
+      }
+    },
+    onSettled: () => {
+      savingRef.current = false;
     },
   });
+  const current = rows ?? initial;
+  const change = (next: Row[]) => {
+    if (savingRef.current || save.isPending) return;
+    setSaved(false);
+    if (save.isError || save.error !== null) save.reset();
+    setRows(next);
+  };
+  const addRow = () => {
+    if (savingRef.current || save.isPending) return;
+    nextRowIdRef.current += 1;
+    change([...current, { clientId: `local-${nextRowIdRef.current}`, vy: false, title: '', second: '' }]);
+  };
   const complete = current.every((r) => r.title.trim() !== '' && r.second !== '');
+  const handleSave = () => {
+    if (savingRef.current || save.isPending || rows === null || !complete) return;
+    savingRef.current = true;
+    save.mutate({
+      targetMeetingId: meetingId,
+      chapters: current.map((r) => ({ title: r.title, startSeconds: Number(r.second) })),
+      basedOn: draftVersion,
+    });
+  };
   const refusal = save.error ? refusalOf(save.error) : null;
   return (
     <div className="space-y-3" data-testid="chapter-editor">
       {current.length === 0 && <p className="text-sm text-muted-foreground">{lines.length === 0 ? t('noTranscript') : t('none')}</p>}
-      {current.map((row, i) => (
-        // The rows have no identity of their own: they are edited in place by position.
-        <div key={i} className="flex flex-wrap items-center gap-2" data-testid="chapter-row">
+      {current.map((row) => (
+        <div key={row.clientId} className="flex flex-wrap items-center gap-2" data-testid="chapter-row">
           <Input
             aria-label={t('titleLabel')}
             placeholder={t('titlePlaceholder')}
             value={row.title}
             maxLength={CHAPTER_TITLE_MAX}
+            disabled={save.isPending}
             className="min-w-48 flex-1"
-            onChange={(e) => change(current.map((r, j) => (j === i ? { ...r, title: e.target.value } : r)))}
+            onChange={(e) => change(current.map((r) => (r.clientId === row.clientId ? { ...r, title: e.target.value } : r)))}
           />
-          <NativeSelect aria-label={t('lineLabel')} value={row.second} className="max-w-xs" onChange={(e) => change(current.map((r, j) => (j === i ? { ...r, second: e.target.value } : r)))}>
+          <NativeSelect
+            aria-label={t('lineLabel')}
+            value={row.second}
+            disabled={save.isPending}
+            className="max-w-xs"
+            onChange={(e) => change(current.map((r) => (r.clientId === row.clientId ? { ...r, second: e.target.value } : r)))}
+          >
             <NativeSelectOption value="">{t('lineLabel')}</NativeSelectOption>
             {lines.map((l) => (
               <NativeSelectOption key={l.second} value={String(l.second)}>
@@ -234,17 +293,25 @@ function ChapterEditor({ meetingId, base, draftVersion }: { meetingId: string; b
             {row.second !== '' && !lines.some((l) => String(l.second) === row.second) && <NativeSelectOption value={row.second}>{clock(Number(row.second))}</NativeSelectOption>}
           </NativeSelect>
           {row.vy && <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground" data-testid="chapter-vy-badge">{t('unreadBadge')}</span>}
-          <Button type="button" size="sm" variant="ghost" aria-label={t('remove')} onClick={() => change(current.filter((_, j) => j !== i))}>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="max-md:min-h-11 max-md:min-w-11"
+            aria-label={t('remove')}
+            disabled={save.isPending}
+            onClick={() => change(current.filter((r) => r.clientId !== row.clientId))}
+          >
             ×
           </Button>
         </div>
       ))}
       {refusal ? <ErrorText>{t(`errors.${refusal}`)}</ErrorText> : save.error ? <ErrorText>{errorMessage(save.error)}</ErrorText> : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" variant="outline" disabled={current.length >= CHAPTERS_MAX || lines.length === 0} onClick={() => change([...current, { vy: false, title: '', second: '' }])}>
+        <Button type="button" size="sm" variant="outline" disabled={save.isPending || current.length >= CHAPTERS_MAX || lines.length === 0} onClick={addRow}>
           {t('add')}
         </Button>
-        <Button type="button" size="sm" loading={save.isPending} disabled={rows === null || !complete} onClick={() => save.mutate()}>
+        <Button type="button" size="sm" loading={save.isPending} disabled={save.isPending || rows === null || !complete} onClick={handleSave}>
           {t('save')}
         </Button>
       </div>
@@ -261,19 +328,54 @@ const runCodeOf = (code: string | null): (typeof RUN_CODES)[number] | 'default' 
 // write (the status says so); nothing is shared from here, and the copied chapters stay marked as Vy's until the recorder confirms they read them.
 function VyChapters({ meetingId, hasModelDraft }: { meetingId: string; hasModelDraft: boolean }) {
   const t = useTranslations('meetings.chapters');
-  const status = useQuery(orpc.meetings.results.chaptersStatus.queryOptions({ input: { meetingId } }));
-  const ask = useMutation({ mutationFn: () => orpc.meetings.results.chaptersRun.call({ meetingId }) });
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const askingRef = useRef(false);
+  const copyingRef = useRef(false);
+  const status = useQuery({
+    ...orpc.meetings.results.chaptersStatus.queryOptions({ input: { meetingId } }),
+    refetchOnWindowFocus: false,
+  });
+  const ask = useMutation({
+    mutationFn: (targetMeetingId: string) => orpc.meetings.results.chaptersRun.call({ meetingId: targetMeetingId }),
+    onSettled: () => {
+      askingRef.current = false;
+    },
+  });
   const copy = useMutation({
-    mutationFn: (runId: string) => orpc.meetings.results.chaptersCopy.call({ meetingId, runId }),
-    onSuccess: () => {
-      ask.reset();
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
+    mutationFn: (vars: { targetMeetingId: string; runId: string }) =>
+      orpc.meetings.results.chaptersCopy.call({ meetingId: vars.targetMeetingId, runId: vars.runId }),
+    onSuccess: (_data, vars) => {
+      if (mountedRef.current) ask.reset();
+      const input = { meetingId: vars.targetMeetingId };
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key({ input }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
+    },
+    onSettled: () => {
+      copyingRef.current = false;
     },
   });
   if (!status.data?.enabled) return null;
   const answer = ask.data;
   const copyRefusal = copy.error ? refusalOf(copy.error) : null;
+  const busy = ask.isPending || copy.isPending;
+  const startAsk = () => {
+    if (askingRef.current || copyingRef.current || busy) return;
+    askingRef.current = true;
+    copy.reset();
+    ask.reset();
+    ask.mutate(meetingId);
+  };
+  const startCopy = (runId: string) => {
+    if (copyingRef.current || askingRef.current || busy) return;
+    copyingRef.current = true;
+    copy.mutate({ targetMeetingId: meetingId, runId });
+  };
   return (
     <div className="space-y-2 rounded-lg border p-3" data-testid="vy-chapters">
       <p className="text-sm font-medium">{t('vy.title')}</p>
@@ -287,7 +389,7 @@ function VyChapters({ meetingId, hasModelDraft }: { meetingId: string; hasModelD
       {answer?.state === 'ready' && !copy.isSuccess && (
         <div className="space-y-2">
           {hasModelDraft && <p className="text-xs text-muted-foreground">{t('vy.copyReplaces')}</p>}
-          <Button size="sm" loading={copy.isPending} onClick={() => copy.mutate(answer.runId)}>
+          <Button type="button" size="sm" loading={copy.isPending} disabled={busy} onClick={() => startCopy(answer.runId)}>
             {t('vy.copy')}
           </Button>
         </div>
@@ -296,7 +398,7 @@ function VyChapters({ meetingId, hasModelDraft }: { meetingId: string; hasModelD
       {ask.error && <ErrorText>{errorMessage(ask.error)}</ErrorText>}
       {copyRefusal ? <ErrorText>{t(`errors.${copyRefusal}`)}</ErrorText> : copy.error ? <ErrorText>{errorMessage(copy.error)}</ErrorText> : null}
       {!ask.isPending && answer?.state !== 'ready' && (
-        <Button size="sm" variant={answer ? 'outline' : 'default'} onClick={() => ask.mutate()}>
+        <Button type="button" size="sm" variant={answer ? 'outline' : 'default'} disabled={busy} onClick={startAsk}>
           {answer ? t('vy.restart') : t('vy.start')}
         </Button>
       )}
@@ -307,14 +409,28 @@ function VyChapters({ meetingId, hasModelDraft }: { meetingId: string; hasModelD
 // The recorder's own confirmation that they read the chapters Vy wrote: the rows on screen that carry the mark, named exactly, lose it, and only then can the minutes be published.
 function ConfirmRead({ meetingId, ids }: { meetingId: string; ids: string[] }) {
   const t = useTranslations('meetings.chapters');
+  const confirmingRef = useRef(false);
   const review = useMutation({
-    mutationFn: () => orpc.meetings.results.review.call({ meetingId, confirmed: true, ids }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key() }),
+    mutationFn: (payload: { targetMeetingId: string; ids: string[] }) =>
+      orpc.meetings.results.review.call({ meetingId: payload.targetMeetingId, confirmed: true, ids: payload.ids }),
+    onSuccess: (_data, payload) => {
+      void queryClient.invalidateQueries({
+        queryKey: orpc.meetings.results.chaptersGet.key({ input: { meetingId: payload.targetMeetingId } }),
+      });
+    },
+    onSettled: () => {
+      confirmingRef.current = false;
+    },
   });
+  const handleConfirm = () => {
+    if (confirmingRef.current || review.isPending || ids.length === 0) return;
+    confirmingRef.current = true;
+    review.mutate({ targetMeetingId: meetingId, ids: [...ids] });
+  };
   return (
     <div className="space-y-2" data-testid="chapters-unread">
       <p className="text-xs text-muted-foreground">{t('unreadNote')}</p>
-      <Button type="button" size="sm" variant="outline" loading={review.isPending} onClick={() => review.mutate()}>
+      <Button type="button" size="sm" variant="outline" loading={review.isPending} disabled={review.isPending} onClick={handleConfirm}>
         {t('confirm')}
       </Button>
       {review.error && <ErrorText>{errorMessage(review.error)}</ErrorText>}

@@ -106,6 +106,12 @@ export function ReportTargetLink({ report, slug, className, testId, children }: 
           {children}
         </Link>
       );
+    case '/$slug/accounting/tax-calendar':
+      return (
+        <Link to="/$slug/accounting/tax-calendar" params={params} className={className} data-testid={testId}>
+          {children}
+        </Link>
+      );
     case '/$slug/stock':
       return (
         <Link to="/$slug/stock" params={params} className={className} data-testid={testId}>

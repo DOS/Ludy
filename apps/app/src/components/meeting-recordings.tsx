@@ -48,6 +48,7 @@ import {
   type RecordingBucket,
   type RecordingBucketFilter,
 } from '../lib/meeting-platform.ts';
+import { isConsentMethodNotAllowed } from '../lib/meeting-record-workbench.ts';
 import { formatBytes } from '../lib/offboarding.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -79,14 +80,20 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
   const [language, setLanguage] = useState<MeetingLanguage>('vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   const [template, setTemplate] = useState<BuiltInSummaryTemplate>('general');
-  const [consentMethod, setConsentMethod] = useState<ImportConsentMethod | ''>(() => (strict ? '' : 'platform_notice'));
+  const [consentMethod, setConsentMethod] = useState<ImportConsentMethod | ''>('');
   const [ticked, setTicked] = useState(false);
+  const prevStrictRef = useRef(strict);
   useEffect(() => {
-    if (strict && consentMethod === 'platform_notice') {
+    const enteringStrict = !prevStrictRef.current && strict;
+    prevStrictRef.current = strict;
+    if (strict && (enteringStrict || consentMethod === 'platform_notice')) {
       setConsentMethod('');
       setTicked(false);
     }
   }, [strict, consentMethod]);
+  const effectiveConsentMethod: ImportConsentMethod | '' = strict
+    ? (consentMethod === 'platform_notice' ? '' : consentMethod)
+    : 'platform_notice';
   const start = useMutation({
     mutationFn: () =>
       orpc.meetings.importStart.call({
@@ -95,8 +102,8 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
         language,
         visibility,
         summaryTemplate: template,
-        consentMethod: consentMethod as ImportConsentMethod,
-        consentNoticeVersion: importConsentNoticeVersionFor(consentMethod as ImportConsentMethod),
+        consentMethod: effectiveConsentMethod as ImportConsentMethod,
+        consentNoticeVersion: importConsentNoticeVersionFor(effectiveConsentMethod as ImportConsentMethod),
         consentConfirmed: true,
       }),
     onSuccess: async () => {
@@ -105,20 +112,20 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
       onDone();
     },
     onError: (err) => {
-      if ((err as { code?: string }).code === 'CONSENT_METHOD_NOT_ALLOWED') {
+      if (isConsentMethodNotAllowed(err)) {
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
       }
     },
   });
-  const can = canSubmitImport({ consentMethod, consentTicked: ticked, title, policy, pending: start.isPending });
+  const can = canSubmitImport({ consentMethod: effectiveConsentMethod, consentTicked: strict ? ticked : true, title, policy, pending: start.isPending });
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (can) start.mutate();
   };
   // A strict org refuses `platform_notice` (CONSENT_METHOD_NOT_ALLOWED); show the dialog's own strict-policy guidance.
-  const refused = start.error && (start.error as { code?: string }).code === 'CONSENT_METHOD_NOT_ALLOWED';
+  const refused = isConsentMethodNotAllowed(start.error);
   // The text shown is the one of the chosen method, and its version is what the server records (#5824); before a strict org's member chooses, the written text is shown (the platform's is not accepted there).
-  const notice = importNoticeFor(consentMethod === '' ? 'in_invite' : consentMethod).text[noticeLanguageFor(locale)];
+  const notice = importNoticeFor(effectiveConsentMethod === '' ? 'in_invite' : effectiveConsentMethod).text[noticeLanguageFor(locale)];
   return (
     <form onSubmit={submit} className="space-y-4" data-testid="meeting-import-form">
       <div className="space-y-1">
@@ -158,50 +165,48 @@ export function ImportForm({ recording, onDone, onCancel }: { recording: Meeting
         <li>{transcriptOnly ? t('platformTranscript', { platform }) : t('ownTranscript')}</li>
         {recording.provider === 'microsoft_teams' && !transcriptOnly && <li data-testid="meeting-import-cost">{t('teamsCost')}</li>}
       </ul>
-      <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
-        <div className="text-xs font-medium text-foreground">{t('noticeHeading')}</div>
-        <p lang={noticeLanguageFor(locale)} className="rounded bg-muted/60 p-2 text-xs italic text-foreground" data-testid="meeting-import-notice">
-          {notice}
-        </p>
-        <p className="text-xs text-muted-foreground">{t('noticeDraft')}</p>
-        <div className="space-y-1">
-          <Label htmlFor="import-consent-method" className="text-xs">
-            {tm('form.consentMethod')}
-          </Label>
-          <NativeSelect
-            id="import-consent-method"
-            className="w-full max-md:min-h-11"
-            value={consentMethod}
-            onChange={(e) => {
-              setConsentMethod(e.target.value as ImportConsentMethod);
-              setTicked(false);
-            }}
-            required
-          >
-            {strict && (
+      {strict && (
+        <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-4">
+          <div className="text-xs font-medium text-foreground">{t('noticeHeading')}</div>
+          <p lang={noticeLanguageFor(locale)} className="rounded bg-muted/60 p-2 text-xs italic text-foreground" data-testid="meeting-import-notice">
+            {notice}
+          </p>
+          <p className="text-xs text-muted-foreground">{t('noticeDraft')}</p>
+          <div className="space-y-1">
+            <Label htmlFor="import-consent-method" className="text-xs">
+              {tm('form.consentMethod')}
+            </Label>
+            <NativeSelect
+              id="import-consent-method"
+              className="w-full max-md:min-h-11"
+              value={effectiveConsentMethod}
+              onChange={(e) => {
+                setConsentMethod(e.target.value as ImportConsentMethod);
+                setTicked(false);
+              }}
+              required
+            >
               <NativeSelectOption value="" disabled>
                 {tm('form.selectConsentMethod')}
               </NativeSelectOption>
-            )}
-            {methods.map((method) => (
-              <NativeSelectOption key={method} value={method}>
-                {method === 'platform_notice' ? t('consentMethodPlatform') : method === 'in_invite' ? tm('form.inInvite') : tm('form.inWriting')}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          {strict && (
+              {methods.map((method) => (
+                <NativeSelectOption key={method} value={method}>
+                  {method === 'in_invite' ? tm('form.inInvite') : tm('form.inWriting')}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
             <p className="text-xs text-muted-foreground" data-testid="meeting-import-strict">
               {t('strict')}
             </p>
-          )}
+          </div>
+          <div className="flex max-md:min-h-11 items-start gap-2 pt-1">
+            <Checkbox id="import-consent" checked={ticked} onCheckedChange={(c) => setTicked(Boolean(c))} />
+            <Label htmlFor="import-consent" className="cursor-pointer max-md:min-h-11 text-xs font-medium leading-snug text-foreground">
+              {t('consentWritten')}
+            </Label>
+          </div>
         </div>
-        <div className="flex max-md:min-h-11 items-start gap-2 pt-1">
-          <Checkbox id="import-consent" checked={ticked} onCheckedChange={(c) => setTicked(Boolean(c))} />
-          <Label htmlFor="import-consent" className="cursor-pointer max-md:min-h-11 text-xs font-medium leading-snug text-foreground">
-            {consentMethod === 'platform_notice' ? t('consent') : t('consentWritten')}
-          </Label>
-        </div>
-      </div>
+      )}
       {start.error && <ErrorText>{refused ? t('strict') : errorMessage(start.error)}</ErrorText>}
       <DialogFooter>
         <Button type="button" variant="outline" className="max-md:min-h-11 max-md:min-w-11" disabled={start.isPending} onClick={onCancel}>

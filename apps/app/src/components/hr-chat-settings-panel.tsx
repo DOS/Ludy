@@ -473,7 +473,7 @@ export function HrChatSettingsPanel({
               <Input
                 id="hr-chat-bot-token"
                 type="password"
-                autoComplete="off"
+                autoComplete="new-password"
                 className={PHONE_INPUT_TARGET}
                 value={botToken}
                 placeholder={t('botTokenPlaceholder')}
@@ -499,7 +499,7 @@ export function HrChatSettingsPanel({
             <Input
               id="hr-chat-slack-url"
               type="password"
-              autoComplete="off"
+              autoComplete="new-password"
               className={PHONE_INPUT_TARGET}
               value={webhookUrl}
               placeholder={t('webhookUrlPlaceholder')}
@@ -515,7 +515,7 @@ export function HrChatSettingsPanel({
                 <Input
                   id="hr-chat-zalo-token"
                   type="password"
-                  autoComplete="off"
+                  autoComplete="new-password"
                   className={PHONE_INPUT_TARGET}
                   value={oaAccessToken}
                   placeholder={t('oaAccessTokenPlaceholder')}

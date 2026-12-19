@@ -27,6 +27,8 @@ export type DyBundleItemKind = (typeof DY_BUNDLE_ITEM_KINDS)[number];
 export const DY_BUNDLE_TTL_DAYS = 14;
 export const DY_BUNDLE_DEBOUNCE_MINUTES = 10;
 export const DY_BUNDLE_LIST_MAX = 50;
+// Sentinel UUID written to ludy_crm.dy_action_bundle.source_id during Pass 1 PDPL erasure (#9691).
+export const DY_BUNDLE_ERASED_SOURCE_ID = '00000000-0000-0000-0000-000000000000';
 
 export const CONVERSATION_INBOUND_RECORDED_EVENT = 'kernel.conversation.inbound_recorded';
 export const DY_BUNDLE_GENERATE_REQUESTED_EVENT = 'crm.dy_bundle.generate_requested';

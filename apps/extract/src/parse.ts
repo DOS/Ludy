@@ -70,6 +70,28 @@ function messageIds(value: string | undefined): string[] {
   return [...new Set(found)].slice(-EXTRACT_LIMITS.maxMailRefs);
 }
 
+const AUTO_REPLY_HEADER_NAMES = new Set(['auto-submitted', 'precedence', 'x-auto-response-suppress']);
+const AUTO_REPLY_HEADERS_MAX = 12;
+const AUTO_REPLY_HEADER_VALUE_MAX = 120;
+
+// Bounded auto-reply / suppression headers (#9691) forwarded to conversation intake so Dy bundle staging
+// suppresses auto-replies (Auto-Submitted, Precedence, X-Auto-Response-Suppress) without dropping valid Inbox mail.
+function autoReplyHeadersOf(
+  headers: ReadonlyArray<{ key: string; value: string }>,
+): Array<{ key: 'auto-submitted' | 'precedence' | 'x-auto-response-suppress'; value: string }> {
+  const out: Array<{ key: 'auto-submitted' | 'precedence' | 'x-auto-response-suppress'; value: string }> = [];
+  for (const h of headers) {
+    const key = h.key.toLowerCase();
+    if (!AUTO_REPLY_HEADER_NAMES.has(key)) continue;
+    // oxlint-disable-next-line no-control-regex
+    const value = h.value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, AUTO_REPLY_HEADER_VALUE_MAX);
+    if (!value) continue;
+    out.push({ key: key as 'auto-submitted' | 'precedence' | 'x-auto-response-suppress', value });
+    if (out.length >= AUTO_REPLY_HEADERS_MAX) break;
+  }
+  return out;
+}
+
 // A bulk, list or auto-generated mail (RFC 3834 and the usual markers): the Inbox opens no conversation for it and never answers it.
 function isAutomated(headers: ReadonlyArray<{ key: string; value: string }>): boolean {
   // Every header of the name counts, not the first only: a mail that starts "Auto-Submitted: no" and later carries "auto-replied" is automated.
@@ -154,6 +176,7 @@ async function mime(bytes: Uint8Array): Promise<ExtractSuccess> {
     maxHeadersSize: 1 * MiB,
     maxPartCount: 1000,
   });
+  const autoReplyHeaders = autoReplyHeadersOf(email.headers);
   return {
     ok: true,
     kind: 'mime',
@@ -181,6 +204,7 @@ async function mime(bytes: Uint8Array): Promise<ExtractSuccess> {
       automated: isAutomated(email.headers),
       multipleFrom: multipleFrom(email.headers),
       authResults: authResultsOf(email.headers),
+      ...(autoReplyHeaders.length > 0 ? { autoReplyHeaders } : {}),
     },
   };
 }

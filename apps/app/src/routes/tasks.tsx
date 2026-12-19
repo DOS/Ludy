@@ -263,7 +263,7 @@ export function TasksPage() {
             {visibleTasks.map((task) => {
               const project = projectsActive ? projectByTask.get(task.id) : undefined;
               return (
-                <TableRow key={task.id} data-testid="task-row" data-task-id={task.id} data-selected={selected === task.id ? 'true' : undefined} className={selected === task.id ? 'bg-muted/60' : undefined}>
+                <TableRow key={task.id} data-testid="task-row" data-task-id={task.id} data-selected={selected === task.id ? 'true' : undefined} className={selected === task.id ? 'bg-muted/60' : undefined} data-vt-task-id={task.id}>
                   <TableCell>
                     <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="font-medium text-link hover:underline">
                       {taskTitleText(task)}

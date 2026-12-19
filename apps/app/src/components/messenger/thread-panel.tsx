@@ -110,7 +110,7 @@ export function MessengerThreadPanel({
     }),
   );
 
-  const replies = [...(repliesQuery.data?.items ?? [])].sort((a, b) =>
+  const replies = (repliesQuery.data?.items ?? []).toSorted((a, b) =>
     a.createdAt.localeCompare(b.createdAt),
   );
 

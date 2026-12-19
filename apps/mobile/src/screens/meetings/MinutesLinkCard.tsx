@@ -45,6 +45,21 @@ export interface MinutesLinkCardProps {
   onScopeRevoked?: () => void;
 }
 
+interface LatestMinutesLinkContext {
+  isReadOnly: boolean;
+  hasPublishedMinutes: boolean;
+  canManage: boolean;
+  isRecorder: boolean;
+  role: OrgRole;
+  client: ReturnType<typeof clientFor>;
+  isSameTenantEpoch: (activeScope: string, startEpoch: number) => boolean;
+  handleExecuteRevoke: (
+    linkId: string,
+    expectedScope?: string,
+    expectedEpoch?: number,
+  ) => Promise<void>;
+}
+
 export function MinutesLinkCard(props: MinutesLinkCardProps) {
   const {
     meetingId,
@@ -67,34 +82,108 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
   const [createdLink, setCreatedLink] = useState<CreatedMinutesLinkState | null>(null);
   const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [sharingAction, setSharingAction] = useState<'share' | 'copy' | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const canManage = canManageMeetingMinutesLinks({ isRecorder, role });
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const shareBusyRef = useRef(false);
+  const alertOpenRef = useRef(false);
   const fetchSeqRef = useRef(0);
   const minValidFetchSeqRef = useRef(0);
   const latestFetchSeqRef = useRef(0);
-  const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
-  scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const mutationSeqRef = useRef(0);
+  const shareActionSeqRef = useRef(0);
+  const alertSeqRef = useRef(0);
+  const revokedErrKeyRef = useRef<string | null>(null);
+  const scopeRef = useRef(currentScope);
+  scopeRef.current = currentScope;
+  const createdLinkRef = useRef<CreatedMinutesLinkState | null>(createdLink);
+  createdLinkRef.current = createdLink;
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  onScopeRevokedRef.current = onScopeRevoked;
+  const latestRef = useRef<LatestMinutesLinkContext | null>(null);
+
+  function clearCreatedLink() {
+    if (createdLinkRef.current === null && !shareBusyRef.current) {
+      return;
+    }
+    createdLinkRef.current = null;
+    shareActionSeqRef.current += 1;
+    shareBusyRef.current = false;
+    if (!mountedRef.current) return;
+    setCreatedLink(null);
+    setSharingAction(null);
+  }
+
+  function resetTransientState() {
+    mutationSeqRef.current += 1;
+    shareActionSeqRef.current += 1;
+    alertSeqRef.current += 1;
+    minValidFetchSeqRef.current = fetchSeqRef.current;
+    latestFetchSeqRef.current = fetchSeqRef.current;
+    actingRef.current = false;
+    shareBusyRef.current = false;
+    alertOpenRef.current = false;
+    createdLinkRef.current = null;
+    if (!mountedRef.current) return;
+    setCreatedLink(null);
+    setCreating(false);
+    setRevokingId(null);
+    setSharingAction(null);
+    setFeedback(null);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actingRef.current = false;
+      shareBusyRef.current = false;
+      alertOpenRef.current = false;
+      createdLinkRef.current = null;
+      mutationSeqRef.current += 1;
+      shareActionSeqRef.current += 1;
+      alertSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
-    actingRef.current = false;
-    minValidFetchSeqRef.current = fetchSeqRef.current;
-    latestFetchSeqRef.current = fetchSeqRef.current;
-    setCreatedLink(null);
-    setCreating(false);
-    setRevokingId(null);
-    setFeedback(null);
+    scopeRef.current = currentScope;
+    revokedErrKeyRef.current = null;
+    resetTransientState();
+  }, [currentScope]);
+
+  useEffect(() => {
+    if (isReadOnly || !hasPublishedMinutes || !canManage) {
+      resetTransientState();
+    }
+  }, [isReadOnly, hasPublishedMinutes, canManage]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const stillValid =
+        !epochChanged &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      if (!stillValid) {
+        resetTransientState();
+      }
+    });
   }, [serverUrl, orgSlug, userId, meetingId]);
 
-  const canManage = canManageMeetingMinutesLinks({ isRecorder, role });
   const linksQueryKey = useMemo(
     () => ['meetings', 'minutes-link', serverUrl, orgSlug, userId ?? '', meetingId] as const,
     [serverUrl, orgSlug, userId, meetingId],
@@ -102,7 +191,12 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
 
   const linksQuery = useQuery<
     MinutesLinkItems,
-    Error & { reason?: MeetingActionFailureReason; retryAfterSeconds?: number | null }
+    Error & {
+      reason?: MeetingActionFailureReason;
+      retryAfterSeconds?: number | null;
+      scope?: string;
+      epoch?: number;
+    }
   >({
     queryKey: linksQueryKey,
     queryFn: async ({ signal }) => {
@@ -119,12 +213,14 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       );
 
       const cur = session.state();
+      const bound = session.boundUserId();
       const stillActive =
         !signal.aborted &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId) &&
         meetingsCache.epoch() === startEpoch;
 
       if (!stillActive) {
@@ -132,12 +228,11 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked?.();
-        }
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          scope: activeScope,
+          epoch: startEpoch,
         });
       }
 
@@ -154,6 +249,41 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
   });
 
   const data = linksQuery.data ?? null;
+  const errorReason = linksQuery.isError ? (linksQuery.error.reason ?? null) : null;
+
+  useEffect(() => {
+    const err = linksQuery.isError ? linksQuery.error : null;
+    if (!err || !errorReason) {
+      revokedErrKeyRef.current = null;
+      return;
+    }
+    if (!mountedRef.current || scopeRef.current !== currentScope) {
+      return;
+    }
+    const cur = session.state();
+    const bound = session.boundUserId();
+    const stillSameTenant =
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId) &&
+      (err.scope === undefined || err.scope === currentScope) &&
+      (err.epoch === undefined || meetingsCache.epoch() === err.epoch);
+    if (!stillSameTenant) {
+      return;
+    }
+    if (errorReason === 'module-disabled' || errorReason === 'auth') {
+      clearCreatedLink();
+      const errKey = `${currentScope}:${errorReason}`;
+      if (revokedErrKeyRef.current !== errKey) {
+        revokedErrKeyRef.current = errKey;
+        onScopeRevokedRef.current?.();
+      }
+    } else {
+      revokedErrKeyRef.current = null;
+    }
+  }, [linksQuery.isError, linksQuery.error, errorReason, currentScope, serverUrl, orgSlug, userId]);
 
   useEffect(() => {
     if (!createdLink || !data) return;
@@ -161,25 +291,29 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       !data.enabled || latestFetchSeqRef.current > minValidFetchSeqRef.current;
     if (!shouldReconcile) return;
     if (reconcileCreatedMinutesLink(createdLink, data) === null) {
-      setCreatedLink(null);
+      clearCreatedLink();
       setFeedback((prev) => (prev?.tone === 'info' ? null : prev));
     }
   }, [data, linksQuery.dataUpdatedAt, linksQuery.isFetching, createdLink]);
 
-  if (!hasPublishedMinutes || !canManage) {
-    return null;
-  }
-
-  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
+    const bound = session.boundUserId();
     return (
-      mountedRef.current &&
-      scopeRef.current === activeScope &&
       meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId)
+    );
+  }
+
+  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+    return (
+      mountedRef.current &&
+      scopeRef.current === activeScope &&
+      isSameTenantSessionEpoch(startEpoch)
     );
   }
 
@@ -190,9 +324,22 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
   }
 
   async function handleCreateLink() {
-    if (!mountedRef.current || actingRef.current || isReadOnly || !isRecorder) return;
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      isReadOnly ||
+      !hasPublishedMinutes ||
+      !isRecorder ||
+      !canManage
+    ) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const mySeq = ++mutationSeqRef.current;
     actingRef.current = true;
     setCreating(true);
     setFeedback(null);
@@ -207,18 +354,30 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         { meetingId, isRecorder, role },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (mutationSeqRef.current !== mySeq || !isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          clearCreatedLink();
+          setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+          onScopeRevokedRef.current?.();
+          return;
+        }
+        if (
+          outcome.reason === 'minutes-link-off' ||
+          outcome.reason === 'minutes-not-published'
+        ) {
+          clearCreatedLink();
+        }
         setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         if (
           outcome.reason === 'minutes-link-off' ||
           outcome.reason === 'minutes-link-limit' ||
           outcome.reason === 'minutes-not-published'
         ) {
-          await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
+          await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true }).catch(() => undefined);
         }
         return;
       }
@@ -230,7 +389,7 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
       );
       if (!url) {
         setFeedback({ tone: 'danger', text: t('meetings.minutesLink.error.invalidUrl') });
-        await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
+        await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true }).catch(() => undefined);
         return;
       }
 
@@ -240,11 +399,15 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         expiresAt: outcome.value.expiresAt,
       };
       minValidFetchSeqRef.current = fetchSeqRef.current;
+      shareActionSeqRef.current += 1;
+      shareBusyRef.current = false;
+      createdLinkRef.current = nextCreated;
+      setSharingAction(null);
       setCreatedLink(nextCreated);
       setFeedback({ tone: 'info', text: t('meetings.minutesLink.createdSuccess') });
-      await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
+      await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true }).catch(() => undefined);
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (mutationSeqRef.current === mySeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setCreating(false);
@@ -254,37 +417,123 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
   }
 
   async function handleShareCreatedLink() {
-    if (!createdLink) return;
+    const target = createdLinkRef.current;
+    if (!mountedRef.current || !target || shareBusyRef.current || isReadOnly) {
+      return;
+    }
+    const targetLinkId = target.linkId;
+    const targetUrl = target.url;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    const result = await sharePort.shareText({ title: meetingTitle, message: createdLink.url });
-    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
-    if (result === 'shared') {
-      setFeedback({ tone: 'info', text: t('meetings.minutesLink.sharedSuccess') });
-    } else if (result === 'dismissed') {
-      setFeedback(null);
-    } else {
-      setFeedback({ tone: 'danger', text: t('meetings.detail.shareUnavailable') });
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++shareActionSeqRef.current;
+    shareBusyRef.current = true;
+    setSharingAction('share');
+
+    try {
+      let result: 'shared' | 'dismissed' | 'unavailable';
+      try {
+        result = await sharePort.shareText({ title: meetingTitle, message: targetUrl });
+      } catch {
+        result = 'unavailable';
+      }
+      if (
+        !isSameTenantEpoch(activeScope, startEpoch) ||
+        createdLinkRef.current?.linkId !== targetLinkId ||
+        shareActionSeqRef.current !== seq
+      ) {
+        return;
+      }
+      if (result === 'shared') {
+        setFeedback({ tone: 'info', text: t('meetings.minutesLink.sharedSuccess') });
+      } else if (result === 'dismissed') {
+        setFeedback(null);
+      } else {
+        setFeedback({ tone: 'danger', text: t('meetings.detail.shareUnavailable') });
+      }
+    } finally {
+      if (shareActionSeqRef.current === seq && scopeRef.current === activeScope) {
+        shareBusyRef.current = false;
+        if (mountedRef.current) {
+          setSharingAction(null);
+        }
+      }
     }
   }
 
   async function handleCopyCreatedLink() {
-    if (!createdLink) return;
+    const target = createdLinkRef.current;
+    if (!mountedRef.current || !target || shareBusyRef.current || isReadOnly) {
+      return;
+    }
+    const targetLinkId = target.linkId;
+    const targetUrl = target.url;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    const copied = await sharePort.copyText(createdLink.url);
-    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
-    setFeedback(
-      copied
-        ? { tone: 'info', text: t('meetings.minutesLink.copiedSuccess') }
-        : { tone: 'danger', text: t('meetings.detail.shareUnavailable') },
-    );
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++shareActionSeqRef.current;
+    shareBusyRef.current = true;
+    setSharingAction('copy');
+
+    try {
+      let copied: boolean;
+      try {
+        copied = await sharePort.copyText(targetUrl);
+      } catch {
+        copied = false;
+      }
+      if (
+        !isSameTenantEpoch(activeScope, startEpoch) ||
+        createdLinkRef.current?.linkId !== targetLinkId ||
+        shareActionSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setFeedback(
+        copied
+          ? { tone: 'info', text: t('meetings.minutesLink.copiedSuccess') }
+          : { tone: 'danger', text: t('meetings.detail.shareUnavailable') },
+      );
+    } finally {
+      if (shareActionSeqRef.current === seq && scopeRef.current === activeScope) {
+        shareBusyRef.current = false;
+        if (mountedRef.current) {
+          setSharingAction(null);
+        }
+      }
+    }
   }
 
-  async function handleExecuteRevoke(linkId: string) {
-    if (!mountedRef.current || actingRef.current || isReadOnly || !canManage) return;
-    const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  function handleDismissCreatedLink() {
+    if (shareBusyRef.current) return;
+    clearCreatedLink();
+    setFeedback(null);
+  }
+
+  async function handleExecuteRevoke(
+    linkId: string,
+    expectedScope?: string,
+    expectedEpoch?: number,
+  ) {
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      isReadOnly ||
+      !hasPublishedMinutes ||
+      !canManage
+    ) {
+      return;
+    }
+    const startEpoch = expectedEpoch ?? meetingsCache.epoch();
+    const activeScope = expectedScope ?? scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const mySeq = ++mutationSeqRef.current;
     actingRef.current = true;
     setRevokingId(linkId);
     setFeedback(null);
@@ -299,24 +548,34 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
         { meetingId, linkId, isRecorder, role, confirmed: true },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (mutationSeqRef.current !== mySeq || !isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          clearCreatedLink();
+          setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+          onScopeRevokedRef.current?.();
+          return;
+        }
         setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         if (outcome.reason === 'minutes-link-not-found') {
-          setCreatedLink((prev) => (prev?.linkId === linkId ? null : prev));
-          await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
+          if (createdLinkRef.current?.linkId === linkId) {
+            clearCreatedLink();
+          }
+          await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true }).catch(() => undefined);
         }
         return;
       }
 
-      setCreatedLink((prev) => (prev?.linkId === linkId ? null : prev));
+      if (createdLinkRef.current?.linkId === linkId) {
+        clearCreatedLink();
+      }
       setFeedback({ tone: 'info', text: t('meetings.minutesLink.revokedSuccess') });
-      await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true });
+      await qc.invalidateQueries({ queryKey: linksQueryKey, exact: true }).catch(() => undefined);
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (mutationSeqRef.current === mySeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setRevokingId(null);
@@ -325,32 +584,95 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
     }
   }
 
+  latestRef.current = {
+    isReadOnly,
+    hasPublishedMinutes,
+    canManage,
+    isRecorder,
+    role,
+    client,
+    isSameTenantEpoch,
+    handleExecuteRevoke,
+  };
+
   function handleConfirmRevoke(item: MinutesLinkItem) {
-    if (!mountedRef.current || actingRef.current || isReadOnly || !canManage) return;
+    const current = latestRef.current;
+    if (
+      !mountedRef.current ||
+      !current ||
+      actingRef.current ||
+      alertOpenRef.current ||
+      current.isReadOnly ||
+      !current.hasPublishedMinutes ||
+      !current.canManage
+    ) {
+      return;
+    }
     const targetScope = scopeRef.current;
     const startEpoch = meetingsCache.epoch();
-    Alert.alert(
-      t('meetings.minutesLink.revokeConfirmTitle'),
-      isRecorder
-        ? t('meetings.minutesLink.revokeConfirmBody')
-        : t('meetings.minutesLink.revokeConfirmManagerBody'),
-      [
-        { text: t('meetings.minutesLink.revokeCancel'), style: 'cancel' },
+    const alertSeq = ++alertSeqRef.current;
+    alertOpenRef.current = true;
+    let handled = false;
+    const releaseAlertGuard = () => {
+      if (alertSeqRef.current === alertSeq) {
+        alertOpenRef.current = false;
+      }
+    };
+    try {
+      Alert.alert(
+        t('meetings.minutesLink.revokeConfirmTitle'),
+        current.isRecorder
+          ? t('meetings.minutesLink.revokeConfirmBody')
+          : t('meetings.minutesLink.revokeConfirmManagerBody'),
+        [
+          {
+            text: t('meetings.minutesLink.revokeCancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseAlertGuard();
+            },
+          },
+          {
+            text: t('meetings.minutesLink.revokeConfirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = alertSeqRef.current === alertSeq;
+              releaseAlertGuard();
+              const latest = latestRef.current;
+              if (
+                !stillCurrentAlert ||
+                !latest ||
+                !latest.hasPublishedMinutes ||
+                !latest.canManage ||
+                latest.isReadOnly ||
+                !latest.isSameTenantEpoch(targetScope, startEpoch)
+              ) {
+                return;
+              }
+              void latest.handleExecuteRevoke(item.id, targetScope, startEpoch);
+            },
+          },
+        ],
         {
-          text: t('meetings.minutesLink.revokeConfirmAction'),
-          style: 'destructive',
-          onPress: () => {
-            if (!isSameTenantEpoch(targetScope, startEpoch)) {
-              return;
-            }
-            void handleExecuteRevoke(item.id);
+          cancelable: true,
+          onDismiss: () => {
+            handled = true;
+            releaseAlertGuard();
           },
         },
-      ],
-    );
+      );
+    } catch {
+      releaseAlertGuard();
+    }
   }
 
-  const errorReason = linksQuery.isError ? (linksQuery.error.reason ?? null) : null;
+  if (!hasPublishedMinutes || !canManage) {
+    return null;
+  }
+
   if (errorReason === 'module-disabled' || errorReason === 'auth' || errorReason === 'not-found') {
     return null;
   }
@@ -397,7 +719,12 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
           </Banner>
           <SecondaryButton
             label={t('meetings.prep.retry')}
-            onPress={() => void linksQuery.refetch()}
+            busy={linksQuery.isFetching}
+            disabled={linksQuery.isFetching}
+            onPress={() => {
+              if (linksQuery.isFetching) return;
+              void linksQuery.refetch();
+            }}
           />
         </View>
       ) : data && permissions ? (
@@ -466,18 +793,20 @@ export function MinutesLinkCard(props: MinutesLinkCardProps) {
               <View style={styles.actionsRow}>
                 <PrimaryButton
                   label={t('meetings.minutesLink.shareButton')}
+                  busy={sharingAction === 'share'}
+                  disabled={sharingAction !== null}
                   onPress={() => void handleShareCreatedLink()}
                 />
                 <SecondaryButton
                   label={t('meetings.minutesLink.copyButton')}
+                  busy={sharingAction === 'copy'}
+                  disabled={sharingAction !== null}
                   onPress={() => void handleCopyCreatedLink()}
                 />
                 <SecondaryButton
                   label={t('meetings.minutesLink.dismissButton')}
-                  onPress={() => {
-                    setCreatedLink(null);
-                    setFeedback(null);
-                  }}
+                  disabled={sharingAction !== null}
+                  onPress={handleDismissCreatedLink}
                 />
               </View>
             </View>

@@ -157,6 +157,7 @@ export const EXPORT_TABLES = {
   // representative's name is kept_legal and belongs to the owner's copy). Sync cursors and the e-invoice idempotency key are machinery and stay out.
   'finance.bank_line': { from: 'ludy_finance.bank_line', omit: [] },
   'finance.bank_line_voucher_link': { from: 'ludy_finance.bank_line_voucher_link', omit: [] },
+  'finance.balance_confirmation_request': { from: 'ludy_finance.balance_confirmation_request', omit: ['link_token_hash'] },
   'finance.document_request': { from: 'ludy_finance.document_request', omit: [] },
   'finance.document_request_item': { from: 'ludy_finance.document_request_item', omit: [] },
   'finance.bank_feed_account': { from: 'ludy_finance.bank_feed_account', omit: ['cursor'] },
@@ -267,6 +268,7 @@ export const EXPORT_TABLES = {
   'crm.company_dossier': { from: 'ludy_crm.company_dossier', omit: [] },
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },
   'crm.deal': { from: 'ludy_crm.deal', omit: [] },
+  'crm.deal_stage_history': { from: 'ludy_crm.deal_stage_history', omit: [] },
   'crm.deal_next_step': { from: 'ludy_crm.deal_next_step', omit: [] },
   'crm.deal_setting': { from: 'ludy_crm.deal_setting', omit: [] },
   'crm.dy_action_bundle': {
@@ -388,6 +390,8 @@ export const EXPORT_TABLES = {
   'social.idea': { from: 'ludy_social.idea', omit: [] },
   'social.idea_label': { from: 'ludy_social.idea_label', omit: [] },
   'social.label': { from: 'ludy_social.label', omit: [] },
+  'social.listening_item': { from: 'ludy_social.listening_item', omit: [] },
+  'social.listening_source': { from: 'ludy_social.listening_source', omit: ['hook_key_hash'] },
   'social.media_archive': { from: 'ludy_social.media_archive', omit: [] },
   'social.media_attribution': { from: 'ludy_social.media_attribution', omit: [] },
   'social.media_tag': { from: 'ludy_social.media_tag', omit: [] },
