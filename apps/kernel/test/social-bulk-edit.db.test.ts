@@ -155,24 +155,24 @@ suite('social bulk labels and assignment on PostgreSQL (#1057)', () => {
     const seen = (await audits(o, 'social.post.set_labels')).length;
 
     const result = await exec<BulkEditResult>(o, o.member, 'social.post.bulk_labels', { postIds: [a, b, c, published, full, missing, theirs], add: [spring], remove: [sale] });
-    expect(sorted(result.done)).toEqual(sorted([a, b]));
+    expect(sorted(result.done)).toEqual(sorted([a, b, published]));
     expect(result.skipped).toEqual(
       expect.arrayContaining([
         { postId: c, reason: 'unchanged' },
-        { postId: published, reason: 'published' },
         { postId: full, reason: 'too_many_labels' },
         { postId: missing, reason: 'not_found' },
         { postId: theirs, reason: 'not_found' },
       ]),
     );
-    expect(result.skipped).toHaveLength(5);
+    expect(result.skipped).toHaveLength(4);
     // The posts are changed in id order, the order they were locked in.
     expect(result.done).toEqual(sorted(result.done));
 
     expect(await labelsOf(o, a)).toEqual([spring]);
     expect(await labelsOf(o, b)).toEqual([spring]);
     expect(await labelsOf(o, c)).toEqual([spring]);
-    expect(await labelsOf(o, published)).toEqual([]);
+    // Bulk tagging also works on published posts, matching social.post.set_labels (#10271).
+    expect(await labelsOf(o, published)).toEqual([spring]);
     expect(await labelsOf(o, full)).toEqual(sorted(ten));
     expect((await get(foreign, foreign.owner, theirs)).labelIds).toEqual([]);
     // Labels are not content: no new revision.
@@ -180,11 +180,11 @@ suite('social bulk labels and assignment on PostgreSQL (#1057)', () => {
 
     // One audit row per post changed, each on its post, so each timeline shows its own change; the bulk row lists all.
     const rows = (await audits(o, 'social.post.set_labels')).slice(seen);
-    expect(rows.map((r) => r.target_id).sort()).toEqual(sorted([a, b]));
+    expect(rows.map((r) => r.target_id).sort()).toEqual(sorted([a, b, published]));
     expect(await timeline(o, a, 'labeled')).toMatchObject([{ kind: 'labeled', userId: o.member }]);
-    expect(await timeline(o, published, 'labeled')).toEqual([]);
+    expect(await timeline(o, published, 'labeled')).toMatchObject([{ kind: 'labeled', userId: o.member }]);
     const [bulk] = await audits(o, 'social.post.bulk_labels');
-    expect(bulk?.detail).toMatchObject({ add: [spring], remove: [sale], done: 2, post_ids: result.done });
+    expect(bulk?.detail).toMatchObject({ add: [spring], remove: [sale], done: 3, post_ids: result.done });
   });
 
   it('refuses viewers, labels the org does not have, and more than 100 posts, changing nothing', async () => {

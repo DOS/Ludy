@@ -53,7 +53,7 @@ import { awaitsApprovalBy, firstUnticked, markReviewMove, takeReviewMove } from 
 import { approveVerbFor } from '../lib/social-review-verb.ts';
 import { SuggestEdit } from '../components/social-suggest.tsx';
 import { nextAfterDecision, nextPendingId, previousPendingId } from '../lib/review.ts';
-import { CampaignFindings, LabelPicker, useLabels } from '../components/social-labels.tsx';
+import { CampaignFindings, ComposeLabelPicker, LabelPicker, useLabels } from '../components/social-labels.tsx';
 import { AssignCard } from '../components/social-assign.tsx';
 import { BestTimeButton } from '../components/social-best-time.tsx';
 import { EmojiPicker } from '../components/social-emoji.tsx';
@@ -2700,7 +2700,7 @@ function listeningSentimentVariant(sentiment: SocialListeningSentiment): 'destru
 }
 
 // What the composer keeps of a post not yet created (#634).
-type ComposeDraft = { base: Base; chosen: string[]; own: Record<string, Own>; utm: UtmTags | null; plannedAt: string | null; aiUsed: boolean; when?: WhenMode | null };
+type ComposeDraft = { base: Base; chosen: string[]; own: Record<string, Own>; utm: UtmTags | null; labelIds?: string[]; plannedAt: string | null; aiUsed: boolean; when?: WhenMode | null };
 
 export function SocialComposePage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -2726,6 +2726,11 @@ export function SocialComposePage() {
   const [own, setOwn] = useState<Record<string, Own>>({});
   // UTM tags for the post's link, put on every channel's settings when it is created (#585).
   const [utm, setUtm] = useState<UtmTags | null>(null);
+  // Campaign and content tags picked in the composer before creating the post (#10271).
+  const [labelIds, setLabelIds] = useState<string[]>([]);
+  const [labelsTouched, setLabelsTouched] = useState(false);
+  const [utmPrefilledBy, setUtmPrefilledBy] = useState<{ id: string; name: string } | null>(null);
+  const orgLabels = useLabels();
   // An AI rewrite was taken into the text (#583): the post is saved as AI-assisted.
   const [aiUsed, setAiUsed] = useState(false);
   // A member limited to some channels (#1081) writes for those only.
@@ -2755,6 +2760,7 @@ export function SocialComposePage() {
     ideaTaken.current = true;
     // An idea kept from the AI's suggestions (#1181): the draft is AI-assisted (the server marks it so as well).
     if (i.origin === 'ai') setAiUsed(true);
+    if (i.labelIds.length > 0) setLabelIds(i.labelIds);
     setBase({
       body: i.note ? `${i.title}\n\n${i.note}` : i.title,
       title: '',
@@ -2857,17 +2863,19 @@ export function SocialComposePage() {
   // Unsaved work is kept in this browser as it is typed (#634) and offered back after a reload; leaving asks first.
   const [restore, setRestore] = useState(() => loadDraft<ComposeDraft>(slug, 'new'));
   const leaving = useRef(false);
-  const touched = base.body.trim() !== '' || base.title.trim() !== '' || base.linkUrl.trim() !== '' || base.media.length > 0 || Object.values(own).some((o) => o.custom || o.customMedia);
+  const touched = base.body.trim() !== '' || base.title.trim() !== '' || base.linkUrl.trim() !== '' || base.media.length > 0 || labelIds.length > 0 || Object.values(own).some((o) => o.custom || o.customMedia);
   useEffect(() => {
     if (restore) return;
-    const timer = setTimeout(() => (touched ? saveDraft<ComposeDraft>(slug, 'new', null, { base, chosen, own, utm, plannedAt: timeSet ? plannedAt : null, aiUsed, when: whenChoice }) : clearDraft(slug, 'new')), 400);
+    const timer = setTimeout(() => (touched ? saveDraft<ComposeDraft>(slug, 'new', null, { base, chosen, own, utm, labelIds, plannedAt: timeSet ? plannedAt : null, aiUsed, when: whenChoice }) : clearDraft(slug, 'new')), 400);
     return () => clearTimeout(timer);
-  }, [base, chosen, own, utm, plannedAt, timeSet, aiUsed, whenChoice, restore, touched, slug]);
+  }, [base, chosen, own, utm, labelIds, plannedAt, timeSet, aiUsed, whenChoice, restore, touched, slug]);
   const takeDraft = (d: StoredDraft<ComposeDraft>) => {
     setBase(d.data.base);
     setChosen(d.data.chosen);
     setOwn(d.data.own);
     setUtm(d.data.utm);
+    setLabelIds(d.data.labelIds ?? []);
+    if (d.data.labelIds !== undefined) setLabelsTouched(true);
     if (d.data.plannedAt) {
       setWhenLocal(toLocalInput(d.data.plannedAt));
       setTimeSet(true);
@@ -2911,6 +2919,7 @@ export function SocialComposePage() {
           setFlash(t('publishNowChanged'));
         }
       }
+      const submitLabelIds = orgLabels.data ? labelIds.filter((id) => orgLabels.data.some((l) => l.id === id)) : labelIds;
       const request = {
         body: base.body,
         title: orNull(base.title),
@@ -2921,9 +2930,10 @@ export function SocialComposePage() {
         ...(when === 'time' && (timeSet || asked !== 'draft') && futureInstant(plannedAt, Date.now()) ? { scheduledAt: plannedAt as string } : {}),
         ...(aiUsed ? { aiAssisted: true as const } : {}),
         ...(ideaId ? { ideaId } : {}),
+        ...(submitLabelIds.length > 0 || (ideaId && labelsTouched) ? { labelIds: submitLabelIds } : {}),
         media: mediaInput(base.media),
         channels: chosen.map((connectionId) => {
-          const mine = withUtm(own[connectionId] ?? EMPTY_OWN, utm);
+          const mine = withUtm(own[connectionId] ?? EMPTY_OWN, base.linkUrl.trim() ? utm : null);
           const settings = Object.keys(mine.settings).length > 0 ? { settings: mine.settings as ApiSettings } : {};
           const media = mine.customMedia ? { media: mediaInput(mine.media) } : {};
           return mine.custom ? { connectionId, body: mine.body, title: orNull(mine.title), ...settings, ...media } : { connectionId, ...settings, ...media };
@@ -2995,7 +3005,7 @@ export function SocialComposePage() {
   const blocking = signatureRows.isPending || selected.some((c) => {
     const mine = own[c.id] ?? EMPTY_OWN;
     const content = { body: mine.custom ? mine.body : base.body, title: mine.custom ? mine.title : base.title };
-    return draftIssues(c.provider, { body: content.body, title: takesTitle(c.provider, mine.settings, mediaOfOwn(mine, base)) ? content.title : null, linkUrl: base.linkUrl, media: mediaOfOwn(mine, base), settings: withChannelSignature(withUtm(mine, utm).settings, signatures.get(c.id)) }).length > 0;
+    return draftIssues(c.provider, { body: content.body, title: takesTitle(c.provider, mine.settings, mediaOfOwn(mine, base)) ? content.title : null, linkUrl: base.linkUrl, media: mediaOfOwn(mine, base), settings: withChannelSignature(withUtm(mine, base.linkUrl.trim() ? utm : null).settings, signatures.get(c.id)) }).length > 0;
   });
   // Owners and admins may approve their own post: for one written by a person (no AI text), one action approves it and
   // schedules it (#638). A channel whose policy needs another reviewer still waits for them.
@@ -3423,9 +3433,38 @@ export function SocialComposePage() {
             mediaConnectionIds={selected.filter((c) => !own[c.id]?.customMedia).map((c) => c.id)}
             providers={selected.map((c) => c.provider)}
           />
+          <ComposeLabelPicker
+            slug={slug}
+            labelIds={labelIds}
+            disabled={create.isPending}
+            onChange={(next) => {
+              setLabelIds(next);
+              setLabelsTouched(true);
+              if (utmPrefilledBy && !next.includes(utmPrefilledBy.id)) setUtmPrefilledBy(null);
+            }}
+            onPut={(label) => {
+              const next = prefillUtm(utm, label);
+              if (next) {
+                setUtm(next);
+                setUtmPrefilledBy({ id: label.id, name: label.name });
+              }
+            }}
+          />
+          {utmPrefilledBy && base.linkUrl.trim() && (
+            <p role="status" className="text-xs text-muted-foreground" data-testid="compose-utm-prefilled">
+              {t('labels.prefilledCompose', { name: utmPrefilledBy.name })}
+            </p>
+          )}
           {base.linkUrl.trim() && (
             <Card padding="md" className="block">
-              <UtmFields utm={utm} onChange={setUtm} disabled={create.isPending} />
+              <UtmFields
+                utm={utm}
+                onChange={(next) => {
+                  setUtm(next);
+                  setUtmPrefilledBy(null);
+                }}
+                disabled={create.isPending}
+              />
             </Card>
           )}
           <WhenCard
@@ -3454,7 +3493,7 @@ export function SocialComposePage() {
                 provider={c.provider}
                 channel={c.displayName}
                 base={base}
-                own={withUtm(own[c.id] ?? EMPTY_OWN, utm)}
+                own={withUtm(own[c.id] ?? EMPTY_OWN, base.linkUrl.trim() ? utm : null)}
                 channelSignature={signatures.get(c.id) ?? null}
                 signaturesLoading={signatureRows.isPending}
                 adding
