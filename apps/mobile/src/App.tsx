@@ -19,6 +19,8 @@ import {
   queryClient,
   session,
   stepUp,
+  teamworkCache,
+  teamworkCaptureQueue,
 } from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
@@ -66,6 +68,7 @@ export default function App() {
       stepUp.reset();
       void deviceAudioPlayer.dispose();
       queryClient.removeQueries({ queryKey: ['hr'] });
+      queryClient.removeQueries({ queryKey: ['teamwork'] });
       previousScope.current = null;
     } else {
       if (previousScope.current !== null && previousScope.current !== activeScope) {
@@ -76,7 +79,10 @@ export default function App() {
         queryClient.removeQueries({ queryKey: ['contacts'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });
         queryClient.removeQueries({ queryKey: ['hr'] });
+        queryClient.removeQueries({ queryKey: ['teamwork'] });
         void meetingsCache.clear();
+        void teamworkCache.clear();
+        void teamworkCaptureQueue.clear();
       }
       previousScope.current = activeScope;
     }
@@ -92,6 +98,8 @@ export default function App() {
         clearMeetingsCache: () => meetingsCache.clear(),
         clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
         clearCaptureQueue: () => captureController.clearAll(),
+        clearTeamworkCache: () => teamworkCache.clear(),
+        clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });
     }

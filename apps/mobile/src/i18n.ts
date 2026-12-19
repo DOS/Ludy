@@ -13,6 +13,7 @@ import { HR_SELF_GROWTH_MESSAGES } from './screens/hr/i18n-self-growth.ts';
 import { HR_SHIFTS_MESSAGES } from './screens/hr/i18n-shifts.ts';
 import { HR_TEAM_MESSAGES } from './screens/hr/i18n-team.ts';
 import { HR_TRIPS_ADVANCE_MESSAGES } from './screens/hr/i18n-trips-advance.ts';
+import { TEAMWORK_MESSAGES_EN, TEAMWORK_MESSAGES_VI } from './screens/teamwork/i18n-teamwork.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
 export type Locale = (typeof LOCALES)[number];
@@ -2718,6 +2719,7 @@ const vi = {
   ...HR_TEAM_MESSAGES.vi,
   ...HR_TRIPS_ADVANCE_MESSAGES.vi,
   ...HR_PAYROLL_CLOSE_MESSAGES.vi,
+  ...TEAMWORK_MESSAGES_VI,
 } as const;
 
 export type MessageKey = keyof typeof vi;
@@ -5422,6 +5424,7 @@ const en: Record<MessageKey, string> = {
   ...HR_TEAM_MESSAGES.en,
   ...HR_TRIPS_ADVANCE_MESSAGES.en,
   ...HR_PAYROLL_CLOSE_MESSAGES.en,
+  ...TEAMWORK_MESSAGES_EN,
 };
 
 export const MESSAGES: Record<Locale, Record<MessageKey, string>> = { vi, en };

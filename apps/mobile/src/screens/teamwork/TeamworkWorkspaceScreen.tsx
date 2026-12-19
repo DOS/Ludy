@@ -1,0 +1,780 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mobile Teamwork workspace tab (issue #10091):
+// hosts My Work (Overdue / Today / Next 7 days, encrypted read cache, 1-tap complete & quick reschedule)
+// and Offline Quick Capture (private to-do & private note persisted in secure storage with idempotent reconnect sync).
+
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, AppState, Text, View } from 'react-native';
+import type { TeamworkDeepLinkRoute } from '../../push/deep-link.ts';
+import { deviceCrypto } from '../../platform/crypto.ts';
+import {
+  clientFor,
+  session,
+  t,
+  teamworkCache,
+  teamworkCaptureQueue,
+} from '../../runtime.ts';
+import {
+  Banner,
+  Body,
+  ChoiceChip,
+  PrimaryButton,
+  SecondaryButton,
+  Title,
+} from '../../ui/parts.tsx';
+import { styles, usePalette } from '../../ui/theme.ts';
+import { formatDateShort, type Locale } from '../approvals/format.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import type { CachedMyWorkSnapshot, CachedMyWorkTodo } from './cache.ts';
+import {
+  applyTodoCompletedToSnapshot,
+  applyTodoRescheduledToSnapshot,
+  canUseTeamwork,
+  completeMyWorkTodo,
+  groupMyWorkItems,
+  loadMyWorkFromServer,
+  rescheduleMyWorkTodo,
+  resolveDeviceTimeZone,
+  resolveTeamworkDeepLink,
+  toCachedMyWorkSnapshot,
+  todayIsoInTimeZone,
+  type TeamworkSubTab,
+} from './model.ts';
+import { MyWorkMobileView, type TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
+import {
+  MAX_OFFLINE_CAPTURE_ITEMS,
+  flushTeamworkCaptureQueue,
+  type OfflineCaptureKind,
+  type QueuedTeamworkCaptureItem,
+  type TeamworkQueueScope,
+} from './offline-queue.ts';
+import { QuickCaptureSheet, type QuickCaptureSubmitDraft } from './QuickCaptureSheet.tsx';
+
+export interface TeamworkWorkspaceScreenProps {
+  serverUrl: string;
+  orgId: string | null;
+  orgSlug: string;
+  orgName: string;
+  role: OrgRole;
+  userId: string | null;
+  locale: Locale;
+  canSwitchOrg: boolean;
+  onSwitchOrg: () => void;
+  isActiveTab?: boolean;
+  isReadOnly?: boolean;
+  initialTeamworkRoute?: TeamworkDeepLinkRoute | null;
+  onInitialTeamworkRouteConsumed?: () => void;
+  onPendingCountChange?: (count: number) => void;
+  /** Extension slot reserved for Slice 3 @Vy Mobile Daily Brief; core works 100% when omitted. */
+  dailyBriefSlot?: ReactNode;
+}
+
+export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
+  const {
+    serverUrl,
+    orgId,
+    orgSlug,
+    role,
+    userId,
+    locale,
+    canSwitchOrg,
+    onSwitchOrg,
+    isActiveTab = true,
+    isReadOnly = false,
+    initialTeamworkRoute = null,
+    onInitialTeamworkRouteConsumed,
+    onPendingCountChange,
+    dailyBriefSlot,
+  } = props;
+  const palette = usePalette();
+  const qc = useQueryClient();
+  const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const timeZone = useMemo(() => resolveDeviceTimeZone(), []);
+  const allowed = canUseTeamwork(role);
+
+  const [subTab, setSubTab] = useState<TeamworkSubTab>('my-work');
+  const [captureDefaultKind, setCaptureDefaultKind] = useState<OfflineCaptureKind>('todo');
+  const [activeProjectFilterId, setActiveProjectFilterId] = useState<string | null>(null);
+  const [cachedSnapshot, setCachedSnapshot] = useState<CachedMyWorkSnapshot | null>(null);
+  const [verifiedOrgId, setVerifiedOrgId] = useState<string | null>(orgId);
+  const [queuedItems, setQueuedItems] = useState<QueuedTeamworkCaptureItem[]>([]);
+  const [submittingCapture, setSubmittingCapture] = useState(false);
+  const [syncingQueue, setSyncingQueue] = useState(false);
+  const [completingTodoId, setCompletingTodoId] = useState<string | null>(null);
+  const [reschedulingTodoId, setReschedulingTodoId] = useState<string | null>(null);
+  const [verifyingMfa, setVerifyingMfa] = useState(false);
+  const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
+  const [myWorkFeedback, setMyWorkFeedback] = useState<TeamworkFeedbackBanner | null>(null);
+  const [captureFeedback, setCaptureFeedback] = useState<TeamworkFeedbackBanner | null>(null);
+  const [hydratingLocal, setHydratingLocal] = useState(true);
+  const [todayIso, setTodayIso] = useState(() => todayIsoInTimeZone(timeZone));
+
+  const effectiveOrgId = orgId ?? verifiedOrgId;
+  const activeScopeRef = useRef({ serverUrl, orgId: effectiveOrgId, orgSlug, userId });
+  activeScopeRef.current = { serverUrl, orgId: effectiveOrgId, orgSlug, userId };
+
+  const isScopeStillActive = useCallback((): boolean => {
+    const cur = session.state();
+    if (cur.status !== 'active') return false;
+    if (cur.serverUrl !== serverUrl || cur.orgSlug !== orgSlug) return false;
+    const bound = session.boundUserId();
+    if (userId && bound && bound !== userId) return false;
+    const ref = activeScopeRef.current;
+    return ref.serverUrl === serverUrl && ref.orgSlug === orgSlug && ref.userId === userId;
+  }, [serverUrl, orgSlug, userId]);
+
+  const queueScope: TeamworkQueueScope | null = useMemo(() => {
+    if (!effectiveOrgId || !userId) return null;
+    return { serverUrl, orgId: effectiveOrgId, orgSlug, userId };
+  }, [serverUrl, effectiveOrgId, orgSlug, userId]);
+
+  // Keep local date fresh on foreground resume so Overdue / Today / Next 7 days roll over cleanly.
+  useEffect(() => {
+    setTodayIso(todayIsoInTimeZone(timeZone));
+  }, [timeZone, isActiveTab]);
+
+  // Hydrate encrypted My Work cache and offline quick-capture queue for this exact (serverUrl, orgId, userId) scope.
+  useEffect(() => {
+    let cancelled = false;
+    setHydratingLocal(true);
+    setVerifiedOrgId(orgId);
+    setCachedSnapshot(null);
+    setQueuedItems([]);
+    onPendingCountChange?.(0);
+
+    if (!allowed || !userId) {
+      setHydratingLocal(false);
+      return;
+    }
+
+    void (async () => {
+      try {
+        let resolvedOrg = orgId;
+        let loadedSnapshot: CachedMyWorkSnapshot | null = null;
+        if (resolvedOrg) {
+          loadedSnapshot = await teamworkCache.load({
+            serverUrl,
+            orgId: resolvedOrg,
+            userId,
+          });
+        } else {
+          resolvedOrg = await teamworkCache.resolveVerifiedOrgId(serverUrl, orgSlug, userId);
+          loadedSnapshot = await teamworkCache.loadByVerifiedSlug(serverUrl, orgSlug, userId);
+        }
+
+        const loadedQueue = resolvedOrg
+          ? await teamworkCaptureQueue.load({
+              serverUrl,
+              orgId: resolvedOrg,
+              orgSlug,
+              userId,
+            })
+          : [];
+
+        if (cancelled) return;
+        setVerifiedOrgId(resolvedOrg);
+        setCachedSnapshot(loadedSnapshot);
+        setQueuedItems(loadedQueue);
+        onPendingCountChange?.(loadedQueue.length);
+      } finally {
+        if (!cancelled) setHydratingLocal(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [allowed, serverUrl, orgId, orgSlug, userId, onPendingCountChange]);
+
+  // Apply deep links (/my-work, /projects, /notes).
+  useEffect(() => {
+    if (!initialTeamworkRoute) return;
+    const resolved = resolveTeamworkDeepLink(initialTeamworkRoute, orgSlug);
+    if (resolved) {
+      setSubTab(resolved.subTab);
+      setActiveProjectFilterId(resolved.projectId);
+      if (resolved.showNotesBanner) {
+        setCaptureDefaultKind('note');
+        setCaptureFeedback({ tone: 'info', text: t('teamwork.deepLink.notesBanner') });
+      }
+    }
+    onInitialTeamworkRouteConsumed?.();
+  }, [initialTeamworkRoute, orgSlug, onInitialTeamworkRouteConsumed]);
+
+  const myWorkQueryKey = useMemo(
+    () => ['teamwork', 'myWork', serverUrl, orgId ?? '', orgSlug, userId ?? '', timeZone] as const,
+    [serverUrl, orgId, orgSlug, userId, timeZone],
+  );
+
+  const myWorkQuery = useQuery({
+    queryKey: myWorkQueryKey,
+    enabled: Boolean(allowed && !isReadOnly && orgId && userId),
+    retry: false,
+    queryFn: async () => {
+      const startEpoch = teamworkCache.epoch();
+      const outcome = await loadMyWorkFromServer({
+        client,
+        timeZone,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!outcome.ok) return outcome;
+      if (orgId && userId && isScopeStillActive()) {
+        const snapshotData = toCachedMyWorkSnapshot({
+          serverUrl,
+          orgId,
+          orgSlug,
+          userId,
+          timeZone,
+          savedAt: Date.now(),
+          data: outcome.value,
+        });
+        await teamworkCache.save(snapshotData, { expectedEpoch: startEpoch });
+        if (isScopeStillActive()) {
+          setCachedSnapshot({ v: 1, ...snapshotData });
+          setTodayIso(todayIsoInTimeZone(timeZone));
+        }
+      }
+      return outcome;
+    },
+  });
+
+  const runQueueFlush = useCallback(
+    async (options: { forceRetry: boolean; showFeedback: boolean }) => {
+      if (!allowed || isReadOnly || !orgId || !userId || !queueScope) return;
+      setSyncingQueue(true);
+      try {
+        const result = await flushTeamworkCaptureQueue({
+          queue: teamworkCaptureQueue,
+          scope: queueScope,
+          client,
+          forceRetry: options.forceRetry,
+          isScopeStillActive,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return;
+        setQueuedItems(result.items);
+        onPendingCountChange?.(result.items.length);
+
+        if (result.syncedTodos > 0) {
+          void qc.invalidateQueries({ queryKey: ['teamwork', 'myWork', serverUrl, orgId] });
+          void myWorkQuery.refetch();
+        }
+
+        if (options.showFeedback) {
+          if (result.syncedCount > 0 && result.remainingCount === 0) {
+            const text = t('teamwork.capture.feedback.flushDone', {
+              count: String(result.syncedCount),
+            });
+            setCaptureFeedback({ tone: 'info', text });
+            setMyWorkFeedback({ tone: 'info', text });
+          } else if (result.syncedCount > 0 && result.remainingCount > 0) {
+            const text = t('teamwork.capture.feedback.flushPartial', {
+              synced: String(result.syncedCount),
+              remaining: String(result.remainingCount),
+            });
+            setCaptureFeedback({ tone: 'warn', text });
+            setMyWorkFeedback({ tone: 'warn', text });
+          } else if (result.stoppedReason === 'offline') {
+            const text = t('teamwork.capture.feedback.queuedOffline');
+            setCaptureFeedback({ tone: 'warn', text });
+          } else if (result.stoppedReason === 'mfa') {
+            setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (result.stoppedReason === 'module_off') {
+            setCaptureFeedback({ tone: 'danger', text: t('teamwork.moduleOff') });
+          }
+        }
+      } finally {
+        setSyncingQueue(false);
+      }
+    },
+    [
+      allowed,
+      isReadOnly,
+      orgId,
+      userId,
+      queueScope,
+      client,
+      isScopeStillActive,
+      onPendingCountChange,
+      qc,
+      serverUrl,
+      myWorkQuery,
+    ],
+  );
+
+  // Keep a ref to latest queued items so AppState listeners and one-shot reconnect flushes never loop.
+  const queuedItemsRef = useRef<QueuedTeamworkCaptureItem[]>(queuedItems);
+  queuedItemsRef.current = queuedItems;
+
+  // Auto-flush pending captures once per online scope hydration or when transitioning from offline/read-only to online.
+  const wasReadOnlyRef = useRef(isReadOnly);
+  const autoFlushedScopeRef = useRef<string | null>(null);
+  useEffect(() => {
+    const wasReadOnly = wasReadOnlyRef.current;
+    wasReadOnlyRef.current = isReadOnly;
+    if (!allowed || isReadOnly || !orgId || !userId || hydratingLocal) return;
+    const scopeToken = `${serverUrl}|${orgId}|${orgSlug}|${userId}`;
+    const pendingItems = queuedItemsRef.current;
+    if (pendingItems.length === 0) {
+      autoFlushedScopeRef.current = scopeToken;
+      return;
+    }
+    const transitionedOnline = wasReadOnly && !isReadOnly;
+    const firstHydratedOnline = autoFlushedScopeRef.current !== scopeToken;
+    if (!transitionedOnline && !firstHydratedOnline) return;
+    autoFlushedScopeRef.current = scopeToken;
+    const hasPending = pendingItems.some((item) => item.status === 'pending');
+    if (transitionedOnline || hasPending) {
+      void runQueueFlush({ forceRetry: transitionedOnline, showFeedback: false });
+    }
+  }, [allowed, isReadOnly, serverUrl, orgId, orgSlug, userId, hydratingLocal, runQueueFlush]);
+
+  // Flush pending captures and refresh local day rollover when app returns to foreground.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') return;
+      setTodayIso(todayIsoInTimeZone(timeZone));
+      if (!allowed || isReadOnly || !orgId || !userId) return;
+      if (queuedItemsRef.current.some((item) => item.status === 'pending')) {
+        void runQueueFlush({ forceRetry: false, showFeedback: false });
+      }
+    });
+    return () => subscription.remove();
+  }, [allowed, isReadOnly, orgId, userId, runQueueFlush, timeZone]);
+
+  async function handleVerifyMfa() {
+    if (verifyingMfa) return;
+    setVerifyingMfa(true);
+    setMfaFeedback(null);
+    try {
+      const res = await session.stepUpMfa();
+      if (!res.ok) {
+        setMfaFeedback(
+          res.reason === 'cancelled'
+            ? t('stepUp.mfaCancelled')
+            : res.reason === 'account-mismatch'
+              ? t('stepUp.accountMismatch')
+              : t('stepUp.mfaFailed'),
+        );
+        return;
+      }
+      await myWorkQuery.refetch();
+      if (queuedItems.length > 0) {
+        await runQueueFlush({ forceRetry: true, showFeedback: true });
+      }
+    } finally {
+      setVerifyingMfa(false);
+    }
+  }
+
+  async function handleCompleteTodo(todo: CachedMyWorkTodo) {
+    if (isReadOnly || !orgId || !userId) {
+      setMyWorkFeedback({ tone: 'warn', text: t('teamwork.action.networkRequired') });
+      return;
+    }
+    if (completingTodoId || reschedulingTodoId) return;
+    setCompletingTodoId(todo.id);
+    setMyWorkFeedback(null);
+    const startEpoch = teamworkCache.epoch();
+    try {
+      const outcome = await completeMyWorkTodo({
+        client,
+        todoId: todo.id,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!isScopeStillActive()) return;
+      if (!outcome.ok) {
+        if (outcome.kind === 'offline') {
+          setMyWorkFeedback({ tone: 'warn', text: t('teamwork.action.networkRequired') });
+        } else if (outcome.kind === 'conflict') {
+          setMyWorkFeedback({ tone: 'warn', text: t('teamwork.feedback.conflict') });
+          void myWorkQuery.refetch();
+        } else if (outcome.kind === 'mfa') {
+          setMyWorkFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+        } else {
+          setMyWorkFeedback({ tone: 'danger', text: t('teamwork.feedback.actionFailed') });
+        }
+        return;
+      }
+
+      if (cachedSnapshot) {
+        const nextSnap = applyTodoCompletedToSnapshot(cachedSnapshot, todo.id);
+        setCachedSnapshot(nextSnap);
+        const { v: _version, ...withoutVersion } = nextSnap;
+        void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch });
+      }
+
+      const nextOccurrenceDue = outcome.value.nextOccurrence?.dueOn ?? null;
+      setMyWorkFeedback({
+        tone: 'info',
+        text: nextOccurrenceDue
+          ? t('teamwork.feedback.completedRecurring', {
+              title: todo.title,
+              nextDate: formatDateShort(nextOccurrenceDue, locale),
+            })
+          : t('teamwork.feedback.completed', { title: todo.title }),
+      });
+      void myWorkQuery.refetch();
+    } finally {
+      setCompletingTodoId(null);
+    }
+  }
+
+  async function handleRescheduleTodo(todo: CachedMyWorkTodo, dueOn: string) {
+    if (isReadOnly || !orgId || !userId) {
+      setMyWorkFeedback({ tone: 'warn', text: t('teamwork.action.networkRequired') });
+      return;
+    }
+    if (completingTodoId || reschedulingTodoId) return;
+    setReschedulingTodoId(todo.id);
+    setMyWorkFeedback(null);
+    const startEpoch = teamworkCache.epoch();
+    try {
+      const outcome = await rescheduleMyWorkTodo({
+        client,
+        todoId: todo.id,
+        dueOn,
+        expectedRevision: todo.revision,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!isScopeStillActive()) return;
+      if (!outcome.ok) {
+        if (outcome.kind === 'offline') {
+          setMyWorkFeedback({ tone: 'warn', text: t('teamwork.action.networkRequired') });
+        } else if (outcome.kind === 'conflict') {
+          setMyWorkFeedback({ tone: 'warn', text: t('teamwork.feedback.conflict') });
+          void myWorkQuery.refetch();
+        } else if (outcome.kind === 'mfa') {
+          setMyWorkFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+        } else {
+          setMyWorkFeedback({ tone: 'danger', text: t('teamwork.feedback.actionFailed') });
+        }
+        return;
+      }
+
+      if (cachedSnapshot) {
+        const nextSnap = applyTodoRescheduledToSnapshot(cachedSnapshot, todo.id, dueOn, todayIso);
+        setCachedSnapshot(nextSnap);
+        const { v: _version, ...withoutVersion } = nextSnap;
+        void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch });
+      }
+
+      setMyWorkFeedback({
+        tone: 'info',
+        text: t('teamwork.feedback.rescheduled', {
+          title: todo.title,
+          date: formatDateShort(dueOn, locale),
+        }),
+      });
+      void myWorkQuery.refetch();
+    } finally {
+      setReschedulingTodoId(null);
+    }
+  }
+
+  async function handleQuickCaptureSubmit(draft: QuickCaptureSubmitDraft): Promise<boolean> {
+    if (!queueScope) {
+      setCaptureFeedback({ tone: 'warn', text: t('teamwork.capture.syncScopeRequired') });
+      return false;
+    }
+    setSubmittingCapture(true);
+    setCaptureFeedback(null);
+    const startEpoch = teamworkCaptureQueue.epoch();
+    try {
+      const enqueued = await teamworkCaptureQueue.enqueue(
+        queueScope,
+        {
+          kind: draft.kind,
+          title: draft.title,
+          body: draft.body,
+          dueOn: draft.dueOn,
+          timeZone,
+          priority: draft.priority,
+        },
+        { crypto: deviceCrypto, now: () => Date.now() },
+        { expectedEpoch: startEpoch, isScopeStillActive },
+      );
+      if (!isScopeStillActive()) return false;
+      if (!enqueued.ok) {
+        if (enqueued.reason === 'queue_full') {
+          setCaptureFeedback({
+            tone: 'danger',
+            text: t('teamwork.capture.validation.queueFull', {
+              max: String(MAX_OFFLINE_CAPTURE_ITEMS),
+            }),
+          });
+        } else {
+          setCaptureFeedback({
+            tone: 'danger',
+            text: t('teamwork.capture.feedback.saveFailed'),
+          });
+        }
+        return false;
+      }
+
+      setQueuedItems(enqueued.items);
+      onPendingCountChange?.(enqueued.items.length);
+
+      if (!isReadOnly && orgId && userId) {
+        const flushed = await flushTeamworkCaptureQueue({
+          queue: teamworkCaptureQueue,
+          scope: queueScope,
+          client,
+          forceRetry: false,
+          isScopeStillActive,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive()) return true;
+        setQueuedItems(flushed.items);
+        onPendingCountChange?.(flushed.items.length);
+        if (flushed.syncedTodos > 0) {
+          void qc.invalidateQueries({ queryKey: ['teamwork', 'myWork', serverUrl, orgId] });
+          void myWorkQuery.refetch();
+        }
+        if (flushed.syncedCount > 0 && flushed.remainingCount === 0) {
+          setCaptureFeedback({ tone: 'info', text: t('teamwork.capture.feedback.synced') });
+        } else if (flushed.stoppedReason === 'mfa') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+        } else if (flushed.stoppedReason === 'module_off') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.moduleOff') });
+        } else {
+          setCaptureFeedback({
+            tone: 'warn',
+            text: t('teamwork.capture.feedback.queuedOffline'),
+          });
+        }
+      } else {
+        setCaptureFeedback({
+          tone: 'warn',
+          text: t('teamwork.capture.feedback.queuedOffline'),
+        });
+      }
+      return true;
+    } finally {
+      setSubmittingCapture(false);
+    }
+  }
+
+  async function handleRemoveQueuedItem(itemId: string) {
+    if (!queueScope) return;
+    const startEpoch = teamworkCaptureQueue.epoch();
+    const remaining = await teamworkCaptureQueue.remove(queueScope, itemId, {
+      expectedEpoch: startEpoch,
+      isScopeStillActive,
+    });
+    if (!isScopeStillActive()) return;
+    setQueuedItems(remaining);
+    onPendingCountChange?.(remaining.length);
+  }
+
+  async function handleRetryQueuedItem(itemId: string) {
+    if (!queueScope) return;
+    const startEpoch = teamworkCaptureQueue.epoch();
+    const reset = await teamworkCaptureQueue.update(
+      queueScope,
+      (items) => ({
+        write: true,
+        items: items.map((item) =>
+          item.id === itemId
+            ? {
+                ...item,
+                status: 'pending' as const,
+                nextRetryAt: null,
+                retryable: true,
+                updatedAt: Date.now(),
+              }
+            : item,
+        ),
+      }),
+      { expectedEpoch: startEpoch, isScopeStillActive },
+    );
+    if (!isScopeStillActive()) return;
+    setQueuedItems(reset.items);
+    await runQueueFlush({ forceRetry: true, showFeedback: true });
+  }
+
+  const queryOutcome = myWorkQuery.data;
+  const serverOffline = Boolean(queryOutcome && !queryOutcome.ok && queryOutcome.kind === 'offline');
+  const isOfflineOrReadOnly = isReadOnly || serverOffline;
+
+  const grouped = useMemo(
+    () =>
+      groupMyWorkItems({
+        todos: cachedSnapshot?.todos ?? [],
+        tasks: cachedSnapshot?.tasks ?? [],
+        pendingCaptures: queuedItems,
+        todayIso,
+        projectIdFilter: activeProjectFilterId,
+      }),
+    [cachedSnapshot, queuedItems, todayIso, activeProjectFilterId],
+  );
+
+  if (!allowed) {
+    return (
+      <View style={[styles.scrollContent, { flex: 1 }]}>
+        <Title>{t('teamwork.title')}</Title>
+        <Banner tone="info">
+          <Body>{t('teamwork.viewerBlocked')}</Body>
+          {canSwitchOrg ? (
+            <SecondaryButton label={t('approvals.switchOrg')} onPress={onSwitchOrg} />
+          ) : null}
+        </Banner>
+      </View>
+    );
+  }
+
+  const blockingError =
+    !isReadOnly && queryOutcome && !queryOutcome.ok && queryOutcome.kind !== 'offline'
+      ? queryOutcome
+      : null;
+
+  return (
+    <View style={{ flex: 1, backgroundColor: palette.background }}>
+      <View style={{ paddingHorizontal: 16, paddingTop: 12, gap: 10 }}>
+        <View style={styles.row}>
+          <View style={{ flex: 1 }}>
+            <Title>{t('teamwork.title')}</Title>
+          </View>
+          <PrimaryButton
+            label={t('teamwork.quickAddTrigger')}
+            accessibilityLabel={t('teamwork.quickAddTriggerA11y')}
+            onPress={() => {
+              setCaptureDefaultKind('todo');
+              setSubTab('quick-capture');
+            }}
+          />
+        </View>
+
+        <View style={styles.actionsRow} accessibilityRole="tablist">
+          <ChoiceChip
+            accessibilityRole="tab"
+            label={t('teamwork.tabs.myWork')}
+            selected={subTab === 'my-work'}
+            onPress={() => setSubTab('my-work')}
+          />
+          <ChoiceChip
+            accessibilityRole="tab"
+            label={
+              queuedItems.length > 0
+                ? t('teamwork.tabs.quickCaptureBadge', { count: String(queuedItems.length) })
+                : t('teamwork.tabs.quickCapture')
+            }
+            selected={subTab === 'quick-capture'}
+            onPress={() => setSubTab('quick-capture')}
+          />
+        </View>
+      </View>
+
+      {subTab === 'quick-capture' ? (
+        <QuickCaptureSheet
+          locale={locale}
+          todayIso={todayIso}
+          defaultKind={captureDefaultKind}
+          items={queuedItems}
+          canSaveOffline={Boolean(queueScope)}
+          isOfflineOrReadOnly={isOfflineOrReadOnly}
+          submitting={submittingCapture}
+          syncingQueue={syncingQueue}
+          feedback={captureFeedback}
+          showCloseButton
+          onClose={() => setSubTab('my-work')}
+          onSubmit={handleQuickCaptureSubmit}
+          onSyncNow={() => void runQueueFlush({ forceRetry: true, showFeedback: true })}
+          onRetryItem={(itemId) => void handleRetryQueuedItem(itemId)}
+          onRemoveItem={(itemId) => void handleRemoveQueuedItem(itemId)}
+        />
+      ) : blockingError ? (
+        <View style={[styles.scrollContent, { flex: 1 }]}>
+          <Banner tone="danger">
+            <Body tone="danger">
+              {blockingError.kind === 'mfa'
+                ? t('teamwork.error.mfa')
+                : blockingError.kind === 'module-disabled'
+                  ? t('teamwork.moduleOff')
+                  : blockingError.kind === 'forbidden'
+                    ? t('teamwork.error.forbidden')
+                    : blockingError.kind === 'auth'
+                      ? t('teamwork.error.auth')
+                      : t('teamwork.error.generic')}
+            </Body>
+            {mfaFeedback ? <Body tone="warning">{mfaFeedback}</Body> : null}
+            <View style={styles.actionsRow}>
+              {blockingError.kind === 'mfa' ? (
+                <PrimaryButton
+                  label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+                  busy={verifyingMfa}
+                  onPress={() => void handleVerifyMfa()}
+                />
+              ) : blockingError.kind !== 'module-disabled' ? (
+                <PrimaryButton
+                  label={t('teamwork.refresh')}
+                  onPress={() => void myWorkQuery.refetch()}
+                />
+              ) : null}
+              {canSwitchOrg ? (
+                <SecondaryButton label={t('approvals.switchOrg')} onPress={onSwitchOrg} />
+              ) : null}
+            </View>
+          </Banner>
+        </View>
+      ) : (hydratingLocal || myWorkQuery.isPending) && !cachedSnapshot && queuedItems.length === 0 ? (
+        <View style={[styles.scrollContent, { alignItems: 'center', paddingTop: 32 }]}>
+          <ActivityIndicator accessibilityLabel={t('teamwork.loading')} />
+          <Text style={[styles.meta, { color: palette.muted }]}>{t('teamwork.loading')}</Text>
+        </View>
+      ) : isOfflineOrReadOnly && !cachedSnapshot && queuedItems.length === 0 ? (
+        <View style={[styles.scrollContent, { flex: 1 }]}>
+          <Banner tone="warn">
+            <Body tone="warning">{t('teamwork.error.offlineNoCache')}</Body>
+            <View style={styles.actionsRow}>
+              <PrimaryButton
+                label={t('teamwork.empty.cta')}
+                onPress={() => setSubTab('quick-capture')}
+              />
+              {!isReadOnly ? (
+                <SecondaryButton
+                  label={t('teamwork.refresh')}
+                  onPress={() => void myWorkQuery.refetch()}
+                />
+              ) : null}
+            </View>
+          </Banner>
+        </View>
+      ) : (
+        <MyWorkMobileView
+          locale={locale}
+          todayIso={todayIso}
+          grouped={grouped}
+          snapshot={cachedSnapshot}
+          pendingSyncCount={queuedItems.length}
+          syncingQueue={syncingQueue}
+          refreshing={myWorkQuery.isRefetching}
+          isOfflineOrReadOnly={isOfflineOrReadOnly}
+          activeProjectFilterId={activeProjectFilterId}
+          completingTodoId={completingTodoId}
+          reschedulingTodoId={reschedulingTodoId}
+          feedback={myWorkFeedback}
+          dailyBriefSlot={dailyBriefSlot}
+          onRefresh={() => {
+            setTodayIso(todayIsoInTimeZone(timeZone));
+            if (!isReadOnly) {
+              void myWorkQuery.refetch();
+              if (queuedItems.length > 0) {
+                void runQueueFlush({ forceRetry: true, showFeedback: false });
+              }
+            }
+          }}
+          onSyncNow={() => void runQueueFlush({ forceRetry: true, showFeedback: true })}
+          onOpenQuickCapture={() => {
+            setCaptureDefaultKind('todo');
+            setSubTab('quick-capture');
+          }}
+          onClearProjectFilter={() => setActiveProjectFilterId(null)}
+          onCompleteTodo={(todo) => void handleCompleteTodo(todo)}
+          onRescheduleTodo={(todo, dueOn) => void handleRescheduleTodo(todo, dueOn)}
+        />
+      )}
+    </View>
+  );
+}
