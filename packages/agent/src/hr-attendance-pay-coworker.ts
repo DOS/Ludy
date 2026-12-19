@@ -149,7 +149,7 @@ export function evaluateAttendancePayDeterministicChecks(
 
 export function isBranchCostSpike(
   branch: HrAttendancePayCheckBranchSpikeInput,
-  thresholdPct: Decimal = new Decimal(BRANCH_LABOR_COST_SPIKE_THRESHOLD_PCT),
+  thresholdPct: InstanceType<typeof Decimal> = new Decimal(BRANCH_LABOR_COST_SPIKE_THRESHOLD_PCT),
 ): boolean {
   const current = new Decimal(branch.currentEmployerCostVnd || '0');
   const prev =
@@ -713,7 +713,7 @@ function verifyOutputLine(
   if (hasObfuscatedContactOrLink(raw) || hasRecruitingAddress(raw)) return null;
   if (hasAutonomousActionDirective(raw) || FORBIDDEN_AUTO_MUTATE_RE.test(raw)) return null;
 
-  const cleaned = sanitizeNoEmDash(plainLine(raw));
+  const cleaned = sanitizeNoEmDash(plainLine(raw, maxChars));
   if (!cleaned || cleaned.length > maxChars) return null;
 
   if (
@@ -734,7 +734,7 @@ function verifyOutputLine(
   const strippedForFigures = cleaned.replace(VALID_EB_ALIAS_RE, 'item');
   if (statedFiguresProblem(strippedForFigures, allowedFacts) !== null) return null;
   if (hasUngroundedMoneyOrIdToken(strippedForFigures, allowedFacts)) return null;
-  if (hasUngroundedMoneyOrScaleWords(strippedForFigures, allowedFacts)) return null;
+  if (hasUngroundedMoneyOrScaleWords(strippedForFigures)) return null;
 
   return cleaned;
 }

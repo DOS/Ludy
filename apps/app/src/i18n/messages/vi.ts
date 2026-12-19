@@ -28037,7 +28037,7 @@ export const vi = {
       hr_self_payslip_variance_explain: '{finance} giải thích biến động phiếu lương theo tháng từ phần trăm và mã nguyên nhân (không gửi PII hay số tiền VND)',
       hr_payroll_close_audit: '{finance} rà soát cổng chốt lương và kiểm tra sẵn sàng trước chi trả theo tháng từ trạng thái tổng hợp (không gửi PII hay số tiền VND)',
       hr_team_manager_coverage_advise: '{finance} tư vấn ưu tiên duyệt đơn và rủi ro độ phủ nhân sự cho quản lý bộ phận từ dữ liệu ẩn danh (không gửi tên, lương hay PII)',
-      hr_attendance_pay_brief: 'Tóm tắt thưởng chuyên cần, phụ cấp theo ngày công và biến động chi phí lương theo chi nhánh bằng mã ẩn danh E1..En và B1..Bn (không gửi tên thật hay PII)',
+      hr_attendance_pay_brief: 'Tóm tắt thưởng chuyên cần, phụ cấp theo ngày công và biến động lương chi nhánh (chỉ mã ẩn danh E1..En, B1..Bn)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',

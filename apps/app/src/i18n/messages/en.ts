@@ -28014,7 +28014,7 @@ export const en = {
       hr_self_payslip_variance_explain: 'Having {finance} explain monthly payslip variance from percentage bands and driver codes only (zero PII, zero VND)',
       hr_payroll_close_audit: 'Having {finance} audit monthly payroll close and pre-disbursement readiness gates using aggregate status flags and counts only (zero PII, zero VND)',
       hr_team_manager_coverage_advise: 'Having {finance} advise L1 department managers on coverage risk and queue triage using anonymized counts and D1..D14 / M1..Mk aliases only (zero PII, zero salary)',
-      hr_attendance_pay_brief: 'Summarizing attendance bonus, per-worked-day allowances, and branch labor cost variance using E1..En and B1..Bn aliases only (zero names or PII)',
+      hr_attendance_pay_brief: 'Summarize attendance bonus, per-day allowances, and branch labor cost shifts (aliases E1..En, B1..Bn only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
