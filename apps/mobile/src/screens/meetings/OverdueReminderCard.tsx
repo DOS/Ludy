@@ -64,7 +64,26 @@ interface OverdueReminderCardProps {
 
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
+  retryAfterSeconds?: number | null;
+  epoch?: number;
 };
+
+function formatReminderError(outcome: {
+  reason: MeetingActionFailureReason;
+  retryAfterSeconds?: number | null;
+}): string {
+  if (
+    outcome.reason === 'rate-limited' &&
+    typeof outcome.retryAfterSeconds === 'number' &&
+    Number.isFinite(outcome.retryAfterSeconds) &&
+    outcome.retryAfterSeconds > 0
+  ) {
+    return t('meetings.detail.error.rateLimitedWait', {
+      seconds: String(outcome.retryAfterSeconds),
+    });
+  }
+  return t(safeMeetingErrorKey(outcome.reason));
+}
 
 function wordingStateMessageKey(state: ReminderWordsAiState) {
   if (state === 'used') return 'meetings.detail.reminder.wording.used' as const;
@@ -102,6 +121,12 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const eligible = canViewOverdueReminderCard({
+    role,
+    hasPublishedMinutes,
+    resultsRestricted,
+    accessRevoked,
+  });
 
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [reminderLang, setReminderLang] = useState<ReminderLanguage>(locale === 'en' ? 'en' : 'vi');
@@ -112,6 +137,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   } | null>(null);
   const [vyLoading, setVyLoading] = useState(false);
   const [draftText, setDraftText] = useState('');
+  const [shareActing, setShareActing] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -120,41 +146,51 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   const mountedRef = useRef(true);
   const wordsActingRef = useRef(false);
   const wordsSeqRef = useRef(0);
+  const shareActingRef = useRef(false);
+  const shareSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
+  const eligibleRef = useRef(eligible);
+  const accessRevokedRef = useRef(accessRevoked);
+  const localeRef = useRef(locale);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    scopeRef.current = currentScope;
+  function resetComposerState() {
     wordsActingRef.current = false;
     wordsSeqRef.current += 1;
-    revokedErrRef.current = null;
-    notFoundErrRef.current = null;
+    shareActingRef.current = false;
+    shareSeqRef.current += 1;
+    if (!mountedRef.current) return;
     setSelectedItemId(null);
-    setReminderLang(locale === 'en' ? 'en' : 'vi');
     setVyWords(null);
     setVyStatusNotice(null);
     setVyLoading(false);
     setDraftText('');
+    setShareActing(false);
     setShareFeedback(null);
-  }, [currentScope, locale]);
+  }
 
   useEffect(() => {
-    if (!aiEnabled) {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       wordsActingRef.current = false;
       wordsSeqRef.current += 1;
-      setVyLoading(false);
-    }
-  }, [aiEnabled]);
+      shareActingRef.current = false;
+      shareSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    eligibleRef.current = eligible;
+    accessRevokedRef.current = accessRevoked;
+  }, [eligible, accessRevoked]);
+
+  useEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
 
   useEffect(() => {
     onScopeRevokedRef.current = onScopeRevoked;
@@ -165,22 +201,47 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   }, [onMeetingNotFound]);
 
   useEffect(() => {
+    scopeRef.current = currentScope;
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    resetComposerState();
+    setReminderLang(localeRef.current === 'en' ? 'en' : 'vi');
+  }, [currentScope]);
+
+  useEffect(() => {
+    if (selectedItemId === null) {
+      setReminderLang(locale === 'en' ? 'en' : 'vi');
+    }
+  }, [locale, selectedItemId]);
+
+  useEffect(() => {
+    if (!aiEnabled || isReadOnly) {
+      wordsActingRef.current = false;
+      wordsSeqRef.current += 1;
+      setVyLoading(false);
+    }
+  }, [aiEnabled, isReadOnly]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const sameOnlineTenant =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
         (bound === null || bound === userId);
-      if (!sameOnlineTenant && mountedRef.current) {
-        wordsActingRef.current = false;
-        wordsSeqRef.current += 1;
-        setVyLoading(false);
+      if (!sameOnlineTenant) {
+        resetComposerState();
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, meetingId]);
 
   function isSameOnlineTenantEpoch(startEpoch: number): boolean {
     const cur = session.state();
@@ -195,13 +256,6 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
     );
   }
 
-  const eligible = canViewOverdueReminderCard({
-    role,
-    hasPublishedMinutes,
-    resultsRestricted,
-    accessRevoked,
-  });
-
   const overdueQueryKey = useMemo(
     () => ['meetings', 'overdue-items', serverUrl, orgSlug, userId ?? '', meetingId] as const,
     [serverUrl, orgSlug, userId, meetingId],
@@ -212,6 +266,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
     queryKey: overdueQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
       const outcome = await loadMeetingOverdueItems(
         {
           client,
@@ -232,12 +287,16 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          revokedErrRef.current = err;
-          onScopeRevokedRef.current();
-        } else if (outcome.reason === 'not-found') {
-          notFoundErrRef.current = err;
-          onMeetingNotFoundRef.current();
+        err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
+        err.epoch = startEpoch;
+        if (mountedRef.current && scopeRef.current === activeScope && !accessRevokedRef.current) {
+          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            revokedErrRef.current = err;
+            onScopeRevokedRef.current();
+          } else if (outcome.reason === 'not-found') {
+            notFoundErrRef.current = err;
+            onMeetingNotFoundRef.current();
+          }
         }
         throw err;
       }
@@ -251,7 +310,21 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
 
   useEffect(() => {
     const err = overdueQuery.error;
-    if (!err || !err.reason || isReadOnly || accessRevoked) return;
+    if (!err || !err.reason) {
+      revokedErrRef.current = null;
+      notFoundErrRef.current = null;
+      return;
+    }
+    const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
+    if (
+      !mountedRef.current ||
+      isReadOnly ||
+      accessRevoked ||
+      scopeRef.current !== currentScope ||
+      !isSameOnlineTenantEpoch(errEpoch)
+    ) {
+      return;
+    }
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
@@ -263,13 +336,28 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
         onMeetingNotFoundRef.current();
       }
     }
-  }, [overdueQuery.error, isReadOnly, accessRevoked]);
+  }, [overdueQuery.error, isReadOnly, accessRevoked, currentScope, serverUrl, orgSlug, userId]);
 
-  const items = overdueQuery.data?.items ?? [];
+  const items = useMemo(() => overdueQuery.data?.items ?? [], [overdueQuery.data]);
   const selectedItem = useMemo(
     () => items.find((entry) => entry.itemId === selectedItemId) ?? null,
     [items, selectedItemId],
   );
+
+  const isCardHidden =
+    !eligible || accessRevoked || ((!hasLiveDetail || isReadOnly) && items.length === 0);
+
+  useEffect(() => {
+    if (isCardHidden) {
+      resetComposerState();
+    }
+  }, [isCardHidden]);
+
+  useEffect(() => {
+    if (selectedItemId !== null && !items.some((i) => i.itemId === selectedItemId)) {
+      resetComposerState();
+    }
+  }, [items, selectedItemId]);
 
   function buildDraftFor(
     item: ReminderOverdueItem,
@@ -291,8 +379,10 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   }
 
   function handleSelectItem(item: ReminderOverdueItem) {
+    if (shareActingRef.current) return;
     wordsActingRef.current = false;
     wordsSeqRef.current += 1;
+    shareSeqRef.current += 1;
     setVyLoading(false);
     setVyWords(null);
     setVyStatusNotice(null);
@@ -307,9 +397,11 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   }
 
   function handleSwitchLanguage(nextLang: ReminderLanguage) {
+    if (shareActingRef.current || wordsActingRef.current) return;
     if (nextLang === reminderLang) return;
     wordsActingRef.current = false;
     wordsSeqRef.current += 1;
+    shareSeqRef.current += 1;
     setVyLoading(false);
     setVyWords(null);
     setVyStatusNotice(null);
@@ -321,9 +413,10 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   }
 
   function handleResetDefaultWording() {
-    if (!selectedItem) return;
+    if (!selectedItem || shareActingRef.current) return;
     wordsActingRef.current = false;
     wordsSeqRef.current += 1;
+    shareSeqRef.current += 1;
     setVyLoading(false);
     setVyWords(null);
     setVyStatusNotice(null);
@@ -332,11 +425,24 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   }
 
   async function handleAskVyWording() {
-    if (!selectedItem || !eligible || isReadOnly || !aiEnabled || vyLoading || wordsActingRef.current) {
+    if (
+      !mountedRef.current ||
+      !selectedItem ||
+      !eligibleRef.current ||
+      accessRevokedRef.current ||
+      isReadOnly ||
+      !aiEnabled ||
+      vyLoading ||
+      wordsActingRef.current ||
+      shareActingRef.current
+    ) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
+    if (scopeRef.current !== activeScope || !isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
     const seq = ++wordsSeqRef.current;
     const targetItem = selectedItem;
     const targetLang = reminderLang;
@@ -361,10 +467,14 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
           accessRevoked,
         },
       );
-      if (!mountedRef.current || scopeRef.current !== activeScope || wordsSeqRef.current !== seq) {
-        return;
-      }
-      if (!isSameOnlineTenantEpoch(startEpoch)) {
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        wordsSeqRef.current !== seq ||
+        !isSameOnlineTenantEpoch(startEpoch) ||
+        !eligibleRef.current ||
+        accessRevokedRef.current
+      ) {
         return;
       }
       if (!outcome.ok) {
@@ -374,13 +484,17 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
         }
         setVyStatusNotice({
           tone: 'danger',
-          text: t(safeMeetingErrorKey(outcome.reason)),
+          text: formatReminderError(outcome),
         });
         return;
       }
 
       const wording = outcome.value;
       if (wording.ai === 'used' && wording.words) {
+        shareSeqRef.current += 1;
+        shareActingRef.current = false;
+        setShareActing(false);
+        setShareFeedback(null);
         setVyWords(wording.words);
         setDraftText(buildDraftFor(targetItem, targetLang, wording.words));
         setVyStatusNotice({
@@ -393,6 +507,21 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
           text: t(wordingStateMessageKey(wording.ai)),
         });
       }
+    } catch {
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        wordsSeqRef.current !== seq ||
+        !isSameOnlineTenantEpoch(startEpoch) ||
+        !eligibleRef.current ||
+        accessRevokedRef.current
+      ) {
+        return;
+      }
+      setVyStatusNotice({
+        tone: 'danger',
+        text: t(safeMeetingErrorKey('refused')),
+      });
     } finally {
       if (scopeRef.current === activeScope && wordsSeqRef.current === seq) {
         wordsActingRef.current = false;
@@ -404,35 +533,98 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
   }
 
   async function handleCopyOrShare(mode: 'copy' | 'share') {
-    const cleanText = sanitizeReminderShareText(draftText);
-    if (cleanText.length === 0 || cleanText.length > REMINDER_MAX_CHARS) return;
-    const activeScope = currentScope;
-    setShareFeedback(null);
-    if (mode === 'copy') {
-      const copied = await sharePort.copyText(cleanText);
-      if (!mountedRef.current || scopeRef.current !== activeScope) return;
-      setShareFeedback(
-        copied
-          ? { tone: 'info', text: t('meetings.detail.reminder.copied') }
-          : { tone: 'danger', text: t('meetings.detail.reminder.shareUnavailable') },
-      );
+    if (
+      !mountedRef.current ||
+      shareActingRef.current ||
+      !eligibleRef.current ||
+      accessRevokedRef.current
+    ) {
       return;
     }
-    const result = await sharePort.shareText({
-      title: t('meetings.detail.reminder.title'),
-      message: cleanText,
-    });
-    if (!mountedRef.current || scopeRef.current !== activeScope) return;
-    if (result === 'shared') {
-      setShareFeedback({ tone: 'info', text: t('meetings.detail.reminder.shared') });
-    } else if (result === 'unavailable') {
+    const cleanText = sanitizeReminderShareText(draftText);
+    if (cleanText.length === 0 || cleanText.length > REMINDER_MAX_CHARS) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (scopeRef.current !== activeScope || !isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
+    const seq = ++shareSeqRef.current;
+    shareActingRef.current = true;
+    setShareActing(true);
+    setShareFeedback(null);
+
+    try {
+      if (mode === 'copy') {
+        const copied = await sharePort.copyText(cleanText);
+        if (
+          !mountedRef.current ||
+          scopeRef.current !== activeScope ||
+          shareSeqRef.current !== seq ||
+          !isSameOnlineTenantEpoch(startEpoch) ||
+          !eligibleRef.current ||
+          accessRevokedRef.current
+        ) {
+          return;
+        }
+        setShareFeedback(
+          copied
+            ? { tone: 'info', text: t('meetings.detail.reminder.copied') }
+            : { tone: 'danger', text: t('meetings.detail.reminder.shareUnavailable') },
+        );
+        return;
+      }
+      const result = await sharePort.shareText({
+        title: t('meetings.detail.reminder.title'),
+        message: cleanText,
+      });
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        shareSeqRef.current !== seq ||
+        !isSameOnlineTenantEpoch(startEpoch) ||
+        !eligibleRef.current ||
+        accessRevokedRef.current
+      ) {
+        return;
+      }
+      if (result === 'shared') {
+        setShareFeedback({ tone: 'info', text: t('meetings.detail.reminder.shared') });
+      } else if (result === 'unavailable') {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.reminder.shareUnavailable') });
+      }
+    } catch {
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        shareSeqRef.current !== seq ||
+        !isSameOnlineTenantEpoch(startEpoch) ||
+        !eligibleRef.current ||
+        accessRevokedRef.current
+      ) {
+        return;
+      }
       setShareFeedback({ tone: 'danger', text: t('meetings.detail.reminder.shareUnavailable') });
+    } finally {
+      if (scopeRef.current === activeScope && shareSeqRef.current === seq) {
+        shareActingRef.current = false;
+        if (mountedRef.current) {
+          setShareActing(false);
+        }
+      }
     }
   }
 
+  const isStaleSessionError =
+    overdueQuery.isError && overdueQuery.error.message === 'stale-session';
   if (!eligible) return null;
   if ((!hasLiveDetail || isReadOnly) && items.length === 0) return null;
-  if (!overdueQuery.isPending && !overdueQuery.isError && items.length === 0) return null;
+  if (
+    !overdueQuery.isPending &&
+    (!overdueQuery.isError || isStaleSessionError) &&
+    items.length === 0
+  ) {
+    return null;
+  }
 
   const cleanDraft = sanitizeReminderShareText(draftText);
   const draftLength = cleanDraft.length;
@@ -468,18 +660,25 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
           <ActivityIndicator accessibilityLabel={t('meetings.detail.reminder.loading')} />
           <Body tone="muted">{t('meetings.detail.reminder.loading')}</Body>
         </View>
-      ) : overdueQuery.isError ? (
+      ) : overdueQuery.isError && !isStaleSessionError ? (
         <View style={{ gap: 8 }}>
           <Banner tone="danger">
             <Body tone="danger">
-              {t(safeMeetingErrorKey(overdueQuery.error.reason ?? 'refused'))}
+              {formatReminderError({
+                reason: overdueQuery.error.reason ?? 'refused',
+                retryAfterSeconds: overdueQuery.error.retryAfterSeconds,
+              })}
             </Body>
           </Banner>
           <View style={{ alignSelf: 'flex-start' }}>
             <SecondaryButton
               label={t('meetings.prep.retry')}
-              disabled={isReadOnly}
-              onPress={() => void overdueQuery.refetch()}
+              busy={overdueQuery.isFetching}
+              disabled={isReadOnly || overdueQuery.isFetching}
+              onPress={() => {
+                if (isReadOnly || overdueQuery.isFetching) return;
+                void overdueQuery.refetch();
+              }}
             />
           </View>
         </View>
@@ -494,8 +693,9 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
                 <Pressable
                   key={item.itemId}
                   accessibilityRole="button"
-                  accessibilityState={{ selected }}
+                  accessibilityState={{ selected, disabled: shareActing }}
                   accessibilityLabel={`${item.title}, ${t('meetings.detail.reminder.dueLabel', { date: dueText })}`}
+                  disabled={shareActing}
                   onPress={() => handleSelectItem(item)}
                   style={{
                     minHeight: 48,
@@ -504,6 +704,7 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
                     borderRadius: 10,
                     padding: 10,
                     backgroundColor: palette.background,
+                    opacity: shareActing ? 0.55 : 1,
                     gap: 6,
                   }}
                 >
@@ -539,13 +740,13 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
                   <ChoiceChip
                     label={t('meetings.detail.reminder.langVi')}
                     selected={reminderLang === 'vi'}
-                    disabled={vyLoading}
+                    disabled={vyLoading || shareActing}
                     onPress={() => handleSwitchLanguage('vi')}
                   />
                   <ChoiceChip
                     label={t('meetings.detail.reminder.langEn')}
                     selected={reminderLang === 'en'}
-                    disabled={vyLoading}
+                    disabled={vyLoading || shareActing}
                     onPress={() => handleSwitchLanguage('en')}
                   />
                 </View>
@@ -563,6 +764,9 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
                 <TextInput
                   value={draftText}
                   onChangeText={(next) => {
+                    shareSeqRef.current += 1;
+                    shareActingRef.current = false;
+                    setShareActing(false);
                     setDraftText(next);
                     setShareFeedback(null);
                   }}
@@ -621,13 +825,13 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
                             : t('meetings.detail.reminder.vyButton')
                       }
                       busy={vyLoading}
-                      disabled={vyLoading || isReadOnly}
+                      disabled={vyLoading || shareActing || isReadOnly}
                       onPress={() => void handleAskVyWording()}
                     />
                     {vyWords ? (
                       <SecondaryButton
                         label={t('meetings.detail.reminder.vyReset')}
-                        disabled={vyLoading}
+                        disabled={vyLoading || shareActing}
                         onPress={handleResetDefaultWording}
                       />
                     ) : null}
@@ -658,12 +862,12 @@ export function OverdueReminderCard(props: OverdueReminderCardProps) {
               <View style={styles.actionsRow}>
                 <PrimaryButton
                   label={t('meetings.detail.reminder.copyButton')}
-                  disabled={!canShareDraft}
+                  disabled={!canShareDraft || shareActing}
                   onPress={() => void handleCopyOrShare('copy')}
                 />
                 <SecondaryButton
                   label={t('meetings.detail.reminder.shareButton')}
-                  disabled={!canShareDraft}
+                  disabled={!canShareDraft || shareActing}
                   onPress={() => void handleCopyOrShare('share')}
                 />
               </View>
