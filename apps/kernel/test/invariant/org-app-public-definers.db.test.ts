@@ -66,6 +66,51 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#10401 (Wave 33B Slice 1 Step 0: public Client Portal scope change order decision RPC enforcing org_app_on(org_id, projects), live portal link, active creator, private-project access, optional OTP email hash, sent-only status, and tainted = true)',
     expires: '2027-07-31',
   },
+  // #10369 (External Email API v1 Slice 2, Step 0 pre-registration): email:contacts API v1 SQL definers.
+  {
+    fn: 'ludy_email.api_v1_contact_upsert(text,text,text,text,text,text,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10369 (External Email API v1 Slice 2 Step 0: org-scoped CRM party and email contact_point upsert gated by api_key scope email:contacts, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_subscription_record(text,text,text,uuid,text,uuid,text,text,jsonb,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10369 (External Email API v1 Slice 2 Step 0: org-scoped marketing consent and subscription sync gated by api_key scope email:contacts, org_app_on(org_id, email), edge entitledTo, and strict refusal of PDPL erasure/complaint suppressions)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_audience_members_mutate(text,uuid,text,uuid[])',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10369 (External Email API v1 Slice 2 Step 0: static audience member add/remove gated by api_key scope email:contacts, org_app_on(org_id, email), and edge entitledTo)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_email.api_v1_sequence_enroll(text,text,text,uuid,uuid,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10369 (External Email API v1 Slice 2 Step 0: approved active sequence enrollment gated by api_key scope email:contacts, org_app_on(org_id, email), edge entitledTo, active subscription, and suppression refusal)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -84,6 +129,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_meetings.action_item_dismiss(uuid,uuid)',
     'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting checked under the row lock); only reachable after Runtime enforces MODULE_OFF and entitlement via meetings.action_item.dismiss; marks a published suggested action item dismissed without deleting rows and returns boolean, never text (#9022)',
     { reason: '#9022 (non-destructive action item dismiss definer, Step 1 PR pending)', expires: '2027-01-31' },
+  ],
+  [
+    'ludy_email.mcp_api_v1_messages(integer,text)',
+    'sealed-context definer answering aggregated status counts and non-PII status rows for source = email.api_v1 messages only inside owner/admin company MCP read contexts (#10369; requires ctx_verified, agent actor, mcp_company kind, org_app_on email, active owner/admin grantor, and ludy.read scope; excludes HR/eSign/Finance/campaign mail and returns zero recipient PII, subject, or payload)',
+    { reason: '#10369 (External Email API v1 Slice 2 Step 0: ludy_email_api_messages MCP read tool sealed definer)', expires: '2027-07-31' },
   ],
   [
     'ludy_messenger.caller_org_role()',
